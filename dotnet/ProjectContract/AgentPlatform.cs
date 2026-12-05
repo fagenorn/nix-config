@@ -16,6 +16,9 @@ public static class AgentPlatform
     private static readonly string[] OverrideMembers = ["branch", "default_branch", "reason"];
     private static readonly string[] OverrideReasons = ["default_contract_unresolved"];
 
+    // What a plain create asks for; the kernel takes the process umask off it.
+    private const UnixFileMode NewFileMode = (UnixFileMode)0x1B6;
+
     private const int NoSuchFile = 2;
     private const int Interrupted = 4;
     private const int FileTypeMask = 0xF000;
@@ -46,6 +49,65 @@ public static class AgentPlatform
 
     /// <summary>The registry location of the HOME environment variable.</summary>
     public static string RegistryPath() => RegistryPath(Home());
+
+    /// <summary>
+    /// The one atomic writer (D37): replaces <paramref name="target"/> with <paramref name="data"/> in one step, never a
+    /// partial file. The parent is created when missing; the bytes go to a <c>.resolve-project.*.tmp</c> file beside the
+    /// target, which takes the target's existing permission bits (a new target's file is created at 0666 and the kernel
+    /// applies the umask, what a plain create would give it, without the process umask ever being touched) and is renamed
+    /// over it. The temporary file is removed on any failure.
+    /// </summary>
+    public static void WriteAtomically(string target, byte[] data)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("permission bits are POSIX");
+        }
+
+        UnixFileMode? existing = File.Exists(target) ? File.GetUnixFileMode(target) : null;
+        var parent = Path.GetDirectoryName(Path.GetFullPath(target))!;
+        Directory.CreateDirectory(parent);
+        string? pending = null;
+        try
+        {
+            while (pending is null)
+            {
+                var candidate = Path.Combine(parent, $".resolve-project.{Path.GetRandomFileName()}.tmp");
+                try
+                {
+                    using var handle = new FileStream(candidate, new FileStreamOptions
+                    {
+                        Mode = FileMode.CreateNew,
+                        Access = FileAccess.Write,
+                        Share = FileShare.None,
+                        UnixCreateMode = existing is null ? NewFileMode : UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    });
+                    pending = candidate;
+                    handle.Write(data);
+                    handle.Flush();
+                }
+                catch (IOException) when (pending is null && File.Exists(candidate))
+                {
+                    // a name collision: draw another
+                }
+            }
+
+            if (existing is { } mode)
+            {
+                File.SetUnixFileMode(pending, mode);
+            }
+
+            File.Move(pending, target, overwrite: true);
+            pending = null;
+        }
+        finally
+        {
+            if (pending is not null)
+            {
+                File.Delete(pending);
+            }
+        }
+    }
 
     /// <summary>The registered fleet entries of the HOME environment variable.</summary>
     public static IReadOnlyList<RegistryEntry> ReadRegistry() => ReadRegistry(Home());

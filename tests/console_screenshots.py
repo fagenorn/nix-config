@@ -3,12 +3,12 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 Contract:
-- `STATES` names the sixty-five screens the sprint block, the finished list, the message life, the
+- `STATES` names the sixty-eight screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
-  the sprint block with its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
+  the sprint block with its fold opened (`SPRINT_FOLD`, where Tell now sits) and its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
   sprint opens beside Tell the manager, the before picture; `owner-check` is the sprint block with a held
-  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `coming-up` is a ready check beside one not ready (`console_screenshot_coming_up`); `spend-page` is the `/spend` page over seeded transcripts: a
+  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `coming-up` is a ready check beside one not ready (`console_screenshot_coming_up`); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault; after its picture the run reads the report links (`ROW_OPEN_LINKS`) and fails the shot when one of the five is missing or under 24 by 24 px, an untitled task's included, then opens End the sprint, asks a stop, taps the report fold twice and the row's head twice, and fails it when a stopping control sits above the row's last part before the End fold or beside or under Tell, the fold's rule has under 12 px of clear space, or the second tap on either does not close the row and hide Tell; the links and stopping controls are read again at 390 px whatever width the shot is, so a phone-only fault fails the run (#1794); `spend-page` is the `/spend` page over seeded transcripts: a
   running sprint's manager session, an outside-sprint session and one workflow run, with spend on
   at least four of the last seven days; `notices-fold` is `owner/web`'s open Notices fold
   over two sprints whose live-fault claims name one file: on the branch's console the sprint blocks
@@ -56,6 +56,10 @@ Contract:
   bar's goal field focused so its box is open; `goal-near` is `goal-open` with 1900
   characters typed, so the count reads near the limit; `goal-over` is it with 2100 characters
   typed, so the count reads over the limit, Send is unavailable and the hint beside it says how much to cut (#1214);
+  `goal-picture` is `goal-open` with a small PNG pasted into the goal field by a paste event dispatched in the page
+  (`PASTE_PICTURE`), so the box shows its removable preview, and `sprint-goal-picture` is `sprint-fold-open` whose seeded
+  `goal.stated` row lists one stored picture, so the sprint's goal fold shows its thumbnail; the base console without
+  them is the before picture;
   `inbox-card` is `owner/web`'s question card with
   two options and an owner check beside it, and `owner/api`'s question as the second row; `question-words` and `question-refused` are
   `owner/web`'s look-check question card (Approve, Approve with one fix, Ask for changes, the last
@@ -148,7 +152,7 @@ Contract:
   every manager runs on `work-main`, so the guest page shows `yours`, `Account 2` and `Account 3` and
   the sprint's account, `Account 2`, and the owner's strip names no account since the one-word top bar
   (the panel's `colleague-1` row carries COLLEAGUE). On a page with `#pool` the
-  guest shots wait for the pool, a session reset and the sprint's account (`.sprint-account`); on a
+  guest shots wait for the pool, a session reset and the sprint's account (`.sprint-account`, after opening every running sprint's fold, where the account sits); on a
   page without it they wait for none of them. On a page with `.pool-add` the `guest-page` and
   `guest-steer` shots click it at each width and wait for `.guest-consent` and a disabled
   `.guest-signin` (the consent open, nothing ticked, nothing posted); on a page without it they click
@@ -169,7 +173,7 @@ Contract:
   390; the style rows are read only at the widths they name, so a width outside `STYLE_WIDTHS` reads none. Each
   width waits for what the owner judges to be visible, which fails the run when it is not:
   `guest-steer` the door check of `guest-page`, then `.started-by`, `Answered by`, `.guest-wait` and
-  `#inbox button.approve`; `owner-actors` `.started-by` and `Answered by`. The rows are seeded
+  `#inbox button.approve`; `owner-actors` `.started-by` and `Answered by`; both open every running sprint's fold first (`open_sprint_folds`, since `.started-by` sits in a fold and the actors are on different sprints), as do the pooled guest shots, `desk-spend` (the running sprint's spend figure sits in its fold) and the four `message-*` shots; every one of them but `desk-spend` then opens each sprint's closed Messages fold (`OPEN_THREAD_FOLDS`), where the exchange sits; `live-fault` and `tell-box-open` click the one fold (`SPRINT_FOLD`) before their `.live-fault` line and Tell. The rows are seeded
   straight into the event log, so the base commit's service, which ignores `by`, serves a page
   without those parts. On a page whose service does not read the actor (`reads_actors()` is False,
   `SprintState` having no `started_by`) those waits are skipped, so a base run still writes every
@@ -281,7 +285,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from agent_tools.console import account_add, answer, approve, capacity, contract_draft, event_log, manager, pictures, register, sessions, signin, view
+from agent_tools.console import account_add, answer, approve, capacity, contract_draft, deliveries, event_log, manager, pictures, register, sessions, signin, view
 from agent_tools.console.activation import Activation
 from agent_tools.console.answer import FORGE_DOWN
 from agent_tools.console.event_log import SHARING_COLLEAGUE, SHARING_TAILNET, EventLog
@@ -295,17 +299,20 @@ from . import console_screenshot_held_check as held_shot
 from .console_screenshot_actions import ACTION_STATE, seed_action_questions
 from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_ROW, COMING_UP_STATE, coming_up_style_checks, seed_coming_up
 from .console_land_queue import land_queue_reader
-from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, control_report, open_end_fold
+from .console_screenshot_desk_rows import (
+    DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, REPORT_TASKS, ROW_HEAD, ROW_OPEN_CANCEL, ROW_OPEN_FOLD, ROW_OPEN_LINKS, ROW_OPEN_PARTS, ROW_OPEN_STOP, read_row_open, row_open_misses,
+    seed_desk_row_open, seed_desk_rows)
+from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, SPRINT_FOLD, control_report, open_end_fold, open_sprint_folds
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
 from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnection, door_connection as _door_connection
 from .console_test_support import hook_body, write_registry
 
-STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-open", "sprint-fold-open",
+STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-open", "sprint-fold-open", "sprint-goal-picture",
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
-          "owner-check", "owner-check-steps", "coming-up", "spend-page", "notices-fold",
-          "notice-post-open", "live-fault", "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over",
+          "owner-check", "owner-check-steps", "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, "spend-page", "notices-fold",
+          "notice-post-open", "live-fault", "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
           "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", "register-apply",
@@ -320,6 +327,14 @@ STYLE_WIDTHS = (*WIDTHS, *BETWEEN_WIDTHS)
 HEIGHT = 900
 GOAL_NEAR_CHARS = 1900
 GOAL_OVER_CHARS = 2100
+GOAL_PICTURE = stand_ins.solid_png((196, 224, 205), 120, 80)
+PASTE_PICTURE = """(encoded) => {
+  const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+  const data = new DataTransfer();
+  data.items.add(new File([bytes], "pasted.png", {type: "image/png"}));
+  document.querySelector("textarea.goal-text").dispatchEvent(
+    new ClipboardEvent("paste", {clipboardData: data, bubbles: true, cancelable: true}));
+}"""
 MINUTE = 60.0
 PAUSE_REASON, WAIT_REASON = "the lead freed its account for a release", "the daily verification workflow"
 HELD_STATUS = "the last slice waits on the lead's go to grant its deploy key"
@@ -375,7 +390,7 @@ MILESTONES = {"Add resumable uploads": "the upload form",
               "Fix the settings page": "the settings form",
               "Keep the importer fast": "the batch reader",
               "Retire the old exporter": "the last export path",
-              "Try a new cache": "the cache layer"}
+              "Try a new cache": "the cache layer", **DESK_MILESTONES}
 OPEN_TELL = (True, "Send", TELL_MINUTE_TEXT, True)
 ASK_ANSWERED_QUESTION = "What does the build check?"
 ASK_WORKING_QUESTION = "Is the importer deployed on this host?"
@@ -905,15 +920,17 @@ STYLE_CHECKS += (
     _row("goal-filter-min-width", "goal-open", ".goal-filter", "min-width", "equals", "0px",
          "50px"),
     _row("goal-act-flex", "goal-open", ".goal-act", "flex", "equals", "0 0 auto", "1 1 auto"),
-    _row("goal-bar-flex-480", _NOTHING, ".goal-bar", "flex", "equals", "1 0 100%", "1 1 10px",
-         widths=(480,)),
-    _row("goal-bar-max-width-480", _NOTHING, ".goal-bar", "max-width", "equals", "none", "300px",
-         widths=(480,)),
-    _row("goal-bar-flex-1440", _NOTHING, ".goal-bar", "flex", "equals", "1 1 192px", "0 0 10px",
-         widths=(1440,)),
-    _row("goal-bar-min-width-1440", _NOTHING, ".goal-bar", "min-width", "equals", "192px", "10px",
-         widths=(1440,)),
-    _row("goal-bar-max-width-1440", _NOTHING, ".goal-bar", "max-width", "equals", "440px", "300px",
+    # The goal box is a centred block of the main column, not a flex item of the top bar (#2244).
+    *(row for at in _BOTH for row in (
+        _row(f"goal-bar-flex-{at}", _NOTHING, ".goal-bar", "flex", "equals", "0 1 auto",
+             "1 1 192px", widths=(at,)),
+        _row(f"goal-bar-max-width-{at}", _NOTHING, ".goal-bar", "max-width", "equals", "720px",
+             "300px", widths=(at,)),
+        _row(f"goal-bar-margin-inline-start-{at}", _NOTHING, ".goal-bar", "margin-inline-start",
+             "declared", "auto", "0", widths=(at,)),
+        _row(f"goal-bar-margin-inline-end-{at}", _NOTHING, ".goal-bar", "margin-inline-end",
+             "declared", "auto", "0", widths=(at,)))),
+    _row("goal-bar-min-width-1440", _NOTHING, ".goal-bar", "min-width", "in", "auto|0px", "192px",
          widths=(1440,)),
     *_group("placeholder", _NOTHING, ".goal-in .goal-text", (
         ("white-space", "equals", "nowrap", "normal"), ("overflow", "equals", "hidden", "visible"),
@@ -965,10 +982,8 @@ STYLE_CHECKS += (
     _row("brand-white-space", _NOTHING, ".brand", "white-space", "equals", "nowrap", "normal"),
     _row("top-fit-width", _NOTHING, ".top-in > *", "width", "max", "448", "600px", widths=(480,),
          every=True),
-    _row("top-fit-min-width", _NOTHING, ".goal-bar, .cap", "min-width", "max", "448", "600px",
+    _row("top-fit-min-width", _NOTHING, ".cap", "min-width", "max", "448", "600px",
          widths=(480,), every=True),
-    _row("top-fit-flex-basis", _NOTHING, ".goal-bar", "flex-basis", "max", "448", "600px",
-         widths=(480,)),
     StyleCheck("lead-type-font-size", _DESK_STATES, _BOTH, "body", "font-size", "largest_type",
                "24|" + _DISPLAY_LEAD, ".brand { font-size: 30px !important }", fixture=True),
     _row("lead-type-card-font-size", "inbox-card", ".card .q", "font-size", "equals", "24px",
@@ -1125,6 +1140,7 @@ STYLE_CHECKS += (
             probe='<h2 class="sec-h" data-style-probe>Capacity</h2>', host="#promoted"),
 )
 _LIVE = "live-several"
+_OPENED = "tell-box-open"  # its shot opens the sprint's fold
 _LOOK = "look-card"
 _OWNER = "owner-check"
 _MARK = '<span class="message-new">new reply</span>'
@@ -1207,9 +1223,10 @@ STYLE_CHECKS += (
          "horizontal"),
     _row("now-sentence-line-clamp", _LIVE, ".sp-now", "-webkit-line-clamp", "equals", "2", "5"),
     _row("now-sentence-overflow-y", _LIVE, ".sp-now", "overflow-y", "equals", "hidden", "visible"),
-    _row("pips-wrap-flex-wrap", _LIVE, ".pips", "flex-wrap", "equals", "wrap", "nowrap"),
-    _row("pips-wrap-pips-white-space", _LIVE, ".pips", "white-space", "not", "nowrap", "nowrap"),
-    _row("pips-wrap-prog-white-space", _LIVE, ".sp-prog", "white-space", "not", "nowrap", "nowrap"),
+    # The pips and their column sit in the sprint's fold, which `tell-box-open` opens, so they are read there; the head's columns are the closed row's.
+    _row("pips-wrap-flex-wrap", _OPENED, ".pips", "flex-wrap", "equals", "wrap", "nowrap"),
+    _row("pips-wrap-pips-white-space", _OPENED, ".pips", "white-space", "not", "nowrap", "nowrap"),
+    _row("pips-wrap-prog-white-space", _OPENED, ".sp-prog", "white-space", "not", "nowrap", "nowrap"),
     _row("pips-wrap-columns", _LIVE, _HEAD, "grid-template-columns", "starts", "16px ", "1fr"),
     _row("pips-wrap-columns-max", _LIVE, _HEAD, "grid-template-columns", "track_max", "3:0.5",
          "16px minmax(0, 1fr) 90%"),
@@ -2100,6 +2117,7 @@ class Shot:
     checked: tuple[str, ...] = ()
     broke: tuple[str, ...] = ()
     deeper: tuple | None = None
+    row_open: tuple[str, ...] = ()
 
 
 def sandbox_environ(root: Path) -> dict[str, str]:
@@ -2134,7 +2152,8 @@ class _Seed:
                stop: float | None = None, held: bool = False,
                look: bool = False, report_extra: Mapping | None = None,
                issues: Sequence[Mapping] | None = None,
-               then: tuple[float, Sequence[Mapping]] | None = None) -> tuple[str, str]:
+               then: tuple[float, Sequence[Mapping]] | None = None,
+               goal_picture: bytes | None = None) -> tuple[str, str]:
         """One approved sprint with a started manager; returns `(sprint_id, goal)`.
 
         `report_extra` is merged into the `sprint.reported` row's `report`; `issues` replaces its default issue
@@ -2143,7 +2162,9 @@ class _Seed:
         sid = f"{self.count:016x}"
         goal = f"{title}."
         base = {"sprint_id": sid, "goal": goal}
-        self.put(started, "goal.stated", project, base)
+        listed = ({"pictures": [pictures.store(self.pictures_dir, goal_picture)[0]]}
+                  if goal_picture is not None else {})
+        self.put(started, "goal.stated", project, {**base, **listed})
         self.put(started - 10, "manager.started", project, {
             "sprint_id": sid, "profile": "work-main",
             "session_name": manager.session_name(project, sid)})
@@ -2390,6 +2411,16 @@ def declares_live_faults() -> bool:
     return hasattr(ConsoleService, "withdraw_live_fault")
 
 
+def opens_rows() -> bool:
+    """Whether this console draws a sprint's report as groups of linked tasks (a base commit's has no `report_groups`), so a before run reads nothing it cannot draw."""
+    return hasattr(deliveries, "report_groups")
+
+
+def shows_goal_pictures() -> bool:
+    """Whether this page can show a goal's pictures (a base commit's `SprintState` has no `goal_pictures`), so a before picture waits for none."""
+    return "goal_pictures" in SprintState.__dataclass_fields__
+
+
 def offers_account_changes() -> bool:
     """Whether this service lets an account be signed out alone (a base commit's service has no such method)."""
     return hasattr(ConsoleService, "sign_out_account")
@@ -2496,8 +2527,10 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
             seed.account("colleague-1", 0.95, session=0.5, week_in=2 * 86400, session_in=3 * 3600)
     elif state == "waiting-its-turn":
         seed.sprint(web, "Add resumable uploads", started=60 * MINUTE, report=45 * MINUTE)
-    elif state in ("tell-box-open", "sprint-fold-open", "goal-open", "goal-near", "goal-over"):
-        seed.sprint(web, "Add resumable uploads", started=20 * MINUTE, report=2 * MINUTE)
+    elif state in ("tell-box-open", "sprint-fold-open", "sprint-goal-picture", "goal-open", "goal-near", "goal-over",
+                   "goal-picture"):
+        seed.sprint(web, "Add resumable uploads", started=20 * MINUTE, report=2 * MINUTE,
+                    goal_picture=GOAL_PICTURE if state == "sprint-goal-picture" else None)
     elif state.startswith("message-"):
         sid, goal = seed.sprint(web, "Add resumable uploads", started=20 * MINUTE,
                                 report=2 * MINUTE)
@@ -2520,6 +2553,10 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
         seed.check(web, 11, 3 * MINUTE, held_shot.HELD_CHECK_PARTS if state == "owner-check-steps" else None)
     elif state == COMING_UP_STATE:
         seed_coming_up(seed, web)
+    elif state == DESK_ROWS_STATE:
+        seed_desk_rows(seed, web)
+    elif state == DESK_ROW_OPEN_STATE:
+        seed_desk_row_open(seed, web)
     elif state == "inbox-card":
         seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE, asks=True)
         seed.check(web, 11, 3 * MINUTE)
@@ -2777,9 +2814,9 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         root=root, store=console / "events.sqlite3", registry=state_dir / "fleet" / "registry.json",
         token=console / "token", secrets=console / "sprint-secrets", home=home,
         accounts=accounts, config=config, state=state_dir, projects=projects,
-        holding=(12,) if state == "waiting-its-turn" else (), deaf=state == "manager-cannot-hear",
+        holding=(12,) if state in ("waiting-its-turn", DESK_ROWS_STATE) else (), deaf=state == "manager-cannot-hear",
         activating=ACTIVATION_PATHS.get(state, ()), registering=state in REGISTER_STATES,
-        adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state == "live-several")
+        adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE))
     write_registry(fixture.registry, [
         {"project_id": name, "root": str(path)} for name, path in zip(PROJECTS, projects)])
     at = [_iso(now_s)]
@@ -3235,6 +3272,13 @@ SQUEEZED_COUNT = """Array.from(document.querySelectorAll('li.sprint')).filter((s
     || now.scrollHeight > now.clientHeight + 1;
 }).length"""
 
+# The messages sit in each sprint's own closed Messages fold (`details.sprint-thread`): click every closed one open.
+OPEN_THREAD_FOLDS = """(() => {
+  const closed = [...document.querySelectorAll('#projects li.sprint details.sprint-thread:not([open])')];
+  closed.forEach((detail) => detail.querySelector('summary').click());
+  return closed.length;
+})()"""
+
 JARGON_COUNT = r"""(() => {
   const folds = Array.from(document.querySelectorAll('#projects summary')).filter(
     (summary) => ['Detail', 'More'].includes(summary.textContent.trim())).length;
@@ -3316,7 +3360,18 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             page.wait_for_selector("#top-who:not([hidden])")
             if page.query_selector("#capacity") is not None:
                 raise RuntimeError("the guest shot is not the guest page")
-        if state in ("guest-page", "guest-steer") and page.query_selector("#pool") is not None:
+        # The account, the starter, the answerer, the messages, the live faults and Tell sit in a sprint's fold now: open it once,
+        # before the first wait for one. A state of several running sprints opens every fold (the first one's click opens
+        # only the first), and a state of one sprint's single moved part clicks that one fold.
+        pooled = state in ("guest-page", "guest-steer") and page.query_selector("#pool") is not None
+        if (pooled or (state in ("guest-steer", "owner-actors") and reads_actors())
+                or state.startswith("message-") or state == "desk-spend"):
+            open_sprint_folds(page)
+            if state != "desk-spend":
+                page.evaluate(OPEN_THREAD_FOLDS)
+        elif (state == "live-fault" and declares_live_faults()) or state in ("tell-box-open", DESK_ROW_OPEN_STATE):
+            page.click(SPRINT_FOLD)
+        if pooled:
             for selector in ("#pool:not([hidden])", "#pool .pool-session time", ".sprint-account"):
                 page.wait_for_selector(selector)
         if state in ("guest-page", "guest-steer") and page.query_selector(".pool-add") is not None:
@@ -3361,9 +3416,12 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         if state == "live-fault" and declares_live_faults():
             for selector in (".sprint-checks .live-fault", ".live-fault-withdraw"):
                 page.wait_for_selector(selector)
-        if state in ("goal-open", "goal-near", "goal-over"):
+        if state in ("goal-open", "goal-near", "goal-over", "goal-picture"):
             page.focus("textarea.goal-text")
             page.wait_for_selector(".goal-box")
+            if state == "goal-picture" and shows_goal_pictures():
+                page.evaluate(PASTE_PICTURE, base64.b64encode(GOAL_PICTURE).decode())
+                page.wait_for_selector(".goal-picture-img")
             if state == "goal-near":
                 page.fill("textarea.goal-text", "x" * GOAL_NEAR_CHARS)
             if state == "goal-over":
@@ -3382,8 +3440,10 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             page.click("button.tell-open")
             page.wait_for_selector(".tell-hint")
             tell = tuple(page.evaluate(TELL_READING))
-        if state == "sprint-fold-open":
+        if state in ("sprint-fold-open", "sprint-goal-picture"):
             open_end_fold(page)
+        if state == "sprint-goal-picture" and shows_goal_pictures():
+            page.wait_for_selector('.sprint-detail img[src^="blob:"]')
         paneled = (state in ("ask-box", "ask-goal", "questions-open", "question-read",
                              *DEEPER_STATES)
                    and page.query_selector(READING_PANEL) is not None)
@@ -3469,6 +3529,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         style: tuple[str, ...] = ()
         checked: tuple[str, ...] = ()
         broke: tuple[str, ...] = ()
+        row_open: tuple[str, ...] = ()
         if style_applies():
             for selector in STYLE_STEPS.get(state, ()):
                 if page.query_selector(selector) is not None:
@@ -3495,12 +3556,14 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
                         row.name for row in rows
                         if any(miss.startswith(row.name + ": ") for miss in read_style(
                             page, rows, mutation=row.broken, only=row.name)))
+        if state == DESK_ROW_OPEN_STATE and opens_rows():
+            row_open = row_open_misses(read_row_open(page, HEIGHT))
     finally:
         page.close()
     return Shot(state, width, path, scroll_width, squeezed, jargon, tell, scroll_y=scroll_y,
                 short=short, ask=ask, goal=goal, acts=acts, thread=thread, reading=reading,
                 card=card, activation=activation, register=register, style=style, checked=checked, broke=broke,
-                deeper=deeper, small=small)
+                deeper=deeper, small=small, row_open=row_open)
 
 
 def sheet(browser, paths: Sequence[Path], out: Path) -> Path:
@@ -3668,8 +3731,13 @@ def main(argv: list[str] | None = None) -> int:
     for shot in broken:
         print(f"console-screenshots: {shot.path.name} breaks a page style "
               f"({'; '.join(shot.style)})")
+    unopened = [shot for shot in taken if shot.row_open]
+    for shot in unopened:
+        print(f"console-screenshots: {shot.path.name} breaks the opened sprint row "
+              f"({'; '.join(shot.row_open)})")
     return 1 if (wide or squeezed or jargon or closed or unasked or unfilled or unthreaded or unread
-                 or undeep or unlined or proposals or uncarded or offrow or scrolled or controlled or broken) else 0
+                 or undeep or unlined or proposals or uncarded or offrow or scrolled or controlled or broken
+                 or unopened) else 0
 
 
 if __name__ == "__main__":

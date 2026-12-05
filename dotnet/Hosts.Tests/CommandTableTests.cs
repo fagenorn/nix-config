@@ -23,7 +23,7 @@ public sealed class CommandTableTests
         var code = CommandTable.Build(output).Parse(["commands", "--json"]).Invoke();
 
         Assert.Equal(0, code);
-        Assert.Equal("[\"commands\",\"forge-claim\",\"forge-issue\"]\n", output.ToString());
+        Assert.Equal("[\"commands\",\"forge-claim\",\"forge-issue\",\"owner-actions\"]\n", output.ToString());
     }
 
     [Fact]
@@ -34,7 +34,7 @@ public sealed class CommandTableTests
         var code = CommandTable.Build(output).Parse(["commands"]).Invoke();
 
         Assert.Equal(0, code);
-        Assert.Equal("commands\nforge-claim\nforge-issue\n", output.ToString());
+        Assert.Equal("commands\nforge-claim\nforge-issue\nowner-actions\n", output.ToString());
     }
 
     [Fact]
@@ -46,9 +46,9 @@ public sealed class CommandTableTests
     }
 
     [Fact]
-    public void TheTableHoldsTheListingAndTheForgeCommands()
+    public void TheTableHoldsTheListingTheForgeCommandsAndOwnerActions()
     {
-        Assert.Equal(new[] { "commands", "forge-claim", "forge-issue" }, CommandTable.Ids);
+        Assert.Equal(new[] { "commands", "forge-claim", "forge-issue", "owner-actions" }, CommandTable.Ids);
     }
 
     [Fact]
@@ -136,6 +136,39 @@ public sealed class CommandTableTests
 
         Assert.Equal("", writer.ToString());
         Assert.Empty(gh.Calls);
+    }
+
+    [Fact]
+    public async Task ARetriedOneShotLandAcquireTakesItsBackoffsOnTheReplayClock()
+    {
+        // Under replay (CLAIMS_PARITY_CLOCK) the command's 20 s and 40 s retry pauses move the same fake clock as the land lock's
+        // sleeps and wait for nothing; the token's five seconds are the failure of a pause that really waits.
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var gh = new Unreachable();
+        var writer = new StringWriter();
+
+        var code = await CommandTable.RunAsync(
+            ["forge-claim", "land", "acquire", "--repo", "o/r", "--branch", "main", "--sha", new string('a', 40)],
+            writer,
+            gh,
+            NullLoggerFactory.Instance,
+            limit.Token,
+            name => name == "CLAIMS_PARITY_CLOCK" ? "1000" : null);
+
+        var answer = (JsonObject)JsonNode.Parse(writer.ToString())!;
+        Assert.Equal((1, "error", true), (code, answer["verdict"]!.GetValue<string>(), answer["transient"]!.GetValue<bool>()));
+        Assert.Equal(3, gh.Calls); // three tries, the first read of each failing
+    }
+
+    private sealed class Unreachable : IGh
+    {
+        public int Calls { get; private set; }
+
+        public Task<ProcessResult> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult(new ProcessResult(1, "", "Post \"https://api.github.com/graphql\": dial tcp 20.250.119.72:443: connect: network is unreachable", false));
+        }
     }
 
     private sealed class Folder : IDisposable

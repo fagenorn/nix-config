@@ -1,0 +1,250 @@
+"""The picture run's `desk-rows` state: one project with seven running sprints, one for each turn the desk tells apart (#1806).
+
+`owner/web` has a manager that failed to start (the owner's turn, in a card of 160 px: a question card is 516 px at 390, so tall
+that no row would fit under it), a refused merge, a working manager, a delivery waiting its turn to merge, a quiet
+sprint, a stated pause and a stated wait two hours ahead. Every row is one a base console also understands, so a base
+console draws the same seven sprints as tall blocks: the before picture, where the branch draws one closed row each.
+Its sprints started ten hours ago, and the stated pause and wait were reported nine hours ago, so the digest above the rows
+stays short. Its issue 12 is the one `fixture.holding` puts in the merge lock, so the other sprints own other issues.
+
+`desk-row-open` (#1794) is one running sprint on `owner/web` whose row its shot opens: a report of five titled tasks (two in
+work, one queued, one landed and just finished, one held), a thread of two lead messages with a manager reply and one
+declared live fault. The shot leaves the Messages and Evidence folds closed. Its titles come from the stand-in tracker.
+
+After its picture the `desk-row-open` shot reads `ROW_OPEN_LINKS`, and `row_open_misses` judges it: all five report links are
+drawn, each one at least 24 by 24 px, and so is an untitled task's link. The shot then opens End the sprint and asks a stop
+(`ROW_OPEN_PARTS` after each), taps the report fold twice and then the row's head (`ROW_HEAD`, its title) twice (`ROW_OPEN_FOLD`
+after each): every stopping control sits at or below the row's last part before the End fold, the fold's rule has 12 px of clear
+space above it, no stopping control lies beside Tell or within 24 px under it, the second tap on either target closes the row and
+hides Tell and the third opens it with Tell shown. The links and the stopping controls are read again at 390 px (`PHONE_WIDTH`,
+`narrow`) whatever width the shot is, so a layout fault confined to a phone fails the run.
+
+`FIT_READING` is the page's layout reading the fit test takes at each width.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING
+
+from .console_screenshot_controls import END_FOLD, END_OPEN, PHONE_WIDTH, SPRINT_FOLD
+
+if TYPE_CHECKING:
+    from .console_screenshots import _Seed
+
+MINUTE = 60.0  # console_screenshots' own constant: importing it at run time would be a cycle
+DESK_ROWS_STATE = "desk-rows"
+DESK_ROW_OPEN_STATE = "desk-row-open"
+SPRINT_COUNT = 7
+WAIT_AHEAD = 2 * 3600.0
+DESK_MILESTONES = {"Speed up the nightly build": "the cached build",
+                   "Tidy the release notes": "the notes page"}
+_REFUSED = "merge refused: the checks failed on the pull request"
+_QUIET = 45 * MINUTE
+LONG_AGO = 10 * 3600.0  # past the digest's eight hours
+
+# Each running row's top and bottom in the page, how many folds are open and where the last owner card ends.
+FIT_READING = """() => {
+  const rect = (node) => {
+    const r = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return { top: r.top, bottom: r.bottom, width: r.width, shown: style.display !== 'none' && style.visibility === 'visible' };
+  };
+  const cards = [...document.querySelectorAll('#inbox article.card, #inbox li.row')].filter((n) => n.getClientRects().length > 0);
+  return {
+    scroll: window.scrollY,
+    open_folds: document.querySelectorAll('li.sprint details[open]').length,
+    owner_bottom: Math.max(0, ...cards.map((n) => n.getBoundingClientRect().bottom)),
+    rows: [...document.querySelectorAll('li.sprint')].map(rect),
+  };
+}"""
+
+
+REPORT_TASKS = 5  # the report tasks `seed_desk_row_open` seeds
+LINK_FLOOR = 24
+
+# Every drawn report issue link's box, and the box of an untitled task's link, which the fixture does not draw (each of its
+# tasks has a title): the expression adds that one to the first group, measures it and takes it away again.
+ROW_OPEN_LINKS = """() => {
+  const box = (node) => { const r = node.getBoundingClientRect(); return { width: r.width, height: r.height }; };
+  const drawn = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+  const links = [...document.querySelectorAll('#projects li.sprint .sprint-report a.report-issue')].filter(drawn).map(box);
+  const group = document.querySelector('#projects li.sprint .sprint-report .report-group');
+  let probe = null;
+  if (group) {
+    const task = document.createElement('span');
+    task.className = 'report-task';
+    const link = document.createElement('a');
+    link.className = 'report-issue';
+    link.textContent = '#7';
+    link.href = 'https://example.test/7';
+    task.appendChild(link);
+    group.appendChild(task);
+    probe = box(link);
+    task.remove();
+  }
+  return { links: links, probe: probe };
+}"""
+
+
+STOPS_BY_PHASE = {"end": {"stop", "withdraw"}, "asking": {"stop-ask", "stop-confirm", "stop-cancel", "withdraw"}}
+CLEAR_SPACE = 12
+TELL_GAP = 24
+
+# The top and bottom of Tell, of the row's last part before the End fold (its `previousElementSibling`), of the End fold, and
+# of every drawn stopping control. The controls are selected from the row, not from the End fold, so one drawn outside the fold
+# is still measured. `cls` is the control's first class.
+ROW_OPEN_PARTS = """() => {
+  const drawn = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+  const span = (node) => { if (!node) return null; const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; };
+  const more = document.querySelector('#projects li.sprint details.sprint-more');
+  const stops = [...document.querySelectorAll(
+    '#projects li.sprint :is(button.stop, .stop-ask, button.stop-confirm, button.stop-cancel, button.withdraw)')].filter(drawn)
+    .map((node) => ({ cls: node.classList[0], ...span(node) }));
+  return {
+    tell: span(document.querySelector('#projects li.sprint .sprint-detail > .sprint-acts')),
+    before: span(more && more.previousElementSibling),
+    more: span(more),
+    stops: stops,
+  };
+}"""
+
+# Whether the sprint's own fold is open and whether Tell is drawn. A closed fold's body keeps client rects in Chromium, so Tell
+# counts as drawn only when `checkVisibility` agrees.
+ROW_OPEN_FOLD = """() => ({
+  open: document.querySelector('#projects li.sprint details.sprint-detail').open,
+  tell_shown: [...document.querySelectorAll('#projects li.sprint .sprint-acts')].some(
+    (node) => node.getClientRects().length > 0 && node.checkVisibility()),
+})"""
+
+
+ROW_HEAD = "#projects li.sprint .sp-head .title-line"  # the row's visible head, outside the fold: a tap on its title
+ROW_OPEN_STOP = "#projects li.sprint button.stop"
+ROW_OPEN_CANCEL = "#projects li.sprint button.stop-cancel"
+
+
+def read_row_open(page, height: int) -> dict:
+    """The opened row's report links, then its stop controls after End the sprint opens and while a stop is asked, then the fold
+    after a second and a third tap on its summary and after a fourth and a fifth on the row's head. It then resizes the page to
+    `PHONE_WIDTH` (`height` tall) and reads the links and the stop controls again there (`narrow`): while the stop is still asked,
+    then after Cancel brings Stop and report back. It clicks through the row, so it is the last reading of the shot."""
+    reading = page.evaluate(ROW_OPEN_LINKS)
+    page.click(END_FOLD)
+    page.wait_for_selector(END_OPEN)
+    reading["end"] = page.evaluate(ROW_OPEN_PARTS)
+    page.click(ROW_OPEN_STOP)
+    page.wait_for_selector("#projects li.sprint .stop-ask")
+    reading["asking"] = page.evaluate(ROW_OPEN_PARTS)
+    page.click(SPRINT_FOLD)
+    reading["shut"] = page.evaluate(ROW_OPEN_FOLD)
+    page.click(SPRINT_FOLD)
+    reading["reopened"] = page.evaluate(ROW_OPEN_FOLD)
+    page.click(ROW_HEAD)
+    reading["head_shut"] = page.evaluate(ROW_OPEN_FOLD)
+    page.click(ROW_HEAD)
+    reading["head_reopened"] = page.evaluate(ROW_OPEN_FOLD)
+    page.set_viewport_size({"width": PHONE_WIDTH, "height": height})
+    narrow = page.evaluate(ROW_OPEN_LINKS)
+    narrow["asking"] = page.evaluate(ROW_OPEN_PARTS)
+    page.click(ROW_OPEN_CANCEL)
+    page.wait_for_selector(ROW_OPEN_STOP)
+    narrow["end"] = page.evaluate(ROW_OPEN_PARTS)
+    reading["narrow"] = narrow
+    return reading
+
+
+def stop_misses(phase: str, parts: dict, at: str = "") -> list[str]:
+    """What a `ROW_OPEN_PARTS` reading of one phase gets wrong about where the stopping controls sit; `at` leads each miss."""
+    missing = [name for name in ("tell", "before", "more") if parts[name] is None]
+    if missing:
+        return [f"{at}{phase}: the row has no {name} part" for name in missing]
+    tell, before, more, stops = parts["tell"], parts["before"], parts["more"], parts["stops"]
+    misses = []
+    classes = {stop["cls"] for stop in stops}
+    if classes != STOPS_BY_PHASE[phase]:
+        misses.append(f"{at}{phase}: stop controls are {sorted(classes)}, not {sorted(STOPS_BY_PHASE[phase])}")
+    if more["top"] - before["bottom"] < CLEAR_SPACE:
+        misses.append(f"{at}{phase}: only {more['top'] - before['bottom']:g} px of clear space above the End fold, under {CLEAR_SPACE}")
+    for stop in stops:
+        where = f"{stop['top']:g}-{stop['bottom']:g} px"
+        if stop["top"] < before["bottom"]:
+            misses.append(f"{at}{phase}: stop {stop['cls']} at {where} sits above the last part before the End fold, "
+                          f"which ends at {before['bottom']:g} px")
+        if not (stop["bottom"] <= tell["top"] or stop["top"] >= tell["bottom"] + TELL_GAP):
+            misses.append(f"{at}{phase}: stop {stop['cls']} at {where} is beside or under Tell at {tell['top']:g}-{tell['bottom']:g} px")
+    return misses
+
+
+def layout_misses(reading: dict, at: str = "") -> list[str]:
+    """What a reading's report links and stop controls get wrong at the width it was taken; `at` (such as "at 390 px: ") leads each miss."""
+    links = reading["links"]
+    probe = reading["probe"]
+    misses = []
+    if len(links) != REPORT_TASKS:
+        misses.append(f"{at}{len(links)} report links shown, not {REPORT_TASKS}")
+    misses += [f"{at}report link {link['width']:g}x{link['height']:g} px" for link in links
+               if link["width"] < LINK_FLOOR or link["height"] < LINK_FLOOR]
+    if probe is None:
+        misses.append(f"{at}no report group for an untitled link")
+    elif probe["width"] < LINK_FLOOR or probe["height"] < LINK_FLOOR:
+        misses.append(f"{at}untitled report link {probe['width']:g}x{probe['height']:g} px")
+    for phase in STOPS_BY_PHASE:
+        misses += stop_misses(phase, reading[phase], at)
+    return misses
+
+
+def row_open_misses(reading: dict) -> tuple[str, ...]:
+    """What the opened row gets wrong in a `read_row_open` reading, at the shot's width and at `PHONE_WIDTH` (`narrow`, whose
+    misses begin "at 390 px: "): a missing or small report link, a stopping control above the last part before the End fold or
+    beside or under Tell, no clear space above the fold's rule; and, at the shot's width, a second tap on the report fold or on
+    the row's head that does not close the row and hide Tell, or a third that does not open it with Tell shown."""
+    misses = layout_misses(reading)
+    narrow = reading.get("narrow")
+    if narrow is None:
+        misses.append(f"no reading at {PHONE_WIDTH} px")
+    else:
+        misses += layout_misses(narrow, f"at {PHONE_WIDTH} px: ")
+    for target, shut, reopened in (("report fold", "shut", "reopened"), ("row's head", "head_shut", "head_reopened")):
+        if reading[shut] != {"open": False, "tell_shown": False}:
+            misses.append(f"a second tap on the {target} leaves {reading[shut]}, not a closed row with no Tell")
+        if reading[reopened] != {"open": True, "tell_shown": True}:
+            misses.append(f"a third tap on the {target} leaves {reading[reopened]}, not an open row with Tell shown")
+    return tuple(misses)
+
+
+def whole_rows(rows: list[dict], floor: float, screen: float) -> list[dict]:
+    """The `FIT_READING` rows drawn in full between `floor` and `screen`: shown, with a positive width and height."""
+    return [r for r in rows if r["shown"] and r["width"] > 0 and r["bottom"] > r["top"]
+            and r["top"] >= floor and r["bottom"] <= screen]
+
+
+def seed_desk_rows(seed: _Seed, web: str) -> None:
+    """The seven sprints, each reporting its own issues; the one waiting for the merge lock owns issue 12."""
+    seed.failed_start(web, "Add resumable uploads", 3 * MINUTE)
+    seed.sprint(web, "Fix the settings page", started=LONG_AGO, report=6 * MINUTE,
+                report_extra={"status": _REFUSED}, issues=[{"issue": 21, "stage": "building"}])
+    seed.sprint(web, "Keep the importer fast", started=LONG_AGO, report=4 * MINUTE,
+                issues=[{"issue": 31, "stage": "building"}, {"issue": 32, "stage": "queued"}])
+    seed.sprint(web, "Retire the old exporter", started=LONG_AGO, report=_QUIET,
+                issues=[{"issue": 12, "stage": "building"}, {"issue": 13, "stage": "queued"}])
+    seed.sprint(web, "Try a new cache", started=LONG_AGO, report=_QUIET, issues=[{"issue": 51, "stage": "building"}])
+    seed.sprint(web, "Speed up the nightly build", started=LONG_AGO, report=LONG_AGO - 3600,
+                report_extra={"paused": "the lead freed its account for a release"},
+                issues=[{"issue": 61, "stage": "building"}])
+    seed.sprint(web, "Tidy the release notes", started=LONG_AGO, report=LONG_AGO - 3600,
+                report_extra={"wait_until": datetime.fromtimestamp(seed.now_s + WAIT_AHEAD, timezone.utc).isoformat(
+                    timespec="microseconds"), "wait_reason": "the daily verification workflow"},
+                issues=[{"issue": 71, "stage": "building"}])
+
+
+def seed_desk_row_open(seed: _Seed, web: str) -> None:
+    """One running sprint: five titled tasks (21 landed since the last report), a thread with a reply and one live fault."""
+    building = [{"issue": 41, "stage": "building"}, {"issue": 42, "stage": "building"},
+                {"issue": 23, "stage": "queued"}, {"issue": 21, "stage": "building"}, {"issue": 24, "stage": "held"}]
+    sid, goal = seed.sprint(web, "Fix the settings page", started=40 * MINUTE, report=10 * MINUTE, issues=building,
+                            then=(2 * MINUTE, [{**row, "stage": "landed"} if row["issue"] == 21 else row
+                                               for row in building]))
+    seed.message(web, sid, goal, sent=8 * MINUTE, read=7 * MINUTE, replied=6 * MINUTE)
+    seed.message(web, sid, goal, sent=4 * MINUTE, read=3 * MINUTE, replied=3 * MINUTE - 30)
+    seed.put(MINUTE, "fault.declared", web, {"sprint_id": sid, "goal": goal, "fault": {
+        "issue": 21, "observed": "saving the settings form drops the billing address", "when": "12:10 UTC today",
+        "proven": "a saved form read back from the production database"}})

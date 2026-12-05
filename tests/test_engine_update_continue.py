@@ -383,6 +383,16 @@ class StopRequestAfterAnEngineUpdateTest(unittest.TestCase):
         self.setUp()
         self.assertIsNone(self.ended_by({"event": "run_done", "at": NOW}))
 
+    def test_a_stop_request_is_refused_when_a_process_stopped_follows_the_end(self):
+        swept = {"event": "process_stopped", "at": NOW, "step": "landing", "visit": 1, "cause": "stray",
+                 "ended": [4242]}
+        for name, end in (("a terminal stop", self.stop("owner-decision")),
+                          ("run_done", {"event": "run_done", "at": NOW})):
+            with self.subTest(end=name):
+                self.setUp()
+                self.assertIsNone(self.ended_by(end, swept))
+                self.assertFalse((self.root / "stop-request").exists())
+
     def test_no_request_is_published_when_no_process_holds_the_lock(self):
         engine_ledger.append_event(self.root, self.stop("engine-updated"))
         self.assertIsNone(engine_shell.request_stop(self.root))

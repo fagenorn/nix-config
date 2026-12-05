@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_stop, independent_review, verify_slot
+from agent_tools.delivery import engine_stop, verify_slot
 from agent_tools.verification import verify_exec
 
 TIER = "fast"
@@ -85,24 +85,11 @@ class KillpgSitesTest(unittest.TestCase):
         }
         self.assertEqual(unguarded, {})
 
-    def test_the_guardian_ending_a_group_that_refuses_the_signal_is_not_an_error(self):
-        with mock.patch.object(independent_review.os, "read", return_value=b""), mock.patch.object(
-                independent_review.os, "killpg", side_effect=REFUSED):
-            self.assertEqual(independent_review.guard(4242), 0)
-
-    def test_a_leftover_group_that_refuses_the_signal_is_gone(self):
-        with mock.patch.object(engine_stop.os, "killpg", side_effect=REFUSED):
-            self.assertTrue(engine_stop._group_gone(4242))
-            engine_stop.end_leftover(4242)
-
-    def test_a_leftover_group_that_only_refuses_the_probe_ends_the_loop(self):
-        def killpg(pid: int, number: int) -> None:
-            if number == 0:
-                raise REFUSED
-
-        with mock.patch.object(engine_stop.os, "killpg", killpg), mock.patch.object(
-                engine_stop.time, "sleep", side_effect=AssertionError("the loop waited on a gone group")):
-            engine_stop.end_leftover(4242)
+    def test_the_engines_group_signal_that_is_refused_is_not_an_error(self):
+        killpg = mock.Mock(side_effect=REFUSED)
+        with mock.patch.object(engine_stop.os, "killpg", killpg):
+            self.assertIsNone(engine_stop._send_group(4242, signal.SIGTERM))
+        self.assertEqual(killpg.call_args_list, [mock.call(4242, signal.SIGTERM)])
 
     def test_a_verify_slot_group_that_refuses_the_signal_is_gone_and_not_an_error(self):
         with mock.patch.object(verify_slot.os, "killpg", side_effect=REFUSED):

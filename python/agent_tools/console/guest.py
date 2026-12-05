@@ -84,7 +84,7 @@ arrived), how many of each arrived, and counts and flags only for the logins, ne
 
 A guest sees a scoped copy of the owner's view (`scoped`, `scrub`). `scoped(inputs, projects, own_sprints)`
 takes the keyword inputs of `view.derive_view` and a guest's project ids and returns inputs that
-hold only those projects: `states`, `records`, `health`, `movement`, `owner_notices`, `suite_time`, `sprints` and
+hold only those projects: `states`, `records`, `health`, `movement`, `owner_notices`, `suite_time`, `issue_repos`, `sprints` and
 `pending` keep the members of a listed project; `sessions` keep only those whose repository is a
 kept project's root (so no unmanaged entry, no other repository); `deliveries` keep only those of a
 kept session; `prompted_sprints` (the ids of sprints with an open permission card, never the card) keeps
@@ -134,7 +134,7 @@ by that profile's account.
 `sprint_labels` gives the label of the account each running sprint's manager is on, a `retired` one
 first (a detached one has none), and `scrub` adds it as `account_label` to
 every sprint node (None for a sprint it does not know) and replaces a sprint's `stop_text` with
-`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` also sets `own_signin`, a copy of its argument or None:
+`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` hides the other repositories' blockers of a coming-up card (`not_ready.elsewhere` and the item's own `blocked_elsewhere` become `ELSEWHERE_HIDDEN` for each, and the text `NOT_READY_ELSEWHERE_TEXT` names becomes `NOT_READY_ELSEWHERE_GUEST_TEXT`), since such a repository may not be shared; the card stays not ready. `scrub` also sets `own_signin`, a copy of its argument or None:
 the run of the profiles the guest added that his page shows, the newest running one else the newest (`own_signin`: `state`, `at`, `attempt`, never
 a profile name). `profile_labels(numbers, mine)` and `retired_labels(retired, numbers, mine)` apply
 the `yours` rule to a sprint's label as `pool_view` does to a row's, so every profile of a
@@ -143,7 +143,7 @@ organisation or
 proxy account id reaches a guest, and `spend` stays None: money is the owner's bill, and a spend
 per account or per project would show work on projects the colleague is not listed for.
 `picture_ids(view)` is the set of every picture id in the scoped view, found by walking every list
-stored under a key `pictures`: a picture read is answered to a guest only for an id this walk
+stored under a key `pictures` or `goal_pictures` (a sprint's goal pictures): a picture read is answered to a guest only for an id this walk
 finds in that guest's scoped view.
 
 `reading(access, name, hosts, forwarded_hosts, logins, forwarded, probes)` is what one guest-door request
@@ -262,6 +262,7 @@ from agent_tools.console.event_log import (
     LOGIN_MAX, SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET, Event, normal_login)
 from agent_tools.console.sprints import (
     NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)  # noqa: F401 -- `guest.is_look` is the view's predicate
+from agent_tools.console.inbox import NOT_READY_ELSEWHERE_TEXT
 from agent_tools.console.view import project_for, sprint_issue_numbers
 
 OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
@@ -274,7 +275,7 @@ OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
 PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
                              "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
-                             "prompted_sprints", "suite_time"})
+                             "issue_repos", "prompted_sprints", "suite_time"})
 SERVE_TIMEOUT_SECONDS = 15.0
 SERVE_STATES = ("off", "unreadable", "unchecked", "not_proxying", "serving")
 DOOR_WIDER = "door_wider"
@@ -674,6 +675,7 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
     keep("movement", lambda key, _: key in projects)
     keep("owner_notices", lambda key, _: key in projects)
     keep("issue_titles", lambda key, _: key in projects)
+    keep("issue_repos", lambda key, _: key in projects)
     keep("suite_time", lambda key, _: key in projects)
     keep("sprints", lambda _, value: value.project_id in projects)
     keep("pending", lambda _, value: value.project_id in projects)
@@ -693,6 +695,8 @@ POOL_MEMBERS = ("state", "tight", "all_out", "resumes_at", "no_reading", "accoun
 NUMBERS_FILE = "account-numbers.json"
 STOP_FAILED_TEXT = "could not stop the manager; trying again"
 MANAGER_REASON_TEXT = "the owner has the details"
+NOT_READY_ELSEWHERE_GUEST_TEXT = "Not ready yet; an issue of another repository comes first."
+ELSEWHERE_HIDDEN = "another repository"
 UNSTOPPED_TEXT = "The manager of a dropped sprint could not be stopped; trying again"
 
 
@@ -881,6 +885,15 @@ def write_numbers(path: Path, numbers: Mapping[str, int],
         raise
 
 
+def _hidden_elsewhere(reason: Mapping) -> dict:
+    """A coming-up `not_ready` with the names of the other repositories' blockers hidden: the card stays not ready."""
+    named = reason["elsewhere"]
+    text = reason.get("text")
+    if text == NOT_READY_ELSEWHERE_TEXT.format(blocker=named[0]):
+        text = NOT_READY_ELSEWHERE_GUEST_TEXT
+    return {**reason, "text": text, "elsewhere": [ELSEWHERE_HIDDEN] * len(named)}
+
+
 def scrub(view: Mapping, pool: Mapping | None = None,
           sprint_accounts: Mapping[str, str] | None = None,
           own_signin: Mapping | None = None) -> dict:
@@ -897,6 +910,11 @@ def scrub(view: Mapping, pool: Mapping | None = None,
                     result["manager_text"] = STALLED_TEXT
             if node.get("type") == "inbox_item" and node.get("reason") == "manager":
                 result["last_reason"] = MANAGER_REASON_TEXT
+            reason = node.get("not_ready")
+            if isinstance(reason, Mapping) and reason.get("elsewhere"):
+                result["not_ready"] = _hidden_elsewhere(reason)
+            if isinstance(node.get("blocked_elsewhere"), list):
+                result["blocked_elsewhere"] = [ELSEWHERE_HIDDEN] * len(node["blocked_elsewhere"])
             return result
         if isinstance(node, list):
             return [labelled(member) for member in node]
@@ -966,7 +984,7 @@ def picture_ids(view: object) -> frozenset[str]:
                 if isinstance(identifier, str):
                     found.add(identifier)
             for key, member in node.items():
-                if key == "pictures" and isinstance(member, list):
+                if key in ("pictures", "goal_pictures") and isinstance(member, list):
                     for picture in member:
                         walk(picture, True)
                 else:

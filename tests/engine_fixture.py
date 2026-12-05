@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
@@ -69,18 +70,34 @@ SCREENSHOTS = {
 SCREENSHOT_OUTPUT = "shots"
 # The stub test-proof commands a fixture may declare (`tests=`): run as `python -c <source> <base> <test paths...>`, each
 # writes `out/results.json` in the common form: `declared` passes every test it is given, `dependent` passes them only
-# while `fixture/farewell.py` (the stub implementer's change) exists.
+# while `fixture/farewell.py` (the stub implementer's change) exists, `untouched` passes two cases of each path it is
+# given, both marked `"untouched": true` (tests the change neither adds nor edits).
 TESTS = {
     "declared": ("import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
                  "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
                  "[{'name': name, 'passed': True, 'seconds': 0.1} for name in sys.argv[2:]]}))\n"),
 }
+TESTS["untouched"] = (
+    "import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
+    "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
+    "[{'name': f'{name}::{case}', 'passed': True, 'seconds': 0.1, 'untouched': True} "
+    "for name in sys.argv[2:] for case in ('check_guard_one', 'check_guard_two')]}))\n")
 TESTS["dependent"] = (
     "import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
     "alive = pathlib.Path('fixture/farewell.py').exists()  # the change's non-test file\n"
     "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
     "[{'name': name, 'passed': alive, 'seconds': 0.1} for name in sys.argv[2:]]}))\n")
 TESTS_PATHS = ["checks/check_*.py"]
+
+
+def narrowed_subprocess(popen) -> types.ModuleType:
+    """A module named `subprocess` that is a copy of the real one with `Popen` replaced by `popen`.
+
+    A test patches it onto one launcher (`mock.patch.object(<launcher>, "subprocess", narrowed_subprocess(popen))`), so
+    only that launcher's spawn is faked and `engine_stop`'s process-table walk keeps the real `subprocess`."""
+    narrowed = types.ModuleType("subprocess")
+    narrowed.__dict__.update({**vars(subprocess), "Popen": popen})
+    return narrowed
 
 
 class FixtureProject:

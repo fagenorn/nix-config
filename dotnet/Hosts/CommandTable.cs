@@ -9,21 +9,33 @@ namespace AgentTools.Hosts;
 public static class CommandTable
 {
     // Commands whose tokens after the name reach their handler unparsed: no System.CommandLine help or @ files.
-    private static readonly IReadOnlyDictionary<string, Func<IReadOnlyList<string>, TextWriter, IGh, ILoggerFactory, CancellationToken, Task<int>>> Verbatim =
-        new Dictionary<string, Func<IReadOnlyList<string>, TextWriter, IGh, ILoggerFactory, CancellationToken, Task<int>>>(StringComparer.Ordinal)
+    private static readonly IReadOnlyDictionary<string, Func<IReadOnlyList<string>, TextWriter, IGh, ILoggerFactory, Func<string, string?>, CancellationToken, Task<int>>> Verbatim =
+        new Dictionary<string, Func<IReadOnlyList<string>, TextWriter, IGh, ILoggerFactory, Func<string, string?>, CancellationToken, Task<int>>>(StringComparer.Ordinal)
         {
-            ["forge-issue"] = (rest, output, gh, loggers, cancellationToken) =>
+            ["forge-issue"] = (rest, output, gh, loggers, _, cancellationToken) =>
                 new ForgeIssueCommand(
                     new ForgeIssue(new Forge(gh, loggers.CreateLogger<Forge>()), loggers.CreateLogger<ForgeIssue>()),
                     loggers.CreateLogger<ForgeIssueCommand>()).RunAsync(rest, output, cancellationToken),
-            ["forge-claim"] = (rest, output, gh, loggers, cancellationToken) =>
+            ["forge-claim"] = (rest, output, gh, loggers, environment, cancellationToken) =>
             {
+                // One clock for the land lock and the command's retry backoffs: under replay both advance it without waiting.
+                var clock = new LandClock(environment);
                 var forge = new Forge(gh, loggers.CreateLogger<Forge>());
+                var runner = new ProcessRunner(loggers.CreateLogger<ProcessRunner>());
                 return new ForgeClaimCommand(
                     new ForgeClaim(forge, new ClaimHost()),
                     loggers.CreateLogger<ForgeClaimCommand>(),
-                    land: new ForgeLand(forge, null, new LandProcesses(Environment.GetEnvironmentVariable))).RunAsync(rest, output, cancellationToken);
+                    clock.SleepAsync,
+                    new ForgeLand(forge, clock, new LandProcesses(
+                        environment,
+                        LandOwner.PsOnPath(runner),
+                        arguments => runner.StartDetached(arguments, "/dev/null", new Dictionary<string, string>()),
+                        new HostSystem().Probe))).RunAsync(rest, output, cancellationToken);
             },
+            ["owner-actions"] = (rest, output, gh, loggers, _, cancellationToken) =>
+                new OwnerActionsCommand(
+                    new Forge(gh, loggers.CreateLogger<Forge>()),
+                    new DetachedRefreshStarter(new ProcessRunner(loggers.CreateLogger<ProcessRunner>()))).RunAsync(rest, output, Console.Error, cancellationToken),
         };
 
     public static IReadOnlyList<string> Ids { get; } = Build(TextWriter.Null)
@@ -38,11 +50,12 @@ public static class CommandTable
         TextWriter output,
         IGh gh,
         ILoggerFactory loggers,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, string?>? environment = null)
     {
         if (args.Count > 0 && Verbatim.TryGetValue(args[0], out var handler))
         {
-            return await handler([.. args.Skip(1)], output, gh, loggers, cancellationToken);
+            return await handler([.. args.Skip(1)], output, gh, loggers, environment ?? Environment.GetEnvironmentVariable, cancellationToken);
         }
 
         return await Build(output).Parse([.. args]).InvokeAsync(cancellationToken: cancellationToken);

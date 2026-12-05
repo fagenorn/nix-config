@@ -92,8 +92,23 @@ public sealed partial class ForgeLand
         }
     }
 
+    /// <summary><c>forget</c>: deletes the return registrations and free times of <c>--pr</c> and nothing else, once. The free time goes
+    /// first and the registrations are read after it, so a beat a keeper wrote in between is deleted too (the Python's <c>_forget</c>).</summary>
+    private async Task<LandOutcome> ForgetAsync(LandRequest request, CancellationToken cancellationToken)
+    {
+        var pr = request.Pr!.Value;
+        var node = await ForgeMarkers.RepoNodeIdAsync(forge, request.Repo, cancellationToken);
+        var (_, freed) = await ReadReturnsAsync(request.Repo, request.Branch, cancellationToken);
+        var left = (await DropLeasesAsync(request.Repo, _ => Task.FromResult(node), freed.Where(time => time.Pr == pr), cancellationToken)).ToList();
+        var (registrations, _) = await ReadReturnsAsync(request.Repo, request.Branch, cancellationToken);
+        left.AddRange(await DropLeasesAsync(request.Repo, _ => Task.FromResult(node), registrations.Where(lease => lease.Pr == pr), cancellationToken));
+        return left.Count > 0
+            ? throw new ForgeError("gh_failed", $"{left[0].Ref} was not deleted")
+            : new(new LandResult(request.Action, request.Repo, request.Branch, request.ShaShown, "forgotten", Pr: pr), ForgeClaimExit.Ok);
+    }
+
     // `land keep` for the place, owned as `processes` names; null when nothing started (the registration lapses after LEASE_LAPSE).
-    private int? StartKeeper(LandRequest request, Place place)
+    private async Task<int?> StartKeeperAsync(LandRequest request, Place place, CancellationToken cancellationToken)
     {
         IReadOnlyList<string> argv =
         [
@@ -103,7 +118,7 @@ public sealed partial class ForgeLand
         ];
         try
         {
-            return processes?.StartKeeper(argv);
+            return processes is null ? null : await processes.StartKeeperAsync(argv, request.FromStep, cancellationToken);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

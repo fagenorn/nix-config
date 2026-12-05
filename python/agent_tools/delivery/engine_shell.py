@@ -52,7 +52,8 @@ children's. Before each launch, the resumes included, the host's settings are re
 is gone is a `Fault`. A session ended by a bound is graded `out-of-bounds` before any fault is considered: the bounds
 are a turn or spend cap (`engine_session.CAP_SUBTYPES`) and the wall bound, the engine's own clock per role
 (`engine_session.bounds`), past which `engine_session.launch` ends the session's group. Its stored result names the
-bound (`wall-time` for the wall bound), its measurements are recorded, and the engine never resumes or retries the step.
+bound (`wall-time` for the wall bound) and, when its transcript records a tool call, `doing`, the last one
+(`session_spend.doing`); its measurements are recorded, and the engine never resumes or retries the step.
 
 A command step runs within its command's wall bound (`CommandTable.wall_seconds`), counted from the spawn: past it the
 step's group is killed, its stored result is `{"bound": "wall-time"}` and it is graded `out-of-bounds`. A command's
@@ -153,11 +154,7 @@ continue (`from` the `engine_reloading` event's fingerprint, `to` this process's
 A root run that ends at a stop of need `owner-decision` parks its claim (`engine_runs.park_claim`: `forge-claim park`, so a
 fresh run of the same host and sprint is handed it); a failed park is logged and never changes the stop. A `forge-claim acquire`
 step whose result reports a handover (`takeover.reason`) appends `claim_handover {claim, holder}` to the run walking it.
-
-The leftover rule comes after the procedure rule and before every other rule, for a continued and a superseded run: the
-process group of the run's last `process_started` whose visit stored no result is ended (`engine_stop.end_leftover`)
-when its pid is alive with the recorded start time (`same_process`), before any visit is graded and before anything is
-appended, so no session of the interrupted engine runs beside the new one. A process that does not match is left alone.
+The leftover rule, the start sweep and the process events a step leaves: see `engine_process_events`.
 
 A stop that declares `round` is continued by the engine itself, in the same walk: `engine_rounds` records the round and
 rewinds to the stop's `reenter` step, and the walk replays with the ledger inputs `answers` and `rounds` that it derives
@@ -216,9 +213,10 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from agent_tools.delivery import (
-    brief_evidence, cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
-    engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs, engine_session, engine_slots,
-    engine_stop, engine_migrate, host_admission, procedure_terms, rule_reader, session_spend, stacked_branch,
+    brief_evidence, cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
+    engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
+    engine_session, engine_slots, engine_stop, engine_strays, engine_migrate, host_admission, procedure_terms,
+    rule_reader, session_spend, stacked_branch,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -485,6 +483,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 os.close(old)
 
     checked = None
+    engine_strays.sweep(engine_ledger.runs_root(), _now)  # the strays of every run whose lock is free are ended
     try:
         root = engine_ledger.runs_root()
         if (not os.path.lexists(creation_lock_path(root, issue))
@@ -699,7 +698,7 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     action = engine_core.replay(procedure, inputs, events).action
     if isinstance(action, engine_core.Done):
         return
-    if isinstance(action, engine_core.Stop) and [e["event"] for e in ledger if e["event"] not in ("procedure_migrated", "procedure_reentered")][-1:] != ["stop_reached"]:
+    if isinstance(action, engine_core.Stop) and (engine_ledger.last_decisive(ledger) or {}).get("event") != "stop_reached":
         return  # the owner never saw this stop: the walk reports it before anything is re-entered
     point = engine_core.reentry(procedure, inputs, events, read_head(table.root))
 
@@ -1027,7 +1026,7 @@ def request_stop(run_dir: Path) -> dict | None:
         if holder is None:
             return None
         events = engine_ledger.replay(run_dir / "events.jsonl")
-        last = events[-1] if events else {}
+        last = engine_ledger.last_decisive(events) or {}
         if last.get("event") == "run_done" or (
                 last.get("event") == "stop_reached" and last["stop"] != procedure_terms.ENGINE_UPDATED):
             return None
@@ -1125,24 +1124,23 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
         engine_ledger.append_event(run_dir, {"event": "wait_started", "at": _now(),
                                              "wait": wait, "until": None})
 
-    def started(pid: int) -> None:
-        engine_ledger.append_event(run_dir, {"event": "process_started", "at": _now(),
-                                             "step": name, "visit": visit, "pid": pid,
-                                             "started": _now()})
+    def run(command: str, subcommand: str | None, timeout: float) -> engine_commands.Ran:
+        with engine_process_events.recording(run_dir, name, visit, _now):
+            ran = engine_commands.run(table, command, subcommand, action.args, guard=_guard(), model=action.model,
+                                      on_start=lambda pid: engine_process_events.started(run_dir, name, visit, pid, _now),
+                                      timeout=timeout, stop=stop)
+        engine_process_events.command_ended(run_dir, name, visit, ran, _now)
+        return ran
 
     before = read_head(table.root) if step["holds"] == "head" else None
     ran = None
     if action.recheck:
         check = step["check"]
-        ran = engine_commands.run(table, check["command"], check.get("subcommand"), action.args,
-                                  guard=_guard(), on_start=started, model=action.model,
-                                  timeout=table.wall_seconds(check["command"]), stop=stop)
+        ran = run(check["command"], check.get("subcommand"), table.wall_seconds(check["command"]))
         if ran.outcome == ABSENT and not ran.timed_out:
             ran = None
     if ran is None:
-        ran = engine_commands.run(table, action.command, action.subcommand, action.args,
-                                  guard=_guard(), on_start=started, model=action.model,
-                                  timeout=table.wall_seconds(action.command), stop=stop)
+        ran = run(action.command, action.subcommand, table.wall_seconds(action.command))
     if wait:
         engine_ledger.append_event(run_dir, {"event": "wait_ended", "at": _now(), "wait": wait})
     after = read_head(table.root) if step["holds"] == "head" else None
@@ -1445,7 +1443,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
                 "account": os.environ.get("CLAUDE_ACCOUNT") or "console"})
         launched, reading, stopped, no_reply = _launch_until_answered(
             run_dir, session_dir, (name, visit, session), prompt, (role, schema, system), scope.stop,
-            defer=member, resumed=resumed, answered=answered)
+            defer=member, resumed=resumed, answered=answered, worktree=w is not None)
     if stopped is not None:
         return stopped
     wall = (launched.wall_seconds if launched.timed_out or reading.wall_seconds is None
@@ -1459,7 +1457,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
 
     bound = engine_session.WALL_TIME if launched.timed_out else engine_session.CAP_SUBTYPES.get(reading.subtype)
     if bound is not None:
-        store({"bound": bound, **cut_save.record(step, w and session_dir, (name, visit, bound, run_dir.name), Fault)}, procedure_terms.OUT_OF_BOUNDS)
+        store({"bound": bound, **session_spend.doing(session), **cut_save.record(step, w and session_dir, (name, visit, bound, run_dir.name), Fault)}, procedure_terms.OUT_OF_BOUNDS)
         _graded(run_dir, step, visit, procedure_terms.OUT_OF_BOUNDS, bound=True, member=member)
         return None
     if no_reply:
@@ -1491,6 +1489,7 @@ def _launch_until_answered(
         run_dir: Path, session_dir: Callable[[], str], visit_of: tuple[str, int, str], prompt: str,
         launch_of: tuple[engine_session.Role, Mapping, Path], stop: Callable[[], bool],
         defer: bool = False, resumed: engine_resume.Resumed | None = None, answered: bool = False,
+        worktree: bool = False,  # the step names one: each process_started records the session's directory as cwd
 ) -> tuple[engine_session.Launched, engine_session.Reading, tuple[int, dict] | None, bool]:
     """Launch the session, again with `--resume` after a usage limit, a first API error (once, after
     `API_RETRY_SECONDS`), a first miss (`REASK_PROMPT`) or a first denial (`denial_prompt`), once each; return the
@@ -1537,8 +1536,8 @@ def _launch_until_answered(
 
         def on_start(pid: int) -> None:
             started.append(pid)
-            event("process_started", step=name, visit=visit, pid=pid, started=_now(),
-                  **({"answered": True} if answered and attempt == 1 else {}))  # the first spawn delivers the brief
+            engine_process_events.started(run_dir, name, visit, pid, _now, answered=answered and attempt == 1,
+                                          cwd=root if worktree else None)  # the first spawn delivers the brief
 
         root = session_dir()  # the directory is validated before each launch, a resume included
         guard = _guard(root)
@@ -1552,12 +1551,14 @@ def _launch_until_answered(
             env = {**os.environ, engine_session.ANSWER_ENV: str(answer_path)}
             if released:
                 env.pop("CLAUDE_ACCOUNT", None)
-            launched = engine_session.launch(
-                engine_session.launch_argv(role, schema, session, system,
-                                      resume=attempt > 1 and (resumed is None or resumed.resume
-                                                              or attempt > resumed.attempt)),
-                root, text, on_start=on_start, env=env,
-                timeout=engine_session.bounds(role.name).wall_seconds, stop=stop)
+            with engine_process_events.recording(run_dir, name, visit, _now):
+                launched = engine_session.launch(
+                    engine_session.launch_argv(role, schema, session, system,
+                                          resume=attempt > 1 and (resumed is None or resumed.resume
+                                                                  or attempt > resumed.attempt)),
+                    root, text, on_start=on_start, env=env,
+                    timeout=engine_session.bounds(role.name).wall_seconds, stop=stop)
+            engine_process_events.session_ended(run_dir, name, visit, launched, root, worktree, _now)
             answer = engine_session.read_answer(answer_path)
         reading = engine_session.read_result(launched.stdout)
         if answer.all_out and launched.exit_code == engine_session.ALL_OUT_EXIT:

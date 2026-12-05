@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from agent_tools.claims import issue_body
 from agent_tools.delivery import agnostic_lint, codex_review_effort
 from agent_tools.project_contract import agent_platform
 from agent_tools.skill_lint import working_tree
@@ -1710,6 +1711,29 @@ class AcceptancePlanningRulesTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, r8)
 
+    def test_r10_a_hold_needs_one_of_two_reasons(self):
+        """#2272: R10 names the two allowed after-merge reasons and the three refusals;
+        R3 limits an after-merge `human` check to a named outside person and R4 requires
+        the gathering command of an `evidence` criterion."""
+        text = normalized(ACCEPTANCE_RULES.read_text(encoding="utf-8"))
+        rules = text[text.index("## Rules"):text.index("## Verify block fields")]
+        self.assertIn("- **R10. A hold needs one of two reasons.**", rules)
+        r10 = rules[rules.index("**R10."):]
+        for needle in ("production, money or a customer", "a number with a threshold",
+                       "a deploy, an activation or elapsed time",
+                       "an owner confirming internal tooling",
+                       "a host file, setting or version", "`code` test", "run before merge",
+                       "after-merge `human` check", "named person outside the delivery",
+                       "over the next N changes", "the runner alone judges"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, r10)
+        r3 = rules[rules.index("**R3."):rules.index("**R4.")]
+        self.assertIn("named person outside the delivery", r3)
+        r4 = rules[rules.index("**R4."):rules.index("**R5.")]
+        for needle in ("gathering command", "accepts numbers put in front of them"):
+            with self.subTest(r4=needle):
+                self.assertIn(needle, r4)
+
     def test_an_unattended_command_check_must_be_a_verification_command(self):
         """#633 COR-001: the runner runs only a command that is a member of
         `workflow.verification` and leaves any other pending as `command_not_verification`,
@@ -1726,6 +1750,31 @@ class AcceptancePlanningRulesTest(unittest.TestCase):
                      ToIssuesCriterionLineContractsTest.TO_ISSUES):
             with self.subTest(skill=path.parent.name):
                 self.assertIn(ACCEPTANCE_RULES_POINTER, normalized(path.read_text(encoding="utf-8")))
+
+
+class HeldCriterionRuleTest(unittest.TestCase):
+    """#2272: to-issues and writing-plans each state the after-merge hold rule in one sentence and link R10."""
+
+    SKILLS = {"to-issues": REPO_ROOT / "home/common/agent-skills/skills/to-issues/SKILL.md",
+              "writing-plans": WRITING_PLANS}
+
+    def test_both_skills_carry_the_rule_and_name_the_standard(self):
+        for name, path in self.SKILLS.items():
+            with self.subTest(skill=name):
+                sentences = re.split(r"(?<=\.)\s+", normalized(path.read_text(encoding="utf-8")))
+                rule = [sentence for sentence in sentences
+                        if all(word in sentence for word in ("production", "money", "customer", "threshold"))]
+                self.assertEqual(len(rule), 1)
+                self.assertIn(ACCEPTANCE_RULES_POINTER, rule[0])
+                self.assertIn("R10", rule[0])
+                self.assertIn("after merge", rule[0])
+        text = self.SKILLS["to-issues"].read_text(encoding="utf-8")
+        template = text[text.index("<issue-template>"):text.index("</issue-template>")]
+        line = next(row for row in template.splitlines() if row.startswith("- [ ] [evidence]"))
+        self.assertIn("command: <id>", line)
+        # filled in, the command is an id: the threshold and expiry carry labels that end it
+        filled = line.replace("<id>", "lint").replace("<threshold>", "under 300 ms").replace("<expiry>", "7 days")
+        self.assertEqual(issue_body.command_clause(filled), issue_body.CommandClause("lint", "id"))
 
 
 class AcceptanceMapEvalGradingTest(unittest.TestCase):

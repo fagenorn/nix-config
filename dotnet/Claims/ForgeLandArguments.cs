@@ -9,14 +9,12 @@ namespace AgentTools.Claims;
 public sealed record LandParsed(LandRequest Request) : ParsedArguments;
 
 /// <summary>
-/// <c>forge-claim land</c>'s command line, as Python 3.13's argparse read it: the nested subparser of the six actions with
+/// <c>forge-claim land</c>'s command line, as Python 3.13's argparse read it: the nested subparser of the seven actions with
 /// its store_true flags, hidden options, error texts and order of checks. Pure: it returns every refusal as a value.
 /// </summary>
 internal static class ForgeLandArguments
 {
     private const string ShaRegex = "[0-9a-f]{40}";
-
-    private static readonly string[] Actions = ["acquire", "release", "status", "refresh", "hold", "keep"];
 
     private static readonly Option Help = new(["-h", "--help"], "help");
     private static readonly Option Repo = new(["--repo"], "repo", Required: true);
@@ -34,18 +32,22 @@ internal static class ForgeLandArguments
     private static readonly Option Pr = new(["--pr"], "pr", Required: true);
     private static readonly Option Owner = new(["--owner"], "owner");
     private static readonly Option OwnerStart = new(["--owner-start"], "owner_start");
+    private static readonly Option Bound = new(["--bound"], "bound");
+    private static readonly Option Tries = new(["--tries"], "tries");
+    private static readonly Option FromStep = new(["--from-step"], "from_step");
 
     // The store_true options: argparse gives them no value, so an explicit `--wait=x` is refused.
-    private static readonly HashSet<string> Flags = ["wait", "release", "follow_head", "lease", "keep_place", "detach"];
+    private static readonly HashSet<string> Flags = ["wait", "release", "follow_head", "lease", "keep_place", "detach", "from_step"];
 
     private static readonly Dictionary<string, (Option[] Options, string Help)> Subcommands = new()
     {
-        ["acquire"] = ([Help, Repo, Branch, Sha, Wait, Release, FollowHead, Lease], ForgeLandHelp.Acquire),
-        ["release"] = ([Help, Repo, Branch, Sha, KeepPlace, Since], ForgeLandHelp.Release),
+        ["acquire"] = ([Help, Repo, Branch, Sha, Wait, Release, FollowHead, Lease, Bound, Tries], ForgeLandHelp.Acquire),
+        ["release"] = ([Help, Repo, Branch, Sha, Tries, KeepPlace, Since, FromStep], ForgeLandHelp.Release),
         ["status"] = ([Help, Repo, Branch, Sha], ForgeLandHelp.Status),
         ["refresh"] = ([Help, Repo, Branch, Sha], ForgeLandHelp.Refresh),
         ["hold"] = ([Help, Repo, Branch, Sha, Seconds, Detach, Owner, OwnerStart], ForgeLandHelp.Hold),
         ["keep"] = ([Help, Repo, Branch, Sha, Pr, KeepSince, Seconds, Owner, OwnerStart], ForgeLandHelp.Keep),
+        ["forget"] = ([Help, Repo, Branch, Pr], ForgeLandHelp.Forget),
     };
 
     private static readonly Dictionary<string, (Regex Pattern, string Source)> Patterns = new()
@@ -54,6 +56,9 @@ internal static class ForgeLandArguments
         ["branch"] = (Whole(ForgeClaimArguments.BranchRegex), ForgeClaimArguments.BranchRegex),
         ["sha"] = (Whole(ShaRegex), ShaRegex),
     };
+
+    /// <summary>Whether <paramref name="name"/> is an action the parser takes.</summary>
+    internal static bool IsAction(string name) => Subcommands.ContainsKey(name);
 
     private static readonly Regex Digits = new(@"\A[0-9]+\z", RegexOptions.CultureInvariant);
 
@@ -100,9 +105,9 @@ internal static class ForgeLandArguments
             throw Refuse("the following arguments are required: action");
         }
 
-        if (!Actions.Contains(action))
+        if (!IsAction(action))
         {
-            throw Refuse($"argument action: invalid choice: {PythonRepr.Of(action)} (choose from {string.Join(", ", Actions)})");
+            throw Refuse($"argument action: invalid choice: {PythonRepr.Of(action)} (choose from {string.Join(", ", Subcommands.Keys)})");
         }
 
         var (options, help) = Subcommands[action];
@@ -207,6 +212,10 @@ internal static class ForgeLandArguments
                 }
 
                 return value;
+            case "bound":
+                return Ranged(value, name, 0, ForgeLand.Bound);
+            case "tries":
+                return Ranged(value, name, 1, ForgeClaimCommand.Tries);
             case "owner":
                 if (ParseInt(value) is not { } owner)
                 {
@@ -222,6 +231,22 @@ internal static class ForgeLandArguments
 
                 return value;
         }
+    }
+
+    // `_ranged(low, high, what)`: `re.fullmatch("[0-9]+", value)`, then int() (refused beyond 4300 digits, as the type function `parse`), in range.
+    private static string Ranged(string value, string name, int low, double high)
+    {
+        if (Digits.IsMatch(value))
+        {
+            TooLong(value, name, "parse");
+        }
+
+        if (!Digits.IsMatch(value) || BigInteger.Parse(value, CultureInfo.InvariantCulture) < low || BigInteger.Parse(value, CultureInfo.InvariantCulture) > (BigInteger)high)
+        {
+            throw Refuse($"argument {name}: {name[2..]} {PythonRepr.Of(value)} is not an integer from {low} to {high.ToString(CultureInfo.InvariantCulture)}");
+        }
+
+        return value;
     }
 
     // Python's int(str): surrounding whitespace, an optional sign, decimal digits (any script) with single underscores
@@ -281,7 +306,7 @@ internal static class ForgeLandArguments
     private static LandRequest Request(string action, Dictionary<string, string> values, HashSet<string> flags)
     {
         BigInteger? Number(string key) => values.TryGetValue(key, out var text) ? BigInteger.Parse(text, CultureInfo.InvariantCulture) : null;
-        return new LandRequest(action, values["repo"], values["branch"], values["sha"])
+        return new LandRequest(action, values["repo"], values["branch"], values.GetValueOrDefault("sha", ""))
         {
             Wait = flags.Contains("wait"),
             Release = flags.Contains("release"),
@@ -294,6 +319,9 @@ internal static class ForgeLandArguments
             Detach = flags.Contains("detach"),
             Owner = Number("owner"),
             OwnerStart = values.GetValueOrDefault("owner_start"),
+            Bound = Number("bound"),
+            Tries = Number("tries"),
+            FromStep = flags.Contains("from_step"),
         };
     }
 }

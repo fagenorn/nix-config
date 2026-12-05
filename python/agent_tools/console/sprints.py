@@ -44,13 +44,21 @@ propagates. The secret appears in no row, view, stream frame, answer or stderr l
 
 The goal is the sent text with `str.strip()` applied (`checked_goal`). The refusals, in the order the
 service applies them: `UNREGISTERED` (the service's check, not made here), `EMPTY` after stripping,
-`TOO_LONG` over `MAX_GOAL_CHARS` code points after stripping. The stored goal is the stripped text.
-`Refused` carries the one-line reason as `str(error)`.
+`TOO_LONG` over `MAX_GOAL_CHARS` code points after stripping, then `GOAL_HOLDS_PICTURES_HEADER` for a goal
+holding the manager's pictures header line (`manager.holds_pictures_header`). The stored goal is the stripped text.
+`Refused` carries the one-line reason as `str(error)`. The service refuses a goal's pictures after these, in the
+order its `state_goal` docstring gives.
 
-`parse_goal(body)` reads the body of the goal write and returns `(project_id, goal)`; the goal may
-be empty so the service can give the plain reason:
+`parse_goal(body)` reads the body of the goal write and returns `(project_id, goal, pictures)`; the goal may
+be empty so the service can give the plain reason. The keys are `project_id` and `goal`, and
+optionally `pictures`: a list of strings, each decoded with strict base64 (`validate=True`) into the
+bytes returned, in order, as a tuple (empty without the key; at most `MAX_PICTURES + 1` are decoded, the extra one
+being how the service sees a list over the limit); anything else is a `ValueError`:
 
-    {"project_id": "<project id>", "goal": "<text>"}
+    {"project_id": "<project id>", "goal": "<text>", "pictures"?: ["<base64>", ...]}
+
+A goal's pictures are kept as `goal.stated`'s `pictures` list of ids; the fold reads its members that fully
+match `PICTURE_ID`, in order, into `SprintState.goal_pictures`, and adds them to `SprintState.pictures`.
 
 `parse_withdraw(body)` reads the body of the withdraw write and returns `(project_id, sprint_id)`:
 
@@ -706,6 +714,8 @@ yet proven` and `, <dropped> dropped` for each non-zero count. The new texts are
 The module reads no clock and no environment; only the secret helpers touch the filesystem.
 """
 
+import base64
+import binascii
 import fnmatch
 import json
 import math
@@ -862,6 +872,10 @@ SPRINT_ID = re.compile(r"[0-9a-f]{16}")
 UNREGISTERED = "this project is not registered"
 EMPTY = "write the goal first"
 TOO_LONG = "a goal is at most 2000 characters"
+GOAL_HOLDS_PICTURES_HEADER = "a goal cannot hold the line that marks its pictures"
+GOAL_TOO_MANY_PICTURES = f"a goal has at most {MAX_PICTURES} pictures"
+GOAL_PICTURE_BIG = "picture {m} is over 2 MiB"
+GOAL_PICTURE_BAD = "picture {m}: {reason}"
 NOT_OPEN = "this sprint is not open"
 SECRET_REFUSED = "secret refused"
 MISSING_PART = "the brief has no {part}"
@@ -1264,6 +1278,7 @@ class SprintState:
     idle_nudged_at: str | None = None
     no_progress_at: str | None = None
     pictures: frozenset[str] = frozenset()
+    goal_pictures: tuple[str, ...] = ()
     notices: tuple[Notice, ...] = ()
     permission: Permission | None = None
     started_by: str | None = None
@@ -1287,7 +1302,10 @@ def _decoded(body: bytes) -> object:
 
 
 def _object(body: bytes, keys: set[str], project: bool = True) -> dict:
-    value = _decoded(body)
+    return _shaped(_decoded(body), keys, project)
+
+
+def _shaped(value: object, keys: set[str], project: bool = True) -> dict:
     if not isinstance(value, dict) or set(value) != keys:
         raise ValueError(f"the body must be an object of {', '.join(sorted(keys))}")
     if project:
@@ -1309,11 +1327,25 @@ def _version(value: object) -> int:
     return value
 
 
-def parse_goal(body: bytes) -> tuple[str, str]:
-    value = _object(body, {"project_id", "goal"})
+def parse_goal(body: bytes) -> tuple[str, str, tuple[bytes, ...]]:
+    decoded = _decoded(body)
+    with_pictures = isinstance(decoded, dict) and "pictures" in decoded
+    value = _shaped(decoded, {"project_id", "goal"} | ({"pictures"} if with_pictures else set()))
     if not isinstance(value["goal"], str):
         raise ValueError("goal must be a string")
-    return value["project_id"], value["goal"]
+    pictures: list[bytes] = []
+    if with_pictures:
+        if not isinstance(value["pictures"], list):
+            raise ValueError("pictures must be a list")
+        if not all(isinstance(item, str) for item in value["pictures"]):
+            raise ValueError("each picture must be a base64 string")
+        # Only one picture past the limit is decoded: it is how the service sees the excess and refuses it.
+        for item in value["pictures"][:MAX_PICTURES + 1]:
+            try:
+                pictures.append(base64.b64decode(item, validate=True))
+            except (binascii.Error, ValueError) as error:
+                raise ValueError("each picture must be base64") from error
+    return value["project_id"], value["goal"], tuple(pictures)
 
 
 def parse_withdraw(body: bytes) -> tuple[str, str]:
@@ -3118,8 +3150,12 @@ def sprint_states(events: Iterable[Event],
         if event.kind == GOAL_STATED:
             goal = event.payload.get("goal")
             if event.project is not None and isinstance(goal, str):
+                listed = event.payload.get("pictures")
+                ids = tuple(p for p in listed if isinstance(p, str) and PICTURE_ID.fullmatch(p)) \
+                    if isinstance(listed, list) else ()
                 folded[sprint_id] = SprintState(sprint_id, event.project, goal, event.seq,
-                                                event.at, started_by=actor_of(event.payload))
+                                                event.at, started_by=actor_of(event.payload),
+                                                pictures=frozenset(ids), goal_pictures=ids)
         elif event.kind == GOAL_WITHDRAWN:
             folded.pop(sprint_id, None)
         elif event.kind in (BRIEF_SENT, BRIEF_APPROVED, BRIEF_REPLIED) and sprint_id in folded:

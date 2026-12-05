@@ -19,12 +19,30 @@ public sealed partial class ForgeLand
     /// <summary>A lease whose since or beat is this far ahead of the forge's clock is not trusted (<c>QUEUE_SKEW</c>).</summary>
     public const int QueueSkew = 60;
 
+    /// <summary>The waiters' registrations of a branch live under <c>refs/agent-locks/land-wait/&lt;branch&gt;/</c> (D12).</summary>
+    public const string WaitPrefix = "refs/agent-locks/land-wait/";
+
+    /// <summary>A registration whose beat is this far behind the forge's clock is dead (<c>QUEUE_LIVE</c>, three polls and a margin).</summary>
+    public const int QueueLive = (3 * 120) + 30;
+
+    /// <summary>A registration is rewritten at most this often, in seconds (<c>QUEUE_REFRESH</c>, half a poll).</summary>
+    public const int QueueRefresh = 120 / 2;
+
     public static string LeasePrefixOf(string branch) => LeasePrefix + branch + "/";
 
+    public static string WaitPrefixOf(string branch) => WaitPrefix + branch + "/";
+
     /// <summary>D13: every lease of <paramref name="branch"/> in the forge, as it is named.</summary>
-    public async Task<IReadOnlyList<Waiter>> ReadLeasesAsync(string slug, string branch, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<Waiter>> ReadLeasesAsync(string slug, string branch, CancellationToken cancellationToken) =>
+        ReadNamedAsync(slug, LeasePrefixOf(branch), cancellationToken);
+
+    /// <summary>D12: every waiter's registration of <paramref name="branch"/> in the forge, as it is named.</summary>
+    internal Task<IReadOnlyList<Waiter>> ReadWaitersAsync(string slug, string branch, CancellationToken cancellationToken) =>
+        ReadNamedAsync(slug, WaitPrefixOf(branch), cancellationToken);
+
+    // The refs under `prefix` named <since>-<pr>-<beat>; any other name is left out.
+    private async Task<IReadOnlyList<Waiter>> ReadNamedAsync(string slug, string prefix, CancellationToken cancellationToken)
     {
-        var prefix = LeasePrefixOf(branch);
         var found = new List<Waiter>();
         foreach (var (reference, oid) in await ForgeMarkers.MatchingRefsAsync(forge, slug, prefix, cancellationToken))
         {
@@ -55,6 +73,16 @@ public sealed partial class ForgeLand
 
         return best;
     }
+
+    /// <summary>D13: the effective lease among the trusted ones at <paramref name="lockSha"/>, whichever pull request owns it, which is
+    /// the one <c>hold</c> renews, so a waiter and <c>hold</c> always read the same lease; null for none.</summary>
+    public static Waiter? LeaseAt(IEnumerable<Waiter> leases, string lockSha, BigInteger now) =>
+        Effective(Trusted(leases.Where(lease => lease.Oid == lockSha), now));
+
+    /// <summary>D13: <c>lapsed</c> when the lease's beat is more than <see cref="LeaseLapse"/> behind the forge's clock
+    /// <paramref name="now"/>, else <c>bound</c> when its since is <see cref="HoldBound"/> old, else null.</summary>
+    public static string? LeaseLate(Waiter lease, BigInteger now) =>
+        now - lease.Beat > LeaseLapse ? "lapsed" : now - lease.Since >= HoldBound ? "bound" : null;
 
     /// <summary>D13: deletes leases by compare-and-swap and returns those still there. An applied deletion reads nothing back;
     /// one that failed or raised is read back, and the lease is returned when its ref is there or the read fails. It never raises.</summary>

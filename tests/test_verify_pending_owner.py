@@ -481,7 +481,7 @@ class QuietFailureTest(OwnerBase):
     def test_on_expire_ask_posts_one_decision_and_close_rejects(self):
         later = check(run={"command": "check-later"}, on_expire="ask")
         self.hold(later, extra=self.due_long_ago(later))
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "not_yet")])
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
         decision, = self.prompts("verify-decision")
         self.assertEqual(decision.fields["on"], "expire")
         self.run_pass()
@@ -537,7 +537,7 @@ class ApprovalProgressTest(OwnerBase):
         self.run_pass()
         first, = self.prompts("verify-approve")
         self.tick(first.comment_id, "Run it")
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "not_yet")])
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
         self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])  # round 2, left unticked
         self.advance("2026-11-20T10:00:00Z")
         self.assertEqual(self.run_pass()[0], line(0, "AC1", "expired", "changed"))
@@ -737,7 +737,7 @@ class StaleTest(OwnerBase):
         later = check(run={"command": "check-later"})
         due = marker("verify-due", {"block": bkey(later), "check": "0", "host": "mbp"})
         self.held_since(self.OLD, later, extra=[stored_comment(11, due, at="2026-10-28T10:00:00Z")])
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "not_yet")])
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
         stale, = self.prompts("verify-stale-check")
         self.assertEqual((stale.fields["host"], stale.fields["cause"], stale.fields["last"]),
                          ("mbp", "unresolved", "2026-11-06"))
@@ -747,7 +747,7 @@ class StaleTest(OwnerBase):
         self.held_since(self.OLD, check(run={"command": "check-later"}))
         for day in ("2026-10-21", "2026-10-24", "2026-10-27"):
             self.advance(f"{day}T10:00:00Z")
-            self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "not_yet")])
+            self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
         self.assertEqual(self.prompts(), [])  # every pass took and deleted a lease: none moved the clock
         self.advance("2026-10-29T10:00:00Z")
         self.run_pass()

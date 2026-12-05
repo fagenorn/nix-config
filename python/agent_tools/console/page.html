@@ -186,15 +186,16 @@ summary { min-height: 24px; }
 .seg { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .abox .opts li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--sub0); }
 .opt .rec, .abox .opts li .rec { font-size: .75rem; font-weight: 600; color: var(--sub1); border: 1px solid var(--s2); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
-.goal-bar { position: relative; flex: 1 1 12rem; min-width: 12rem; max-width: 440px; }
+.goal-bar { position: relative; width: 100%; max-width: 720px; margin-inline: auto; margin-bottom: 24px; }
+.goal-bar[hidden] { display: none; }
 .goal-in { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 0 10px 0 12px; background: var(--mantle); border: 1px solid var(--s0); border-radius: 12px; transition: border-color .16s; }
 .goal-in:hover { border-color: var(--s1); }
 .goal-in:focus-within { border-color: var(--lav); }
-.goal-in .goal-text { flex: 1 1 auto; min-width: 0; height: 38px; padding: 7px 0; font: inherit; line-height: 22px; color: var(--text); background: none; resize: none; overflow: hidden; text-overflow: ellipsis; }
+.goal-in .goal-text { flex: 1 1 auto; min-width: 0; height: 82px; min-height: 82px; max-height: 234px; padding: 7px 0; font: inherit; line-height: 22px; color: var(--text); background: none; resize: none; overflow: hidden; text-overflow: ellipsis; }
 .goal-in .goal-text::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .goal-key { margin-top: 9px; }
 .goal-bar.open .goal-in { padding-bottom: 20px; background: var(--base); border-color: var(--lav); }
-.goal-bar.open .goal-text { height: 82px; overflow: auto; }
+.goal-bar.open .goal-text { overflow: auto; }
 .goal-box { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: min(600px, calc(100vw - 32px)); max-height: calc(100vh - 14rem); overflow-y: auto; padding: 12px; background: var(--base); border: 1px solid var(--lav); border-radius: 12px; box-shadow: 0 28px 48px -24px rgba(8, 9, 16, .9); }
 .goal-filter { min-width: 0; }
 .goal-filter, .reply-text { width: 100%; }
@@ -210,11 +211,16 @@ summary { min-height: 24px; }
 .goal-projects li { min-width: 0; max-width: 100%; }
 .goal-project { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .goal-status:empty { display: none; }
+.goal-pictures { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.goal-pictures:empty { display: none; }
+.goal-picture { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.goal-picture-img { display: block; max-width: 96px; max-height: 96px; object-fit: contain; border: 1px solid var(--hair); border-radius: 6px; }
 .goal-count { display: none; position: absolute; right: 12px; bottom: 4px; font-size: .75rem; line-height: 14px; color: var(--ov2); font-variant-numeric: tabular-nums; pointer-events: none; }
 .goal-bar.open .goal-count { display: block; }
 .goal-count.over { color: var(--red); font-weight: 600; }
 .goal-act { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .goal-hint { font-size: .8125rem; color: var(--sub0); }
+.turn-count { margin: 12px 0 0; color: var(--sub0); }
 .sprint-blocks { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .sprint { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; padding: 12px 16px; border: 1px solid var(--hair); border-radius: 12px; overflow-wrap: anywhere; font-size: .8125rem; color: var(--sub0); }
 .overlap { padding: 0 16px; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; min-width: 0; }
@@ -222,12 +228,18 @@ summary { min-height: 24px; }
 .sp-project { font-size: .75rem; color: var(--ov2); }
 .sp-now, .finished-line .wrap-up { flex: 1 0 100%; grid-column: 2 / -1; color: var(--text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .sp-work { flex: 1 0 100%; grid-column: 2 / -1; min-width: 0; color: var(--text); }
+.sp-done { flex: 1 0 100%; grid-column: 2 / -1; margin: 0; color: var(--text); }
+.sprint-report { flex: 1 0 100%; }
+.report-group { margin: 4px 0 0; }
+.report-label, .report-task { display: block; }
+.report-label { color: var(--ov2); }
+.report-issue { color: var(--lav); font-size: .75rem; text-underline-offset: 3px; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; }
 .work-line { display: flex; min-width: 0; white-space: pre; }
 .work-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .sprint .title-line { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
 .sprint-goal-full { color: var(--text); overflow-wrap: anywhere; }
 .sprint .age, .sprint .manager, .sprint .until, .sprint .status-age { color: var(--ov2); }
-.sp-head { flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) fit-content(40%); column-gap: 12px; row-gap: 2px; align-items: start; }
+.sp-head { cursor: pointer; flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) fit-content(40%); column-gap: 12px; row-gap: 2px; align-items: start; }
 .sp-status { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 0 8px; }
 .sp-prog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; font-size: .8125rem; color: var(--sub0); }
 .pips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; padding-top: 3px; }
@@ -239,6 +251,7 @@ summary { min-height: 24px; }
 .pip.pip-queued { border: 1.5px solid var(--s2); }
 .pip.pip-held { background: linear-gradient(90deg, var(--yellow) 0 3.5px, transparent 3.5px 5.5px, var(--yellow) 5.5px 9px); border-radius: 1.5px; }
 .sprint-ball { font-weight: 600; }
+.sp-faults { grid-column: 2 / -1; margin: 0; color: var(--red); }
 .st-go { color: var(--green); }
 .st-wait { color: var(--yellow); }
 .st-dim { color: var(--ov2); }
@@ -248,7 +261,7 @@ summary { min-height: 24px; }
 .sprint-check { padding: 2px 0; font: inherit; font-size: .8125rem; color: var(--ov2); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .sprint-detail { flex: 1 0 100%; font-size: .8125rem; }
 .sprint-detail > summary { cursor: pointer; color: var(--ov2); }
-.sprint-detail ul { margin-top: 2px; padding: 0 0 0 16px; }
+.sprint-detail ul:not(.sprint-checks) { margin-top: 2px; padding: 0 0 0 16px; }
 .sprint-detail li { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--sub0); }
 .sprint-detail p { color: var(--sub0); }
 .sprint-detail .tracker { display: inline-flex; align-items: center; min-height: 24px; color: var(--lav); text-underline-offset: 3px; }
@@ -279,6 +292,9 @@ summary { min-height: 24px; }
 .manager-line .message-reply { flex: 1 1 auto; padding-left: 0; }
 .message-action { flex: 1 0 100%; padding-left: 16px; color: var(--sub0); }
 .sprint-exchange { flex: 1 0 100%; }
+.sprint-thread { flex: 1 0 100%; font-size: .8125rem; }
+.sprint-thread > summary { cursor: pointer; color: var(--ov2); }
+.sprint-thread > summary .message-new { margin-left: 10px; }
 .sprint-earlier { flex: 1 0 100%; font-size: .8125rem; }
 .sprint-earlier summary { cursor: pointer; color: var(--ov2); }
 .message-new { font-weight: 600; color: var(--text); }
@@ -292,6 +308,10 @@ summary { min-height: 24px; }
 .sprint-checks .wait { margin: 0; padding: 2px 0; font-size: .8125rem; max-width: none; }
 .sprint-checks .live-fault { margin: 0; padding: 2px 0; font-size: .8125rem; max-width: none; }
 .live-fault-text { color: var(--red); overflow-wrap: anywhere; }
+.live-fault-evidence { font-size: .8125rem; }
+.live-fault-evidence > summary { cursor: pointer; color: var(--ov2); }
+.live-fault-evidence > p { margin: 0; color: var(--sub0); overflow-wrap: anywhere; }
+.sprint-checks .live-fault-withdraw { display: block; }
 .notice code { font: 500 .8125rem/1.4 ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; padding: 0 4px; background: var(--mantle); border-radius: 4px; white-space: nowrap; }
 .tell-hint { color: var(--ov2); font-size: .8125rem; }
 .finished-messages { padding: 0 0 8px 16px; }
@@ -540,7 +560,6 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .card.lead { margin: 0 -8px; padding: 20px 16px; }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
-  .goal-bar { order: 3; flex: 1 0 100%; max-width: none; }
   .side { margin-top: 48px; }
   .statement h1 { font-size: 2.375rem; letter-spacing: -.022em; }
   .statement .sub { font-size: 1rem; }
@@ -568,9 +587,10 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><div class="goal-bar" id="goal" role="group" aria-label="Goal" hidden></div><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Reconnecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
+<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Reconnecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
 <div class="desk-grid">
 <main>
+<div class="goal-bar" id="goal" role="group" aria-label="Goal" hidden></div>
 <div class="statement" id="statement"></div>
 <section id="promoted" aria-label="Capacity"></section>
 <section class="reading" id="reading" aria-label="Question" hidden></section>
@@ -784,18 +804,42 @@ function permissionNote(sprint) {
   if (typeof sprint.permission_text !== "string") return null;
   return el("p", "permission", "Permission mode " + sprint.permission_text);
 }
-function sprintDetail(sprint) {
+// The report by group: a label, then each task as its title with its issue number as a small link inside the running text.
+function reportGroups(groups) {
+  const report = el("div", "sprint-report");
+  for (const group of groups) {
+    const block = el("p", "report-group");
+    block.appendChild(el("span", "report-label", group.text));
+    for (const task of group.issues) {
+      const line = el("span", "report-task");
+      if (typeof task.title === "string") line.appendChild(el("span", "report-title", task.title + " "));
+      const link = el("a", "report-issue", "#" + task.issue);
+      link.rel = "noreferrer";
+      if (isHttps(task.url)) link.href = task.url;
+      line.appendChild(link);
+      block.appendChild(line);
+    }
+    report.appendChild(block);
+  }
+  return report;
+}
+function sprintDetail(sprint, lead = [], thread = []) {
   const fold = el("details", "sprint-detail");
   fold.dataset.key = "sprint:" + sprint.sprint_id;
   const reported = typeof sprint.status === "string";
   // A sprint whose closing report arrived while it is still stopping has no ended_at yet: its fold keeps the report.
   const closed = sprint.closing !== null && typeof sprint.closing === "object";
   fold.appendChild(el("summary", "", reported || closed ? "Show the report" : "Show the goal"));
+  for (const node of lead) fold.appendChild(node);
+  const grouped = Array.isArray(sprint.report_groups) ? reportGroups(sprint.report_groups) : null;
+  if (grouped !== null) fold.appendChild(grouped);
   if (reported) fold.appendChild(el("p", "report-status", sprint.status));
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
+  const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
+  if (goalPictures !== null) fold.appendChild(goalPictures);
   const mode = permissionNote(sprint);
   if (mode !== null) fold.appendChild(mode);
-  if (reported) {
+  if (reported && grouped === null) {
     const list = el("ul", "sprint-issues");
     for (const issue of sprint.issues || []) {
       const row = el("li");
@@ -822,6 +866,7 @@ function sprintDetail(sprint) {
   if (typeof sprint.milestone === "string") {
     fold.appendChild(el("p", "milestone", "Task list: " + sprint.milestone));
   }
+  for (const node of thread) fold.appendChild(node);
   if (closed) {
     fold.appendChild(closingReport(sprint));
     return fold;
@@ -842,6 +887,11 @@ function ballLook(sprint) {
   if (look === undefined) throw new Error("unknown sprint ball " + JSON.stringify(sprint.ball));
   return guestDoor && look.tone === "needs" ? { ...look, tone: "st-wait" } : look;
 }
+// The turn's own look: the owner's turn is the one orange look, the lead's wait is dim, a pause is dim, and a sprint moving on its own is green, or dashed when nobody holds the ball.
+const TURN_BALLS = { owner: "owner", lead: "waiting", paused: "paused" };
+function turnLook(sprint) {
+  return ballLook({ ball: TURN_BALLS[sprint.turn] || (sprint.ball === "nobody" ? "nobody" : "manager") });
+}
 function pipGroup(stage) {
   return stage === "landed" || stage === "held" || stage === "queued" ? stage : "delivery";
 }
@@ -849,6 +899,7 @@ const withdrawals = new Map();
 const stops = new Map();
 const retries = new Map();
 const faultWithdrawals = new Map();
+const evidenceOpen = new Set();
 const latestSprints = new Map();
 const latestFinished = new Map();
 const tellDrafts = new Map();
@@ -1040,9 +1091,11 @@ function openCheckCard(check) {
   focusCard(inboxCards.get(check.project_id + "#" + check.key));
 }
 // A sprint the colleague started that holds one of their own open cards: the two texts naming "you" are true for them.
-function steersHere(sprint) {
+// A tracker card carries no sprint id: it is the sprint's when the sprint names its issue in the card's project.
+function steersHere(sprint, project) {
   return guestDoor && sprint.steer === true && lastView !== null && lastView.inbox !== undefined
-    && lastView.inbox.open.some((open) => open.steer === true && open.sprint_id === sprint.sprint_id);
+    && lastView.inbox.open.some((open) => open.steer === true && (open.sprint_id === sprint.sprint_id
+      || (open.sprint_id === undefined && open.project_id === project && (sprint.issues || []).some((i) => i.issue === open.issue))));
 }
 // The card the sprint's `now_text` speaks of: its brief, or its first unanswered question (the order the view reads).
 function nowSteers(sprint) {
@@ -1057,22 +1110,22 @@ const YOURS_NOW = ["waiting for your approval of the brief", "waiting for your a
 function nowWords(text, acts) {
   return acts && typeof text === "string" && YOURS_NOW.some((lead) => text.startsWith(lead)) ? text : ownerWords(text);
 }
-function ballWords(text, acts) {
-  return acts && text === "waiting on you" ? text : ownerWords(text);
-}
 function drawSprint(item, entry, sprint) {
   const state = withdrawals.get(sprint.sprint_id);
-  const yours = steersHere(sprint);
+  const yours = steersHere(sprint, entry.project_id);
   latestSprints.set(sprint.sprint_id, { entry, sprint });
   item.dataset.sprintId = sprint.sprint_id;
   const before = Array.from(item.children).find((c) => c.className === "sprint-detail");
   const wasOpen = before !== undefined && before.open === true;
-  const moreBefore = before === undefined ? undefined : Array.from(before.children).find((c) => c.className === "sprint-more");
-  const moreWasOpen = moreBefore !== undefined && moreBefore.open === true;
-  const earlierBefore = Array.from(item.children).find((c) => c.className === "sprint-earlier");
-  const earlierWasOpen = earlierBefore !== undefined && earlierBefore.open === true;
+  const kept = (cls) => before === undefined ? undefined : Array.from(before.children).find((c) => c.className === cls);
+  const moreWasOpen = kept("sprint-more") !== undefined && kept("sprint-more").open === true;
+  const threadWas = kept("sprint-thread");
+  const threadWasOpen = threadWas !== undefined && threadWas.open === true;
+  const earlierWas = threadWas === undefined ? undefined : Array.from(threadWas.children).find((c) => c.className === "sprint-earlier");
+  const earlierWasOpen = earlierWas !== undefined && earlierWas.open === true;
   item.replaceChildren();
-  const look = ballLook(sprint);
+  // The closed row is the head: project, title, one turn label, one sentence and the red faults line. Every other part is appended unchanged to the fold.
+  const look = turnLook(sprint);
   const head = el("div", "sp-head");
   const mark = el("span", "sic " + look.mark + " " + look.tone);
   mark.appendChild(icon(look.icon));
@@ -1081,6 +1134,25 @@ function drawSprint(item, entry, sprint) {
   who.appendChild(el("span", "sp-project", entry.project_id));
   who.appendChild(el("span", "title-line", sprint.title));
   head.appendChild(who);
+  const turnText = yours && sprint.turn === "owner" ? sprint.turn_text : ownerWords(sprint.turn_text);
+  head.appendChild(typeof sprint.turn_until === "string"
+    ? phrase("span", "sprint-ball " + look.tone, turnText + " ", timeEl("weekday", sprint.turn_until, "until"))
+    : el("span", "sprint-ball " + look.tone, turnText));
+  const titled = sprint.now_titled === true;
+  const nowText = nowWords(titled ? String(sprint.now_text).split("\n")[0] : sprint.now_text, nowSteers(sprint));
+  const nowWhy = typeof sprint.now_reason === "string" ? ": " + sprint.now_reason : null;
+  const now = typeof sprint.now_until === "string"
+    ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"), nowWhy)
+    : el("p", "sp-now", nowText);
+  now.setAttribute("title", typeof sprint.now_until === "string" ? nowText + " " + timeWords("weekday", sprint.now_until) + (nowWhy || "") : nowText);
+  head.appendChild(now);
+  if (typeof sprint.faults_text === "string") head.appendChild(el("p", "sp-faults", sprint.faults_text));
+  item.appendChild(head);
+  const moved = [];
+  // The opened row reads: just finished, next, the tasks done with its grid, the status, Tell, the problems, then the report.
+  const finishing = [sprint.finished_text, sprint.next_text].filter((t) => typeof t === "string");
+  if (finishing.length > 0) moved.push(workLines(el("p", "sp-work"), finishing.join("\n")));
+  if (typeof sprint.done_text === "string") moved.push(el("p", "sp-done", sprint.done_text));
   const progress = sprint.progress;
   if (progress !== null && typeof progress === "object" && progress.total > 0) {
     const prog = el("span", "sp-prog");
@@ -1091,20 +1163,9 @@ function drawSprint(item, entry, sprint) {
     prog.appendChild(pips);
     const key = (sprint.legend || []).map((p) => phrase("span", "legend-item", el("i", "pip pip-" + p.group), p.text));
     prog.appendChild(phrase("span", "pip-legend", ...key));
-    head.appendChild(prog);
+    moved.push(prog);
   }
-  const titled = sprint.now_titled === true;
-  const work = titled ? sprint.now_text : sprint.work_text;
-  if (typeof work === "string") head.appendChild(workLines(el("p", "sp-work"), work));
-  const nowText = nowWords(sprint.now_text, nowSteers(sprint));
-  const nowWhy = typeof sprint.now_reason === "string" ? ": " + sprint.now_reason : null;
-  const now = typeof sprint.now_until === "string"
-    ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"), nowWhy)
-    : el("p", "sp-now", nowText);
-  now.setAttribute("title", typeof sprint.now_until === "string" ? nowText + " " + timeWords("weekday", sprint.now_until) + (nowWhy || "") : nowText);
-  if (!titled) head.appendChild(now);
   const words = el("p", "sp-status");
-  words.appendChild(el("span", "sprint-ball " + look.tone, ballWords(sprint.ball_text, yours)));
   if (typeof sprint.state_until === "string") words.appendChild(timeEl("weekday", sprint.state_until, "until"));
   if (typeof sprint.status_at === "string") words.appendChild(phrase("span", "status-age", "reported ", timeEl("ago", sprint.status_at, "")));
   const age = el("span", "age");
@@ -1113,10 +1174,33 @@ function drawSprint(item, entry, sprint) {
   words.appendChild(age);
   if (typeof sprint.started_by === "string") words.appendChild(el("span", "started-by", "started by " + sprint.started_by));
   if (guestDoor && typeof sprint.account_label === "string") words.appendChild(el("span", "sprint-account", "on " + sprint.account_label));
-  head.appendChild(words);
-  item.appendChild(head);
+  moved.push(words);
   const spendBox = spendLine("sprint", sprint.sprint_id);
-  if (spendBox !== null) item.appendChild(spendBox);
+  if (spendBox !== null) moved.push(spendBox);
+  if (sprint.manager_text !== null && sprint.manager_text !== undefined) moved.push(el("span", "manager", sprint.manager_text));
+  if (typeof sprint.manager_until === "string") moved.push(timeEl("weekday", sprint.manager_until, "until"));
+  // Tell the manager keeps one place, directly under the status lines, in the fold.
+  const controls = el("div", "sprint-acts");
+  const hasControls = !guestDoor || sprint.steer === true;
+  if (hasControls) {
+    controls.appendChild(tellBox(item, entry, sprint));
+    if (guestDoor) controls.dataset.steer = "1";
+    moved.push(controls);
+  }
+  const retrying = retries.get(sprint.sprint_id);
+  const [verb, label] = sprint.retry === true ? ["retry", "Retry"]
+    : sprint.move === true ? ["move", "Move to another account"] : [null, null];
+  // Retry or Move follows Tell the manager inside the same row of controls.
+  const after = hasControls ? controls : { appendChild: (node) => moved.push(node) };
+  if (verb !== null && !guestDoor) {
+    const again = actionButton(verb + " btn-quiet", label, () => retry(item, entry, sprint));
+    if (retrying !== undefined && retrying.phase === "sending") again.setAttribute("disabled", "");
+    markBusy(again, retrying !== undefined && retrying.phase === "sending");
+    after.appendChild(again);
+  }
+  if (verb !== null && retrying !== undefined && retrying.phase === "failed") {
+    after.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
+  }
   const checks = sprint.checks || [];
   const waits = Array.isArray(sprint.waits) ? sprint.waits : [];
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
@@ -1129,57 +1213,58 @@ function drawSprint(item, entry, sprint) {
       list.appendChild(line);
     }
     for (const wait of waits) list.appendChild(waitLine(wait, "li"));
-    item.appendChild(list);
+    moved.push(list);
   }
-  if (sprint.manager_text !== null && sprint.manager_text !== undefined) item.appendChild(el("span", "manager", sprint.manager_text));
-  if (typeof sprint.manager_until === "string") item.appendChild(timeEl("weekday", sprint.manager_until, "until"));
-  // Tell the manager keeps one place, directly under the status lines, open report or closed.
-  const controls = el("div", "sprint-acts");
-  const hasControls = !guestDoor || sprint.steer === true;
-  if (hasControls) {
-    controls.appendChild(tellBox(item, entry, sprint));
-    if (guestDoor) controls.dataset.steer = "1";
-    item.appendChild(controls);
+  // The stopping controls wait for the End the sprint fold, last in the row, and never sit beside Tell.
+  const stopping = [];
+  const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(stopping, item, entry, sprint) : null;
+  if (typeof sprint.stop_text === "string") (guestDoor ? moved : stopping).push(el("span", "stop-fail", sprint.stop_text));
+  const exchange = el("div", "sprint-life");
+  messageLife(exchange, sprint, earlierWasOpen);
+  // The messages sit last in the fold under their own closed fold, after the report and before the tracker link.
+  const thread = [];
+  if (exchange.children.length > 0) {
+    const messages = el("details", "sprint-thread");
+    messages.dataset.key = "thread:" + sprint.sprint_id;
+    if (threadWasOpen) messages.open = true;
+    const summary = el("summary", "", "Messages");
+    if (hasNewReply(sprint)) summary.appendChild(el("span", "message-new", "new reply"));
+    messages.appendChild(summary);
+    for (const node of Array.from(exchange.children)) messages.appendChild(node);
+    thread.push(messages);
   }
-  const retrying = retries.get(sprint.sprint_id);
-  const [verb, label] = sprint.retry === true ? ["retry", "Retry"]
-    : sprint.move === true ? ["move", "Move to another account"] : [null, null];
-  if (verb !== null && !guestDoor) {
-    const again = actionButton(verb + " btn-quiet", label, () => retry(item, entry, sprint));
-    if (retrying !== undefined && retrying.phase === "sending") again.setAttribute("disabled", "");
-    markBusy(again, retrying !== undefined && retrying.phase === "sending");
-    item.appendChild(again);
-  }
-  if (verb !== null && retrying !== undefined && retrying.phase === "failed") {
-    item.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
-  }
-  const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(item, entry, sprint) : null;
-  if (typeof sprint.stop_text === "string") item.appendChild(el("span", "stop-fail", sprint.stop_text));
-  const fold = sprintDetail(sprint);
+  const fold = sprintDetail(sprint, moved, thread);
   if (wasOpen) fold.open = true;
   item.appendChild(fold);
+  // A tap on the row's head (its title, status or problem count) opens or closes the fold like its summary; a tap on a control or link inside the head keeps its own meaning.
+  head.addEventListener("click", (event) => {
+    const hit = event !== undefined && event !== null ? event.target : null;
+    if (hit && typeof hit.closest === "function" && hit.closest("a, button, summary, input, textarea, select")) return;
+    fold.open = !fold.open;
+  });
   if (state !== undefined && state.phase === "failed") {
     item.appendChild(el("span", "fail", "Could not drop: " + state.reason));
   }
-  messageLife(item, sprint, earlierWasOpen);
   if (typeof sprint.reach_text === "string") item.appendChild(el("span", "unreachable", sprint.reach_text));
   if (guestDoor) return;
   const more = el("details", "sprint-more");
   more.dataset.key = "more:" + sprint.sprint_id;
-  if (moreWasOpen) more.open = true;
+  const stopAsked = stops.get(sprint.sprint_id);
+  if (moreWasOpen || (stopAsked !== undefined && (stopAsked.phase === "confirming" || stopAsked.phase === "sending"))) more.open = true;
   more.appendChild(el("summary", "more-open btn-quiet", "End the sprint"));
   if (stopButton !== null) more.appendChild(stopButton);
+  for (const node of stopping) more.appendChild(node);
   const button = actionButton("withdraw btn-danger", "Drop the sprint", () => withdraw(item, entry, sprint));
   if (state !== undefined && state.phase === "sending") button.setAttribute("disabled", "");
   markBusy(button, state !== undefined && state.phase === "sending");
   more.appendChild(button);
   fold.appendChild(more);
 }
-function stopControls(item, entry, sprint) {
+function stopControls(into, item, entry, sprint) {
   const id = sprint.sprint_id;
   const state = stops.get(id);
   const asking = state !== undefined && (state.phase === "confirming" || state.phase === "sending");
-  // The Stop and report button sits under "End the sprint", inside the sprint's fold, beside Drop the sprint; the confirmation it opens stays on the sprint's line.
+  // The Stop and report button and the confirmation it opens sit under "End the sprint", before Drop the sprint.
   let button = null;
   if (!asking) {
     button = actionButton("stop btn-quiet", "Stop and report", () => {
@@ -1187,22 +1272,22 @@ function stopControls(item, entry, sprint) {
       refillRows(id);
     });
   } else {
-    item.appendChild(el("span", "stop-ask",
+    into.push(el("span", "stop-ask",
       "Stop this sprint? The manager finishes what is mid-merge, starts nothing new and reports."));
     const confirm = actionButton("stop-confirm btn-quiet", "Stop and report", () => stop(item, entry, sprint));
     if (state.phase === "sending") confirm.setAttribute("disabled", "");
     markBusy(confirm, state.phase === "sending");
-    item.appendChild(confirm);
+    into.push(confirm);
     const cancel = actionButton("stop-cancel btn-quiet", "Cancel", () => {
       stops.delete(id);
       refillRows(id);
     });
     if (state.phase === "sending") cancel.setAttribute("disabled", "");
     markBusy(cancel, state.phase === "sending");
-    item.appendChild(cancel);
+    into.push(cancel);
   }
   if (state !== undefined && state.phase === "failed") {
-    item.appendChild(el("span", "fail", "Could not stop: " + state.reason));
+    into.push(el("span", "fail", "Could not stop: " + state.reason));
   }
   return button;
 }
@@ -1348,13 +1433,23 @@ function redrawSprint(id) {
     if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
   }
 }
-// A sprint's declared live faults as the first lines of a sprint-checks list: the sentence, and for the owner a Withdraw. redraw runs when a withdraw starts and when it ends.
+// A sprint's declared live faults as the first lines of a sprint-checks list: one sentence (`Users hit: ...`) with its closed evidence fold, and for the owner a Withdraw. redraw runs when a withdraw starts and when it ends.
 function liveFaultLines(list, sprint, projectId, redraw) {
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
   for (const fault of faults) {
     const state = faultWithdrawals.get(sprint.sprint_id + "#" + fault.id);
     const line = el("li", "live-fault");
-    line.appendChild(el("span", "live-fault-text", fault.text));
+    line.appendChild(el("span", "live-fault-text", fault.hit_text));
+    const evidence = el("details", "live-fault-evidence");
+    evidence.dataset.key = "evidence:" + sprint.sprint_id + "#" + fault.id;
+    if (evidenceOpen.has(evidence.dataset.key)) evidence.open = true;
+    evidence.addEventListener("toggle", () => {
+      if (evidence.open) evidenceOpen.add(evidence.dataset.key);
+      else evidenceOpen.delete(evidence.dataset.key);
+    });
+    evidence.appendChild(el("summary", "", "Evidence"));
+    evidence.appendChild(el("p", "", fault.evidence_text));
+    line.appendChild(evidence);
     if (!guestDoor) {
       const sending = state !== undefined && state.phase === "sending";
       const withdraw = actionButton("live-fault-withdraw btn-quiet", "Withdraw", () => withdrawLiveFault(sprint, projectId, fault, redraw));
@@ -2257,7 +2352,7 @@ function projectLine(entry) {
   if (buttons > 0) line.appendChild(acts);
   return line;
 }
-function waitLine(wait, tag) {
+function waitLine(wait, tag, plain) {
   const line = el(tag, "wait");
   if (typeof wait.until === "string") {
     line.appendChild(el("span", "", "Waiting until "));
@@ -2266,7 +2361,7 @@ function waitLine(wait, tag) {
   } else {
     line.appendChild(el("span", "", ownerWords(wait.text, true) + " "));
   }
-  if (isHttps(wait.url)) {
+  if (isHttps(wait.url) && plain !== true) {
     const link = el("a", "wait-issue", "#" + wait.issue);
     link.href = wait.url;
     link.rel = "noreferrer";
@@ -3487,6 +3582,8 @@ const TOP_PANELS = {
 function openTop(name) {
   if (lastView === null) return;
   for (const [other, shown] of Object.entries(TOP_PANELS)) if (other !== name && shown.isOpen()) closeTop(other);
+  // The goal picker sits in main, outside the sticky header's stacking context, so it would lie over this panel.
+  if (draft.open) closeGoal();
   const panel = TOP_PANELS[name];
   panel.back = document.activeElement;
   panel.set(true);
@@ -4705,14 +4802,14 @@ async function sendReply(rec) {
   }
   redraw();
 }
-function sprintGoal(sprintId) {
+function sprintOf(sprintId) {
   if (lastView === null || !Array.isArray(lastView.entries)) return null;
   for (const entry of lastView.entries) {
     for (const project of entry.type === "quiet_group" ? entry.projects : [entry]) {
       const finished = project.finished_sprints;
       const shown = (project.sprints || []).concat(
         finished !== null && finished !== undefined && Array.isArray(finished.sprints) ? finished.sprints : []);
-      for (const sprint of shown) if (sprint.sprint_id === sprintId && typeof sprint.goal === "string") return sprint.goal;
+      for (const sprint of shown) if (sprint.sprint_id === sprintId && typeof sprint.goal === "string") return sprint;
     }
   }
   return null;
@@ -4730,6 +4827,8 @@ function briefRecord(sprintId) {
     goalFold.appendChild(el("summary", "", "The goal"));
     const goalText = el("p");
     goalFold.appendChild(goalText);
+    const goalPictures = el("div", "brief-goal-pictures");
+    goalFold.appendChild(goalPictures);
     const parts = el("div", "parts");
     const act = el("div", "act");
     const field = el("textarea", "reply-text field-area");
@@ -4741,7 +4840,7 @@ function briefRecord(sprintId) {
     const rowHead = el("summary", "row-head");
     row.appendChild(rowHead);
     rec = {
-      card, top, head, title, goalSlot, goalFold, goalText, parts, act, field, status: el("p", "act"), item: null,
+      card, top, head, title, goalSlot, goalFold, goalText, goalPictures, parts, act, field, status: el("p", "act"), item: null,
       row, rowHead, seen: null,
     };
     rec.send = actionButton("reply-send btn-quiet", "Ask for changes", () => sendReply(rec));
@@ -4784,8 +4883,11 @@ function drawBrief(rec, item, lead) {
   }
   rec.head.textContent = item.project_id + " brief, version " + item.version;
   rec.title.textContent = item.title;
-  const goal = sprintGoal(item.sprint_id);
+  const sprint = sprintOf(item.sprint_id);
+  const goal = sprint === null ? null : sprint.goal;
   rec.goalText.textContent = goal === null ? "" : goal;
+  const goalGallery = sprint === null ? null : pictureGallery("brief-goal/" + item.sprint_id, sprint.goal_pictures);
+  rec.goalPictures.replaceChildren(...(goalGallery === null ? [] : [goalGallery]));
   rec.goalSlot.replaceChildren(...(goal === null ? [] : [rec.goalFold]));
   const gallery = pictureGallery(briefId(item), item.pictures);
   rec.parts.replaceChildren(
@@ -5261,12 +5363,12 @@ function comingLines(into, items, guest) {
     const fold = phrase("details", "done-item coming", phrase("summary", "", el("b", "", "Coming up: " + item.headline), el("span", "", item.not_ready.text)));
     // A check that also waits keeps its wait-only line: nobody answers it until it is due, blocked or not.
     const state = answerable(item) && item.not_ready.wait === undefined ? answerState(item) : null; fold.dataset.key = "coming:" + itemId(item);
-    if (item.not_ready.wait) fold.appendChild(el("p", "wait", item.not_ready.wait));
+    if (item.not_ready.wait) fold.appendChild(waitLine(item.not_ready.wait, "p", guest));
     if (isOwnerCheck(item)) checkHead(fold, item);
     if (state === null) appendDetail(fold, item);
     else if (item.detail) fold.appendChild(el("pre", "detail", item.detail));
     if (state !== null) fold.appendChild(answerBox(check(item) ? { ...item, detail: "" } : item, state, false));
-    if (!guest) fold.appendChild(answerLink(item));
+    if (!guest && item.not_ready.wait === undefined) fold.appendChild(answerLink(item));
     list.appendChild(el("li")).appendChild(fold);
   }
   if (items.length > 0) into.appendChild(list);
@@ -5416,6 +5518,12 @@ function drawInbox(view, guest = null) {
     if (state.kind === "brief") {
       if (!present.has(id)) dropBriefState(id, state, briefs);
       continue;
+    }
+    // A wait that arrives while an answer's undo time runs takes the answer back: nobody answers a check until it is due.
+    if (state.phase === "waiting" && coming.some((c) => itemId(c) === id && c.not_ready.wait !== undefined)) {
+      clearTimeout(state.timer);
+      state.timer = null;
+      state.phase = "choosing";
     }
     // A plan answer still in flight whose question left the view (the plan running again) and came back has its outcome in that frame, which supersedes the late acknowledgment.
     if (state.pending && state.pending.plan && state.phase === "sending") {
@@ -5857,6 +5965,10 @@ function drawProjects(view) {
     if (!live.has(id)) tellOpen.delete(id);
   }
   if (running.length > 0) {
+    // The rows follow whose turn it is (view.turns.order); a sprint the order misses comes last, in view order.
+    const rank = new Map(((view.turns || {}).order || []).map((id, i) => [id, i]));
+    running.sort((x, y) => (rank.has(x.sprint.sprint_id) ? rank.get(x.sprint.sprint_id) : rank.size) - (rank.has(y.sprint.sprint_id) ? rank.get(y.sprint.sprint_id) : rank.size));
+    if (view.turns) section.appendChild(phrase("p", "turn-count", turnCountText(view.turns.text, running) + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
     const blocks = el("ul", "sprint-blocks");
     const position = new Map(running.map(({ sprint }, i) => [sprint.sprint_id, i]));
     const after = new Map();
@@ -5969,7 +6081,11 @@ const GOAL_SPACE = /^[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029
 function goalChars(text) {
   return Array.from(text.replace(GOAL_SPACE, "")).length;
 }
-const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0 };
+// `pictures` are the goal's pictures as PNG blobs with their object URLs, kept across closing the box; `note` is the reason a picture was refused.
+// `landed` is every picture that landed in this draft, in landing order, and Remove takes one out only while no Send is in flight (`releaseLanded`); `batch` counts the batches the owner added.
+const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0, pictures: [], landed: [], batch: 0, note: "", refusals: [], queue: Promise.resolve(), gen: 0 };
+const MAX_GOAL_PICTURES = 8;
+const MAX_GOAL_PICTURE_BYTES = 2 * 1024 * 1024;
 let goalUi = null;
 const goalCount = el("span", "goal-count");
 function showGoalLimit() {
@@ -6013,14 +6129,123 @@ function refreshGoalList() {
 function showGoalReason() {
   if (goalUi === null) return;
   goalUi.status.replaceChildren(
+    ...(draft.note === "" ? [] : [el("p", "fail", draft.note)]),
     ...(draft.reason === "" ? [] : [el("p", "fail", "Could not send: " + draft.reason)]),
   );
 }
 function goalEdited() {
   draft.rev += 1;
-  if (draft.reason === "") return;
+  if (draft.reason === "" && draft.note === "") return;
   draft.reason = "";
+  draft.note = "";
   showGoalReason();
+}
+// A removed picture stays in draft.landed only while a Send that began before the removal may still count by its index;
+// once no Send is in flight, landed keeps just the pictures the draft still holds, so removed blobs are not retained.
+function releaseLanded() {
+  if (draft.phase === "sending") return;
+  draft.landed = draft.landed.filter((picture) => draft.pictures.includes(picture));
+}
+// The previews under the text, one per picture of the draft, each with a Remove that revokes its URL.
+function showGoalPictures() {
+  if (goalUi === null) return;
+  goalUi.pictures.replaceChildren(...draft.pictures.map((picture, index) => {
+    const image = el("img", "goal-picture-img");
+    image.src = picture.url;
+    image.setAttribute("alt", "Picture " + (index + 1) + " of the goal");
+    const row = el("div", "goal-picture");
+    row.appendChild(image);
+    row.appendChild(actionButton("goal-picture-remove btn-quiet", "Remove", () => {
+      const at = draft.pictures.indexOf(picture);
+      if (at < 0) return;
+      draft.pictures.splice(at, 1);
+      URL.revokeObjectURL(picture.url);
+      releaseLanded();
+      goalEdited();
+      showGoalPictures();
+    }));
+    return row;
+  }));
+}
+function dropGoalPictures() {
+  for (const picture of draft.pictures) URL.revokeObjectURL(picture.url);
+  draft.pictures = [];
+  draft.landed = [];
+  draft.refusals = [];
+  showGoalPictures();
+}
+// A picture that is not a PNG is converted in the page; it is the PNG the console stores, so the size limit is checked on the result.
+async function pngOf(file) {
+  if (file.type === "image/png") return file;
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  canvas.getContext("2d").drawImage(bitmap, 0, 0);
+  if (typeof bitmap.close === "function") bitmap.close();
+  return await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+}
+// Pictures are converted one batch after another in the order they were added, so overlapping drops keep their order
+// and the limit of eight is checked as each picture lands; Send waits for draft.queue. A batch begun before the draft
+// was replaced (draft.gen) adds nothing.
+async function convertGoalPictures(images, gen, batch) {
+  let note = "";
+  for (const file of images) {
+    if (gen !== draft.gen) return;
+    if (draft.pictures.length >= MAX_GOAL_PICTURES) {
+      note = "A goal has at most " + MAX_GOAL_PICTURES + " pictures";
+      break;
+    }
+    let png = null;
+    try {
+      png = await pngOf(file);
+    } catch (error) {
+      console.error(error);
+    }
+    if (gen !== draft.gen) return;
+    if (png === null || png === undefined) {
+      note = "That picture could not be read";
+      continue;
+    }
+    if (png.size > MAX_GOAL_PICTURE_BYTES) {
+      note = "That picture is still over 2 MiB as a PNG";
+      continue;
+    }
+    const landed = { blob: png, url: URL.createObjectURL(png), batch };
+    draft.pictures.push(landed);
+    draft.landed.push(landed);
+    showGoalPictures();
+  }
+  if (note !== "") {
+    draft.note = note;
+    draft.refusals.push(note);
+    showGoalReason();
+  }
+}
+function addGoalPictures(files) {
+  const images = imageFiles(files);
+  if (images.length === 0) return draft.queue;
+  if (!draft.open) openGoal();
+  // Adding is the owner's edit; a picture landing later is not, so a Send pressed before it keeps the draft clear.
+  goalEdited();
+  draft.batch += 1;
+  const gen = draft.gen;
+  const batch = draft.batch;
+  draft.queue = draft.queue.then(() => convertGoalPictures(images, gen, batch)).catch((error) => {
+    console.error(error);
+    if (gen !== draft.gen) return;
+    draft.note = "That picture could not be read";
+    draft.refusals.push(draft.note);
+    showGoalReason();
+  });
+  return draft.queue;
+}
+// The base64 of a blob's bytes, as a goal's `pictures` member carries it.
+async function base64Of(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(text);
 }
 function closeGoal() {
   draft.open = false;
@@ -6030,24 +6255,57 @@ function closeGoal() {
 async function sendGoal() {
   if (draft.phase === "sending") return;
   if (goalChars(draft.text) > MAX_GOAL) return;
-  const project = chosenProject();
   draft.reason = "";
-  if (project === null) draft.reason = "choose a project";
+  if (chosenProject() === null) draft.reason = "choose a project";
   if (draft.reason !== "") {
     showGoalReason();
     return;
   }
-  draft.phase = "sending";
+  // What is sent is what the owner pressed Send on, read before any wait; a picture still converting from an earlier batch joins it.
+  const project = chosenProject();
+  const goal = draft.text;
   const sentRev = draft.rev;
+  const gen = draft.gen;
+  const queued = draft.queue;
+  const pressed = draft.pictures.slice();
+  const lastBatch = draft.batch;
+  const landedAt = draft.landed.length;
+  const refusedAt = draft.refusals.length;
+  draft.phase = "sending";
   showGoalReason();
   if (goalUi !== null) goalUi.send.disabled = true;
   if (goalUi !== null) markBusy(goalUi.send, true);
+  await queued;
+  const stopped = (why) => {
+    draft.phase = "idle";
+    releaseLanded();
+    if (goalUi !== null) goalUi.send.disabled = false;
+    if (goalUi !== null) markBusy(goalUi.send, false);
+    draft.reason = why;
+    showGoalReason();
+    return true;
+  };
+  const replaced = () => gen !== draft.gen && stopped("");
+  if (replaced()) return;
+  // A picture refused since the press would leave the goal without it, so Send stops. Typing clears draft.note,
+  // so the reason is restored from draft.refusals, which typing never clears.
+  if (draft.refusals.length > refusedAt && stopped("")) {
+    draft.note = draft.refusals[refusedAt];
+    showGoalReason();
+    return;
+  }
+  const sent = pressed.concat(draft.landed.slice(landedAt).filter((picture) => picture.batch <= lastBatch));
+  // Removing a preview after the press frees a slot for a later landing, so the Send can carry more than the box ever showed.
+  if (sent.length > MAX_GOAL_PICTURES && stopped("a goal has at most " + MAX_GOAL_PICTURES + " pictures; previews removed while Send waited still counted, press Send again")) return;
   let reason = null;
   try {
+    const sending = { project_id: project, goal };
+    if (sent.length > 0) sending.pictures = await Promise.all(sent.map((picture) => base64Of(picture.blob)));
+    if (replaced()) return;
     const response = await fetch("/api/goal", {
       method: "POST",
       headers: { "X-Console-Token": token, "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: project, goal: draft.text }),
+      body: JSON.stringify(sending),
     });
     if (response.status !== 204) {
       reason = (await response.text()).trim() || "HTTP " + response.status;
@@ -6057,6 +6315,7 @@ async function sendGoal() {
     reason = "the console did not answer";
   }
   draft.phase = "idle";
+  releaseLanded();
   if (goalUi !== null) goalUi.send.disabled = false;
   if (goalUi !== null) markBusy(goalUi.send, false);
   if (reason === null) {
@@ -6065,8 +6324,10 @@ async function sendGoal() {
       draft.filter = "";
       draft.text = "";
       goalText.value = "";
+      growGoal();
       showGoalLimit();
       draft.project = null;
+      dropGoalPictures();
       if (draft.open) closeGoal();
     } else showGoalReason();
   } else {
@@ -6079,18 +6340,52 @@ goalText.setAttribute("rows", "1");
 goalText.setAttribute("placeholder", "Tell a manager what you want next\u2026");
 goalText.setAttribute("aria-label", "Tell a manager what you want next");
 goalText.setAttribute("aria-keyshortcuts", "g");
+// The field grows with its text between its CSS floor and cap (min-height, max-height); past the cap it scrolls.
+function growGoal() {
+  goalText.style.height = "auto";
+  goalText.style.height = (goalText.scrollHeight + goalText.offsetHeight - goalText.clientHeight) + "px";
+}
+// A narrower or wider page rewraps the text, so the height follows the width and not only the edits.
+if (typeof ResizeObserver === "function") {
+  let goalWidth = null;
+  new ResizeObserver((entries) => {
+    const width = entries[entries.length - 1].contentRect.width;
+    if (width !== goalWidth && goalWidth !== null) growGoal();
+    goalWidth = width;
+  }).observe(goalText);
+}
 goalText.addEventListener("input", (event) => {
   draft.text = event.target.value;
+  growGoal();
   goalEdited();
   showGoalLimit();
 });
 goalText.addEventListener("focus", () => {
-  if (!draft.open) {
-    draft.open = true;
-    renderGoal();
-  }
+  if (!draft.open) openGoal();
 });
+// Image files pasted into the field or dropped on the box or the field become the goal's pictures.
+function imageFiles(list) {
+  // A file with no MIME type (a PNG without an extension) is tried as an image; one that does not decode is reported as unreadable.
+  return Array.from(list || []).filter((file) => typeof file.type === "string" && (file.type === "" || file.type.startsWith("image/")));
+}
+goalText.addEventListener("paste", (event) => {
+  const images = imageFiles(event.clipboardData && event.clipboardData.files);
+  if (images.length === 0) return;
+  event.preventDefault();
+  addGoalPictures(images);
+});
+function takeDrop(event) {
+  const files = event.dataTransfer && event.dataTransfer.files;
+  if (!files || files.length === 0) return;
+  event.preventDefault();
+  addGoalPictures(imageFiles(files));
+}
+function allowDrop(event) {
+  if (event.dataTransfer && Array.from(event.dataTransfer.types || []).includes("Files")) event.preventDefault();
+}
 const goalIn = el("div", "goal-in");
+goalIn.addEventListener("dragover", allowDrop);
+goalIn.addEventListener("drop", takeDrop);
 goalIn.appendChild(goalText);
 goalIn.appendChild(goalCount);
 goalIn.appendChild(el("kbd", "goal-key", "g"));
@@ -6616,6 +6911,9 @@ function buildGoalBox() {
   });
   const list = el("ul", "goal-projects");
   const status = el("div", "goal-status");
+  const pictures = el("div", "goal-pictures");
+  box.addEventListener("dragover", allowDrop);
+  box.addEventListener("drop", takeDrop);
   const send = actionButton("goal-send btn-quiet", "Send", sendGoal);
   const act = el("div", "goal-act");
   const hint = el("span", "goal-hint");
@@ -6625,22 +6923,29 @@ function buildGoalBox() {
   act.appendChild(send);
   act.appendChild(actionButton("goal-cancel btn-quiet", "Cancel", closeGoal));
   act.appendChild(hint);
-  for (const part of [status, filter, list, act]) box.appendChild(part);
+  for (const part of [status, pictures, filter, list, act]) box.appendChild(part);
   goalPanel = box;
-  goalUi = { filter, list, status, send, hint };
+  goalUi = { filter, list, status, pictures, send, hint };
   send.disabled = draft.phase === "sending";
   markBusy(send, draft.phase === "sending");
   refreshGoalList();
   showGoalReason();
+  showGoalPictures();
   showGoalLimit();
   return box;
 }
+// A header panel closes as the picker opens, for the same reason openTop closes the picker.
+function closeTopPanels() {
+  for (const [name, shown] of Object.entries(TOP_PANELS)) if (shown.isOpen()) closeTop(name);
+}
 function openGoal() {
+  closeTopPanels();
   draft.open = true;
   renderGoal();
   goalText.focus();
 }
 function openGoalFor(projectId) {
+  closeTopPanels();
   draft.filter = "";
   draft.project = projectId;
   goalEdited();
@@ -6652,14 +6957,18 @@ function openGoalFor(projectId) {
 }
 function goalFromAnswer(projectId, question) {
   const text = question.question + "\n\n" + question.answer;
+  draft.gen += 1;
+  dropGoalPictures();
   draft.text = text;
   goalText.value = text;
+  growGoal();
   openGoalFor(projectId);
   showGoalLimit();
 }
 function renderGoal() {
   const bar = document.getElementById("goal");
   bar.className = draft.open ? "goal-bar open" : "goal-bar";
+  growGoal();
   if (draft.open) {
     if (goalPanel === null) bar.appendChild(buildGoalBox());
     else refreshGoalList();
@@ -6740,6 +7049,16 @@ if (guestDoor) {
 }
 function ownerSays(text) {
   return guestDoor ? text.replace(/^You$/, "The owner").replace(/^for you$/, "for the owner") : text;
+}
+// A colleague's count line names "you" only for the owner-turn rows that are theirs to answer, as each row does (`steersHere`); the rest wait on the owner.
+function turnCountText(text, running) {
+  const found = /^(\d+) waits? on you(.*)$/.exec(text);
+  if (!guestDoor || found === null) return ownerWords(text);
+  const total = Number(found[1]);
+  const mine = Math.min(total, running.filter(({ entry, sprint }) => sprint.turn === "owner" && steersHere(sprint, entry.project_id)).length);
+  const part = (n, who) => n + (n === 1 ? " waits on " : " wait on ") + who;
+  const parts = [mine > 0 ? part(mine, "you") : null, total - mine > 0 ? part(total - mine, "the owner") : null].filter((p) => p !== null);
+  return parts.join(", ") + ownerWords(found[2]);
 }
 function ownerWords(text, whole) {
   if (!guestDoor) return text;

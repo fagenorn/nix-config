@@ -30,6 +30,7 @@ from .engine_look_support import read_argv
 from .engine_procedure_copies import PROCEDURES
 from .forge_world import ForgeWorld
 from .land_ledger_support import LedgerMaker
+from .land_lock_child import InProcessChild, install
 from .test_landing import (CHECKS_VIEW, ISSUE, LOCK_REF, OTHER, PULL_VIEW, SHA, SLUG, FakeClock, lock_main,
                            register_lock)
 
@@ -190,6 +191,10 @@ class Walk(LedgerMaker, unittest.TestCase):
 
 
 class MergeRefusalStepsTest(Walk):
+    def setUp(self):
+        super().setUp()
+        install(self, InProcessChild())  # the land lock's children run in this process, on the walk's clock
+
     def test_three_merge_refusals_for_being_behind_stop_merge_and_free_the_lock(self):
         self.stub("opened", "open", result={"verdict": "open", "pr": 7})
         self.lock_held_at_head()
@@ -287,6 +292,10 @@ class MergeRefusalStepsTest(Walk):
 
 
 class LockWaitStepsTest(Walk):
+    def setUp(self):
+        super().setUp()
+        install(self, InProcessChild())  # the land lock's children run in this process, on the walk's clock
+
     def test_a_lock_another_pull_request_holds_is_waited_for_within_the_budget_and_stops_land_contended(self):
         self.forge.set_ref(LOCK_REF, OTHER)
         self.assertEqual(self.go("lock"), ("contended", "lock-wait"))
@@ -355,6 +364,10 @@ class MainRedUnderTheLockStepsTest(Walk):
     """ADR-delivery-033: a landing reads `main` again once it holds the lock; a red one frees the lock, keeping the place,
     and waits as at the first reading."""
 
+    def setUp(self):
+        super().setUp()
+        install(self, InProcessChild())  # the land lock's children run in this process, on the walk's clock
+
     def test_a_main_gone_red_while_the_landing_waited_for_the_lock_frees_it_and_waits_for_main_again(self):
         self.assertEqual(self.go("lock"), ("held", "fresh"))
         self.assertEqual(self.forge.refs()[LOCK_REF], self.head)
@@ -385,6 +398,11 @@ class SyncUnlockStepsTest(Walk):
     """ADR-claims-013, ADR-delivery-033: every unlock before a sync or a fix keeps the delivery's place in the land
     lock's queue, and the lock it takes again is first in line."""
 
+    def setUp(self):
+        super().setUp()
+        self.child = InProcessChild()
+        install(self, self.child)  # the land lock's children run in this process, on the walk's clock
+
     RETURN = "refs/agent-locks/land-return/main/"
 
     def returned(self) -> list[str]:
@@ -402,6 +420,9 @@ class SyncUnlockStepsTest(Walk):
         self.assertEqual(sorted(name.split("-")[0] for name in self.returned()), sorted(["freed", str(since)]))
         self.assertEqual(self.keeper.call_count, 1)
         self.assertEqual(self.keeper.call_args.args[1:3], (7, since))
+        # the child's parent is this short-lived step, so the keeper is told to follow the session above it
+        released = [argv for argv in self.child.argvs if "release" in argv]
+        self.assertEqual([("--keep-place" in argv, "--from-step" in argv) for argv in released], [(True, True)])
         self.assertEqual(self.go("lock"), ("held", "fresh"))  # after the sync and the unlocked gate
         self.assertEqual(land_tally.first_since(self.holder), since)  # the ledger's first place is the one kept
         self.assertEqual(land_tally.stored(self.attempt, "lock", 2)["lock"]["since"], since)
@@ -448,6 +469,7 @@ class MainStepsTest(Walk):
 
     def setUp(self):
         super().setUp()
+        install(self, InProcessChild())  # the land lock's children run in this process, on the walk's clock
         self.sleeps: list[float] = []
         self.enterContext(mock.patch.object(landing, "sleep", self.sleeps.append))
 

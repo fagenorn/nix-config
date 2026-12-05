@@ -54,13 +54,13 @@ class TitlesServiceTest(Case):
         super().setUp()
         self.now = 1_800_000_000.0
 
-    def open(self, title_reader, **kwargs):
+    def open(self, title_reader, slug="owner/p00", **kwargs):
         support.write_registry(self.registry, [{"project_id": "owner/p00", "root": "/srv/p00"}])
         svc = service.ConsoleService(
             self.store, self.registry, port=0, session_dirs=lambda: [self.sessions],
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd,
             branch_pattern_of=lambda repo: "issue-<num>-<slug>", dispatch=lambda job: job(),
-            clock=lambda: self.now, slug_of=lambda root: "owner/p00", pull_reader=None,
+            clock=lambda: self.now, slug_of=lambda root: slug, pull_reader=None,
             title_reader=title_reader, write_sleep=lambda seconds: None,
             monotonic=lambda: 0.0, **kwargs)
         self.addCleanup(svc.close)
@@ -98,6 +98,16 @@ class TitlesServiceTest(Case):
         self.poll(svc)
         self.assertEqual(sprint_entry(svc)["now_text"], "Next: \u201cResume a broken upload\u201d")
         self.assertEqual(titles.calls, [("owner/p00", [858])])
+
+    def test_a_report_link_names_the_repository_the_titles_were_read_from(self):
+        titles = Titles({858: "Resume a broken upload"})
+        svc = self.open(titles, slug="acme/uploader")
+        self.running_sprint(svc)
+        self.assertIsNone(sprint_entry(svc)["report_groups"][0]["issues"][0]["url"])
+        self.poll(svc)
+        (task,) = [t for g in sprint_entry(svc)["report_groups"] for t in g["issues"]]
+        self.assertEqual(task["url"], "https://github.com/acme/uploader/issues/858")
+        self.assertEqual(titles.calls, [("acme/uploader", [858])])
 
     def test_a_known_title_is_not_read_again(self):
         titles = Titles({858: "Resume a broken upload"})
@@ -287,6 +297,11 @@ class TitlesServiceTest(Case):
         scoped = guest.scoped({"states": [], "issue_titles": {"acme/app": {1: "a"}, "other/app": {2: "b"}}},
                               frozenset({"acme/app"}))
         self.assertEqual(scoped["issue_titles"], {"acme/app": {1: "a"}})
+
+    def test_a_guest_sees_only_its_projects_repositories(self):
+        scoped = guest.scoped({"states": [], "issue_repos": {"acme/app": "acme/web", "other/app": "other/web"}},
+                              frozenset({"acme/app"}))
+        self.assertEqual(scoped["issue_repos"], {"acme/app": "acme/web"})
 
     def test_the_live_several_console_names_each_running_sprints_work(self):
         now_s = time.time()

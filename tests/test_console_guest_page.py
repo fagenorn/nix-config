@@ -383,7 +383,8 @@ class SharingPanelTest(unittest.TestCase):
 GUEST = service.GUEST_PAGE
 SCOPED = guest.scrub(consoleview.derive_view(**guest.scoped(guest_inputs(), frozenset({"owner/p01"}))))
 OWNER_SPRINT = {**SPRINT, "stoppable": True, "retry": True, "ball": "owner",
-                "ball_text": "waiting on you", "now_text": "waiting for your answer: Which store?"}
+                "ball_text": "waiting on you", "turn": "owner", "turn_text": "waits on you",
+                "now_text": "waiting for your answer: Which store?"}
 OWNER_BASE = consoleview.derive_view(**guest_inputs())
 OWNER_FRAME = {
     **OWNER_BASE, "capacity": F3["capacity"], "activation": ACTIVATION,
@@ -499,7 +500,7 @@ class GuestPageTest(unittest.TestCase):
             for e in OWNER_FRAME["entries"]]}
         snap = page_of(GUEST, [START, {"frame": frame}])
         owner = page_of(PAGE.read_bytes(), [START, {"frame": frame}])
-        self.assertIn(FAULT_ENTRY["text"], sprint_text(snap))
+        self.assertIn(FAULT_ENTRY["hit_text"], sprint_text(snap))
         self.assertEqual(named(snap["projects"], "live-fault-withdraw"), [])
         self.assertEqual(len(named(owner["projects"], "live-fault-withdraw")), 1)
 
@@ -520,7 +521,7 @@ class GuestPageTest(unittest.TestCase):
             {**e, "sprints": [checked]} if e["project_id"] == "owner/p01" else e for e in OWNER_FRAME["entries"]]}
         snap = page_of(GUEST, [START, {"frame": frame}])
         shown = sprint_text(snap)
-        self.assertIn("waiting on the owner", shown)
+        self.assertIn("waits on the owner", shown)
         self.assertIn("The owner's check: Which store?", shown)
         balls = [n for n in nodes(snap["projects"]) if has_class(n, "sprint-ball")]
         self.assertTrue(balls)
@@ -1027,18 +1028,62 @@ class GuestSteerPageTest(unittest.TestCase):
         asked = question(0, "Which store?", ["sqlite", "files"], "files", project_id="owner/p01",
                          steer=True, started_by=COLLEAGUE)
         frame = owner_frame_with([mine, theirs, terminal], inbox={"open": [asked], "answered": []})
+        frame["turns"] = {"text": "3 wait on you, 1 moving on its own", "until": None,
+                          "order": [s["sprint_id"] for s in (mine, theirs, terminal)]}
         snap = page_of(GUEST, [START, {"frame": frame}])
+        (count,) = named(snap["projects"], "turn-count")
+        self.assertEqual(full(count), "1 waits on you, 2 wait on the owner, 1 moving on its own",
+                         "the count line says what each row says")
         text = full(sprint_of(snap, "Mine"))
-        self.assertIn("waiting on you", text)
+        self.assertIn("waits on you", text)
         self.assertIn("waiting for your answer: Which store?", text)
         self.assertNotIn("the owner", text)
         text = full(sprint_of(snap, "Theirs"))
-        self.assertIn("waiting on the owner", text)
+        self.assertIn("waits on the owner", text)
         self.assertIn("waiting for the owner's answer: Which store?", text)
         self.assertIn("waiting for the owner's answer in the manager's terminal",
                       full(sprint_of(snap, "Terminal")))
         keys = [n for n in nodes(snap["page"]) if n["tag"] == "kbd" or (n["tag"] == "p" and has_class(n, "keys"))]
         self.assertEqual(keys, [])
+
+    def test_a_guest_count_line_with_no_row_of_theirs_names_only_the_owner(self) -> None:
+        first = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "First", "steer": False}
+        second = {**OWNER_SPRINT, "sprint_id": "b" * 16, "title": "Second", "steer": False}
+        frame = owner_frame_with([first, second])
+        frame["turns"] = {"text": "2 wait on you, 1 paused", "until": None,
+                          "order": [first["sprint_id"], second["sprint_id"]]}
+        snap = page_of(GUEST, [START, {"frame": frame}])
+        (count,) = named(snap["projects"], "turn-count")
+        self.assertEqual(full(count), "2 wait on the owner, 1 paused")
+
+    def test_a_guest_who_steers_every_waiting_row_reads_no_owner_part(self) -> None:
+        mine = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "Mine", "steer": True,
+                "started_by": COLLEAGUE}
+        moving = {**OWNER_SPRINT, "sprint_id": "b" * 16, "title": "Moving", "steer": False,
+                  "turn": "moving", "turn_text": "moving on its own"}
+        asked = question(0, "Which store?", ["sqlite", "files"], "files", project_id="owner/p01",
+                         sprint_id="a" * 16, steer=True, started_by=COLLEAGUE)
+        frame = owner_frame_with([mine, moving], inbox={"open": [asked], "answered": []})
+        frame["turns"] = {"text": "1 waits on you, 1 moving on its own", "until": None,
+                          "order": [mine["sprint_id"], moving["sprint_id"]]}
+        snap = page_of(GUEST, [START, {"frame": frame}])
+        (count,) = named(snap["projects"], "turn-count")
+        self.assertEqual(full(count), "1 waits on you, 1 moving on its own")
+
+    def test_a_row_whose_only_open_item_is_their_steerable_tracker_card_waits_on_them(self) -> None:
+        mine = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "Mine", "steer": True, "started_by": COLLEAGUE,
+                "now_text": "waiting for you", "issues": [{"issue": 30, "stage": "building", "stage_text": "building"}]}
+        other = {**mine, "sprint_id": "b" * 16, "title": "Other", "issues": [{"issue": 31, "stage": "building",
+                                                                              "stage_text": "building"}]}
+        card = check_item("owner/p01#30/9001", "manual-check", project_id="owner/p01", issue=30, steer=True)
+        self.assertNotIn("sprint_id", card)
+        frame = owner_frame_with([mine, other], inbox={"open": [card], "answered": []})
+        frame["turns"] = {"text": "2 wait on you", "until": None, "order": [mine["sprint_id"], other["sprint_id"]]}
+        snap = page_of(GUEST, [START, {"frame": frame}])
+        self.assertIn("waits on you", full(sprint_of(snap, "Mine")))
+        self.assertIn("waits on the owner", full(sprint_of(snap, "Other")))
+        (count,) = named(snap["projects"], "turn-count")
+        self.assertEqual(full(count), "1 waits on you, 1 waits on the owner")
 
     def test_a_mixed_round_names_the_owner_for_an_owner_only_first_question(self) -> None:
         mine = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "Mine", "steer": True,

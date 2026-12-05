@@ -27,11 +27,16 @@ public sealed class ForgeLandReturnTests
         /// <summary>What starting raises, as a spawn that cannot be made does; null for a start that answers its pid.</summary>
         public Exception? Failure { get; init; }
 
-        public int? StartKeeper(IReadOnlyList<string> argv)
+        public async Task<int?> StartKeeperAsync(IReadOnlyList<string> argv, bool fromStep, CancellationToken cancellationToken)
         {
+            await Task.Yield(); // a start that finishes asynchronously, as the owner lookup does
             Started.Add(argv);
             return Failure is null ? 4343 : throw Failure;
         }
+
+        public Task<bool> OwnerAliveAsync(int pid, string? start, CancellationToken cancellationToken) => Task.FromResult(true);
+
+        public Task<int> StartBeaterAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
     /// <summary>A gh that runs <paramref name="after"/> once each call has been applied by <paramref name="inner"/>.</summary>
@@ -84,7 +89,7 @@ public sealed class ForgeLandReturnTests
             new ForgeClaim(forge, new ClaimHost(_ => null)),
             NullLogger<ForgeClaimCommand>.Instance,
             (_, _) => Task.CompletedTask,
-            new ForgeLand(forge, (_, _) => Task.CompletedTask, keepers));
+            new ForgeLand(forge, new FakeLandClock(), keepers));
         var output = new StringWriter();
         var exit = await command.RunAsync(["land", "release", "--repo", Slug, "--branch", Branch, "--sha", A, "--keep-place", "--since", Epoch.ToString(global::System.Globalization.CultureInfo.InvariantCulture)], output, cancellationToken);
         return (exit, (JsonObject)JsonNode.Parse(output.ToString())!);

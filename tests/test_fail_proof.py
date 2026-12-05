@@ -11,11 +11,15 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
+import time
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import fail_proof
+from agent_tools.delivery import stacked_branch
 from agent_tools.verification import suite_record
 
 TIER = "integration"  # every case builds a git repository and runs a shell adapter as a child
@@ -43,8 +47,15 @@ for file in "$@"; do
     tests/art.sh) if [ "$had" = 0 ]; then passed=true; else passed=false; fi ;;
     *) passed=true ;;
   esac
+  case " $FAIL " in *" $file "*) passed=false ;; esac
+  suffix=''
+  case " $NO_RUN " in
+    *" $file "*) if [ -f src/feature.txt ]; then passed=false; else passed=true; fi; suffix=', "ran": false' ;;
+  esac
   [ "$file" = tests/gone.sh ] && [ ! -f src/feature.txt ] && continue
-  printf '%s{"name": "%s", "passed": %s, "seconds": %s}' "$sep" "$file" "$passed" "$seconds" >> out/results.json
+  extra=''
+  if [ -f src/feature.txt ]; then case " $UNTOUCHED " in *" $file "*) extra=', "untouched": true' ;; esac; fi
+  printf '%s{"name": "%s", "passed": %s, "seconds": %s%s%s}' "$sep" "$file" "$passed" "$seconds" "$suffix" "$extra" >> out/results.json
   sep=','
 done
 printf ']}' >> out/results.json
@@ -60,7 +71,8 @@ def git(root, *args):
 
 
 def snapshot(root, tests, adapter="adapter.sh"):
-    commands = {"prove": {"argv": ["sh", adapter], "cwd": str(root), "env": ["PROOF_LOG"]},
+    commands = {"prove": {"argv": ["sh", adapter], "cwd": str(root),
+                          "env": ["PROOF_LOG", "NO_RUN", "FAIL", "UNTOUCHED"]},
                 "form": {"argv": ["sh", "-c", "cat out/results.json"], "cwd": str(root), "env": []}}
     return {"project": {"root": str(root), "id": "example/fixture"},
             "bindings": {"commands": commands, "workflow": {"tests": tests} if tests else {}}}
@@ -95,11 +107,22 @@ class ProveTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def prove(self, tests, expect=0, documents=None, which=None):
+    def move_main(self, name, text):
+        """Commit `name` on `main` alone, leaving `issue` behind it; the new tip of `main`."""
+        git(self.root, "checkout", "-q", "main")
+        self.write(name, text)
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-q", "-m", "main")
+        tip = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "checkout", "-q", "issue")
+        return tip
+
+    def prove(self, tests, expect=0, documents=None, which=None, no_run="", fail="", untouched=""):
         out = io.StringIO()
         with mock.patch.object(fail_proof.resolve_project, "resolve",
                                return_value=snapshot(self.root, tests)), \
-                mock.patch.dict(os.environ, {"PROOF_LOG": str(self.log)}), \
+                mock.patch.dict(os.environ, {"PROOF_LOG": str(self.log), "NO_RUN": no_run, "FAIL": fail,
+                                             "UNTOUCHED": untouched, **GIT_ENV}), \
                 contextlib.redirect_stdout(out):
             code = fail_proof.main(["prove", "--repo-root", str(self.root),
                                     "--integration-branch", "main",
@@ -141,6 +164,23 @@ class ProveTest(unittest.TestCase):
                          ("unmeasured", False, "no tests declaration", []))
         self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 2)
 
+    def test_an_untouched_test_that_passes_without_the_change_is_a_warning_and_never_a_stop(self):
+        result = self.prove(self.declared(), untouched="tests/indep.sh")
+        self.assertEqual((result["verdict"], result["passing"], result["warnings"]),
+                         ("proved", [], ["tests/indep.sh"]))
+        self.assertNotIn("named", result)
+        by_name = {row["name"]: row for row in result["tests"]}
+        self.assertEqual(by_name["tests/indep.sh"], {
+            "name": "tests/indep.sh", "passes_with_change": True,
+            "fails_without_change": False, "seconds": 7.5, "untouched": True})
+        self.assertNotIn("untouched", by_name["tests/dep.sh"])
+        result = self.prove(self.declared(), untouched="tests/dep.sh")
+        self.assertEqual((result["verdict"], result["passing"], result["warnings"]),
+                         ("passing", ["tests/indep.sh"], []))
+        by_name = {row["name"]: row for row in result["tests"]}
+        self.assertTrue(by_name["tests/dep.sh"]["untouched"])
+        self.assertTrue(by_name["tests/dep.sh"]["fails_without_change"])
+
     def test_a_measured_proof_of_a_branch_is_kept_with_its_head_for_the_checks_run(self):
         kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
             / "agent-fail-proof" / "issue.json"
@@ -155,6 +195,35 @@ class ProveTest(unittest.TestCase):
         before = kept.read_bytes()
         self.prove(None, which=["--branch", "issue"])
         self.assertEqual(kept.read_bytes(), before)
+
+    def test_a_row_that_ran_no_test_is_unmeasured_and_neither_passes_nor_fails(self):
+        result = self.prove(self.declared(), no_run="tests/indep.sh")
+        self.assertEqual((result["verdict"], result["measured"], result["passing"]), ("proved", True, []))
+        self.assertEqual([row["name"] for row in result["tests"]], ["tests/dep.sh"])
+        self.assertEqual(result["unmeasured"], ["tests/indep.sh"])
+        self.assertEqual(result["reason"], "no test ran in tests/indep.sh")
+
+    def test_a_proof_whose_every_row_ran_no_test_is_unmeasured(self):
+        kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
+            / "agent-fail-proof" / "issue.json"
+        result = self.prove(self.declared(), which=["--branch", "issue"], no_run="tests/dep.sh tests/indep.sh")
+        self.assertEqual((result["verdict"], result["measured"], result["tests"], result["passing"]),
+                         ("unmeasured", False, [], []))
+        self.assertEqual(result["unmeasured"], ["tests/dep.sh", "tests/indep.sh"])
+        self.assertEqual(result["reason"], "no test ran in tests/dep.sh, tests/indep.sh")
+        self.assertFalse(kept.exists())
+
+    def test_a_first_run_that_fails_a_test_and_has_a_row_that_ran_no_test_names_both_in_the_error(self):
+        result = self.prove(self.declared(), expect=1, no_run="tests/indep.sh", fail="tests/dep.sh")
+        self.assertEqual((result["verdict"], result["measured"], result["tests"]), ("error", False, []))
+        self.assertIn("tests/dep.sh does not pass with the change", result["reason"])
+        self.assertIn("no test ran in tests/indep.sh", result["reason"])
+        self.assertEqual(result["unmeasured"], ["tests/indep.sh"])
+
+    def test_a_proof_whose_rows_all_ran_carries_no_unmeasured_member(self):
+        result = self.prove(self.declared())
+        self.assertNotIn("unmeasured", result)
+        self.assertEqual(result["reason"], "")
 
     def test_a_hand_off_file_that_cannot_be_written_is_an_error_verdict_not_a_traceback(self):
         kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
@@ -227,6 +296,321 @@ class ProveTest(unittest.TestCase):
     def test_a_results_command_is_read_in_the_checkout(self):
         result = self.prove(self.declared(results={"command": "form"}))
         self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
+
+    def test_a_branch_behind_its_integration_branch_is_merged_with_it_and_proved_at_the_merge(self):
+        main_tip = self.move_main("tests/main.sh", "main\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"])
+        new_head = git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(git(self.root, "rev-list", "--parents", "-n", "1", "HEAD"),
+                         f"{new_head} {self.head} {main_tip}")
+        self.assertEqual(git(self.root, "log", "-1", "--format=%s"), "Merge main into issue")
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        self.assertEqual(sorted(row["name"] for row in result["tests"]), ["tests/dep.sh", "tests/indep.sh"])
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(calls, [f"{main_tip} tests/dep.sh tests/indep.sh"] * 2)
+        kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
+            / "agent-fail-proof" / "issue.json"
+        self.assertEqual(suite_record.read_proof(kept)["head"], new_head)
+
+    def test_a_merge_with_the_integration_branch_that_conflicts_is_an_error_naming_the_files_before_any_proof(self):
+        self.move_main("src/lib.txt", "main\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual((result["verdict"], result["measured"], result["tests"], result["files"]),
+                         ("error", False, [], ["src/lib.txt"]))
+        self.assertEqual(result["named"],
+                         [{"finding": "src/lib.txt", "restates": "a file that conflicts with main"}])
+        self.assertIn("src/lib.txt", result["reason"])
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+        self.assertFalse(self.log.exists())
+        self.assertEqual(list(self.run_dir.rglob("checkout-*")), [])
+        kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
+            / "agent-fail-proof" / "issue.json"
+        self.assertFalse(kept.exists())
+
+    def test_a_merge_option_that_asks_for_no_commit_still_ends_in_a_merge_commit_that_is_proved(self):
+        main_tip = self.move_main("tests/main.sh", "main\n")
+        git(self.root, "config", "branch.issue.mergeOptions", "--no-commit")
+        self.prove(self.declared(), which=["--branch", "issue"])
+        new_head = git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(git(self.root, "rev-list", "--parents", "-n", "1", "HEAD"),
+                         f"{new_head} {self.head} {main_tip}")
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(),
+                         [f"{main_tip} tests/dep.sh tests/indep.sh"] * 2)
+
+    def test_an_ignored_local_file_at_a_path_the_integration_branch_starts_tracking_is_kept(self):
+        (self.root / ".git" / "info" / "exclude").write_text("src/kept.txt\n", encoding="utf-8")
+        git(self.root, "checkout", "-q", "main")
+        self.write("src/kept.txt", "tracked on main\n")
+        self.write("tests/main.sh", "main\n")
+        git(self.root, "add", "-f", "src/kept.txt", "tests/main.sh")
+        git(self.root, "commit", "-q", "-m", "main")
+        git(self.root, "checkout", "-q", "issue")
+        self.write("src/kept.txt", "local only\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("src/kept.txt", result["reason"])
+        self.assertEqual((self.root / "src" / "kept.txt").read_text(encoding="utf-8"), "local only\n")
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+
+    def test_an_ignored_local_file_where_a_directory_of_an_added_path_must_be_is_kept(self):
+        (self.root / ".git" / "info" / "exclude").write_text("cache\n", encoding="utf-8")
+        git(self.root, "checkout", "-q", "main")
+        self.write("cache/data.txt", "upstream\n")
+        self.write("tests/main.sh", "main\n")
+        git(self.root, "add", "-f", "cache/data.txt", "tests/main.sh")
+        git(self.root, "commit", "-q", "-m", "main")
+        git(self.root, "checkout", "-q", "issue")
+        self.write("cache", "precious local\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("cache", result["reason"])
+        self.assertEqual((self.root / "cache").read_text(encoding="utf-8"), "precious local\n")
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+
+    def test_an_ignored_local_file_that_differs_from_an_added_path_only_by_case_is_kept_where_git_ignores_case(self):
+        git(self.root, "config", "core.ignorecase", "true")
+        (self.root / ".git" / "info" / "exclude").write_text("*.log\ncache\n", encoding="utf-8")
+        for added, local, text in (("Out.log", "out.log", "precious local\n"), ("Cache/x", "cache", "precious dir\n")):
+            with self.subTest(added=added):
+                git(self.root, "checkout", "-q", "main")
+                self.write(added, "upstream\n")
+                self.write("tests/main.sh", "main\n")
+                git(self.root, "add", "-f", added, "tests/main.sh")
+                git(self.root, "commit", "-q", "-m", f"main {added}")
+                git(self.root, "checkout", "-q", "issue")
+                (self.root / local).write_text(text, encoding="utf-8")
+                result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+                self.assertEqual(result["verdict"], "error")
+                self.assertIn(local, result["reason"])
+                self.assertEqual((self.root / local).read_text(encoding="utf-8"), text)
+                self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+                self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+                (self.root / local).unlink()
+
+    def keeps_ignored_local_file_spelt_otherwise_in_unicode(self, added, local):
+        """The integration tip adds `added` (its bytes written to the index as given) over an ignored local file spelt
+        `local`: the same name once Unicode normalization is ignored. Where git ignores case the filesystem may too."""
+        git(self.root, "config", "core.ignorecase", "true")
+        (self.root / ".git" / "info" / "exclude").write_text("*.log\n", encoding="utf-8")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_ENV)
+        git(self.root, "checkout", "-q", "main")
+        self.write("tests/main.sh", "main\n")
+        blob = git(self.root, "hash-object", "-w", "tests/main.sh")
+        subprocess.run(["git", "-C", str(self.root), "update-index", "--add", "-z", "--index-info"],
+                       input=f"100644 {blob}\t{added}\0".encode("utf-8"), check=True, env=env, timeout=60)
+        git(self.root, "add", "tests/main.sh")
+        git(self.root, "commit", "-q", "-m", "main")
+        git(self.root, "checkout", "-q", "issue")
+        on_disk = os.path.join(os.fsencode(self.root), local.encode("utf-8"))
+        with open(on_disk, "w", encoding="utf-8") as out:
+            out.write("precious local\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn(unicodedata.normalize("NFC", local), unicodedata.normalize("NFC", result["reason"]))
+        with open(on_disk, encoding="utf-8") as kept:
+            self.assertEqual(kept.read(), "precious local\n")
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+
+    def test_an_ignored_local_file_in_decomposed_unicode_is_kept_when_the_tip_adds_it_composed(self):
+        self.keeps_ignored_local_file_spelt_otherwise_in_unicode(
+            unicodedata.normalize("NFC", "café.log"), unicodedata.normalize("NFD", "café.log"))
+
+    def test_an_ignored_local_file_in_composed_unicode_is_kept_when_the_tip_adds_it_decomposed(self):
+        self.keeps_ignored_local_file_spelt_otherwise_in_unicode(
+            unicodedata.normalize("NFD", "café.log"), unicodedata.normalize("NFC", "café.log"))
+
+    def test_an_ignored_local_directory_that_holds_other_files_does_not_stop_the_merge(self):
+        (self.root / ".git" / "info" / "exclude").write_text("cache\n", encoding="utf-8")
+        git(self.root, "checkout", "-q", "main")
+        self.write("cache/data.txt", "upstream\n")
+        self.write("tests/main.sh", "main\n")
+        git(self.root, "add", "-f", "cache/data.txt", "tests/main.sh")
+        git(self.root, "commit", "-q", "-m", "main")
+        git(self.root, "checkout", "-q", "issue")
+        self.write("cache/other.txt", "local\n")
+        self.prove(self.declared(), which=["--branch", "issue"])
+        self.assertEqual((self.root / "cache" / "other.txt").read_text(encoding="utf-8"), "local\n")
+        self.assertEqual((self.root / "cache" / "data.txt").read_text(encoding="utf-8"), "upstream\n")
+
+    def test_a_fetch_that_advances_a_stale_tracking_ref_to_a_commit_the_branch_holds_reselects_the_tests(self):
+        main_tip = self.move_main("tests/main.sh", "main\n")
+        git(self.root, "merge", "-q", "--no-ff", "-m", "take main", "main")
+        origin = self.root.parent / "origin.git"
+        git(self.root.parent, "init", "-q", "--bare", "-b", "main", str(origin))
+        git(self.root, "remote", "add", "origin", str(origin))
+        git(self.root, "push", "-q", "origin", "main")
+        git(self.root, "update-ref", "refs/remotes/origin/main", self.tip)
+        mock_pause = mock.patch.object(fail_proof.time, "sleep")
+        with mock_pause:
+            result = self.prove(self.declared(), which=["--branch", "issue"])
+        self.assertEqual(sorted(row["name"] for row in result["tests"]), ["tests/dep.sh", "tests/indep.sh"])
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(),
+                         [f"{main_tip} tests/dep.sh tests/indep.sh"] * 2)
+
+    def test_a_merge_abort_that_fails_after_a_conflict_is_an_error_saying_the_merge_is_still_in_progress(self):
+        self.move_main("src/lib.txt", "main\n")
+        real = fail_proof.git
+
+        def refusing(root, *args, check=True):
+            if args[:2] == ("merge", "--abort"):
+                return subprocess.CompletedProcess(args, 128, "", "boom")
+            return real(root, *args, check=check)
+
+        with mock.patch.object(fail_proof, "git", refusing):
+            result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertNotIn("files", result)
+        self.assertIn("still in progress", result["reason"])
+        self.assertTrue((self.root / ".git" / "MERGE_HEAD").exists())
+
+    def test_a_branch_already_up_to_date_is_proved_with_no_merge_commit(self):
+        count = git(self.root, "rev-list", "--count", "HEAD")
+        self.prove(self.declared(), which=["--branch", "issue"])
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertEqual(git(self.root, "rev-list", "--count", "HEAD"), count)
+
+    def test_a_head_call_is_never_synced(self):
+        self.move_main("tests/main.sh", "main\n")
+        self.prove(self.declared())
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        for line in self.log.read_text(encoding="utf-8").splitlines():
+            self.assertTrue(line.startswith(self.tip), line)
+
+    def test_a_behind_branch_whose_change_holds_no_test_is_not_merged(self):
+        self.move_main("tests/main.sh", "main\n")
+        git(self.root, "checkout", "-q", "-b", "plain", self.tip)
+        self.write("src/lib.txt", "plain\n")
+        git(self.root, "commit", "-q", "-am", "plain")
+        plain_head = git(self.root, "rev-parse", "HEAD")
+        result = self.prove(self.declared(), which=["--branch", "plain"])
+        self.assertEqual((result["verdict"], result["reason"]), ("unmeasured", "no changed test"))
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), plain_head)
+
+    def test_a_behind_branch_checked_out_in_no_worktree_is_an_error(self):
+        git(self.root, "branch", "loose", "issue")
+        self.move_main("tests/main.sh", "main\n")
+        result = self.prove(self.declared(), which=["--branch", "loose"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("checked out in no worktree", result["reason"])
+        self.assertEqual(git(self.root, "rev-parse", "loose"), self.head)
+
+    def test_a_merge_that_fails_with_no_conflict_is_an_error_and_leaves_no_merge(self):
+        self.move_main("src/other.txt", "main\n")
+        self.write("src/other.txt", "local\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertNotIn("files", result)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual((self.root / "src" / "other.txt").read_text(encoding="utf-8"), "local\n")
+
+    def test_a_merge_already_in_progress_is_an_error_and_is_left_as_it_is(self):
+        self.move_main("src/other.txt", "main\n")
+        git(self.root, "merge", "-q", "--no-ff", "--no-commit", "main")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("in progress", result["reason"])
+        self.assertTrue((self.root / ".git" / "MERGE_HEAD").exists())
+
+    def test_a_stacked_run_s_branch_behind_its_integration_branch_is_not_merged(self):
+        self.move_main("tests/main.sh", "main\n")
+        count = git(self.root, "rev-list", "--count", "HEAD")
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        stacked_branch.write(self.run_dir, stacked_branch.Stack(7, "7-20261205T000000Z-0001", "issue-7", self.tip))
+        result = self.prove(self.declared(), which=["--branch", "issue"])
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertEqual(git(self.root, "rev-list", "--count", "HEAD"), count)
+        self.assertEqual(sorted(row["name"] for row in result["tests"]), ["tests/dep.sh", "tests/indep.sh"])
+        for line in self.log.read_text(encoding="utf-8").splitlines():
+            self.assertTrue(line.startswith(self.tip), line)
+
+    def test_an_unreadable_stack_record_is_an_error_before_any_merge(self):
+        self.move_main("tests/main.sh", "main\n")
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / "stack.json").write_text("{}", encoding="utf-8")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("stack.json", result["reason"])
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertFalse(self.log.exists())
+
+    def behind_with_origin(self):
+        """`issue` behind `main`, both pushed to an `origin` remote; the new tip of `main`."""
+        main_tip = self.move_main("tests/main.sh", "main\n")
+        origin = self.root.parent / "origin.git"
+        git(self.root.parent, "init", "-q", "--bare", "-b", "main", str(origin))
+        git(self.root, "remote", "add", "origin", str(origin))
+        git(self.root, "push", "-q", "origin", "main")
+        return main_tip
+
+    def prove_with_failing_fetches(self, stderr, failures):
+        """A `--branch` proof whose first `failures` fetches fail with `stderr`; the result, the fetch count and the
+        pauses taken."""
+        real = fail_proof.git
+        fetches, pauses = [], []
+
+        def flaky(root, *args, check=True):
+            if args[:1] == ("fetch",):
+                fetches.append(args)
+                if len(fetches) <= failures:
+                    failed = subprocess.CompletedProcess(args, 128, "", stderr)
+                    if check:
+                        raise fail_proof.ProofError(f"git fetch: {stderr}")
+                    return failed
+            return real(root, *args, check=check)
+
+        with mock.patch.object(fail_proof, "git", flaky), \
+                mock.patch.object(fail_proof, "time", mock.Mock(sleep=pauses.append)):
+            result = self.prove(self.declared(), which=["--branch", "issue"], expect=0 if failures < 2 else 1)
+        return result, fetches, pauses
+
+    def test_a_fetch_that_lost_a_race_for_the_tracking_ref_is_run_once_more(self):
+        main_tip = self.behind_with_origin()
+        result, fetches, pauses = self.prove_with_failing_fetches(
+            "error: cannot lock ref 'refs/remotes/origin/main': is at aaa but expected bbb", 1)
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("passing", 2, 1))
+        self.assertEqual(git(self.root, "rev-parse", "HEAD^2"), main_tip)
+
+    def test_a_fetch_the_network_failed_is_run_once_more(self):
+        self.behind_with_origin()
+        result, fetches, pauses = self.prove_with_failing_fetches("fatal: unable to access: Connection timed out", 1)
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("passing", 2, 1))
+
+    def test_a_fetch_that_fails_again_is_an_error_after_one_retry(self):
+        self.behind_with_origin()
+        result, fetches, pauses = self.prove_with_failing_fetches("error: but expected bbb", 2)
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("error", 2, 1))
+        self.assertIn("git fetch", result["reason"])
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+
+    def test_a_pause_another_thread_takes_during_the_proof_is_not_the_fetch_retry_pause(self):
+        self.behind_with_origin()
+        stop = threading.Event()
+
+        def sleeper():
+            while not stop.is_set():
+                time.sleep(0.001)
+
+        thread = threading.Thread(target=sleeper, daemon=True)
+        thread.start()
+        try:
+            result, fetches, pauses = self.prove_with_failing_fetches("error: but expected bbb", 1)
+        finally:
+            stop.set()
+            thread.join()
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("passing", 2, 1))
+
+    def test_a_fetch_that_fails_for_another_reason_is_an_error_with_no_retry(self):
+        self.behind_with_origin()
+        result, fetches, pauses = self.prove_with_failing_fetches("fatal: repository not found", 2)
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("error", 1, 0))
 
 
 if __name__ == "__main__":

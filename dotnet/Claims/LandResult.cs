@@ -5,7 +5,7 @@ using global::System.Numerics;
 namespace AgentTools.Claims;
 
 /// <summary>The keys of one <c>forge-claim land</c> answer: the eleven every answer carries, then the action's own
-/// <paramref name="Extras"/> (a string, bool, integer, null or a nested map of those), printed as Python's
+/// <paramref name="Extras"/> (a string, bool, integer, null, or a nested map or list of those), printed as Python's
 /// <c>json.dumps(result, sort_keys=True)</c> and a newline.</summary>
 public sealed record LandResult(
     string? Action,
@@ -20,12 +20,10 @@ public sealed record LandResult(
     int? WaitedS = null,
     IReadOnlyDictionary<string, object?>? Extras = null)
 {
-    private static readonly string[] Actions = ["acquire", "release", "status", "refresh", "hold", "keep"];
-
     /// <summary>The answer of a usage error: only the action (when argv names one) is known, every other key null.</summary>
     public static LandResult Usage(IReadOnlyList<string> argv, string detail) =>
         new(
-            argv.Count > 1 && Actions.Contains(argv[1]) ? argv[1] : null,
+            argv.Count > 1 && ForgeLandArguments.IsAction(argv[1]) ? argv[1] : null,
             null,
             null,
             null,
@@ -65,6 +63,7 @@ public sealed record LandResult(
         long number => number.ToString(CultureInfo.InvariantCulture),
         BigInteger number => number.ToString(CultureInfo.InvariantCulture),
         IDictionary<string, object?> map => "{" + string.Join(", ", map.OrderBy(member => member.Key, StringComparer.Ordinal).Select(member => PythonJson.Quote(member.Key) + ": " + Render(member.Value))) + "}",
+        IReadOnlyList<object?> list => "[" + string.Join(", ", list.Select(Render)) + "]",
         IReadOnlyDictionary<string, object?> map => Render(map.ToDictionary(member => member.Key, member => member.Value)),
         _ => throw new ArgumentException($"cannot print {value.GetType().Name} as JSON", nameof(value)),
     };
