@@ -122,6 +122,34 @@ public sealed class ProcessRunnerTests
 
     [Fact]
     [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task StartDetachedAnswersTheChildsPidWithItsStreamsInDevNull()
+    {
+        var directory = Directory.CreateTempSubdirectory("start-detached-pid-");
+        try
+        {
+            var written = Path.Combine(directory.FullName, "pid");
+            // The wrapper execs the tool, so the pid the child writes for itself is the pid the start answers.
+            var runner = new ProcessRunner(NullLogger<ProcessRunner>.Instance, self: ["/bin/sh", "-c", "printf %s \"$$\" > \"$PIDFILE\"", "self"]);
+
+            var pid = runner.StartDetached([], "/dev/null", new Dictionary<string, string> { ["PIDFILE"] = written });
+
+            var seen = "";
+            for (var attempt = 0; attempt < 300 && seen == ""; attempt++)
+            {
+                await Task.Delay(100, TestContext.Current.CancellationToken);
+                seen = await File.ReadAllTextAsync(written, TestContext.Current.CancellationToken).ContinueWith(read => read.IsCompletedSuccessfully ? read.Result : "", TestContext.Current.CancellationToken);
+            }
+
+            Assert.Equal(seen, pid.ToString(global::System.Globalization.CultureInfo.InvariantCulture));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public void StartDetachedFailsWhenTheLogCannotBeOpened()
     {
         var directory = Directory.CreateTempSubdirectory("start-detached-");
