@@ -10,7 +10,7 @@
     "test-passes": {"need": "owner-decision", "reenter": "prove-answer"},
     "prove-unresolved": {"need": "owner-decision", "reenter": "implemented"},
     "direct-review": {"need": "owner-decision", "reenter": "implemented"},
-    "direct-fix": {"need": "owner-decision", "reenter": "implemented"},
+    "direct-fix": {"need": "owner-decision", "reenter": "implemented", "again": ["lite-fix", "escalated-fix", "full-fix"]},
     "codex-unavailable": {"need": "retry", "reenter": "implemented"},
     "lite-round": {"need": "nothing", "reenter": "lite-fix", "round": "lite-rereview.findings"},
     "escalated-round": {"need": "nothing", "reenter": "escalated-fix", "round": "escalated-rereview.findings"},

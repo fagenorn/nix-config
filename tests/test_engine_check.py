@@ -481,6 +481,15 @@ CASES = [
     Case("stop_pinned_with_a_non_bool",
          editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned="yes")),
          [("toy", None, "invalid_field")]),
+    Case("stop_again_not_a_list",
+         editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again="draft")),
+         [("toy", None, "invalid_field")]),
+    Case("stop_again_empty",
+         editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again=[])),
+         [("toy", None, "invalid_field")]),
+    Case("stop_again_names_no_step",
+         editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again=["nowhere"])),
+         [("toy", None, "unknown_target")]),
     Case("unknown_command_id",
          editing("toy", _set(lambda toy: step(toy, "scope"), "command", "nope")),
          [("toy", "scope", "unknown_command")]),
@@ -848,6 +857,12 @@ class ToyProcedureTest(unittest.TestCase):
     def test_a_pinned_stop_is_accepted(self):
         directory = broken_copy(
             editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned=True)))
+        code, out = check(str(directory))
+        self.assertEqual((code, out), (0, SHIPPED_OK))
+
+    def test_a_stop_again_list_is_accepted(self):
+        directory = broken_copy(
+            editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again=["draft"])))
         code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 

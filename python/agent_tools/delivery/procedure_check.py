@@ -7,7 +7,8 @@ JSON: a duplicate key or a non-finite literal makes it unreadable.
 Header. A procedure is an object with these members: `format` (the integer 1, the only version number), `inputs` (distinct
 names matching `^[a-z][a-z0-9_]*$`), `stops` (stop name -> object with `need`, one of `NEEDS`, and `reenter`, a step
 id, optional `pinned`, a bool: a continue re-enters a pinned stop's `reenter` step without rewinding to an earlier
-stale result, and optional `round`, a `<step>.<member>` path naming a step of the procedure: a round stop never ends
+stale result, optional `again`, a non-empty list of distinct step ids: a continue re-enters the latest arrival of
+one of them when the run has one (`engine_core.again`), else the `reenter` step, and optional `round`, a `<step>.<member>` path naming a step of the procedure: a round stop never ends
 a run, the engine continues it itself (`engine_rounds`), so a parent call's outcomes leave it out) and `steps` (a non-empty list), all required, and `keep_alive`,
 optional (a procedure with none runs no keep-alive): an object with `command`, a command id, optional `subcommand`, and `in`, a list of distinct `run.<input>` paths, the
 one keep-alive command and where its arguments come from. A procedure naming a `keep_alive` declares a stop `claim-lost`. A stop is never named `done`, `exhausted`,
@@ -322,9 +323,13 @@ def _stops(doc: dict, ids: set[str], found: _Findings) -> None:
         if not isinstance(stop, dict):
             found.add("invalid_field", f"stop {name!r} must be an object.")
             continue
-        _members(stop, ("need", "reenter"), ("pinned", "round"), found, None, f"stop {name!r}")
+        _members(stop, ("need", "reenter"), ("pinned", "round", "again"), found, None, f"stop {name!r}")
         if "pinned" in stop and not isinstance(stop["pinned"], bool):
             found.add("invalid_field", f"stop {name!r} pinned must be a bool.")
+        if "again" in stop and not (isinstance(stop["again"], list) and stop["again"]
+                                    and all(_is_text(item) for item in stop["again"])
+                                    and len(set(stop["again"])) == len(stop["again"])):
+            found.add("invalid_field", f"stop {name!r} again must be a non-empty list of distinct step ids.")
         if "round" in stop and not (isinstance(stop["round"], str) and PATH_RE.fullmatch(stop["round"])):
             found.add("invalid_field", f"stop {name!r} round must be a <step>.<member> path.")
         if "need" in stop and stop["need"] not in NEEDS:
@@ -357,6 +362,8 @@ def _layout(doc: dict, steps: list) -> _Layout:
         for stop in doc["stops"].values():
             if isinstance(stop, dict) and isinstance(stop.get("reenter"), str):
                 targets.add(stop["reenter"])
+            if isinstance(stop, dict) and isinstance(stop.get("again"), list):
+                targets.update(v for v in stop["again"] if isinstance(v, str))
     return _Layout(listing, frozenset(targets))
 
 
@@ -682,6 +689,9 @@ def check_references(name: str, doc: dict, directory: Path,
     for stop_name, stop in doc["stops"].items():
         if stop["reenter"] not in ids:
             found.add("unknown_target", f"stop {stop_name!r} re-enters {stop['reenter']!r}, which is no step.")
+        for target in stop.get("again", ()) if isinstance(stop.get("again"), list) else ():
+            if not isinstance(target, str) or target not in ids:
+                found.add("unknown_target", f"stop {stop_name!r} again names {target!r}, which is no step.")
         if "round" in stop and stop["round"].split(".")[0] not in ids:
             found.add("invalid_field", f"stop {stop_name!r} round {stop['round']!r} names no step.")
     resolved: dict[str, StepResolved] = {}
