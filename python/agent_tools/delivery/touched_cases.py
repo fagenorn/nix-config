@@ -31,7 +31,8 @@ When the cases cannot be named the file is given whole, as one `{"target": <file
 `cases` gives such a file whole. `proof_cases` reads a file whose only reasons are module-level statements or helper
 classes by name, with `added_names` (issue 2232, ADR-delivery-039). `proof_selection` also marks each target that the
 change neither adds nor edits (issue 2251, ADR-delivery-039): a test method whose own lines the change touches, or
-an added one, is touched; so is the copy of an inherited test that the method resolution order reaches first.
+an added one, is touched; so is the copy of an inherited test that the method resolution order reaches first, and
+every case of a test class that is added or whose own lines (outside a test method) the change touches.
 
 Only the text of a test file is read: any other path, an untracked binary or a directory symlink included,
 is used by its name alone. A changed path that is not a test file maps to the suite members that the `steps` entries of
@@ -290,8 +291,10 @@ def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> Mappe
     for touch in [*touches(work, ranges.work), *touches(base, ranges.base)]:
         reason = touch.reason
         narrow = touch.narrowable
-        if reason is None and "." in touch.name:
-            edited.add(touch.name)  # a test method's own lines, kept when the next check makes the file whole
+        if reason is None:
+            # a test method's own lines (`Class.method`) or a case class's own lines (`Class`, an added class included),
+            # kept when the next check makes the file whole
+            edited.add(touch.name)
         if (reason is None or reason.startswith("helper class")) and touch.owner in subclassed:
             reason = f"class `{touch.owner}` is subclassed by `{subclassed[touch.owner]}` in the same file"
             narrow = False
@@ -572,23 +575,26 @@ def defines(tree: ast.Module, owner: str, method: str) -> bool:
 
 def touched_target(tree: ast.Module, name: str, edited: frozenset[str]) -> bool:
     """Whether the case `name` (`Class.method` or `Class`) of the working `tree` is an added or edited test, given the
-    test methods `edited` (`Class.method`) that the change's lines touch: a method is the copy the method resolution
-    order of its class reaches first, a class is any class of its order holding an edited method. A class whose order
-    cannot be read is touched."""
+    test methods (`Class.method`) and the classes (`Class`) whose own lines the change touches, an added class
+    included: a method is the copy the method resolution order of its class reaches first, or any case of a class of
+    that order whose own lines changed, a class is any class of its order holding an edited method or edited itself. A
+    class whose order cannot be read is touched."""
     owner, _, method = name.partition(".")
     order = in_file_mro(tree, owner)
     if order is None:
         return True
     if method:
-        return next((f"{found}.{method}" in edited for found in order if defines(tree, found, method)), False)
+        return (any(found in edited for found in order)
+                or next((f"{found}.{method}" in edited for found in order if defines(tree, found, method)), False))
     return any(edit.partition(".")[0] in order for edit in edited)
 
 
 def proof_selection(root: Path, base: str, paths: Collection[str]) -> ProofSelection:
     """`proof_cases` and, of its targets, those the change neither adds nor edits (issue 2251, ADR-delivery-039): in a
     file whose lines `select_cases` read for edited test methods, a `<file>::<Class>.<method>` target is untouched
-    unless the copy of `method` that the method resolution order of `Class` reaches first is an edited or added test,
-    and a `<file>::<Class>` target unless an edited test belongs to a class of its order. A target of a file new at the
+    unless the copy of `method` that the method resolution order of `Class` reaches first is an edited or added test
+    or a class of that order is added or has its own lines changed, and a `<file>::<Class>` target unless an edited
+    test belongs to a class of its order or such a class is added or changed. A target of a file new at the
     base, of a file that does not parse, a file as it is, and every target of a path that is not a `.py` file is never
     untouched."""
     targets: list[str] = []

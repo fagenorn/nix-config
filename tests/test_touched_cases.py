@@ -428,7 +428,19 @@ class ProofCases(unittest.TestCase):
                                             "class Right(Root):\n    def test_x(self):\n        self.assertTrue(1)")
         opaque = self.OPAQUE.replace("return 1", "return 2 - 1").replace(
             "def test_x(self):\n        pass", "def test_x(self):\n        self.assertTrue(helper())")
+        in_file_base = ("import unittest\n\n\nclass BackendChecks:\n    def test_roundtrip(self):\n        pass\n\n\n"
+                        "class TestOld(BackendChecks, unittest.TestCase):\n    backend = 1\n")
+        in_file_work = in_file_base + "\n\nclass TestNew(BackendChecks, unittest.TestCase):\n    backend = 2\n"
+        imported_base = ("import unittest\n\nfrom shared import BackendChecks\n\n\n"
+                         "class TestOld(BackendChecks, unittest.TestCase):\n    pass\n")
+        imported_work = imported_base + "\n\nclass TestNew(BackendChecks, unittest.TestCase):\n    pass\n"
+        reconfigured = in_file_base.replace("backend = 1", "backend = 3")
         rows = [
+            ("added class that only inherits its tests, in file", in_file_base, in_file_work,
+             [f"{path}::TestNew.test_roundtrip"], set()),
+            ("added class that only inherits its tests, imported", imported_base, imported_work,
+             [f"{path}::TestNew"], set()),
+            ("class whose own lines changed", in_file_base, reconfigured, [f"{path}::TestOld.test_roundtrip"], set()),
             ("inherited copies", self.INHERITED, inherited,
              [f"{path}::{name}" for name in ("Base.test_a", "Base.test_b", "Base.test_c", "Sub.test_a", "Sub.test_b",
                                               "Sub.test_c", "Sub.test_d")],
