@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from agent_tools.delivery import hold_reasons
 from agent_tools.delivery import look_marker as lm
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +93,7 @@ class LookLintCommandTest(unittest.TestCase):
         self.assertIs(out["marked"], True)
         self.assertEqual(out["covers"], ["the settings page at 390 px"])
         self.assertEqual(out["malformed"], [{"line": 4, "text": "- [ ] [human] before-merge: the page"}])
+        self.assertEqual((out["verdict"], out["refused"]), ("malformed", []))  # a near miss is never also refused for no hold reason
 
     def test_a_near_miss_inside_a_fence_is_not_read(self):
         for body in ("```\n- [ ] [human] before-merge: x\n```\n", "~~~~\n- [ ] [human] before-merge: x\n"):
@@ -107,6 +109,10 @@ class LookLintCommandTest(unittest.TestCase):
             code, out = lint("", ("--body-file", str(good)))
             self.assertEqual(code, 0)
             self.assertIs(out["marked"], True)
+            held = Path(tmp) / "held.md"
+            held.write_bytes((HEAD + "- [ ] [human] the owner likes the colours — measured: the owner\n").encode("utf-8"))
+            code, out = lint("", ("--body-file", str(held)))
+            self.assertEqual((code, out["verdict"], [r["reason"] for r in out["refused"]]), (1, "refused", ["no_hold_reason"]))
             for argv in ((), ("--bogus",), ("--body-file", str(Path(tmp) / "missing.md")), ("--body-file", str(bad))):
                 with self.subTest(argv=argv):
                     code, out = lint("", argv)
@@ -132,10 +138,15 @@ class NearMissTest(unittest.TestCase):
             lm.near_misses("```\nx\n```\n- [ ] [human] before-merge: x\n"),
             (lm.NearMiss(4, "- [ ] [human] before-merge: x"),),
         )
+        # a refusal counts the same fence lines, so look-lint can drop the near-miss lines from `refused`
+        held = HEAD + "```\nx\n```\n- [ ] [human] the owner likes the colours — measured: the owner\n"
+        self.assertEqual([found.line for found in hold_reasons.refusals(held)], [6])
 
     def test_body_lines_skip_fences_and_strip_the_end(self):
         self.assertEqual(list(lm.body_lines("a  \r\n```\nb\n```\nc")), [(1, "a"), (5, "c")])
         self.assertEqual(list(lm.body_lines(None)), [(1, "")])
+        fenced = HEAD + "```\n- [ ] [human] the owner likes the colours — measured: the owner\n```\n"
+        self.assertEqual(hold_reasons.refusals(fenced), [])  # a criterion inside a fence is read by neither
 
 
 class TemplateTest(unittest.TestCase):
@@ -150,6 +161,8 @@ class TemplateTest(unittest.TestCase):
         self.assertEqual(lm.near_misses(template), ())
         start = text.index("Before publishing, reread each body")
         sentence = text[start : text.index("\n", start)]
+        evidence = next(line for line in template.splitlines() if line.startswith("- [ ] [evidence]"))
+        self.assertIn(", command: <id>,", evidence)
         self.assertIn("then run `look-lint --body-file <f>` on it and fix each refusal.", sentence)
 
     def test_the_skill_stays_within_its_budget(self):
