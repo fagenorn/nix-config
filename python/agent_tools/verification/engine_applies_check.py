@@ -16,10 +16,11 @@ first candidate is judged and no later candidate stands in for it, whatever orde
 is the first run whose `parent` is the root and whose procedure is `setup`; the child's events (the root's, with
 no child) are read as the ledger reads them, and the first `result_stored` event of step `applies` decides:
 `applies` or `no-longer-applies` within the bound is met (0), the same outcomes past it are `over_bound` (1),
-any other outcome (`out-of-bounds`, `no-reply`) is `not_answered` (1). With no such result, a delivery whose setup
-child (its root, with no child) ended before `applies` is skipped, the next candidate being judged: it ended when
-it holds a `run_done`, or its last `stop_reached` is `superseded` and no `run_continued` or `run_reloaded`
-follows it (the engine's open-run rule). A delivery stopped by any other stop (`quota-wait`, `tool-denied`,
+any other outcome (`out-of-bounds`, `no-reply`) is `not_answered` (1). With no such result, a delivery that ended
+before `applies` is skipped, the next candidate being judged. The engine ends a root run, never its child, and
+its open-run rule reads the root's ledger, so the end is read there (the root's own events, with no child): it
+ended when the root holds a `run_done`, or its last `stop_reached` is `superseded` and no `run_continued` or
+`run_reloaded` follows it; a `run_done` or stop in the child alone ends nothing. A delivery stopped by any other stop (`quota-wait`, `tool-denied`,
 `stopped-by-request`, a `setup` stop awaiting an answer) stays open, as does any other without such an end: it
 is `pending` (75), whatever a later delivery holds. No candidate is `not_yet` (75). The report is
 `{"met", "verdict", "anchor", "run", "child", "outcome", "wall_seconds"}`. A runs root that cannot be listed, a
@@ -99,7 +100,8 @@ def verdict(runs_root: Path, anchor: datetime, within: float) -> tuple[int, dict
             if wall > within:
                 return 1, {**report, "verdict": "over_bound"}
             return 0, {**report, "met": True, "verdict": "met"}
-        if _ended(events):
+        # the engine ends a root, never its child: `run_done` and the supersede stop live in the root's ledger
+        if _ended(_events(run_dir) if child else events):
             continue  # ended before `applies`: the next delivery is judged
         return 75, {**report, "verdict": "pending"}
     return 75, _report(anchor)

@@ -10,7 +10,7 @@ from pathlib import Path
 from agent_tools.verification import engine_applies_check, engine_run_evidence, verify_checks
 
 from tests.test_verify_checks import CHECKS, committed_mode, run_from_root
-from tests.test_verify_engine_past_setup import ANCHOR, HOUR, ActivatedRepo, entry, rid, write_run
+from tests.test_verify_engine_past_setup import ANCHOR, HOUR, ActivatedRepo, entry, rid, stamp, write_run
 
 TIER = "integration"
 
@@ -28,10 +28,17 @@ def stored(at, outcome, wall, *, tokens=TOKENS):
     return ("result_stored", "applies", at, members)
 
 
-def delivery(root, label, started, events):
-    """A `deliver` root `label` and its `setup` child `label-s`, which enters `applies` and then holds `events`."""
-    write_run(root, label, started, [entry(started, step="start")], "deliver")
+def delivery(root, label, started, events, root_events=()):
+    """A `deliver` root `label` (holding `root_events` after its first step) and its `setup` child `label-s`,
+    which enters `applies` and then holds `events`."""
+    write_run(root, label, started, [entry(started, step="start"), *root_events], "deliver")
     write_run(root, f"{label}-s", started, [entry(started, step="applies"), *events], "setup", parent=label)
+
+
+def finish(run_dir, at):
+    """End the run with `run_done`; `write_run` adds a step member to every line, which a `run_done` may not carry."""
+    with (run_dir / "events.jsonl").open("a", encoding="utf-8") as ledger:
+        ledger.write(json.dumps({"event": "run_done", "at": stamp(at)}) + "\n")
 
 
 class AppliesInBoundVerdictTest(unittest.TestCase):
@@ -95,11 +102,48 @@ class AppliesInBoundVerdictTest(unittest.TestCase):
         self.assertEqual(raised.exception.kind, "run_unreadable")
 
     def test_a_superseded_delivery_is_skipped(self):
-        stop = ("stop_reached", "preflight", 2 * HOUR, {"stop": "superseded", "need": "nothing"})
-        delivery(self.root, "a", HOUR, [stop])
+        """The engine writes the supersede stop to the replaced root, never to its setup child."""
+        stop = ("stop_reached", "start", 2 * HOUR, {"stop": "superseded", "need": "nothing"})
+        delivery(self.root, "a", HOUR, [], root_events=[stop])
+        delivery(self.root, "b", 2 * HOUR, [stored(2 * HOUR + 5 * MINUTE, "applies", 30.0)])
+        code, report = self.verdict()
+        self.assertEqual((code, report["run"], report["met"]), (0, rid("b"), True))
+
+    def test_a_root_that_is_done_without_an_applies_result_is_skipped(self):
+        delivery(self.root, "a", HOUR, [])
+        finish(self.root / rid("a"), 2 * HOUR)
         delivery(self.root, "b", 2 * HOUR, [stored(2 * HOUR + 5 * MINUTE, "applies", 30.0)])
         code, report = self.verdict()
         self.assertEqual((code, report["run"]), (0, rid("b")))
+
+    def test_a_stop_or_done_in_the_setup_child_alone_ends_no_delivery(self):
+        """Only the root's ledger ends a run, so the child's own end leaves the root open (pending)."""
+        for end in ("stop_reached", "run_done"):
+            with self.subTest(end):
+                stop = ("stop_reached", "applies", HOUR + 10 * MINUTE, {"stop": "superseded", "need": "nothing"})
+                delivery(self.root, "a", HOUR, [stop] if end == "stop_reached" else [])
+                if end == "run_done":
+                    finish(self.root / rid("a-s"), HOUR + 10 * MINUTE)
+                delivery(self.root, "b", 2 * HOUR, [stored(2 * HOUR + 5 * MINUTE, "applies", 30.0)])
+                code, report = self.verdict()
+                self.assertEqual((code, report["verdict"], report["run"]), (75, "pending", rid("a")))
+                for label in ("a", "a-s", "b", "b-s"):
+                    shutil.rmtree(self.root / rid(label))
+
+    def test_a_root_superseded_then_continued_is_open(self):
+        stop = ("stop_reached", "start", 2 * HOUR, {"stop": "superseded", "need": "nothing"})
+        resumed = ("run_continued", "start", 2 * HOUR + MINUTE, {})
+        delivery(self.root, "a", HOUR, [], root_events=[stop, resumed])
+        delivery(self.root, "b", 2 * HOUR, [stored(2 * HOUR + 5 * MINUTE, "applies", 30.0)])
+        code, report = self.verdict()
+        self.assertEqual((code, report["verdict"], report["run"]), (75, "pending", rid("a")))
+
+    def test_a_superseded_root_that_stored_an_applies_result_is_still_judged_by_it(self):
+        stop = ("stop_reached", "start", 2 * HOUR, {"stop": "superseded", "need": "nothing"})
+        delivery(self.root, "a", HOUR, [stored(HOUR + 5 * MINUTE, "applies", 950.0)], root_events=[stop])
+        delivery(self.root, "b", 2 * HOUR, [stored(2 * HOUR + 5 * MINUTE, "applies", 30.0)])
+        code, report = self.verdict()
+        self.assertEqual((code, report["verdict"], report["run"]), (1, "over_bound", rid("a")))
 
     def test_a_delivery_paused_by_a_continuable_stop_is_not_stood_in_for_by_a_later_one(self):
         stops = (("quota-wait", "retry", "applies"), ("stopped-by-request", "retry", "applies"),
