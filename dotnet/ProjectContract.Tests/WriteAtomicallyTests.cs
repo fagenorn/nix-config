@@ -49,18 +49,16 @@ public sealed class WriteAtomicallyTests
             var baseline = Path.Combine(root, "baseline");
             File.WriteAllText(baseline, "");
             var expected = File.GetUnixFileMode(baseline);
-            var running = true;
             var writer = Task.Run(() =>
             {
                 for (var i = 0; i < 3000; i++)
                 {
                     AgentPlatform.WriteAtomically(Path.Combine(root, "written", $"{i}.json"), [1]);
                 }
-
-                running = false;
             }, TestContext.Current.CancellationToken);
             var loosened = new List<string>();
-            for (var i = 0; Volatile.Read(ref running); i++)
+            // The writer task itself ends the loop, however it ends (a fault or a cancellation too), and the count bounds the files made.
+            for (var i = 0; !writer.IsCompleted && i < 100_000; i++)
             {
                 var path = Path.Combine(root, $"other-{i}");
                 File.WriteAllText(path, "");
