@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from agent_tools.claims import issue_body
 from agent_tools.delivery import agnostic_lint, codex_review_effort
 from agent_tools.project_contract import agent_platform
 from agent_tools.skill_lint import working_tree
@@ -1771,6 +1772,9 @@ class HeldCriterionRuleTest(unittest.TestCase):
         template = text[text.index("<issue-template>"):text.index("</issue-template>")]
         line = next(row for row in template.splitlines() if row.startswith("- [ ] [evidence]"))
         self.assertIn("command: <id>", line)
+        # filled in, the command is an id: the threshold and expiry carry labels that end it
+        filled = line.replace("<id>", "lint").replace("<threshold>", "under 300 ms").replace("<expiry>", "7 days")
+        self.assertEqual(issue_body.command_clause(filled), issue_body.CommandClause("lint", "id"))
 
 
 class AcceptanceMapEvalGradingTest(unittest.TestCase):

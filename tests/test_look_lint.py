@@ -166,7 +166,7 @@ class TemplateTest(unittest.TestCase):
         self.assertIn("then run `look-lint --body-file <f>` on it and fix each refusal.", sentence)
 
     def test_the_skill_stays_within_its_budget(self):
-        self.assertTrue(6075 <= len(self.TO_ISSUES.read_bytes()) <= 6420)  # 6378 + the one-sentence R10 hold rule of #2272, net of the tightened bullets
+        self.assertTrue(6075 <= len(self.TO_ISSUES.read_bytes()) <= 6378)
 
 
 if __name__ == "__main__":
