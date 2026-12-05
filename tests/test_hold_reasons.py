@@ -52,6 +52,22 @@ class HoldReasonLintTest(unittest.TestCase):
                     self.assertIn(reason, found["detail"])
         self.assertIn(DEMO, lint(REFUSED["demo"])[1]["refused"][0]["text"])
 
+    def test_evidence_without_a_gathering_command_is_refused(self):
+        bare = "- [ ] [evidence] the p95 latency is under 300 ms after a deploy — measured: the metric"
+        code, out = lint(bare)
+        self.assertEqual((code, out["verdict"]), (1, "refused"))
+        self.assertEqual([(found["line"], found["reason"]) for found in out["refused"]], [(3, "no_gathering_command")])
+        self.assertIn("named command", out["refused"][0]["detail"])
+        for command in ("lint", "`just lint --all`"):
+            with self.subTest(command=command):
+                code, out = lint(bare + f", command: {command}")
+                self.assertEqual((code, out["verdict"], out["refused"]), (0, "ok", []))
+        both = "- [ ] [evidence] the host has the new setting — measured: the setting is present"
+        code, out = lint(both)
+        self.assertEqual(sorted(found["reason"] for found in out["refused"]), ["no_gathering_command", "no_hold_reason"])
+        human = "- [ ] [human] the customer confirms the fault is gone — measured: the customer, by reply"
+        self.assertEqual(lint(human)[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

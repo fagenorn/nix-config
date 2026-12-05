@@ -1,9 +1,14 @@
 """The reason a criterion is held after merge (issue 2272, R10 of `acceptance-planning.md`).
 
-`refusals(body)` is, for each `[human]` or `[evidence]` acceptance criterion of the issue body (read by
-`claims.issue_body.acceptance_criteria`) that is not a `before merge:` look marker and whose text names none of the
-two allowed reasons, one `Refusal(line, text, reason, detail)` in body order, `line` the 1-based line of the
-criterion. `reason` is `no_hold_reason` and `detail` names both allowed reasons.
+`refusals(body)` is, for each refusal of an acceptance criterion of the issue body (read by
+`claims.issue_body.acceptance_criteria`) that is not a `before merge:` look marker, one `Refusal(line, text, reason,
+detail)` in body order, `line` the 1-based line of the criterion. A criterion can carry both refusals, one entry each:
+
+- `no_hold_reason`: a `[human]` or `[evidence]` criterion whose text names none of the two allowed reasons; `detail`
+  names both of them;
+- `no_gathering_command`: an `[evidence]` criterion whose measure clause has no `command:` part
+  (`issue_body.command_clause` is None); `detail` says an agent must gather the proof by a named command. A command
+  id and a prose command both satisfy it: what `verify-pending` does with a prose command is unchanged.
 
 The two allowed reasons are an effect on production, money or a customer that only the live system shows, and a
 number with a threshold that only a deploy, an activation or elapsed time shows. The check is a keyword match over
@@ -32,6 +37,11 @@ DETAIL = (
     "an after-merge check needs one of two reasons: an effect on production, money or a customer that only the "
     "live system shows, or a number with a threshold that only a deploy, an activation or elapsed time shows; "
     "this criterion names neither"
+)
+NO_GATHERING_COMMAND = "no_gathering_command"
+COMMAND_DETAIL = (
+    "an agent must gather the proof of an evidence criterion by a named command: "
+    "add `command: <id>` to its measure clause"
 )
 
 _TERMS = re.compile(
@@ -62,7 +72,8 @@ def refusals(body: str) -> list[Refusal]:
     for item in issue_body.acceptance_criteria(body):
         if item.kind not in ("human", "evidence") or _LOOK.match(item.text):
             continue
-        if _TERMS.search(item.text) or _THRESHOLD.search(item.text):
-            continue
-        found.append(Refusal(item.line + 1, item.text, NO_HOLD_REASON, DETAIL))
+        if not (_TERMS.search(item.text) or _THRESHOLD.search(item.text)):
+            found.append(Refusal(item.line + 1, item.text, NO_HOLD_REASON, DETAIL))
+        if item.kind == "evidence" and issue_body.command_clause(item.text) is None:
+            found.append(Refusal(item.line + 1, item.text, NO_GATHERING_COMMAND, COMMAND_DETAIL))
     return found

@@ -17,9 +17,10 @@ or bytes that are not UTF-8 (file or stdin). A near miss is a criterion-shaped l
 not a marker and says `before[\\s_-]*merg` after its bracket groups or beside a `[human]` group,
 any case (`look_marker.near_misses`); prose is never one.
 
-`refused` lists each `[human]` or `[evidence]` criterion that is no look marker and no near miss and names no
-allowed after-merge reason (production, money, a customer or a number with a threshold; issue 2272,
-`hold_reasons.refusals`), each with `line`, `text`, `reason` and `detail`. The verdict is `malformed` when
+`refused` lists each refusal of a criterion that is no look marker and no near miss (issue 2272,
+`hold_reasons.refusals`), each with `line`, `text`, `reason` and `detail`: `no_hold_reason` for a `[human]` or
+`[evidence]` criterion that names no allowed after-merge reason (production, money, a customer or a number with a
+threshold), `no_gathering_command` for an `[evidence]` criterion whose measure clause has no `command:`. The verdict is `malformed` when
 there is a near miss, else `refused` when there is a refusal, else `ok`.
 
 This module reads no network, runs no subprocess and reads no environment.
