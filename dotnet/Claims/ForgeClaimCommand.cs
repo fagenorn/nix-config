@@ -47,7 +47,7 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
     // (`release` reads the place it wrote); `status` and every other action run once (issue 740 D3).
     private async Task<int> RunLandAsync(LandRequest request, TextWriter output, CancellationToken cancellationToken)
     {
-        var tries = (request.Action == "acquire" && !request.Wait) || request.Action == "release" ? Tries : 1;
+        var tries = (request.Action == "acquire" && !request.Wait) || request.Action == "release" ? (int)BigInteger.Min(Tries, request.Tries ?? Tries) : 1;
         var attempts = new LandAttempts();
         return await RetryAsync(
             $"land {request.Action}",
@@ -61,7 +61,7 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
             async error =>
             {
                 var extras = new Dictionary<string, object?> { ["error"] = error.Code, ["detail"] = error.Detail, ["transient"] = error.Transient };
-                await output.WriteAsync(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "error", Extras: extras).Line());
+                await output.WriteAsync(new LandResult(request.Action, request.Repo, request.Branch, request.ShaShown, "error", Extras: extras).Line());
                 return ForgeClaimExit.ForgeError;
             },
             attempts.Failed,

@@ -292,16 +292,17 @@ from collections.abc import Collection
 from typing import Any, Callable, NamedTuple
 
 from agent_tools.claims import forge_markers as fm
+from agent_tools.claims import land_lock_adapter
 from agent_tools.system import forge_api
 from agent_tools.system.siblings import sibling_argv
 
-LOCK_PREFIX = "refs/agent-locks/land/"
-BEAT_PREFIX = "refs/agent-locks/land-beat/"
-WAIT_PREFIX = "refs/agent-locks/land-wait/"
-RETURN_PREFIX = "refs/agent-locks/land-return/"
-LEASE_PREFIX = "refs/agent-locks/land-lease/"
-WAITER = re.compile(r"(\d+)-(\d+)-(\d+)")  # D12: <since>-<pr>-<beat>, a lease's name too (D13)
-FREED = re.compile(r"freed-(\d+)-(\d+)")  # D12: freed-<pr>-<time>, beside a return registration
+LOCK_PREFIX = land_lock_adapter.LOCK_PREFIX
+BEAT_PREFIX = land_lock_adapter.BEAT_PREFIX
+WAIT_PREFIX = land_lock_adapter.WAIT_PREFIX
+RETURN_PREFIX = land_lock_adapter.RETURN_PREFIX
+LEASE_PREFIX = land_lock_adapter.LEASE_PREFIX
+WAITER = re.compile(land_lock_adapter.WAITER_PATTERN)  # D12: <since>-<pr>-<beat>, a lease's name too (D13)
+FREED = re.compile(land_lock_adapter.FREED_PATTERN)  # D12: freed-<pr>-<time>, beside a return registration
 CREATE_ROUNDS = 3
 READBACK_RETRIES = 3
 READBACK_DELAY = 1.0
@@ -310,9 +311,9 @@ POLL = 120
 BOUND = 3000
 FAILED_POLLS = 3
 FAST_POLL = 20  # D12: the first in line reads the lock ref this often between two polls
-QUEUE_LIVE = 3 * POLL + 30  # D12: a registration not refreshed for this long is dead
+QUEUE_LIVE = land_lock_adapter.QUEUE_LIVE  # D12: a registration not refreshed this long is dead (3 * POLL + 30)
 QUEUE_REFRESH = POLL // 2  # D12: a registration is rewritten at most this often
-QUEUE_SKEW = 60  # D12: a registration whose beat is this far ahead of the forge's clock is dead
+QUEUE_SKEW = land_lock_adapter.QUEUE_SKEW  # D12: a beat this far ahead of the forge's clock is dead
 FREE_GRACE = 60  # D12: a lock watched free this long is tried by a waiter that is not first
 CLOSED_GRACE = POLL + 30  # D12: and one seen closed this long; the first in line sees that in a whole poll
 # D13: a lease held this long is taken over by the first in line. It must outlast the required check the holder waits
@@ -322,15 +323,10 @@ HOLD_BOUND = 2400
 LEASE_BEAT = 60  # D13: `hold` rewrites the beat of its lease this often
 LEASE_LAPSE = 180  # D13: a lease whose beat is this far behind the forge's clock has lapsed
 HOLD_MAX = BOUND  # D13: the largest `hold --seconds`
-ACTIONS = ("acquire", "release", "status", "refresh", "hold", "keep")
+ACTIONS = ("acquire", "release", "status", "refresh", "hold", "keep", "forget")
 
 monotonic = time.monotonic
 sleep = time.sleep
-
-
-def forge_now() -> int:
-    """D12: the forge's clock in whole seconds; no host clock orders or expires a waiter."""
-    return int(forge_api.server_now().timestamp())
 
 
 class Attempts:
@@ -405,7 +401,7 @@ class Queue:
 
     def look(self, pr: int, sha: str) -> None:
         """One poll: read the forge's clock and the registrations, and order them."""
-        self.sha, self.now = sha, forge_now()
+        self.sha, self.now = sha, int(forge_api.server_now().timestamp())
         listed = []
         for ref, oid in fm.matching_refs(self.slug, self.prefix).items():
             match = WAITER.fullmatch(ref[len(self.prefix):])
@@ -753,7 +749,7 @@ def result(args: Any, verdict: str, *, lock_sha: str | None = None, pr: int | No
            by: str | None = None, took_over: str | None = None, waited_s: int | None = None,
            **extra: Any) -> dict[str, Any]:
     return {"command": "land", "action": args.action, "repo": args.repo, "branch": args.branch,
-            "sha": args.sha, "verdict": verdict, "lock_sha": lock_sha, "pr": pr, "by": by,
+            "sha": getattr(args, "sha", None), "verdict": verdict, "lock_sha": lock_sha, "pr": pr, "by": by,
             "took_over": took_over, "waited_s": waited_s, **extra}
 
 
@@ -779,6 +775,7 @@ def wait_acquire(args: Any, node: Callable[[], str],
     fails a poll.
     """
     start = monotonic()
+    bound = BOUND if getattr(args, "bound", None) is None else args.bound  # the hidden `--bound` replaces BOUND
     watch: list[Any] = [object(), None]  # [oid or None, first seen]; the sentinel matches nothing
     unread = object()
     beat: list[Any] = [unread]  # D11: the beat as last read, by a poll that found the lock held
@@ -942,10 +939,10 @@ def wait_acquire(args: Any, node: Callable[[], str],
                     last = outcome
                 if outcome.pr is not None:
                     waited_on.add(outcome.pr)
-            if monotonic() - start >= BOUND:
+            if monotonic() - start >= bound:
                 keep = True
                 return contended()
-            until = min(monotonic() + (min(POLL, poll[3]) if poll[3] else POLL), start + BOUND)
+            until = min(monotonic() + (min(POLL, poll[3]) if poll[3] else POLL), start + bound)
             while True:  # D12: the first in line reads the lock ref between two polls
                 # A deadline that passed since the check above leaves nothing to sleep, and no poll starts
                 # after it: the poll at exactly the bound is the last one.
@@ -970,7 +967,7 @@ def wait_acquire(args: Any, node: Callable[[], str],
                     if failures:
                         continue  # after a failed poll the polls keep their 120-second rate (D8)
                     break  # the poll that follows counts the failure
-            if monotonic() - start > BOUND:
+            if monotonic() - start > bound:
                 keep = True
                 return contended()
     finally:
@@ -1005,6 +1002,10 @@ def _acquire(args: Any, attempts: Attempts | None = None) -> tuple[int, dict[str
         return 2, result(args, "error", error="usage", detail="--follow-head needs --release and --wait")
     if _leases(args) and args.release:
         return 2, result(args, "error", error="usage", detail="--lease cannot be used with --release")
+    if getattr(args, "bound", None) is not None and not args.wait:
+        return 2, result(args, "error", error="usage", detail="--bound needs --wait")
+    if getattr(args, "tries", None) is not None and args.wait:
+        return 2, result(args, "error", error="usage", detail="--tries cannot be used with --wait")
     default: list[str] = []
 
     def eligible() -> list[fm.Pull]:
@@ -1056,7 +1057,7 @@ def _lease(args: Any, node: Callable[[], str], out: dict[str, Any]) -> dict[str,
     not stick is tried once more, and this runs whether or not the write was confirmed."""
     out["lease"], sha, written, lease = None, out["lock_sha"], None, None
     try:
-        now = forge_now()
+        now = int(forge_api.server_now().timestamp())
         old = [w for w in read_leases(args.repo, args.branch) if w.pr == out["pr"]]
         if fm.read_ref(args.repo, lock_ref(args.branch)) == sha:
             since = None
@@ -1100,9 +1101,11 @@ def _proc(pid: int) -> tuple[int, str, str] | None:
     return int(words[0]), " ".join(words[1:6]), " ".join(words[6:])
 
 
-def find_owner() -> tuple[int, str] | None:
+def find_owner(above: int = 0) -> tuple[int, str] | None:
     """The pid and start time of the nearest ancestor of this process that is not a shell (the session
-    that runs the step), or None when there is none to be found."""
+    that runs the step), or None when there is none to be found. `above` ancestors that are not shells are
+    passed over first: a child that a short-lived step process runs (`landing`, `release --from-step`) names the
+    session above that step, which ends when the child's answer is read."""
     pid = os.getppid()
     for _ in range(OWNER_DEPTH):
         info = _proc(pid) if pid > 1 else None
@@ -1110,7 +1113,9 @@ def find_owner() -> tuple[int, str] | None:
             return None
         parent, started, command = info
         if os.path.basename(command).lstrip("-") not in SHELLS:
-            return pid, started
+            if above <= 0:
+                return pid, started
+            above -= 1
         pid = parent
     return None
 
@@ -1190,7 +1195,7 @@ def _hold(args: Any) -> tuple[int, dict[str, Any]]:
         if lock != args.sha:
             pr = _pr_of(args.repo, args.branch, lock)
             return 3, result(args, "not_held", lock_sha=lock, pr=pr, by=holder(args.repo, pr))
-        now = forge_now()
+        now = int(forge_api.server_now().timestamp())
         mine = trusted([w for w in read_leases(args.repo, args.branch) if w.oid == args.sha], now)
         if not mine:
             return 0, result(args, "unleased", lock_sha=lock)
@@ -1200,7 +1205,7 @@ def _hold(args: Any) -> tuple[int, dict[str, Any]]:
         left = args.seconds - (monotonic() - start)
         if left <= 0:
             return 0, result(args, "held", lock_sha=lock, pr=prior.pr, lease=lease,
-                             held_s=forge_now() - lease["since"])
+                             held_s=int(forge_api.server_now().timestamp()) - lease["since"])
         sleep(min(LEASE_BEAT, left))
 
 
@@ -1221,7 +1226,7 @@ def _keep_place(args: Any, node_id: str) -> tuple[dict[str, int] | None, bool]:
         pr = _own_pr(args)
         if pr is None:
             return None, False
-        now = forge_now()
+        now = int(forge_api.server_now().timestamp())
         regs, freed = read_returns(args.repo, args.branch)
         mine = trusted([w for w in regs if w.pr == pr], now)
         if fm.read_ref(args.repo, lock_ref(args.branch)) != args.sha:
@@ -1239,17 +1244,39 @@ def _keep_place(args: Any, node_id: str) -> tuple[dict[str, int] | None, bool]:
         return None, False
 
 
+def _drop_place(args: Any, node_id: str, pr: int) -> list[Waiter]:
+    """Delete every return registration and free time of `pr` by compare-and-swap; answers those left."""
+    regs, freed = read_returns(args.repo, args.branch)
+    return drop_leases(args.repo, lambda: node_id, [w for w in regs + freed if w.pr == pr])
+
+
 def _forget_place(args: Any, node_id: str, pr: int) -> None:
     try:
-        regs, freed = read_returns(args.repo, args.branch)
-        drop_leases(args.repo, lambda: node_id, [w for w in regs + freed if w.pr == pr])
+        _drop_place(args, node_id, pr)
     except forge_api.ForgeError:
         pass
 
 
+def _forget(args: Any) -> tuple[int, dict[str, Any]]:
+    """Delete the return registrations and free times of `--pr` and nothing else; not retried.
+
+    The free time goes first and the registrations are read after it: the keeper rewrites a registration only
+    while the free time is there and takes its own rewrite back when it is gone (`_keep`), so a beat written
+    in between is read here, and one written after it is the keeper's to delete."""
+    node_id = fm.repo_node_id(args.repo)
+    _, freed = read_returns(args.repo, args.branch)
+    left = drop_leases(args.repo, lambda: node_id, [f for f in freed if f.pr == args.pr])
+    regs, _ = read_returns(args.repo, args.branch)
+    left += drop_leases(args.repo, lambda: node_id, [w for w in regs if w.pr == args.pr])
+    if left:
+        raise forge_api.ForgeError("gh_failed", f"{left[0].ref} was not deleted")
+    return 0, result(args, "forgotten", pr=args.pr)
+
+
 def _start_keeper(args: Any, place: dict[str, int]) -> int | None:
     try:
-        return spawn_keeper(args, place["pr"], place["since"], HOLD_BOUND, find_owner())
+        return spawn_keeper(args, place["pr"], place["since"], HOLD_BOUND,
+                            find_owner(1 if getattr(args, "from_step", False) else 0))
     except OSError:
         return None  # the registration lapses after LEASE_LAPSE instead
 
@@ -1295,7 +1322,8 @@ def _release(args: Any, attempts: Attempts | None = None) -> tuple[int, dict[str
 
 def _keep(args: Any) -> tuple[int, dict[str, Any]]:
     """ADR-claims-013: rewrite the beat of the return registration of `--pr` every `LEASE_BEAT` seconds for
-    `--seconds`, until it is gone or its owner is."""
+    `--seconds`, until it or its free time is gone or its owner is: a beat written after `land forget` took the
+    free time is deleted again."""
     cached: list[str] = []
 
     def node() -> str:
@@ -1308,14 +1336,20 @@ def _keep(args: Any) -> tuple[int, dict[str, Any]]:
     while True:
         if owner is not None and not owner_alive(owner, getattr(args, "owner_start", None)):
             return 0, result(args, "abandoned", pr=args.pr)
-        now = forge_now()
-        regs, _ = read_returns(args.repo, args.branch)
+        now = int(forge_api.server_now().timestamp())
+        regs, freed = read_returns(args.repo, args.branch)
         mine = trusted([w for w in regs if w.pr == args.pr and w.oid == args.sha], now)
-        if not mine:
+        if not mine or not any(f.pr == args.pr for f in freed):
             return 0, result(args, "ended", pr=args.pr)
         prior = effective(mine)
         write_lease(args.repo, args.branch, node, args.pr, args.sha, prior.since, mine, now,
                     prefix=return_prefix(args.branch))
+        regs, freed = read_returns(args.repo, args.branch)
+        if not any(f.pr == args.pr for f in freed):  # `land forget` took the free time after the read above
+            left = drop_leases(args.repo, node, [w for w in regs if w.pr == args.pr])
+            if left:
+                raise forge_api.ForgeError("gh_failed", f"{left[0].ref} was not deleted")
+            return 0, result(args, "ended", pr=args.pr)
         left = args.seconds - (monotonic() - start)
         if left <= 0:
             return 0, result(args, "kept", pr=args.pr, since=prior.since)
@@ -1388,4 +1422,5 @@ def run(args: Any, attempts: Attempts | None = None) -> tuple[int, dict[str, Any
         return _acquire(args, attempts)
     if args.action == "release":
         return _release(args, attempts)
-    return {"status": _status, "refresh": _refresh, "hold": _hold, "keep": _keep}[args.action](args)
+    return {"status": _status, "refresh": _refresh, "hold": _hold, "keep": _keep,
+            "forget": _forget}[args.action](args)
