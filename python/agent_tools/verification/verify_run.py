@@ -86,7 +86,7 @@ An unattended assert check that fails counts as failed only when three passes ag
 first two failing runs writes a `verify-fail-run` note and a `pending` line (`fail_1_of_3`, `fail_2_of_3`), and the
 third records the `fail`, labels and prompts as before. A pass settles the check, so no later failure counts; a
 `could_not_run` run, like a `timeout` or an interruption, neither adds a note nor clears them. An observation
-(`mode: observe`) and a run the owner approved are judged on their first run.
+(`mode: observe`), a run the owner approved and a check the owner acted on are judged on their first run.
 
 A run a signal ended is `interrupted`, never a result: the pass starts that check once more after the
 back-off `verify_interrupt` computes, still under the lease, and a second interruption holds the check
@@ -570,15 +570,15 @@ class _Pass:
                            f"{first}\n{sentence.replace(old, new)}{newline}{extra}")
 
     def run_leased(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
-                   prev: str | None, due: verify_facts.Due) -> None:
-        """Run `check` and record what changed, under the check's lease."""
+                   prev: str | None, due: verify_facts.Due, *, approved: bool = False) -> None:
+        """Run `check` and record what changed, under the check's lease; an `approved` run is attended."""
         lease = self.take_lease(ac, key)
         if lease is None:
             return self.line(index, ac, "pending", "lost_contest")
         try:
             if not self.unchanged_since(index, previous):
                 return self.line(index, ac, "pending", "lost_contest")
-            self.settle(index, check, ac, key, prev, due)
+            self.settle(index, check, ac, key, prev, due, approved=approved)
         finally:
             forge_markers.delete(self.slug, lease)
 
@@ -926,7 +926,7 @@ class _Pass:
             return self.ask_command(index, then_check, ac, key, previous, run["then"])  # asked after the act
         if not gate.runnable:
             return self.line(index, ac, "pending", gate.reason)
-        self.run_leased(index, then_check, ac, key, previous, prev, due)
+        self.run_leased(index, then_check, ac, key, previous, prev, due, approved=True)  # the owner acted: attended
 
     def command_entry(self, run: Mapping) -> Mapping | None:
         """The contract command entry a `command` run resolves to, else None."""

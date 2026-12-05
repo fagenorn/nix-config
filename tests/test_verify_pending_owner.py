@@ -133,6 +133,12 @@ class PromptOnceTest(OwnerBase):
         self.assertIn('Then: ["verify-later"]', prompt.body)
         self.assertEqual(self.results(), ["pass"])
 
+    def test_an_acted_check_that_fails_records_the_failure_at_once(self):
+        self.hold(check(kind="human", reason="hands", run={"act": "Plug the dock in", "then": {"command": "check-bad"}}))
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "changed")])
+        self.assertEqual(self.results(), ["fail"])
+
     def test_stale(self):
         offline = ok_check(host="eleven-m5")
         self.world.comment_store(SLUG, ISSUE, [stored_comment(10, hold(block(offline)), at="2026-10-20T10:00:00Z")],
