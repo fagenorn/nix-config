@@ -242,15 +242,15 @@ def unrecorded(answer: str | None) -> str:
 
 def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
     """Raise `Refused` unless `--answer` may continue the issue's open run: it exists, this call does not replace
-    it, and its last event (a `procedure_migrated` or `procedure_reentered` aside) is a `stop_reached` whose recorded
+    it, and its last decisive event (`engine_ledger.last_decisive`) is a `stop_reached` whose recorded
     `need` is `owner-decision`. What the procedure declares does not matter: an answer no step reads is allowed."""
     if not open_runs:
         raise engine_runs.Refused("--answer has no open run of the issue to continue")
     run_dir = open_runs[0]
     if replaced is not None:
         raise engine_runs.Refused(f"--answer cannot continue {run_dir.name}: this call replaces it")
-    ledger = [e for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] not in ("procedure_migrated", "procedure_reentered")]
-    if not ledger or ledger[-1]["event"] != "stop_reached" or ledger[-1].get("need") != "owner-decision":
+    last = engine_ledger.last_decisive(engine_ledger.replay(run_dir / "events.jsonl"))
+    if last is None or last["event"] != "stop_reached" or last.get("need") != "owner-decision":
         raise engine_runs.Refused(f"--answer needs a run stopped at a stop that needs your decision, and "
                                   f"{run_dir.name} is not")
 
@@ -329,7 +329,8 @@ def next_round(run_dir: Path, procedure: Mapping, inputs: Mapping, events: Seque
         raise engine_core.CoreError(
             f"round stop {stop_name} re-enters {stop['reenter']}, which holds no result")
     ledger = engine_ledger.replay(Path(run_dir) / "events.jsonl")
-    if not (ledger and ledger[-1]["event"] == "review_round" and ledger[-1]["stop"] == stop_name):
+    last = engine_ledger.last_decisive(ledger)
+    if not (last and last["event"] == "review_round" and last["stop"] == stop_name):
         step, member = stop["round"].split(".", 1)
         found = engine_runs.load(Path(run_dir) / "results" / f"{step}.{visits[step]}.json").get(member) \
             if step in visits else None

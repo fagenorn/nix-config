@@ -21,6 +21,7 @@ from agent_tools.delivery.engine_commands import (
     PLATFORM_MODULES, STDIN_ARGS, CommandTable, ModelTextInArgument, command_text, run)
 from agent_tools.delivery.engine_guard import Hook, Verdict
 from agent_tools.system.siblings import sibling_argv
+from tests.engine_fixture import narrowed_subprocess
 from tests.engine_guards import real_guard
 
 TIER = "integration"
@@ -128,7 +129,7 @@ class ShippedStepsTest(unittest.TestCase):
                 with self.subTest(procedure=path.name, step=step["id"]):
                     judged.clear(), spawned.clear(), fed.clear()
                     with mock.patch.object(engine_commands.engine_guard, "judge", judge), \
-                            mock.patch.object(engine_commands.subprocess, "Popen", popen), \
+                            mock.patch.object(engine_commands, "subprocess", narrowed_subprocess(popen)), \
                             mock.patch.object(engine_commands.engine_stop, "communicate", communicate):
                         ran = run(table("/tmp"), step["command"], step.get("subcommand"), args,
                                   guard=Hook("/nonexistent-guard", 5), on_start=mock.Mock(), model=model)

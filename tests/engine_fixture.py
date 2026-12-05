@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
@@ -81,6 +82,16 @@ TESTS["dependent"] = (
     "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
     "[{'name': name, 'passed': alive, 'seconds': 0.1} for name in sys.argv[2:]]}))\n")
 TESTS_PATHS = ["checks/check_*.py"]
+
+
+def narrowed_subprocess(popen) -> types.ModuleType:
+    """A module named `subprocess` that is a copy of the real one with `Popen` replaced by `popen`.
+
+    A test patches it onto one launcher (`mock.patch.object(<launcher>, "subprocess", narrowed_subprocess(popen))`), so
+    only that launcher's spawn is faked and `engine_stop`'s process-table walk keeps the real `subprocess`."""
+    narrowed = types.ModuleType("subprocess")
+    narrowed.__dict__.update({**vars(subprocess), "Popen": popen})
+    return narrowed
 
 
 class FixtureProject:

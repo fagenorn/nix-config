@@ -451,7 +451,9 @@ class StatusParityTest(unittest.TestCase):
                     with mock.patch.dict(os.environ, {"HOME": tmp}), contextlib.redirect_stdout(out):
                         self.assertEqual(engine.main(["status", "41"]), 0)
                     state = EngineRuns(root).poll().states[0]
-                    self.assertEqual(state.as_json(), json.loads(out.getvalue()))
+                    printed = json.loads(out.getvalue())
+                    self.assertEqual(printed.pop("strays"), [])
+                    self.assertEqual(state.as_json(), printed)
                     self.assertIs(state.engine_alive, label == "alive")
 
 

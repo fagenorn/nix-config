@@ -86,7 +86,8 @@ def resumed(run_dir: Path, ledger: list[dict], name: str, visit: int) -> Resumed
                        attempt=2 + len(launched), resume=True, stop=engine_session.denial_detail(name, calls))
     # a launch announced and cut before it answered, as soon as its process started (the prompt is written after
     # `process_started`): send the re-ask the latest earlier record saved, if it saved one
-    if not ended and launched and here[-1]["event"] in ("session_resuming", "process_started"):
+    last = engine_ledger.last_decisive(here) or {}
+    if not ended and launched and last.get("event") in ("session_resuming", "process_started"):
         earlier = [d for d in records if isinstance(d.get("attempt"), int) and d["attempt"] < max(launched)]
         saved = max(earlier, key=lambda document: document["attempt"], default={}).get("retry")
         retry = saved if isinstance(saved, str) else None

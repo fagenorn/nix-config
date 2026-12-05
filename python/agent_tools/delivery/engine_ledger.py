@@ -47,8 +47,13 @@ non-empty list of `{kind, path}`) or `{head, reason}`, `head` a 40-hex commit id
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
 non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `process_started` of
 an agent step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`)
-reached the brief it delivered. `answer_unread` (`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is
-appended just before the root run's next `stop_reached` or `run_done`. `procedure_migrated`
+reached the brief it delivered; that of a step that names a worktree carries `cwd`, the worktree's real path (append-only:
+a run recorded without it has no worktree to scan for strays, `engine_strays`). `answer_unread` (`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is
+appended just before the root run's next `stop_reached` or `run_done`. `process_stopped` (`engine_shell`) records that the
+tree of a step's process was ended (`engine_stop.end_tree`): the `step` and `visit`, the `cause` (`request`, `bound`,
+`signal`, `exit` or `stray`, one of `STOP_CAUSES`) and `ended`, the list of pids ended. It is appended once the tree is
+ended and before the visit's `stop_reached` or stored result, is append-only and nothing folds from it, and a
+resume decision reads past it (`last_decisive`); a ledger written before it has none. `procedure_migrated`
 (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no
 longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run
 re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at
@@ -115,12 +120,21 @@ STARTER_MEMBER = "starter"
 OPTIONAL_RUN_MEMBERS = ("tracker", PARENT_MEMBER, STARTER_MEMBER)
 TOKEN_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 TOKEN_COUNTS = frozenset(("input", "cache_write", "cache_read", "output"))
+STOP_CAUSES = ("request", "bound", "signal", "exit", "stray")
+# Events that record housekeeping, never a step's progress: a resume decision reads past them (`last_decisive`).
+NOT_DECISIVE = frozenset(("procedure_migrated", "procedure_reentered", "process_stopped"))
+
+
+def last_decisive(events: Sequence[Mapping]) -> Mapping | None:
+    """The last of `events` that is not in `NOT_DECISIVE`, or None."""
+    return next((e for e in reversed(events) if e["event"] not in NOT_DECISIVE), None)
 
 # The members of each event type besides `event` and `at`.
 EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "step_entered": frozenset(("step", "visit", "stage")),
     "session_starting": frozenset(("step", "visit", "session", "role", "account")),
     "process_started": frozenset(("step", "visit", "pid", "started")),
+    "process_stopped": frozenset(("step", "visit", "cause", "ended")),
     "session_resuming": frozenset(("step", "visit", "session", "attempt")),
     "session_answered": frozenset(("step", "visit", "session", "attempt", "account")),
     "result_stored": frozenset(("step", "visit", "result", "wall_seconds", "turns",
@@ -147,7 +161,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
 EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
-    "process_started": frozenset(("answered",)),
+    "process_started": frozenset(("answered", "cwd")),
     "stop_reached": frozenset(("named", "look")),
     "run_continued": frozenset(("step", "visit", "answer")),
 }
@@ -489,9 +503,18 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "look":
         if not _is_look(value):
             raise LedgerError("look must be {head, pictures} or {head, reason}")
+    elif key == "cause":
+        if value not in STOP_CAUSES:
+            raise LedgerError("cause is not a stop cause")
+    elif key == "ended":
+        if not isinstance(value, list) or not all(_is_int(one) and one >= 1 for one in value):  # type: ignore[operator]
+            raise LedgerError("ended must be a list of pids")
     elif key == "answer":
         if not isinstance(value, str) or not value:
             raise LedgerError("answer must be a non-empty string")
+    elif key == "cwd":
+        if not isinstance(value, str) or not os.path.isabs(value):
+            raise LedgerError("cwd must be an absolute path")
     elif key == "answered":
         if value is not True:
             raise LedgerError("answered must be true")

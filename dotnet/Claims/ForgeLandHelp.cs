@@ -1,14 +1,15 @@
 namespace AgentTools.Claims;
 
 /// <summary>The help texts of <c>forge-claim land</c>, byte for byte as argparse 3.13 prints them at COLUMNS=80. The
-/// hidden <c>--owner</c> and <c>--owner-start</c> options are not listed, as in the Python.</summary>
+/// hidden <c>--owner</c>, <c>--owner-start</c>, <c>--bound</c>, <c>--tries</c> and <c>--from-step</c> options are not listed, as in the Python.</summary>
 public static class ForgeLandHelp
 {
     public const string Land = """
-        usage: forge-claim land [-h] {acquire,release,status,refresh,hold,keep} ...
+        usage: forge-claim land [-h]
+                                {acquire,release,status,refresh,hold,keep,forget} ...
 
         positional arguments:
-          {acquire,release,status,refresh,hold,keep}
+          {acquire,release,status,refresh,hold,keep,forget}
 
         options:
           -h, --help            show this help message and exit
@@ -87,5 +88,15 @@ public static class ForgeLandHelp
           --pr PR
           --since SINCE
           --seconds SECONDS
+        """ + "\n";
+
+    public const string Forget = """
+        usage: forge-claim land forget [-h] --repo REPO --branch BRANCH --pr PR
+
+        options:
+          -h, --help       show this help message and exit
+          --repo REPO
+          --branch BRANCH
+          --pr PR
         """ + "\n";
 }

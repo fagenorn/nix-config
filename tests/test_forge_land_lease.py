@@ -363,6 +363,16 @@ class LeaseTest(base.QueueTest):
         with mock.patch.object(land_lock.os, "getppid", return_value=300), self.ps(table):
             self.assertEqual(land_lock.find_owner(), (100, "Thu Nov 26 07:28:26 2026"))
 
+    def test_the_owner_above_a_step_process_is_the_session_that_runs_the_step(self):
+        """A child run by a short-lived step (`landing`) names the owner above that step, past its shell, not the step."""
+        table = {300: (250, "python3"), 250: (200, "/bin/zsh"), 200: (100, "-bash"), 100: (50, "/usr/bin/claude"),
+                 50: (1, "/sbin/launchd")}
+        with mock.patch.object(land_lock.os, "getppid", return_value=300), self.ps(table):
+            self.assertEqual(land_lock.find_owner(above=1), (100, "Thu Nov 26 07:28:26 2026"))
+            self.assertEqual(land_lock.find_owner(), (300, "Thu Nov 26 07:28:26 2026"))
+        with mock.patch.object(land_lock.os, "getppid", return_value=300), self.ps({300: (1, "python3")}):
+            self.assertIsNone(land_lock.find_owner(above=1))
+
     def test_there_is_no_owner_when_the_chain_ends_at_init_or_ps_knows_nothing(self):
         with mock.patch.object(land_lock.os, "getppid", return_value=300), self.ps({300: (1, "zsh")}):
             self.assertIsNone(land_lock.find_owner())
