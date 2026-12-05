@@ -365,7 +365,8 @@ class PageTest(unittest.TestCase):
             [n for n in nodes(snap["inbox"]) if n["tag"] in ("input", "textarea")], [])
 
     def test_the_tracker_sign_in_and_spend_links_are_the_only_hrefs(self) -> None:
-        self.assertEqual(len(re.findall(r"\.href\s*=", self.text)), 6)
+        # Seven: the tracker, the sign-in, the spend links, and the report's small issue links.
+        self.assertEqual(len(re.findall(r"\.href\s*=", self.text)), 7)
         self.assertEqual(
             self.text.count('link.href = "/spend#" + kind + "=" + encodeURIComponent(id);'), 1)
         lines = self.text.splitlines()
@@ -376,6 +377,7 @@ class PageTest(unittest.TestCase):
         self.assertEqual(self.text.count("link.href = sprint.tracker_url;"), 1)
         self.assertEqual(self.text.count("link.href = item.url;"), 1)
         self.assertEqual(self.text.count("link.href = wait.url;"), 1)
+        self.assertEqual(self.text.count("if (isHttps(task.url)) link.href = task.url;"), 1)
         self.assertEqual(self.text.count("if (isHttps(wait.url) && plain !== true) {"), 1)
         self.assertNotIn("adoption.url", self.text)
         self.assertEqual(self.text.count("if (isHttps(item.url)) {"), 1)
@@ -6008,7 +6010,9 @@ class PageSprintBlockTest(unittest.TestCase):
         (checks,) = of_class(block, "ul", "sprint-checks")
         children = detail(block)["children"]
         status = next(i for i, c in enumerate(children) if has_class(c, "sp-status"))
-        self.assertIs(children[status + 1], checks, "the checks sit in the fold, right under the status line")
+        tell = next(i for i, c in enumerate(children) if has_class(c, "sprint-acts"))
+        self.assertLess(status, tell)
+        self.assertIs(children[tell + 1], checks, "the checks sit in the fold, right under Tell the manager")
         self.assertEqual([full(n) for n in of_class(block, "span", "sprint-ball")],
                          ["moving on its own"])
         outside = [n for n in nodes(snap["projects"])
@@ -11723,7 +11727,9 @@ class WaitingLinePageTest(unittest.TestCase):
         self.assertEqual([c["cls"] for c in checks["children"]], ["wait"])
         children = detail(block)["children"]
         status = next(i for i, c in enumerate(children) if has_class(c, "sp-status"))
-        self.assertIs(children[status + 1], checks)
+        tell = next(i for i, c in enumerate(children) if has_class(c, "sprint-acts"))
+        self.assertLess(status, tell)
+        self.assertIs(children[tell + 1], checks)
 
     def test_a_project_with_only_waits_draws_its_name_and_its_line(self) -> None:
         frame = view([{**project(1, []), "waits": [UNDATED_WAIT]}])

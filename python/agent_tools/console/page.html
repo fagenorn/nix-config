@@ -228,6 +228,12 @@ summary { min-height: 24px; }
 .sp-project { font-size: .75rem; color: var(--ov2); }
 .sp-now, .finished-line .wrap-up { flex: 1 0 100%; grid-column: 2 / -1; color: var(--text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .sp-work { flex: 1 0 100%; grid-column: 2 / -1; min-width: 0; color: var(--text); }
+.sp-done { flex: 1 0 100%; grid-column: 2 / -1; margin: 0; color: var(--text); }
+.sprint-report { flex: 1 0 100%; }
+.report-group { margin: 4px 0 0; }
+.report-label, .report-task { display: block; }
+.report-label { color: var(--ov2); }
+.report-issue { color: var(--lav); font-size: .75rem; text-underline-offset: 3px; }
 .work-line { display: flex; min-width: 0; white-space: pre; }
 .work-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .sprint .title-line { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
@@ -791,6 +797,25 @@ function permissionNote(sprint) {
   if (typeof sprint.permission_text !== "string") return null;
   return el("p", "permission", "Permission mode " + sprint.permission_text);
 }
+// The report by group: a label, then each task as its title with its issue number as a small link inside the running text.
+function reportGroups(groups) {
+  const report = el("div", "sprint-report");
+  for (const group of groups) {
+    const block = el("p", "report-group");
+    block.appendChild(el("span", "report-label", group.text));
+    for (const task of group.issues) {
+      const line = el("span", "report-task");
+      if (typeof task.title === "string") line.appendChild(el("span", "report-title", task.title + " "));
+      const link = el("a", "report-issue", "#" + task.issue);
+      link.rel = "noreferrer";
+      if (isHttps(task.url)) link.href = task.url;
+      line.appendChild(link);
+      block.appendChild(line);
+    }
+    report.appendChild(block);
+  }
+  return report;
+}
 function sprintDetail(sprint, lead = []) {
   const fold = el("details", "sprint-detail");
   fold.dataset.key = "sprint:" + sprint.sprint_id;
@@ -799,13 +824,15 @@ function sprintDetail(sprint, lead = []) {
   const closed = sprint.closing !== null && typeof sprint.closing === "object";
   fold.appendChild(el("summary", "", reported || closed ? "Show the report" : "Show the goal"));
   for (const node of lead) fold.appendChild(node);
+  const grouped = Array.isArray(sprint.report_groups) ? reportGroups(sprint.report_groups) : null;
+  if (grouped !== null) fold.appendChild(grouped);
   if (reported) fold.appendChild(el("p", "report-status", sprint.status));
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
   const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
   if (goalPictures !== null) fold.appendChild(goalPictures);
   const mode = permissionNote(sprint);
   if (mode !== null) fold.appendChild(mode);
-  if (reported) {
+  if (reported && grouped === null) {
     const list = el("ul", "sprint-issues");
     for (const issue of sprint.issues || []) {
       const row = el("li");
@@ -1110,6 +1137,10 @@ function drawSprint(item, entry, sprint) {
   if (typeof sprint.faults_text === "string") head.appendChild(el("p", "sp-faults", sprint.faults_text));
   item.appendChild(head);
   const moved = [];
+  // The opened row reads: just finished, next, the tasks done with its grid, the status, Tell, the problems, then the report.
+  const finishing = [sprint.finished_text, sprint.next_text].filter((t) => typeof t === "string");
+  if (finishing.length > 0) moved.push(workLines(el("p", "sp-work"), finishing.join("\n")));
+  if (typeof sprint.done_text === "string") moved.push(el("p", "sp-done", sprint.done_text));
   const progress = sprint.progress;
   if (progress !== null && typeof progress === "object" && progress.total > 0) {
     const prog = el("span", "sp-prog");
@@ -1122,8 +1153,6 @@ function drawSprint(item, entry, sprint) {
     prog.appendChild(phrase("span", "pip-legend", ...key));
     moved.push(prog);
   }
-  const work = titled ? sprint.now_text : sprint.work_text;
-  if (typeof work === "string") moved.push(workLines(el("p", "sp-work"), work));
   const words = el("p", "sp-status");
   if (typeof sprint.state_until === "string") words.appendChild(timeEl("weekday", sprint.state_until, "until"));
   if (typeof sprint.status_at === "string") words.appendChild(phrase("span", "status-age", "reported ", timeEl("ago", sprint.status_at, "")));
@@ -1136,20 +1165,6 @@ function drawSprint(item, entry, sprint) {
   moved.push(words);
   const spendBox = spendLine("sprint", sprint.sprint_id);
   if (spendBox !== null) moved.push(spendBox);
-  const checks = sprint.checks || [];
-  const waits = Array.isArray(sprint.waits) ? sprint.waits : [];
-  const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
-  if (faults.length > 0 || checks.length > 0 || waits.length > 0) {
-    const list = el("ul", "sprint-checks");
-    liveFaultLines(list, sprint, entry.project_id, () => redrawSprint(sprint.sprint_id));
-    for (const check of checks) {
-      const line = el("li", "");
-      line.appendChild(actionButton("sprint-check btn-quiet btn-bare", ownerWords(check.text), () => openCheckCard(check)));
-      list.appendChild(line);
-    }
-    for (const wait of waits) list.appendChild(waitLine(wait, "li"));
-    moved.push(list);
-  }
   if (sprint.manager_text !== null && sprint.manager_text !== undefined) moved.push(el("span", "manager", sprint.manager_text));
   if (typeof sprint.manager_until === "string") moved.push(timeEl("weekday", sprint.manager_until, "until"));
   // Tell the manager keeps one place, directly under the status lines, in the fold.
@@ -1171,6 +1186,20 @@ function drawSprint(item, entry, sprint) {
   }
   if (verb !== null && retrying !== undefined && retrying.phase === "failed") {
     moved.push(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
+  }
+  const checks = sprint.checks || [];
+  const waits = Array.isArray(sprint.waits) ? sprint.waits : [];
+  const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
+  if (faults.length > 0 || checks.length > 0 || waits.length > 0) {
+    const list = el("ul", "sprint-checks");
+    liveFaultLines(list, sprint, entry.project_id, () => redrawSprint(sprint.sprint_id));
+    for (const check of checks) {
+      const line = el("li", "");
+      line.appendChild(actionButton("sprint-check btn-quiet btn-bare", ownerWords(check.text), () => openCheckCard(check)));
+      list.appendChild(line);
+    }
+    for (const wait of waits) list.appendChild(waitLine(wait, "li"));
+    moved.push(list);
   }
   const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(moved, item, entry, sprint) : null;
   if (typeof sprint.stop_text === "string") moved.push(el("span", "stop-fail", sprint.stop_text));
