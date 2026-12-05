@@ -14,6 +14,8 @@ let
   }";
   floorLauncher =
     inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.agent-platform.launchers.memory-floor;
+  # gh for the card of a restart deferred for a day: the same PATH and HOME as suite-upkeep, no credential.
+  ownerJobPath = import ./owner-job-path.nix { inherit config lib pkgs username; };
   record = "/var/db/memory-watch/fseventsd.json";
   censusRecord = "/var/db/memory-watch/census.json";
   # Matched against process cwds only; quoted because nix-darwin runs `command` through /bin/sh -c.
@@ -40,13 +42,17 @@ in
   home-manager.users.${username}.agentConsole.hostAlerts = true;
 
   # Samples memory every minute as the owner and records the day's peaks. Its alerts go through
-  # the owner's host-alerts settings file, so no secret is declared here.
+  # the owner's host-alerts settings file, so no secret is declared here. The card of a restart deferred
+  # for a day goes through gh, found on the owner-job PATH and read from gh's own login, never a token here.
   # The watcher may also restart oMLX, through the gate that waits for no request in flight.
   launchd.daemons.omlx-memory-watch = {
-    command = "${launcher} sample --state-dir ${home}/.omlx/memory --floor-gib ${toString budget.floorGiB} --others-budget-gib ${toString budget.othersBudgetGiB} --omlx-jetsam-priority ${toString budget.omlxJetsamPriority} --host ${config.networking.hostName} --unowned-alert-gib ${toString budget.unownedAlertGiB} --verify-alert-gib ${toString budget.verifyAlertGiB} --restart-command ${config.system.build.omlxRestart}/bin/omlx-restart --restart-trigger-gib ${toString budget.omlxRestartTriggerGiB} --restart-samples ${toString budget.omlxRestartSamples} --restart-room-gib ${toString budget.omlxRestartRoomGiB} --restart-min-minutes ${toString budget.omlxRestartMinMinutes} --fseventsd-record ${record}";
+    command = "${launcher} sample --state-dir ${home}/.omlx/memory --floor-gib ${toString budget.floorGiB} --others-budget-gib ${toString budget.othersBudgetGiB} --omlx-jetsam-priority ${toString budget.omlxJetsamPriority} --host ${config.networking.hostName} --unowned-alert-gib ${toString budget.unownedAlertGiB} --verify-alert-gib ${toString budget.verifyAlertGiB} --restart-command ${config.system.build.omlxRestart}/bin/omlx-restart --restart-trigger-gib ${toString budget.omlxRestartTriggerGiB} --restart-samples ${toString budget.omlxRestartSamples} --restart-room-gib ${toString budget.omlxRestartRoomGiB} --restart-min-minutes ${toString budget.omlxRestartMinMinutes} --card-repo fagenorn/nix-config --fseventsd-record ${record}";
     serviceConfig = {
       UserName = username;
-      EnvironmentVariables.HOME = home;
+      EnvironmentVariables = {
+        HOME = home;
+        PATH = ownerJobPath;
+      };
       RunAtLoad = true;
       StartInterval = 60;
       StandardOutPath = watchLog;
