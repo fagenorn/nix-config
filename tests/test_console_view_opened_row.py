@@ -16,19 +16,21 @@ TIER = "fast"
 TITLES = {101: "Resume a broken upload", 102: "Save a checkpoint per part", 103: "Show the retry button",
           104: "Count the parts sent", 105: "Warn about a stale link"}
 ISSUES = ((101, "building"), (102, "plan review"), (103, "queued"), (104, "landed"), (105, "held"))
+SLUG = "acme/uploader"  # the repository the titles are read from; the project's id is "p00"
 FAULT = LiveFault(1, iso(R), 104, "uploads restart from zero", "this morning", "a replay of the log")
 
 
 def shown(**changes):
     sprint = dataclasses.replace(reported(started(A), R, issues=ISSUES), **changes)
     sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, finished=(104,)))
-    return entry(line(sprint, R + MIN, issue_titles={sprint.project_id: TITLES}))
+    return entry(line(sprint, R + MIN, issue_titles={sprint.project_id: TITLES}, issue_repos={sprint.project_id: SLUG}))
 
 
-def shown_with(issues, finished, titles):
+def shown_with(issues, finished, titles, repos=True):
     sprint = reported(started(A), R, issues=issues)
     sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, finished=finished))
-    return entry(line(sprint, R + MIN, issue_titles={sprint.project_id: titles}))
+    return entry(line(sprint, R + MIN, issue_titles={sprint.project_id: titles},
+                      issue_repos={sprint.project_id: SLUG} if repos else None))
 
 
 class ViewOpenedRowTest(unittest.TestCase):
@@ -37,9 +39,22 @@ class ViewOpenedRowTest(unittest.TestCase):
         self.assertEqual(got["done_text"], "1 of 1 task done")
         self.assertEqual(got["report_groups"], [
             {"group": "landed", "text": "Done", "issues": [
-                {"issue": 104, "title": "Count the parts sent", "url": "https://github.com/p00/issues/104"}]}])
+                {"issue": 104, "title": "Count the parts sent", "url": "https://github.com/acme/uploader/issues/104"}]}])
         self.assertEqual(got["finished_text"], "Just finished: “Count the parts sent”")
         self.assertIsNone(got["next_text"])
+
+    def test_a_report_link_names_the_repository_slug_not_the_project_id(self):
+        got = shown_with(issues=((104, "landed"),), finished=(104,), titles={104: "Count the parts sent"})
+        (task,) = got["report_groups"][0]["issues"]
+        self.assertEqual(task["url"], "https://github.com/acme/uploader/issues/104")
+        self.assertNotIn("p00", task["url"])
+
+    def test_a_report_link_is_null_while_the_projects_slug_is_unknown(self):
+        got = shown_with(issues=((104, "landed"),), finished=(104,), titles={104: "Count the parts sent"},
+                         repos=False)
+        self.assertEqual(got["report_groups"], [
+            {"group": "landed", "text": "Done", "issues": [
+                {"issue": 104, "title": "Count the parts sent", "url": None}]}])
 
     def test_an_untitled_task_keeps_its_place_in_its_group(self):
         got = shown_with(issues=((104, "landed"), (105, "held"), (106, "held")), finished=(104,),
@@ -47,15 +62,15 @@ class ViewOpenedRowTest(unittest.TestCase):
         self.assertEqual(got["done_text"], "1 of 3 tasks done")
         self.assertEqual([g["group"] for g in got["report_groups"]], ["landed", "held"])
         self.assertEqual(got["report_groups"][1]["issues"], [
-            {"issue": 105, "title": None, "url": "https://github.com/p00/issues/105"},
-            {"issue": 106, "title": None, "url": "https://github.com/p00/issues/106"}])
+            {"issue": 105, "title": None, "url": "https://github.com/acme/uploader/issues/105"},
+            {"issue": 106, "title": None, "url": "https://github.com/acme/uploader/issues/106"}])
 
     def test_a_reported_sprint_carries_its_opened_row_parts(self):
         got = shown(faults=(FAULT,))
         self.assertEqual(got["finished_text"], "Just finished: “Count the parts sent”")
         self.assertEqual(got["next_text"], "Next: “Show the retry button”")
         self.assertEqual(got["done_text"], "1 of 5 tasks done")
-        url = "https://github.com/p00/issues/{}"
+        url = "https://github.com/acme/uploader/issues/{}"
         self.assertEqual(got["report_groups"], [
             {"group": "delivery", "text": "Working now", "issues": [
                 {"issue": 101, "title": "Resume a broken upload", "url": url.format(101)},

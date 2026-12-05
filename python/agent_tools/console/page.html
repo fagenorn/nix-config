@@ -239,7 +239,7 @@ summary { min-height: 24px; }
 .sprint .title-line { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
 .sprint-goal-full { color: var(--text); overflow-wrap: anywhere; }
 .sprint .age, .sprint .manager, .sprint .until, .sprint .status-age { color: var(--ov2); }
-.sp-head { flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) fit-content(40%); column-gap: 12px; row-gap: 2px; align-items: start; }
+.sp-head { cursor: pointer; flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) fit-content(40%); column-gap: 12px; row-gap: 2px; align-items: start; }
 .sp-status { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 0 8px; }
 .sp-prog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; font-size: .8125rem; color: var(--sub0); }
 .pips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; padding-top: 3px; }
@@ -1236,6 +1236,12 @@ function drawSprint(item, entry, sprint) {
   const fold = sprintDetail(sprint, moved, thread);
   if (wasOpen) fold.open = true;
   item.appendChild(fold);
+  // A tap on the row's head (its title, status or problem count) opens or closes the fold like its summary; a tap on a control or link inside the head keeps its own meaning.
+  head.addEventListener("click", (event) => {
+    const hit = event !== undefined && event !== null ? event.target : null;
+    if (hit && typeof hit.closest === "function" && hit.closest("a, button, summary, input, textarea, select")) return;
+    fold.open = !fold.open;
+  });
   if (state !== undefined && state.phase === "failed") {
     item.appendChild(el("span", "fail", "Could not drop: " + state.reason));
   }

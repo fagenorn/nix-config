@@ -153,11 +153,11 @@ class SprintWorkPageTest(unittest.TestCase):
         titled = {**REPORTED, "now_text": "Working on: \u201cExport your settings\u201d", "now_titled": True,
                   "work_text": None}
         waiting = {**REPORTED, "now_text": "waiting for CI on its pull request", "now_titled": False,
-                   "work_text": "Working on: \u201cExport your settings\u201d"}
+                   "work_text": None, "finished_text": "Just finished: \u201cExport your settings\u201d"}
         for sprint in (titled, waiting):
             snap = page_of(GUEST, [START, {"frame": with_sprints([sprint])}])
             face = sprint_text(snap)
-            self.assertRegex(face, r"Working on:\s+\u201cExport your settings\u201d")
+            self.assertRegex(face, r"(Working on|Just finished):\s+\u201cExport your settings\u201d")
             self.assertNotIn("the owner's settings", face)
 
 

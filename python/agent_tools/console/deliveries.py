@@ -842,7 +842,7 @@ def done_text(landed: int, total: int) -> str:
 
 
 def report_groups(groups: Sequence[tuple[int, str]], titles: Mapping[int, str], sprint_title: str,
-                  link: Callable[[int], str]) -> list[dict]:
+                  link: Callable[[int], str | None]) -> list[dict]:
     """The tasks of `groups` (`(issue, group)`) in `REPORT_GROUPS` order, each `{group, text, issues}`.
 
     A group with no task is left out. A task is `{issue, title, url}`, its title `shown_title` or None."""

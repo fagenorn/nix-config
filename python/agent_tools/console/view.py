@@ -558,7 +558,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "now_titled": <bool>, "legend": [{"group", "count", "text"}, ...] | null,
                       "finished_text": "<sentence>" | null, "next_text": "<sentence>" | null,
                       "done_text": "<text>" | null,
-                      "report_groups": [{"group", "text", "issues": [{"issue", "title", "url"}, ...]}, ...] | null,
+                      "report_groups": [{"group", "text", "issues": [{"issue", "title", "url" | null}, ...]}, ...] | null,
                       "status": "<status line>" | null, "status_at": "<report time>" | null,
                       "next": "<text>" | null, "milestone": "<text>" | null,
                       "tracker_url": "<url>" | null,
@@ -674,7 +674,8 @@ sentence (or its `NOW_QUIET_TEXT` form) with `now_titled` true when the sprint i
 progressing. `report_groups` is null then too; otherwise it is the not-dropped issues in the groups `delivery` ("Working now"),
 `queued` ("Next"), `landed` ("Done") and `held` ("Waiting for proof it works") in that order, an empty group left out,
 each `{"group", "text", "issues": [{"issue", "title", "url"}, ...]}` with `title` the `shown_title` or null and `url`
-`ISSUE_URL` (`https://github.com/<project id>/issues/<n>`, as the tracker cards build it). Observations come only from the sprint's fold,
+`ISSUE_URL` over the project's repository slug (`issue_repos`, project id to `owner/name`, the slug the titles were read from; the
+project id can differ from it) and the issue number, null while the project's slug is not known. Observations come only from the sprint's fold,
 never from the `deliveries` mapping: a run leaves that mapping once its final record exists, while
 the fold keeps its last stage and movement, so they outlive the run. `waiting` is the number of
 open inbox items of registered projects whose project is the sprint's and whose issue is one of the
@@ -1067,7 +1068,7 @@ UNMANAGED_LABEL = "Not yet managed"
 LIVE_FAULT_TEXT = "Fault users meet now in production on #{issue}: {observed}, seen {when}, proven by {proven}"
 LIVE_FAULT_HIT_TEXT = "Users hit: {observed}"
 LIVE_FAULT_EVIDENCE_TEXT = "Seen {when} on #{issue}, proven by {proven}"
-ISSUE_URL = "https://github.com/{project_id}/issues/{issue}"
+ISSUE_URL = "https://github.com/{repo}/issues/{issue}"
 OVERLAP_UNSETTLED_TEXT = card_entries.OVERLAP_UNSETTLED_TEXT
 ASK_WORKING_TEXT = "Working on it"
 ASK_ANSWERED_TEXT = "Answered"
@@ -1969,7 +1970,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   waits_of: Callable[[DeliveryState], WaitSignals | None] = lambda run: None, prompted: bool = False,
                   engine: engine_runs_module.SprintEngine = engine_runs_module.NO_ENGINE,
                   move: MoveNote | None = None, titles: Mapping[int, str] = EMPTY,
-                  associated: Sequence[str] = (), permission_held: bool = False) -> dict:
+                  associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
@@ -2066,7 +2067,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "done_text": work_words.done_text(counts["landed"], len(groups)) if progressing else None,
         "report_groups": (work_words.report_groups(
             groups, titles, sprint_title(state),
-            lambda issue: ISSUE_URL.format(project_id=state.project_id, issue=issue)) if progressing else None),
+            lambda issue: None if repo is None else ISSUE_URL.format(repo=repo, issue=issue)) if progressing else None),
         "status": report.status if progressing else None,
         "status_at": report.at if progressing else None,
         "next": report.next_step if progressing else None,
@@ -2130,7 +2131,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    questions: Mapping | None = None, prompted: Collection[str] = (),
                    engine_runs: Sequence[Mapping] = (), engine_states: Sequence[engine_runs_module.RunState] = (),
                    moves: Mapping[str, MoveNote] | None = None, titles: Mapping[int, str] = EMPTY,
-                   associated: Mapping[str, Sequence[str]] | None = None,
+                   repo: str | None = None, associated: Mapping[str, Sequence[str]] | None = None,
                    permission_held: Collection[str] = (), suite_time: SuiteTime | None = None) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
@@ -2156,7 +2157,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                                   lambda session, sprint=s: is_manager_session(sprint, session)),
                               move=(moves or {}).get(s.sprint_id), titles=titles,
                               associated=(associated or {}).get(s.sprint_id, ()),
-                              permission_held=s.sprint_id in permission_held)
+                              permission_held=s.sprint_id in permission_held, repo=repo)
                 for s in group]
 
     return {
@@ -2470,7 +2471,7 @@ def derive_view(
     project_questions: Mapping[str, Sequence[project_question.AskedQuestion]] | None = None,
     sharing: Mapping | None = None, moves: Mapping[str, MoveNote] | None = None,
     engine_runs: Iterable[engine_runs_module.RunState] | None = None, engine_lines: bool = True,
-    issue_titles: Mapping[str, Mapping[int, str]] | None = None,
+    issue_titles: Mapping[str, Mapping[int, str]] | None = None, issue_repos: Mapping[str, str] | None = None,
     suite_time: Mapping[str, SuiteTime] | None = None,
     prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None, host: str | None = None,
 ) -> dict:
@@ -2601,6 +2602,7 @@ def derive_view(
                               read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
                               engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves,
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
+                              repo=(issue_repos or {}).get(s.project_id),
                               associated=associated, permission_held=permission_held,
                               suite_time=(suite_time or {}).get(s.project_id))
                for s in active]
@@ -2610,6 +2612,7 @@ def derive_view(
                                     notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
                                     read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
                                     titles=(issue_titles or {}).get(s.project_id, EMPTY),
+                                    repo=(issue_repos or {}).get(s.project_id),
                                     suite_time=(suite_time or {}).get(s.project_id))
                      for s in quiet]
     counted = {s.sprint_id for s in (*briefs, *stalls, *starts, *unprogressed)}

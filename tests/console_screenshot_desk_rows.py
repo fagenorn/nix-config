@@ -13,9 +13,11 @@ declared live fault. The shot leaves the Messages and Evidence folds closed. Its
 
 After its picture the `desk-row-open` shot reads `ROW_OPEN_LINKS`, and `row_open_misses` judges it: all five report links are
 drawn, each one at least 24 by 24 px, and so is an untitled task's link. The shot then opens End the sprint and asks a stop
-(`ROW_OPEN_PARTS` after each), and taps the report fold twice (`ROW_OPEN_FOLD` after each): every stopping control sits at or
-below the row's last part before the End fold, the fold's rule has 12 px of clear space above it, no stopping control lies
-beside Tell or within 24 px under it, the second tap closes the row and hides Tell and the third opens it with Tell shown.
+(`ROW_OPEN_PARTS` after each), taps the report fold twice and then the row's head (`ROW_HEAD`, its title) twice (`ROW_OPEN_FOLD`
+after each): every stopping control sits at or below the row's last part before the End fold, the fold's rule has 12 px of clear
+space above it, no stopping control lies beside Tell or within 24 px under it, the second tap on either target closes the row and
+hides Tell and the third opens it with Tell shown. The links and the stopping controls are read again at 390 px (`PHONE_WIDTH`,
+`narrow`) whatever width the shot is, so a layout fault confined to a phone fails the run.
 
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
@@ -24,7 +26,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from .console_screenshot_controls import END_FOLD, END_OPEN, SPRINT_FOLD
+from .console_screenshot_controls import END_FOLD, END_OPEN, PHONE_WIDTH, SPRINT_FOLD
 
 if TYPE_CHECKING:
     from .console_screenshots import _Seed
@@ -115,66 +117,97 @@ ROW_OPEN_FOLD = """() => ({
 })"""
 
 
-def read_row_open(page) -> dict:
+ROW_HEAD = "#projects li.sprint .sp-head .title-line"  # the row's visible head, outside the fold: a tap on its title
+ROW_OPEN_STOP = "#projects li.sprint button.stop"
+ROW_OPEN_CANCEL = "#projects li.sprint button.stop-cancel"
+
+
+def read_row_open(page, height: int) -> dict:
     """The opened row's report links, then its stop controls after End the sprint opens and while a stop is asked, then the fold
-    after a second and a third tap on its summary. It clicks through the row, so it is the last reading of the shot."""
+    after a second and a third tap on its summary and after a fourth and a fifth on the row's head. It then resizes the page to
+    `PHONE_WIDTH` (`height` tall) and reads the links and the stop controls again there (`narrow`): while the stop is still asked,
+    then after Cancel brings Stop and report back. It clicks through the row, so it is the last reading of the shot."""
     reading = page.evaluate(ROW_OPEN_LINKS)
     page.click(END_FOLD)
     page.wait_for_selector(END_OPEN)
     reading["end"] = page.evaluate(ROW_OPEN_PARTS)
-    page.click("#projects li.sprint button.stop")
+    page.click(ROW_OPEN_STOP)
     page.wait_for_selector("#projects li.sprint .stop-ask")
     reading["asking"] = page.evaluate(ROW_OPEN_PARTS)
     page.click(SPRINT_FOLD)
     reading["shut"] = page.evaluate(ROW_OPEN_FOLD)
     page.click(SPRINT_FOLD)
     reading["reopened"] = page.evaluate(ROW_OPEN_FOLD)
+    page.click(ROW_HEAD)
+    reading["head_shut"] = page.evaluate(ROW_OPEN_FOLD)
+    page.click(ROW_HEAD)
+    reading["head_reopened"] = page.evaluate(ROW_OPEN_FOLD)
+    page.set_viewport_size({"width": PHONE_WIDTH, "height": height})
+    narrow = page.evaluate(ROW_OPEN_LINKS)
+    narrow["asking"] = page.evaluate(ROW_OPEN_PARTS)
+    page.click(ROW_OPEN_CANCEL)
+    page.wait_for_selector(ROW_OPEN_STOP)
+    narrow["end"] = page.evaluate(ROW_OPEN_PARTS)
+    reading["narrow"] = narrow
     return reading
 
 
-def stop_misses(phase: str, parts: dict) -> list[str]:
-    """What a `ROW_OPEN_PARTS` reading of one phase gets wrong about where the stopping controls sit."""
+def stop_misses(phase: str, parts: dict, at: str = "") -> list[str]:
+    """What a `ROW_OPEN_PARTS` reading of one phase gets wrong about where the stopping controls sit; `at` leads each miss."""
     missing = [name for name in ("tell", "before", "more") if parts[name] is None]
     if missing:
-        return [f"{phase}: the row has no {name} part" for name in missing]
+        return [f"{at}{phase}: the row has no {name} part" for name in missing]
     tell, before, more, stops = parts["tell"], parts["before"], parts["more"], parts["stops"]
     misses = []
     classes = {stop["cls"] for stop in stops}
     if classes != STOPS_BY_PHASE[phase]:
-        misses.append(f"{phase}: stop controls are {sorted(classes)}, not {sorted(STOPS_BY_PHASE[phase])}")
+        misses.append(f"{at}{phase}: stop controls are {sorted(classes)}, not {sorted(STOPS_BY_PHASE[phase])}")
     if more["top"] - before["bottom"] < CLEAR_SPACE:
-        misses.append(f"{phase}: only {more['top'] - before['bottom']:g} px of clear space above the End fold, under {CLEAR_SPACE}")
+        misses.append(f"{at}{phase}: only {more['top'] - before['bottom']:g} px of clear space above the End fold, under {CLEAR_SPACE}")
     for stop in stops:
         where = f"{stop['top']:g}-{stop['bottom']:g} px"
         if stop["top"] < before["bottom"]:
-            misses.append(f"{phase}: stop {stop['cls']} at {where} sits above the last part before the End fold, "
+            misses.append(f"{at}{phase}: stop {stop['cls']} at {where} sits above the last part before the End fold, "
                           f"which ends at {before['bottom']:g} px")
         if not (stop["bottom"] <= tell["top"] or stop["top"] >= tell["bottom"] + TELL_GAP):
-            misses.append(f"{phase}: stop {stop['cls']} at {where} is beside or under Tell at {tell['top']:g}-{tell['bottom']:g} px")
+            misses.append(f"{at}{phase}: stop {stop['cls']} at {where} is beside or under Tell at {tell['top']:g}-{tell['bottom']:g} px")
     return misses
 
 
-def row_open_misses(reading: dict) -> tuple[str, ...]:
-    """What the opened row gets wrong in a `read_row_open` reading: a missing or small report link, a stopping control above the
-    last part before the End fold or beside or under Tell, no clear space above the fold's rule, and a second tap on the
-    report fold that does not close the row and hide Tell, or a third that does not open it with Tell shown."""
+def layout_misses(reading: dict, at: str = "") -> list[str]:
+    """What a reading's report links and stop controls get wrong at the width it was taken; `at` (such as "at 390 px: ") leads each miss."""
     links = reading["links"]
     probe = reading["probe"]
     misses = []
     if len(links) != REPORT_TASKS:
-        misses.append(f"{len(links)} report links shown, not {REPORT_TASKS}")
-    misses += [f"report link {link['width']:g}x{link['height']:g} px" for link in links
+        misses.append(f"{at}{len(links)} report links shown, not {REPORT_TASKS}")
+    misses += [f"{at}report link {link['width']:g}x{link['height']:g} px" for link in links
                if link["width"] < LINK_FLOOR or link["height"] < LINK_FLOOR]
     if probe is None:
-        misses.append("no report group for an untitled link")
+        misses.append(f"{at}no report group for an untitled link")
     elif probe["width"] < LINK_FLOOR or probe["height"] < LINK_FLOOR:
-        misses.append(f"untitled report link {probe['width']:g}x{probe['height']:g} px")
+        misses.append(f"{at}untitled report link {probe['width']:g}x{probe['height']:g} px")
     for phase in STOPS_BY_PHASE:
-        misses += stop_misses(phase, reading[phase])
-    if reading["shut"] != {"open": False, "tell_shown": False}:
-        misses.append(f"a second tap on the report fold leaves {reading['shut']}, not a closed row with no Tell")
-    if reading["reopened"] != {"open": True, "tell_shown": True}:
-        misses.append(f"a third tap on the report fold leaves {reading['reopened']}, not an open row with Tell shown")
+        misses += stop_misses(phase, reading[phase], at)
+    return misses
+
+
+def row_open_misses(reading: dict) -> tuple[str, ...]:
+    """What the opened row gets wrong in a `read_row_open` reading, at the shot's width and at `PHONE_WIDTH` (`narrow`, whose
+    misses begin "at 390 px: "): a missing or small report link, a stopping control above the last part before the End fold or
+    beside or under Tell, no clear space above the fold's rule; and, at the shot's width, a second tap on the report fold or on
+    the row's head that does not close the row and hide Tell, or a third that does not open it with Tell shown."""
+    misses = layout_misses(reading)
+    narrow = reading.get("narrow")
+    if narrow is None:
+        misses.append(f"no reading at {PHONE_WIDTH} px")
+    else:
+        misses += layout_misses(narrow, f"at {PHONE_WIDTH} px: ")
+    for target, shut, reopened in (("report fold", "shut", "reopened"), ("row's head", "head_shut", "head_reopened")):
+        if reading[shut] != {"open": False, "tell_shown": False}:
+            misses.append(f"a second tap on the {target} leaves {reading[shut]}, not a closed row with no Tell")
+        if reading[reopened] != {"open": True, "tell_shown": True}:
+            misses.append(f"a third tap on the {target} leaves {reading[reopened]}, not an open row with Tell shown")
     return tuple(misses)
 
 

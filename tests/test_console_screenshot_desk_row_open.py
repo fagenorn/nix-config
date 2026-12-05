@@ -10,6 +10,7 @@ import copy
 import unittest
 from typing import Callable
 
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_screenshot_desk_rows import row_open_misses
 
 TIER = "fast"
@@ -21,11 +22,14 @@ def parts(stops: list[tuple[str, float, float]]) -> dict:
             "stops": [{"cls": cls, "top": top, "bottom": bottom} for cls, top, bottom in stops]}
 
 
-GOOD = {"links": [{"width": 30, "height": 24} for _ in range(5)], "probe": {"width": 26, "height": 24},
-        "end": parts([("stop", 960, 990), ("withdraw", 1000, 1030)]),
-        "asking": parts([("stop-ask", 960, 990), ("stop-confirm", 1000, 1030), ("stop-cancel", 1040, 1070),
-                         ("withdraw", 1080, 1110)]),
-        "shut": {"open": False, "tell_shown": False}, "reopened": {"open": True, "tell_shown": True}}
+LAYOUT = {"links": [{"width": 30, "height": 24} for _ in range(5)], "probe": {"width": 26, "height": 24},
+          "end": parts([("stop", 960, 990), ("withdraw", 1000, 1030)]),
+          "asking": parts([("stop-ask", 960, 990), ("stop-confirm", 1000, 1030), ("stop-cancel", 1040, 1070),
+                           ("withdraw", 1080, 1110)])}
+SHUT = {"open": False, "tell_shown": False}
+OPEN = {"open": True, "tell_shown": True}
+GOOD = {**LAYOUT, "narrow": copy.deepcopy(LAYOUT), "shut": dict(SHUT), "reopened": dict(OPEN),
+        "head_shut": dict(SHUT), "head_reopened": dict(OPEN)}
 
 
 def changed(edit: Callable[[dict], None]) -> dict:
@@ -73,10 +77,31 @@ class RowOpenMissesTest(unittest.TestCase):
             ("part-missing", changed(set_path("asking", "before", value=None)), "asking: the row has no before part"),
             ("tap-stays-open", changed(set_path("shut", "open", value=True)), "second tap"),
             ("tap-tell-shown", changed(set_path("shut", "tell_shown", value=True)), "second tap"),
-            ("reopen-closed", changed(set_path("reopened", "open", value=False)), "third tap"),
+            ("reopen-closed", changed(set_path("reopened", "open", value=False)), "third tap on the report fold"),
+            ("head-tap-stays-open", changed(set_path("head_shut", "open", value=True)),
+             "second tap on the row's head"),
+            ("head-tap-tell-shown", changed(set_path("head_shut", "tell_shown", value=True)),
+             "second tap on the row's head"),
+            ("head-reopen-closed", changed(set_path("head_reopened", "open", value=False)),
+             "third tap on the row's head"),
+            ("narrow-absent", changed(lambda r: r.pop("narrow")), "no reading at 390 px"),
+            ("narrow-link-small", changed(set_path("narrow", "links", 2, value={"width": 18, "height": 16})),
+             "at 390 px: report link 18x16 px"),
+            ("narrow-stop-beside-tell", changed(set_path("narrow", "end", "stops", 1, "top", value=410)),
+             "at 390 px: end: stop withdraw at 410-1030 px is beside or under Tell"),
+            ("narrow-stop-under-tell", changed(set_path("narrow", "asking", "stops", 0, "top", value=448)),
+             "at 390 px: asking: stop stop-ask at 448-990 px is beside or under Tell"),
         ):
             with self.subTest(name):
                 self.assertEqual(len([miss for miss in row_open_misses(reading) if phrase in miss]), 1)
+
+    def test_a_fault_only_at_390_px_fails_and_the_same_fault_at_the_shot_width_is_named_apart(self) -> None:
+        phone = changed(set_path("narrow", "end", "stops", 1, "top", value=410))
+        wide = changed(set_path("end", "stops", 1, "top", value=410))
+        self.assertTrue(all(miss.startswith("at 390 px: ") for miss in row_open_misses(phone)))
+        self.assertTrue(row_open_misses(phone))
+        self.assertFalse(any(miss.startswith("at 390 px: ") for miss in row_open_misses(wide)))
+        self.assertTrue(row_open_misses(wide))
 
 
 if __name__ == "__main__":

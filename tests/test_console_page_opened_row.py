@@ -115,6 +115,17 @@ class PageOpenedRowTest(unittest.TestCase):
         head = {**FIXTURE, "now_text": FIXTURE["now_text"].split("\n")[0]}
         desk_rows.PageDeskRowsTest.closed_row(self, closed_line, head)
 
+    def test_a_tap_on_the_rows_head_opens_the_row_and_a_second_tap_on_it_closes_it(self) -> None:
+        frame = {"frame": with_sprints([FIXTURE])}
+        shut, opened_row, closed_again = render([
+            START, frame, {"snapshot": True}, {"click": "sp-head"}, {"snapshot": True},
+            {"click": "sp-head"}, {"snapshot": True}])
+        states = []
+        for snap in (shut, opened_row, closed_again):
+            (line,) = sprint_lines(snap)
+            states.append(detail(line)["open"])
+        self.assertEqual(states, [False, True, False])
+
     def folds(self, line: dict) -> tuple[dict, dict, dict]:
         """The row's sprint, Messages and Evidence folds, found by key."""
         found = {}

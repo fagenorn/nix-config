@@ -77,6 +77,7 @@ def fake_browser(present):
             self.waits = []
             self.reads = 0
             self.row_open_reads = 0
+            self.phone_fault = False
             self.card = ()
             self.fills = []
             self.style = []
@@ -180,13 +181,16 @@ def fake_browser(present):
                 return {"links": [{"width": 30, "height": 24} for _ in range(shots.REPORT_TASKS)],
                         "probe": {"width": 26, "height": 24}}
             if expression == shots.ROW_OPEN_PARTS:
-                stops = ("stop-ask", "stop-confirm", "stop-cancel", "withdraw") if page.clicks.count(
-                    "#projects li.sprint button.stop") else ("stop", "withdraw")
-                return {"tell": {"top": 400, "bottom": 440}, "before": {"top": 900, "bottom": 924},
-                        "more": {"top": 940, "bottom": 1100},
-                        "stops": [{"cls": cls, "top": 960 + 40 * i, "bottom": 990 + 40 * i} for i, cls in enumerate(stops)]}
+                asking = page.clicks.count(shots.ROW_OPEN_STOP) > page.clicks.count(shots.ROW_OPEN_CANCEL)
+                stops = ("stop-ask", "stop-confirm", "stop-cancel", "withdraw") if asking else ("stop", "withdraw")
+                parts = {"tell": {"top": 400, "bottom": 440}, "before": {"top": 900, "bottom": 924},
+                         "more": {"top": 940, "bottom": 1100},
+                         "stops": [{"cls": cls, "top": 960 + 40 * i, "bottom": 990 + 40 * i} for i, cls in enumerate(stops)]}
+                if self.phone_fault and self.viewports and self.viewports[-1]["width"] == 390:
+                    parts["stops"][-1]["top"] = 410  # a stopping control beside Tell, at a phone's width only
+                return parts
             if expression == shots.ROW_OPEN_FOLD:
-                shut = page.clicks.count(shots.SPRINT_FOLD) % 2 == 0
+                shut = (page.clicks.count(shots.SPRINT_FOLD) + page.clicks.count(shots.ROW_HEAD)) % 2 == 0
                 return {"open": not shut, "tell_shown": not shut}
             if expression == shots.ACTS_ROW:
                 return []
@@ -1287,10 +1291,21 @@ class ScreenshotFixtureTest(unittest.TestCase):
             browser, page = fake_browser(set())
             with mock.patch.object(shots, "opens_rows", return_value=True):
                 shot = shots._shoot(browser, "http://console.test/", "desk-row-open", 1440, Path(tmp))
-        self.assertEqual(page.clicks, [shots.SPRINT_FOLD, END_FOLD, "#projects li.sprint button.stop",
-                                       shots.SPRINT_FOLD, shots.SPRINT_FOLD])
-        self.assertEqual(page.row_open_reads, 1)
+        self.assertEqual(page.clicks, [shots.SPRINT_FOLD, END_FOLD, shots.ROW_OPEN_STOP, shots.SPRINT_FOLD,
+                                       shots.SPRINT_FOLD, shots.ROW_HEAD, shots.ROW_HEAD, shots.ROW_OPEN_CANCEL])
+        self.assertEqual(page.row_open_reads, 2)
+        self.assertEqual([size["width"] for size in page.viewports], [390])
         self.assertEqual(shot.row_open, ())
+
+    def test_a_fault_confined_to_390_px_fails_the_desk_row_open_shot_at_every_shot_width(self) -> None:
+        for width in (1440, 480):
+            with self.subTest(width=width), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser(set())
+                page.phone_fault = True
+                with mock.patch.object(shots, "opens_rows", return_value=True):
+                    shot = shots._shoot(browser, "http://console.test/", "desk-row-open", width, Path(tmp))
+                self.assertTrue(shot.row_open)
+                self.assertTrue(all(miss.startswith("at 390 px: ") for miss in shot.row_open), shot.row_open)
 
     def test_a_base_run_never_reads_the_opened_row_it_cannot_draw(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

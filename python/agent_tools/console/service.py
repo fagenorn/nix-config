@@ -1406,7 +1406,7 @@ release store holds a transaction that is not readable; one line until a good re
 nothing) and `console: movement_poll_failed <Type>: <message>` (an exception escaped a round; the
 loop goes on). The cost is two forge calls per project with a running sprint per `MOVEMENT_SECONDS`.
 Issue titles: with a `title_reader` (`movement.read_titles`) the thread then calls `poll_titles()`: at most one
-forge call per project per `MOVEMENT_SECONDS`, none once its titles are known, `console: titles_read_failed <project_id> <Type>: <message>` on a failure (`movement.py`).
+forge call per project per `MOVEMENT_SECONDS`, none once its titles are known, `console: titles_read_failed <project_id> <Type>: <message>` on a failure (`movement.py`). The slug it reads from is kept per project (`issue_repos`) so the report's issue links name the repository, which the project id may not.
 The sessions half (#1185): under the same lock the poll computes, per running project,
 `view.sprint_sessions_of` (the live sessions that carry a running sprint's manager name, are its
 `manager_session` or run a delivery of one of its issues); only for a project with at least one
@@ -4793,6 +4793,7 @@ class ConsoleService(ActionPermit):
         self._title_reader = title_reader
         self._titles: dict[str, dict[int, str]] = {}
         self._titles_asked: dict[str, frozenset[int]] = {}
+        self._issue_repos: dict[str, str] = {}  # project id to the repository slug its titles are read from
         self._local_reader = local_reader
         self._session_reader = session_reader
         self._movement_seconds = movement_seconds
@@ -5202,7 +5203,7 @@ class ConsoleService(ActionPermit):
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
-            moves=self._move_notes, issue_titles=self._titles, host_alerts=self._host_alerts_entry)
+            moves=self._move_notes, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry)
         return inputs
 
     def _publish(self, *, guests: bool = True) -> None:
@@ -11330,7 +11331,7 @@ class ConsoleService(ActionPermit):
             return
         with self._ingest:
             plan = movement.titles_plan(self._sprints.values(), self._states, self._titles, self._titles_asked)
-            for table in (self._titles, self._titles_asked):
+            for table in (self._titles, self._titles_asked, self._issue_repos):
                 for project_id in table.keys() - plan.keys():
                     del table[project_id]
             roots = {project_id: self._states[project_id].root for project_id in plan}
@@ -11340,6 +11341,8 @@ class ConsoleService(ActionPermit):
             slug = self._slug_of(roots[project_id]) if batch else None
             if slug is None:
                 continue
+            with self._ingest:
+                self._issue_repos[project_id] = slug
             ended, found = self._forge_read(
                 project_id, "titles_read_failed",
                 lambda: self._title_reader(slug, batch, cancelled=self._stop.is_set))

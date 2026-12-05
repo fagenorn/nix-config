@@ -5856,28 +5856,40 @@ class PageSprintReportTest(unittest.TestCase):
     def test_the_sprint_line_carries_no_issue_number_branch_or_session_until_opened(self) -> None:
         outside = session("feature-s1", "working", "working", [{**RUN, "issues": [
             {"issue": 12, "stage": "building", "stage_text": "building task 2 of 4"}]}])
-        frame = view([{**project(0, [outside]), "sprints": [REPORTED]}])
-        first, second, third = render([
-            START, {"frame": frame}, {"snapshot": True},
-            {"open": "sprint:" + "a" * 16}, {"snapshot": True},
-            {"frame": frame}, {"snapshot": True},
-        ])
-        (line,) = sprint_lines(first)
-        shown = top_text(line)
-        self.assertIsNone(re.search(r"#\d", shown))
-        for hidden in ("feature-s1", "wf_a", "issue-12"):
-            self.assertNotIn(hidden, shown)
-        self.assertFalse(detail(line)["open"])
-        for snap in (second, third):
-            (opened,) = sprint_lines(snap)
-            fold = detail(opened)
-            self.assertTrue(fold["open"])
-            for expected in ("#12", "building task 2 of 4", "#13", "landed",
-                             "Next: start the resume slice", "Task list: Importer resumes"):
-                self.assertIn(expected, full(fold))
-            last = fold["children"][-2]
-            self.assertEqual((last["tag"], last["cls"], full(last)), ("a", "tracker", "Open on the tracker"))
-            self.assertEqual(full(fold["children"][0]), "Show the report")
+        # A production sprint carries `report_groups` and the opened row reads the issues by group (their stage detail
+        # such as "building task 2 of 4" gives way to the group's label); a view without them keeps the plain list.
+        grouped = {**REPORTED, "report_groups": [
+            {"group": "delivery", "text": "Working now", "issues": [
+                {"issue": 12, "title": "Resume a broken upload", "url": "https://github.com/owner/p00/issues/12"}]},
+            {"group": "landed", "text": "Done", "issues": [
+                {"issue": 13, "title": "Count the parts sent", "url": "https://github.com/owner/p00/issues/13"}]}]}
+        for sprint, expected, absent in (
+                (grouped, ("#12", "Working now", "Resume a broken upload", "#13", "Done", "Count the parts sent"),
+                 ("building task 2 of 4",)),
+                (REPORTED, ("#12", "building task 2 of 4", "#13", "landed"), ())):
+            frame = view([{**project(0, [outside]), "sprints": [sprint]}])
+            first, second, third = render([
+                START, {"frame": frame}, {"snapshot": True},
+                {"open": "sprint:" + "a" * 16}, {"snapshot": True},
+                {"frame": frame}, {"snapshot": True},
+            ])
+            (line,) = sprint_lines(first)
+            shown = top_text(line)
+            self.assertIsNone(re.search(r"#\d", shown))
+            for hidden in ("feature-s1", "wf_a", "issue-12"):
+                self.assertNotIn(hidden, shown)
+            self.assertFalse(detail(line)["open"])
+            for snap in (second, third):
+                (opened,) = sprint_lines(snap)
+                fold = detail(opened)
+                self.assertTrue(fold["open"])
+                for text in (*expected, "Next: start the resume slice", "Task list: Importer resumes"):
+                    self.assertIn(text, full(fold))
+                for text in absent:
+                    self.assertNotIn(text, full(fold))
+                last = fold["children"][-2]
+                self.assertEqual((last["tag"], last["cls"], full(last)), ("a", "tracker", "Open on the tracker"))
+                self.assertEqual(full(fold["children"][0]), "Show the report")
 
     def test_a_reported_sprint_line_reads_state_progress_status_and_age(self) -> None:
         quiet = {**REPORTED, "state": "quiet", "state_text": "quiet for 16 min — may be stuck",
