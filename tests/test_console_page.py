@@ -6408,8 +6408,8 @@ class PageSprintEndTest(unittest.TestCase):
         self.assertEqual(len(of_class(line, "button", "stop")), 1)
         (line,) = sprint_lines(asked)
         (more,) = of_class(line, "details", "sprint-more")
-        self.assertEqual(of_class(more, "span", "stop-ask"), [])
-        self.assertEqual(of_class(more, "button", "stop-confirm"), [])
+        self.assertEqual([full(n) for n in of_class(more, "span", "stop-ask")], [ASK])
+        self.assertEqual(len(of_class(more, "button", "stop-confirm")), 1)
         self.assertEqual(len(of_class(line, "button", "stop-confirm")), 1)
 
     def test_cancel_sends_nothing_and_restores_stop(self) -> None:

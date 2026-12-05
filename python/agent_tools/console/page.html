@@ -1190,14 +1190,16 @@ function drawSprint(item, entry, sprint) {
   const retrying = retries.get(sprint.sprint_id);
   const [verb, label] = sprint.retry === true ? ["retry", "Retry"]
     : sprint.move === true ? ["move", "Move to another account"] : [null, null];
+  // Retry or Move follows Tell the manager inside the same row of controls.
+  const after = hasControls ? controls : { appendChild: (node) => moved.push(node) };
   if (verb !== null && !guestDoor) {
     const again = actionButton(verb + " btn-quiet", label, () => retry(item, entry, sprint));
     if (retrying !== undefined && retrying.phase === "sending") again.setAttribute("disabled", "");
     markBusy(again, retrying !== undefined && retrying.phase === "sending");
-    moved.push(again);
+    after.appendChild(again);
   }
   if (verb !== null && retrying !== undefined && retrying.phase === "failed") {
-    moved.push(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
+    after.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
   }
   const checks = sprint.checks || [];
   const waits = Array.isArray(sprint.waits) ? sprint.waits : [];
@@ -1213,8 +1215,10 @@ function drawSprint(item, entry, sprint) {
     for (const wait of waits) list.appendChild(waitLine(wait, "li"));
     moved.push(list);
   }
-  const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(moved, item, entry, sprint) : null;
-  if (typeof sprint.stop_text === "string") moved.push(el("span", "stop-fail", sprint.stop_text));
+  // The stopping controls wait for the End the sprint fold, last in the row, and never sit beside Tell.
+  const stopping = [];
+  const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(stopping, item, entry, sprint) : null;
+  if (typeof sprint.stop_text === "string") (guestDoor ? moved : stopping).push(el("span", "stop-fail", sprint.stop_text));
   const exchange = el("div", "sprint-life");
   messageLife(exchange, sprint, earlierWasOpen);
   // The messages sit last in the fold under their own closed fold, after the report and before the tracker link.
@@ -1239,9 +1243,11 @@ function drawSprint(item, entry, sprint) {
   if (guestDoor) return;
   const more = el("details", "sprint-more");
   more.dataset.key = "more:" + sprint.sprint_id;
-  if (moreWasOpen) more.open = true;
+  const stopAsked = stops.get(sprint.sprint_id);
+  if (moreWasOpen || (stopAsked !== undefined && (stopAsked.phase === "confirming" || stopAsked.phase === "sending"))) more.open = true;
   more.appendChild(el("summary", "more-open btn-quiet", "End the sprint"));
   if (stopButton !== null) more.appendChild(stopButton);
+  for (const node of stopping) more.appendChild(node);
   const button = actionButton("withdraw btn-danger", "Drop the sprint", () => withdraw(item, entry, sprint));
   if (state !== undefined && state.phase === "sending") button.setAttribute("disabled", "");
   markBusy(button, state !== undefined && state.phase === "sending");
@@ -1252,7 +1258,7 @@ function stopControls(into, item, entry, sprint) {
   const id = sprint.sprint_id;
   const state = stops.get(id);
   const asking = state !== undefined && (state.phase === "confirming" || state.phase === "sending");
-  // The Stop and report button sits under "End the sprint", inside the sprint's fold, beside Drop the sprint; the confirmation it opens stays on the sprint's line.
+  // The Stop and report button and the confirmation it opens sit under "End the sprint", before Drop the sprint.
   let button = null;
   if (!asking) {
     button = actionButton("stop btn-quiet", "Stop and report", () => {
