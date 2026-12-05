@@ -78,6 +78,14 @@ the directory when the run ends, after the report, after an interrupted run has 
 its members, or on an error, and a failure to remove it is raised, never ignored. A
 descendant still running after the run ends may recreate part of the removed directory.
 
+Engine-stop token. `member_environment` drops an inherited `engine_stop.OWNER_ENV` from the
+copy every member gets, as `engine_batch` drops it for each engine it starts. A member that
+imports `engine_stop` mints a token of its own, so one member's `end_tree` orphan sweep (which
+takes the init-parented, own-session processes carrying its token) never takes a process
+another member started, such as a detached daemon a fake launcher leaves behind. The runner's
+own import of `engine_stop` sets a token in its `os.environ`; only `member_environment` copies
+reach members, so it stays the only environment a member is given.
+
 Jobs and order (issue 604). At most `--jobs N` members run at once. The default is
 `SUITE_RUNNER_JOBS` when that variable is set and non-empty, else the `suite_jobs` member of
 the host declaration (`~/.agents/share/host-declaration.json`, read through
@@ -208,7 +216,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
 
-from agent_tools.delivery import host_admission
+from agent_tools.delivery import engine_stop, host_admission
 from agent_tools.delivery.suite_part import FAILED_CLASSES
 from agent_tools.delivery.suite_patterns import directory_listing, expand, path_listing
 from agent_tools.system.siblings import sibling_argv
@@ -579,8 +587,15 @@ def member_environment(parent: Mapping[str, str], cache: str) -> dict[str, str]:
 
     The three part variables a split member's parts get are dropped as well, so a nested
     runner's parts never read an outer run's.
+
+    An inherited `engine_stop.OWNER_ENV` token is dropped from the copy every member gets (a case,
+    a part or a file, serial or parallel). A member that imports `engine_stop` then mints a token
+    of its own, so one member's `end_tree` orphan sweep never takes a process another member
+    started: with the shared token it killed the detached daemon a wake proof's fake launcher
+    leaves to init, and the proof read an empty report.
     """
     environment = dict(parent)
+    environment.pop(engine_stop.OWNER_ENV, None)
     environment.pop("AGENT_PLATFORM_ROOT", None)
     environment.pop(REPORT_ENV, None)
     environment.pop(SHARD_ENV, None)

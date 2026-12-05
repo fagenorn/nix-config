@@ -29,7 +29,7 @@ from unittest import mock
 from collections.abc import Mapping
 from pathlib import Path
 
-from agent_tools.delivery import suite_runner
+from agent_tools.delivery import engine_stop, suite_runner
 from agent_tools.delivery.suite_runner import MemberResult
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -1184,14 +1184,32 @@ class MemberEnvironmentTest(unittest.TestCase):
         parent = {**self.parent, "GIT_CONFIG_PARAMETERS": "'user.name'='Inherited'",
                   "PYTHONPYCACHEPREFIX": str(self.scratch / "foreign"),
                   "PYTHONDONTWRITEBYTECODE": "1",
-                  "AGENT_PLATFORM_ROOT": "/nix/store/x-agent-platform/share/agent-platform"}
+                  "AGENT_PLATFORM_ROOT": "/nix/store/x-agent-platform/share/agent-platform",
+                  engine_stop.OWNER_ENV: "inherited-token"}
         before = dict(parent)
         environment = suite_runner.member_environment(parent, self.cache)
         self.assertEqual(parent, before)
         changed = ("GIT_CONFIG_PARAMETERS", "PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE",
-                   "AGENT_PLATFORM_ROOT")
+                   "AGENT_PLATFORM_ROOT", engine_stop.OWNER_ENV)
         self.assertEqual({key: value for key, value in environment.items() if key not in changed},
                          {key: value for key, value in before.items() if key not in changed})
+
+    def test_an_orphan_another_member_starts_is_never_owned_by_this_members_end_tree(self):
+        # This process imported `engine_stop`, so it holds a token a member would inherit.
+        self.assertIn(engine_stop.OWNER_ENV, os.environ)
+        environment = suite_runner.member_environment(os.environ, self.cache)
+        self.assertNotIn(engine_stop.OWNER_ENV, environment)
+        # A detached sleeper in its own session whose launcher exits, leaving it to init: what a
+        # member's fake daemon is. Its pid is read from the launcher's output.
+        launcher = ("import subprocess, sys; "
+                    "p = subprocess.Popen(['sleep', '60'], start_new_session=True, "
+                    "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+                    "print(p.pid)")
+        result = subprocess.run([sys.executable, "-c", launcher], env=environment,
+                                capture_output=True, text=True, timeout=60, check=True)
+        pid = int(result.stdout.strip())
+        self.addCleanup(os.kill, pid, signal.SIGKILL)
+        self.assertEqual(engine_stop._owned({pid}), set())
 
 
 class GitMaintenanceTest(RunnerCase):
