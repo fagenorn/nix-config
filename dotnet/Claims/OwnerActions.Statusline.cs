@@ -22,8 +22,9 @@ public static partial class OwnerActions
     /// <summary>Everything <c>statusline</c> prints on stdout for <paramref name="stdinText"/>: the expected blank cases give
     /// <c>""</c>, and every other failure throws (P10). A failure to claim or start the refresh is one line on
     /// <paramref name="error"/>, and the cached value is still returned.</summary>
-    public static string Statusline(string stdinText, IRefreshStarter starter, TextWriter error)
+    public static string Statusline(string stdinText, IRefreshStarter starter, TextWriter error, Func<double>? clock = null)
     {
+        clock ??= Clock;
         string? cwd;
         try
         {
@@ -40,7 +41,7 @@ public static partial class OwnerActions
             return "";
         }
 
-        var now = (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds;
+        var now = clock();
         var stale = ReadEntry(slug) is null;
         if (!stale)
         {
@@ -50,12 +51,14 @@ public static partial class OwnerActions
 
         if (stale)
         {
-            Refresh(slug, now, starter, error);
+            Refresh(slug, starter, error, clock);
         }
 
         var text = Render(ReadEntry(slug), now);
         return text.Length > 0 ? text + "\n" : "";
     }
+
+    private static double Clock() => (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds;
 
     /// <summary>The <c>cwd</c> of a status-line payload, or its <c>workspace.current_dir</c> when <c>cwd</c> is absent or not a string.</summary>
     private static string? CwdOf(JsonElement payload)
@@ -77,14 +80,15 @@ public static partial class OwnerActions
     }
 
     /// <summary>Claims the refresh of <paramref name="slug"/> and starts it detached when this call wins the claim (P7).
-    /// The claim is released when the start returns; the child takes it itself and holds it until it exits, and a rival
-    /// in between finds the attempt time just recorded.</summary>
-    private static void Refresh(string slug, double now, IRefreshStarter starter, TextWriter error)
+    /// The claim is released when the start returns; the child takes it itself and holds it until it exits. A rival that
+    /// takes the claim in between reads its clock only once it holds the lock, so it is later than the attempt time just
+    /// recorded and finds that attempt recent, whatever its earlier staleness reading was.</summary>
+    private static void Refresh(string slug, IRefreshStarter starter, TextWriter error, Func<double> clock)
     {
         OwnerActionsClaim? claim;
         try
         {
-            claim = OwnerActionsClaim.TryTake(ClaimPath(slug), now);
+            claim = OwnerActionsClaim.TryTake(ClaimPath(slug), clock);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {

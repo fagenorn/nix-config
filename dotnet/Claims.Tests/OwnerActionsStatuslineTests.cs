@@ -306,6 +306,25 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
     }
 
     [Fact]
+    public void ACallThatSampledItsClockBeforeAnAttemptWasRecordedStartsNothing()
+    {
+        // The rival's clock was read before the winner recorded its attempt, then the rival got the claim the winner had released
+        // while its child had not yet taken it: the recorded time must not look like a future one that has expired.
+        Age(OwnerActions.CachePath(Slug), 16 * 60);
+        Attempted(Slug, 0);
+        var reads = 0;
+
+        var printed = OwnerActions.Statusline(
+            JsonSerializer.Serialize(new { cwd = widgets }),
+            starter,
+            TextWriter.Null,
+            () => reads++ == 0 ? Now() - 5 : Now());
+
+        Assert.Equal(Printed, printed);
+        Assert.Empty(starter.Starts);
+    }
+
+    [Fact]
     public void AMissingEntryOfAFleetRepoStartsAndPrintsNothing()
     {
         File.Delete(OwnerActions.CachePath(Other));

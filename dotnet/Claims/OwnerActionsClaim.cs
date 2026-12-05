@@ -17,10 +17,11 @@ internal sealed class OwnerActionsClaim : IDisposable
 
     private OwnerActionsClaim(FileStream stream) => this.stream = stream;
 
-    /// <summary>The claim when the caller should start a refresh, with the time <paramref name="now"/> recorded as the
-    /// attempt; null when another holds the lock or the recorded attempt is less than <see cref="OwnerActions.RetryAfter"/> old.
+    /// <summary>The claim when the caller should start a refresh, with the time <paramref name="clock"/> gives, read once the
+    /// lock is held, recorded as the attempt (read before the lock, a time could precede an attempt a rival recorded meanwhile
+    /// and so look like one from the future); null when another holds the lock or the recorded attempt is less than <see cref="OwnerActions.RetryAfter"/> old.
     /// Any other failure to open or write the claim propagates.</summary>
-    public static OwnerActionsClaim? TryTake(string path, double now)
+    public static OwnerActionsClaim? TryTake(string path, Func<double> clock)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var stream = Open(path);
@@ -31,6 +32,7 @@ internal sealed class OwnerActionsClaim : IDisposable
 
         try
         {
+            var now = clock();
             var last = LastAttempt(stream);
             if (last is { } at && 0 <= now - at && now - at < OwnerActions.RetryAfter)
             {
