@@ -15,7 +15,10 @@ using static AgentTools.Claims.Argparse;
 namespace AgentTools.Claims;
 
 /// <summary>Parses owner-actions' argv, runs the verb and writes its line, its diagnostics or its help; returns the exit.</summary>
-public sealed class OwnerActionsCommand(Forge forge)
+/// <param name="forge">The transport of the refresh's searches.</param>
+/// <param name="starter">How <c>statusline</c> starts the detached refresh.</param>
+/// <param name="input">The status-line JSON <c>statusline</c> reads; the process's stdin when null.</param>
+public sealed class OwnerActionsCommand(Forge forge, IRefreshStarter starter, TextReader? input = null)
 {
     private const string Prog = "owner-actions";
 
@@ -44,14 +47,36 @@ public sealed class OwnerActionsCommand(Forge forge)
             case RefreshParsed refresh:
                 return await RefreshAsync(refresh.Repo, output, error, cancellationToken);
             case StatuslineParsed:
-                throw new NotImplementedException("owner-actions statusline is not built yet");
+                return await StatuslineAsync(output, error, cancellationToken);
             default:
                 throw new InvalidOperationException("unknown parsed arguments");
         }
     }
 
+    private async Task<int> StatuslineAsync(TextWriter output, TextWriter error, CancellationToken cancellationToken)
+    {
+        string text;
+        try
+        {
+            text = OwnerActions.Statusline(await (input ?? Console.In).ReadToEndAsync(cancellationToken), starter, error);
+        }
+        catch (Exception failure) when (failure is not OperationCanceledException)
+        {
+            // Everything but the expected blank cases is reported with its trace, and nothing is printed (P10).
+            await error.WriteAsync($"{failure}\n");
+            return 1;
+        }
+
+        await output.WriteAsync(text);
+        return 0;
+    }
+
     private async Task<int> RefreshAsync(string? repo, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
+        // A refresh a statusline started takes that statusline's claim first, and holds it until it exits (P7).
+        using var claim = Environment.GetEnvironmentVariable(OwnerActions.ClaimVariable) is { Length: > 0 } claimed
+            ? await OwnerActionsClaim.HoldAsync(claimed, cancellationToken)
+            : null;
         var refreshed = new List<string>();
         var failed = new List<(string? Repo, string Error)>();
         IReadOnlyList<string> slugs;

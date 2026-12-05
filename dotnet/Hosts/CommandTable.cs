@@ -28,7 +28,9 @@ public static class CommandTable
                     new ForgeLand(forge, clock, new LandProcesses(environment))).RunAsync(rest, output, cancellationToken);
             },
             ["owner-actions"] = (rest, output, gh, loggers, _, cancellationToken) =>
-                new OwnerActionsCommand(new Forge(gh, loggers.CreateLogger<Forge>())).RunAsync(rest, output, Console.Error, cancellationToken),
+                new OwnerActionsCommand(
+                    new Forge(gh, loggers.CreateLogger<Forge>()),
+                    new DetachedRefreshStarter(new ProcessRunner(loggers.CreateLogger<ProcessRunner>()))).RunAsync(rest, output, Console.Error, cancellationToken),
         };
 
     public static IReadOnlyList<string> Ids { get; } = Build(TextWriter.Null)

@@ -24,9 +24,14 @@ public sealed class OwnerActionsCliTests : IDisposable
         var output = new StringWriter();
         var error = new StringWriter();
 
-        var code = await new OwnerActionsCommand(world.Forge).RunAsync(argv, output, error, Token);
+        var code = await new OwnerActionsCommand(world.Forge, new NoStart()).RunAsync(argv, output, error, Token);
 
         return (code, output.ToString(), error.ToString());
+    }
+
+    private sealed class NoStart : IRefreshStarter
+    {
+        public void Start(IReadOnlyList<string> arguments, string log, string claim) => throw new InvalidOperationException("refresh starts nothing");
     }
 
     private void RegisterBoth() => Register(Checkout(Path.Combine(world.Root, "w"), Slug), Checkout(Path.Combine(world.Root, "g"), Other));
