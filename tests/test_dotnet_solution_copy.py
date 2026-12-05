@@ -27,6 +27,7 @@ class CopySolutionTest(unittest.TestCase):
                          "docs/guides/architecture.md",
                          "tests/fixtures/forge-issue-dependencies.json",
                          "tests/fixtures/forge-markers-grammar.json",
+                         "tests/fixtures/owner-action-prompts.json",
                          "tests/fixtures/claims-parity/forge-claim.json",
                          "tests/fixtures/fleet-registry-cases.json",
                          "dotnet/Hosts/bin/stale.dll", "dotnet/Hosts/obj/stale.cache",
@@ -43,7 +44,8 @@ class CopySolutionTest(unittest.TestCase):
                  "tests/fixtures/claims-parity/forge-claim.json",
                  "tests/fixtures/fleet-registry-cases.json",
                  "tests/fixtures/forge-issue-dependencies.json",
-                 "tests/fixtures/forge-markers-grammar.json"],
+                 "tests/fixtures/forge-markers-grammar.json",
+                 "tests/fixtures/owner-action-prompts.json"],
                 found,
             )
 

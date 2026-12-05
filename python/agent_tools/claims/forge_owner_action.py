@@ -412,6 +412,12 @@ def _round(marker: fm.Marker) -> int:
     return int(value) if value.isdigit() else 0
 
 
+def next_round(markers: list[fm.Marker]) -> int:
+    """The round a new decision prompt takes: one above the highest round of every decision marker."""
+    every = [m for m in markers if m.kind == KIND and m.fields.get("reason") == "decision"]
+    return 1 + max((_round(m) for m in every), default=0)
+
+
 def _post_decision(args: Any, questions: list[dict]) -> tuple[int, dict[str, Any]]:
     markers = fm.list_markers(args.repo, args.issue, TRUSTED)
     digest = options_digest(questions)
@@ -425,8 +431,7 @@ def _post_decision(args: Any, questions: list[dict]) -> tuple[int, dict[str, Any
     if unanswered:
         verdict, comment_id = "already_posted", unanswered[0].comment_id
     else:
-        every = [m for m in markers if m.kind == KIND and m.fields.get("reason") == "decision"]
-        round_no = 1 + max((_round(m) for m in every), default=0)
+        round_no = next_round(markers)
         match = {**_match(args), "round": str(round_no)}
         recs = [str(q["options"].index(q["recommended"]) + 1) if q.get("recommended") else "0"
                 for q in questions]
@@ -457,6 +462,12 @@ def _end(args: Any) -> tuple[int, dict[str, Any]]:
     if not any(m.kind == KIND and m.comment_id not in named and fm.is_live(m, markers)
                for m in markers):
         forge_api.remove_label(args.repo, args.issue, LABEL[0])
+        # A prompt posted after the listing above is live now and was labelled before this removal:
+        # a new listing puts the label back, as `forge_claim.retire_owner_actions` does. The prompts
+        # this call ended stay ended whoever the listing's filter admits as the author of their end.
+        again = fm.list_markers(args.repo, args.issue, TRUSTED if decision else None)
+        if any(m.kind == KIND and m.comment_id not in named and fm.is_live(m, again) for m in again):
+            _label_owner_action(args)
     if not named:
         return 0, result(args, "none", ended=[])
     return 0, result(args, "ended", named[0], ended=named)

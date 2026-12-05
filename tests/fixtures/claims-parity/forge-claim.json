@@ -13454,6 +13454,16 @@
        "repos/octo/widgets/issues/7/labels/owner-action"
       ],
       "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
      }
     ]
    }
@@ -13565,6 +13575,16 @@
        "-X",
        "DELETE",
        "repos/octo/widgets/issues/7/labels/owner-action"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
       ],
       "stdin": ""
      }
@@ -13757,6 +13777,16 @@
        "repos/octo/widgets/issues/7/labels/owner-action"
       ],
       "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
      }
     ]
    }
@@ -13838,6 +13868,16 @@
        "repos/octo/widgets/issues/7/labels/owner-action"
       ],
       "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
      }
     ]
    }
@@ -13898,6 +13938,16 @@
        "-X",
        "DELETE",
        "repos/octo/widgets/issues/7/labels/owner-action"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
       ],
       "stdin": ""
      }
@@ -13985,6 +14035,16 @@
        "-X",
        "DELETE",
        "repos/octo/widgets/issues/7/labels/owner-action"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
       ],
       "stdin": ""
      }

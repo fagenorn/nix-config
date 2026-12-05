@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -181,6 +182,24 @@ class EndTest(Base):
         code, out = run(*action("end"))
         self.assertEqual((code, out["verdict"], out["ended"]), (0, "none", []))
         self.assertEqual(self.mutations(), [OK_REMOVE, OA_REMOVE])
+
+
+    def test_end_gives_the_label_back_to_a_prompt_posted_after_its_listing(self):
+        # OA-01: end lists one live marker, another post lands and labels, then end removes the label.
+        self.store(comment(30, marker_body("conflict")))
+        real, seen = fm.list_markers, [0]
+
+        def listing(*args, **kwargs):
+            result = real(*args, **kwargs)
+            seen[0] += 1
+            if seen[0] == 1:
+                run(*action("post", "needs-label", "--holder", "h2/b2", "--items-file", self.items(["label it"])))
+            return result
+        with mock.patch.object(fm, "list_markers", listing):
+            code, out = run(*action("end", "conflict"))
+        self.assertEqual((code, out["ended"]), (0, [30]))
+        self.assertEqual(self.mutations()[-3:], [OA_REMOVE, OA_ENSURE, OA_ADD])
+        self.assertEqual(self.live(), [40])
 
 
 class StatusTest(Base):
@@ -659,3 +678,63 @@ class ReconcileTest(Base):
         self.labelled(comment(30, box_body(ticks=ANSWERED)), comment(31, box_body(round_no=2)))
         self.assertEqual(foa.reconcile(SLUG)[0]["state"], "open")
         self.assertEqual(self.world.issue()["labels"], ["owner-action"])
+
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "owner-action-prompts.json"
+
+
+def marker_of(fields, body, kind="owner-action"):
+    return fm.Marker(1, kind, dict(fields), body, datetime(2026, 11, 6, tzinfo=timezone.utc))
+
+
+class PromptFixtureTest(unittest.TestCase):
+    """tests/fixtures/owner-action-prompts.json is the prompt format both languages hold; the .NET
+    OwnerActionPrompt reads the same file, so an edit to it is re-judged by both."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = json.loads(FIXTURE.read_text("utf-8"))
+
+    def test_every_fixture_case_holds(self):
+        self.assertEqual(foa.SENTENCES, self.cases["sentences"])
+        self.assertEqual(list(foa.TRUSTED), self.cases["trusted"])
+        ids = []
+        for section, check in (("render", self.check_render), ("digest", self.check_digest),
+                               ("read", self.check_read), ("verify", self.check_verify),
+                               ("recommended", self.check_recommended), ("tick", self.check_tick),
+                               ("round", self.check_round)):
+            self.assertTrue(self.cases[section], section)
+            for case in self.cases[section]:
+                ids.append(case["id"])
+                with self.subTest(case["id"]):
+                    check(case)
+        self.assertEqual(len(ids), len(set(ids)), "case ids are unique")
+
+    def check_render(self, case):
+        self.assertEqual(foa.render_questions(case["questions"]), case["text"])
+
+    def check_digest(self, case):
+        self.assertEqual(foa.options_digest(case["questions"]), case["digest"])
+
+    def check_read(self, case):
+        self.assertEqual(foa.read_questions(case["body"]), case["questions"])
+
+    def check_verify(self, case):
+        marker = marker_of(case["fields"], case["body"], case.get("kind", "owner-action"))
+        self.assertEqual(foa.verified_questions(marker), case["verified"])
+        self.assertEqual(foa.answered(marker), case["answered"])
+
+    def check_recommended(self, case):
+        self.assertEqual(foa.recommended(marker_of(case["fields"], case["body"])), case["recommended"])
+
+    def check_tick(self, case):
+        if case.get("refused"):
+            with self.assertRaises(ValueError):
+                foa.tick_body(case["body"], case["choices"])
+        else:
+            self.assertEqual(foa.tick_body(case["body"], case["choices"]), case["ticked"])
+
+    def check_round(self, case):
+        # the fixture lists the fields of decision markers; next_round is what `_post_decision` posts under
+        markers = [marker_of({**fields, "reason": "decision"}, "") for fields in case["markers"]]
+        self.assertEqual(foa.next_round(markers), case["next"])
