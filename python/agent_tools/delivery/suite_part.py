@@ -52,8 +52,8 @@ every test and the filter runs once on the suite the hook returns.
 
 Exits. Those of `python -m unittest`: 1 when the result is not successful, else 5 when no
 test ran and none was skipped, else 0. With `SUITE_PART_MEASURED=1` (the suite runner sets it for a run that writes a
-results file, issue 2262) 5 means no test ran at all: a class whose fixture skips it runs no test and exits 5, so the
-results file can say it was not measured. A usage error exits 2 before any test runs;
+results file, issue 2262) 5 means no test ran its body: a class whose fixture skips it, a class or test skipped by a
+decorator and a test that calls `skipTest` run no test and exit 5, so the results file can say it was not measured. A usage error exits 2 before any test runs;
 `--list` exits 0, or 1 when the suite held a loader failure or a `TestSuite` subclass.
 """
 
@@ -206,10 +206,20 @@ def failed_classes(result: unittest.TestResult, names: Mapping[str, str],
     return sorted({failed_class(test, names, module) for test in tests})
 
 
+def tests_executed(result: unittest.TestResult) -> int:
+    """The tests that ran their body: `testsRun` less each test skipped whole, by a decorator or by `skipTest` in its
+    body (unittest counts those in `testsRun`). A skip inside a `subTest` or by a class fixture is not such a test."""
+    skipped = {id(test) for test, _ in result.skipped
+               if isinstance(test, unittest.TestCase) and not hasattr(test, "test_case")}
+    return result.testsRun - len(skipped)
+
+
 def exit_code(result: unittest.TestResult, measured: bool = False) -> int:
     if not result.wasSuccessful():
         return 1
-    if result.testsRun == 0 and (measured or len(result.skipped) == 0):
+    if measured and tests_executed(result) <= 0:
+        return 5
+    if result.testsRun == 0 and len(result.skipped) == 0:
         return 5
     return 0
 

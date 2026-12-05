@@ -332,6 +332,35 @@ class ProveTest(unittest.TestCase):
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
         self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
 
+    def test_an_ignored_local_file_where_a_directory_of_an_added_path_must_be_is_kept(self):
+        (self.root / ".git" / "info" / "exclude").write_text("cache\n", encoding="utf-8")
+        git(self.root, "checkout", "-q", "main")
+        self.write("cache/data.txt", "upstream\n")
+        self.write("tests/main.sh", "main\n")
+        git(self.root, "add", "-f", "cache/data.txt", "tests/main.sh")
+        git(self.root, "commit", "-q", "-m", "main")
+        git(self.root, "checkout", "-q", "issue")
+        self.write("cache", "precious local\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("cache", result["reason"])
+        self.assertEqual((self.root / "cache").read_text(encoding="utf-8"), "precious local\n")
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+
+    def test_an_ignored_local_directory_that_holds_other_files_does_not_stop_the_merge(self):
+        (self.root / ".git" / "info" / "exclude").write_text("cache\n", encoding="utf-8")
+        git(self.root, "checkout", "-q", "main")
+        self.write("cache/data.txt", "upstream\n")
+        self.write("tests/main.sh", "main\n")
+        git(self.root, "add", "-f", "cache/data.txt", "tests/main.sh")
+        git(self.root, "commit", "-q", "-m", "main")
+        git(self.root, "checkout", "-q", "issue")
+        self.write("cache/other.txt", "local\n")
+        self.prove(self.declared(), which=["--branch", "issue"])
+        self.assertEqual((self.root / "cache" / "other.txt").read_text(encoding="utf-8"), "local\n")
+        self.assertEqual((self.root / "cache" / "data.txt").read_text(encoding="utf-8"), "upstream\n")
+
     def test_a_fetch_that_advances_a_stale_tracking_ref_to_a_commit_the_branch_holds_reselects_the_tests(self):
         main_tip = self.move_main("tests/main.sh", "main\n")
         git(self.root, "merge", "-q", "--no-ff", "-m", "take main", "main")

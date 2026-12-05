@@ -28,7 +28,7 @@ step reported is model text, which never rides this command's line.
    A `--branch` call whose change holds a changed test first syncs the branch: with an `origin` remote it fetches the
    integration branch into `refs/remotes/origin/<name>`, and when the integration tip is not an ancestor of the branch
    tip it runs `git merge --no-ff --commit -m 'Merge <ref> into <branch>' <tip>` in the worktree the branch is checked out in, after
-   refusing (an `error`) when an ignored local file lies at a path the tip adds, which the merge would overwrite
+   refusing (an `error`) when an ignored local file lies at a path the tip adds or at a directory of one, which the merge would overwrite
    (`<ref>` is `origin/<name>` when that ref exists, else `<name>`). The merge base, the changed paths and the head are
    then read again from the merged tip (and from the fetched tip when nothing was merged), so the proof selects with the integration branch's code and measures only the
    branch's own tests. A branch that already holds the tip, a `--head` call, a change with no changed test and a stacked
@@ -87,7 +87,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from agent_tools.delivery import issue_branch, never_rise, stacked_branch, stdin_args
 from agent_tools.project_contract import resolve_project
@@ -178,10 +178,15 @@ def fetch_integration(root: Path, integration_branch: str) -> None:
 
 def ignored_at_added_paths(worktree: Path, tip: str) -> list[str]:
     """The ignored local files of `worktree` at a path `tip` adds since the merge base: the merge (whose strategy
-    overwrites an ignored file whatever `--no-overwrite-ignore` says) would destroy them."""
+    overwrites an ignored file whatever `--no-overwrite-ignore` says) would destroy them. A file that lies where a
+    leading directory of an added path must be is one too: the merge deletes it to make room for the directory."""
     base = git(worktree, "merge-base", "HEAD", tip).stdout.strip()
     added = [name for name in git(worktree, "--literal-pathspecs", "diff", "--name-only", "--no-renames",
                                   "--diff-filter=A", "-z", base, tip).stdout.split("\0") if name]
+    parents = {parent for name in added for parent in PurePosixPath(name).parents if str(parent) != "."}
+    added = sorted({*added, *(str(parent) for parent in parents
+                              if (worktree / parent).is_symlink()
+                              or (os.path.lexists(worktree / parent) and not (worktree / parent).is_dir()))})
     found: list[str] = []
     for start in range(0, len(added), CHUNK):
         listed = git(worktree, "--literal-pathspecs", "ls-files", "-z", "--others", "--ignored", "--exclude-standard",

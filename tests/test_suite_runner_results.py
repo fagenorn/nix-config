@@ -105,6 +105,17 @@ class SuiteRunnerResultsTests(unittest.TestCase):
                 self.assertEqual(rows["skipped.py::Skipped"]["ran"], False)
                 self.assertEqual(rows["skipped.py::Skipped"]["passed"], False)
                 self.assertNotIn("ran", rows["good.py"])
+        (self.directory / "decorated.py").write_text(
+            "import unittest\n\n\n@unittest.skipUnless(False, 'no')\nclass Decorated(unittest.TestCase):\n"
+            "    def test_one(self):\n        pass\n\n\nclass InBody(unittest.TestCase):\n"
+            "    def test_one(self):\n        self.skipTest('no')\n", encoding="utf-8")
+        self.run_runner("--jobs", "1", "--results", "out/results.json", "decorated.py::Decorated",
+                        "decorated.py::InBody", "good.py")
+        form = json.loads((self.directory / "out" / "results.json").read_text(encoding="utf-8"))
+        rows = {row["name"]: row for row in form["tests"]}
+        for name in ("decorated.py::Decorated", "decorated.py::InBody"):
+            self.assertEqual((rows[name]["ran"], rows[name]["passed"]), (False, False), name)
+        self.assertNotIn("ran", rows["good.py"])
         # Outside a measured run the same case still passes, as unittest has it.
         plain = self.run_runner("--jobs", "1", "skipped.py::Skipped")
         self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
