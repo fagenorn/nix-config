@@ -13,9 +13,11 @@ public sealed record ProcessStart(string Method, bool Detached);
 /// Finds the methods that start a process, by what their compiled bodies call: a call or construction of
 /// <c>Process.Start</c>, <c>Process</c> or <c>ProcessStartInfo</c> resolved through the assembly's metadata. A
 /// spelling in source (a <c>using static</c>, an alias, a comment, a string) neither hides a start nor counts as one.
-/// A start inside an async state machine or a lambda counts for the method that wrote it, and that method is
-/// detached when none of its compiled bodies waits for a process to exit. Methods are told apart by name, so a name that
-/// several overloads declare is reported once per declaration: a second overload beside a start is a second start.
+/// A start inside an async state machine or a lambda counts for the method that wrote it. Each call of
+/// <c>Process.Start</c> is one start, and a method waits for as many of them as it has calls of <c>WaitForExit</c> or
+/// <c>WaitForExitAsync</c>: the rest are detached, so a second child beside an awaited one is found. A method that
+/// only constructs a <c>Process</c> or a <c>ProcessStartInfo</c> is one start. Methods are told apart by name, so a name that
+/// several overloads declare is reported at least once per declaration: a second overload beside a start is a second start.
 /// </summary>
 public static class ProcessStarts
 {
@@ -36,7 +38,7 @@ public static class ProcessStarts
 
     public static IReadOnlyList<ProcessStart> Find(IEnumerable<string> assemblies)
     {
-        var methods = new SortedDictionary<string, (bool Starts, bool Waits, int Declared)>(StringComparer.Ordinal);
+        var methods = new SortedDictionary<string, (int Calls, bool Constructs, int Waits, int Declared)>(StringComparer.Ordinal);
         foreach (var assembly in assemblies)
         {
             using var stream = File.OpenRead(assembly);
@@ -47,24 +49,40 @@ public static class ProcessStarts
                 var type = reader.GetTypeDefinition(handle);
                 foreach (var method in type.GetMethods())
                 {
-                    var (starts, waits) = Scan(reader, pe, reader.GetMethodDefinition(method));
-                    if (!starts && !waits)
+                    var (calls, constructs, waits) = Scan(reader, pe, reader.GetMethodDefinition(method));
+                    if (calls == 0 && !constructs && waits == 0)
                     {
                         continue;
                     }
 
                     var (name, declared) = LogicalName(reader, type, reader.GetMethodDefinition(method));
                     methods.TryGetValue(name, out var seen);
-                    methods[name] = (seen.Starts || starts, seen.Waits || waits, declared);
+                    methods[name] = (seen.Calls + calls, seen.Constructs || constructs, seen.Waits + waits, declared);
                 }
             }
         }
 
         return
         [
-            .. methods.Where(m => m.Value.Starts)
-                .SelectMany(m => Enumerable.Repeat(new ProcessStart(m.Key, !m.Value.Waits), m.Value.Declared)),
+            .. methods.SelectMany(m => Starts(m.Key, m.Value.Calls, m.Value.Constructs, m.Value.Waits, m.Value.Declared)),
         ];
+    }
+
+    /// <summary>The starts of one method: the first as many as it waits for attached, the rest detached, padded to one per declaration.</summary>
+    private static IEnumerable<ProcessStart> Starts(string method, int calls, bool constructs, int waits, int declared)
+    {
+        var count = calls > 0 ? calls : constructs ? 1 : 0;
+        if (count == 0)
+        {
+            yield break;
+        }
+
+        var last = default(ProcessStart);
+        for (var i = 0; i < Math.Max(count, declared); i++)
+        {
+            last = i < count ? new ProcessStart(method, Detached: i >= waits) : last;
+            yield return last!;
+        }
     }
 
     /// <summary>The method as written (a state machine's <c>MoveNext</c> and a lambda belong to the method that holds them), and how many methods its type declares by that name.</summary>
@@ -94,16 +112,17 @@ public static class ProcessStarts
         return ((ns.Length == 0 ? outer : $"{ns}.{outer}") + "." + methodName, declared);
     }
 
-    /// <summary>Whether a body starts a process, and whether it waits for one to exit.</summary>
-    private static (bool Starts, bool Waits) Scan(MetadataReader reader, PEReader pe, MethodDefinition method)
+    /// <summary>How many times a body calls <c>Process.Start</c>, whether it constructs a process or its start info, and how many times it waits for one to exit.</summary>
+    private static (int Calls, bool Constructs, int Waits) Scan(MetadataReader reader, PEReader pe, MethodDefinition method)
     {
         if (method.RelativeVirtualAddress == 0)
         {
-            return (false, false);
+            return (0, false, 0);
         }
 
-        var starts = false;
-        var waits = false;
+        var calls = 0;
+        var constructs = false;
+        var waits = 0;
         var il = pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
         for (var at = 0; at < il.Length;)
         {
@@ -118,8 +137,9 @@ public static class ProcessStarts
             {
                 case OperandType.InlineMethod:
                     var callee = MetadataTokens.EntityHandle(BitConverter.ToInt32(il, at));
-                    starts |= Starts(reader, callee);
-                    waits |= Waits(reader, callee);
+                    calls += IsStart(reader, callee) ? 1 : 0;
+                    constructs |= IsConstruction(reader, callee);
+                    waits += IsWait(reader, callee) ? 1 : 0;
                     at += 4;
                     break;
                 case OperandType.InlineNone:
@@ -142,10 +162,10 @@ public static class ProcessStarts
             }
         }
 
-        return (starts, waits);
+        return (calls, constructs, waits);
     }
 
-    private static bool Waits(MetadataReader reader, EntityHandle callee)
+    private static bool IsWait(MetadataReader reader, EntityHandle callee)
     {
         if (callee.Kind != HandleKind.MemberReference)
         {
@@ -159,36 +179,31 @@ public static class ProcessStarts
             && reader.GetString(member.Name) is "WaitForExit" or "WaitForExitAsync";
     }
 
-    private static bool Starts(MetadataReader reader, EntityHandle callee)
+    private static bool IsStart(MetadataReader reader, EntityHandle callee) => Member(reader, callee) is ("Process", "Start");
+
+    private static bool IsConstruction(MetadataReader reader, EntityHandle callee) =>
+        Member(reader, callee) is ("Process" or "ProcessStartInfo", ".ctor");
+
+    /// <summary>The type and name of a callee in <c>System.Diagnostics</c>, or null.</summary>
+    private static (string Type, string Name)? Member(MetadataReader reader, EntityHandle callee)
     {
         if (callee.Kind == HandleKind.MethodSpecification)
         {
-            return Starts(reader, reader.GetMethodSpecification((MethodSpecificationHandle)callee).Method);
+            return Member(reader, reader.GetMethodSpecification((MethodSpecificationHandle)callee).Method);
         }
 
         if (callee.Kind != HandleKind.MemberReference)
         {
-            return false;
+            return null;
         }
 
         var member = reader.GetMemberReference((MemberReferenceHandle)callee);
         if (member.Parent.Kind != HandleKind.TypeReference)
         {
-            return false;
+            return null;
         }
 
         var type = reader.GetTypeReference((TypeReferenceHandle)member.Parent);
-        if (reader.GetString(type.Namespace) != Namespace)
-        {
-            return false;
-        }
-
-        var name = reader.GetString(member.Name);
-        return reader.GetString(type.Name) switch
-        {
-            "Process" => name is "Start" or ".ctor",
-            "ProcessStartInfo" => name == ".ctor",
-            _ => false,
-        };
+        return reader.GetString(type.Namespace) == Namespace ? (reader.GetString(type.Name), reader.GetString(member.Name)) : null;
     }
 }

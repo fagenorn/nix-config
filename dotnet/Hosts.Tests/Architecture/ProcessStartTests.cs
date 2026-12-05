@@ -76,6 +76,25 @@ public sealed class ProcessStartTests
     }
 
     [Fact]
+    public void AnUnwaitedSecondStartBesideAWaitedOneInTheSameMethodIsDetached()
+    {
+        using var planted = new PlantedAssembly();
+        planted.Method("Planted.Both", il =>
+        {
+            il.Emit(OpCodes.Ldstr, "gh");
+            il.Emit(OpCodes.Call, typeof(global::System.Diagnostics.Process).GetMethod("Start", [typeof(string)])!);
+            il.Emit(OpCodes.Callvirt, typeof(global::System.Diagnostics.Process).GetMethod("WaitForExit", Type.EmptyTypes)!);
+            il.Emit(OpCodes.Ldstr, "agent-tools");
+            il.Emit(OpCodes.Call, typeof(global::System.Diagnostics.Process).GetMethod("Start", [typeof(string)])!);
+            il.Emit(OpCodes.Pop);
+        });
+
+        Assert.Equal(
+            [new ProcessStart("Planted.Both.M", Detached: false), new ProcessStart("Planted.Both.M", Detached: true)],
+            ProcessStarts.Find([planted.Save()]));
+    }
+
+    [Fact]
     public void ACallOfProcessStartFromAnotherClassIsFound()
     {
         using var planted = new PlantedAssembly();
