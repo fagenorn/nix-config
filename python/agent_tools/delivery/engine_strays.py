@@ -26,7 +26,10 @@ reading, so a pid one run's tree ended is not ended again for another. Neither l
 descendant, has its cwd in a worktree a live run recorded (`_spared`); `_sweep_run` holds the lock of each neighbour
 (every other run of its issue, every run covering a process it ends) from before its first signal until its ends are
 recorded; it lists the runs again after the reading and its own lock, so a run published locked during the reading is
-one of them.
+one of them. `_sweep_run` records each process it ends on the step and visit of the last launch of the run whose
+recorded worktree holds the process's cwd (a tree's descendants go with the process it was ended from): one
+`process_stopped` of cause `stray` per step and visit that had any, appended in the ledger order of each one's first
+`process_started`, so no pid is in two of them.
 """
 
 from __future__ import annotations
@@ -326,6 +329,13 @@ def _listing(runs_root: Path) -> dict[Path, list[str]]:
             if engine_ledger.RUN_ID_RE.match(entry.name) and entry.is_dir()}
 
 
+def _launch_of(cwd: str, launches: list[tuple[int, str, int, str]]) -> tuple[str, int]:
+    """The (step, visit) of the last launch whose recorded cwd is `cwd` or a parent of it."""
+    holding = [(step, visit) for _, step, visit, tree in launches
+               if cwd == tree or cwd.startswith(tree.rstrip(os.sep) + os.sep)]
+    return holding[-1] if holding else launches[-1][1:3]
+
+
 def _sweep_run(run_dir: Path, listed: list[str], now: Callable[[], str], read: dict[int, str],
                parents: dict[int, int], protected: list[str], taken: set[int]) -> tuple[int, ...]:
     """End and record the strays of `listed` worktrees of one run in the shared reading `read`, bar those `taken`.
@@ -371,16 +381,27 @@ def _sweep_run(run_dir: Path, listed: list[str], now: Callable[[], str], read: d
         found = remaining()
         if not found:
             return ()
+        launches = [(index, e["step"], e["visit"], e["cwd"])
+                    for index, e in enumerate(engine_ledger.replay(Path(run_dir) / "events.jsonl"))
+                    if e["event"] == "process_started" and "cwd" in e]
+        first: dict[tuple, int] = {}
+        for index, step, visit, _ in launches:
+            first.setdefault((step, visit), index)
         ended: set[int] = set()
+        by_visit: dict[tuple, set[int]] = {}
         for pid in sorted(found):
-            if pid not in ended:  # an earlier tree may have taken it
-                ended.update(engine_stop.end_tree(pid))
+            if pid in ended:  # an earlier tree may have taken it
+                continue
+            key = _launch_of(found[pid]["cwd"], launches)
+            new = set(engine_stop.end_tree(pid)) - ended
+            ended.update(new)
+            by_visit.setdefault(key, set()).update(new)
         taken.update(ended)
-        last = [e for e in engine_ledger.replay(Path(run_dir) / "events.jsonl")
-                if e["event"] == "process_started" and "cwd" in e][-1]
-        engine_ledger.append_event(Path(run_dir), {
-            "event": "process_stopped", "at": now(), "step": last["step"], "visit": last["visit"],
-            "cause": "stray", "ended": sorted(ended)})
+        for (step, visit), pids in sorted(by_visit.items(), key=lambda item: first[item[0]]):
+            if pids:
+                engine_ledger.append_event(Path(run_dir), {
+                    "event": "process_stopped", "at": now(), "step": step, "visit": visit,
+                    "cause": "stray", "ended": sorted(pids)})
         return tuple(sorted(ended))
     finally:
         for each in held:

@@ -433,5 +433,61 @@ class IdentityTest(unittest.TestCase):
         self.assertEqual(engine_strays.in_worktrees([Path(path)], read), {Path(path): expected})
 
 
+class AttributionTest(unittest.TestCase):
+    """Each stray is recorded on the step and visit of the last launch whose worktree holds it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.root = self.base / "runs"
+        self.root.mkdir()
+        self.ended = mock.patch.object(engine_strays.engine_stop, "end_tree", side_effect=lambda pid: (pid,)).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def tree(self, name: str) -> Path:
+        path = self.base / name
+        (path / "sub").mkdir(parents=True)
+        return path
+
+    def run_of(self, name: str, *launches: tuple[str, int, Path]) -> Path:
+        run = self.root / name
+        run.mkdir()
+        lines = [json.dumps({"event": "process_started", "at": AT, "step": step, "visit": visit, "pid": 1000 + number,
+                             "started": AT, "cwd": str(tree)})
+                 for number, (step, visit, tree) in enumerate(launches, start=1)]
+        (run / "events.jsonl").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+        return run
+
+    def sweep(self, run: Path, read: dict[int, str]) -> tuple[tuple[int, ...], list[tuple]]:
+        with mock.patch.object(engine_strays, "_reading", return_value=(read, {pid: 1 for pid in read})):
+            result = engine_strays.sweep(self.root, now=lambda: "2026-01-02T00:00:00Z")
+        events = [(e["step"], e["visit"], e["cause"], e["ended"])
+                  for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "process_stopped"]
+        return result, events
+
+    def test_strays_in_two_visits_worktrees_are_recorded_on_their_own_step_and_visit(self):
+        w1, w2 = self.tree("w1"), self.tree("w2")
+        run = self.run_of("2224-20260101T000000Z-aaaa", ("draft", 1, w1), ("fix", 2, w2))
+        result, events = self.sweep(run, {910001: str(w1), 910002: str(w2 / "sub")})
+        self.assertEqual(result, (910001, 910002))
+        self.assertEqual(events, [("draft", 1, "stray", [910001]), ("fix", 2, "stray", [910002])])
+
+    def test_a_tree_ended_from_one_stray_is_recorded_on_that_strays_launch(self):
+        w1, w2 = self.tree("w1"), self.tree("w2")
+        run = self.run_of("2224-20260101T000000Z-aaaa", ("draft", 1, w1), ("fix", 2, w2))
+        self.ended.side_effect = lambda pid: (pid, 910005) if pid == 910001 else (pid,)
+        result, events = self.sweep(run, {910001: str(w1), 910002: str(w2 / "sub")})
+        self.assertEqual(result, (910001, 910002, 910005))
+        self.assertEqual(events, [("draft", 1, "stray", [910001, 910005]), ("fix", 2, "stray", [910002])])
+
+    def test_a_reused_worktree_is_recorded_on_its_last_visit_once_however_often_that_visit_launched(self):
+        w, v = self.tree("w"), self.tree("v")
+        run = self.run_of("2224-20260101T000000Z-aaaa", ("draft", 1, w), ("fix", 1, v), ("fix", 2, w), ("fix", 2, w))
+        result, events = self.sweep(run, {910001: str(w), 910002: str(v), 910003: str(w / "sub")})
+        self.assertEqual(result, (910001, 910002, 910003))
+        self.assertEqual(events, [("fix", 1, "stray", [910002]), ("fix", 2, "stray", [910001, 910003])])
+
+
 if __name__ == "__main__":
     unittest.main()
