@@ -111,30 +111,23 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
     }
 
     // Only `status` is retried whole, as a claim verb is; `post` and `end` run once. A forge error is its error line, exit 1.
-    private async Task<int> RunOwnerActionAsync(OwnerActionRequest request, TextWriter output, CancellationToken cancellationToken)
-    {
-        var tries = request.Action == "status" ? Tries : 1;
-        for (var attempt = 0; ; attempt++)
-        {
-            try
+    private async Task<int> RunOwnerActionAsync(OwnerActionRequest request, TextWriter output, CancellationToken cancellationToken) =>
+        await RetryAsync(
+            $"owner-action {request.Action}",
+            request.Action == "status" ? Tries : 1,
+            async () =>
             {
                 var outcome = await claim.RunOwnerActionAsync(request, cancellationToken);
                 await output.WriteAsync(OwnerActionLine(outcome.Result));
                 return outcome.Exit;
-            }
-            catch (ForgeError error)
+            },
+            async error =>
             {
-                if (!error.Transient || attempt + 1 >= tries)
-                {
-                    await output.WriteAsync(OwnerActionErrorLine(request, error));
-                    return ForgeClaimExit.ForgeError;
-                }
-
-                logger.LogWarning("forge-claim owner-action {Action} try {Attempt} failed with {Code}; retrying", request.Action, attempt + 1, error.Code);
-                await pause(Backoff[attempt], cancellationToken);
-            }
-        }
-    }
+                await output.WriteAsync(OwnerActionErrorLine(request, error));
+                return ForgeClaimExit.ForgeError;
+            },
+            null,
+            cancellationToken);
 
     // Python's json.dumps(result, sort_keys=True): the keys in code point order, ", " and ": " between, plus a newline.
     private static string Join(IEnumerable<KeyValuePair<string, string>> members) =>
