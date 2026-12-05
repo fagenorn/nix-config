@@ -605,26 +605,43 @@ class ReactiveStepTest(unittest.TestCase):
 
     def test_a_day_of_deferrals_queues_one_card(self):
         self.deferring()
-        first = datetime.fromisoformat(at("12:00"))
-        for minute in range(25 * 60 + 1):
-            self.go_at(first + timedelta(minutes=minute))
+        for clock in ("12:00", "12:01", "12:02"):
+            self.go(clock)
         # The third over sample, 12:02, is the first deferral; 24 hours later is the first card sample.
+        for clock in ("11:59", "12:00", "12:01"):
+            self.go(clock, day="2026-11-25")
+        self.assertEqual(self.cards, [])
+        for clock in ("12:02", "12:03", "12:04"):
+            self.go(clock, day="2026-11-25")
         self.assertEqual([moment for moment, _ in self.cards], [datetime.fromisoformat(at("12:02", "2026-11-25"))])
         text = self.cards[0][1]
         self.assertIn("eleven-m5", text)
         self.assertIn("since 2026-11-24T12:02:00", text)
         self.assertIn("24.0 hours", text)
-        self.assertIn("1 active, 0 waiting requests x1441", text)
+        # Deferred at 12:02, then at 12:01 and 12:02 of the next day, the first two samples after the gap
+        # having restarted the streak; 12:03 and 12:04 raised no second card.
+        self.assertIn("1 active, 0 waiting requests x3", text)
         self.assertIn("available 40.0 GiB", text)
         held = self.held()
         self.assertEqual((held["deferring_since_at"], held["card_raised"]), (at("12:02"), True))
         self.assertEqual(held["outbox"], [])
         # A restarted outcome clears the clock and the card flag.
         self.outcome = self.m.Gate("restarted", "omlx-restart restarted oMLX")
-        self.go_at(first + timedelta(minutes=25 * 60 + 1))
+        self.go("12:05", day="2026-11-25")
         held = self.held()
         self.assertEqual((held["deferring_since_at"], held["card_raised"], held["deferral_reasons"]), (None, False, {}))
         self.assertEqual(len(self.cards), 1)
+
+    def test_an_outbox_entry_that_is_not_an_object_leaves_the_state_unreadable(self):
+        self.go("12:00")
+        path = self.dir / self.m.RESTART_STATE_NAME
+        document = json.loads(path.read_text())
+        document["outbox"] = [None]
+        path.write_text(json.dumps(document))
+        calls = len(self.gate_calls)
+        self.assertTrue(self.go("12:01"))
+        self.assertEqual(json.loads(path.read_text())["outbox"], [None])
+        self.assertEqual(len(self.gate_calls), calls)
 
     def queue_an_undelivered_card(self):
         self.deferring()
@@ -662,13 +679,14 @@ class ReactiveStepTest(unittest.TestCase):
         for clock in ("11:59", "12:00", "12:01"):
             self.go(clock, day="2026-11-25")
         self.assertEqual(self.cards, [])
-        self.go("12:02", day="2026-11-25")
+        # A card the forge rejected is kept, and each sample that could not deliver it reports the failure.
+        self.assertTrue(self.go("12:02", day="2026-11-25"))
         self.assertEqual([entry["kind"] for entry in self.held()["outbox"]], ["card"])
         self.assertTrue(self.held()["card_raised"])
-        self.go("12:03", day="2026-11-25", unowned=None)
+        self.assertTrue(self.go("12:03", day="2026-11-25", unowned=None))
         self.assertEqual(len(self.cards), 2)
         self.assertEqual(len(self.held()["outbox"]), 1)
-        self.go("12:04", day="2026-11-25", unowned=None)
+        self.assertFalse(self.go("12:04", day="2026-11-25", unowned=None))
         self.assertEqual(len(self.cards), 3)
         self.assertEqual(self.held()["outbox"], [])
         self.go("12:05", day="2026-11-25", unowned=UNDER)

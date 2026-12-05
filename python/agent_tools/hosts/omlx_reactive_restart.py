@@ -165,6 +165,8 @@ def _load(path: Path, now: datetime) -> dict:
     if document["deferring_since_at"] is not None:
         datetime.fromisoformat(document["deferring_since_at"])
     for entry in document["outbox"]:
+        if not isinstance(entry, dict):
+            raise ValueError("the restart state has an outbox entry that is not an object")
         if entry.get("kind") == CARD_KIND:
             entry["text"]
         else:
@@ -301,6 +303,7 @@ def _flush(
             if raise_card is None:
                 print(f"{PROG}: no card is raised for a day of deferred restarts (no card repository)", file=sys.stderr)
             elif not raise_card(entry["text"]):
+                failed = True  # the card stays queued and is tried again, but this sample did not deliver it
                 continue
             document["outbox"].remove(entry)
             _save(path, document)
