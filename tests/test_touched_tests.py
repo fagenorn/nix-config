@@ -288,6 +288,15 @@ class OnlineOnlyTest(FixtureRepoCase):
                 self.assertEqual(selection(changed, members, read, build_globs=build)["selected"],
                                  members if build else ["tests/test_beta.py"])
 
+    def test_an_online_only_glob_leaves_a_pair_target_outside_the_suite_selected(self):
+        members = ["tests/test_alpha.py"]
+        chosen = selection(["guard.py"], members, reader({}), pairs={"guard.py": ["tests/test_guard.py"]},
+                           online_only=["tests/test_*.py"])
+        self.assertEqual(chosen["selected"], ["tests/test_guard.py"])
+        full = selection(["hosts/m.nix"], members, reader({}), build_globs=["*.nix"],
+                         pairs={"hosts/m.nix": ["tests/test_guard.py"]}, online_only=["tests/test_*.py"])
+        self.assertEqual(full["selected"], ["tests/test_guard.py"])
+
     def test_main_runs_no_online_only_member_a_change_selects(self):
         code, out, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
                                      "--online-only", "tests/test_alpha.py")

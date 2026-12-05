@@ -339,8 +339,10 @@ def suite_jobs_running(member, path=WORKFLOW, justfile_text=None):
     """
     justfile = justfile_text or (REPO_ROOT / "justfile").read_text(encoding="utf-8")
     lines = justfile.splitlines()
-    recipe = []
-    for line in lines[lines.index(SUITE_RECIPE) + 2:]:
+    start = lines.index(SUITE_RECIPE)
+    runner = lines[start + 1].split("agent_tools.delivery.suite_runner", 1)[1].removesuffix(" \\")
+    recipe = [token for token in shlex.split(runner) if not token.startswith("{{")]
+    for line in lines[start + 2:]:
         if not line.startswith("  "):
             break
         recipe.append(line.strip().removesuffix(" \\"))
@@ -355,19 +357,31 @@ def suite_jobs_running(member, path=WORKFLOW, justfile_text=None):
 
 
 def timeout_seconds(source):
-    """The `timeout=` of every `subprocess.run` call in `source`, in order: a literal or a module-level
-    integer constant, None for a call that passes no timeout."""
+    """The `timeout=` of every `subprocess.run` call the module's `test_*` methods reach, in order, a call
+    that a helper method (`self.name()`) or a module function makes counted once for each time it is called:
+    a literal or a module-level integer constant, None for a call that passes no timeout."""
     tree = ast.parse(source)
     constants = {target.id: node.value.value for node in tree.body if isinstance(node, ast.Assign)
                  and isinstance(node.value, ast.Constant) for target in node.targets
                  if isinstance(target, ast.Name)}
-    seconds = []
-    for call in ast.walk(tree):
-        if not (isinstance(call, ast.Call) and ast.unparse(call.func) == "subprocess.run"):
-            continue
-        value = next((k.value for k in call.keywords if k.arg == "timeout"), None)
-        seconds.append(constants[value.id] if isinstance(value, ast.Name) else getattr(value, "value", None))
-    return seconds
+    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+
+    def reached(function):
+        seconds = []
+        calls = sorted((n for n in ast.walk(function) if isinstance(n, ast.Call)),
+                       key=lambda n: (n.lineno, n.col_offset))
+        for call in calls:
+            name = ast.unparse(call.func)
+            if name == "subprocess.run":
+                value = next((k.value for k in call.keywords if k.arg == "timeout"), None)
+                seconds.append(constants[value.id] if isinstance(value, ast.Name)
+                               else getattr(value, "value", None))
+            elif name.removeprefix("self.") in functions and function is not functions[name.removeprefix("self.")]:
+                seconds.extend(reached(functions[name.removeprefix("self.")]))
+        return seconds
+
+    return [limit for name, function in functions.items() if name.startswith("test_")
+            for limit in reached(function)]
 
 
 class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
@@ -408,13 +422,32 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
 
     def test_a_call_with_a_larger_limit_than_the_job_allows_is_summed_in(self):
         """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
-        source = ("BUILD_TIMEOUT = 600\nsubprocess.run(a, timeout=BUILD_TIMEOUT)\n"
-                  "subprocess.run(b, timeout=3600)\nsubprocess.run(c, timeout=BUILD_TIMEOUT)\n")
+        source = ("BUILD_TIMEOUT = 600\nclass T:\n  def test_a(self):\n"
+                  "    subprocess.run(a, timeout=BUILD_TIMEOUT)\n    subprocess.run(b, timeout=3600)\n"
+                  "    subprocess.run(c, timeout=BUILD_TIMEOUT)\n")
         self.assertEqual([600, 3600, 600], timeout_seconds(source))
 
     def test_a_subprocess_call_without_a_timeout_is_read_as_unlimited(self):
         """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
-        self.assertEqual([600, None], timeout_seconds("subprocess.run(a, timeout=600)\nsubprocess.run(b)\n"))
+        source = "class T:\n  def test_a(self):\n    subprocess.run(a, timeout=600)\n    subprocess.run(b)\n"
+        self.assertEqual([600, None], timeout_seconds(source))
+
+    def test_a_helper_called_twice_counts_its_limits_twice(self):
+        """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
+        source = ("class T:\n  def helper(self):\n    subprocess.run(a, timeout=600)\n"
+                  "  def test_a(self):\n    self.helper()\n    self.helper()\n"
+                  "    subprocess.run(b, timeout=900)\n"
+                  "  def test_b(self):\n    subprocess.run(c, timeout=60)\n")
+        self.assertEqual([600, 600, 900, 60], timeout_seconds(source))
+
+    def test_an_exclusion_beside_the_runner_arguments_takes_the_member_out_of_the_job(self):
+        """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
+        text = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+        runner = "{{args}} \\\n"
+        self.assertIn(runner, text)
+        left_out = text.replace(runner, "{{args}} '!" + TOOLS_PATH_TEST + "' \\\n", 1)
+        self.assertEqual(["agent-workflow-tests-shard"], suite_jobs_running(TOOLS_PATH_TEST))
+        self.assertEqual([], suite_jobs_running(TOOLS_PATH_TEST, justfile_text=left_out))
 
 
 if __name__ == "__main__":

@@ -438,12 +438,16 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
                           pairs=pairs, covers=covers, cover_table=cover_table, exact=exact,
                           judges=judges)
     return {"changed": list(changed), "full": bool(full_because),
-            "full_because": full_because, "selected": without_online_only(selected, online_only)}
+            "full_because": full_because, "selected": without_online_only(selected, online_only, members)}
 
 
-def without_online_only(selected: Sequence[str], online_only: Sequence[str]) -> list[str]:
-    """`selected` without the members an `--online-only` glob (`fnmatch`) names: they run in CI alone."""
-    return [m for m in selected if not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
+def without_online_only(selected: Sequence[str], online_only: Sequence[str], members: Sequence[str]) -> list[str]:
+    """`selected` without the suite `members` an `--online-only` glob (`fnmatch`) names: they run in CI alone.
+
+    A path outside the suite (a `--pair` target) stays: no CI suite run excludes it.
+    """
+    return [m for m in selected
+            if m not in members or not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
 
 
 def dotnet_target_list(root: Path, exact: Sequence[str],
@@ -870,7 +874,7 @@ def main(argv: Sequence[str] | None = None, *,
         wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
         chosen["selected"] = [m for m in members if m in wanted] + [
             t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
-    chosen["selected"] = without_online_only(chosen["selected"], args.online_only)  # after every merge: a retry too
+    chosen["selected"] = without_online_only(chosen["selected"], args.online_only, members)  # after every merge: a retry too
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:
