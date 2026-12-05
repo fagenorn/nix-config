@@ -109,11 +109,14 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger, TimeSpan? drain
     /// until it exits; the runner's own copy is closed as soon as the start returns. A started child consumes the handle: its descriptor is closed
     /// without unlocking it and the handle is invalid afterwards; a start that failed leaves it as it was.
     /// </para>
+    /// <para>
+    /// It answers the child's pid. The wrapper <c>exec</c>s the tool, so that pid is the tool's own.
+    /// </para>
     /// </summary>
     /// <exception cref="ProcessNotStarted">The tool is missing or is not executable, or the start failed.</exception>
     /// <exception cref="IOException">The log could not be written, or the descriptor could not be copied.</exception>
     /// <exception cref="UnauthorizedAccessException">The log could not be written.</exception>
-    public void StartDetached(
+    public int StartDetached(
         IReadOnlyList<string> arguments,
         string log,
         IReadOnlyDictionary<string, string> environment,
@@ -163,12 +166,15 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger, TimeSpan? drain
             }
 
             using var process = Process.Start(info) ?? throw new ProcessNotStarted("the detached start returned no process");
+            var pid = process.Id;
             if (inherited is { } given)
             {
                 // Handed over: a SafeFileHandle's own release would unlock the description the child now shares.
                 _ = Close(checked((int)given.Handle.DangerousGetHandle()));
                 given.Handle.SetHandleAsInvalid();
             }
+
+            return pid;
         }
         catch (Exception error) when (error is Win32Exception or InvalidOperationException)
         {

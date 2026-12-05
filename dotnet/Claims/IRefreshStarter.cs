@@ -23,7 +23,7 @@ public sealed class DetachedRefreshStarter(ProcessRunner runner) : IRefreshStart
     public void Start(IReadOnlyList<string> arguments, string log, SafeFileHandle claim)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(log))!);
-        runner.StartDetached(
+        _ = runner.StartDetached(
             ["owner-actions", .. arguments],
             log,
             new Dictionary<string, string>(),
