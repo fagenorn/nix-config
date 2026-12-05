@@ -11,6 +11,8 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
+import time
 import unicodedata
 import unittest
 from pathlib import Path
@@ -565,7 +567,7 @@ class ProveTest(unittest.TestCase):
             return real(root, *args, check=check)
 
         with mock.patch.object(fail_proof, "git", flaky), \
-                mock.patch.object(fail_proof.time, "sleep", pauses.append):
+                mock.patch.object(fail_proof, "time", mock.Mock(sleep=pauses.append)):
             result = self.prove(self.declared(), which=["--branch", "issue"], expect=0 if failures < 2 else 1)
         return result, fetches, pauses
 
@@ -587,6 +589,23 @@ class ProveTest(unittest.TestCase):
         self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("error", 2, 1))
         self.assertIn("git fetch", result["reason"])
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+
+    def test_a_pause_another_thread_takes_during_the_proof_is_not_the_fetch_retry_pause(self):
+        self.behind_with_origin()
+        stop = threading.Event()
+
+        def sleeper():
+            while not stop.is_set():
+                time.sleep(0.001)
+
+        thread = threading.Thread(target=sleeper, daemon=True)
+        thread.start()
+        try:
+            result, fetches, pauses = self.prove_with_failing_fetches("error: but expected bbb", 1)
+        finally:
+            stop.set()
+            thread.join()
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("passing", 2, 1))
 
     def test_a_fetch_that_fails_for_another_reason_is_an_error_with_no_retry(self):
         self.behind_with_origin()
