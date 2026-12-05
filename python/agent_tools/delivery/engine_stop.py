@@ -49,6 +49,11 @@ poller holds at most `MAX_ROOTS` roots; a root offered past that gets `killpg` S
 itself at once and returns just itself, with no walk, no wait and no thread, so a pile-up is bounded and a descendant
 of that root in a session of its own is missed. A root already in hand is shared, not added twice.
 
+The group is always signalled by its id as well, whether or not the table was read: `killpg(root)` with SIGTERM and
+SIGCONT beside the first per-pid signals and with SIGKILL beside the last (and when the first walk finds nothing), a
+`ProcessLookupError` or `PermissionError` ignored. So a walk that timed out or failed, or a root already gone while its
+group lives on, still reaches every member of the group.
+
 `began_by` is the looser reading `engine_shell._adopt_started` uses: the pid is alive and began no later than the
 recorded `started` plus the slack, however long before it.
 
@@ -267,6 +272,12 @@ def _send(pids, signum: int) -> None:
             os.kill(pid, signum)
 
 
+def _send_group(root: int, signum: int) -> None:
+    """`signum` to the group whose id is `root`, read or not: gone, or only zombies left, is ignored."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(root, signum)
+
+
 class _Root:
     """One root in the poller's hand: the pids it knows, how many walks it has had and the event its waiter sleeps on."""
 
@@ -294,9 +305,12 @@ def _step(job: _Root, table: dict[int, tuple[int, int]] | None) -> bool:
     job.walks += 1
     if first:
         if not known:  # nothing of the tree is left: a step that ended by itself without a trace
+            _send_group(job.root, signal.SIGKILL)  # a group the table did not show (unread, or a root long gone)
             return True
         _send(known, signal.SIGTERM)
         _send(known, signal.SIGCONT)
+        _send_group(job.root, signal.SIGTERM)
+        _send_group(job.root, signal.SIGCONT)
         return False
     _send(fresh, signal.SIGTERM)
     _send(fresh, signal.SIGCONT)
@@ -304,6 +318,7 @@ def _step(job: _Root, table: dict[int, tuple[int, int]] | None) -> bool:
         return True
     if job.walks > GRACE_POLLS:  # the grace is over: every survivor of this walk gets SIGKILL
         _send([pid for pid in known if table is None or pid in table], signal.SIGKILL)
+        _send_group(job.root, signal.SIGKILL)
         return True
     return False
 

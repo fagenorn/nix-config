@@ -444,6 +444,47 @@ class EndTreeTest(unittest.TestCase):
             gone(self, child_pid)
 
 
+GROUP_ROOT = (
+    "import os,signal,subprocess,sys,time\n"
+    "member = subprocess.Popen([sys.executable, '-c',\n"
+    "    'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
+    "open(sys.argv[1], 'w').write(f'{os.getpid()} {member.pid}')\n"
+    "if sys.argv[2] == 'stay':\n"
+    "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "    time.sleep(60)\n")
+
+
+class UnreadTableTest(unittest.TestCase):
+    def tree(self, mode: str) -> tuple[subprocess.Popen, int]:
+        """A root in a group of its own and a member of that group that traps SIGTERM; the root stays or exits."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        pidfile = Path(directory.name) / "pids"
+        root = subprocess.Popen([sys.executable, "-c", GROUP_ROOT, str(pidfile), mode],
+                                start_new_session=True, stdin=subprocess.DEVNULL)
+        self.addCleanup(reap, root.pid)
+        self.addCleanup(root.wait)
+        until(self, lambda: pid_in(pidfile), 10)
+        root_pid, member = (int(word) for word in pidfile.read_text().split())
+        self.addCleanup(reap, member)
+        self.assertEqual(os.getpgid(member), root_pid)  # the member is in the root's group
+        return root, member
+
+    def test_a_tree_whose_process_table_cannot_be_read_still_has_its_group_ended(self):
+        with mock.patch.object(engine_stop, "_walk", return_value=None), \
+                mock.patch.object(engine_stop, "GRACE_POLLS", 2):
+            with self.subTest(root="alive"):
+                root, member = self.tree("stay")
+                engine_stop.end_tree(root.pid)
+                root.wait(10)
+                gone(self, member)
+            with self.subTest(root="exited"):
+                root, member = self.tree("exit")
+                root.wait(10)  # the root is reaped, its group lives on through the member
+                engine_stop.end_tree(root.pid)
+                gone(self, member)
+
+
 class TrappingCommandProject(EngineProject):
     """A project whose command `standin-trap` is the trap-mode stub: it ignores the first SIGTERM and detaches a child."""
 
