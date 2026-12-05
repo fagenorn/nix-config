@@ -17,7 +17,8 @@ A line the ledger refuses, or a `run.json` it refuses, names the run in `unreada
 good events and state. A run directory that vanished leaves the states and the caches.
 
 Each poll folds again with `engine_ledger.fold(run, events, alive, read_holder(run_dir))`; the console has no
-fold of its own, so `engine status` and this view agree. The rules the readings follow:
+fold of its own, so `engine status` and this view agree on the fold. `engine status` alone adds `strays`, which
+needs a reading of the process table that a console poll does not take. The rules the readings follow:
 
 - P1. The engine is the process in the run's `lock`, read with a plain open; it is not the fold's step process.
 - P2. A live engine ends any step past its bound, so a live engine is moving and no step bound is read.

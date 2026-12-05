@@ -16,13 +16,20 @@ A command that cannot start (an `OSError` from the spawn) is `failed` with exit 
 called. When `on_start` raises, the process is killed and reaped before the error propagates. Every run is the leader of
 its own process group, and any exception while it waits (a SIGTERM to the engine, raised as `SystemExit`, and a failing
 `on_start` included) kills that group and closes its pipes without waiting for EOF. A timed run (`timeout` given) also
-has captured stderr, kills the group at the timeout and bounds the drain by `DRAIN_SECONDS`; the timeout counts from the
+has captured stderr, ends the tree (`engine_stop.end_tree`) at the timeout and bounds the drain by `DRAIN_SECONDS`; the timeout counts from the
 spawn, `on_start` included. The deadline is armed (a `Watchdog` thread) before `on_start` runs, so a stalled `on_start`
 cannot keep the group past its bound; the SIGTERM handler is installed before the spawn, timed or not, and defers a
 signal until the group is owned, so a SIGTERM in the spawn interval still ends the group, and the previous handler
-returns with the run. `Ran.timed_out` says the timeout fired. A run given `stop` raises `Stopped` when it is true before
+returns with the run. `Ran.timed_out` says the timeout fired; `Ran.ended` holds the pids it ended (a refusal by the guard's timeout carries the guard's), and an exception the run re-raises after ending the tree carries them as `ended`. A run given `stop` raises `Stopped` when it is true before
 the process starts, polls it while the process runs (`engine_stop.communicate`) and raises `Stopped` once it is true,
 also when the process has already ended. `Ran.stdout`/`stderr` are what it printed (stderr is empty untimed).
+
+Every running command is registered (`_live`) from its spawn, both under `_registry`. `claim_all` closes the registry and
+takes every running command for the engine's reap (`engine_session`), which ends them with its sessions in one
+`engine_stop.end_trees` call. A run that starts after the close raises `SystemExit(143)` with no `ended` and spawns
+nothing. A run whose entry was taken waits for the reap's ending, for at most `engine_stop.END_SECONDS +
+DRAIN_SECONDS`, and then raises `SystemExit(143)` carrying `ended` (its own pids and the reap's) and returns no `Ran`,
+so the ended command is never graded.
 
 Six lifecycle ids (`LIFECYCLE_ARGV`) are rows of fixed words with numbered slots: a procedure supplies only slot
 values, each one argv word, so the spelling is always the one the guard accepts; the guard judges them like any command.
@@ -66,7 +73,7 @@ import signal
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Callable, Mapping, Sequence
 
@@ -280,6 +287,7 @@ class Ran:
     stdout: bytes = b""
     stderr: bytes = b""
     timed_out: bool = False
+    ended: tuple[int, ...] = ()
 
 
 def _terminate(signum: int, frame: object) -> None:
@@ -311,9 +319,49 @@ class Watchdog:
         return self.fired
 
 
-def _refused(reason: str, started: float) -> Ran:
+_registry = threading.Lock()
+
+
+@dataclass
+class _Claimed:
+    """A running command: what `claim_all`'s caller ended of it once `done` is set (`claimed` says it took it)."""
+    claimed: bool = False
+    ended: tuple[int, ...] = ()
+    done: threading.Event = field(default_factory=threading.Event)
+
+
+_live: dict[int, _Claimed] = {}
+_closed = False
+
+
+def claim_all() -> list[tuple[int, _Claimed]]:
+    """Close the registry and take every running command not yet taken; a second call takes none.
+
+    The caller ends each taken pid's tree, sets its `ended`, then sets its `done`."""
+    global _closed
+    with _registry:
+        _closed = True
+        taken = [(pid, entry) for pid, entry in _live.items() if not entry.claimed]
+        for _, entry in taken:
+            entry.claimed = True
+    return taken
+
+
+def _leave(pid: int, entry: _Claimed, own: Sequence[int]) -> None:
+    """Drop a finished run from the registry; when `claim_all` took it, wait for its ending and raise SIGTERM's exit."""
+    with _registry:
+        _live.pop(pid, None)
+        claimed = entry.claimed
+    if claimed:
+        entry.done.wait(engine_stop.END_SECONDS + DRAIN_SECONDS)
+        stopped = SystemExit(128 + signal.SIGTERM)
+        stopped.ended = tuple(sorted({*own, *entry.ended}))
+        raise stopped
+
+
+def _refused(reason: str, started: float, ended: tuple[int, ...] = ()) -> Ran:
     return Ran("refused", {"reason": reason, "verdict": "refused"}, None,
-               time.monotonic() - started)
+               time.monotonic() - started, ended=ended)
 
 
 def run(table: CommandTable, command: str, subcommand: str | None,
@@ -341,9 +389,12 @@ def run(table: CommandTable, command: str, subcommand: str | None,
         return _refused(f"The command text {text} does not split back to its words.", started)
     verdict = engine_guard.judge(guard, text, invocation.cwd, stop)
     if stop is not None and stop():  # a stop is honored before a refusal is returned
-        raise engine_stop.Stopped
+        stopped = engine_stop.Stopped()
+        if verdict.ended:  # the guard was ended by its timeout: its pids go with the stop
+            stopped.ended = verdict.ended
+        raise stopped
     if not verdict.allowed:
-        return _refused(verdict.reason or "The lifecycle guard refused.", started)
+        return _refused(verdict.reason or "The lifecycle guard refused.", started, verdict.ended)
     started = time.monotonic()  # the wall bound counts from the spawn, not from the guard
     deferred: list[int] = []
     previous = None
@@ -352,35 +403,56 @@ def run(table: CommandTable, command: str, subcommand: str | None,
     except ValueError:  # not the main thread: no handler can be installed
         pass
     try:
+        entry = _Claimed()
         try:
-            process = subprocess.Popen(
-                shlex.split(text), cwd=invocation.cwd,
-                stdin=subprocess.DEVNULL if invocation.stdin is None else subprocess.PIPE,
-                env={**os.environ, SESSION_MARKER: os.environ.get(SESSION_MARKER) or "1"},
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE if timeout is not None else None,
-                start_new_session=True)
+            with _registry:  # the spawn and the registration are one step against `claim_all`
+                if _closed:
+                    raise SystemExit(128 + signal.SIGTERM)
+                process = subprocess.Popen(
+                    shlex.split(text), cwd=invocation.cwd,
+                    stdin=subprocess.DEVNULL if invocation.stdin is None else subprocess.PIPE,
+                    env={**os.environ, SESSION_MARKER: os.environ.get(SESSION_MARKER) or "1"},
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE if timeout is not None else None,
+                    start_new_session=True)
+                _live[process.pid] = entry
         except OSError:
             if deferred:  # no group to end, but the engine was told to stop
                 raise SystemExit(128 + deferred[0])
             return Ran("failed", {}, NOT_STARTED, time.monotonic() - started)
-        return _wait(process, on_start, started, timeout, deferred, stop, invocation.stdin)
+        try:
+            ran = _wait(process, on_start, started, timeout, deferred, stop, invocation.stdin)
+        except BaseException as error:
+            _leave(process.pid, entry, getattr(error, "ended", ()))
+            raise
+        _leave(process.pid, entry, ran.ended)
+        return ran
     finally:
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)
 
 
-def _kill(process: subprocess.Popen) -> None:
-    """End the command's own process group."""
+def _kill(process: subprocess.Popen, ended: list[int]) -> None:
+    """End the command's tree (`engine_stop.end_tree`); the pids it signalled go to `ended`."""
+    ended.extend(engine_stop.end_tree(process.pid))
+
+
+def _kill_owned(process: subprocess.Popen, ended: list[int]) -> None:
+    """`_kill` on the run's own thread: a SIGTERM that interrupts it still has the tree ended before it propagates.
+
+    The exception leaves the wait with the pids of the end the poller carries on (`end_group` joins that end) in
+    `ended`, so the run is recorded and the command is not left to a poller thread the exiting engine would discard."""
     try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):  # gone, or a leader left unreaped as a zombie (macOS)
-        pass
+        _kill(process, ended)
+    except BaseException as error:
+        error.ended = tuple(sorted({*ended, *engine_stop.end_group(process)}))
+        raise
 
 
 def _wait(process: subprocess.Popen, on_start: Callable[[int], None], started: float,
           timeout: float | None, deferred: list[int], stop: Callable[[], bool] | None,
           stdin: bytes | None = None) -> Ran:
     guard = None
+    ended: list[int] = []  # filled by the watchdog thread or the timeout path
     try:
         try:  # the deferred signals end here: from now on the group is owned
             signal.signal(signal.SIGTERM, _terminate)
@@ -390,12 +462,12 @@ def _wait(process: subprocess.Popen, on_start: Callable[[int], None], started: f
             raise SystemExit(128 + deferred[0])
         if timeout is not None:
             guard = Watchdog(started + timeout - time.monotonic(),
-                             lambda: _kill(process)).start()
+                             lambda: _kill(process, ended)).start()
         on_start(process.pid)
-    except BaseException:
+    except BaseException as error:
         if guard is not None:
             guard.stop()
-        engine_stop.end_group(process)
+        error.ended = tuple(sorted({*ended, *engine_stop.end_group(process)}))
         raise
     overran = guard is not None and guard.stop()
     try:
@@ -404,17 +476,19 @@ def _wait(process: subprocess.Popen, on_start: Callable[[int], None], started: f
             raise subprocess.TimeoutExpired(process.args, timeout)
         stdout, stderr = engine_stop.communicate(process, stdin, stop=stop, timeout=remaining)
     except subprocess.TimeoutExpired:
-        _kill(process)
+        if not overran:  # the watchdog ended the tree itself when it fired
+            _kill_owned(process, ended)
         try:
             stdout, stderr = process.communicate(timeout=DRAIN_SECONDS)
         except subprocess.TimeoutExpired as late:  # a descendant outside the group holds a pipe
             stdout, stderr = late.output or b"", late.stderr or b""
             process.stdout.close(), process.stderr.close(), process.wait()
         return Ran(TIMED_OUT, {}, process.returncode, time.monotonic() - started, stdout, stderr,
-                   timed_out=True)
-    except BaseException:  # an interrupt, a SIGTERM or a stop must not leave the group alive
-        engine_stop.end_group(process)
+                   timed_out=True, ended=tuple(sorted(set(ended))))
+    except BaseException as error:  # an interrupt, a SIGTERM or a stop must not leave the group alive
+        error.ended = tuple(sorted({*ended, *engine_stop.end_group(process)}))
         raise
+    _kill_owned(process, ended)  # a leader that ended by itself leaves its tree
     outcome, result = grade(stdout, process.returncode)
     return Ran(outcome, result, process.returncode, time.monotonic() - started,
-               stdout, stderr or b"")
+               stdout, stderr or b"", ended=tuple(sorted(set(ended))))

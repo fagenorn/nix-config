@@ -24,12 +24,13 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import (
-    brief_evidence, engine, engine_ledger, engine_session, engine_shell, procedure_check,
+    brief_evidence, engine, engine_ledger, engine_session, engine_shell, engine_stop, procedure_check,
 )
 from agent_tools.delivery.engine_session import (
     NOT_STARTED, ROLE_BOUNDS, Answer, Bounds, Reading, Role, RoleError, diagnostic, launch,
     launch_argv, read_answer, read_result, read_role, render_prompt,
 )
+from tests.engine_fixture import narrowed_subprocess
 from tests.test_engine_deliver import EngineProject, shape
 
 TIER = "integration"
@@ -459,7 +460,7 @@ class LaunchTest(unittest.TestCase):
         before = lambda signum, frame: None  # noqa: E731
         outer = signal.signal(signal.SIGTERM, before)
         self.addCleanup(signal.signal, signal.SIGTERM, outer)
-        with mock.patch.object(engine_session.subprocess, "Popen", spawn_then_term):
+        with mock.patch.object(engine_session, "subprocess", narrowed_subprocess(spawn_then_term)):
             with self.assertRaises(SystemExit) as raised:
                 launch([sys.executable, "-c", "import time; time.sleep(60)"],
                        tempfile.gettempdir(), "p", on_start=started.append, timeout=30)
@@ -567,14 +568,14 @@ class LaunchTest(unittest.TestCase):
             marker = Path(directory) / "marker"
             seen: list[int] = []
             began = time.monotonic()
-            with mock.patch.object(engine_session, "GRACE_SECONDS", 2):
+            with mock.patch.object(engine_stop, "GRACE_POLLS", 4):
                 launched = launch([sys.executable, "-c", code, str(marker)], directory, "p",
                                   on_start=seen.append, timeout=1)
             elapsed = time.monotonic() - began
             self.assertTrue(launched.timed_out)
             self.assertEqual(marker.read_text(encoding="utf-8"), "term")
-            self.assertGreaterEqual(elapsed, 1 + 2 - 0.25)
-            self.assertLess(elapsed, 1 + 2 + engine_session.DRAIN_SECONDS + 5)
+            self.assertGreaterEqual(elapsed, 1 + 4 * engine_stop.POLL_SECONDS - 0.25)
+            self.assertLess(elapsed, 1 + engine_stop.END_SECONDS + engine_session.DRAIN_SECONDS)
             with self.assertRaises(ProcessLookupError):
                 os.kill(seen[0], 0)
 
@@ -1037,6 +1038,10 @@ class DeliverSessionTest(unittest.TestCase):
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+
+    def test_a_step_whose_session_traps_sigterm_and_detaches_a_child_ends_with_neither_alive(self):
+        from tests.test_engine_stop import SessionTrapEnd  # the body is there: this file is at its line budget
+        SessionTrapEnd.trapping_session_ends_with_neither_child_alive(self)
 
     def test_a_capped_session_denied_a_shell_command_stops_at_tool_denied_naming_it(self):
         document = json.loads(RESULT_MAX_TURNS.read_text(encoding="utf-8"))

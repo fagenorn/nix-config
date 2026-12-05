@@ -22,12 +22,13 @@ from datetime import datetime, timezone
 from email.utils import format_datetime
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
-from agent_tools.claims import forge_land_lock, forge_markers
+from agent_tools.claims import forge_land_lock, forge_markers, land_lock_adapter
 from agent_tools.delivery import engine_commands, issue_branch, landing
 from agent_tools.project_contract import resolve_project, size_findings
-from agent_tools.system import forge_api
+from agent_tools.system import forge_api, siblings
 from agent_tools.verification import verified_tree
 
 from . import engine_fixture
@@ -35,6 +36,7 @@ from .class_scope import ClassScope
 from .engine_fixture import AdoptedFixtures, FixtureProject
 from .forge_world import ForgeWorld
 from .guard_policy_world import GuardPolicyWorld
+from .land_lock_child import InProcessChild, RecordingChild, install
 from .land_ledger_support import LedgerMaker
 from .test_issue_setup import gh_only
 from .test_land_tally import answer
@@ -423,6 +425,7 @@ class LockTest(unittest.TestCase):
         """The fake forge: the land lock of `main` at `lock` and the open pull request of each head sha."""
         forge = ForgeWorld(self)
         forge.answer_in_process(forge_api)
+        install(self, InProcessChild())
         register_lock(forge, lock, pulls, **store)
         return forge
 
@@ -1203,6 +1206,80 @@ class ReleaseTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.assertEqual((status, answer["verdict"]), (0, "released"), answer)
         self.assertEqual(land.forge.refs()[LOCK_REF], OTHER)
 
+    def test_lock_and_free_take_and_release_the_lock_through_forge_claim_land_children(self):
+        land, holder, _ = self.world(None)
+        children = RecordingChild(land.env)
+        install(self, children)
+        for module, name in ((landing, "CHECK_BOUND_SECONDS"), (landing, "LOCK_BOUND")):
+            patcher = mock.patch.object(module, name, getattr(module, name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        base = siblings.platform_argv(land_lock_adapter.NAME, land_lock_adapter.ROW)
+        tail = ["--repo", SLUG, "--branch", "main", "--sha", SHA]
+        with mock.patch.dict(os.environ, {"LANDING_BOUND_SECONDS": "0"}):
+            status, taken = land.call("lock", "--repo", SLUG, "--integration-branch", "main", "--head", SHA)
+            self.assertEqual((status, taken["verdict"], taken["lock"]["verdict"]), (0, "held", "acquired"), taken)
+            self.assertEqual(land.forge.refs()[LOCK_REF], SHA)
+            self.assertEqual(children.argvs, [[*base, "land", "acquire", *tail, "--wait", "--bound", "0"]])
+            status, freed = self.free(land, holder)
+        self.assertEqual((status, freed["verdict"]), (0, "released"), freed)
+        self.assertNotIn(LOCK_REF, land.forge.refs())
+        self.assertEqual(children.argvs[1:], [[*base, "land", "status", *tail], [*base, "land", "release", *tail, "--tries", "1"]])
+
+    def test_a_status_answer_without_a_sha_is_an_unreleased_lock_not_a_release_or_a_crash(self):
+        class Answers:
+            def __init__(self, line):
+                self.line, self.argvs = line, []
+
+            def run(self, argv, **kwargs):
+                self.argvs.append(list(argv))
+                return SimpleNamespace(stdout=json.dumps(self.line) + "\n", returncode=0)
+
+        land, holder, _ = self.world(SHA)
+        for line in ({"verdict": "held_by"}, {"verdict": "held_by", "lock_sha": [SHA]}, {"verdict": "bogus"}):
+            with self.subTest(line=line):
+                children = Answers(line)
+                install(self, children)
+                status, freed = self.free(land, holder)
+                self.assertEqual((status, freed["verdict"]), (0, "unreleased"), freed)
+                self.assertIn("payload_invalid", freed["detail"])
+                self.assertEqual([argv[argv.index("land") + 1] for argv in children.argvs], ["status"])
+        self.assertEqual(land.forge.refs()[LOCK_REF], SHA)
+
+    def test_a_land_lock_child_that_cannot_start_is_a_closed_failure_and_an_unreleased_lock(self):
+        class Unstartable:
+            def run(self, argv, **kwargs):
+                raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+        land, holder, _ = self.world(SHA)
+        install(self, Unstartable())
+        status, freed = self.free(land, holder)
+        self.assertEqual((status, freed["verdict"]), (0, "unreleased"), freed)
+        self.assertIn("payload_invalid", freed["detail"])
+        status, taken = land.call("lock", "--repo", SLUG, "--integration-branch", "main", "--head", SHA)
+        self.assertEqual((status, taken["verdict"], taken["error"]), (1, "error", "payload_invalid"), taken)
+
+    def test_release_forgets_the_return_registration_through_land_forget(self):
+        land, holder, attempt = self.world(SHA)
+        self.visit(attempt, "opened", 1, "open", {"verdict": "open", "pr": 7, "head": SHA})
+        returns = "refs/agent-locks/land-return/main/"
+        mine, theirs = (f"{returns}1000-7-1100", f"{returns}freed-7-1050"), (f"{returns}1000-8-1100", f"{returns}freed-8-1050")
+        for ref in (*mine, *theirs):
+            land.forge.set_ref(ref, SHA)
+        children = InProcessChild()
+        install(self, children)
+        items = json.dumps([{"end": "checks", "item": None, "run": attempt.name}])
+        status, answer = land.call("release", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
+                                   "--repo", SLUG, "--holder", holder, "--items", items)
+        self.assertEqual((status, answer["verdict"]), (0, "checks"), answer)
+        base = siblings.platform_argv(land_lock_adapter.NAME, land_lock_adapter.ROW)
+        forgets = [argv for argv in children.argvs if "forget" in argv]
+        self.assertEqual(forgets, [[*base, "land", "forget", "--repo", SLUG, "--branch", "main", "--pr", "7"]])
+        self.assertEqual(children.argvs[-1], forgets[0])
+        refs = land.forge.refs()
+        self.assertFalse(any(ref in refs for ref in mine), refs)
+        self.assertTrue(all(ref in refs for ref in theirs), refs)
+
     def test_release_answers_the_attempt_end_once_the_lock_is_free(self):
         land, holder, attempt = self.world(SHA)
         items = json.dumps([{"end": "checks", "item": None, "run": attempt.name}])
@@ -1901,6 +1978,7 @@ class LockClockTest(LedgerMaker, unittest.TestCase):
         register_lock(land.forge, OTHER, {SHA: 7, OTHER: 8})
         land.forge.respond_json("gh", ["api", f"repos/{SLUG}/pulls/8"], {"state": "open"})
         land.env.pop("LANDING_BOUND_SECONDS", None)
+        install(self, InProcessChild())
         clock = FakeClock(on_sleep)
         tick_on_forge_reads(self, land.forge, clock, LOCK_READ_SECONDS)
         for name, value in (("BOUND", 3000), ("FAST_POLL", forge_land_lock.POLL),
@@ -1947,8 +2025,8 @@ class LockClockTest(LedgerMaker, unittest.TestCase):
 
 class BoundSeamTest(unittest.TestCase):
     def setUp(self):
-        for module, name in ((landing, "CHECK_BOUND_SECONDS"), (forge_land_lock, "BOUND")):
-            patcher = mock.patch.object(module, name, getattr(module, name))
+        for name, value in (("CHECK_BOUND_SECONDS", landing.CHECK_BOUND_SECONDS), ("LOCK_BOUND", None)):
+            patcher = mock.patch.object(landing, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -1966,10 +2044,13 @@ class BoundSeamTest(unittest.TestCase):
         forge = ForgeWorld(self)
         forge.answer_in_process(forge_api)
         register_lock(forge, OTHER, {SHA: 7, OTHER: 8})
+        child = InProcessChild()
+        install(self, child)
         with mock.patch.dict(os.environ, {"LANDING_BOUND_SECONDS": "0"}), \
                 mock.patch.object(forge_land_lock, "sleep", side_effect=AssertionError("slept")):
             status, answer = lock_main(self, "lock", "--repo", SLUG, "--integration-branch", "main", "--head", SHA)
         self.assertEqual((status, answer["verdict"]), (0, "contended"), answer)
+        self.assertEqual(child.argvs[0][-3:], ["--wait", "--bound", "0"])
 
     def test_a_bound_that_is_not_a_number_is_ignored(self):
         land = LandingWorld(self, fixtures=FIXTURES)
@@ -1978,7 +2059,7 @@ class BoundSeamTest(unittest.TestCase):
         for text in ("soon", "-1", "1.5", ""):
             with self.subTest(text), mock.patch.dict(os.environ, {"LANDING_BOUND_SECONDS": text}):
                 lock_main(self, "merge-state", "--repo", SLUG, "--pr", "7")
-                self.assertEqual((landing.CHECK_BOUND_SECONDS, forge_land_lock.BOUND), (3000, 3000))
+                self.assertEqual((landing.CHECK_BOUND_SECONDS, landing.LOCK_BOUND), (3000, None))
 
 
 if __name__ == "__main__":

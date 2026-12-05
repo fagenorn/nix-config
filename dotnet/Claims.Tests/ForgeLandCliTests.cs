@@ -94,7 +94,7 @@ public sealed class ForgeLandCliTests
     // The details below are what the Python parser raised for the same argv (build_parser().parse_args under Python 3.13).
     [Theory]
     [InlineData("land", "the following arguments are required: action")]
-    [InlineData("land bogus", "argument action: invalid choice: 'bogus' (choose from acquire, release, status, refresh, hold, keep)")]
+    [InlineData("land bogus", "argument action: invalid choice: 'bogus' (choose from acquire, release, status, refresh, hold, keep, forget)")]
     [InlineData("land status --repo octo/widgets --branch main --sha abc", "argument --sha: sha 'abc' is outside [0-9a-f]{40}")]
     [InlineData("land status --repo octo/widgets --branch main --sha AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "argument --sha: sha 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' is outside [0-9a-f]{40}")]
     [InlineData("land status --repo octo/widgets --branch main --sha SHA --wait", "unrecognized arguments: --wait")]

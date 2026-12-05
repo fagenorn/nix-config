@@ -16,6 +16,15 @@ to 10 s until the child has written `<hold>.ready`, writes `"<own pid> <child
 pid>"` to `<hold>` and sleeps 60 s before it behaves as above. The stub keeps
 the default SIGTERM action, so it exits on TERM while its child does not.
 
+With `CLAUDE_STUB_TRAP` set in the environment the stub holds in trap mode instead: it ignores
+its first SIGTERM (the default action returns for the next), forks a child that starts a new
+session and sleeps 60 s, writes `"<own pid> <child pid>"` to `<hold>` and sleeps 60 s.
+
+`CLAUDE_STUB_ORPHANS` is a comma-separated list of `own-group` (a child in a process group of its own) and
+`group` (a child in the stub's own group), `new-session` (a child that starts a new session); the stub forks one
+child of each kind, each sleeping 60 s, and appends their pids, in that order, to the pids it writes to `<hold>`.
+Without `CLAUDE_STUB_TRAP` it then holds as above with the default SIGTERM action.
+
 When `<exit>` is `"hang"` the stub's code is 1 and, after it has read stdin, it starts a 120 s
 grandchild that stays in the stub's own process group, adds `"hang": {"child": <grandchild pid>,
 "pid": <its pid>}` to the usual record, writes the log line flushed and the answer file as usual,
@@ -51,6 +60,7 @@ single write before printing. Without them it behaves as before.
 import glob
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -121,6 +131,26 @@ def hold_with_child(hold: str) -> None:
     time.sleep(60)
 
 
+def forked(kinds: list[str]) -> list[int]:
+    """One 60 s child for each kind of `CLAUDE_STUB_ORPHANS`, in the order given."""
+    options = {"own-group": {"preexec_fn": os.setpgrp}, "new-session": {"start_new_session": True}, "group": {}}
+    return [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options[kind]).pid
+            for kind in kinds]
+
+
+def hold_with_orphans(hold: str, trap: bool) -> None:
+    """Fork the children `CLAUDE_STUB_ORPHANS` names (with `trap`, a new-session one first, the first SIGTERM ignored), then hold."""
+    if trap:
+        signal.signal(signal.SIGTERM, lambda signum, frame: signal.signal(signal.SIGTERM, signal.SIG_DFL))
+    kinds = [kind for kind in os.environ.get("CLAUDE_STUB_ORPHANS", "").split(",") if kind]
+    pids = forked((["new-session"] if trap else []) + kinds)
+    with open(hold, "w", encoding="utf-8") as handle:
+        handle.write(" ".join(str(pid) for pid in [os.getpid(), *pids]))
+        handle.flush()
+    time.sleep(60)
+
+
 def main(argv: list[str]) -> int:
     log, canned, resumed, exit_arg, diagnostic, hold, words = (
         argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6:])
@@ -162,7 +192,11 @@ def main(argv: list[str]) -> int:
         time.sleep(120)
         return code
     if hold != "-":
-        hold_with_child(hold)
+        trap = bool(os.environ.get("CLAUDE_STUB_TRAP"))
+        if trap or os.environ.get("CLAUDE_STUB_ORPHANS"):
+            hold_with_orphans(hold, trap)
+        else:
+            hold_with_child(hold)
     began = time.time()
     time.sleep(float(os.environ.get("CLAUDE_STUB_HOLD", "0")))
     stamps = os.environ.get("CLAUDE_STUB_STAMPS")

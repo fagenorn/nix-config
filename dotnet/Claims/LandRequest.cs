@@ -28,4 +28,16 @@ public sealed record LandRequest(string Action, string Repo, string Branch, stri
     public BigInteger? Owner { get; init; }
 
     public string? OwnerStart { get; init; }
+
+    /// <summary>The hidden <c>acquire --wait --bound</c>: seconds that replace the wait's bound.</summary>
+    public BigInteger? Bound { get; init; }
+
+    /// <summary>The hidden <c>--tries</c>: the most tries of a transient forge error.</summary>
+    public BigInteger? Tries { get; init; }
+
+    /// <summary>The hidden <c>release --from-step</c>: its keeper's owner is the session above the step.</summary>
+    public bool FromStep { get; init; }
+
+    /// <summary>The <c>sha</c> an answer carries: <c>forget</c> takes none, so null.</summary>
+    public string? ShaShown => Action == "forget" ? null : Sha;
 }

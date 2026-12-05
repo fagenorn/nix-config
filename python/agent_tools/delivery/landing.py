@@ -231,7 +231,12 @@ prints `pushed` (the pull request's `headRefOid` is `<sha>`) or `head-moved`, wi
 
 `LANDING_BOUND_SECONDS`, when a decimal integer from 0 up, replaces the check poll bound and the land lock wait
 bound for the process (0: `checks` answers `pending` after one read and `lock` answers `contended` without
-waiting); any other value is ignored.
+waiting); any other value is ignored. The lock wait is the `--bound` of the `forge-claim land acquire --wait` child
+(`LANDING_BOUND_SECONDS` capped at 3000, the child's own bound when the variable is unset).
+
+Every lock call is one `forge-claim land` child, run and graded by `lock_child` (the answer's `verdict` and `error`, not
+an exit status). `free` reads `land status` only when a lock step held a sha, passing one of them. `release` ends the
+attempt with one `land forget --repo --branch --pr <opened pr>` child. Landing imports no `forge_land_lock`.
 
 `criteria_close(body)` and `placement(repo_root, issue)` are the policy the engine's later
 steps import: whether the issue's criteria let a pull request close it, and the branch, the
@@ -252,9 +257,10 @@ from datetime import datetime
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-from agent_tools.claims import forge_land_lock, issue_body
-from agent_tools.delivery import (dotnet_format_lint, issue_branch, land_tally, look_approval, stdin_args,
+from agent_tools.claims import issue_body
+from agent_tools.delivery import (dotnet_format_lint, issue_branch, land_tally, lock_child, look_approval, stdin_args,
                                   touched_tests, unrelated_red)
+from agent_tools.delivery.lock_child import Failure
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
 from agent_tools.verification import suite_record, verified_tree, verify_checks
@@ -263,6 +269,7 @@ GIT_TIMEOUT = 120
 CUT_FIX_NOTES = "the session was cut by its wall bound after committing, so it returned no notes"
 CHECK_POLL_SECONDS = 30
 CHECK_BOUND_SECONDS = 3000
+LOCK_BOUND: int | None = None  # `LANDING_BOUND_SECONDS` for `land acquire --wait --bound`; none leaves the child's own bound
 NO_RUN_GRACE_SECONDS = 300
 CHECK_FIELDS = "headRefOid,mergeable,statusCheckRollup"
 GREEN_CONCLUSIONS = ("SUCCESS", "SKIPPED", "NEUTRAL")
@@ -275,6 +282,7 @@ UNSETTLED_STATES = ("PENDING", "EXPECTED")
 TREE_ID = re.compile(r"^[0-9a-f]{40}$")
 STARTED_AT = re.compile(r"^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 LOCK_HELD = ("already_held", "moved")
+STATUS_HELD = ("held_by", "stale")  # the `land status` verdicts of a lock that exists, with its `lock_sha`
 # `mergeStateStatus` readings that let a branch behind `main` merge as it is, and the rule a `BEHIND` one names.
 DISJOINT_STATES = ("CLEAN", "UNSTABLE", "HAS_HOOKS")
 FORCED_RULE = land_tally.FORCED_RULE
@@ -295,16 +303,6 @@ REMOVED_FROM_TITLE = re.compile("[\"'$`\\\\!\r\n]")
 REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
                   "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
                   "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE")
-
-
-class Failure(Exception):
-    """A closed failure: the code, its detail and whether a retry may succeed."""
-
-    def __init__(self, code: str, detail: object, transient: bool = False) -> None:
-        super().__init__(code)
-        self.code = code
-        self.detail = detail
-        self.transient = transient
 
 
 class _Parser(argparse.ArgumentParser):
@@ -608,46 +606,20 @@ def merged(args: argparse.Namespace) -> dict:
     return {"verdict": "merged", "merge_commit": oid, "head": head}
 
 
-def _land_lock(action: str, args: argparse.Namespace, *, wait: bool) -> tuple[int, dict]:
-    """`forge_land_lock.run` on arguments built here; a forge failure is a `Failure`."""
-    return _lock_call(action, args.repo, args.integration_branch, args.head, wait=wait)
-
-
-def _lock_call(action: str, repo: str, branch: str, sha: str | None, *, wait: bool = False,
-               since: int | None = None) -> tuple[int, dict]:
-    """`forge_land_lock.run` of `action`; a `since` makes a release keep the caller's place at it (ADR-claims-013)."""
-    request = argparse.Namespace(action=action, repo=repo, branch=branch, sha=sha, wait=wait,
-                                 release=False, follow_head=False, keep_place=since is not None, since=since)
-    try:
-        status, answer = forge_land_lock.run(request)
-    except forge_api.ForgeError as error:
-        raise Failure(error.code, error.detail, error.transient) from None
-    if not isinstance(answer, dict) or not isinstance(answer.get("verdict"), str):
-        raise Failure("payload_invalid", "the land lock answered no verdict")
-    return status, answer
-
-
-def _lock_reading(status: int, answer: dict, held: Mapping[str, str]) -> dict:
-    """The verdict of an acquire answer: `held` maps the lock verdicts that are not contention."""
-    if status == 2 and answer.get("error") == "no_open_pr":
-        return {"verdict": "no-pull", "lock": answer}
-    if status == 2:
-        raise Failure("usage", answer.get("detail"))
-    if status == 0 and answer["verdict"] in held:
-        return {"verdict": held[answer["verdict"]], "lock": answer}
-    if status == 3:
-        return {"verdict": "contended", "lock": answer}
-    raise Failure("payload_invalid", f"the land lock answered exit {status}: {answer['verdict']}")
+def _land_lock(action: str, args: argparse.Namespace, *, wait: bool, tries: int | None = None,
+               bound: int | None = None) -> dict:
+    """`lock_child.ask` on the delivery's repository, integration branch and head; a failure is a `Failure`."""
+    return lock_child.ask(action, args.repo, args.integration_branch, args.head, wait=wait, tries=tries, bound=bound)
 
 
 def lock(args: argparse.Namespace) -> dict:
-    status, answer = _land_lock("acquire", args, wait=True)
-    return _lock_reading(status, answer, {"acquired": "held", "already_held": "held", "moved": "held"})
+    answer = _land_lock("acquire", args, wait=True, bound=LOCK_BOUND)
+    return lock_child.reading(answer, {"acquired": "held", "already_held": "held", "moved": "held"})
 
 
 def held(args: argparse.Namespace) -> dict:
-    status, answer = _land_lock("acquire", args, wait=False)
-    reading = _lock_reading(status, answer, {"acquired": "retaken", "already_held": "held", "moved": "held"})
+    answer = _land_lock("acquire", args, wait=False, tries=1)
+    reading = lock_child.reading(answer, {"acquired": "retaken", "already_held": "held", "moved": "held"})
     if reading["verdict"] != "held" or args.holder is None or not _tally(land_tally.looked, args.holder):
         return reading
     if args.issue is None or args.pr is None:
@@ -771,17 +743,30 @@ def _free(repo: str, integration_branch: str, holder: str, *, keep_place: bool =
     release keeps the delivery's first place in the lock's queue (`land_tally.first_since`), when it has one."""
     try:
         shas = _held_shas(holder)
-        status, reading = _lock_call("status", repo, integration_branch, None)
+        if not shas:
+            return {"verdict": "released"}  # a lock no step held is none of this delivery's: no forge read
+        reading = lock_child.ask("status", repo, integration_branch, min(shas))
+        if reading["verdict"] == "error":
+            raise lock_child.failure(reading)
+        if reading["verdict"] == "free":
+            return {"verdict": "released"}
         sha = reading.get("lock_sha")
-        if status != 0 or reading["verdict"] == "free" or sha not in shas:
+        if reading["verdict"] not in STATUS_HELD or not isinstance(sha, str):
+            raise Failure("payload_invalid", f"the land status answered {reading['verdict']} with no lock sha")
+        if sha not in shas:
             return {"verdict": "released"}
         since = _tally(land_tally.first_since, holder) if keep_place else None
-        status, answer = _lock_call("release", repo, integration_branch, sha, since=since)
+        if since is None:
+            answer = lock_child.ask("release", repo, integration_branch, sha, tries=1)
+        else:
+            answer = lock_child.ask("release", repo, integration_branch, sha, since=since)
+        if answer["verdict"] == "error":
+            raise lock_child.failure(answer)
     except (Failure, land_tally.TallyError) as failure:
         return {"verdict": "unreleased", "detail": f"{failure.code}: {failure.detail}"}
-    if (status, answer["verdict"]) in ((0, "released"), (3, "not_held")):
+    if answer["verdict"] in ("released", "not_held"):
         return {"verdict": "released", "lock": answer}
-    return {"verdict": "unreleased", "detail": f"the land lock answered exit {status}: {answer['verdict']}"}
+    return {"verdict": "unreleased", "detail": f"the land lock answered {answer['verdict']}"}
 
 
 def free(args: argparse.Namespace) -> dict:
@@ -789,18 +774,17 @@ def free(args: argparse.Namespace) -> dict:
 
 
 def _forget_place(repo: str, integration_branch: str, holder: str) -> None:
-    """Delete the return registration (and its free time) of the delivery's pull request: the attempt is over."""
+    """Delete the return registration (and its free time) of the delivery's pull request: the attempt is over.
+
+    One `land forget` child; its answer is ignored, as a forge failure was: the registration lapses by itself
+    after `LEASE_LAPSE`."""
     try:
         opened = land_tally.recorded(holder, land_tally.OPENED)
         pr = opened.get("pr") if isinstance(opened, dict) else None
         if not isinstance(pr, int) or isinstance(pr, bool):
             return
-        registered, freed = forge_land_lock.read_returns(repo, integration_branch)
-        mine = [w for w in registered + freed if w.pr == pr]
-        if mine:
-            node = forge_land_lock.fm.repo_node_id(repo)
-            forge_land_lock.drop_leases(repo, lambda: node, mine)
-    except (forge_api.ForgeError, land_tally.TallyError):
+        lock_child.forget(repo, integration_branch, pr)
+    except land_tally.TallyError:
         pass  # it lapses by itself after LEASE_LAPSE
 
 
@@ -1475,11 +1459,13 @@ COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked
 
 
 def _apply_bound() -> None:
-    """`LANDING_BOUND_SECONDS`, a decimal integer from 0 up, bounds the check poll and the lock wait."""
+    """`LANDING_BOUND_SECONDS`, a decimal integer from 0 up, bounds the check poll and, capped at the child's largest
+    `--bound`, the lock wait (`LOCK_BOUND`)."""
     text = os.environ.get("LANDING_BOUND_SECONDS", "")
     if text.isascii() and text.isdigit():
-        global CHECK_BOUND_SECONDS
-        CHECK_BOUND_SECONDS = forge_land_lock.BOUND = int(text)
+        global CHECK_BOUND_SECONDS, LOCK_BOUND
+        CHECK_BOUND_SECONDS = int(text)
+        LOCK_BOUND = min(int(text), lock_child.LOCK_BOUND_MAX)
 
 
 def main(argv: list[str] | None = None) -> int:

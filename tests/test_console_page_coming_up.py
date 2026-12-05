@@ -6,7 +6,7 @@ from agent_tools.console import service
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_guest_page import harness
 from .test_console_page import (
-    ANSWERABLE, SENT_TEXT, START, answers, check_item, frame, full, has_class, item, nodes, render, role, visible)
+    ANSWERABLE, SENT_TEXT, START, answers, check_item, checks, frame, full, has_class, item, nodes, render, role, visible)
 
 TIER = "integration"
 NOT_READY = "Not ready yet; the .NET sprint will tell you."
@@ -17,6 +17,10 @@ LATER = check_item("owner/p00#31/9002", "manual-check", project_id="owner/p00", 
                    not_ready={"text": NOT_READY, "issues": [40]})
 VIEW = {**frame([ANSWERABLE]), "inbox": {"open": [ANSWERABLE], "answered": [], "coming_up": [LATER]}}
 KEY = "coming:owner/p00#owner/p00#31/9002"
+WAIT = {"key": "owner/p00#31/9002", "issue": 31, "url": "https://github.com/owner/p00/issues/31#issuecomment-9002",
+        "until": "2026-11-12T10:00:00+00:00", "text": "Read the hourly rows at 10:00."}
+WAITS = {**LATER, "not_ready": {"text": NOT_READY, "issues": [40], "elsewhere": [], "wait": WAIT}}
+WAITS_VIEW = {**VIEW, "inbox": {**VIEW["inbox"], "coming_up": [WAITS]}}
 
 
 def lines(snap: dict) -> list:
@@ -50,6 +54,12 @@ class PageComingUpTest(unittest.TestCase):
         self.assertNotIn(SENT_TEXT, full(again["inbox"]))
         self.assertIn("ans-passed", [n["cls"].split()[0] for n in visible(lines(again)[0]) if n["tag"] == "button"])
 
+    def test_a_wait_that_arrives_before_the_undo_time_cancels_the_pending_answer(self) -> None:
+        (late,) = render([START, {"frame": VIEW}, {"open": KEY}, {"click": "ans-passed"}, {"frame": WAITS_VIEW},
+                          {"clock": 5000}, {"snapshot": True}])
+        self.assertEqual(checks(late), [], "a check that waits is answered by nobody until it is due")
+        self.assertNotIn(SENT_TEXT, full(late["inbox"]))
+
     def test_a_guest_sees_the_same_single_line_and_no_waiting_row_for_it(self) -> None:
         snap = harness([START, {"frame": VIEW}, {"snapshot": "page"}], service.GUEST_PAGE)[-1]
         (line,) = lines(snap)
@@ -75,17 +85,28 @@ class PageComingUpTest(unittest.TestCase):
         self.assertEqual(role(chosen["active"]), "opt", "the chosen option keeps the focus through the redraw")
         self.assertEqual(answers(later), [], "Enter sent no answer: the ready card is not the one the owner chose in")
 
-    def test_a_row_that_also_waits_shows_its_wait_once_it_opens(self) -> None:
-        waits = {**LATER, "not_ready": {"text": NOT_READY, "issues": [40], "wait": "Waits until 10:00."}}
-        view = {**VIEW, "inbox": {**VIEW["inbox"], "coming_up": [waits]}}
-        (opened,) = render([START, {"frame": view}, {"open": KEY}, {"snapshot": True}])
+    def test_a_row_that_also_waits_shows_its_dated_wait_line_and_offers_no_answer(self) -> None:
+        (opened,) = render([START, {"frame": WAITS_VIEW}, {"open": KEY}, {"snapshot": True}])
         (shown,) = lines(opened)
-        self.assertIn("Waits until 10:00.", [n["text"] for c in shown["children"] if c["tag"] != "summary" for n in visible(c)])
+        (line,) = [n for n in nodes(shown) if has_class(n, "wait")]
+        self.assertEqual(line["tag"], "p")
+        text = full(line)
+        self.assertIn("Waiting until", text)
+        self.assertIn("Thu 12 Nov", text)
+        self.assertIn("Read the hourly rows at 10:00.", text)
+        self.assertEqual([n for n in nodes(shown) if n["tag"] in ("button", "input", "textarea", "select")], [],
+                         "a waiting check is answered by nobody until it is due, blocked or not")
+        self.assertEqual([full(n) for n in nodes(shown) if n["tag"] == "a"], ["#31"],
+                         "the owner's only link is the wait line's issue, never an answer on the tracker")
+
+    def test_a_guest_gets_the_wait_line_of_a_waiting_row_without_any_tracker_link(self) -> None:
+        snap = harness([START, {"frame": WAITS_VIEW}, {"snapshot": "page"}], service.GUEST_PAGE)[-1]
+        (line,) = lines(snap)
+        self.assertEqual([n for n in nodes(line) if has_class(n, "wait")][0]["tag"], "p")
+        self.assertEqual([n for n in nodes(line) if n["tag"] == "a"], [], "no tracker link for a guest")
 
     def test_a_check_that_also_waits_offers_no_answer_in_its_row(self) -> None:
-        waits = {**LATER, "not_ready": {"text": NOT_READY, "issues": [40], "wait": "Waits until 10:00."}}
-        view = {**VIEW, "inbox": {**VIEW["inbox"], "coming_up": [waits]}}
-        (opened,) = render([START, {"frame": view}, {"open": KEY}, {"snapshot": True}])
+        (opened,) = render([START, {"frame": WAITS_VIEW}, {"open": KEY}, {"snapshot": True}])
         (shown,) = lines(opened)
         self.assertEqual([n for n in nodes(shown) if n["tag"] in ("button", "input", "textarea", "select")], [],
                          "a waiting check is answered by nobody until it is due, blocked or not")

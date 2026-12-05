@@ -36,6 +36,8 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
                 return await RunLandAsync(parsed.Request, output, cancellationToken);
             case ClaimParsed parsed:
                 return await RunVerbAsync(parsed.Request, output, cancellationToken);
+            case OwnerActionParsed owner:
+                return await RunOwnerActionAsync(owner.Request, output, cancellationToken);
             default:
                 throw new InvalidOperationException("unknown parsed arguments");
         }
@@ -45,7 +47,7 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
     // (`release` reads the place it wrote); `status` and every other action run once (issue 740 D3).
     private async Task<int> RunLandAsync(LandRequest request, TextWriter output, CancellationToken cancellationToken)
     {
-        var tries = (request.Action == "acquire" && !request.Wait) || request.Action == "release" ? Tries : 1;
+        var tries = (request.Action == "acquire" && !request.Wait) || request.Action == "release" ? (int)BigInteger.Min(Tries, request.Tries ?? Tries) : 1;
         var attempts = new LandAttempts();
         return await RetryAsync(
             $"land {request.Action}",
@@ -59,7 +61,7 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
             async error =>
             {
                 var extras = new Dictionary<string, object?> { ["error"] = error.Code, ["detail"] = error.Detail, ["transient"] = error.Transient };
-                await output.WriteAsync(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "error", Extras: extras).Line());
+                await output.WriteAsync(new LandResult(request.Action, request.Repo, request.Branch, request.ShaShown, "error", Extras: extras).Line());
                 return ForgeClaimExit.ForgeError;
             },
             attempts.Failed,
@@ -108,11 +110,41 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
         }
     }
 
+    // Only `status` is retried whole, as a claim verb is; `post` and `end` run once. A forge error is its error line, exit 1.
+    private async Task<int> RunOwnerActionAsync(OwnerActionRequest request, TextWriter output, CancellationToken cancellationToken) =>
+        await RetryAsync(
+            $"owner-action {request.Action}",
+            request.Action == "status" ? Tries : 1,
+            async () =>
+            {
+                var outcome = await claim.RunOwnerActionAsync(request, cancellationToken);
+                await output.WriteAsync(OwnerActionLine(outcome.Result));
+                return outcome.Exit;
+            },
+            async error =>
+            {
+                await output.WriteAsync(OwnerActionErrorLine(request, error));
+                return ForgeClaimExit.ForgeError;
+            },
+            null,
+            cancellationToken);
+
     // Python's json.dumps(result, sort_keys=True): the keys in code point order, ", " and ": " between, plus a newline.
     private static string Join(IEnumerable<KeyValuePair<string, string>> members) =>
         "{" + string.Join(", ", members.OrderBy(member => member.Key, StringComparer.Ordinal).Select(member => PythonJson.Quote(member.Key) + ": " + member.Value)) + "}\n";
 
     private static string Text(string? value) => value is null ? "null" : PythonJson.Quote(value);
+
+    private static string TextList(IEnumerable<string> values) => "[" + string.Join(", ", values.Select(Text)) + "]";
+
+    // One question of a status line: its keys in code point order, as sort_keys writes the nested object.
+    private static string Question(OwnerActionQuestion question) =>
+        Join([
+            KeyValuePair.Create("question", Text(question.Question)),
+            KeyValuePair.Create("options", TextList(question.Options)),
+            KeyValuePair.Create("chosen", Text(question.Chosen)),
+            KeyValuePair.Create("comment_id", Number(question.CommentId)),
+        ]).TrimEnd('\n');
 
     private static string Number(BigInteger? value) => value is { } number ? number.ToString(CultureInfo.InvariantCulture) : "null";
 
@@ -180,6 +212,61 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
         return Join(members).TrimEnd('\n');
     }
 
+    private static List<KeyValuePair<string, string>> OwnerActionBase(string action, string repo, BigInteger issue, string reason, string verdict, BigInteger? commentId) =>
+    [
+        KeyValuePair.Create("command", Text("owner-action")),
+        KeyValuePair.Create("action", Text(action)),
+        KeyValuePair.Create("repo", Text(repo)),
+        KeyValuePair.Create("issue", Number(issue)),
+        KeyValuePair.Create("reason", Text(reason)),
+        KeyValuePair.Create("verdict", Text(verdict)),
+        KeyValuePair.Create("comment_id", Number(commentId)),
+    ];
+
+    // owner-action's own line: no `by`, and `holder` only on a post that carries one.
+    private static string OwnerActionLine(OwnerActionResult result)
+    {
+        var members = OwnerActionBase(result.Action, result.Repo, result.Issue, result.Reason, result.Verdict, result.CommentId);
+        if (result.Holder is not null)
+        {
+            members.Add(KeyValuePair.Create("holder", Text(result.Holder)));
+        }
+
+        if (result.Error is not null)
+        {
+            members.Add(KeyValuePair.Create("error", Text(result.Error)));
+            members.Add(KeyValuePair.Create("detail", Text(result.Detail)));
+        }
+
+        if (result.Ended is not null)
+        {
+            members.Add(KeyValuePair.Create("ended", "[" + string.Join(", ", result.Ended.Select(id => Number(id))) + "]"));
+        }
+
+        if (result.Items is not null)
+        {
+            members.Add(KeyValuePair.Create("items", TextList(result.Items)));
+        }
+
+        if (result.Questions is not null)
+        {
+            members.Add(KeyValuePair.Create("questions", "[" + string.Join(", ", result.Questions.Select(Question)) + "]"));
+            members.Add(KeyValuePair.Create("decisions", Text(result.Decisions)));
+        }
+
+        return Join(members);
+    }
+
+    // The error line of a forge error carries no holder, even on a post: the code, the detail and `transient`.
+    private static string OwnerActionErrorLine(OwnerActionRequest request, ForgeError error)
+    {
+        var members = OwnerActionBase(request.Action, request.Repo, request.Issue, request.Reason, "error", null);
+        members.Add(KeyValuePair.Create("error", Text(error.Code)));
+        members.Add(KeyValuePair.Create("detail", Text(error.Detail)));
+        members.Add(KeyValuePair.Create("transient", Flag(error.Transient)));
+        return Join(members);
+    }
+
     // Exit 1 (D8): the ForgeError's code and detail, and `transient` true when the tries ran out on a transport error.
     private static string ErrorLine(ForgeClaimRequest request, ForgeError error)
     {
@@ -196,8 +283,25 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
     }
 
     // Exit 2 (D8): `command` is the verb only for one of the five this host runs, `takeover` null for an acquire.
+    // An owner-action refusal is owner-action's own usage_result: command owner-action, `action` only when argv[1] is a known action.
     private static string UsageLine(IReadOnlyList<string> argv, string message)
     {
+        if (argv.Count > 0 && argv[0] == "owner-action")
+        {
+            return Join(
+            [
+                KeyValuePair.Create("command", Text("owner-action")),
+                KeyValuePair.Create("action", Text(argv.Count > 1 && OwnerActionPrompt.Actions.Contains(argv[1]) ? argv[1] : null)),
+                KeyValuePair.Create("repo", "null"),
+                KeyValuePair.Create("issue", "null"),
+                KeyValuePair.Create("reason", "null"),
+                KeyValuePair.Create("verdict", Text("error")),
+                KeyValuePair.Create("comment_id", "null"),
+                KeyValuePair.Create("error", Text("usage")),
+                KeyValuePair.Create("detail", Text(message)),
+            ]);
+        }
+
         var members = Base(argv.Count > 0 && Verbs.Contains(argv[0]) ? argv[0] : null, null, null, null, "error", null, null);
         members.Add(KeyValuePair.Create("error", Text("usage")));
         members.Add(KeyValuePair.Create("detail", Text(message)));

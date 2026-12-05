@@ -1,0 +1,122 @@
+"""Whose turn a running sprint is waiting on (#1806): one of four turns, decided by the rule that wrote its now-sentence.
+
+`view.py` decides a sprint's now-sentence by the first rule that holds (`sprint_now`), and returns the rule beside the
+sentence. `sprint_turn` maps that rule to a turn, so the label and the sentence always come from the same rule:
+
+- `owner`: an owner rule wrote the sentence (a stop is not one): a manager that cannot hear the console, an open
+  permission card, a manager that failed to start, a brief waiting on the owner, an open question, a waiting item, a
+  stall or no progress.
+- `paused`: the manager's quota sentence or its move note (until the quota's end), a stated pause (no time), a stated
+  wait still ahead (until its time) or the delivery's usage-limit sentence (until its end, when it shows one).
+- `lead`: a shown merge refusal (`sprints.merge_refused`), the sentence of the rule after the paused ones, so a refusal
+  under a quota is paused and a refusal beside a usage limit is the lead's, the order of the sentence.
+- `moving`: every other rule, labelled "may be stuck" when nobody holds the ball. A free host slot, CI, the land lock and
+  a sprint that is idle with no stated reason are all moving.
+
+The turns rank owner, lead, moving, paused (`RANK`), the order the desk lists them in; that order is separate from the order
+the turn is decided in. An ended sprint has no turn.
+
+`count_line` and `order` read the running sprints' entries (each with its `turn`, `turn_until` and `sprint_id`): the count
+line says how many sprints wait on each turn, in rank order and leaving out an empty turn, and `order` lists their ids by
+rank, keeping the given order within a rank.
+"""
+from collections.abc import Iterable, Mapping
+from datetime import datetime
+from typing import NamedTuple
+
+from agent_tools.console.sprints import BALL_NOBODY
+
+OWNER, LEAD, MOVING, PAUSED = "owner", "lead", "moving", "paused"
+RANK = {OWNER: 0, LEAD: 1, MOVING: 2, PAUSED: 3}
+
+OWNER_TEXT = "waits on you"
+LEAD_TEXT = "waits on the lead"
+MOVING_TEXT = "moving on its own"
+STUCK_TEXT = "may be stuck"
+PAUSED_TEXT = "paused"
+PAUSED_UNTIL_TEXT = "paused until"
+
+# The rules of the now-sentence (`view.sprint_now`'s order), by the turn each gives.
+RULE_STOPPING = "stopping"
+RULE_OWNER = "owner"
+RULE_QUOTA = "quota"
+RULE_PAUSED = "paused"
+RULE_WAIT_UNTIL = "wait_until"
+RULE_LATER = "later"
+RULE_REFUSED = "refused"
+RULE_OTHER = "other"
+
+
+class Turn(NamedTuple):
+    """A sprint's turn (`OWNER`..`PAUSED`), its label and the time its pause ends, each None for an ended sprint."""
+
+    turn: str | None
+    text: str | None
+    until: str | None
+
+
+NO_TURN = Turn(None, None, None)
+
+
+def _clock_time(until: str | None) -> str | None:
+    """`until` when it reads as a time with a zone (what `count_line` compares), else None: a stored pause end that
+    reads as no time, as `manager.waiting`'s `until` can, pauses with no time instead of failing the desk."""
+    try:
+        return until if until is not None and datetime.fromisoformat(until).tzinfo is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def sprint_turn(rule: str | None, ball: str | None, until: str | None = None) -> Turn:
+    """The turn of the sprint whose now-sentence `rule` wrote (None: the sprint ended), `ball` its ball and `until` the
+    end of the pause the rule states (the quota's, the stated wait's or the usage limit's), None when it shows none."""
+    if rule is None:
+        return NO_TURN
+    until = _clock_time(until)
+    if rule == RULE_OWNER:
+        return Turn(OWNER, OWNER_TEXT, None)
+    if rule in (RULE_QUOTA, RULE_WAIT_UNTIL, RULE_LATER):
+        return Turn(PAUSED, PAUSED_TEXT if until is None else PAUSED_UNTIL_TEXT, until)
+    if rule == RULE_PAUSED:
+        return Turn(PAUSED, PAUSED_TEXT, None)
+    if rule == RULE_REFUSED:
+        return Turn(LEAD, LEAD_TEXT, None)
+    return Turn(MOVING, STUCK_TEXT if ball == BALL_NOBODY else MOVING_TEXT, None)
+
+
+def faults_text(count: int) -> str | None:
+    """The red line of a sprint's open live faults, None with none."""
+    if count == 0:
+        return None
+    return f"{count} problem{'' if count == 1 else 's'} users are hitting"
+
+
+def _count(turn: str, n: int, earliest: str | None) -> str:
+    """One turn's part of the count line: its number and the words for that many sprints."""
+    one = n == 1
+    if turn == OWNER:
+        return f"{n} {'waits' if one else 'wait'} on you"
+    if turn == LEAD:
+        return f"{n} on the lead"
+    if turn == MOVING:
+        return f"{n} moving on {'its' if one else 'their'} own"
+    return f"{n} paused" + ("" if earliest is None else " until" if one else ", the first until")
+
+
+def count_line(sprints: Iterable[Mapping]) -> tuple[str, str | None] | None:
+    """The desk's count line over the running `sprints` (the entries with a turn) and the earliest time a pause ends, which
+    the line says without writing; None with no running sprint. The pause time is named only when one exists."""
+    running = [s for s in sprints if s.get("turn") is not None]
+    if not running:
+        return None
+    times = [s["turn_until"] for s in running if s["turn"] == PAUSED and s.get("turn_until") is not None]
+    earliest = min(times, key=datetime.fromisoformat, default=None)
+    parts = [_count(turn, n, earliest) for turn in sorted(RANK, key=RANK.__getitem__)
+             if (n := sum(1 for s in running if s["turn"] == turn))]
+    return ", ".join(parts), earliest
+
+
+def order(sprints: Iterable[Mapping]) -> list[str]:
+    """The ids of the running `sprints` by rank (owner, lead, moving, paused), in the given order within a rank."""
+    running = [s for s in sprints if s.get("turn") is not None]
+    return [s["sprint_id"] for s in sorted(running, key=lambda s: RANK[s["turn"]])]
