@@ -559,6 +559,8 @@ MOVED += (
           "top-wrap-column-gap"),
     moved(_STRIP_NEVER, ".goal-bar", "flex", NARROW, "goal-bar-flex-480"),
     moved(_STRIP_NEVER, ".goal-bar", "max-width", NARROW, "goal-bar-max-width-480"),
+    *(moved(_STRIP_NEVER, ".goal-bar", prop, (at,), f"goal-bar-{prop}-{at}")
+      for at in (1440, 480) for prop in ("margin-inline-start", "margin-inline-end")),
     *(moved(_STRIP_THREE, ".cap", prop, WIDE, *rows)
       for prop, rows in (
           ("flex-wrap", ("cap-flex-wrap",)), ("white-space", ("cap-white-space",)),
