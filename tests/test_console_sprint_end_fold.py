@@ -126,6 +126,8 @@ class SprintEndFoldTest(unittest.TestCase):
         self.assertRegex(rule, r"border-top:\s*1px solid")
         self.assertRegex(rule, r"margin-top:\s*(1[2-9]|[2-9]\d)px")
         self.assertRegex(rule, r"padding-top:\s*(8|9|[1-9]\d)px")
+        (thread,) = re.findall(r"^\.sprint-thread \{([^}]*)\}", css, re.M)  # the opened row's messages fold
+        self.assertNotRegex(thread, r"\border\s*:|row-reverse|position:\s*absolute")
         for found in re.findall(r"[^{}]*\{[^{}]*(?:\border\s*:|row-reverse|position:\s*absolute)[^{}]*\}", css):
             self.assertNotRegex(found, r"sprint-(acts|more|detail|checks|report|thread)|\.sp-|tell|stop|withdraw",
                                 "no rule reorders or lifts the row's parts")
