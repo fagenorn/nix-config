@@ -78,6 +78,21 @@ read of memory started, taken just before it, never when the sample ended) move 
 read of available memory, so `available_at` is the reading's age, which `verify-slot` checks before it
 admits a run and from which it counts the runs admitted since.
 
+The pressure trigger is a second reason to end a tree, beside the floor: the kernel ends oMLX when the
+compressor swells while available memory still reads 20 to 41 GiB, which no floor over available memory
+can see. Each sample reads the compressor's bytes from the same `vm_stat` output as available memory, and
+the `unowned_bytes` of the census record (`--census-record`) when it is fresh by the watch's rule
+(`omlx_memory_watch.fresh_census`, within 150 s); without a fresh census the compressor counts alone. When
+that pressure is over `--pressure-gib` and the last pressure kill is at least `--pressure-gap-minutes`
+(default 30) old, the floor ends the first candidate in class order, largest first within a class, the
+candidates being the trees of at least the minimum that no smaller tree of an earlier class holds back: the
+reach-the-floor sum does not apply, and the protected pids (oMLX and its descendants) are never candidates.
+It ends at most one tree in a sample, and none in a sample that already ended one for the floor or the run
+bound. The kill entry has reason `pressure` and `pressure_bytes`, the figure that triggered it. The time of
+the last pressure kill is kept in the record as `pressure_last_kill_at` and read back by `restore_loop`, so
+the gap holds across a daemon restart; a time older than the gap holds nothing back. Without `--pressure-gib`
+there is no pressure trigger.
+
 launchd ignores this daemon's `JetsamProperties` for oMLX, so the kernel jetsam priority is set
 here, on the running pid, through `memorystatus_control`: a relaunched oMLX gets the declared
 priority on the next sample. The helper raises a lower value to the declared one and never lowers
@@ -105,7 +120,7 @@ import sys
 import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
@@ -115,6 +130,7 @@ from agent_tools.hosts.omlx_memory_watch import (
     CommandFailed,
     ReadingError,
     _run,
+    fresh_census,
     kill_line,
     parse_launchctl,
     parse_vm_stat,
@@ -541,6 +557,8 @@ class Limits:
     run_bound_bytes: int
     jetsam_priority: int
     min_tree_bytes: int
+    pressure_bytes: int | None = None
+    pressure_gap: timedelta = timedelta(minutes=30)
 
 
 @dataclass
@@ -557,6 +575,8 @@ class Io:
     priority_get: Callable[[int], int | None]
     priority_set: Callable[[int, int], None]
     holders: Callable[[], set[int]] = frozenset
+    compressor: Callable[[], int | None] = lambda: None
+    census: Callable[[], int | None] = lambda: None
 
 
 @dataclass
@@ -572,11 +592,24 @@ class Loop:
     priority_kept_pid: int | None = None
     refused_logged: set[int] = field(default_factory=set)
     announced: bool = True
+    pressure_last_kill_at: datetime | None = None
 
 
 def restore_loop(record: dict) -> Loop:
     """A loop for a started daemon: it carries an episode still open and announces itself once."""
-    return Loop(unmet_open=record.get("floor_unmet_open") is True, announced=False)
+    return Loop(
+        unmet_open=record.get("floor_unmet_open") is True, announced=False,
+        pressure_last_kill_at=_moment(record.get("pressure_last_kill_at")),
+    )
+
+
+def _moment(text) -> datetime | None:
+    """A timezone-aware time the record kept, or None when it is missing or not one."""
+    try:
+        found = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    return found if found.tzinfo is not None else None
 
 
 def kernel_priority(pid: int, control: Callable[[int, int, int, bytearray], int]) -> int | None:
@@ -591,11 +624,17 @@ def set_kernel_priority(pid: int, priority: int, control: Callable[[int, int, in
     control(SET_PRIORITY_PROPERTIES, pid, 0, bytearray(PROPERTIES.pack(priority, 0)))
 
 
-def read_available(vm_stat: str, sysctl: str) -> int:
+def read_memory(vm_stat: str, sysctl: str) -> tuple[int, int]:
+    """Available memory and the compressor's bytes, both from one vm_stat output."""
     try:
-        return int(sysctl.strip()) - used_bytes(parse_vm_stat(vm_stat))
+        vm = parse_vm_stat(vm_stat)
+        return int(sysctl.strip()) - used_bytes(vm), vm["compressor"] * vm["page_size"]
     except ValueError as error:
         raise ReadingError(f"memory output not parseable ({error})") from None
+
+
+def read_available(vm_stat: str, sysctl: str) -> int:
+    return read_memory(vm_stat, sysctl)[0]
 
 
 def wait_for_floor(
@@ -766,7 +805,7 @@ def enforce_once(
         loop.unmet_open = False
     attempted: set[int] = set()
 
-    def end(workload: Workload, reason: str, among: Candidates) -> bool:
+    def end(workload: Workload, reason: str, among: Candidates, extra: dict | None = None) -> bool:
         """End one workload and read memory again; False when that reading failed."""
         nonlocal available, available_at, fresh
         fresh = None
@@ -791,6 +830,7 @@ def enforce_once(
             "tree_bytes": workload.size, "available_before_bytes": before,
             "available_after_bytes": available, "signals": signals, "class": workload.cls,
             "local_processes": local_processes(among.table, owners, among.protected, workload.pids, among.holders),
+            **(extra or {}),
         }
         record["kills"] = entry["seq"]
         record["recent"] = [*record.get("recent", []), entry][-RECENT:]
@@ -852,12 +892,56 @@ def enforce_once(
         if any(_holds(again.table, w, chosen, again[0]) for w in again[0]):
             break
         unreadable = not end(chosen, "floor", again)
+    if not unreadable and not attempted:
+        unreadable = not _relieve_pressure(limits, owners, io, loop, record, out, fresh, end)
     if first is not None:
         _prioritize(limits, io, loop, record, first[1], out)
     interval = next_interval(limits, available, loop.previous, loop.streak)
     loop.previous = available
     _stamp(limits, io, loop, record, available, available_at, interval)
     return interval
+
+
+def _pressure(io: Io) -> int | None:
+    """Compressor plus the fresh census's unowned bytes (the compressor alone without one); None unread."""
+    compressor = io.compressor()
+    if compressor is None:
+        return None
+    unowned = io.census()
+    return compressor + max(unowned or 0, 0)
+
+
+def _relieve_pressure(
+    limits: Limits, owners: Owners, io: Io, loop: Loop, record: dict, out: Callable[[str], None],
+    fresh: Candidates | None, end: Callable[..., bool],
+) -> bool:
+    """End the first candidate in class order when pressure is over the line and the gap has passed.
+
+    The candidates are the trees of at least the minimum no smaller tree of an earlier class holds; the
+    floor's reach-the-floor sum does not apply. Returns False when the memory reading after the kill failed."""
+    if limits.pressure_bytes is None:
+        return True
+    pressure = _pressure(io)
+    now = io.now()
+    last = loop.pressure_last_kill_at
+    if pressure is None or pressure <= limits.pressure_bytes or (last is not None and now - last < limits.pressure_gap):
+        return True
+    again = fresh or _candidates(limits, io, owners, loop, record, out)
+    if again is None:
+        return True
+    small = [w for w in again[0] if w.size < limits.min_tree_bytes]
+    chosen = next(
+        (
+            w for w in again[0]
+            if w.size >= limits.min_tree_bytes and not any(_holds(again.table, x, w, again[0]) for x in small)
+        ),
+        None,
+    )
+    if chosen is None:
+        return True
+    loop.pressure_last_kill_at = now
+    record["pressure_last_kill_at"] = now.isoformat(timespec="seconds")
+    return end(chosen, "pressure", again, {"pressure_bytes": pressure})
 
 
 def _unmet(io: Io, record: dict, available: int, largest: int, out: Callable[[str], None]) -> None:
@@ -1024,10 +1108,17 @@ def read_omlx_pid(launchctl: str, label: str) -> int | None:
 
 def memory_reader(vm_stat: str, sysctl: str) -> Callable[[], int]:
     """A reader of available memory: `vm_stat` runs every call, the host memory size is kept once it parses."""
+    return memory_readings(vm_stat, sysctl)[0]
+
+
+def memory_readings(vm_stat: str, sysctl: str) -> tuple[Callable[[], int], Callable[[], int | None]]:
+    """A reader of available memory and a reader of the compressor bytes that same call saw (None unread)."""
     total: str | None = None
+    compressor: int | None = None
 
     def available() -> int:
-        nonlocal total
+        nonlocal total, compressor
+        compressor = None
         used = _run("vm_stat", [vm_stat])
         fresh = total is None
         read = total if total is not None else _run("sysctl", [sysctl, "-n", "hw.memsize"])
@@ -1037,16 +1128,23 @@ def memory_reader(vm_stat: str, sysctl: str) -> Callable[[], int]:
             except ValueError as error:
                 raise ReadingError(f"memory output not parseable ({error})") from None
             total = read
-        return read_available(used, read)
+        found, compressor = read_memory(used, read)
+        return found
 
-    return available
+    return available, lambda: compressor
 
 
 def build_io(args, owners: Owners) -> Io:
     footprint, cwd, executable = _libproc_readers(args.libproc)
     relevant = {owners.agent_uid, *(uid for uid, _ in owners.runners)}
 
-    available = memory_reader(args.vm_stat, args.sysctl)
+    available, compressor = memory_readings(args.vm_stat, args.sysctl)
+
+    def census() -> int | None:
+        if args.census_record is None:
+            return None
+        found = fresh_census(read_record(args.census_record), datetime.now().astimezone())
+        return found["unowned_bytes"] if found else None
 
     def table() -> dict[int, Proc]:
         try:
@@ -1088,7 +1186,7 @@ def build_io(args, owners: Owners) -> Io:
         lambda: datetime.now().astimezone(),
         lambda pid: kernel_priority(pid, control),
         lambda pid, priority: set_kernel_priority(pid, priority, control),
-        holders,
+        holders, compressor, census,
     )
 
 
@@ -1122,6 +1220,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--agent-root", action="append", required=True)
     run.add_argument("--agent-session", action="append", default=[])
     run.add_argument("--runner-user", action="append", default=[])
+    run.add_argument("--pressure-gib", type=int, help="end one tree when compressor plus unowned memory is over this")
+    run.add_argument("--pressure-gap-minutes", type=int, default=30)
+    run.add_argument("--census-record", type=Path)
     run.add_argument("--record", type=Path, required=True)
     run.add_argument("--label", default="org.nixos.omlx")
     run.add_argument("--vm-stat", default="/usr/bin/vm_stat")
@@ -1163,6 +1264,7 @@ def enforce(args) -> int:
         args.floor_gib * GIB, args.floor_samples, args.grace_seconds, args.margin_gib * GIB,
         args.fall_gib * GIB, args.fast_seconds, args.slow_seconds, args.run_bound_gib * GIB,
         args.omlx_jetsam_priority, args.min_tree_gib * GIB,
+        None if args.pressure_gib is None else args.pressure_gib * GIB, timedelta(minutes=args.pressure_gap_minutes),
     )
     io = build_io(args, owners)
     record = read_record(args.record) or {}

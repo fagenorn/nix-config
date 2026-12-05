@@ -1,0 +1,100 @@
+"""The eleven-m5 memory floor's pressure trigger, replayed against the recorded kill windows.
+
+Feeds the memory watch's recorded samples (compressor plus unowned memory, available memory) of the
+three windows in which the kernel ended oMLX through `enforce_once`, one sample per call, with the floor
+daemon restarted between samples, and checks the floor ends one agent tree in the 1 Dec and 2 Dec
+windows before the recorded kill, ends at most 8 across the 29 Nov stretch, and never signals oMLX or
+its child. Available memory read 20 to 41 GiB in all of them, so the available-only floor ends nothing.
+Run: just agent-workflow-tests
+"""
+
+import dataclasses
+import json
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from agent_tools.hosts.memory_floor import GIB, Limits, enforce_once, protected_pids, restore_loop
+from tests.test_memory_floor import OWNERS, W1, FakeIo, proc, table_of
+
+TIER = "fast"
+
+WINDOWS = json.loads((Path(__file__).parent / "fixtures" / "memory-floor" / "kill-windows.json").read_text())["windows"]
+LIMITS = Limits(
+    10 * GIB, 3, 5, 16 * GIB, 2 * GIB, 2, 10, 400 * GIB, 190, GIB,
+    pressure_bytes=115 * GIB, pressure_gap=timedelta(minutes=30),
+)
+OMLX, OMLX_CHILD = 900, 901
+WORKTREES = "/Users/anis/Projects/jarbird/.worktrees/"
+
+
+def agent_trees(count):
+    """The oMLX server and its child (the largest processes, inside a declared root) and `count` agent trees."""
+    members = [proc(OMLX, 1, 501, W1, 150, "omlx serve"), proc(OMLX_CHILD, OMLX, 501, W1, 20, "omlx worker")]
+    for number in range(count):
+        members.append(proc(300 + number, 1, 501, f"{WORKTREES}t{number}", 3 + number % 4, "node vitest run"))
+    return table_of(*members)
+
+
+class SampleIo(FakeIo):
+    """Answers each reading from one recorded sample; oMLX is the job's pid."""
+
+    def __init__(self, table):
+        super().__init__([0], table)
+        self.sample = None
+
+    def set(self, sample):
+        self.sample = sample
+        self.readings = [sample[1] / GIB]
+
+    def now(self):
+        return datetime.fromisoformat(self.sample[0])
+
+    def omlx_pid(self):
+        return OMLX
+
+    def io(self):
+        return dataclasses.replace(super().io(), compressor=lambda: self.sample[2], census=lambda: self.sample[3])
+
+
+def replay(window, trees):
+    fake = SampleIo(agent_trees(trees))
+    io, record, kills = fake.io(), {}, []
+    for sample in window["samples"]:
+        fake.set(sample)
+        # A daemon restart between samples: the loop is rebuilt from what the record kept.
+        enforce_once(LIMITS, OWNERS, io, restore_loop(json.loads(json.dumps(record))), record, lambda line: None)
+        kills += [entry for entry in record.get("recent", []) if entry["seq"] > len(kills)]
+    return fake, kills
+
+
+class PressureReplayTest(unittest.TestCase):
+    def test_the_recorded_kill_windows_end_one_agent_tree_each_and_never_omlx(self):
+        windows = {window["name"]: window for window in WINDOWS}
+        first_pressure = {"2026-12-01": "10:50:26", "2026-12-02": "13:30:16"}
+        for name, over in first_pressure.items():
+            with self.subTest(name):
+                fake, kills = replay(windows[name], 3)
+                self.assertEqual([entry["reason"] for entry in kills], ["pressure"])
+                (entry,) = kills
+                self.assertEqual(entry["at"][11:19], over)
+                self.assertLess(datetime.fromisoformat(entry["at"]), datetime.fromisoformat(windows[name]["kill_at"]))
+                self.assertEqual(entry["root_pid"], 302)  # the largest of the three trees goes first
+                row = next(sample for sample in windows[name]["samples"] if sample[0][11:19] == over)
+                self.assertEqual(entry["pressure_bytes"], row[2] + row[3])
+                self.assertEqual({sent for _, sent in fake.signals} & {OMLX, OMLX_CHILD}, set())
+        with self.subTest("2026-11-29"):
+            stretch = windows["2026-11-29"]
+            fake, kills = replay(stretch, 10)
+            before = [e for e in kills if datetime.fromisoformat(e["at"]) < datetime.fromisoformat(stretch["kill_at"])]
+            self.assertEqual({e["reason"] for e in kills}, {"pressure"})
+            self.assertEqual(len(before), len(kills))
+            self.assertGreaterEqual(len(kills), 2)
+            self.assertLessEqual(len(kills), 8)
+            times = [datetime.fromisoformat(e["at"]) for e in kills]
+            self.assertTrue(all(b - a >= timedelta(minutes=30) for a, b in zip(times, times[1:])))
+            self.assertEqual({sent for _, sent in fake.signals} & {OMLX, OMLX_CHILD}, set())
+
+
+if __name__ == "__main__":
+    unittest.main()
