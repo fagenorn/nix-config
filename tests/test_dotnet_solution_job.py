@@ -300,13 +300,23 @@ def run_commands(key, path):
     return commands
 
 
+def runs_the_recipe(tokens, index):
+    """True when `just agent-workflow-tests` at `index` is what the command executes: after any `NAME=value`
+    assignments it is the command itself, or follows `nix shell ... --command`, so an `echo` of it is not."""
+    prefix = tokens[:index]
+    while prefix and re.fullmatch(r"\w+=\S*", prefix[0]):
+        prefix = prefix[1:]
+    return not prefix or (prefix[:2] == ["nix", "shell"] and prefix[-1] == "--command")
+
+
 def suite_entries_run(command):
-    """The member entries a `just agent-workflow-tests` call in `command` passes, options left out; None without one."""
+    """The member entries a `just agent-workflow-tests` call that `command` executes passes, options left out;
+    None when it executes none (one that only prints or quotes it counts for nothing)."""
     if "agent-workflow-tests" not in command:
         return None
     tokens = shlex.split(command.rstrip("\\ "))
     for index in range(len(tokens) - 1):
-        if tokens[index:index + 2] != ["just", "agent-workflow-tests"]:
+        if tokens[index:index + 2] != ["just", "agent-workflow-tests"] or not runs_the_recipe(tokens, index):
             continue
         entries, skip = [], False
         for token in tokens[index + 2:]:
@@ -345,22 +355,24 @@ def suite_jobs_running(member, path=WORKFLOW, justfile_text=None):
 
 
 def timeout_seconds(source):
-    """The `timeout=` value of every call in `source`, each a literal or a module-level integer constant."""
+    """The `timeout=` of every `subprocess.run` call in `source`, in order: a literal or a module-level
+    integer constant, None for a call that passes no timeout."""
     tree = ast.parse(source)
     constants = {target.id: node.value.value for node in tree.body if isinstance(node, ast.Assign)
                  and isinstance(node.value, ast.Constant) for target in node.targets
                  if isinstance(target, ast.Name)}
     seconds = []
     for call in ast.walk(tree):
-        for keyword in call.keywords if isinstance(call, ast.Call) else ():
-            if keyword.arg == "timeout":
-                value = keyword.value
-                seconds.append(constants[value.id] if isinstance(value, ast.Name) else value.value)
+        if not (isinstance(call, ast.Call) and ast.unparse(call.func) == "subprocess.run"):
+            continue
+        value = next((k.value for k in call.keywords if k.arg == "timeout"), None)
+        seconds.append(constants[value.id] if isinstance(value, ast.Name) else getattr(value, "value", None))
     return seconds
 
 
 class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
     def test_a_required_job_runs_the_tools_path_test_on_every_pull_request(self):
+        """Guards the unchanged CI wiring that runs the tools-path test in a required job on every pull request, so it passes before and after the change."""
         jobs = suite_jobs_running(TOOLS_PATH_TEST)
         self.assertEqual(["agent-workflow-tests-shard"], jobs)
         self.assertEqual("github.event_name != 'schedule'", job_if_expression(jobs[0], WORKFLOW))
@@ -369,12 +381,15 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
         self.assertIn("Agent Workflow Tests", required_contexts())
 
     def test_only_a_run_command_that_selects_the_member_counts_as_running_it(self):
+        """Checks the test module's own reader of .github/workflows/ci.yaml, which the criteria use to measure whether the tools-path test runs online and within the job's limit. It reads no code under change, so it passes before and after the change; it keeps that measuring logic honest."""
         workflow = (
             "name: t\njobs:\n"
             "  named-only:\n    steps:\n      - name: Run just agent-workflow-tests\n        run: echo nothing\n"
             "  options:\n    steps:\n      - run: nix shell --command just agent-workflow-tests --jobs 2\n"
             "  left-out:\n    steps:\n      - run: |\n          echo start\n"
             f"          just agent-workflow-tests '!{TOOLS_PATH_TEST}'\n"
+            "  printed:\n    steps:\n      - run: echo just agent-workflow-tests\n"
+            "      - run: echo nix shell --command just agent-workflow-tests\n"
             "  other-recipe:\n    steps:\n      - run: just agent-workflow-tests-on-dotnet\n"
         )
         with tempfile.TemporaryDirectory() as scratch:
@@ -383,15 +398,23 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
             self.assertEqual(["options"], suite_jobs_running(TOOLS_PATH_TEST, path))
 
     def test_the_tools_path_tests_own_limits_fit_the_timeout_of_the_job_that_runs_it(self):
+        """The limits sit in a test file the change only lowers and the job timeout is unchanged, so it passes without the change; it guards the budget."""
         seconds = timeout_seconds((REPO_ROOT / TOOLS_PATH_TEST).read_text(encoding="utf-8"))
         self.assertGreater(len(seconds), 0)
+        self.assertTrue(all(isinstance(limit, int) and limit > 0 for limit in seconds), seconds)
         job = job_body(suite_jobs_running(TOOLS_PATH_TEST)[0], WORKFLOW)
         minutes = int(re.search(r"^    timeout-minutes: (\d+)$", job, re.MULTILINE).group(1))
         self.assertLess(sum(seconds), minutes * 60)
 
     def test_a_call_with_a_larger_limit_than_the_job_allows_is_summed_in(self):
-        source = "BUILD_TIMEOUT = 600\nrun(a, timeout=BUILD_TIMEOUT)\nrun(b, timeout=3600)\nrun(c, timeout=BUILD_TIMEOUT)\n"
+        """Checks the test module's own reader of .github/workflows/ci.yaml, which the criteria use to measure whether the tools-path test runs online and within the job's limit. It reads no code under change, so it passes before and after the change; it keeps that measuring logic honest."""
+        source = ("BUILD_TIMEOUT = 600\nsubprocess.run(a, timeout=BUILD_TIMEOUT)\n"
+                  "subprocess.run(b, timeout=3600)\nsubprocess.run(c, timeout=BUILD_TIMEOUT)\n")
         self.assertEqual([600, 3600, 600], timeout_seconds(source))
+
+    def test_a_subprocess_call_without_a_timeout_is_read_as_unlimited(self):
+        """Checks the test module's own reader of .github/workflows/ci.yaml, which the criteria use to measure whether the tools-path test runs online and within the job's limit. It reads no code under change, so it passes before and after the change; it keeps that measuring logic honest."""
+        self.assertEqual([600, None], timeout_seconds("subprocess.run(a, timeout=600)\nsubprocess.run(b)\n"))
 
 
 if __name__ == "__main__":
