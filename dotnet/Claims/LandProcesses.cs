@@ -27,7 +27,7 @@ public sealed class LandProcesses(Func<string, string?> environment, PsRunner? p
     public Task<bool> OwnerAliveAsync(int pid, string? start, CancellationToken cancellationToken) =>
         ps is null ? Task.FromResult(true) : new LandOwner(ps, probe).AliveAsync(pid, start, cancellationToken);
 
-    public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep, CancellationToken cancellationToken)
+    public async Task<int?> StartKeeperAsync(IReadOnlyList<string> argv, bool fromStep, CancellationToken cancellationToken)
     {
         if (environment(SpawnedEnv) is { Length: > 0 } spawned)
         {
@@ -36,7 +36,7 @@ public sealed class LandProcesses(Func<string, string?> environment, PsRunner? p
 
         try
         {
-            return Start(argv, fromStep ? 1 : 0, cancellationToken);
+            return await StartAsync(argv, fromStep ? 1 : 0, cancellationToken);
         }
         catch (Exception error) when (error is ProcessNotStarted or IOException)
         {
@@ -46,16 +46,16 @@ public sealed class LandProcesses(Func<string, string?> environment, PsRunner? p
 
     /// <summary>The beater of a lease (<c>land hold</c>), owned by the session that runs the caller. A start that fails is thrown:
     /// the Python's uncaught spawn error rises out of <c>_detach</c>.</summary>
-    public int StartBeater(IReadOnlyList<string> argv, CancellationToken cancellationToken) =>
-        environment(SpawnedEnv) is { Length: > 0 } spawned ? Replay(spawned, argv, false) : Start(argv, 0, cancellationToken);
+    public async Task<int> StartBeaterAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken) =>
+        environment(SpawnedEnv) is { Length: > 0 } spawned ? Replay(spawned, argv, false) : await StartAsync(argv, 0, cancellationToken);
 
-    private int Start(IReadOnlyList<string> argv, int above, CancellationToken cancellationToken)
+    private async Task<int> StartAsync(IReadOnlyList<string> argv, int above, CancellationToken cancellationToken)
     {
         var started = start ?? throw new ProcessNotStarted("forge-claim: no process can be started here");
         List<string> arguments = ["forge-claim", .. argv];
-        // The owner is found at most once, here, by a caller that waits for it: the lookup is a few ps runs.
+        // The owner is found at most once, here, and awaited: the lookup is a few ps runs, and nothing blocks a caller's thread on them.
         if (ps is not null
-            && new LandOwner(ps).FindOwnerAsync(above, cancellationToken).GetAwaiter().GetResult() is var (pid, since))
+            && await new LandOwner(ps).FindOwnerAsync(above, cancellationToken) is var (pid, since))
         {
             arguments.AddRange(["--owner", pid.ToString(global::System.Globalization.CultureInfo.InvariantCulture), "--owner-start", since]);
         }

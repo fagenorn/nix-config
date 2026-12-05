@@ -26,12 +26,13 @@ public sealed class ForgeLandHoldDetachTests
         /// <summary>What starting raises, as a spawn that cannot be made does; null for a start that answers its pid.</summary>
         public Exception? Failure { get; init; }
 
-        public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<int?> StartKeeperAsync(IReadOnlyList<string> argv, bool fromStep, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<bool> OwnerAliveAsync(int pid, string? start, CancellationToken cancellationToken) => Task.FromResult(true);
 
-        public int StartBeater(IReadOnlyList<string> argv, CancellationToken cancellationToken)
+        public async Task<int> StartBeaterAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
         {
+            await Task.Yield(); // a start that finishes asynchronously, as the owner lookup does
             Started.Add(argv);
             return Failure is null ? 4343 : throw Failure;
         }

@@ -22,7 +22,7 @@ public sealed partial class ForgeLand
             return once;
         }
 
-        var pid = (processes ?? throw new ProcessNotStarted("forge-claim: no land processes to start a beater")).StartBeater(
+        var pid = await (processes ?? throw new ProcessNotStarted("forge-claim: no land processes to start a beater")).StartBeaterAsync(
         [
             "land", "hold", "--repo", request.Repo, "--branch", request.Branch, "--sha", request.Sha,
             "--seconds", seconds.ToString(CultureInfo.InvariantCulture),

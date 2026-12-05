@@ -97,9 +97,9 @@ public sealed class ForgeLandKeepTests
     /// <summary>Land processes that start nothing and are never asked: no process has the pid the owner names.</summary>
     private sealed class NoProcess : ILandProcesses
     {
-        public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<int?> StartKeeperAsync(IReadOnlyList<string> argv, bool fromStep, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        public int StartBeater(IReadOnlyList<string> argv, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<int> StartBeaterAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<bool> OwnerAliveAsync(int pid, string? start, CancellationToken cancellationToken) => throw new NotSupportedException();
     }

@@ -63,11 +63,12 @@ public sealed partial class ForgeLand
         if (after is null || failure is null)
         {
             attempts?.Unkept = null;
+            var pid = keeping && wrote && place is not null ? await StartKeeperAsync(request, place, cancellationToken) : null;
             Dictionary<string, object?>? extras = keeping
                 ? new()
                 {
                     ["place"] = place is null ? null : new Dictionary<string, object?> { ["since"] = place.Since, ["pr"] = place.Pr },
-                    ["pid"] = wrote && place is not null ? StartKeeper(request, place, cancellationToken) : null,
+                    ["pid"] = pid,
                 }
                 : null;
             return new(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "released", Extras: extras), ForgeClaimExit.Ok);

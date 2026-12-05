@@ -41,19 +41,19 @@ public sealed class LandProcessesTests
     }
 
     [Fact]
-    public void OutsideReplayABeaterStartsOnceThroughTheDetachedStartWithTheOwnerPsFound()
+    public async Task OutsideReplayABeaterStartsOnceThroughTheDetachedStartWithTheOwnerPsFound()
     {
         var starts = new Starts();
         var processes = new LandProcesses(_ => null, Ps, starts.Start);
 
-        var pid = processes.StartBeater(Hold, Token);
+        var pid = await processes.StartBeaterAsync(Hold, Token);
 
         Assert.Equal(9001, pid);
         Assert.Equal(["forge-claim", .. Hold, "--owner", "100", "--owner-start", Started], Assert.Single(starts.Argvs));
     }
 
     [Fact]
-    public void AKeeperStartedFromAStepIsOwnedByTheSessionAboveTheStep()
+    public async Task AKeeperStartedFromAStepIsOwnedByTheSessionAboveTheStep()
     {
         Dictionary<int, (int, string)> table = new(Chain) { [300] = (250, "python3"), [250] = (200, "/bin/zsh") };
         var starts = new Starts();
@@ -65,36 +65,36 @@ public sealed class LandProcessesTests
             starts.Start);
         string[] keep = ["land", "keep", "--repo", "octo/widgets", "--branch", "main", "--sha", "abc", "--pr", "11", "--since", "5", "--seconds", "600"];
 
-        Assert.Equal(9001, processes.StartKeeper(keep, fromStep: true, Token));
+        Assert.Equal(9001, await processes.StartKeeperAsync(keep, fromStep: true, Token));
 
         Assert.Equal(["forge-claim", .. keep, "--owner", "100", "--owner-start", Started], Assert.Single(starts.Argvs));
     }
 
     [Fact]
-    public void ABeaterWithNoOwnerFoundStartsWithNoOwnerOptions()
+    public async Task ABeaterWithNoOwnerFoundStartsWithNoOwnerOptions()
     {
         var starts = new Starts();
         var processes = new LandProcesses(_ => null, (_, _, _) => throw new ProcessNotStarted("no ps"), starts.Start);
 
-        processes.StartBeater(Hold, Token);
+        await processes.StartBeaterAsync(Hold, Token);
 
         Assert.Equal(["forge-claim", .. Hold], Assert.Single(starts.Argvs));
     }
 
     [Fact]
-    public void AFailedStartIsThrownByTheBeaterAndAnsweredNullByTheKeeper()
+    public async Task AFailedStartIsThrownByTheBeaterAndAnsweredNullByTheKeeper()
     {
         var processes = new LandProcesses(_ => null, Ps, _ => throw new ProcessNotStarted("forge-claim: not found or not executable"));
         var io = new LandProcesses(_ => null, Ps, _ => throw new IOException("log"));
 
-        Assert.Throws<ProcessNotStarted>(() => processes.StartBeater(Hold, Token));
-        Assert.Throws<IOException>(() => io.StartBeater(Hold, Token));
-        Assert.Null(processes.StartKeeper(["land", "keep"], fromStep: false, Token));
-        Assert.Null(io.StartKeeper(["land", "keep"], fromStep: false, Token));
+        await Assert.ThrowsAsync<ProcessNotStarted>(() => processes.StartBeaterAsync(Hold, Token));
+        await Assert.ThrowsAsync<IOException>(() => io.StartBeaterAsync(Hold, Token));
+        Assert.Null(await processes.StartKeeperAsync(["land", "keep"], fromStep: false, Token));
+        Assert.Null(await io.StartKeeperAsync(["land", "keep"], fromStep: false, Token));
     }
 
     [Fact]
-    public void ACancellationDuringTheOwnerSearchStartsNothing()
+    public async Task ACancellationDuringTheOwnerSearchStartsNothing()
     {
         using var cancel = new CancellationTokenSource();
         var starts = new Starts();
@@ -107,8 +107,8 @@ public sealed class LandProcessesTests
             },
             starts.Start);
 
-        Assert.Throws<OperationCanceledException>(() => processes.StartBeater(Hold, cancel.Token));
-        Assert.Throws<OperationCanceledException>(() => processes.StartKeeper(["land", "keep"], fromStep: false, cancel.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processes.StartBeaterAsync(Hold, cancel.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => processes.StartKeeperAsync(["land", "keep"], fromStep: false, cancel.Token));
 
         Assert.Empty(starts.Argvs);
     }
