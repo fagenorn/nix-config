@@ -1,0 +1,57 @@
+"""The hold-reason lint of look-lint (issue 2272): an after-merge `human` or `evidence` criterion needs a reason."""
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from agent_tools.delivery import look_lint
+
+TIER = "fast"
+
+HEAD = "## Acceptance criteria\n\n"
+DEMO = "the lead confirms on eleven-m5 that the page shows X"
+ACCEPTED = {
+    "production": "- [ ] [human] the owner confirms on production that the page shows X — measured: the owner, on production",
+    "money": "- [ ] [evidence] the monthly bill stays flat after the change — measured: the invoice, command: lint",
+    "customer": "- [ ] [human] the customer who reported the fault confirms it is gone — measured: the customer, by reply",
+    "threshold": "- [ ] [evidence] the p95 latency is under 300 ms after a deploy — measured: the metric, command: lint",
+}
+REFUSED = {
+    "demo": f"- [ ] [human] {DEMO} — measured: the lead, on eleven-m5",
+    "internal tooling": "- [ ] [human] the owner confirms the console looks right — measured: the owner",
+    "host setting": "- [ ] [evidence] the host has the new setting — measured: the setting is present, command: lint",
+}
+
+
+def lint(line):
+    path = Path(tempfile.mkdtemp()) / "body.md"
+    path.write_text(HEAD + line + "\n", encoding="utf-8")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = look_lint.main(["--body-file", str(path)])
+    return code, json.loads(out.getvalue())
+
+
+class HoldReasonLintTest(unittest.TestCase):
+    def test_four_accepted_and_three_refused_shapes(self):
+        for name, line in ACCEPTED.items():
+            with self.subTest(accepted=name):
+                code, out = lint(line)
+                self.assertEqual((code, out["verdict"], out["refused"]), (0, "ok", []))
+        for name, line in REFUSED.items():
+            with self.subTest(refused=name):
+                code, out = lint(line)
+                self.assertEqual((code, out["verdict"]), (1, "refused"))
+                self.assertEqual(len(out["refused"]), 1)
+                found = out["refused"][0]
+                self.assertEqual((found["line"], found["text"], found["reason"]),
+                                 (3, line.split("] ", 2)[2], "no_hold_reason"))
+                for reason in ("production, money or a customer", "a number with a threshold"):
+                    self.assertIn(reason, found["detail"])
+        self.assertIn(DEMO, lint(REFUSED["demo"])[1]["refused"][0]["text"])
+
+
+if __name__ == "__main__":
+    unittest.main()

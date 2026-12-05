@@ -71,7 +71,7 @@ The owner's answer to a look, an `agent:look` marker by an OWNER or MEMBER namin
 The path globs, declared per area in `.github/look-files.json` on the integration branch, whose change a look approval covers (issue 1211); a pull request is judged by the set at its base commit, never its own. An area with none keeps one approval per head, except where a look carry carries it across merges of the integration branch (issue 1566); the look-files carry restricts the pull request's diff to every set's globs (issue 1597).
 
 **Look marker**:
-An acceptance criterion of kind human written exactly `- [ ] [human] before merge: <what the owner looks at> — measured: <who judges, where>`; it makes the issue need the owner's look at its pull request head before merge (issue 1138). Read only by `agent_tools.delivery.look_marker`. `look-lint` refuses a body with a criterion line that is a near miss of it (issue 1141). An ordinary `[human]` criterion or a hold in prose is not one.
+An acceptance criterion of kind human written exactly `- [ ] [human] before merge: <what the owner looks at> — measured: <who judges, where>`; it makes the issue need the owner's look at its pull request head before merge (issue 1138). Read only by `agent_tools.delivery.look_marker`. `look-lint` refuses a body with a criterion line that is a near miss of it (issue 1141), and one with a `[human]` or `[evidence]` criterion that names no production, money, customer or thresholded number as its reason to be held after merge (`no_hold_reason`, issue 2272, `agent_tools.delivery.hold_reasons`). An ordinary `[human]` criterion or a hold in prose is not one.
 
 **Outcome**:
 The one named result a step's grade produces; the only thing a transition reads.

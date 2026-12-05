@@ -4,17 +4,23 @@ Usage: `look-lint --body-file <path|->`; `-` reads the body from stdin.
 
 Prints exactly one JSON line on stdout and nothing on stderr:
 
-    {"command":"look-lint","verdict":"ok","marked":true,"covers":["<what>"],"malformed":[]}
-    {"command":"look-lint","verdict":"malformed","marked":false,"covers":[],"malformed":[{"line":3,"text":"<line>"}]}
+    {"command":"look-lint","verdict":"ok","marked":true,"covers":["<what>"],"malformed":[],"refused":[]}
+    {"command":"look-lint","verdict":"malformed","marked":false,"covers":[],"malformed":[{"line":3,"text":"<line>"}],"refused":[]}
+    {"command":"look-lint","verdict":"refused","marked":false,"covers":[],"malformed":[],"refused":[{"line":3,"text":"<criterion>","reason":"no_hold_reason","detail":"<why>"}]}
     {"command":"look-lint","verdict":"error","error":"usage","detail":"<reason>"}
 
-Exit 0 when the body has no near miss (`marked` says whether it carries a look marker), 1 when
-it has one or more (`malformed` lists each with its 1-based line number, even beside a valid
+Exit 0 when the body has no near miss and no refusal (`marked` says whether it carries a look marker), 1 when
+it has one or more (`malformed` lists each near miss with its 1-based line number, even beside a valid
 marker), 2 on a usage error: no arguments, an unknown argument, a path that cannot be opened,
 or bytes that are not UTF-8 (file or stdin). A near miss is a criterion-shaped line
 (an optional list bullet then bracket groups) outside code fences and inline code spans that is
 not a marker and says `before[\\s_-]*merg` after its bracket groups or beside a `[human]` group,
 any case (`look_marker.near_misses`); prose is never one.
+
+`refused` lists each `[human]` or `[evidence]` criterion that is no look marker and no near miss and names no
+allowed after-merge reason (production, money, a customer or a number with a threshold; issue 2272,
+`hold_reasons.refusals`), each with `line`, `text`, `reason` and `detail`. The verdict is `malformed` when
+there is a near miss, else `refused` when there is a refusal, else `ok`.
 
 This module reads no network, runs no subprocess and reads no environment.
 """
@@ -24,6 +30,7 @@ import sys
 from pathlib import Path
 from typing import Any, NoReturn
 
+from agent_tools.delivery import hold_reasons
 from agent_tools.delivery import look_marker as lm
 
 COMMAND = "look-lint"
@@ -66,16 +73,22 @@ def main(argv: list[str] | None = None) -> int:
         return USAGE
     look = lm.read_look(body)
     misses = lm.near_misses(body)
+    missed = {miss.line for miss in misses}
+    refused = [found for found in hold_reasons.refusals(body) if found.line not in missed]
     emit(
         {
             "command": COMMAND,
-            "verdict": "malformed" if misses else "ok",
+            "verdict": "malformed" if misses else "refused" if refused else "ok",
             "marked": look.marked,
             "covers": list(look.covers),
             "malformed": [{"line": miss.line, "text": miss.text} for miss in misses],
+            "refused": [
+                {"line": found.line, "text": found.text, "reason": found.reason, "detail": found.detail}
+                for found in refused
+            ],
         }
     )
-    return 1 if misses else 0
+    return 1 if misses or refused else 0
 
 
 if __name__ == "__main__":

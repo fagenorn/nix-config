@@ -31,7 +31,7 @@ def lint(body, argv=("--body-file", "-")):
 
 
 def verdict(name, marked, covers, malformed):
-    return {"command": "look-lint", "verdict": name, "marked": marked, "covers": covers, "malformed": malformed}
+    return {"command": "look-lint", "verdict": name, "marked": marked, "covers": covers, "malformed": malformed, "refused": []}
 
 
 class LookLintCommandTest(unittest.TestCase):
@@ -65,7 +65,7 @@ class LookLintCommandTest(unittest.TestCase):
 
     def test_ordinary_criteria_pass_unmarked(self):
         for text in (
-            "- [ ] [human] the owner likes the colours — measured: the owner, on the page",
+            "- [ ] [human] the customer likes the colours — measured: the customer, on the page",
             "- [ ] [code] CI is green before merge — measured: the CI run",
             "- [ ] [code] the cache lookup is warmed before merge — measured: CI",
         ):
