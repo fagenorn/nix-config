@@ -653,6 +653,47 @@ class GoalPictureBoxTest(unittest.TestCase):
         (text,) = goal_named(sent, "goal-text")
         self.assertEqual(text["value"], "")
 
+    def test_a_picture_refused_while_send_waits_stops_send_with_its_reason(self):
+        unreadable = {"type": "image/jpeg", "data": b64(support.JPEG), "unreadable": True}
+        cases = {
+            "over 2 MiB": ([{"drop": {"cls": "goal-box", "files": [{**self.BIG, "held": True}]}}],
+                           self.BIG_LINE, 0),
+            "unreadable": ([{"drop": {"cls": "goal-box", "files": [self.HELD, unreadable]}}],
+                           "That picture could not be read", 1),
+            "a ninth": ([{"drop": {"cls": "goal-box", "files": [self.HELD]}},
+                         {"drop": {"cls": "goal-box", "files": [self.PNG] * 8}}],
+                        "A goal has at most 8 pictures", 8),
+        }
+        for name, (arrange, reason, previews) in cases.items():
+            with self.subTest(name):
+                (snap,) = render([
+                    *self.OPENED, *arrange, {"click": "goal-send"},
+                    {"release_pictures": True}, {"snapshot": True},
+                ])
+                self.assertEqual(goals(snap), [])
+                self.assertEqual(goal_fail(snap), [reason])
+                self.assertIs(send_of(snap)["disabled"], False)
+                (text,) = goal_named(snap, "goal-text")
+                self.assertEqual(text["value"], "make it resumable")
+                self.assertEqual(len(goal_named(snap, "goal-picture")), previews)
+
+    def test_a_refusal_typed_over_while_send_waits_still_stops_send_with_its_reason(self):
+        (snap,) = render([
+            *self.OPENED,
+            {"drop": {"cls": "goal-box", "files": [{**self.BIG, "held": True}]}},
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"click": "goal-send"},
+            {"release_pictures": True},
+            {"input": {"cls": "goal-text", "value": "something else"}},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual(goals(snap), [])
+        self.assertEqual(goal_fail(snap), [self.BIG_LINE])
+        (text,) = goal_named(snap, "goal-text")
+        self.assertEqual(text["value"], "something else")
+        self.assertIs(send_of(snap)["disabled"], False)
+        self.assertEqual(len(goal_named(snap, "goal-picture")), 1)
+
     def test_send_sends_the_project_and_text_of_the_press_while_a_picture_converts(self):
         (snap,) = render([
             *self.OPENED,

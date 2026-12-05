@@ -5993,7 +5993,7 @@ function goalChars(text) {
 }
 // `pictures` are the goal's pictures as PNG blobs with their object URLs, kept across closing the box (#2245); `note` is the reason a picture was refused.
 // `landed` is every picture that landed in this draft, in landing order, and Remove never takes one out; `batch` counts the batches the owner added.
-const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0, pictures: [], landed: [], batch: 0, note: "", queue: Promise.resolve(), gen: 0 };
+const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0, pictures: [], landed: [], batch: 0, note: "", refusals: [], queue: Promise.resolve(), gen: 0 };
 const MAX_GOAL_PICTURES = 8;
 const MAX_GOAL_PICTURE_BYTES = 2 * 1024 * 1024;
 let goalUi = null;
@@ -6074,6 +6074,7 @@ function dropGoalPictures() {
   for (const picture of draft.pictures) URL.revokeObjectURL(picture.url);
   draft.pictures = [];
   draft.landed = [];
+  draft.refusals = [];
   showGoalPictures();
 }
 // A picture that is not a PNG is converted in the page; it is the PNG the console stores, so the size limit is checked on the result.
@@ -6120,6 +6121,7 @@ async function convertGoalPictures(images, gen, batch) {
   }
   if (note !== "") {
     draft.note = note;
+    draft.refusals.push(note);
     showGoalReason();
   }
 }
@@ -6132,7 +6134,13 @@ function addGoalPictures(files) {
   draft.batch += 1;
   const gen = draft.gen;
   const batch = draft.batch;
-  draft.queue = draft.queue.then(() => convertGoalPictures(images, gen, batch)).catch((error) => console.error(error));
+  draft.queue = draft.queue.then(() => convertGoalPictures(images, gen, batch)).catch((error) => {
+    console.error(error);
+    if (gen !== draft.gen) return;
+    draft.note = "That picture could not be read";
+    draft.refusals.push(draft.note);
+    showGoalReason();
+  });
   return draft.queue;
 }
 // The base64 of a blob's bytes, as a goal's `pictures` member carries it.
@@ -6165,6 +6173,7 @@ async function sendGoal() {
   const pressed = draft.pictures.slice();
   const lastBatch = draft.batch;
   const landedAt = draft.landed.length;
+  const refusedAt = draft.refusals.length;
   draft.phase = "sending";
   showGoalReason();
   if (goalUi !== null) goalUi.send.disabled = true;
@@ -6180,7 +6189,14 @@ async function sendGoal() {
   };
   const replaced = () => gen !== draft.gen && stopped("");
   if (replaced()) return;
-  const sent = pressed.concat(draft.landed.slice(landedAt).filter((picture) => picture.batch <= lastBatch));
+  // A picture refused since the press would leave the goal without it, so Send stops. Typing clears draft.note,
+  // so the reason is restored from draft.refusals, which typing never clears.
+  if (draft.refusals.length > refusedAt && stopped("")) {
+    draft.note = draft.refusals[refusedAt];
+    showGoalReason();
+    return;
+  }
+  const sent =pressed.concat(draft.landed.slice(landedAt).filter((picture) => picture.batch <= lastBatch));
   // Removing a preview after the press frees a slot for a later landing, so the Send can carry more than the box ever showed.
   if (sent.length > MAX_GOAL_PICTURES && stopped("a goal has at most " + MAX_GOAL_PICTURES + " pictures; previews removed while Send waited still counted, press Send again")) return;
   let reason = null;
