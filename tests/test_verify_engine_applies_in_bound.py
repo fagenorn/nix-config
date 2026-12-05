@@ -94,17 +94,20 @@ class AppliesInBoundVerdictTest(unittest.TestCase):
             self.verdict()
         self.assertEqual(raised.exception.kind, "run_unreadable")
 
-    def test_a_delivery_that_ended_before_applies_is_skipped(self):
-        stop = ("stop_reached", "preflight", 2 * HOUR, {"stop": "setup", "need": "owner-decision"})
+    def test_a_superseded_delivery_is_skipped(self):
+        stop = ("stop_reached", "preflight", 2 * HOUR, {"stop": "superseded", "need": "nothing"})
         delivery(self.root, "a", HOUR, [stop])
         delivery(self.root, "b", 2 * HOUR, [stored(2 * HOUR + 5 * MINUTE, "applies", 30.0)])
         code, report = self.verdict()
         self.assertEqual((code, report["run"]), (0, rid("b")))
 
-    def test_a_delivery_paused_by_a_retry_need_stop_is_not_stood_in_for_by_a_later_one(self):
-        for stop in ("quota-wait", "tool-denied", "stopped-by-request"):
+    def test_a_delivery_paused_by_a_continuable_stop_is_not_stood_in_for_by_a_later_one(self):
+        stops = (("quota-wait", "retry", "applies"), ("stopped-by-request", "retry", "applies"),
+                 ("tool-denied", "owner-decision", "applies"), ("setup", "owner-decision", "preflight"),
+                 ("procedure-moved", "owner-decision", "applies"))
+        for stop, need, step in stops:
             with self.subTest(stop):
-                paused = ("stop_reached", "applies", HOUR + 10 * MINUTE, {"stop": stop, "need": "retry"})
+                paused = ("stop_reached", step, HOUR + 10 * MINUTE, {"stop": stop, "need": need})
                 delivery(self.root, "a", HOUR, [paused])
                 delivery(self.root, "b", 2 * HOUR, [stored(2 * HOUR + 5 * MINUTE, "applies", 30.0)])
                 code, report = self.verdict()
@@ -144,7 +147,7 @@ class AppliesInBoundVerdictTest(unittest.TestCase):
     def test_a_delivery_with_no_setup_child_is_read_from_its_root(self):
         write_run(self.root, "a", HOUR, [entry(HOUR, step="start"),
                                          ("stop_reached", "start", 2 * HOUR,
-                                          {"stop": "tool-denied", "need": "owner-decision"})], "deliver")
+                                          {"stop": "superseded", "need": "nothing"})], "deliver")
         write_run(self.root, "b", 2 * HOUR, [entry(2 * HOUR, step="start")], "deliver")
         code, report = self.verdict()
         self.assertEqual((code, report["verdict"], report["run"], report["child"]),

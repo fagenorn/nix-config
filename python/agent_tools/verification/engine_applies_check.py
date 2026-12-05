@@ -18,10 +18,10 @@ no child) are read as the ledger reads them, and the first `result_stored` event
 `applies` or `no-longer-applies` within the bound is met (0), the same outcomes past it are `over_bound` (1),
 any other outcome (`out-of-bounds`, `no-reply`) is `not_answered` (1). With no such result, a delivery whose setup
 child (its root, with no child) ended before `applies` is skipped, the next candidate being judged: it ended when
-it holds a `run_done`, or its last `stop_reached` has a need other than `retry` and no `run_continued` or
-`run_reloaded` follows it. A delivery stopped by a retry-need stop (`quota-wait`, `tool-denied`,
-`stopped-by-request`) stays open, as does any other without such an end: it is `pending` (75), whatever a later
-delivery holds. No candidate is `not_yet` (75). The report is
+it holds a `run_done`, or its last `stop_reached` is `superseded` and no `run_continued` or `run_reloaded`
+follows it (the engine's open-run rule). A delivery stopped by any other stop (`quota-wait`, `tool-denied`,
+`stopped-by-request`, a `setup` stop awaiting an answer) stays open, as does any other without such an end: it
+is `pending` (75), whatever a later delivery holds. No candidate is `not_yet` (75). The report is
 `{"met", "verdict", "anchor", "run", "child", "outcome", "wall_seconds"}`. A runs root that cannot be listed, a
 run named at or after the anchor's second that does not read as a run, or an event line the ledger refuses in
 a judged delivery is exit 2 (`runs_unreadable`, `run_unreadable`), never a verdict, even when a later candidate
@@ -42,6 +42,7 @@ from agent_tools.verification import engine_run_evidence, verify_checks
 
 ANSWERS = ("applies", "no-longer-applies")
 RESUMES = ("run_continued", "run_reloaded")
+SUPERSEDED = "superseded"  # the stop the engine records when a newer delivery replaces the run
 
 
 def _report(anchor: datetime | None, **members) -> dict:
@@ -58,15 +59,16 @@ def _events(run_dir: Path) -> list[dict]:
 
 
 def _ended(events: list[dict]) -> bool:
-    """Whether a run's events end it: a `run_done`, or a last `stop_reached` that no `run_continued` or
-    `run_reloaded` follows and whose need is not `retry`. A retry-need stop (`quota-wait`, `tool-denied`,
-    `stopped-by-request`) leaves the run open for a continue to rewind into a new visit."""
+    """Whether a run's events end it, as the engine's open-run rule does (`engine_runs.open_runs`): a `run_done`,
+    or a last `stop_reached` named `superseded` that no `run_continued` or `run_reloaded` follows. Any other stop
+    (a retry-need `quota-wait` or `stopped-by-request`, an owner-decision `tool-denied` or `setup`) leaves the run
+    open for an answer or a continue to rewind into a new visit."""
     done = stopped = False
     for event in events:
         if event["event"] == "run_done":
             done = True
         elif event["event"] == "stop_reached":
-            stopped = event["need"] != "retry"
+            stopped = event["stop"] == SUPERSEDED
         elif event["event"] in RESUMES:
             stopped = False
     return done or stopped
