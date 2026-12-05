@@ -32,7 +32,9 @@ in, every member of `root`'s group and their descendants, so a root that has alr
 ended. Each gets SIGTERM and then SIGCONT, so a frozen process runs its handler. The grace is counted in polls, not
 seconds: `GRACE_POLLS` polls `POLL_SECONDS` apart, each walking the table again from every pid already known and
 adding any new one (a child reparented to init, one forked during the grace), which gets the same two signals. A walk
-that times out or fails is a poll that found nothing new. A first walk that finds nothing alive (a root already
+that times out or fails is a poll that found nothing new, except before the first signals: a root whose first
+`DISCOVERY_RETRIES` walks all fail is kept frozen and walked again (each retry a poll counted in the grace), so a root that dies
+on SIGTERM cannot leave a child nobody has named. A first walk that finds nothing alive (a root already
 reaped with no group member left) returns at once with no pid. The grace ends early once no known pid is alive. Every
 survivor of a last walk then gets SIGKILL. `END_SECONDS` is the worst case of one call (every walk at its bound, every
 poll slept); `end_tree` never reads it as a deadline, it is for callers that budget wall time. `end_group` is the
@@ -90,6 +92,7 @@ WALK_SECONDS = 1
 END_SECONDS = (GRACE_POLLS + 2) * WALK_SECONDS + GRACE_POLLS * POLL_SECONDS
 WAIT_SLACK_SECONDS = 3
 MAX_ROOTS = 64
+DISCOVERY_RETRIES = 2  # walks that may fail before the root is signalled unread, the root frozen meanwhile
 
 
 class Stopped(Exception):
@@ -286,6 +289,7 @@ class _Root:
         self.root = root
         self.known: set[int] = set()
         self.walks = 0
+        self.signalled = False
         self.done = threading.Event()
 
     def ended(self) -> tuple[int, ...]:
@@ -300,9 +304,13 @@ _poller: threading.Thread | None = None
 def _step(job: _Root, table: dict[int, tuple[int, int]] | None) -> bool:
     """Advance one root by one walk of the shared table; True when the root is done."""
     known = job.known
+    if table is None and not job.signalled and job.walks < DISCOVERY_RETRIES:
+        job.walks += 1  # the root stays frozen: signalled now, it could end and leave a detached child nobody names
+        return False
     fresh = set() if table is None else _tree(table, job.root, known) - known
     known.update(fresh)
-    first = job.walks == 0
+    first = not job.signalled
+    job.signalled = True
     job.walks += 1
     if first:
         if not known:  # nothing of the tree is left: a step that ended by itself without a trace

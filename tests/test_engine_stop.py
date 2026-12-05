@@ -466,6 +466,40 @@ GROUP_ROOT = (
     "    time.sleep(60)\n")
 
 
+class FailedFirstReadTest(unittest.TestCase):
+    ROOT = (
+        "import os,subprocess,sys,time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+        "                         start_new_session=True)\n"
+        "open(sys.argv[1], 'w').write(f'{os.getpid()} {child.pid}')\n"
+        "time.sleep(60)\n")
+
+    def test_a_first_read_that_fails_keeps_the_root_frozen_until_a_read_finds_its_detached_child(self):
+        """A root that dies on SIGTERM leaves a child in a session of its own that only the table, read before, names."""
+        real = engine_stop._walk
+        reads: list[int] = []
+
+        def walk():
+            reads.append(1)
+            return None if len(reads) == 1 else real()
+
+        with tempfile.TemporaryDirectory() as name:
+            pidfile = Path(name) / "pids"
+            root = subprocess.Popen([sys.executable, "-c", self.ROOT, str(pidfile)],
+                                    start_new_session=True, stdin=subprocess.DEVNULL)
+            self.addCleanup(root.wait)
+            self.addCleanup(reap_from, pidfile)
+            self.addCleanup(reap, root.pid)
+            until(self, lambda: pid_in(pidfile), 10)
+            root_pid, child_pid = (int(word) for word in pidfile.read_text().split())
+            with mock.patch.object(engine_stop, "_walk", side_effect=walk):
+                ended = engine_stop.end_tree(root_pid)
+            self.assertGreaterEqual(len(reads), 2)
+            self.assertLessEqual({root_pid, child_pid}, set(ended))
+            root.wait(10)
+            gone(self, child_pid)
+
+
 class UnreadTableTest(unittest.TestCase):
     def tree(self, mode: str) -> tuple[subprocess.Popen, int]:
         """A root in a group of its own and a member of that group that traps SIGTERM; the root stays or exits."""
