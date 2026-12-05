@@ -8,6 +8,7 @@ import re
 import stat
 import tempfile
 import unittest
+from unittest import mock
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -31,10 +32,17 @@ class ParseTest(unittest.TestCase):
     def test_a_goal_body_is_a_project_and_a_text(self):
         self.assertEqual(
             sprints.parse_goal(b'{"project_id": "owner/p00", "goal": "make the importer resumable"}'),
-            ("owner/p00", "make the importer resumable"))
+            ("owner/p00", "make the importer resumable", ()))
         self.assertEqual(sprints.parse_goal(b'{"project_id": "owner/p00", "goal": ""}'),
-                         ("owner/p00", ""))
+                         ("owner/p00", "", ()))
+        self.assertEqual(
+            sprints.parse_goal(b'{"project_id": "owner/p00", "goal": "g", "pictures": ["AAEC", "/w=="]}'),
+            ("owner/p00", "g", (b"\x00\x01\x02", b"\xff")))
         for body in (b"not json", b"[1]", b'{"project_id": "owner/p00"}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": "AAEC"}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": [1]}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": ["AA EC"]}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": ["AAE"]}',
                      b'{"project_id": "owner/p00", "goal": "g", "x": 1}',
                      b'{"project_id": "", "goal": "g"}',
                      b'{"project_id": 1, "goal": "g"}',
@@ -45,6 +53,16 @@ class ParseTest(unittest.TestCase):
             with self.subTest(body=body[:40]):
                 with self.assertRaises(ValueError):
                     sprints.parse_goal(body)
+
+    def test_a_goal_body_is_parsed_once_and_decodes_no_picture_beyond_the_limit_plus_one(self):
+        body = json.dumps({"project_id": "owner/p00", "goal": "g",
+                           "pictures": ["AAEC"] * (sprints.MAX_PICTURES + 4)}).encode()
+        with mock.patch.object(sprints, "_decoded", wraps=sprints._decoded) as parsed, \
+                mock.patch.object(sprints.base64, "b64decode", wraps=sprints.base64.b64decode) as decoded:
+            _, _, pictures = sprints.parse_goal(body)
+        self.assertEqual(parsed.call_count, 1)
+        self.assertEqual(decoded.call_count, sprints.MAX_PICTURES + 1)
+        self.assertEqual(len(pictures), sprints.MAX_PICTURES + 1)
 
     def test_a_withdraw_body_names_one_sprint_id(self):
         self.assertEqual(
