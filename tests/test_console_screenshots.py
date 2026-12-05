@@ -27,8 +27,22 @@ from agent_tools.console import account_add, answer, approve, event_log, picture
 from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
+from .console_screenshot_controls import OPEN_SPRINT_FOLDS
 from .test_console_screenshot_clock import chromium_or_skip
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+
+
+# What each running sprint of the desk-rows state reads: (turn, label, sentence). Three of them read as moving, so only
+# a per-title check tells them apart (#1806).
+DESK_READINGS: dict[str, tuple[str, str, str]] = {
+    "Add resumable uploads.": ("owner", "waits on you", "waiting for you: the manager failed to start"),
+    "Fix the settings page": ("lead", "waits on the lead", "merge refused: the checks failed on the pull request"),
+    "Keep the importer fast": ("moving", "moving on its own", "Working on 1 issue."),
+    "Retire the old exporter": ("moving", "moving on its own", "waiting its turn to merge, position 1"),
+    "Try a new cache": ("moving", "may be stuck", "last seen working on 1 issue."),
+    "Speed up the nightly build": ("paused", "paused", "paused: the lead freed its account for a release"),
+    "Tidy the release notes": ("paused", "paused until", "waiting until"),
+}
 
 
 def fixture_paths(fixture):
@@ -1068,8 +1082,8 @@ def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_sixty_seven_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 67)
+    def test_the_set_is_sixty_eight_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 68)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1232,6 +1246,16 @@ class ScreenshotFixtureTest(unittest.TestCase):
                             self.assertLess(order.index(selector), order.index("shot"))
                         else:
                             self.assertNotIn(selector, page.waits)
+
+    def test_the_desk_spend_shot_opens_every_sprint_fold_so_the_running_sprints_figure_shows(self) -> None:
+        for state, opens in (("desk-spend", True), ("finished-list", False)):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser(set())
+                evaluated = []
+                evaluate = page.evaluate
+                page.evaluate = lambda expression, arg=None: (evaluated.append(expression), evaluate(expression, arg))[1]
+                shots._shoot(browser, "http://console.test/", state, 1440, Path(tmp))
+                self.assertEqual(OPEN_SPRINT_FOLDS in evaluated, opens)
 
     def test_the_live_fault_withdraw_is_not_jargon(self) -> None:
         self.assertIn("button.live-fault-withdraw", shots.JARGON_COUNT)
@@ -2790,13 +2814,14 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 ended = [s for s in sprints if s["ended_at"] is not None]
                 self.assertEqual(launches, [])
                 for sprint in running:
-                    if state == "failed-start":
+                    if state == "failed-start" or (state == "desk-rows" and sprint["manager_state"] == "failed"):
                         continue
                     self.assertEqual(sprint["manager_state"], "started", sprint["title"])
                     self.assertIsNone(sprint["manager_text"], sprint["title"])
                     self.assertIsNone(re.search(r"#\d", sprint["now_text"]), sprint["title"])
                     self.assertNotEqual(sprint["now_text"], sprint["title"])
-                    self.assertNotEqual(sprint["now_text"], sprint["status"])
+                    if sprint["turn"] != "lead":  # a refused merge's sentence is its status, by design
+                        self.assertNotEqual(sprint["now_text"], sprint["status"])
                     self.assertEqual(
                         [m for m in sprint["messages"]
                          if m["kind"] == "approved" and m["state"] == "picked_up"], [])
@@ -2859,6 +2884,14 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         [c["text"] for c in running[0]["checks"]],
                         ["Your check: Do the before and after pictures read well?"])
                     self.assertEqual(view["statement"]["inbox_items"], 1)
+                elif state == "desk-rows":
+                    self.assertEqual({s["title"]: (s["turn"], s["turn_text"], s["now_text"]) for s in running},
+                                     DESK_READINGS)
+                    self.assertEqual([s["title"] for s in running if s["turn_until"]], ["Tidy the release notes"])
+                    by_id = {s["sprint_id"]: s for s in running}
+                    self.assertEqual(sorted(view["turns"]["order"]), sorted(by_id))
+                    self.assertEqual([by_id[i]["turn"] for i in view["turns"]["order"]],
+                                     ["owner", "lead", "moving", "moving", "moving", "paused", "paused"])
                 elif state == "nothing-running":
                     self.assertEqual(running, [])
                 elif state == "failed-start":
@@ -3644,12 +3677,16 @@ class ScreenshotStyleTest(unittest.TestCase):
         self.assertEqual(self.styled(faint, [row("4.5", selector=".f", pseudo="::placeholder")]),
                          ("c: .f::placeholder contrast is 1.94",))
 
+    def page_style(self):
+        """The text of the console page's own style block."""
+        text = (Path(shots.__file__).resolve().parents[1]
+                / "python/agent_tools/console/page.html").read_text(encoding="utf-8")
+        return re.search(r"(?s)<style>(.*?)</style>", text).group(1)
+
     def on_the_page(self, body, names, *, width=1440, change=(), extra="", mutation=None):
         """The misses of the table's rows `names` on `body` under the page's own style block, with
         each `(old, new)` of `change` replaced in it and `extra` rules after it."""
-        text = (Path(shots.__file__).resolve().parents[1]
-                / "python/agent_tools/console/page.html").read_text(encoding="utf-8")
-        style = re.search(r"(?s)<style>(.*?)</style>", text).group(1)
+        style = self.page_style()
         for old, new in change:
             self.assertIn(old, style)
             style = style.replace(old, new)
@@ -3657,6 +3694,21 @@ class ScreenshotStyleTest(unittest.TestCase):
         self.assertEqual([row.name for row in rows], list(names))
         return self.styled(f"<style>{style}\n{extra}</style>{body}", rows, width=width,
                            mutation=mutation)
+
+    def test_the_checks_list_keeps_its_inset_inside_the_sprint_fold(self) -> None:
+        body = ('<div id="projects"><ul class="sprint-blocks"><li class="sprint">'
+                '<details class="sprint-detail" open><summary>s</summary>'
+                '<ul class="sprint-checks"><li><button class="sprint-check">c</button></li></ul>'
+                '<ul class="other"><li>o</li></ul></details></li></ul></div>')
+        rows = [style_row(name, selector=selector, prop=prop, value=value,
+                          broken=f"{selector} {{ {prop}: 9px !important }}")
+                for name, selector, prop, value in (
+                    ("checks-margin-top", ".sprint-checks", "margin-top", "0px"),
+                    ("checks-padding-left", ".sprint-checks", "padding-left", "28px"),
+                    ("other-margin-top", ".sprint-detail ul.other", "margin-top", "2px"),
+                    ("other-padding-left", ".sprint-detail ul.other", "padding-left", "16px"))]
+        self.assertEqual(self.styled(f"<style>{self.page_style()}</style>{body}", rows), ())
+        self.assertEqual(self.on_the_page(body, ["check-line-list-padding"]), ())
 
     def test_the_gallery_pair_is_read_at_both_widths_between_the_two_it_is_shot_at(self) -> None:
         body = ('<div class="pics"><div class="pic-pair"><div class="pic">a</div>'
