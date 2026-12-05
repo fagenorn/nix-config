@@ -47,7 +47,8 @@ Standing answer. The answer of the root run's last answered `run_continued` stan
 `standing_answer` derives it from the root ledger on each launch and never caches it, and `answer_section` is the
 paragraph `engine_shell` appends to the brief of every agent step the run, or a child run of it, launches while it stands.
 When the root run reaches its next `stop_reached` or `run_done` and no step of it, or of a child run its `call` events named,
-entered with `answered`, `record_unread` appends `answer_unread {stop, at}` just before it (so the stop stays the last
+entered with `answered` (in a child run a `call` event names, only one at or after the answered continue's `at`, so a
+carried child's earlier answered spawn is no read of this answer), `record_unread` appends `answer_unread {stop, at}` just before it (so the stop stays the last
 event) and `engine_shell` ends the result line's detail with `unread_sentence`.
 
 A procedure that declares no ledger input replays on its `run.json` inputs alone.
@@ -198,15 +199,17 @@ def with_standing(run_dir: Path, template: str, prompt: str) -> tuple[str, bool]
     return prompt + answer_section(standing), True  # after the fill: the owner's text is never a placeholder
 
 
-def _answered_since(ledger: Sequence[Mapping], seen: set[str]) -> bool:
-    """Whether a `process_started` of `ledger` carries `answered`, or one of the runs its `call` events name does."""
+def _answered_since(ledger: Sequence[Mapping], seen: set[str], since_at: str) -> bool:
+    """Whether a `process_started` of `ledger` carries `answered` and is at or after `since_at` (the answered
+    continue's `at`), or one of the runs its `call` events name has one: a carried child's earlier answered
+    spawns are not a read of this answer."""
     for event in ledger:
-        if event["event"] == "process_started" and event.get("answered"):
+        if event["event"] == "process_started" and event.get("answered") and event["at"] >= since_at:
             return True
         if event["event"] == "call" and event["child"] not in seen:
             seen.add(event["child"])
             child = engine_ledger.runs_root() / event["child"]
-            if _answered_since(engine_ledger.replay(child / "events.jsonl"), seen):
+            if _answered_since(engine_ledger.replay(child / "events.jsonl"), seen, since_at):
                 return True
     return False
 
@@ -222,7 +225,7 @@ def record_unread(run_dir: Path) -> str | None:
         return None
     ledger = engine_ledger.replay(run_dir / "events.jsonl")
     since = max(i for i, event in enumerate(ledger) if event["event"] == "run_continued" and "answer" in event)
-    if _answered_since(ledger[since + 1:], {run_dir.name}):
+    if _answered_since(ledger[since + 1:], {run_dir.name}, ledger[since]["at"]):
         return None
     if recorded := [e for e in ledger[since + 1:] if e["event"] == "answer_unread"]:
         return recorded[-1]["stop"]  # a killed walk recorded it already: the same answer is named once

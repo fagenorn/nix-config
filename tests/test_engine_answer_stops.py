@@ -22,7 +22,7 @@ from agent_tools.delivery.engine_commands import CommandTable
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import FINDING, Scenario
+from tests.engine_stubbed_scenario import CLEAN_REREVIEW, FINDING, Scenario, committing
 from tests.engine_stubbed_world import CLEAN_LITE, IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver import EngineProject
@@ -145,22 +145,45 @@ class AnswerStopsTest(Scenario):
         sets_body = lambda argv: any(word.startswith("body") or word in ("--body", "--body-file", "--input") for word in argv)
         return [a for a in named if a[-2:] == ["api", endpoint]], [a for a in named if sets_body(a)]
 
-    def test_an_answer_at_the_task_stop_reaches_the_reentered_brief_and_leaves_the_issue_body(self):
+    def at_direct_fix(self):
+        """A run whose answer at the `task` stop led to the `direct-fix` stop of its `direct` child."""
         run = self.stubbed(replies={"implement#1": BLOCKED, "implement#3": OTHER, "implement": IMPLEMENTED, "lite-review": FINDINGS})
         self.stopped(run, run.deliver(), "task", "owner-decision")
         answer = Path(run.tmp) / "answer.txt"
         answer.write_text(ANSWER, encoding="utf-8")
 
         self.stopped(run, run.deliver(answer=answer), "direct-fix", "owner-decision")
+        return run
+
+    @staticmethod
+    def directs(run) -> list[Path]:
+        return [child for child in run.children(run.runs()[0])
+                if json.loads((child / "run.json").read_text(encoding="utf-8"))["procedure"] == "direct"]
+
+    @staticmethod
+    def first_continued(run, child: Path) -> str:
+        """The step of the first `run_continued` of `child` after its first `direct-fix` stop (the child the answered
+        continue built is the last of `directs`; the one before it stopped at `task`)."""
+        events = run.events(child)
+        stop = min(i for i, e in enumerate(events) if e["event"] == "stop_reached" and e["stop"] == "direct-fix")
+        return next(e for e in events[stop:] if e["event"] == "run_continued")["step"]
+
+    def test_an_answer_at_the_task_stop_reaches_the_reentered_brief_and_leaves_the_issue_body(self):
+        run = self.at_direct_fix()
+        built = self.directs(run)
         run.answer("lite-review", CLEAN_LITE)
+        run.answer("lite-fix", committing("fixture/farewell.py", "FAREWELL = 1\n"))
+        run.answer("lite-rereview", CLEAN_REREVIEW)
         done = run.deliver()
 
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.directs(run), built)  # the continue went on in the same child run
+        self.assertEqual(self.first_continued(run, built[-1]), "lite-fix")  # its unchanged preflight read was passed over
         implement, review = self.prompts(run, "implement"), self.prompts(run, "lite-review")
         self.assertNotIn(ANSWER.strip(), implement[0])
         self.assertIn(ANSWER.strip(), implement[1])
         self.assertIn(ANSWER.strip(), review[0])
-        self.assertNotIn(ANSWER.strip(), review[-1])
+        self.assertNotIn("BEGIN OWNER ANSWER", self.prompts(run, "lite-fix")[-1])  # the standing answer ended at the stop
         reads, edits = self.issue_calls(run)
         self.assertTrue(reads)  # the log holds the engine's own reads of the issue, so an edit would show beside them
         self.assertEqual(edits, [])
@@ -171,6 +194,16 @@ class AnswerStopsTest(Scenario):
         self.assertEqual(len([e for e in spawned if e.get("answered")]), 1)  # the answered brief's first spawn only
         self.assertEqual([e for child in run.children(run.runs()[0]) for e in run.events(child)
                           if e["event"] == "step_entered" and "answered" in e], [])
+
+    def test_a_carried_direct_child_whose_preflight_reads_differently_is_rewound_to_preflight(self):
+        run = self.at_direct_fix()
+        built = self.directs(run)
+        run.post_comment("The owner adds a note after the stop.")  # the issue's own text stays: an edit would supersede the run
+
+        run.deliver()
+
+        self.assertEqual(self.directs(run), built)
+        self.assertEqual(self.first_continued(run, built[-1]), "preflight")
 
     def test_an_answer_given_at_a_continue_that_stops_procedure_moved_is_reported_unrecorded(self):
         run = self.stubbed(lock_release_fails=True)

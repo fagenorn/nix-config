@@ -167,6 +167,9 @@ A standing answer (`engine_rounds.standing_answer`) is appended (`answer_section
 to the brief of every agent step the run or a child run launches until the root's next stop or done, and the step's first spawn
 records `answered: true` on its `process_started`; a root run that ends with none read appends `answer_unread` once just before
 the stop or `run_done` (`record_unread`) and ends the result line's detail with a sentence naming the stop.
+A continue from a stop reached through a call whose one child stopped at an `again` stop at its recorded head carries that
+child (`engine_carry`): the `run_continued` has `carry` and the call adopts the child instead of building a new one; at
+such a stop an unchanged `read` is passed over to its `again` step, a changed one rewinds to the earliest stale step.
 
 A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets one
 `stop_reached` named `superseded` (need `nothing`) at its last entered step (`deliver` when it entered none) and one
@@ -212,7 +215,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from agent_tools.delivery import (
-    brief_evidence, cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
+    brief_evidence, cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
     engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
     engine_session, engine_slots, engine_stop, engine_strays, engine_migrate, host_admission, procedure_terms,
     rule_reader, session_spend, stacked_branch,
@@ -728,11 +731,16 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
         if point is None:
             end_waits()
             return  # the pending action was never entered, so nothing is rewound
+    if (isinstance(action, engine_core.Stop) and point.stale and engine_core.again(procedure, inputs, events) is not None
+            and same_read(point.stale)):
+        point = engine_core.again(procedure, inputs, events)  # an unchanged read leaves the stop's `again` step to re-enter
     event = {"event": "run_continued", "at": _now(), "step": point.step}
     if point.visit is not None:
         event["visit"] = point.visit
     if answer is not None:
         event["answer"] = answer
+    if (carry := engine_carry.carried_child(run_dir, ledger, procedure, read_head)) is not None:
+        event["carry"] = carry
     engine_ledger.append_event(run_dir, event)
 
 
@@ -864,7 +872,8 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
             return _stop(run_dir, step, action.name, action.need,
                          f"The {name} procedure stopped at step {step} with "
                          f"{action.name}, which needs {action.need}."
-                         + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look)
+                         + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look,
+                         engine_carry.stop_head(run_dir, procedure, action.name, read_head))
         _refuse_when_ending(run_dir, action.step)
         if (now := installed_fingerprint()) != scope.installed:
             return _engine_updated(run_dir, action.step, scope, now)
@@ -981,7 +990,7 @@ def _dropped_sentence(run_dir: Path, stop_name: str) -> str:
 
 def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
                 requested: bool, named: list[dict] | None = None,
-                look: dict | None = None) -> tuple[int, dict]:
+                look: dict | None = None, head: str | None = None) -> tuple[int, dict]:
     """Record the stop, the caller holding the publication lock; `requested` says a request ended it.
 
     A request pending for this run is honored in place of `name`, so a request accepted late is
@@ -994,7 +1003,8 @@ def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
     engine_ledger.append_event(run_dir, {"event": "stop_reached", "at": _now(), "step": step,
                                          "stop": name, "need": need,
                                          **({"named": named} if named and not requested else {}),
-                                         **({"look": look} if look is not None and not requested else {})})
+                                         **({"look": look} if look is not None and not requested else {}),
+                                         **({"head": head} if head and not requested else {})})
     if requested:
         engine_stop.clear(run_dir)
     return EXIT_STOP, {"detail": detail, "end": name, "need": need, "run": run_dir.name,
@@ -1003,11 +1013,11 @@ def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
 
 def _stop(run_dir: Path, step: str, name: str, need: str, detail: str,
           stop: Callable[[], bool], named: list[dict] | None = None,
-          look: dict | None = None) -> tuple[int, dict]:
+          look: dict | None = None, head: str | None = None) -> tuple[int, dict]:
     """The stop that ends the run; recording and the request's removal are one step under the
     publication lock, so no request is published between and a pending one wins."""
     with engine_stop.publication(run_dir):
-        return _record_stop(run_dir, step, name, need, detail, stop(), named, look)
+        return _record_stop(run_dir, step, name, need, detail, stop(), named, look, head)
 
 
 def _stopped(run_dir: Path, step: str) -> tuple[int, dict]:
@@ -1234,30 +1244,40 @@ def _owed_at_entry(run_dir: Path, run: dict, action: engine_core.RunCall) -> boo
     return isinstance(pending, engine_core.RunCall) and pending.recheck
 
 
+def _reenter_child(run_dir: Path, table: CommandTable, run: dict, child_dir: Path, held: list[int]) -> None:
+    """Take the run lock of a child run that exists, migrate its procedure copy and record where it re-enters."""
+    creation = _lock_creation(run["issue"])
+    try:
+        held.append(_take_run_lock(child_dir, _now()))
+    finally:
+        os.close(creation)
+    migration = engine_migrate.migrate(child_dir, run_dir / "procedure", table)
+    if isinstance(migration, engine_migrate.Moved):
+        _end_family(child_dir)  # its interrupted session stops before the stop reaches the owner
+        raise engine_session.EngineStop(procedure_terms.PROCEDURE_MOVED, procedure_terms.PROCEDURE_MOVED_NEED,
+                                        _moved_detail(child_dir, migration))
+    _continue(child_dir, table, engine_ledger.read_run(child_dir)["inputs"])
+
+
 def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
            action: engine_core.RunCall, item: object, index: int, count: int,
            scope: _Scope) -> dict:
     """Walk the child run for one item (the one its `call` event names, else a new one) and keep its end."""
     held: list[int] = []
-    named = engine_resume.named_children(engine_ledger.replay(run_dir / "events.jsonl"),
-                                         action.step, action.visit).get(index)
+    ledger = engine_ledger.replay(run_dir / "events.jsonl")
+    named = engine_resume.named_children(ledger, action.step, action.visit).get(index)
+    adopted = engine_carry.carried(ledger, action.step) if named is None and index == 0 and action.items is None else None
     try:
-        if named is not None:
-            child_dir = engine_ledger.runs_root() / named
-            end = engine_resume.ended(child_dir)
+        if named is not None or adopted is not None:
+            child_dir = engine_ledger.runs_root() / (named or adopted)
+            end = engine_resume.ended(child_dir) if named is not None else None
             if end is not None:
                 return {"end": end, "item": item, "run": named}
-            creation = _lock_creation(run["issue"])
-            try:
-                held.append(_take_run_lock(child_dir, _now()))
-            finally:
-                os.close(creation)
-            migration = engine_migrate.migrate(child_dir, run_dir / "procedure", table)
-            if isinstance(migration, engine_migrate.Moved):
-                _end_family(child_dir)  # its interrupted session stops before the stop reaches the owner
-                raise engine_session.EngineStop(procedure_terms.PROCEDURE_MOVED, procedure_terms.PROCEDURE_MOVED_NEED,
-                                                _moved_detail(child_dir, migration))
-            _continue(child_dir, table, engine_ledger.read_run(child_dir)["inputs"])
+            _reenter_child(run_dir, table, run, child_dir, held)
+            if adopted is not None:  # named only now: a kill before this leaves the carry in force, none after it
+                engine_ledger.append_event(run_dir, {
+                    "event": "call", "at": _now(), "step": action.step, "visit": action.visit,
+                    "child": adopted, "index": 0, "items": count})
         else:
             child = _load(run_dir / "procedure" / f"{action.procedure}.json")
             inputs = {name: item if name == "item" and action.items is not None
