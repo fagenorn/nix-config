@@ -184,6 +184,24 @@ class EndTest(Base):
         self.assertEqual(self.mutations(), [OK_REMOVE, OA_REMOVE])
 
 
+    def test_end_gives_the_label_back_to_a_prompt_posted_after_its_listing(self):
+        # OA-01: end lists one live marker, another post lands and labels, then end removes the label.
+        self.store(comment(30, marker_body("conflict")))
+        real, seen = fm.list_markers, [0]
+
+        def listing(*args, **kwargs):
+            result = real(*args, **kwargs)
+            seen[0] += 1
+            if seen[0] == 1:
+                run(*action("post", "needs-label", "--holder", "h2/b2", "--items-file", self.items(["label it"])))
+            return result
+        with mock.patch.object(fm, "list_markers", listing):
+            code, out = run(*action("end", "conflict"))
+        self.assertEqual((code, out["ended"]), (0, [30]))
+        self.assertEqual(self.mutations()[-3:], [OA_REMOVE, OA_ENSURE, OA_ADD])
+        self.assertEqual(self.live(), [40])
+
+
 class StatusTest(Base):
     def test_status_without_replies_is_open_and_without_marker_is_none(self):
         self.store(comment(30, marker_body()), comment(31, "do X", "NONE", "stranger"))
@@ -717,6 +735,6 @@ class PromptFixtureTest(unittest.TestCase):
             self.assertEqual(foa.tick_body(case["body"], case["choices"]), case["ticked"])
 
     def check_round(self, case):
-        markers = [marker_of(fields, "") for fields in case["markers"]]
-        # the formula `_post_decision` posts under: one above the highest round ever posted
-        self.assertEqual(1 + max((foa._round(m) for m in markers), default=0), case["next"])
+        # the fixture lists the fields of decision markers; next_round is what `_post_decision` posts under
+        markers = [marker_of({**fields, "reason": "decision"}, "") for fields in case["markers"]]
+        self.assertEqual(foa.next_round(markers), case["next"])
