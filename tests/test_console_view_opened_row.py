@@ -25,7 +25,31 @@ def shown(**changes):
     return entry(line(sprint, R + MIN, issue_titles={sprint.project_id: TITLES}))
 
 
+def shown_with(issues, finished, titles):
+    sprint = reported(started(A), R, issues=issues)
+    sprint = dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, finished=finished))
+    return entry(line(sprint, R + MIN, issue_titles={sprint.project_id: titles}))
+
+
 class ViewOpenedRowTest(unittest.TestCase):
+    def test_a_one_task_sprint_reads_one_task_done_and_shows_only_its_group(self):
+        got = shown_with(issues=((104, "landed"),), finished=(104,), titles={104: "Count the parts sent"})
+        self.assertEqual(got["done_text"], "1 of 1 task done")
+        self.assertEqual(got["report_groups"], [
+            {"group": "landed", "text": "Done", "issues": [
+                {"issue": 104, "title": "Count the parts sent", "url": "https://github.com/p00/issues/104"}]}])
+        self.assertEqual(got["finished_text"], "Just finished: “Count the parts sent”")
+        self.assertIsNone(got["next_text"])
+
+    def test_an_untitled_task_keeps_its_place_in_its_group(self):
+        got = shown_with(issues=((104, "landed"), (105, "held"), (106, "held")), finished=(104,),
+                         titles={104: "Count the parts sent", 105: "Follow up on #7"})
+        self.assertEqual(got["done_text"], "1 of 3 tasks done")
+        self.assertEqual([g["group"] for g in got["report_groups"]], ["landed", "held"])
+        self.assertEqual(got["report_groups"][1]["issues"], [
+            {"issue": 105, "title": None, "url": "https://github.com/p00/issues/105"},
+            {"issue": 106, "title": None, "url": "https://github.com/p00/issues/106"}])
+
     def test_a_reported_sprint_carries_its_opened_row_parts(self):
         got = shown(faults=(FAULT,))
         self.assertEqual(got["finished_text"], "Just finished: “Count the parts sent”")
