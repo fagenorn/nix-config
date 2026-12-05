@@ -65,7 +65,7 @@ class DirectFixAnswerTest(OutlineScenario):
 
         continued = self.continued_after(run.events(root), count)
         self.assertEqual(continued[0]["answer"], ANSWER)
-        self.assertEqual(continued[0]["carry"], {"step": "build", "child": builds[0].name})
+        self.assertEqual(continued[0]["carry"], {"step": "build", "child": builds[0].name, "seen": child_count})
         self.assertEqual(self.named(run, "outline-build"), builds)
         after = run.events(builds[0])[child_count:]
         first = next(e for e in after if e["event"] == "step_entered")
@@ -88,6 +88,26 @@ class DirectFixAnswerTest(OutlineScenario):
         self.assertEqual(len(made), 2)
         self.assertIn("prove", self.entered(run, made[1]))
 
+    def test_a_branch_moved_after_the_carrying_continue_is_not_adopted_by_the_retry(self):
+        run, builds, count = self.stopped_at_direct_fix()
+        root = run.runs()[0]
+        child_count = len(run.events(builds[0]))
+        stopped_head = run.world.git(run.worktree_path, "rev-parse", "HEAD").strip()
+        run.deliver(plan=None, answer=self.answer_file(run))
+        self.truncate(root, count, lambda e: e["event"] == "step_entered" and e["step"] == "build")
+        self.truncate(builds[0], child_count, lambda e: e["event"] == "run_continued")
+        run.world.git(run.worktree_path, "reset", "--quiet", "--hard", stopped_head)
+        run.world.git(run.worktree_path, "commit", "--quiet", "--allow-empty", "-m", "moved")  # then the branch moves
+        cut_at = len(run.events(root))
+
+        run.deliver(plan=None)
+
+        calls = [e for e in run.events(root)[cut_at:] if e["event"] == "call" and e["step"] == "build"]
+        made = self.named(run, "outline-build")
+        self.assertEqual(len(made), 2)
+        self.assertEqual(calls[0]["child"], made[1].name)
+        self.assertIn("prove", self.entered(run, made[1]))
+
     def test_a_plain_continue_from_direct_fix_at_the_same_head_reenters_the_fix(self):
         run, builds, count = self.stopped_at_direct_fix()
         child_count = len(run.events(builds[0]))
@@ -95,7 +115,7 @@ class DirectFixAnswerTest(OutlineScenario):
         run.deliver(plan=None)
 
         continued = self.continued_after(run.events(run.runs()[0]), count)
-        self.assertEqual(continued[0]["carry"], {"step": "build", "child": builds[0].name})
+        self.assertEqual(continued[0]["carry"], {"step": "build", "child": builds[0].name, "seen": child_count})
         self.assertEqual(self.named(run, "outline-build"), builds)
         after = [e for e in run.events(builds[0])[child_count:] if e["event"] == "step_entered"]
         self.assertEqual((after[0]["step"], after[0]["visit"]), ("lite-fix", 2))
@@ -104,9 +124,11 @@ class DirectFixAnswerTest(OutlineScenario):
         run, builds, count = self.stopped_at_direct_fix()
         root = run.runs()[0]
         child_count = len(run.events(builds[0]))
+        stopped_head = run.world.git(run.worktree_path, "rev-parse", "HEAD").strip()
         run.deliver(plan=None, answer=self.answer_file(run))
         self.truncate(root, count, lambda e: e["event"] == "step_entered" and e["step"] == "build")
         self.truncate(builds[0], child_count, lambda e: e["event"] == "run_continued")
+        run.world.git(run.worktree_path, "reset", "--quiet", "--hard", stopped_head)  # the kill left the branch as it was
         cut_at = len(run.events(root))
 
         run.deliver(plan=None)

@@ -583,8 +583,10 @@ class CheckListsTest(unittest.TestCase):
             with (d / "engine_graders.py").open("a", encoding="utf-8") as handle:
                 handle.write(grader_code)
             grow(d / "engine_core.py", 601)
-            total = sum(size_caps.physical_lines(p) for p in size_caps.engine_modules(d))
             ledger = d / "engine_ledger.py"
+            held = ledger.read_text(encoding="utf-8")  # the ledger's prose makes room, so the shipped count never matters
+            ledger.write_text('"""The ledger."""\n' + held[held.index('"""', 3) + 3:].lstrip("\n"), encoding="utf-8")
+            total = sum(size_caps.physical_lines(p) for p in size_caps.engine_modules(d))
             grow(ledger, size_caps.physical_lines(ledger) + 12001 - total)
             write_json(d / "procedures", "chain", chain(61))
             review = d / "procedures" / "toy-review.md"

@@ -74,7 +74,8 @@ class CarryTest(unittest.TestCase):
                                           lambda cwd: (heads if heads is not None else {TREE: HEAD}).get(cwd))
 
     def test_carried_child_names_the_single_child_stopped_at_an_again_stop_at_the_same_head(self):
-        self.assertEqual(self.carried(self.stopped_child()), {"step": "build", "child": self.child.name})
+        self.assertEqual(self.carried(self.stopped_child()),
+                         {"step": "build", "child": self.child.name, "seen": 2})  # the child's two events
 
     def test_carried_child_is_none_when_the_head_moved(self):
         self.assertIsNone(self.carried(self.stopped_child(), {TREE: MOVED}))
@@ -103,7 +104,20 @@ class CarryTest(unittest.TestCase):
 
         self.assertIsNone(engine_carry.stop_head(self.child, self.build, "split-slice", lambda cwd: HEAD))
 
-    CARRYING = {"event": "run_continued", "at": at(5), "step": "route", "carry": {"step": "build", "child": "c"}}
+    def test_resting_counts_the_child_events_only_while_the_head_is_the_one_the_last_stop_recorded(self):
+        self.stopped_child()
+
+        self.assertEqual(engine_carry.resting(self.child.name, {TREE: HEAD}.get), 2)
+        self.assertIsNone(engine_carry.resting(self.child.name, {TREE: MOVED}.get))
+        self.assertIsNone(engine_carry.resting(self.child.name, {}.get))
+
+    def test_resting_is_none_for_a_stop_that_recorded_no_head(self):
+        self.stopped_child(head=None)
+
+        self.assertIsNone(engine_carry.resting(self.child.name, {TREE: HEAD}.get))
+
+    CARRYING = {"event": "run_continued", "at": at(5), "step": "route",
+                "carry": {"step": "build", "child": "c", "seen": 0}}
     ENTERED = {"event": "step_entered", "at": at(6), "step": "build", "visit": 2, "stage": "building"}
 
     def test_carried_is_none_once_a_call_event_for_the_step_follows_the_carrying_continue(self):
@@ -123,18 +137,47 @@ class CarryTest(unittest.TestCase):
         self.assertEqual(engine_carry.carried([self.CARRYING, self.ENTERED, again], "build"), "c")
         self.assertIsNone(engine_carry.carried([self.CARRYING, self.ENTERED, again], "verification"))
 
-    def test_an_answered_spawn_of_an_earlier_visit_of_a_carried_child_does_not_read_a_new_answer(self):
-        self.append(self.child, {"event": "process_started", "at": at(1), "step": "lite-fix", "visit": 1, "pid": 5,
-                                 "started": at(1), "answered": True})
+    def answered_continue(self, *, carry: bool, second: int) -> None:
+        """The root answered at `second`, the stop before it at second 2 and the call visit after it naming the child."""
         self.append(self.root,
                     {"event": "stop_reached", "at": at(2), "step": "build", "stop": "direct-fix",
                      "need": "owner-decision"},
-                    {"event": "run_continued", "at": at(10), "step": "route", "answer": "A\n"},
-                    {"event": "step_entered", "at": at(11), "step": "build", "visit": 2, "stage": "building"},
-                    {"event": "call", "at": at(11), "step": "build", "visit": 2, "child": self.child.name,
+                    {"event": "run_continued", "at": at(second), "step": "route", "answer": "A\n",
+                     **({"carry": {"step": "build", "child": self.child.name,
+                                   "seen": len(engine_ledger.replay(self.child / "events.jsonl"))}} if carry else {})},
+                    {"event": "step_entered", "at": at(second), "step": "build", "visit": 2, "stage": "building"},
+                    {"event": "call", "at": at(second), "step": "build", "visit": 2, "child": self.child.name,
                      "index": 0, "items": 1})
 
+    def test_an_answered_spawn_of_an_earlier_visit_of_a_carried_child_does_not_read_a_new_answer(self):
+        self.append(self.child, {"event": "process_started", "at": at(1), "step": "lite-fix", "visit": 1, "pid": 5,
+                                 "started": at(1), "answered": True})
+        self.answered_continue(carry=True, second=10)
+
         self.assertEqual(engine_rounds.record_unread(self.root), "direct-fix")
+
+    def test_an_earlier_answered_spawn_in_the_second_the_new_answer_was_given_is_still_no_read_of_it(self):
+        self.append(self.child, {"event": "process_started", "at": at(10), "step": "lite-fix", "visit": 1, "pid": 5,
+                                 "started": at(10), "answered": True})
+        self.answered_continue(carry=True, second=10)
+
+        self.assertEqual(engine_rounds.record_unread(self.root), "direct-fix")
+
+    def test_a_carried_childs_answered_spawn_after_the_carry_reads_the_new_answer(self):
+        self.append(self.child, {"event": "process_started", "at": at(1), "step": "lite-fix", "visit": 1, "pid": 5,
+                                 "started": at(1), "answered": True})
+        self.answered_continue(carry=True, second=10)
+        self.append(self.child, {"event": "process_started", "at": at(10), "step": "lite-fix", "visit": 2, "pid": 6,
+                                 "started": at(10), "answered": True})
+
+        self.assertIsNone(engine_rounds.record_unread(self.root))
+
+    def test_an_answered_spawn_of_a_child_the_answered_continue_did_not_carry_reads_the_answer(self):
+        self.append(self.child, {"event": "process_started", "at": at(10), "step": "lite-fix", "visit": 1, "pid": 5,
+                                 "started": at(10), "answered": True})
+        self.answered_continue(carry=False, second=10)
+
+        self.assertIsNone(engine_rounds.record_unread(self.root))
 
 
 if __name__ == "__main__":

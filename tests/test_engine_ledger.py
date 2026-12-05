@@ -318,11 +318,15 @@ class EventShapeTest(unittest.TestCase):
     def test_a_stop_may_carry_a_head_and_a_continue_the_child_it_carries(self):
         validate = engine_ledger.validate_event
         stop, continued, child = EXAMPLES["stop_reached"], EXAMPLES["run_continued"], "1511-20261121T160232Z-c3d4"
-        carry = {"step": "build", "child": child}
-        for accepted in ({**stop, "head": "a" * 40}, {**continued, "step": "route", "carry": carry}):
+        carry = {"step": "build", "child": child, "seen": 3}
+        for accepted in ({**stop, "head": "a" * 40}, {**continued, "step": "route", "carry": carry},
+                         {**continued, "carry": {**carry, "seen": 0}}):
             with self.subTest(accepted=accepted):
                 self.assertEqual(validate(dict(accepted)), accepted)
         for refused in ({**stop, "head": "x"}, {**continued, "carry": {**carry, "extra": 1}},
+                        {**continued, "carry": {"step": "build", "child": child}},
+                        {**continued, "carry": {**carry, "seen": -1}}, {**continued, "carry": {**carry, "seen": True}},
+                        {**continued, "carry": {**carry, "seen": "3"}},
                         {**continued, "carry": {"step": "build"}}, {**continued, "carry": {**carry, "child": 1}},
                         {**continued, "carry": {**carry, "step": 1}}, {**continued, "carry": "x"}):
             with self.subTest(refused=refused), self.assertRaises(LedgerError):

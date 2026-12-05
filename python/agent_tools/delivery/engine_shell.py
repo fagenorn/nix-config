@@ -165,14 +165,13 @@ and before anything is written, a call with no open run, one at another stop (a 
 the run. A continue that appends no `run_continued` is a `Fault`; one that stops at `procedure-moved` says the answer is unrecorded.
 A standing answer (`engine_rounds.standing_answer`) is appended (`answer_section`, unless the template holds `{{run.answers}}`)
 to the brief of every agent step the run or a child run launches until the root's next stop or done, and the step's first spawn
-records `answered: true` on its `process_started`; a root run that ends with none read appends `answer_unread` once just before
-the stop or `run_done` (`record_unread`) and ends the result line's detail with a sentence naming the stop.
-A root run whose last decisive event is an answered `run_continued` and whose pending step's route reads no answer
-(`engine_rounds.route_reads`) stops before entering any step, at the engine's own stop `unread-answer` (need
-`owner-decision`); the check is made once, for the first step, and never by a child run, and a plain continue walks on.
-A continue from a stop reached through a call whose one child stopped at an `again` stop at its recorded head carries that
-child (`engine_carry`): the `run_continued` has `carry` and the call adopts the child instead of building a new one; at
-such a stop an unchanged `read` is passed over to its `again` step, a changed one rewinds to the earliest stale step.
+records `answered: true` on its `process_started` (so does a command that lists `run.answers` in its `in`); a root run that
+ends with none read appends `answer_unread` once just before the stop or `run_done` (`record_unread`) and ends the result
+line's detail with a sentence naming the stop. A root run whose unread standing answer (`engine_rounds.unread_standing`) has
+no reader on the route from its pending step (`engine_rounds.route_reads`) stops before its first step, at the engine's own
+stop `unread-answer` (need `owner-decision`); a plain continue walks on. A continue from a stop reached through a call whose
+one child stopped at an `again` stop at its recorded head carries that child (`engine_carry`): the call adopts it instead of
+building a new one, unless the branch moved since; an unchanged `read` is then passed over to the `again` step.
 
 A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets one
 `stop_reached` named `superseded` (need `nothing`) at its last entered step (`deliver` when it entered none) and one
@@ -878,13 +877,11 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                          f"{action.name}, which needs {action.need}."
                          + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look,
                          engine_carry.stop_head(run_dir, procedure, action.name, read_head))
-        if first and run.get(engine_ledger.PARENT_MEMBER) is None:
-            last = engine_ledger.last_decisive(ledger)
-            if (last is not None and last["event"] == "run_continued" and "answer" in last
-                    and not engine_rounds.route_reads(run_dir / "procedure", procedure, action.step)):
-                return _stop(run_dir, action.step, procedure_terms.UNREAD_ANSWER, procedure_terms.UNREAD_ANSWER_NEED,
-                             "The run did not go on: no step it would run next reads your instruction, so it stopped "
-                             "before its first step. Continue without an answer to go on.", stop)
+        if (first and engine_rounds.unread_standing(run_dir) is not None and not engine_rounds.route_reads(
+                run_dir / "procedure", procedure, action.step, isinstance(action, engine_core.RunCall) and action.items == ())):
+            return _stop(run_dir, action.step, procedure_terms.UNREAD_ANSWER, procedure_terms.UNREAD_ANSWER_NEED,
+                         "The run did not go on: no step it would run next reads your instruction, so it stopped "
+                         "before its first step. Continue without an answer to go on.", stop)
         first = False
         _refuse_when_ending(run_dir, action.step)
         if (now := installed_fingerprint()) != scope.installed:
@@ -1145,10 +1142,13 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
         engine_ledger.append_event(run_dir, {"event": "wait_started", "at": _now(),
                                              "wait": wait, "until": None})
 
+    reads = "run.answers" in step.get("in", ()) and engine_rounds.standing_answer(run_dir) is not None  # handed the answer
+
     def run(command: str, subcommand: str | None, timeout: float) -> engine_commands.Ran:
         with engine_process_events.recording(run_dir, name, visit, _now):
             ran = engine_commands.run(table, command, subcommand, action.args, guard=_guard(), model=action.model,
-                                      on_start=lambda pid: engine_process_events.started(run_dir, name, visit, pid, _now),
+                                      on_start=lambda pid: engine_process_events.started(
+                                          run_dir, name, visit, pid, _now, answered=reads),
                                       timeout=timeout, stop=stop)
         engine_process_events.command_ended(run_dir, name, visit, ran, _now)
         return ran
@@ -1279,6 +1279,8 @@ def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
     ledger = engine_ledger.replay(run_dir / "events.jsonl")
     named = engine_resume.named_children(ledger, action.step, action.visit).get(index)
     adopted = engine_carry.carried(ledger, action.step) if named is None and index == 0 and action.items is None else None
+    if adopted is not None and engine_carry.resting(adopted, read_head) is None:
+        adopted = None  # the branch moved since the carrying continue: the call builds a child of its own
     try:
         if named is not None or adopted is not None:
             child_dir = engine_ledger.runs_root() / (named or adopted)
