@@ -271,7 +271,7 @@ class AnswerStopsTest(Scenario):
         self.assertEqual(len(unread), 1)
 
 
-    def test_an_answer_no_agent_step_reads_is_recorded_unread_and_named_in_the_result_line(self):
+    def test_an_answer_whose_route_has_no_reader_stops_before_any_step_and_is_named_unread(self):
         project = EngineProject(self)
         (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, FAILED]), encoding="utf-8")
         (project.tmp / "fix-seq.json").write_text(json.dumps([]), encoding="utf-8")
@@ -288,16 +288,40 @@ class AnswerStopsTest(Scenario):
         again = subprocess.run(argv, capture_output=True, timeout=120, **options)
 
         self.assertEqual(again.returncode, 3, again.stdout + again.stderr)
-        events = project.events(run)
-        unread = [i for i, e in enumerate(events) if e["event"] == "answer_unread"]
-        self.assertEqual(len(unread), 1)
-        self.assertEqual(events[unread[0]]["stop"], "checks")
-        self.assertEqual(events[unread[0] + 1]["event"], "stop_reached")
-        self.assertEqual(unread[0] + 2, len(events))
         line = json.loads(again.stdout)
-        self.assertEqual(line["end"], "checks")
+        self.assertEqual((line["end"], line["need"]), ("unread-answer", "owner-decision"))
         self.assertTrue(line["detail"].endswith("Your instruction at the stop checks was not read by any step."),
                         line["detail"])
+        events = project.events(run)
+        answered = max(i for i, e in enumerate(events) if e["event"] == "run_continued" and "answer" in e)
+        after = events[answered + 1:]
+        self.assertEqual([e["event"] for e in after], ["answer_unread", "stop_reached"])
+        self.assertEqual(after[0]["stop"], "checks")
+        self.assertEqual((after[1]["stop"], after[1]["need"], after[1]["step"]),
+                         ("unread-answer", "owner-decision", "review"))
+
+    def test_a_plain_continue_after_an_unread_answer_stop_walks_the_route(self):
+        project = EngineProject(self)
+        (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, FAILED]), encoding="utf-8")
+        (project.tmp / "fix-seq.json").write_text(json.dumps([]), encoding="utf-8")
+        procedures = project.procedures(answer_steps(False, "checks"), inputs=("issue",), stops=answer_stops("checks"))
+        self.assertEqual(project.deliver(procedures).returncode, 3)
+        (run,) = project.runs()
+        path = project.tmp / "answer.txt"
+        path.write_text(ANSWER, encoding="utf-8")
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        "--answer", str(path))
+        answered = subprocess.run(argv, capture_output=True, timeout=120, **options)
+        self.assertEqual(json.loads(answered.stdout)["end"], "unread-answer", answered.stdout + answered.stderr)
+        entered = len([e for e in project.events(run) if e["event"] == "step_entered"])
+
+        plain = project.deliver(procedures)
+
+        self.assertEqual(plain.returncode, 3, plain.stdout + plain.stderr)
+        self.assertEqual(json.loads(plain.stdout)["end"], "checks")
+        events = project.events(run)
+        self.assertGreater(len([e for e in events if e["event"] == "step_entered"]), entered)
+        self.assertEqual([e["event"] for e in events if e["event"] == "answer_unread"], ["answer_unread"])
 
     def test_an_unread_answer_shows_in_the_event_the_result_line_and_the_consoles_run_line(self):
         project = EngineProject(self)

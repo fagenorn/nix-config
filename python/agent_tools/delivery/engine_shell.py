@@ -167,6 +167,9 @@ A standing answer (`engine_rounds.standing_answer`) is appended (`answer_section
 to the brief of every agent step the run or a child run launches until the root's next stop or done, and the step's first spawn
 records `answered: true` on its `process_started`; a root run that ends with none read appends `answer_unread` once just before
 the stop or `run_done` (`record_unread`) and ends the result line's detail with a sentence naming the stop.
+A root run whose last decisive event is an answered `run_continued` and whose pending step's route reads no answer
+(`engine_rounds.route_reads`) stops before entering any step, at the engine's own stop `unread-answer` (need
+`owner-decision`); the check is made once, for the first step, and never by a child run, and a plain continue walks on.
 A continue from a stop reached through a call whose one child stopped at an `again` stop at its recorded head carries that
 child (`engine_carry`): the `run_continued` has `carry` and the call adopts the child instead of building a new one; at
 such a stop an unchanged `read` is passed over to its `again` step, a changed one rewinds to the earliest stale step.
@@ -839,6 +842,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
     steps = {item["id"]: item for item in procedure["steps"]}
     computed = engine_core.group_ids(procedure)
     ran = 0
+    first = True  # the answered-continue check below is made for the first step only
     while True:
         ledger = engine_ledger.replay(run_dir / "events.jsonl")
         inputs = engine_rounds.run_inputs(run_dir, procedure, run["inputs"])
@@ -874,6 +878,14 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                          f"{action.name}, which needs {action.need}."
                          + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look,
                          engine_carry.stop_head(run_dir, procedure, action.name, read_head))
+        if first and run.get(engine_ledger.PARENT_MEMBER) is None:
+            last = engine_ledger.last_decisive(ledger)
+            if (last is not None and last["event"] == "run_continued" and "answer" in last
+                    and not engine_rounds.route_reads(run_dir / "procedure", procedure, action.step)):
+                return _stop(run_dir, action.step, procedure_terms.UNREAD_ANSWER, procedure_terms.UNREAD_ANSWER_NEED,
+                             "The run did not go on: no step it would run next reads your instruction, so it stopped "
+                             "before its first step. Continue without an answer to go on.", stop)
+        first = False
         _refuse_when_ending(run_dir, action.step)
         if (now := installed_fingerprint()) != scope.installed:
             return _engine_updated(run_dir, action.step, scope, now)

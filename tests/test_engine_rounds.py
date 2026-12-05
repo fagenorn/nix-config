@@ -21,6 +21,7 @@ from unittest import mock
 from agent_tools.delivery import (engine_graders, engine_housekeeping, engine_ledger, engine_rounds, engine_runs,
                                   engine_shell)
 from agent_tools.system import forge_api
+from tests.engine_procedure_copies import PROCEDURES
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver import EngineProject, run_continued, step
 
@@ -245,6 +246,53 @@ class LastDecisiveTest(unittest.TestCase):
         self.assertIsNone(engine_ledger.last_decisive([]))
 
 
+class RouteReadsTest(unittest.TestCase):
+    @staticmethod
+    def command(step_id: str, target: str, reads: bool = False) -> dict:
+        return {"id": step_id, "stage": "setup", "kind": "command", "command": "c", "holds": "run",
+                "in": ["run.answers"] if reads else ["run.issue"], "on": {"ok": target}}
+
+    def test_a_route_of_steps_none_of_which_reads_the_answer_has_no_reader(self):
+        procedure = {"steps": answer_steps(False, "checks"), "stops": answer_stops("checks")}
+
+        self.assertFalse(engine_rounds.route_reads(Path("/nonexistent"), procedure, "review"))
+
+    def test_a_route_through_a_step_that_lists_run_answers_has_a_reader(self):
+        procedure = {"steps": answer_steps(True, "checks"), "stops": answer_stops("checks")}
+
+        self.assertTrue(engine_rounds.route_reads(Path("/nonexistent"), procedure, "review"))
+
+    def test_a_route_that_starts_after_the_reader_has_no_reader(self):
+        steps = [self.command("a", "b", reads=True), self.command("b", "done")]
+
+        self.assertFalse(engine_rounds.route_reads(Path("/nonexistent"), {"steps": steps, "stops": {}}, "b"))
+
+    def test_an_agent_step_is_a_reader(self):
+        agent = {"id": "a", "stage": "setup", "kind": "agent", "holds": "run", "in": ["run.issue"], "on": {}}
+
+        self.assertTrue(engine_rounds.route_reads(Path("/nonexistent"), {"steps": [agent], "stops": {}}, "a"))
+
+    def test_the_shipped_default_route_reads_through_the_build_call(self):
+        default = json.loads((PROCEDURES / "default.json").read_text(encoding="utf-8"))
+
+        self.assertTrue(engine_rounds.route_reads(PROCEDURES, default, "route"))
+
+    def test_a_called_child_counts_only_when_one_of_its_steps_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            call = {"id": "call", "stage": "setup", "kind": "call", "procedure": "inner", "holds": "run",
+                    "on": {"done": "done"}}
+            parent = {"steps": [call], "stops": {}}
+            inner = {"steps": [self.command("one", "two"), self.command("two", "done")], "stops": {}}
+            (directory / "inner.json").write_text(json.dumps(inner), encoding="utf-8")
+            self.assertFalse(engine_rounds.route_reads(directory, parent, "call"))
+            inner["steps"][1] = {"id": "two", "stage": "setup", "kind": "agent", "holds": "run",
+                                 "in": ["run.issue"], "on": {"done": "done"}}
+            (directory / "inner.json").write_text(json.dumps(inner), encoding="utf-8")
+
+            self.assertTrue(engine_rounds.route_reads(directory, parent, "call"))
+
+
 class AnswerTest(unittest.TestCase):
     def arrange(self, project: EngineProject, reviews: list[dict] | None = None, *, reads: bool = True,
                 stop: str = "direct-review", need: str = "owner-decision") -> Path:
@@ -336,7 +384,8 @@ class AnswerTest(unittest.TestCase):
 
         done = self.answered(project, procedures, self.write(project, ANSWER))
 
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)  # no step reads it: stops at unread-answer
+        self.assertEqual(json.loads(done.stdout)["end"], "unread-answer")
         (continued,) = run_continued(project.events(run))
         self.assertEqual(continued["answer"], ANSWER)
 

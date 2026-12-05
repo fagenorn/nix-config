@@ -51,6 +51,13 @@ entered with `answered` (in a child run a `call` event names, only one at or aft
 carried child's earlier answered spawn is no read of this answer), `record_unread` appends `answer_unread {stop, at}` just before it (so the stop stays the last
 event) and `engine_shell` ends the result line's detail with `unread_sentence`.
 
+Unread route. A root run whose last decisive event is an answered `run_continued` checks, once and before it enters
+its first step, whether the route from its pending step has a reader (`route_reads`): an `agent` step or one that lists
+`run.answers` in its `in`, reached over `on` targets and into called procedures. With no reader the run enters no step
+and stops at the engine's own stop `unread-answer` (need `owner-decision`), after `record_unread` has named the answered
+stop; a route with a reader walks on, and an unread answer at a later stop is still named there. A plain continue from
+`unread-answer` walks the route. A child run never makes the check.
+
 A procedure that declares no ledger input replays on its `run.json` inputs alone.
 
 Named findings. A transition whose grader names restated findings (`Transition.named`) records them as
@@ -236,6 +243,38 @@ def record_unread(run_dir: Path) -> str | None:
 def unread_sentence(stop: str | None) -> str:
     """The sentence the result line's detail ends with when the answer to `stop` was read by no step; "" for None."""
     return f" Your instruction at the stop {stop} was not read by any step." if stop else ""
+
+
+def _reads(step: Mapping) -> bool:
+    return step["kind"] == "agent" or "run.answers" in step.get("in", ())
+
+
+def route_reads(procedures_dir: Path, procedure: Mapping, start: str) -> bool:
+    """Whether a step reachable from step `start` of `procedure` reads an answer: an `agent` step, or one that lists
+    `run.answers` in its `in`. The route follows `on` targets that are steps (a stop and `done` end it; a group's
+    members are reached with the group) and enters a `call` step's procedure, read from `procedures_dir`, at its first
+    step and at each step its stops name in `again`. A `(procedure, step)` pair is walked once."""
+    loaded: dict[str, Mapping] = {}
+    seen: set[tuple[str | None, str]] = set()
+    pending: list[tuple[str | None, Mapping, str]] = [(None, procedure, start)]
+    while pending:
+        name, document, step_id = pending.pop()
+        if (name, step_id) in seen:
+            continue
+        seen.add((name, step_id))
+        steps = {item["id"]: item for item in document["steps"]}
+        step = steps[step_id]
+        if _reads(step) or any(_reads(steps[member["step"]]) for member in step.get("members", ())):
+            return True
+        pending.extend((name, document, target) for target in step.get("on", {}).values() if target in steps)
+        if step["kind"] == "call":
+            child = step["procedure"]
+            if child not in loaded:
+                loaded[child] = engine_runs.load(procedures_dir / f"{child}.json")
+            again = [item for stop in loaded[child]["stops"].values() for item in stop.get("again", ())]
+            pending.extend((child, loaded[child], entry)
+                           for entry in (loaded[child]["steps"][0]["id"], *again))
+    return False
 
 
 def unrecorded(answer: str | None) -> str:
