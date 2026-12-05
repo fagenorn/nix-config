@@ -1,8 +1,7 @@
 """The meta-tests that judge a new test file (issue 2159).
 
 `NEW_TEST_JUDGES` is the path of the one list, `new_test_judges.json`, a JSON list of suite members
-(`tests/test_suite_tiers.py`, which asks a new test file for a tier, and `tests/test_suite_runner_split.py`, which
-reads `suite_timings.json`). A branch that adds a test file runs them: `touched_tests --new-test-judges PATH` selects them
+(`tests/test_suite_tiers.py`, which asks a new test file for a tier). A branch that adds a test file runs them: `touched_tests --new-test-judges PATH` selects them
 for verification. A future judge joins by adding one entry to the list.
 
 `parse(parser, path)` reads a list file and is a usage error (`parser.error`) when it cannot be read or is not a

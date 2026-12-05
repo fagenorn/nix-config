@@ -533,6 +533,7 @@ class SpawnSiteTest(unittest.TestCase):
         expected = [("cut_save.py", "_git", "subprocess.run"),
                     ("engine.py", "_reload", "os.execv"),
                     ("engine_batch.py", "_spawn", "subprocess.Popen"),
+                    ("engine_batch.py", "_ask", "subprocess.run"),
                     ("engine_batch.py", "_post_owner_action", "subprocess.run"),
                     ("engine_check.py", "verdict", "subprocess.run"),
                     ("engine_commands.py", "run", "subprocess.Popen"),
@@ -541,7 +542,9 @@ class SpawnSiteTest(unittest.TestCase):
                     ("engine_session.py", "own_worktree", "subprocess.run"),
                     ("engine_session.py", "launch", "subprocess.Popen"),
                     ("engine_shell.py", "read_head", "subprocess.run"),
-                    ("engine_stop.py", "process_started_at", "subprocess.run")]
+                    ("engine_stop.py", "process_started_at", "subprocess.run"),
+                    ("issue_branch.py", "_git", "subprocess.run"),  # stacked_branch imports it (#2239)
+                    ("stacked_branch.py", "_git", "subprocess.run")]
         self.assertEqual(spawn_sites(sources), expected)
         self.assertEqual(unguarded_in(sources), {})
         plants = {

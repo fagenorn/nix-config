@@ -27,14 +27,15 @@ from tests.engine_route_walk import UNMEASURED, Replayed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.test_engine_check import load
 from tests.test_engine_outline_route_steps import (BUILD_INPUTS, BUILD_PREFLIGHT, BUILT, CRITERIA, FIRST_READ, INDEPENDENT,
-                                                   INPUTS, PREFLIGHT, SLICE_INPUTS, START, called, group, review)
+                                                   INPUTS, PREFLIGHT, SLICE_INPUTS, START, called, group, review,
+                                                   synced)
 
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
 JUDGED = ("outline.start", "outline.issue", "outline.look-gate", "outline.looking", "outline.plan-preflight",
           "outline.outline", "outline.outline-mapped", "outline.outline-proven", "outline.outline-tested", "outline.outline-read",
           "outline.design-review", "outline.design-graded", "outline.outline-note", "outline.build",
-          "outline.verification", "outline.landing", "outline.closing", "outline-build.preflight",
+          "outline.verification", "outline.land-gate", "outline.landing", "outline.closing", "outline-build.preflight",
           "outline-build.lanes", "outline-build.build-slices", "outline-build.implement", "outline-build.implemented",
           "outline-build.lite-group", "outline-build.lite-review", "outline-build.lite-independent",
           "outline-build.lite-tally", "outline-slice.slice", "outline-slice.build", "outline-slice.slice-built")
@@ -58,7 +59,8 @@ def designed(marked: bool) -> list[dict]:
     return (reported("criteria", "clear", CRITERIA) + reported("start", "done", START)
             + reported("issue", "read", {"marked": marked}) + reported("plan-preflight", "clear", PREFLIGHT)
             + reported("outline", "planned", OUTLINE) + reported("outline-read", "read", FIRST_READ)
-            + reported("design-review", "pass", DESIGN_PASS) + reported("outline-note", "posted"))
+            + reported("design-review", "pass", DESIGN_PASS) + reported("outline-note", "posted")
+            + reported("stack-sync-build", "free", {"verdict": "free"}))
 
 
 def slice_read(slice_: dict, diff: str = "") -> dict:
@@ -97,7 +99,7 @@ class OutlineBuildWalk(Replayed):
 
 class OutlineLookTest(OutlineBuildWalk):
     def test_a_marked_issue_on_the_outline_route_stops_at_awaiting_look_before_the_landing(self):
-        replay = self.outline(designed(marked=True), called("build", "done"), called("verification", "done"),
+        replay = self.outline(designed(marked=True), called("build", "done"), synced(), called("verification", "done"),
                               called("looking", "awaiting-look"))
 
         edges = self.edges(replay)
@@ -106,11 +108,11 @@ class OutlineLookTest(OutlineBuildWalk):
         self.assertNotIn("landing", [step for step, _ in edges])
 
     def test_an_unmarked_issue_goes_from_the_verification_through_the_landing_and_the_closing_to_done(self):
-        replay = self.outline(designed(marked=False), called("build", "done"), called("verification", "done"),
-                              called("landing", "done"), called("closing", "done"))
+        replay = self.outline(designed(marked=False), called("build", "done"), synced(), called("verification", "done"),
+                              called("land-gate", "free"), called("landing", "done"), called("closing", "done"))
 
-        self.assertEqual(self.edges(replay)[-5:], [("build", "done"), ("verification", "done"),
-                                                   ("look-gate", "unmarked"), ("landing", "done"),
+        self.assertEqual(self.edges(replay)[-7:], [("build", "done"), ("stack-sync-verify", "free"), ("verification", "done"),
+                                                   ("look-gate", "unmarked"), ("land-gate", "free"), ("landing", "done"),
                                                    ("closing", "done")])
         self.assertEqual(replay.action, Done())
 

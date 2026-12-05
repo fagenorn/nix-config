@@ -182,6 +182,23 @@
         "read",
         "error"
       ],
+      "stack-landed": [
+        "free",
+        "waiting",
+        "landed",
+        "merged",
+        "conflict",
+        "dropped",
+        "error"
+      ],
+      "stack-sync": [
+        "free",
+        "current",
+        "merged",
+        "conflict",
+        "dropped",
+        "error"
+      ],
       "worktree": [
         "made",
         "adopted",
@@ -293,6 +310,7 @@
   "skipped-test-lint": null,
   "sprint": null,
   "standards-lint": null,
+  "suite-upkeep": null,
   "verified-tree": {
     "subcommands": {
       "run": ["passed", "failed", "dirty", "error"]

@@ -8,7 +8,7 @@ namespace AgentTools.Claims;
 /// <summary>forge-claim as the command line runs it (D8, D11): parses argv, runs the verb, retries it whole while a
 /// <see cref="ForgeError"/> is transient (three tries, the injected sleep of 20 s then 40 s between them) and prints
 /// exactly one JSON line. Help prints as argparse prints it (exit 0); a usage error is that line with exit 2.</summary>
-public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimCommand> logger, Func<TimeSpan, CancellationToken, Task>? sleep = null)
+public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimCommand> logger, Func<TimeSpan, CancellationToken, Task>? sleep = null, ForgeLand? land = null)
 {
     public const int Tries = 3;
 
@@ -17,6 +17,8 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
     private static readonly string[] Verbs = ["acquire", "renew", "release", "park", "status"];
 
     private readonly Func<TimeSpan, CancellationToken, Task> pause = sleep ?? Task.Delay;
+
+    private readonly ForgeLand landLock = land ?? new ForgeLand(claim.Forge, new LandClock(Environment.GetEnvironmentVariable));
 
     public async Task<int> RunAsync(IReadOnlyList<string> argv, TextWriter output, CancellationToken cancellationToken)
     {
@@ -28,8 +30,10 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
                 return ForgeClaimExit.Ok;
             case UsageRefused refused:
                 logger.LogInformation("forge-claim usage refused: {Message}", refused.Message);
-                await output.WriteAsync(UsageLine(argv, refused.Message));
+                await output.WriteAsync(argv.Count > 0 && argv[0] == "land" ? LandResult.Usage(argv, refused.Message).Line() : UsageLine(argv, refused.Message));
                 return ForgeClaimExit.Usage;
+            case LandParsed parsed:
+                return await RunLandAsync(parsed.Request, output, cancellationToken);
             case ClaimParsed parsed:
                 return await RunVerbAsync(parsed.Request, output, cancellationToken);
             default:
@@ -37,26 +41,69 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
         }
     }
 
-    private async Task<int> RunVerbAsync(ForgeClaimRequest request, TextWriter output, CancellationToken cancellationToken)
+    // A one-shot `acquire` and `release` retry whole on a transient forge error, the same LandAttempts carried through the tries
+    // (`release` reads the place it wrote); `status` and every other action run once (issue 740 D3).
+    private async Task<int> RunLandAsync(LandRequest request, TextWriter output, CancellationToken cancellationToken)
     {
-        for (var attempt = 0; ; attempt++)
-        {
-            try
+        var tries = (request.Action == "acquire" && !request.Wait) || request.Action == "release" ? Tries : 1;
+        var attempts = new LandAttempts();
+        return await RetryAsync(
+            $"land {request.Action}",
+            tries,
+            async () =>
+            {
+                var landed = await landLock.RunAsync(request, cancellationToken, attempts);
+                await output.WriteAsync(landed.Result.Line());
+                return landed.Exit;
+            },
+            async error =>
+            {
+                var extras = new Dictionary<string, object?> { ["error"] = error.Code, ["detail"] = error.Detail, ["transient"] = error.Transient };
+                await output.WriteAsync(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "error", Extras: extras).Line());
+                return ForgeClaimExit.ForgeError;
+            },
+            attempts.Failed,
+            cancellationToken);
+    }
+
+    private async Task<int> RunVerbAsync(ForgeClaimRequest request, TextWriter output, CancellationToken cancellationToken) =>
+        await RetryAsync(
+            request.Command,
+            Tries,
+            async () =>
             {
                 var outcome = await claim.RunAsync(request, cancellationToken);
                 await output.WriteAsync(Line(outcome.Result));
                 return outcome.Exit;
+            },
+            async error =>
+            {
+                await output.WriteAsync(ErrorLine(request, error));
+                return ForgeClaimExit.ForgeError;
+            },
+            null,
+            cancellationToken);
+
+    // The retry rule of both command families: a transient ForgeError runs `attempt` again after the next backoff, up to
+    // `tries` tries; any other, or the last, is `refuse`d. `failed` runs after each raised try, before that decision.
+    private async Task<int> RetryAsync(string command, int tries, Func<Task<int>> attempt, Func<ForgeError, Task<int>> refuse, Action? failed, CancellationToken cancellationToken)
+    {
+        for (var tried = 0; ; tried++)
+        {
+            try
+            {
+                return await attempt();
             }
             catch (ForgeError error)
             {
-                if (!error.Transient || attempt + 1 >= Tries)
+                failed?.Invoke();
+                if (!error.Transient || tried + 1 >= tries)
                 {
-                    await output.WriteAsync(ErrorLine(request, error));
-                    return ForgeClaimExit.ForgeError;
+                    return await refuse(error);
                 }
 
-                logger.LogWarning("forge-claim {Command} try {Attempt} failed with {Code}; retrying", request.Command, attempt + 1, error.Code);
-                await pause(Backoff[attempt], cancellationToken);
+                logger.LogWarning("forge-claim {Command} try {Attempt} failed with {Code}; retrying", command, tried + 1, error.Code);
+                await pause(Backoff[tried], cancellationToken);
             }
         }
     }

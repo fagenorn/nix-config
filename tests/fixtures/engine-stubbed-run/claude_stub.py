@@ -16,8 +16,9 @@ the new HEAD (`start_head` stays the first commit's start);
 `"upstream": {"bare", "path", "text"}` commits that file to the `main` of the bare repository
 (as `stub upstream`: author and committer are both named in the effect's own environment, so an inherited
 git identity does not apply to it) after any `commit`; `"merge": {"worktree", "resolve": {path: text}}` fetches
-origin and merges `origin/main` into the worktree (a conflict is resolved with the given files and
-committed, or aborted when `resolve` is absent); `"same_head": {"worktree"}` answers
+origin and merges `origin/main` (or the effect's `ref`) into the worktree (a conflict is resolved with the given files and
+committed, or aborted when `resolve` is absent); `"blocker": {"repo", "branch", "path", "text"}` commits that file onto
+the local branch `branch` of the repository `repo` without checking it out (a blocker's later commit, made while the step runs); `"same_head": {"worktree"}` answers
 `start_head` and `commit` both as the worktree's HEAD and commits nothing;
 `"leave": {"worktree", "path", "text"}` writes that file in the worktree after every other effect
 and neither adds nor commits it (one untracked file, no head moved);
@@ -124,11 +125,32 @@ def upstream_effect(effect: dict) -> None:
         shutil.rmtree(clone, ignore_errors=True)
 
 
+def blocker_effect(effect: dict) -> None:
+    """Commit the effect's file onto the tip of the effect's local branch, by plumbing: no worktree and no checkout."""
+    scratch = tempfile.mkdtemp(prefix="stub-blocker-")
+    env = {**os.environ, **UPSTREAM_IDENTITY, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
+
+    def git(*args: str, text: str | None = None) -> str:
+        done = subprocess.run(["git", "-C", effect["repo"], *args], capture_output=True, text=True, check=True, env=env,
+                              input=text)
+        return done.stdout.strip()
+
+    try:
+        tip = git("rev-parse", f"refs/heads/{effect['branch']}")
+        git("read-tree", tip)
+        blob = git("hash-object", "-w", "--stdin", text=effect["text"])
+        git("update-index", "--add", "--cacheinfo", f"100644,{blob},{effect['path']}")
+        commit = git("commit-tree", git("write-tree"), "-p", tip, "-m", "stub blocker")
+        git("update-ref", f"refs/heads/{effect['branch']}", commit, tip)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def merge_effect(effect: dict) -> None:
-    """Merge `origin/main` into the worktree; resolve a conflict with the given files, else abort it."""
+    """Merge `origin/main` (or the effect's `ref`) into the worktree; resolve a conflict with the given files, else abort it."""
     tree = effect["worktree"]
     git_in(tree, "fetch", "-q", "origin")
-    merged = git_in(tree, "merge", "--no-edit", "origin/main", check=False)
+    merged = git_in(tree, "merge", "--no-edit", effect.get("ref", "origin/main"), check=False)
     if merged.returncode == 0:
         return
     conflicted = git_in(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0
@@ -223,6 +245,8 @@ def run_entry(result: dict, scenario: dict, name: str | None, session: str | Non
                 reply["holds"] = reply["commit"]
             if "upstream" in entry:
                 upstream_effect(entry["upstream"])
+            if "blocker" in entry:
+                blocker_effect(entry["blocker"])
             if "merge" in entry:
                 merge_effect(entry["merge"])
             if "same_head" in entry:

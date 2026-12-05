@@ -1198,5 +1198,17 @@ class TickMarkersTest(unittest.TestCase):
         self.assertEqual(lm.tick_markers(None), ("", 0))
 
 
+class LookAcsTest(unittest.TestCase):
+    def test_the_ids_of_the_look_marked_criteria_come_in_body_order(self):
+        body = ("## Acceptance criteria\n\n- [ ] [code] A — measured: a test\n" + LINE
+                + "\n- [ ] [human] the footer\n- [ ] [human] before merge: look — measured: a look\n")
+        self.assertEqual(lm.look_acs(body), ["AC2", "AC4"])
+
+    def test_a_fenced_marker_and_a_null_body_name_no_criterion(self):
+        fenced = "## Acceptance criteria\n\n- [ ] [code] A — measured: a test\n```\n" + LINE + "\n```\n"
+        self.assertEqual(lm.look_acs(fenced), [])
+        self.assertEqual(lm.look_acs(None), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -69,7 +69,7 @@ class VerdictText(str):
         return Verdict(json.loads(self)) == other
 
 
-SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
 REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
@@ -1291,7 +1291,7 @@ SHIPPED_MEMBERS = {
     "contract": ({"capabilities": {"review.code": {"state": "available"}, "review.plan": {"state": "available"}}},
                  {"capabilities": {"review.code": {"state": "blocked"}, "review.plan": {"state": "available"}}}),
     **{pre: ({"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t", "plan": "p", "routed": None, "route_detail": "", **extra},)
-       for pre, extra in (("preflight", {"fail_proof": "builder"}), ("plan-preflight", {}))},
+       for pre, extra in (("preflight", {"fail_proof": "builder", "base": "origin/main"}), ("plan-preflight", {}))},
     "plan": ({"evidence": "p", "task_numbers": [1], "tasks": [PLAN_TASK]},
              {"evidence": "p", "task_numbers": [1], "tasks": [{"n": 1, "title": "t", "file": "task-1.md"}]}),
     **{read: ({"text": "p", "digest": "d"},) for read in ("plan-read", "plan-reread")},
@@ -1333,8 +1333,9 @@ SHIPPED_MEMBERS = {
 # `repush` call step, entered once per visit of its group or re-review, is bounded the same way.
 #
 # A walk starts at the first step, so a step only a continue re-enters (`reverified` and `look-reverified`, which a checks stop
-# names as its `reenter`) is on no walk, and `verification` and `look-gate`, entered once per walk, never outlast their bound
-# of 2; `tests/test_engine_verify_checks_continue.py` replays the continue through both steps.
+# names as its `reenter`) is on no walk, and `verification`, entered once per walk, never outlasts its bound
+# of 2 (the landing gate's `merged` answer sends a walk back to it, and so back to `look-gate`, which is why that one is
+# walked); `tests/test_engine_verify_checks_continue.py` replays the continue through both steps.
 CONTINUE_ENTERED = tuple((step, outcome) for step in ("reverified", "look-reverified")
                          for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted"))
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
@@ -1343,7 +1344,8 @@ CONTINUE_ENTERED = tuple((step, outcome) for step in ("reverified", "look-reveri
 PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-gate", "exhausted"),
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
 UNREACHABLE_EXHAUSTED = {
-    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("look-gate", "exhausted")),
+    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-verify", "exhausted"),
+                ("stack-sync-build", "exhausted")),
     "direct": PROVE_ANSWER_ROUTE + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
@@ -1495,7 +1497,8 @@ class ShippedProcedureTest(unittest.TestCase):
             self.assertEqual(step(deliver, called)["procedure"], procedure)
             for name in [n for n, s in load(PROCEDURES, procedure)["stops"].items() if "round" not in s]:
                 self.assertEqual(mapped[name], name)
-        self.assertEqual(step(deliver, "direct-lane")["on"]["done"], "verification")
+        self.assertEqual(step(deliver, "direct-lane")["on"]["done"], "stack-sync-verify")
+        self.assertEqual(step(deliver, "stack-sync-verify")["on"]["free"], "verification")
         self.assertEqual(step(deliver, "verification")["on"]["done"], "look-gate")
         for name in ("ineligible", "task", "direct-review", "direct-fix", "codex-unavailable", "verify"):
             self.assertIn(name, deliver["stops"])

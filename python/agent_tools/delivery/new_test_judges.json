@@ -1,4 +1,3 @@
 [
-  "tests/test_suite_tiers.py",
-  "tests/test_suite_runner_split.py"
+  "tests/test_suite_tiers.py"
 ]

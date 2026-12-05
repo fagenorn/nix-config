@@ -2,7 +2,7 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]...
+[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
 [--env-after-build NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
@@ -75,6 +75,13 @@ at the `SUITE_RUNNER_REPORT` path (resolved against the root) covering the whole
 a run that wrote no report adds no rows. `--env-from` without
 `--build-command` is a usage error (exit 2), as is a value with no `=` or an empty side, or
 the same MEMBER twice.
+
+Results file (issue 2140): `--results PATH` writes the common results form, `{"tests": [{"name", "passed",
+"seconds"}]}`, of the whole selection at PATH (resolved against the root). Each suite-runner process of the
+selection writes its own `--results` form to a temporary file and the runs' tests are merged, in run order, into
+one form, as the `SUITE_RUNNER_REPORT` merge does; a run that wrote none adds no rows. A selection that runs
+no suite member writes `{"tests": []}`. A results file that cannot be written is named on stderr and never changes
+the exit status of the selection.
 
 Variable after the build: `--env-after-build NAME=CMD` gives every run NAME, set to what CMD prints
 (trimmed). CMD runs from the root once the build step is over, so it reads what that build made,
@@ -756,6 +763,17 @@ def _say(stream, line: str) -> None:
     print(line, file=stream, flush=True)
 
 
+def _write_results(path: Path, parts: Sequence[Path]) -> None:
+    """Write the common results form of the runs' `parts` at `path`; a failure is said on stderr and never changes the
+    checks' exit status, the missing timings being the only loss."""
+    try:
+        tests = [row for part in parts if part.is_file()
+                 for row in json.loads(part.read_text(encoding="utf-8"))["tests"]]
+        write_report(path, {"tests": tests})
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        _say(sys.stderr, f"test-touched: cannot write the results {path}: {error}")
+
+
 def main(argv: Sequence[str] | None = None, *,
          execute: Callable[..., int] | None = None,
          capture: Callable[[list[str], Path], tuple[int, str]] | None = None,
@@ -773,6 +791,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
     parser.add_argument("--env-after-build", action="append", default=[])
+    parser.add_argument("--results", default=None)
     parser.add_argument("--dotnet-tests", action="store_true")
     parser.add_argument("--dotnet-input", action="append", default=[])
     args = parser.parse_args(argv)
@@ -876,6 +895,8 @@ def main(argv: Sequence[str] | None = None, *,
             return code
     selected = chosen["selected"]
     if not selected and not dotnet_targets:
+        if args.results:
+            _write_results(root / args.results, [])
         _say(sys.stdout, f"test-touched: no suite member is touched by {base}...HEAD")
         return 0
     prepared: dict[str, dict[str, str]] = {}
@@ -920,8 +941,12 @@ def main(argv: Sequence[str] | None = None, *,
     results: list[int] = []
     with tempfile.TemporaryDirectory(prefix="touched-tests-report-") as scratch:
         parts: list[Path] = []
+        result_parts: list[Path] = []
         for index, (members_run, extra) in enumerate(launches):
             argv_run = [*runner, *members_run]
+            if args.results:
+                result_parts.append(Path(scratch) / f"{index}-results.json")
+                argv_run = [*runner, "--results", str(result_parts[-1]), *members_run]
             if merging:
                 parts.append(Path(scratch) / f"{index}.json")
                 extra = {**(extra or {}), REPORT_ENV: str(parts[-1])}
@@ -931,6 +956,8 @@ def main(argv: Sequence[str] | None = None, *,
                    for part in parts if part.is_file()]
         if written:
             write_report(root / report_value, merge_reports(written))
+        if args.results:
+            _write_results(root / args.results, result_parts)
     if dotnet_targets:
         try:
             tools = (dotnet_tools or tools_directory)(root)

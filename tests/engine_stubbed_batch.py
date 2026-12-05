@@ -10,7 +10,9 @@ run. The launcher stand-in answers each session from the scenario of the issue w
 file lives in (`scenario-<n>.json`, logged to `launches-<n>.log`): the default replies, `implement` committing one new
 file of its own in the session's worktree. It appends `start <n>` and `end <n>` to `sessions.log`, so `live_peak()`
 is the most sessions that were open at once. The host declares `slots` engine slots. Any other `StubbedRun` option is passed on to it and applies to the
-one pull-request forge every issue shares.
+one pull-request forge every issue shares. The children share the one fixture checkout, so a stacked child (#2176) finds its
+blocker's run (the run store) and branch (`branch_of`, `is_ancestor`) as the real ones: the batch records both in
+`stacks/<issue>.json`, and the child's branch is made at the head recorded there.
 
 `run_batch(*argv)` runs `engine batch <argv>` in the fixture checkout with no `engine` on PATH (a stop at
 `engine-updated` stands); `line(done)` is its one stdout line; `batch_dirs()` lists the batches' directories and
@@ -31,6 +33,7 @@ from agent_tools.delivery import issue_branch
 from tests.engine_stubbed_world import (
     CLEAN_LITE, DEFAULT_BODY, DEFAULT_REPLIES, IMPLEMENTED, STUB, StubbedRun)
 from tests.forge_world import ForgeWorld
+from tests.guard_policy_world import REAL_GIT
 
 COMMENT_RANGE = 1000
 GH_ROUTER = '''#!{python}
@@ -138,9 +141,17 @@ class StubbedBatch(StubbedRun):
         router.write_text(GH_ROUTER.format(python=sys.executable), encoding="utf-8")
         router.chmod(0o755)
 
+    def branch_of(self, issue: BatchIssue) -> str:
+        """The branch `issue`'s run works on, the one a stacked dependent's recorded head must lie on."""
+        return issue_branch.render(self.fixture.branch_pattern, issue.number, issue_branch.title_slug(issue.title))
+
     def worktree_of(self, issue: BatchIssue) -> Path:
-        branch = issue_branch.render(self.fixture.branch_pattern, issue.number, issue_branch.title_slug(issue.title))
-        return self.fixture.worktree_root / (self.fixture.worktree_prefix + branch)
+        return self.fixture.worktree_root / (self.fixture.worktree_prefix + self.branch_of(issue))
+
+    def is_ancestor(self, commit: str, of: str) -> bool:
+        """Whether `commit` is an ancestor of `of` in the fixture checkout (the repository every child shares)."""
+        done = subprocess.run([REAL_GIT, "-C", str(self.fixture.root), "merge-base", "--is-ancestor", commit, of])
+        return done.returncode == 0
 
     def _launch(self, slots: int) -> None:
         """Give each issue its scenario, route the launcher by run directory and declare `slots` engine slots."""

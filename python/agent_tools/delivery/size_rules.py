@@ -44,7 +44,7 @@ def _engine(constant, measure, reason=ENGINE_READ):
 
 
 RULES: tuple[SizeRule, ...] = (
-    _report("B17", "size_lint.BUDGET", "lines of a source or test file", ONE_READ),
+    _report("B17", "size_lint.BUDGET", "lines of a source file", ONE_READ),
     _report("B17", "size_lint.CONSOLE_PAGES", "gzip bytes of a console page",
             "The console page is one file served whole, so its compressed bytes report beside its lines."),
     _report("B18", None, "issue or pull request references in comments", REVIEWED_COMMENT),
