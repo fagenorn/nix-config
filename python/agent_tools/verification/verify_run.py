@@ -636,9 +636,14 @@ class _Pass:
             "hit" if outcome == "met" else "miss")
         if state == prev:
             return self.line(index, ac, state, "unchanged")
+        if state != "fail":
+            self.end_fail_runs(key)
         if state == "fail" and not approved:
             seen = self.fail_runs(key) + 1
             if seen < verify_issues.FAIL_RUNS:
+                if waiting is None:
+                    self.write(verify_issues.DUE, {**key, "host": self.host},
+                               f"{ac} failed on {self.host}: not yet counted.", key)
                 self.write_fail_run(index, ac, key, seen)
                 return self.line(index, ac, "pending", f"fail_{seen}_of_{verify_issues.FAIL_RUNS}")
         facts = {**due.facts, **facts}
@@ -661,6 +666,12 @@ class _Pass:
                        and all(m.fields.get(k) == v for k, v in key.items())), default=0)
         return sum(1 for m in forge_markers.contest(self.markers, verify_issues.FAIL_RUN, key)
                    if m.comment_id > settled)
+
+    def end_fail_runs(self, key: Mapping[str, str]) -> None:
+        """End the failing runs noted for the check `key`, before the result that settles it is posted: a result
+        that never reaches the forge must not leave them standing for a later pass to count."""
+        for note in forge_markers.contest(self.markers, verify_issues.FAIL_RUN, key):
+            forge_markers.end(self.slug, self.number, note.comment_id, "settled")
 
     def write_fail_run(self, index: int, ac: str, key: Mapping[str, str], seen: int) -> None:
         """Note one failing run of the check, which no result records until the last one agrees."""
