@@ -109,6 +109,33 @@ class FailStreakTest(PassBase):
         self.assertEqual(self.ac1("fail"), line(0, "AC1", "pending", "fail_2_of_3"))
         self.assertEqual((self.recorded(), self.failed()), ([], False))
 
+    def test_a_pass_clears_the_streak_in_one_write_even_when_a_forge_end_is_refused(self):
+        self.hold_bad()
+        for seen in ("fail_1_of_3", "fail_2_of_3"):
+            self.assertEqual(self.ac1("fail"), line(0, "AC1", "pending", seen))
+        ended = []
+        end = fm.end
+
+        def refuse_second_end(slug, issue, comment_id, reason):
+            ended.append(comment_id)
+            if len(ended) > 1:
+                raise ForgeError("gh_failed", "end refused")
+            return end(slug, issue, comment_id, reason)
+
+        post = fm.post
+
+        def refuse_results(slug, issue, body):
+            if "agent:verify-result" in body:
+                raise ForgeError("gh_failed", "result refused")
+            return post(slug, issue, body)
+
+        with mock.patch.object(fm, "end", refuse_second_end), mock.patch.object(fm, "post", refuse_results):
+            self.assertEqual(self.ac1("pass"), line(None, None, "skipped", "forge_error"))
+        self.assertEqual(self.recorded(), [])
+        self.assertEqual(self.ac1("fail"), line(0, "AC1", "pending", "fail_1_of_3"))
+        self.assertEqual(self.ac1("fail"), line(0, "AC1", "pending", "fail_2_of_3"))
+        self.assertEqual((self.recorded(), self.failed()), ([], False))
+
     def test_the_first_failing_run_starts_the_expiry_clock(self):
         self.hold(check(run={"command": "check-bad"}, expires_after_days=1),
                   check(ac="AC2", run={"command": "check-later"}))

@@ -84,7 +84,8 @@ no owner prompt.
 
 An unattended assert check that fails counts as failed only when three passes agree: each of the
 first two failing runs writes a `verify-fail-run` note and a `pending` line (`fail_1_of_3`, `fail_2_of_3`), and the
-third records the `fail`, labels and prompts as before. A pass settles the check, so no later failure counts; a
+third records the `fail`, labels and prompts as before. A pass settles the check, so no later failure counts (it
+posts one `verify-fail-cleared` note first, which closes every earlier `verify-fail-run` note in one write); a
 `could_not_run` run, like a `timeout` or an interruption, neither adds a note nor clears them. An observation
 (`mode: observe`), a run the owner approved and a check the owner acted on are judged on their first run.
 
@@ -637,7 +638,7 @@ class _Pass:
         if state == prev:
             return self.line(index, ac, state, "unchanged")
         if state != "fail":
-            self.end_fail_runs(key)
+            self.clear_fail_runs(ac, key)
         if state == "fail" and not approved:
             seen = self.fail_runs(key) + 1
             if seen < verify_issues.FAIL_RUNS:
@@ -660,18 +661,21 @@ class _Pass:
             self.follow_up(index, ac, key, posted, _fenced_of(posted.body))
 
     def fail_runs(self, key: Mapping[str, str]) -> int:
-        """The failing runs noted for the check `key` since its last result, ended or not: a result settles the
-        check, so a note before it belongs to a streak that result already closed."""
-        settled = max((m.comment_id for m in self.markers if m.kind == verify_issues.RESULT
+        """The failing runs noted for the check `key` since its last result or clearing, ended or not: either
+        settles the check, so a note before it belongs to a streak already closed."""
+        settled = max((m.comment_id for m in self.markers if m.kind in (verify_issues.RESULT, verify_issues.FAIL_CLEARED)
                        and all(m.fields.get(k) == v for k, v in key.items())), default=0)
         return sum(1 for m in forge_markers.contest(self.markers, verify_issues.FAIL_RUN, key)
                    if m.comment_id > settled)
 
-    def end_fail_runs(self, key: Mapping[str, str]) -> None:
-        """End the failing runs noted for the check `key`, before the result that settles it is posted: a result
-        that never reaches the forge must not leave them standing for a later pass to count."""
-        for note in forge_markers.contest(self.markers, verify_issues.FAIL_RUN, key):
-            forge_markers.end(self.slug, self.number, note.comment_id, "settled")
+    def clear_fail_runs(self, ac: str, key: Mapping[str, str]) -> None:
+        """Close the failing runs noted for the check `key` with one write, before the result that settles it is
+        posted: the write either lands whole or fails whole, and a result that never reaches the forge must not
+        leave notes standing for a later pass to count."""
+        if self.fail_runs(key):
+            forge_markers.post(self.slug, self.number, forge_markers.render(
+                verify_issues.FAIL_CLEARED, {**key, "ac": ac, "host": self.host},
+                f"{ac} passed on {self.host}: its earlier failing runs no longer count."))
 
     def write_fail_run(self, index: int, ac: str, key: Mapping[str, str], seen: int) -> None:
         """Note one failing run of the check, which no result records until the last one agrees."""

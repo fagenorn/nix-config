@@ -43,6 +43,9 @@ RESULT, RUN, WINDOW, DUE, FOLLOWUP, CLOSED, FOLLOWUP_OF = (
 # A note of one failing run of an unattended check that no result records yet: the check counts as failed
 # when `FAIL_RUNS` passes agree.
 FAIL_RUN = "verify-fail-run"
+# One marker that closes every note before it for its check, posted in a single write before a result that settles
+# the check: only the notes after the latest of it or a result count.
+FAIL_CLEARED = "verify-fail-cleared"
 FAIL_RUNS = 3
 
 
