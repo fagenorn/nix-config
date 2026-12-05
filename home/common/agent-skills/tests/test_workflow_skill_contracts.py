@@ -1710,6 +1710,29 @@ class AcceptancePlanningRulesTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, r8)
 
+    def test_r10_a_hold_needs_one_of_two_reasons(self):
+        """#2272: R10 names the two allowed after-merge reasons and the three refusals;
+        R3 limits an after-merge `human` check to a named outside person and R4 requires
+        the gathering command of an `evidence` criterion."""
+        text = normalized(ACCEPTANCE_RULES.read_text(encoding="utf-8"))
+        rules = text[text.index("## Rules"):text.index("## Verify block fields")]
+        self.assertIn("- **R10. A hold needs one of two reasons.**", rules)
+        r10 = rules[rules.index("**R10."):]
+        for needle in ("production, money or a customer", "a number with a threshold",
+                       "a deploy, an activation or elapsed time",
+                       "an owner confirming internal tooling",
+                       "a host file, setting or version", "`code` test", "run before merge",
+                       "after-merge `human` check", "named person outside the delivery",
+                       "over the next N changes", "the runner alone judges"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, r10)
+        r3 = rules[rules.index("**R3."):rules.index("**R4.")]
+        self.assertIn("named person outside the delivery", r3)
+        r4 = rules[rules.index("**R4."):rules.index("**R5.")]
+        for needle in ("gathering command", "accepts numbers put in front of them"):
+            with self.subTest(r4=needle):
+                self.assertIn(needle, r4)
+
     def test_an_unattended_command_check_must_be_a_verification_command(self):
         """#633 COR-001: the runner runs only a command that is a member of
         `workflow.verification` and leaves any other pending as `command_not_verification`,
