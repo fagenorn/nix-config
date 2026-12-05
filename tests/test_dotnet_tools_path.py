@@ -46,6 +46,8 @@ def copy_solution(source_root, destination):
     forge fixture at `../tests/fixtures/forge-issue-dependencies.json` from the solution
     root, so each lands at the same relative path and a run builds clean.
     """
+    if (source_root / "dotnet").is_symlink():
+        raise ValueError(f"{source_root / 'dotnet'} is a folder link; the copy would follow it")
     shutil.copytree(
         source_root / "dotnet", destination / "dotnet",
         symlinks=True, ignore=shutil.ignore_patterns("bin", "obj", ".devenv", ".direnv"),

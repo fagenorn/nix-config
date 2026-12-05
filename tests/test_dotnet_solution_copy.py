@@ -68,6 +68,19 @@ class CopySolutionTest(unittest.TestCase):
             self.assertEqual([], [p for p in copy.rglob("store-file.txt")])
             self.assertTrue((copy / "dotnet/AgentTools.slnx").is_file())
 
+    def test_a_solution_root_that_is_a_folder_link_is_refused(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            source, copy = Path(scratch, "source"), Path(scratch, "copy")
+            target = Path(scratch, "elsewhere")
+            target.mkdir()
+            (target / "store-file.txt").write_text("store content")
+            source.mkdir()
+            (source / "dotnet").symlink_to(target, target_is_directory=True)
+            copy.mkdir()
+            with self.assertRaises(ValueError):
+                copy_solution(source, copy)
+            self.assertEqual([], list(copy.rglob("*")))
+
     def test_every_fixture_a_dotnet_test_reads_is_copied_and_in_the_nix_test_source(self):
         """A fixture read at test discovery that the Nix test source leaves out fails `.NET Solution`."""
         read = set()

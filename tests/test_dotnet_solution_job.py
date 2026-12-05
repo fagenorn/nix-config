@@ -342,10 +342,12 @@ def suite_jobs_running(member, path=WORKFLOW, justfile_text=None):
     start = lines.index(SUITE_RECIPE)
     runner = lines[start + 1].split("agent_tools.delivery.suite_runner", 1)[1].removesuffix(" \\")
     recipe = [token for token in shlex.split(runner) if not token.startswith("{{")]
+    continuation = []
     for line in lines[start + 2:]:
         if not line.startswith("  "):
             break
-        recipe.append(line.strip().removesuffix(" \\"))
+        continuation.append(line.strip().removesuffix(" \\"))
+    recipe.extend(shlex.split(" ".join(continuation)))
     jobs = []
     for key in job_blocks(path):
         for command in run_commands(key, path):
@@ -359,7 +361,8 @@ def suite_jobs_running(member, path=WORKFLOW, justfile_text=None):
 def timeout_seconds(source):
     """The `timeout=` of every `subprocess.run` call the module's `test_*` methods reach, in order, a call
     that a helper method (`self.name()`) or a module function makes counted once for each time it is called:
-    a literal or a module-level integer constant, None for a call that passes no timeout."""
+    a literal or a module-level integer constant, None for a call that passes no timeout.
+    A call (or helper call) inside a loop or comprehension raises ValueError: its repeat count is not read."""
     tree = ast.parse(source)
     constants = {target.id: node.value.value for node in tree.body if isinstance(node, ast.Assign)
                  and isinstance(node.value, ast.Constant) for target in node.targets
@@ -367,6 +370,14 @@ def timeout_seconds(source):
     functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
 
     def reached(function):
+        for loop in ast.walk(function):
+            if isinstance(loop, (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp,
+                                 ast.DictComp, ast.GeneratorExp)):
+                for node in ast.walk(loop):
+                    if isinstance(node, ast.Call):
+                        name = ast.unparse(node.func)
+                        if name == "subprocess.run" or name.removeprefix("self.") in functions:
+                            raise ValueError(f"line {node.lineno}: a repeated call has no bound this reader can sum")
         seconds = []
         calls = sorted((n for n in ast.walk(function) if isinstance(n, ast.Call)),
                        key=lambda n: (n.lineno, n.col_offset))
@@ -448,6 +459,24 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
         left_out = text.replace(runner, "{{args}} '!" + TOOLS_PATH_TEST + "' \\\n", 1)
         self.assertEqual(["agent-workflow-tests-shard"], suite_jobs_running(TOOLS_PATH_TEST))
         self.assertEqual([], suite_jobs_running(TOOLS_PATH_TEST, justfile_text=left_out))
+
+    def test_an_exclusion_on_the_same_line_as_another_takes_the_member_out_of_the_job(self):
+        """Checks the test module's own reader: two exclusions on one recipe line reach the shell as two arguments."""
+        text = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+        line = "    '!tests/test_agent_tools_launchers.py' \\\n"
+        self.assertIn(line, text)
+        left_out = text.replace(line, line.replace(" \\\n", " '!" + TOOLS_PATH_TEST + "' \\\n"), 1)
+        self.assertEqual([], suite_jobs_running(TOOLS_PATH_TEST, justfile_text=left_out))
+
+    def test_a_subprocess_call_in_a_loop_is_refused_as_unbounded(self):
+        """Checks the test module's own reader: a retry loop repeats a limit that one call site shows once."""
+        looped = ("class T:\n  def helper(self):\n    subprocess.run(a, timeout=600)\n"
+                  "  def test_a(self):\n    for _ in range(2):\n      self.helper()\n")
+        with self.assertRaises(ValueError):
+            timeout_seconds(looped)
+        direct = ("class T:\n  def test_a(self):\n    while True:\n      subprocess.run(a, timeout=600)\n")
+        with self.assertRaises(ValueError):
+            timeout_seconds(direct)
 
 
 if __name__ == "__main__":
