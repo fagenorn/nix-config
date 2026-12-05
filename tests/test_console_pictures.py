@@ -945,7 +945,7 @@ class PictureGoalTest(PictureCase):
         svc.retain()
         self.assertEqual(self.entries(), sorted(ids))
 
-    def test_the_sprint_entry_lists_the_goals_pictures_and_the_guest_door_serves_them(self):
+    def test_the_sprint_entry_lists_the_goals_pictures_and_the_guest_scope_counts_them(self):
         svc = self.open()
         sid = svc.state_goal("owner/p01", "make the importer resumable", [WIDE, PIXEL])
         other = svc.state_goal("owner/p01", "a goal with no pictures")
