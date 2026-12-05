@@ -5984,7 +5984,7 @@ function goalChars(text) {
   return Array.from(text.replace(GOAL_SPACE, "")).length;
 }
 // `pictures` are the goal's pictures as PNG blobs with their object URLs, kept across closing the box; `note` is the reason a picture was refused.
-// `landed` is every picture that landed in this draft, in landing order, and Remove never takes one out; `batch` counts the batches the owner added.
+// `landed` is every picture that landed in this draft, in landing order, and Remove takes one out only while no Send is in flight (`releaseLanded`); `batch` counts the batches the owner added.
 const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0, pictures: [], landed: [], batch: 0, note: "", refusals: [], queue: Promise.resolve(), gen: 0 };
 const MAX_GOAL_PICTURES = 8;
 const MAX_GOAL_PICTURE_BYTES = 2 * 1024 * 1024;
@@ -6042,6 +6042,12 @@ function goalEdited() {
   draft.note = "";
   showGoalReason();
 }
+// A removed picture stays in draft.landed only while a Send that began before the removal may still count by its index;
+// once no Send is in flight, landed keeps just the pictures the draft still holds, so removed blobs are not retained.
+function releaseLanded() {
+  if (draft.phase === "sending") return;
+  draft.landed = draft.landed.filter((picture) => draft.pictures.includes(picture));
+}
 // The previews under the text, one per picture of the draft, each with a Remove that revokes its URL.
 function showGoalPictures() {
   if (goalUi === null) return;
@@ -6056,6 +6062,7 @@ function showGoalPictures() {
       if (at < 0) return;
       draft.pictures.splice(at, 1);
       URL.revokeObjectURL(picture.url);
+      releaseLanded();
       goalEdited();
       showGoalPictures();
     }));
@@ -6173,6 +6180,7 @@ async function sendGoal() {
   await queued;
   const stopped = (why) => {
     draft.phase = "idle";
+    releaseLanded();
     if (goalUi !== null) goalUi.send.disabled = false;
     if (goalUi !== null) markBusy(goalUi.send, false);
     draft.reason = why;
@@ -6209,6 +6217,7 @@ async function sendGoal() {
     reason = "the console did not answer";
   }
   draft.phase = "idle";
+  releaseLanded();
   if (goalUi !== null) goalUi.send.disabled = false;
   if (goalUi !== null) markBusy(goalUi.send, false);
   if (reason === null) {
@@ -6258,7 +6267,8 @@ goalText.addEventListener("focus", () => {
 });
 // Image files pasted into the field or dropped on the box or the field become the goal's pictures.
 function imageFiles(list) {
-  return Array.from(list || []).filter((file) => typeof file.type === "string" && file.type.startsWith("image/"));
+  // A file with no MIME type (a PNG without an extension) is tried as an image; one that does not decode is reported as unreadable.
+  return Array.from(list || []).filter((file) => typeof file.type === "string" && (file.type === "" || file.type.startsWith("image/")));
 }
 goalText.addEventListener("paste", (event) => {
   const images = imageFiles(event.clipboardData && event.clipboardData.files);

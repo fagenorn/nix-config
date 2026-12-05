@@ -9,6 +9,12 @@ height from 1 to 2**31-1, a (colour type, bit depth) pair the PNG specification 
 0, filter 0 and interlace 0 or 1. The bytes after the IHDR chunk are not inspected. `str(error)` is
 one of the three reasons.
 
+Whole image. `checked_complete_png(data)` is `checked_png` and then a walk of every chunk after the
+IHDR: each chunk's length must fit in the data and its CRC32 must match, at least one `IDAT` chunk
+must come before the `IEND` chunk, and the walk must reach `IEND` (`INCOMPLETE`: "not a PNG: the
+image is cut short or has a damaged chunk"). Bytes after `IEND` are not inspected. A goal's pictures
+(`state_goal`) take this check before anything is written.
+
 Store. Pictures live in `pictures/` beside the event log (mode 0700, set even when the directory
 existed with another mode); a picture is the file `pictures/<id>` (mode 0600) holding exactly the
 bytes, `id` being their SHA-256 in lowercase hex. `store(directory, data)` returns `(id, written)`:
@@ -61,6 +67,7 @@ SIGNATURE = b"\x89PNG\r\n\x1a\n"
 SIGNATURE_WRONG = "not a PNG: the file does not start with the PNG signature"
 HEADER_SHORT = "not a PNG: the IHDR header is missing or cut short"
 HEADER_UNREADABLE = "not a PNG: the IHDR header is not readable"
+INCOMPLETE = "not a PNG: the image is cut short or has a damaged chunk"
 
 _HEADER_END = 33
 _LIMIT = 2 ** 31 - 1
@@ -86,6 +93,25 @@ def checked_png(data: bytes) -> None:
                 and compression == 0 and filter_ == 0 and interlace in (0, 1))
     if not readable:
         raise NotPng(HEADER_UNREADABLE)
+
+
+def checked_complete_png(data: bytes) -> None:
+    checked_png(data)
+    at = _HEADER_END
+    has_data = False
+    while True:
+        if at + 12 > len(data):
+            raise NotPng(INCOMPLETE)
+        length, kind = struct.unpack(">I4s", data[at:at + 8])
+        end = at + 12 + length
+        if end > len(data) or struct.unpack(">I", data[end - 4:end])[0] != zlib.crc32(data[at + 4:end - 4]):
+            raise NotPng(INCOMPLETE)
+        has_data = has_data or kind == b"IDAT"
+        at = end
+        if kind == b"IEND":
+            break
+    if not has_data:
+        raise NotPng(INCOMPLETE)
 
 
 def store(directory: Path, data: bytes) -> tuple[str, bool]:

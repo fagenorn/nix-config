@@ -1992,7 +1992,7 @@ from agent_tools.console import (
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
-from agent_tools.console.pictures import NotPng, checked_png, store as store_png  # `state_goal` has a `pictures` parameter
+from agent_tools.console.pictures import NotPng, checked_complete_png, store as store_png  # `state_goal` has a `pictures` parameter
 from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
     MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
@@ -5629,8 +5629,10 @@ class ConsoleService(ActionPermit):
         their ids in the order sent, only when there are any. Before anything is stored, a secret made or a row
         appended it refuses with `sprints.Refused`: a goal holding the pictures header line
         (`GOAL_HOLDS_PICTURES_HEADER`, right after `checked_goal`), then more than `sprints.MAX_PICTURES` (`GOAL_TOO_MANY_PICTURES`), then
-        picture m over `MAX_PICTURE_BYTES` (`GOAL_PICTURE_BIG`), then picture m failing `checked_png`
-        (`GOAL_PICTURE_BAD`, with the `NotPng` reason).
+        picture m over `MAX_PICTURE_BYTES` (`GOAL_PICTURE_BIG`), then picture m failing `checked_complete_png`
+        (`GOAL_PICTURE_BAD`, with the `NotPng` reason: a PNG cut short is refused like any other bad one). When the
+        row's append (or a later store) fails, the sprint secret is removed and so is each picture file this call
+        wrote; a file already stored before the call stays.
         """
         with self._ingest:
             self._guest_refusal(by, project_id)
@@ -5646,19 +5648,28 @@ class ConsoleService(ActionPermit):
                     raise sprints.Refused(sprints.GOAL_PICTURE_BIG.format(m=m))
             for m, data in enumerate(pictures, 1):
                 try:
-                    checked_png(data)
+                    checked_complete_png(data)
                 except NotPng as error:
                     raise sprints.Refused(sprints.GOAL_PICTURE_BAD.format(m=m, reason=error)) from error
             sprint_id = sprints.new_sprint_id()
             sprints.create_secret(self._sprint_secrets, sprint_id)
+            created: list[str] = []
             try:
-                ids = [store_png(self.pictures_dir, data)[0] for data in pictures]
+                ids = []
+                for data in pictures:
+                    picture_id, written = store_png(self.pictures_dir, data)
+                    ids.append(picture_id)
+                    if written:
+                        created.append(picture_id)
                 appended = self.log.append(
                     [(GOAL_STATED, project_id, {"sprint_id": sprint_id, "goal": goal,
                                                 **({"pictures": ids} if ids else {}),
                                                 **_by(by)})])
             except BaseException:
                 sprints.remove_secret(self._sprint_secrets, sprint_id)
+                for picture_id in created:  # only the files this request wrote; a stored one a resend found stays
+                    with contextlib.suppress(OSError):
+                        os.unlink(self.pictures_dir / picture_id)
                 raise
             self._apply(appended)
             if self._launcher is not None:

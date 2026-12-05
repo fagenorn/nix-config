@@ -91,6 +91,36 @@ class PngCheckTest(unittest.TestCase):
                 self.assertEqual(str(caught.exception), reason)
 
 
+class CompletePngCheckTest(unittest.TestCase):
+    def test_a_whole_png_passes(self):
+        for body in (PIXEL, WIDE, PIXEL + b"trailing"):
+            with self.subTest(length=len(body)):
+                pictures.checked_complete_png(body)
+
+    def test_a_png_cut_short_or_with_a_bad_chunk_is_refused_with_its_reason(self):
+        idat_at = PIXEL.index(b"IDAT") - 4
+        bad_crc = PIXEL[:idat_at + 20] + bytes([PIXEL[idat_at + 20] ^ 0xFF]) + PIXEL[idat_at + 21:]
+        no_data = png()
+        rows = [
+            ("header only", PIXEL[:33]),
+            ("cut inside the data chunk", PIXEL[:idat_at + 15]),
+            ("cut before IEND", PIXEL[:-12]),
+            ("cut inside IEND", PIXEL[:-3]),
+            ("bad chunk crc", bad_crc),
+            ("no image data", no_data),
+        ]
+        for name, body in rows:
+            with self.subTest(name):
+                with self.assertRaises(pictures.NotPng) as caught:
+                    pictures.checked_complete_png(body)
+                self.assertEqual(str(caught.exception), pictures.INCOMPLETE)
+
+    def test_a_bad_header_keeps_the_header_reason(self):
+        with self.assertRaises(pictures.NotPng) as caught:
+            pictures.checked_complete_png(JPEG)
+        self.assertEqual(str(caught.exception), pictures.SIGNATURE_WRONG)
+
+
 class PictureStoreTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

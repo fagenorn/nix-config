@@ -112,7 +112,7 @@
 // getContext("2d") (drawImage(bitmap) records the bitmap) and toBlob(callback, type), which calls back with a
 // fake Blob of that type whose bytes are the file's png (base64, default its data) and whose size is png_size
 // (default the byte length). A blob URL made for such a blob records picture: undefined in made. btoa is the
-// page's global.
+// page's global. A snapshot also has goal_landed, the length of the page's draft.landed list (the blobs the goal draft retains).
 // Prints a JSON list of snapshots on stdout; any failure exits 1 with the
 // error on stderr. A selector the fake DOM does not support throws, so a
 // test cannot pass on a stub.
@@ -498,10 +498,11 @@ class EventSource {
   }
 }
 
-vm.runInNewContext(script, {
+const pageContext = vm.createContext({
   document, window, fetch, EventSource, Date: HarnessDate, JSON, String, Math, Number, Array, Object, console,
   setTimeout, clearTimeout, URL, createImageBitmap, btoa,
 });
+vm.runInContext(script, pageContext);
 
 function node(n) {
   return {
@@ -696,6 +697,7 @@ async function run() {
         reading: byId("reading") ? node(byId("reading")) : null,
         viewer: byId("viewer") ? node(byId("viewer")) : null,
         object_urls: { made: object_urls.made.slice(), revoked: object_urls.revoked.slice() },
+        goal_landed: vm.runInContext("draft.landed.length", pageContext),
         active: state.active && attached(root).includes(state.active) ? state.active.className : null,
         field: field === null || (field.tagName !== "INPUT" && field.tagName !== "TEXTAREA") ? null : {
           cls: field.className, value: field.value, start: field.selectionStart,

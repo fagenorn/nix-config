@@ -5,8 +5,10 @@ import json
 import os
 import re
 import unittest
+from unittest import mock
 
 from agent_tools.console import manager, pictures, sprints
+from agent_tools.console.event_log import GOAL_STATED
 
 from . import console_test_support as support
 from . import test_console_pictures as pics
@@ -528,6 +530,9 @@ class GoalPictureRefusalTest(pics.PictureCase):
         svc = self.open()
         refusals = [
             ("a JPEG", [pics.PIXEL, support.JPEG], f"picture 2: {pictures.SIGNATURE_WRONG}"),
+            ("a PNG cut after its header", [pics.PIXEL, pics.PIXEL[:33]],
+             f"picture 2: {pictures.INCOMPLETE}"),
+            ("a PNG cut before its end", [pics.PIXEL[:-12]], f"picture 1: {pictures.INCOMPLETE}"),
             ("over 2 MiB", [pics.padded(pictures.MAX_BYTES + 1)], "picture 1 is over 2 MiB"),
             ("nine pictures", [pics.PIXEL] * 9, "a goal has at most 8 pictures"),
         ]
@@ -543,6 +548,27 @@ class GoalPictureRefusalTest(pics.PictureCase):
         self.assertEqual(status, 204)
         self.assertEqual(len(self.entries()), 2)
         self.assertEqual(len(self.rows("goal.stated")), 1)
+
+    def test_a_goal_whose_row_fails_to_append_removes_the_pictures_it_wrote_and_keeps_older_ones(self):
+        svc = self.open()
+        status, _, _ = self.post_goal(svc, [pics.PIXEL])
+        self.assertEqual(status, 204)
+        kept = self.entries()
+        self.assertEqual(len(kept), 1)
+        real = svc.log.append
+
+        def failing(events, *args, **kwargs):
+            if any(event[0] == GOAL_STATED for event in events):
+                raise OSError("the event log is full")
+            return real(events, *args, **kwargs)
+
+        with mock.patch.object(svc.log, "append", side_effect=failing):
+            status, _, _ = self.post_goal(svc, [pics.PIXEL, pics.WIDE, pics.padded(4096)])
+        self.assertEqual(status, 500)
+        self.assertEqual(self.entries(), kept)
+        self.assertEqual(len(self.rows("goal.stated")), 1)
+        self.assertEqual(os.listdir(self.store.parent / "sprint-secrets"),
+                         [self.rows("goal.stated")[0][0]["sprint_id"]])
 
     def test_a_goal_with_two_faults_is_refused_for_the_first_in_order(self):
         svc = self.open()
@@ -812,6 +838,53 @@ class GoalPictureBoxTest(unittest.TestCase):
         self.assertEqual(goal_named(snap, "goal-picture"), [])
         self.assertEqual(snap["object_urls"]["revoked"], ["blob:console/1"])
         self.assertEqual(len(snap["object_urls"]["made"]), 1)
+
+    def test_a_dropped_file_with_no_mime_type_is_decoded_and_becomes_a_preview(self):
+        untyped = {"type": "", "data": b64(pics.PIXEL), "png": b64(pics.WIDE)}
+        (dropped, sent) = render([
+            *self.OPENED,
+            {"drop": {"cls": "goal-box", "files": [untyped]}}, {"snapshot": True},
+            {"click": "goal-send"}, {"snapshot": True},
+        ])
+        self.assertEqual(len(goal_named(dropped, "goal-picture")), 1)
+        (post,) = goals(sent)
+        self.assertEqual(json.loads(post["body"])["pictures"], [b64(pics.WIDE)])
+
+    def test_a_dropped_file_with_no_mime_type_that_does_not_decode_says_so(self):
+        (snap,) = render([
+            *self.OPENED,
+            {"drop": {"cls": "goal-box", "files": [{"type": "", "data": b64(support.JPEG), "unreadable": True}]}},
+            {"snapshot": True},
+        ])
+        self.assertEqual(goal_named(snap, "goal-picture"), [])
+        self.assertEqual(goal_fail(snap), ["That picture could not be read"])
+
+    def test_removed_previews_are_not_retained_by_the_draft(self):
+        (three, one, none) = render([
+            *self.OPENED,
+            {"paste": {"cls": "goal-text", "files": [self.PNG] * 3}}, {"snapshot": True},
+            {"click": "goal-picture-remove", "nth": 0}, {"click": "goal-picture-remove", "nth": 0},
+            {"snapshot": True},
+            {"click": "goal-picture-remove", "nth": 0}, {"snapshot": True},
+        ])
+        self.assertEqual((three["goal_landed"], one["goal_landed"], none["goal_landed"]), (3, 1, 0))
+
+    def test_a_preview_removed_while_send_waits_is_released_once_a_failed_send_ends(self):
+        (waiting, failed) = render([
+            *self.OPENED,
+            {"paste": {"cls": "goal-text", "files": [self.PNG] * 2}},
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"respond": {"status": 409, "text": "refused"}},
+            {"click": "goal-send"},
+            {"click": "goal-picture-remove", "nth": 0},
+            {"snapshot": True},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual(waiting["goal_landed"], 2)
+        (line,) = goal_fail(failed)
+        self.assertEqual(line, "Could not send: refused")
+        self.assertEqual(failed["goal_landed"], len(goal_named(failed, "goal-picture")))
+        self.assertEqual(failed["goal_landed"], 2)
 
     def test_an_image_dropped_on_the_closed_goal_field_opens_the_box_with_its_preview(self):
         (snap,) = render([
