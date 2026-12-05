@@ -11,6 +11,9 @@ stays short. Its issue 12 is the one `fixture.holding` puts in the merge lock, s
 work, one queued, one landed and just finished, one held), a thread of two lead messages with a manager reply and one
 declared live fault. The shot leaves the Messages and Evidence folds closed. Its titles come from the stand-in tracker.
 
+After its picture the `desk-row-open` shot reads `ROW_OPEN_LINKS`, and `row_open_misses` judges it: all five report links are
+drawn, each one at least 24 by 24 px, and so is an untitled task's link.
+
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
 from __future__ import annotations
@@ -47,6 +50,54 @@ FIT_READING = """() => {
     rows: [...document.querySelectorAll('li.sprint')].map(rect),
   };
 }"""
+
+
+REPORT_TASKS = 5  # the report tasks `seed_desk_row_open` seeds
+LINK_FLOOR = 24
+
+# Every drawn report issue link's box, and the box of an untitled task's link, which the fixture does not draw (each of its
+# tasks has a title): the expression adds that one to the first group, measures it and takes it away again.
+ROW_OPEN_LINKS = """() => {
+  const box = (node) => { const r = node.getBoundingClientRect(); return { width: r.width, height: r.height }; };
+  const drawn = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+  const links = [...document.querySelectorAll('#projects li.sprint .sprint-report a.report-issue')].filter(drawn).map(box);
+  const group = document.querySelector('#projects li.sprint .sprint-report .report-group');
+  let probe = null;
+  if (group) {
+    const task = document.createElement('span');
+    task.className = 'report-task';
+    const link = document.createElement('a');
+    link.className = 'report-issue';
+    link.textContent = '#7';
+    link.href = 'https://example.test/7';
+    task.appendChild(link);
+    group.appendChild(task);
+    probe = box(link);
+    task.remove();
+  }
+  return { links: links, probe: probe };
+}"""
+
+
+def read_row_open(page) -> dict:
+    """The opened row's report links and the untitled-link probe, as `ROW_OPEN_LINKS` reads them."""
+    return page.evaluate(ROW_OPEN_LINKS)
+
+
+def row_open_misses(reading: dict) -> tuple[str, ...]:
+    """What the opened row gets wrong in a `ROW_OPEN_LINKS` reading: a missing report link, or one under 24 by 24 px."""
+    links = reading["links"]
+    probe = reading["probe"]
+    misses = []
+    if len(links) != REPORT_TASKS:
+        misses.append(f"{len(links)} report links shown, not {REPORT_TASKS}")
+    misses += [f"report link {link['width']:g}x{link['height']:g} px" for link in links
+               if link["width"] < LINK_FLOOR or link["height"] < LINK_FLOOR]
+    if probe is None:
+        misses.append("no report group for an untitled link")
+    elif probe["width"] < LINK_FLOOR or probe["height"] < LINK_FLOOR:
+        misses.append(f"untitled report link {probe['width']:g}x{probe['height']:g} px")
+    return tuple(misses)
 
 
 def whole_rows(rows: list[dict], floor: float, screen: float) -> list[dict]:

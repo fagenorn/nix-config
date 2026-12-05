@@ -76,6 +76,7 @@ def fake_browser(present):
             self.clicks = []
             self.waits = []
             self.reads = 0
+            self.row_open_reads = 0
             self.card = ()
             self.fills = []
             self.style = []
@@ -174,6 +175,10 @@ def fake_browser(present):
             if expression == shots.CARD_READING:
                 self.reads += 1
                 return list(self.card)
+            if expression == shots.ROW_OPEN_LINKS:
+                self.row_open_reads += 1
+                return {"links": [{"width": 30, "height": 24} for _ in range(shots.REPORT_TASKS)],
+                        "probe": {"width": 26, "height": 24}}
             if expression == shots.ACTS_ROW:
                 return []
             if expression == shots.SCROLL_Y:
@@ -1271,8 +1276,19 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(fault["hit_text"], "Users hit: saving the settings form drops the billing address")
         with tempfile.TemporaryDirectory() as tmp:
             browser, page = fake_browser(set())
-            shots._shoot(browser, "http://console.test/", "desk-row-open", 1440, Path(tmp))
+            with mock.patch.object(shots, "opens_rows", return_value=True):
+                shot = shots._shoot(browser, "http://console.test/", "desk-row-open", 1440, Path(tmp))
         self.assertEqual(page.clicks, [shots.SPRINT_FOLD])
+        self.assertEqual(page.row_open_reads, 1)
+        self.assertEqual(shot.row_open, ())
+
+    def test_a_base_run_never_reads_the_opened_row_it_cannot_draw(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            browser, page = fake_browser(set())
+            with mock.patch.object(shots, "opens_rows", return_value=False):
+                shot = shots._shoot(browser, "http://console.test/", "desk-row-open", 1440, Path(tmp))
+        self.assertEqual(page.row_open_reads, 0)
+        self.assertEqual(shot.row_open, ())
 
     def test_the_desk_spend_shot_opens_every_sprint_fold_so_the_running_sprints_figure_shows(self) -> None:
         for state, opens in (("desk-spend", True), ("finished-list", False)):

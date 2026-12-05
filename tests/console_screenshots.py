@@ -8,7 +8,7 @@ Contract:
   the sprint block with its fold opened (`SPRINT_FOLD`, where Tell now sits) and its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
   sprint opens beside Tell the manager, the before picture; `owner-check` is the sprint block with a held
-  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `coming-up` is a ready check beside one not ready (`console_screenshot_coming_up`); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault (#1794); `spend-page` is the `/spend` page over seeded transcripts: a
+  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `coming-up` is a ready check beside one not ready (`console_screenshot_coming_up`); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault; after its picture the run reads the report links (`ROW_OPEN_LINKS`) and fails the shot when one of the five is missing or under 24 by 24 px, an untitled task's included (#1794); `spend-page` is the `/spend` page over seeded transcripts: a
   running sprint's manager session, an outside-sprint session and one workflow run, with spend on
   at least four of the last seven days; `notices-fold` is `owner/web`'s open Notices fold
   over two sprints whose live-fault claims name one file: on the branch's console the sprint blocks
@@ -285,7 +285,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from agent_tools.console import account_add, answer, approve, capacity, contract_draft, event_log, manager, pictures, register, sessions, signin, view
+from agent_tools.console import account_add, answer, approve, capacity, contract_draft, deliveries, event_log, manager, pictures, register, sessions, signin, view
 from agent_tools.console.activation import Activation
 from agent_tools.console.answer import FORGE_DOWN
 from agent_tools.console.event_log import SHARING_COLLEAGUE, SHARING_TAILNET, EventLog
@@ -299,7 +299,9 @@ from . import console_screenshot_held_check as held_shot
 from .console_screenshot_actions import ACTION_STATE, seed_action_questions
 from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_ROW, COMING_UP_STATE, coming_up_style_checks, seed_coming_up
 from .console_land_queue import land_queue_reader
-from .console_screenshot_desk_rows import DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, seed_desk_row_open, seed_desk_rows
+from .console_screenshot_desk_rows import (
+    DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, REPORT_TASKS, ROW_OPEN_LINKS, read_row_open, row_open_misses,
+    seed_desk_row_open, seed_desk_rows)
 from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, SPRINT_FOLD, control_report, open_end_fold, open_sprint_folds
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
 from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnection, door_connection as _door_connection
@@ -2115,6 +2117,7 @@ class Shot:
     checked: tuple[str, ...] = ()
     broke: tuple[str, ...] = ()
     deeper: tuple | None = None
+    row_open: tuple[str, ...] = ()
 
 
 def sandbox_environ(root: Path) -> dict[str, str]:
@@ -2406,6 +2409,11 @@ LIVE_FAULT_PROVEN = "a saved form read back from the production database"
 def declares_live_faults() -> bool:
     """Whether this service lets the owner withdraw a manager's live-fault declaration (a base commit's has no such method)."""
     return hasattr(ConsoleService, "withdraw_live_fault")
+
+
+def opens_rows() -> bool:
+    """Whether this console draws a sprint's report as groups of linked tasks (a base commit's has no `report_groups`), so a before run reads nothing it cannot draw."""
+    return hasattr(deliveries, "report_groups")
 
 
 def shows_goal_pictures() -> bool:
@@ -3521,6 +3529,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         style: tuple[str, ...] = ()
         checked: tuple[str, ...] = ()
         broke: tuple[str, ...] = ()
+        row_open: tuple[str, ...] = ()
         if style_applies():
             for selector in STYLE_STEPS.get(state, ()):
                 if page.query_selector(selector) is not None:
@@ -3547,12 +3556,14 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
                         row.name for row in rows
                         if any(miss.startswith(row.name + ": ") for miss in read_style(
                             page, rows, mutation=row.broken, only=row.name)))
+        if state == DESK_ROW_OPEN_STATE and opens_rows():
+            row_open = row_open_misses(read_row_open(page))
     finally:
         page.close()
     return Shot(state, width, path, scroll_width, squeezed, jargon, tell, scroll_y=scroll_y,
                 short=short, ask=ask, goal=goal, acts=acts, thread=thread, reading=reading,
                 card=card, activation=activation, register=register, style=style, checked=checked, broke=broke,
-                deeper=deeper, small=small)
+                deeper=deeper, small=small, row_open=row_open)
 
 
 def sheet(browser, paths: Sequence[Path], out: Path) -> Path:
@@ -3720,8 +3731,13 @@ def main(argv: list[str] | None = None) -> int:
     for shot in broken:
         print(f"console-screenshots: {shot.path.name} breaks a page style "
               f"({'; '.join(shot.style)})")
+    unopened = [shot for shot in taken if shot.row_open]
+    for shot in unopened:
+        print(f"console-screenshots: {shot.path.name} breaks the opened sprint row "
+              f"({'; '.join(shot.row_open)})")
     return 1 if (wide or squeezed or jargon or closed or unasked or unfilled or unthreaded or unread
-                 or undeep or unlined or proposals or uncarded or offrow or scrolled or controlled or broken) else 0
+                 or undeep or unlined or proposals or uncarded or offrow or scrolled or controlled or broken
+                 or unopened) else 0
 
 
 if __name__ == "__main__":
