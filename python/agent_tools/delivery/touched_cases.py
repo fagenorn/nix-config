@@ -58,7 +58,7 @@ from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
-from agent_tools.delivery.added_names import MODULE_FIXTURES, changed_members, changed_names, reach
+from agent_tools.delivery.added_names import MODULE_FIXTURES, changed_members, changed_names, inheritors, reach
 from agent_tools.delivery.new_test_judges import NEW_TEST_JUDGES, added_since, adds_test_file, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.suite_runner import suite_members, test_classes
@@ -263,7 +263,8 @@ def line_touch(side: Side, number: int) -> Touch | None:
 def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> Mapped:
     """The case names of one file that its changed ranges touch, in working-text line order, the reasons
     its cases cannot be named (empty when they can), and whether every reason is a module-level statement or
-    a helper class (`narrowable`: `changed_names` may still name the cases)."""
+    a helper class, or a touch of a test or a member of a class that the file subclasses (`narrowable`: `changed_names` and
+    `changed_members` may still name the cases; the touched names are kept for it)."""
     if base_text is None:
         return Mapped([], ["new test file"], False)
     base, work = parse_side(base_text), parse_side(work_text)
@@ -280,8 +281,10 @@ def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> Mappe
         reason = touch.reason
         narrow = touch.narrowable
         if (reason is None or reason.startswith("helper class")) and touch.owner in subclassed:
+            narrow = reason is None
             reason = f"class `{touch.owner}` is subclassed by `{subclassed[touch.owner]}` in the same file"
-            narrow = False
+            if narrow:
+                names.add(touch.name)
         if reason is None:
             names.add(touch.name)
         elif reason not in reasons:
@@ -480,8 +483,13 @@ def narrowed(path: str, narrowable: Narrowable, tests: dict[str, list[str] | Non
         found_members = changed_members(narrowable.base_text, narrowable.work_text, owner)
         if not isinstance(found_members, str) and base_cases.get(owner) is not None and tests.get(owner) is not None:
             members[owner] = found_members
+    subclassed = {_base_name(base) for node in work_tree.body if isinstance(node, ast.ClassDef) for base in node.bases}
+    if any(owner in subclassed and owner not in members for owner in narrowable.touched if "." not in owner):
+        return None
     kept = drop_covered(name for name in narrowable.touched if name not in members)
-    return [f"{path}::{name}" for name in [*kept, *reach(narrowable.work_text, added, tests, members)]]
+    copies = [copy for name in kept if "." in name and name.partition(".")[0] in subclassed
+              for copy in inheritors(narrowable.work_text, *name.split(".", 1), tests)]
+    return [f"{path}::{name}" for name in [*kept, *copies, *reach(narrowable.work_text, added, tests, members)]]
 
 
 def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
@@ -499,6 +507,13 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
     or dunder, a removed member, a changed header or plain class-level statement, an added member that a base of the class
     in the file defines or that the base text already reaches, an edited member that a class-level statement reads, and a
     class whose tests cannot be listed keep the whole class.
+
+    A touch inside a class that another class of the file subclasses (a test, a non-test member) is read by name too (issue
+    2251): an edited or added test method `C.test_x` is also measured as `D.test_x` for each in-file descendant `D` that
+    inherits it without overriding it (a descendant whose tests cannot be listed, as the class), and the members that
+    `changed_members` finds on `C` are reached by the tests of every class whose in-file lineage holds `C`. A changed header,
+    decorator, plain class-level statement or hook of a subclassed class, and a subclassed class whose tests cannot be
+    listed, keep the whole file; so do the reasons that follow.
 
     A file that `cases` gives whole only for module-level statements, or for helper classes that hold no test, is read
     by name (issues 2232 and 2251, ADR-delivery-039): when its changes only add or edit names (an import alias, a

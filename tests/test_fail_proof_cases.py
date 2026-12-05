@@ -201,6 +201,50 @@ def twice():
 '''
 F_WORK = F_BASE.replace("return feature.old()\n\n\nclass", "return feature.feature()\n\n\nclass")
 
+G_BASE = '''import unittest
+
+import feature
+
+
+class Walk(unittest.TestCase):
+    def test_edited(self):
+        self.assertEqual(feature.old(), 0)
+
+    def test_walk_untouched(self):
+        self.assertEqual(feature.old(), 0)
+
+
+class SyncWalk(Walk):
+    def test_sync_untouched(self):
+        self.assertEqual(feature.old(), 0)
+
+
+class Plain(unittest.TestCase):
+    def test_plain_untouched_one(self):
+        self.assertEqual(feature.old(), 0)
+
+    def test_plain_untouched_two(self):
+        self.assertEqual(feature.old() + 1, 1)
+'''
+G_WORK = (G_BASE.replace("import feature\n", "import feature\nfrom feature import old as origin\n")
+          .replace("""    def test_edited(self):
+        self.assertEqual(feature.old(), 0)
+""", """    def test_edited(self):
+        self.assertEqual(feature.feature(), 2)
+
+    def test_added(self):
+        self.assertEqual(feature.feature() + feature.old(), 2)
+""") + '''
+    def total(self, value):
+        return value + origin()
+
+    def test_added_one(self):
+        self.assertEqual(self.total(feature.feature()), 2)
+
+    def test_added_two(self):
+        self.assertEqual(self.total(feature.feature() * 2), 4)
+''')
+
 
 def git(root, *args):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -249,12 +293,12 @@ class FailProofCasesTests(unittest.TestCase):
         self.write("justfile", RECIPE)
         self.write("src/feature.py", FEATURE_BASE)
         self.write("src/recorder.py", RECORDER)
-        for name, base in (("a", A_BASE), ("b", B_BASE), ("d", D_BASE), ("e", E_BASE), ("f", F_BASE)):
+        for name, base in (("a", A_BASE), ("b", B_BASE), ("d", D_BASE), ("e", E_BASE), ("f", F_BASE), ("g", G_BASE)):
             self.write(f"tests/test_{name}.py", base)
         self.commit("tip")
         git(self.root, "checkout", "-q", "-b", "issue")
         self.write("src/feature.py", FEATURE_WORK)
-        for name, work in (("a", A_WORK), ("b", B_WORK), ("c", C_WORK), ("d", D_WORK), ("e", E_WORK), ("f", F_WORK)):
+        for name, work in (("a", A_WORK), ("b", B_WORK), ("c", C_WORK), ("d", D_WORK), ("e", E_WORK), ("f", F_WORK), ("g", G_WORK)):
             self.write(f"tests/test_{name}.py", work)
         self.head = self.commit("change")
 
@@ -269,7 +313,10 @@ class FailProofCasesTests(unittest.TestCase):
             "tests/test_d.py::Existing.test_added_helper_class_and_constant",
             "tests/test_e.py::Alpha", "tests/test_e.py::Beta",
             "tests/test_f.py::Helped.test_reaches_the_helper",
-            "tests/test_f.py::Helped.test_reaches_it_through_another_helper"]), result)
+            "tests/test_f.py::Helped.test_reaches_it_through_another_helper",
+            "tests/test_g.py::Walk.test_edited", "tests/test_g.py::Walk.test_added",
+            "tests/test_g.py::SyncWalk.test_edited", "tests/test_g.py::SyncWalk.test_added",
+            "tests/test_g.py::Plain.test_added_one", "tests/test_g.py::Plain.test_added_two"]), result)
         self.assertEqual((result["verdict"], result["passing"]), ("proved", []), result)
         self.assertTrue(all(row["fails_without_change"] for row in result["tests"]), result)
 

@@ -27,7 +27,10 @@ of the working text. A test's reach starts from its method and the method's deco
 (`setUp` and its kin) and class-level statements of its class and of its bases in the file, and the module fixtures.
 It follows each loaded name into the module-level statement that binds it and each `self.<name>`, `cls.<name>` and
 `super().<name>` into the members of the class and of its bases in the file; a `<Class>.<name>` follows the class whole.
-A class whose tests cannot be listed is one case, reached through any member of it. The closure is read over the working
+A changed member of a class is reached by the tests of every class whose in-file lineage holds it, so by a subclass that
+overrides it as well. `inheritors(work_text, owner, test, tests)` lists the copies of an edited or added test method of
+`owner` that its in-file descendants inherit without overriding it. A class whose tests cannot be listed is one case,
+reached through any member of it. The closure is read over the working
 text, which is sound for an edit: a test's path to a changed name can change only through a statement that was itself
 changed, and that statement is reached in the working text. It over-approximates (a local variable that shadows a module
 name still counts), which only measures more tests.
@@ -284,9 +287,13 @@ class _Closure(NamedTuple):
     qualified: set[tuple[str, str]]
 
 
-def _hit(found: _Closure, owner: str, added: set[str], members: set[str]) -> bool:
+def _hit(found: _Closure, added: set[str], wanted: Mapping[str, Collection[str]], classes: Mapping[str, ast.ClassDef]) -> bool:
+    """Whether a reach holds a changed name, or a changed member of a class of the lineage that it reads through `self`, `cls`,
+    `super()` or `<Class>.<name>`, `<Class>` being that class or a class of the file that has it in its lineage."""
+    members = {name for names in wanted.values() for name in names}
     return bool(found.names & added or found.attributes & members
-                or any((owner, attribute) in found.qualified for attribute in members))
+                or any(attribute in wanted.get(parent.name, ()) for owner, attribute in found.qualified
+                       if owner in classes for parent in _lineage(classes, owner)))
 
 
 def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] | None],
@@ -328,15 +335,35 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
         family = _lineage(classes, owner)
         reachable = _members_of(family)
         shared = [*fixtures, *(hook for name in HOOKS for hook in reachable.get(name, [])), *_class_level(family)]
-        mine = set(wanted.get(owner, ()))
+        mine = {node.name: wanted.get(node.name, ()) for node in family}
         if listed is None:
-            if _hit(closure([*shared, *family], reachable), owner, set(added), mine):
+            if _hit(closure([*shared, *family], reachable), set(added), mine, classes):
                 reached.append(owner)
             continue
         for test in listed:
-            if _hit(closure([*shared, *reachable.get(test, [])], reachable), owner, set(added), mine):
+            if _hit(closure([*shared, *reachable.get(test, [])], reachable), set(added), mine, classes):
                 reached.append(f"{owner}.{test}")
     return reached
+
+
+def inheritors(work_text: str, owner: str, test: str, tests: Mapping[str, list[str] | None]) -> list[str]:
+    """The cases of the in-file descendants of `owner` that inherit its test method `test` without overriding it:
+    `<Class>.<test>`, or `<Class>` for a descendant whose tests cannot be listed (a class that overrides it, directly or
+    through a nearer base of the file, is left out)."""
+    classes = _classes(ast.parse(work_text))
+    found: list[str] = []
+    for name, listed in tests.items():
+        if name == owner or name not in classes:
+            continue
+        family = _lineage(classes, name)
+        defining = next((node for node in family if test in _members(node)), None)
+        if defining is None or defining.name != owner:
+            continue
+        if listed is None:
+            found.append(name)
+        elif test in listed:
+            found.append(f"{name}.{test}")
+    return found
 
 
 def _is_test_method(node: ast.stmt) -> bool:
