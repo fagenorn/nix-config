@@ -28,15 +28,17 @@ from unittest import mock
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.delivery.engine_guard import Hook, Unavailable
 from agent_tools.delivery import (
-    engine, engine_commands, engine_core, engine_ledger, engine_session, engine_shell, engine_stop,
+    engine, engine_commands, engine_core, engine_ledger, engine_process_events, engine_session,
+    engine_shell, engine_stop,
 )
 from tests.engine_guards import standin_guard
 from tests.test_engine_commands import project, table
 from tests.test_engine_deliver import ANY_SENTENCE, EngineProject, step
 from tests.test_engine_keep_alive import KEEP_ALIVE
+from tests import test_engine_session as session_tests
 from tests.test_engine_session import (
-    LAUNCHER_STANDIN, RESULT_API_ERROR, STUB, RESULT_MISSING, RESULT_NORMAL, after, copy_roles,
-    install_answers, install_stub, one_step,
+    LAUNCHER_STANDIN, RESULT_API_ERROR, STUB, RESULT_MISSING, RESULT_NORMAL, ROLE_NAMES, after,
+    copy_roles, install_answers, install_stub, one_step,
 )
 
 TIER = "integration"  # the polled cases start process groups
@@ -550,6 +552,76 @@ class UnreadTableTest(unittest.TestCase):
                 root.wait(10)  # the root is reaped, its group lives on through the member
                 engine_stop.end_tree(root.pid)
                 gone(self, member)
+
+
+class ProcessEventsTest(unittest.TestCase):
+    def test_a_stop_carrying_ended_pids_is_recorded_once_and_raised_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "events.jsonl").write_bytes(b"")
+            now = lambda: "2026-01-01T00:00:00Z"
+            stopped, signalled, plain = engine_stop.Stopped(), SystemExit(143), RuntimeError()
+            stopped.ended, signalled.ended = (6, 5), (7,)
+            for error in (stopped, signalled, plain):
+                with self.assertRaises(type(error)) as caught:
+                    with engine_process_events.recording(run_dir, "a", 1, now):
+                        raise error
+                self.assertIs(caught.exception, error)
+            events = [json.loads(line) for line in
+                      (run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(e["step"], e["visit"], e["cause"], e["ended"]) for e in events
+                          if e["event"] == "process_stopped"],
+                         [("a", 1, "request", [6, 5]), ("a", 1, "signal", [7])])
+
+
+class SessionTrapEndTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.project = EngineProject(self)
+        self.project.env.pop("CLAUDE_ACCOUNT", None)
+        copy_roles(self.project, *ROLE_NAMES)
+
+    def run_dir(self) -> Path:
+        (run,) = self.project.runs()
+        return run
+
+    def capped_procedures(self) -> Path:
+        return session_tests.DeliverSessionTest.capped_procedures(self)
+
+    kill_quietly = staticmethod(session_tests.DeliverSessionTest.kill_quietly)
+
+    def test_a_step_whose_session_traps_sigterm_and_detaches_a_child_ends_with_neither_alive(self):
+        project = self.project
+        hold = project.tmp / "hold.pids"
+        install_stub(project, RESULT_NORMAL, hold=hold)
+        procedures = self.capped_procedures()
+        bounds = {**engine_session.ROLE_BOUNDS, "implementer": engine_session.Bounds(3, 300, 20.0)}
+        real, seen = engine_session.launch, []
+
+        def recording(*args, **kwargs):
+            began = time.monotonic()
+            launched = real(*args, **kwargs)
+            seen.append((launched, time.monotonic() - began, kwargs.get("timeout")))
+            return launched
+
+        with project.inside(), mock.patch.dict(os.environ, {"CLAUDE_STUB_TRAP": "1"}), \
+                mock.patch.object(engine_session, "ROLE_BOUNDS", bounds), \
+                mock.patch.object(engine_session, "launch", recording):
+            code, line = engine_shell.deliver(1520, procedures)
+        pids = [int(word) for word in hold.read_text(encoding="utf-8").split()]
+        self.assertEqual(len(pids), 2)
+        for pid in pids:
+            self.addCleanup(self.kill_quietly, pid)
+        (launched, elapsed, timeout), = seen
+        self.assertEqual((code, line["end"]), (3, "step-failed"), line)
+        self.assertTrue(launched.timed_out)
+        self.assertLess(elapsed, timeout + engine_stop.END_SECONDS + engine_session.DRAIN_SECONDS)
+        self.assertLessEqual(set(pids), set(launched.ended))
+        for pid in pids:
+            with self.assertRaises(ProcessLookupError, msg=f"process {pid} outlived the step"):
+                os.kill(pid, 0)
+        events = project.events(self.run_dir())
+        self.assertEqual([e["outcome"] for e in events if e["event"] == "outcome_graded"],
+                         ["out-of-bounds"])
 
 
 class TrappingCommandProject(EngineProject):

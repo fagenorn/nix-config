@@ -998,40 +998,6 @@ class DeliverSessionTest(unittest.TestCase):
                     self.fail(f"process {pid} outlived the wall-time ending")
                 time.sleep(0.05)
 
-    def test_a_step_whose_session_traps_sigterm_and_detaches_a_child_ends_with_neither_alive(self):
-        project = self.project
-        hold = project.tmp / "hold.pids"
-        install_stub(project, RESULT_NORMAL, hold=hold)
-        procedures = self.capped_procedures()
-        bounds = {**engine_session.ROLE_BOUNDS, "implementer": engine_session.Bounds(3, 300, 20.0)}
-        real, seen = engine_session.launch, []
-
-        def recording(*args, **kwargs):
-            began = time.monotonic()
-            launched = real(*args, **kwargs)
-            seen.append((launched, time.monotonic() - began, kwargs.get("timeout")))
-            return launched
-
-        with project.inside(), mock.patch.dict(os.environ, {"CLAUDE_STUB_TRAP": "1"}), \
-                mock.patch.object(engine_session, "ROLE_BOUNDS", bounds), \
-                mock.patch.object(engine_session, "launch", recording):
-            code, line = engine_shell.deliver(1520, procedures)
-        pids = [int(word) for word in hold.read_text(encoding="utf-8").split()]
-        self.assertEqual(len(pids), 2)
-        for pid in pids:
-            self.addCleanup(self.kill_quietly, pid)
-        (launched, elapsed, timeout), = seen
-        self.assertEqual((code, line["end"]), (3, "step-failed"), line)
-        self.assertTrue(launched.timed_out)
-        self.assertLess(elapsed, timeout + engine_stop.END_SECONDS + engine_session.DRAIN_SECONDS)
-        self.assertLessEqual(set(pids), set(launched.ended))
-        for pid in pids:
-            with self.assertRaises(ProcessLookupError, msg=f"process {pid} outlived the step"):
-                os.kill(pid, 0)
-        events = project.events(self.run_dir())
-        self.assertEqual([e["outcome"] for e in events if e["event"] == "outcome_graded"],
-                         ["out-of-bounds"])
-
     def test_a_session_denied_and_past_its_wall_bound_stops_at_tool_denied_without_a_reask(self):
         project = self.project
         log = project.tmp / "denying.log"

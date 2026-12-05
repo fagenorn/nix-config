@@ -147,36 +147,7 @@ continue (`from` the `engine_reloading` event's fingerprint, `to` this process's
 A root run that ends at a stop of need `owner-decision` parks its claim (`engine_runs.park_claim`: `forge-claim park`, so a
 fresh run of the same host and sprint is handed it); a failed park is logged and never changes the stop. A `forge-claim acquire`
 step whose result reports a handover (`takeover.reason`) appends `claim_handover {claim, holder}` to the run walking it.
-
-The leftover rule comes after the procedure rule and before every other rule, for a continued and a superseded run: the
-process group of the run's last `process_started` whose visit stored no result is ended (`engine_stop.end_leftover`)
-when its pid is alive with the recorded start time (`same_process`), before any visit is graded and before anything is
-appended, so no session of the interrupted engine runs beside the new one. A process that does not match is left alone.
-Next to it, at its start and before the walk, `engine deliver` sweeps the runs root (`engine_strays.sweep`): for each run
-that has strays (live processes with no controlling tty in a worktree it recorded) and whose lock it takes without
-blocking (a run whose lock is held is skipped), it ends each stray through `engine_stop.end_tree` and appends
-`process_stopped` with cause `stray` and the pids ended under that lock, so `engine status` then shows no strays for it.
-
-A command step ended by the engine records it the same way: cause `request` (`Stopped`), `bound` (the command's timeout, or the
-lifecycle guard's, which refuses the step) or `signal` (a SIGTERM's `SystemExit`), naming the pids `engine_stop.end_tree`
-signalled of the command or of the guard it was judged by.
-
-An agent step that names a worktree records it as the `cwd` of its `process_started` (the worktree's real path). A
-stopped run's worktree is where a process that escaped the step's tree can still be found: `engine_strays` lists the live
-processes of the engine's uid with no controlling tty whose cwd is at or under a recorded worktree, and `engine status`
-reports them as `strays` for a run whose lock has no live holder.
-
-An agent step's session ended by the engine appends `process_stopped {step, visit, cause, ended}` (`engine_ledger`) once its
-tree is ended, naming the pids `engine_stop.end_tree` signalled: cause `request` before the stop is recorded, `bound` before
-the result is stored, `signal` while a SIGTERM's `SystemExit` unwinds (re-raised after the append) and, for a group member
-`engine_session.reaping` ended, from the member's own visit.
-
-A step that ends by itself (its leader exits, as when the memory floor or another outside signal ends it: exit -15) still
-leaves its tree ended: `engine_session.launch` and `engine_commands.run` run `engine_stop.end_tree` over the dead
-leader's group and descendants, and a step that names a worktree also ends, through `engine_stop.end_tree`, every process
-`engine_strays.in_worktree` returns for it (the engine, its ancestors and its live descendants are never among them, so no
-other step is touched). `process_stopped` with cause `exit` names every pid ended, and is appended only when there is at
-least one (an agent step before its result is read, a command step before it is graded).
+The leftover rule, the start sweep and the process events a step leaves: see `engine_process_events`.
 
 A stop that declares `round` is continued by the engine itself, in the same walk: `engine_rounds` records the round and
 rewinds to the stop's `reenter` step, and the walk replays with the ledger inputs `answers` and `rounds` that it derives
@@ -236,8 +207,9 @@ from typing import Callable, Mapping
 
 from agent_tools.delivery import (
     cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
-    engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs, engine_session, engine_slots,
-    engine_stop, engine_strays, engine_migrate, host_admission, procedure_terms, rule_reader, session_spend,
+    engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs, engine_session,
+    engine_slots, engine_stop, engine_strays, engine_migrate, host_admission, procedure_terms, rule_reader,
+    session_spend,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -1121,29 +1093,12 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
         engine_ledger.append_event(run_dir, {"event": "wait_started", "at": _now(),
                                              "wait": wait, "until": None})
 
-    def started(pid: int) -> None:
-        engine_ledger.append_event(run_dir, {"event": "process_started", "at": _now(),
-                                             "step": name, "visit": visit, "pid": pid,
-                                             "started": _now()})
-
-    def record_ended(ran: engine_commands.Ran) -> None:
-        if ran.ended or ran.timed_out:  # a timeout (the command's or the guard's) is a bound, else the leader ended by itself
-            cause = "bound" if ran.timed_out or ran.outcome == "refused" else "exit"
-            engine_ledger.append_event(run_dir, {"event": "process_stopped", "at": _now(), "step": name,
-                                                 "visit": visit, "cause": cause, "ended": list(ran.ended)})
-
     def run(command: str, subcommand: str | None, timeout: float) -> engine_commands.Ran:
-        try:
-            ran = engine_commands.run(table, command, subcommand, action.args, guard=_guard(),
-                                      on_start=started, model=action.model, timeout=timeout, stop=stop)
-        except (engine_stop.Stopped, SystemExit) as error:  # the tree is ended: record it, then go on unwinding
-            if hasattr(error, "ended"):
-                engine_ledger.append_event(
-                    run_dir, {"event": "process_stopped", "at": _now(), "step": name, "visit": visit,
-                              "cause": "request" if isinstance(error, engine_stop.Stopped) else "signal",
-                              "ended": list(error.ended)})
-            raise
-        record_ended(ran)
+        with engine_process_events.recording(run_dir, name, visit, _now):
+            ran = engine_commands.run(table, command, subcommand, action.args, guard=_guard(), model=action.model,
+                                      on_start=lambda pid: engine_process_events.started(run_dir, name, visit, pid, _now),
+                                      timeout=timeout, stop=stop)
+        engine_process_events.command_ended(run_dir, name, visit, ran, _now)
         return ran
 
     before = read_head(table.root) if step["holds"] == "head" else None
@@ -1501,14 +1456,13 @@ def _launch_until_answered(
         run_dir: Path, session_dir: Callable[[], str], visit_of: tuple[str, int, str], prompt: str,
         launch_of: tuple[engine_session.Role, Mapping, Path], stop: Callable[[], bool],
         defer: bool = False, resumed: engine_resume.Resumed | None = None, answered: bool = False,
-        worktree: bool = False,
+        worktree: bool = False,  # the step names one: each process_started records the session's directory as cwd
 ) -> tuple[engine_session.Launched, engine_session.Reading, tuple[int, dict] | None, bool]:
     """Launch the session, again with `--resume` after a usage limit, a first API error (once, after
     `API_RETRY_SECONDS`), a first miss (`REASK_PROMPT`) or a first denial (`denial_prompt`), once each; return the
     first launch that is none of these, its record stored and the wait ended (earlier launches summed in), the
     `quota-wait` stop (wait open; unrecorded with `defer`) and whether the outcome is `no-reply`. With `resumed` a
-    miss on the first launch is `no-reply`, a denial on it is asked again only if the visit has not (`asked_calls`). With
-    `worktree` (the step names one) each `process_started` records the session's directory as its `cwd`."""
+    miss on the first launch is `no-reply`, a denial on it is asked again only if the visit has not (`asked_calls`)."""
     name, visit, session = visit_of
     role, schema, system = launch_of
     attempt, limited, waiting, released, retried, no_reply = (
@@ -1549,9 +1503,8 @@ def _launch_until_answered(
 
         def on_start(pid: int) -> None:
             started.append(pid)
-            event("process_started", step=name, visit=visit, pid=pid, started=_now(),
-                  **({"answered": True} if answered and attempt == 1 else {}),
-                  **({"cwd": root} if worktree else {}))  # a step that names a worktree records it  # the first spawn delivers the brief
+            engine_process_events.started(run_dir, name, visit, pid, _now, answered=answered and attempt == 1,
+                                          cwd=root if worktree else None)  # the first spawn delivers the brief
 
         root = session_dir()  # the directory is validated before each launch, a resume included
         guard = _guard(root)
@@ -1565,27 +1518,14 @@ def _launch_until_answered(
             env = {**os.environ, engine_session.ANSWER_ENV: str(answer_path)}
             if released:
                 env.pop("CLAUDE_ACCOUNT", None)
-            try:
+            with engine_process_events.recording(run_dir, name, visit, _now):
                 launched = engine_session.launch(
                     engine_session.launch_argv(role, schema, session, system,
                                           resume=attempt > 1 and (resumed is None or resumed.resume
                                                                   or attempt > resumed.attempt)),
                     root, text, on_start=on_start, env=env,
                     timeout=engine_session.bounds(role.name).wall_seconds, stop=stop)
-            except (engine_stop.Stopped, SystemExit) as error:  # the tree is ended: record it, then go on unwinding
-                if hasattr(error, "ended"):
-                    event("process_stopped", step=name, visit=visit, ended=list(error.ended),
-                          cause="request" if isinstance(error, engine_stop.Stopped) else "signal")
-                raise
-            if launched.timed_out:
-                event("process_stopped", step=name, visit=visit, cause="bound", ended=list(launched.ended))
-            elif engine_session.ending():  # `reaping` ended a group member
-                if launched.ended:
-                    event("process_stopped", step=name, visit=visit, cause="signal", ended=list(launched.ended))
-            else:  # the leader ended by itself: what it left in its group, then in the worktree, is ended
-                left = sorted({*launched.ended, *(engine_strays.end_in_worktree(root) if worktree else ())})
-                if left:
-                    event("process_stopped", step=name, visit=visit, cause="exit", ended=left)
+            engine_process_events.session_ended(run_dir, name, visit, launched, root, worktree, _now)
             answer = engine_session.read_answer(answer_path)
         reading = engine_session.read_result(launched.stdout)
         if answer.all_out and launched.exit_code == engine_session.ALL_OUT_EXIT:
