@@ -1,8 +1,9 @@
 """The scratch copy of the .NET solution that the tools-path test builds in.
 
-`copy_solution` carries the solution sources and the files its tests read, leaves out
-`bin`, `obj` and the tool-state folders `.devenv` and `.direnv`, and never follows a
-folder link, so the Nix store content behind `dotnet/.devenv` is not copied.
+`copy_solution` (in `tests/dotnet_solution_copy.py`) carries the solution sources and the
+files its tests read, leaves out `bin`, `obj` and the tool-state folders `.devenv` and
+`.direnv`, copies a file link as the file and never follows a folder link, so the Nix
+store content behind `dotnet/.devenv` is not copied.
 Run: just test-files tests/test_dotnet_solution_copy.py
 """
 
@@ -11,7 +12,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.test_dotnet_tools_path import FIXTURES, ROOT, copy_solution
+from tests.dotnet_solution_copy import FIXTURES, copy_solution
+
+ROOT = Path(__file__).resolve().parent.parent
 
 TIER = "fast"  # in-process copies of a planted tree in a temporary directory
 
@@ -67,6 +70,23 @@ class CopySolutionTest(unittest.TestCase):
             self.assertTrue((copy / "dotnet/Hosts/linked").is_symlink())
             self.assertEqual([], [p for p in copy.rglob("store-file.txt")])
             self.assertTrue((copy / "dotnet/AgentTools.slnx").is_file())
+
+    def test_a_file_link_is_copied_as_the_file_it_points_to_even_when_its_target_is_outside_dotnet(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            source, copy = Path(scratch, "source"), Path(scratch, "copy")
+            for name in ("dotnet/AgentTools.slnx", "docs/guides/architecture.md",
+                         *(fixture.as_posix() for fixture in FIXTURES)):
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
+                (source / name).write_text(name)
+            (source / "shared").mkdir()
+            (source / "shared/Common.cs").write_text("class Common {}")
+            (source / "dotnet/Hosts").mkdir()
+            (source / "dotnet/Hosts/Common.cs").symlink_to("../../shared/Common.cs")
+            copy.mkdir()
+            copy_solution(source, copy)
+            linked = copy / "dotnet/Hosts/Common.cs"
+            self.assertFalse(linked.is_symlink())
+            self.assertEqual("class Common {}", linked.read_text())
 
     def test_a_solution_root_that_is_a_folder_link_is_refused(self):
         with tempfile.TemporaryDirectory() as scratch:

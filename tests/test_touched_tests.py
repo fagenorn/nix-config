@@ -1623,12 +1623,12 @@ class RecipeTest(unittest.TestCase):
         self.assertNotIn(member, self.selected_by_the_recipe(changed))
         self.assertNotIn(member, self.selected_by_the_recipe(["flake.lock"]))
 
-    def test_a_change_to_the_copy_helper_in_the_tools_path_test_selects_the_fast_copy_tests(self):
-        helper = "tests/test_dotnet_tools_path.py"
+    def test_a_change_to_the_solution_copy_helper_selects_the_fast_copy_tests(self):
+        helper = "tests/dotnet_solution_copy.py"
         copy_tests = "tests/test_dotnet_solution_copy.py"
         self.assertIn(copy_tests, suite_members(self.justfile, REPO_ROOT))
         self.assertIn(copy_tests, self.selected_by_the_recipe([helper]))
-        self.assertNotIn(helper, self.selected_by_the_recipe([helper]))
+        self.assertNotIn("tests/test_dotnet_tools_path.py", self.selected_by_the_recipe([helper]))
 
     def test_this_test_is_a_suite_member(self):
         self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile, REPO_ROOT))
