@@ -1,0 +1,169 @@
+using global::System.Diagnostics;
+using global::System.Globalization;
+using Xunit;
+
+namespace AgentTools.Hosts.Tests;
+
+/// <summary>Real <c>owner-actions statusline</c> processes against a fake <c>gh</c>: the detached child really runs
+/// (tests/test_owner_actions.py <c>StatuslineEndToEndTest</c>). Each test's HOME is a scratch directory deleted with it.</summary>
+[global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+public sealed class OwnerActionsEndToEndTests : IDisposable
+{
+    private const string Slug = "octo/widgets";
+    private const string Printed = "owner 1 (oldest 2d)\n";
+
+    private readonly string root = Directory.CreateTempSubdirectory("owner-actions-e2e-").FullName;
+    private readonly FakeGh gh = new();
+    private readonly string widgets;
+    private readonly string stem;
+
+    public OwnerActionsEndToEndTests()
+    {
+        widgets = Path.Combine(root, "widgets");
+        Directory.CreateDirectory(Path.Combine(widgets, ".git"));
+        File.WriteAllText(Path.Combine(widgets, ".git", "config"), $"[remote \"origin\"]\n\turl = git@github.com:{Slug}.git\n");
+        var state = Path.Combine(Home, ".agents", "state");
+        Directory.CreateDirectory(Path.Combine(state, "fleet"));
+        File.WriteAllText(
+            Path.Combine(state, "fleet", "registry.json"),
+            $"{{\"projects\":[{{\"project_id\":\"p0\",\"root\":\"{widgets}\"}}],\"schema_version\":1}}\n");
+        stem = Path.Combine(state, "owner-actions", "octo", "widgets");
+        Directory.CreateDirectory(Path.GetDirectoryName(stem)!);
+        var oldest = DateTime.UtcNow.AddDays(-2).AddMinutes(-1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        File.WriteAllText(
+            Entry,
+            $"{{\"answered\": 0, \"count\": 1, \"oldest\": \"{oldest}\", \"repo\": \"{Slug}\", \"schema_version\": 2}}\n");
+        File.SetLastWriteTimeUtc(Entry, DateTime.UtcNow.AddMinutes(-20));
+    }
+
+    private string Home => Path.Combine(root, "home");
+
+    private string Entry => stem + ".json";
+
+    private string Claim => stem + ".refresh";
+
+    private string Log => stem + ".log";
+
+    public void Dispose()
+    {
+        gh.Dispose();
+        Directory.Delete(root, recursive: true);
+    }
+
+    private Process Start()
+    {
+        var host = Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "dotnet"
+            ? Environment.ProcessPath!
+            : Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        var info = new ProcessStartInfo(host)
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        info.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "agent-tools.dll"));
+        info.ArgumentList.Add("owner-actions");
+        info.ArgumentList.Add("statusline");
+        info.Environment["HOME"] = Home;
+        info.Environment["PATH"] = gh.Folder + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+        return Process.Start(info)!;
+    }
+
+    private static async Task<(int Code, string Out, string Err)> FinishAsync(Process process, string cwd)
+    {
+        await process.StandardInput.WriteAsync($"{{\"cwd\": \"{cwd}\"}}");
+        process.StandardInput.Close();
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await process.WaitForExitAsync(timeout.Token);
+        var result = (process.ExitCode, await output, await error);
+        process.Dispose();
+        return result;
+    }
+
+    private bool ClaimFree()
+    {
+        try
+        {
+            using var _ = new FileStream(Claim, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task WaitForAsync(Func<bool> condition, string message)
+    {
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            if (condition())
+            {
+                return;
+            }
+
+            await Task.Delay(100, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Fail(message);
+    }
+
+    private bool Refreshed() => File.ReadAllText(Entry).Contains("\"count\": 2", StringComparison.Ordinal) && ClaimFree();
+
+    [Fact]
+    public async Task ReturnsBeforeTheRefreshFinishes()
+    {
+        gh.Answers(items: 2, seconds: 2);
+        var watch = Stopwatch.StartNew();
+
+        var result = await FinishAsync(Start(), widgets);
+        watch.Stop();
+
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1.5), $"the statusline took {watch.Elapsed}");
+        Assert.Equal((0, Printed, ""), result);
+        await WaitForAsync(Refreshed, "the detached refresh never rewrote the cache and released the claim");
+        var call = Assert.Single(gh.Calls);
+        Assert.Equal(["api", "graphql"], call.Take(2));
+        Assert.Contains("\"refreshed\": [\"octo/widgets\"]", File.ReadAllText(Log));
+    }
+
+    [Fact]
+    public async Task ConcurrentProcessesStartOneRefresh()
+    {
+        gh.Answers(items: 2, seconds: 2);
+        var processes = Enumerable.Range(0, 4).Select(_ => Start()).ToList();
+
+        foreach (var process in processes)
+        {
+            Assert.Equal((0, Printed, ""), await FinishAsync(process, widgets));
+        }
+
+        await WaitForAsync(Refreshed, "the detached refresh never rewrote the cache and released the claim");
+        Assert.Single(gh.Calls);
+    }
+
+    [Fact]
+    public async Task ASecondCallAfterAFailedRefreshStartsNothing()
+    {
+        gh.Fails();
+        var before = File.ReadAllBytes(Entry);
+
+        Assert.Equal((0, Printed, ""), await FinishAsync(Start(), widgets));
+        await WaitForAsync(() => gh.Calls.Count > 0 && ClaimFree(), "the failed refresh never finished");
+        var log = File.ReadAllBytes(Log);
+        Assert.Contains("gh_failed", File.ReadAllText(Log));
+        var claim = File.ReadAllBytes(Claim);
+
+        Assert.Equal((0, Printed, ""), await FinishAsync(Start(), widgets));
+
+        // A start always rewrites the attempt time first, so an unchanged claim proves none happened.
+        Assert.Equal(claim, File.ReadAllBytes(Claim));
+        Assert.True(ClaimFree());
+        Assert.Single(gh.Calls);
+        Assert.Equal(before, File.ReadAllBytes(Entry));
+        Assert.Equal(log, File.ReadAllBytes(Log));
+    }
+}
