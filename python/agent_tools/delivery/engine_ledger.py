@@ -6,6 +6,10 @@ Layout, under `~/.agents/state/engine/runs/<run id>/` (mode 0700):
                         it) in a child run, plus `tracker` (the identity of the tracker its issue lives in)
                         when the run was created with one, plus `starter` (the id of the session that started a
                         root run) when the deliver process had one
+    stack.json          a stacked issue's record `{blocker, run, branch, head}` (`stacked_branch`, issue 2176), copied
+                        from the batch's `stacks/<issue>.json` into a new root run of a `--batch` child before it is
+                        published, and never written again: a continued or reloaded run keeps it, on any entry; a run
+                        created without the batch file has none
     procedure/          a byte copy of the entry procedure directory's `*.json`, `*.md`, `SHA256SUMS`
     procedure-<digest>/ the copy a migration replaced (`<digest>` hashes its `SHA256SUMS`); `.procedure-next/` stages a swap
     events.jsonl        one compact JSON event per line, appended and fsynced

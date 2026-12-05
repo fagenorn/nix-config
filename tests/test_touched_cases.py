@@ -290,16 +290,50 @@ class ProofCases(unittest.TestCase):
         git(root, "commit", "--quiet", "-m", "base")
         return root
 
+    def repo_of(self, scratch: str, base_text: str) -> Path:
+        """`repo` with `base_text` committed as the base of `tests/test_old.py`."""
+        root = self.repo(scratch)
+        (root / "tests/test_old.py").write_text(base_text, encoding="utf-8")
+        git(root, "add", "tests/test_old.py")
+        git(root, "commit", "--quiet", "--amend", "-m", "base")
+        return root
+
     def test_a_new_file_is_one_target_per_test_case_and_a_class_of_unknown_bases_stays_one_target(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            root = self.repo(scratch)
-            (root / "tests/test_new.py").write_text(self.NEW, encoding="utf-8")
+        stood_for = (self.NEW + "\n\nclass Base(Foreign, unittest.TestCase):\n    pass\n\n\n"
+                     "class Sub(Base):\n    def test_y(self):\n        pass\n")
+        parent_and_child = ["tests/test_new.py::Parent.test_inherited", "tests/test_new.py::Child.test_inherited",
+                            "tests/test_new.py::Child.test_own", "tests/test_new.py::Opaque"]
+        rows = [
+            ("a class of unknown bases stays one target", self.NEW, parent_and_child),
+            ("an unlistable base class with no test and a subclass is stood for by the subclass", stood_for,
+             [*parent_and_child, "tests/test_new.py::Sub"]),
+        ]
+        for label, text, expected in rows:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                root = self.repo(scratch)
+                (root / "tests/test_new.py").write_text(text, encoding="utf-8")
 
-            targets = proof_cases(root, "HEAD", ["tests/test_new.py"])
+                targets = proof_cases(root, "HEAD", ["tests/test_new.py"])
 
-        self.assertEqual(targets, [
-            "tests/test_new.py::Parent.test_inherited", "tests/test_new.py::Child.test_inherited",
-            "tests/test_new.py::Child.test_own", "tests/test_new.py::Opaque"])
+                self.assertEqual(targets, expected)
+
+    def test_a_base_class_with_no_test_of_its_own_is_its_own_target_when_the_loader_collects_a_test_of_a_mixin(self):
+        text = ("import unittest\n\nfrom tests.mixhelp import Mixin\n\n\nclass Base(Mixin, unittest.TestCase):\n    pass\n\n\n"
+                "class Sub(Base):\n    def test_shared(self):\n        pass\n")
+        rows = [
+            ("a mixin that supplies a test the subclass overrides", "class Mixin:\n    def test_shared(self):\n        pass\n",
+             ["tests/test_new.py::Base", "tests/test_new.py::Sub"]),
+            ("a mixin that supplies no test", "class Mixin:\n    pass\n", ["tests/test_new.py::Sub"]),
+        ]
+        for label, mixin, expected in rows:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                root = self.repo(scratch)
+                (root / "tests/mixhelp.py").write_text(mixin, encoding="utf-8")
+                (root / "tests/test_new.py").write_text(text, encoding="utf-8")
+
+                targets = proof_cases(root, "HEAD", ["tests/test_new.py"])
+
+                self.assertEqual(targets, expected)
 
     def test_a_changed_non_test_path_and_an_unchanged_judge_add_nothing_to_the_named_paths(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -314,7 +348,56 @@ class ProofCases(unittest.TestCase):
 
         self.assertEqual(targets, ["tests/test_old.py::Old.test_b"])
 
+    CLASSES = ("import unittest\n\n\nclass Base:\n    def shared(self):\n        return 1\n\n\n"
+               "class Old(Base, unittest.TestCase):\n    def helper(self):\n        return 2\n\n"
+               "    def test_a(self):\n        self.assertEqual(self.shared(), 1)\n\n"
+               "    def test_b(self):\n        self.assertEqual(self.shared(), 1)\n\n\n"
+               "class Other(unittest.TestCase):\n    def test_c(self):\n        pass\n")
+
+    def test_a_class_member_change_that_is_not_a_plain_added_member_is_every_test_of_the_class(self):
+        def old_gains(member: str, text: str | None = None) -> str:
+            return (self.CLASSES if text is None else text).replace("\n\n\nclass Other", f"\n\n{member}\n\n\nclass Other")
+
+        reached = self.CLASSES.replace("def test_b(self):\n        self.assertEqual(self.shared(), 1)",
+                                       "def test_b(self):\n        self.later()")
+        rows = [
+            ("an added setUp", self.CLASSES, old_gains("    def setUp(self):\n        pass")),
+            ("an added __init__", self.CLASSES, old_gains("    def __init__(self, *args):\n        super().__init__(*args)")),
+            ("an edit of an existing helper method", self.CLASSES, self.CLASSES.replace("return 2", "return 3")),
+            ("an added member that an in-file base defines", self.CLASSES,
+             old_gains("    def shared(self):\n        return 5")),
+            ("an added member that an unchanged method reaches through self", reached,
+             old_gains("    def later(self):\n        pass", reached)),
+        ]
+        for label, base_text, work_text in rows:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                root = self.repo_of(scratch, base_text)
+                (root / "tests/test_old.py").write_text(work_text, encoding="utf-8")
+
+                targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
+
+                self.assertEqual(targets, ["tests/test_old.py::Old.test_a", "tests/test_old.py::Old.test_b"])
+
     def test_a_whole_file_change_is_every_case_of_the_file_and_a_shell_test_is_its_own_target(self):
+        mixin_call = self.BASE.replace("def test_shared(self):\n        pass", "def test_shared(self):\n        len([])")
+        rows = [
+            ("a statement that binds no name", self.BASE, self.BASE + "\n\nif True:\n    pass\n"),
+            ("a star import", self.BASE, self.BASE.replace("import unittest\n", "import unittest\nfrom os import *\n")),
+            ("an added setUpModule", self.BASE, self.BASE + "\n\ndef setUpModule():\n    pass\n"),
+            ("an edit of the base's Mixin class", self.BASE,
+             self.BASE.replace("import unittest\n", "import unittest\nimport os\n")
+             .replace("def test_shared(self):\n        pass", "def test_shared(self):\n        self.assertTrue(1)")),
+            ("a global rebinding", self.BASE, self.BASE + "\n\ndef bump():\n    global Old\n    Old = None\n"),
+            ("an added binding of a builtin the base text loads", mixin_call, mixin_call + "\n\nlen = max\n"),
+        ]
+        for label, base_text, work_text in rows:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                root = self.repo_of(scratch, base_text)
+                (root / "tests/test_old.py").write_text(work_text, encoding="utf-8")
+
+                targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
+
+                self.assertEqual(targets, ["tests/test_old.py::Old.test_a", "tests/test_old.py::Old.test_b"])
         with tempfile.TemporaryDirectory() as scratch:
             root = self.repo(scratch)
             (root / "tests/test_old.py").write_text(self.BASE.replace("import unittest\n", "import unittest\nimport os\n"),
@@ -323,4 +406,4 @@ class ProofCases(unittest.TestCase):
 
             targets = proof_cases(root, "HEAD", ["tests/test_old.py", "tests/test-shell.sh"])
 
-        self.assertEqual(targets, ["tests/test-shell.sh", "tests/test_old.py::Old.test_a", "tests/test_old.py::Old.test_b"])
+        self.assertEqual(targets, ["tests/test-shell.sh"])

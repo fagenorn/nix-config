@@ -19,7 +19,8 @@ error: diff-review review_id <id> argv <argv>: expected codex-companion task [--
 diff-review; <first failing cause>` (causes in order: executable, subcommand, reviewer,
 unsupported token).
 
-The range is `merge-base refs/remotes/origin/<integration> HEAD` to `HEAD` in the worktree; one that
+The range is `merge-base refs/remotes/origin/<integration> HEAD` to `HEAD` in the worktree, or with `--base <rev>`
+(a stacked run's own base, so its blocker's change is not reviewed as its own) `merge-base <rev> HEAD` to `HEAD`; one that
 does not resolve is `unavailable`. `diff-scope` measures it (`product.changed_files` as `M`,
 `files[].path`, `files[].changed_lines`). More than `FILE_BUDGET` files (strictly) is cut into
 consecutive slices of that many `files[].path` entries in emitted order, each dispatched once, so
@@ -407,7 +408,7 @@ def run_review(args: argparse.Namespace) -> dict:
         return reply("unavailable", f"binding shape error: {OPERATION} review_id {review_id} argv "
                                     f"{entry['argv']}: {EXPECTED_SHAPE}; {cause}")
     try:
-        base = _git(args.worktree_path, "merge-base", f"refs/remotes/origin/{args.integration_branch}", "HEAD")
+        base = _git(args.worktree_path, "merge-base", args.base or f"refs/remotes/origin/{args.integration_branch}", "HEAD")
         head = _git(args.worktree_path, "rev-parse", "HEAD")
     except Refusal as refusal:
         return reply("unavailable", str(refusal))
@@ -586,6 +587,7 @@ def _parser() -> argparse.ArgumentParser:
     for flag in ("--repo-root", "--worktree-path", "--branch", "--integration-branch"):
         code.add_argument(flag, required=True)
     code.add_argument("--issue", type=int, required=True)
+    code.add_argument("--base", help="the revision the range starts from, in place of origin/<integration>")
     code.add_argument("--acceptance", type=_acceptance, required=True, help="the criteria, a JSON list")
     watch = commands.add_parser("guard", help=argparse.SUPPRESS)   # the fallback session's guardian
     watch.add_argument("pgid", type=int)

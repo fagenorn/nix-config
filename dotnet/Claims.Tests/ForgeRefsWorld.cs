@@ -60,6 +60,23 @@ public sealed class ForgeRefsWorld : IGh
         }
     }
 
+    /// <summary>Another host sets <paramref name="name"/> to <paramref name="sha"/> (the ref is deleted for null) without a call
+    /// being recorded: the <c>world.set_ref</c> of tests/forge_world.py.</summary>
+    public void Set(string name, string? sha)
+    {
+        lock (gate)
+        {
+            if (sha is null)
+            {
+                refs.Remove(name);
+            }
+            else
+            {
+                refs[name] = sha;
+            }
+        }
+    }
+
     /// <summary>Records a call that a wrapper answers itself, so <see cref="Calls"/> still shows it.</summary>
     public Task Record(IReadOnlyList<string> argv)
     {

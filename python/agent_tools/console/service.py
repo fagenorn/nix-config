@@ -289,7 +289,10 @@ note, confirm)`; an `answer.Refused` or a `verify_answer.Refused` is the same st
 `ForgeError` and any other exception are mapped and retried as above. Success is an empty `204`. No refusal
 appends to the event log. `POST /api/goal` and `POST /api/withdraw` carry one JSON body each and run the same
 checks, in the same order and with the same statuses and texts as the answer route (one helper
-serves the three), with the limits `MAX_GOAL_BYTES` (16384) and `MAX_WITHDRAW_BYTES` (4096). A body
+serves the three), with the limits `MAX_GOAL_BYTES` (16384 plus eight base64 2 MiB pictures; the guest door runs the same helper with the
+same limit) and `MAX_WITHDRAW_BYTES` (4096). The goal body may carry `"pictures": [<base64 PNG>, ...]`; under
+the ingest lock `state_goal` refuses with 409 and stores nothing, makes no secret and appends no row
+(its docstring gives the order of the refusals). A body
 `sprints.parse_goal` does not accept is 400 `bad goal`; `sprints.Refused` is one stderr line
 `console: goal_refused <reason>` and 409 with the reason; any other exception is `console:
 goal_failed <Type>: <message>` and 500 `goal failed`; success is an empty `204`. The withdraw route
@@ -1420,6 +1423,14 @@ merges with no session reading (the kept associations are not refreshed and age 
 and local halves are unaffected). The sessions half is memory only. Its cost is one
 transcript-tree walk per sprint session and one `/proc` scan per project per `MOVEMENT_SECONDS`.
 
+Suite time (issue 2140, `suite_time.py`): with a `suite_time_reader` (`suite_time.read`), a thread, `SUITE_TIME_THREAD`, started
+by `start()`, calls `poll_suite_time()` at once and then every `suite_time_seconds` (`SUITE_TIME_SECONDS`, fifteen minutes). One
+poll reads, project after project and never inside the ingest lock, `suite_time_reader(root, clock())` of every registered project:
+a local git read that calls no forge. The reading is kept per project in memory only, replaced on each poll, published as the
+project's `suite_time` and never appended to the log; a project whose reading is None (no record declared) has none. A reader that
+raises prints `console: suite_time_read_failed <project_id> <Type>: <message>` and the last reading is kept; one that escapes a round
+prints `console: suite_time_poll_failed <Type>: <message>`.
+
 Answers (#862, ADR-console-010): `answer(project_id, key, choices)` ticks one option under each
 question of a decision item on the tracker, through `tick` (default `answer.tick_on_tracker`;
 `tick(slug, issue, comment_id, questions, choices)`), and marks the item answered at once. It
@@ -1460,11 +1471,13 @@ propagates, only after the retries when it is a transport failure, and appends n
 A review item (#1113) is answered through `criterion_path` (default `answer.answer_criterion`) with the same
 refusals, retries and marking.
 
-Goals (#886, ADR-console-011): `state_goal(project_id, goal)`, under the ingest lock, raises
+Goals (#886, ADR-console-011): `state_goal(project_id, goal, pictures=())`, under the ingest lock, raises
 `sprints.Refused` with `UNREGISTERED` when the project is not in the folded states, then applies
 `sprints.checked_goal` (`EMPTY`, `TOO_LONG`); it then makes a new sprint id, creates the sprint's
 secret (`sprints.create_secret`) in `sprint-secrets/` beside the event log (`sprint_secrets`, like
-`page-token`), appends exactly one `goal.stated` row `{"sprint_id", "goal"}` (the stripped goal),
+`page-token`), stores each of `pictures` (PNG bytes) into `pictures_dir`, appends exactly one
+`goal.stated` row `{"sprint_id", "goal"}` (the stripped goal) plus `"pictures": [<sha256 ids in the order sent>]`
+only when there are any (the fold reads them into `SprintState.goal_pictures`),
 removing the secret and re-raising when the append fails, then folds and publishes; it returns the
 id. `withdraw_goal(project_id, sprint_id)`, under the lock, raises `Refused(NOT_OPEN)` unless the
 folded sprint exists and belongs to that project (registration is not checked: a sprint of a project
@@ -1509,7 +1522,7 @@ short_id?}` or `manager.failed {sprint_id, reason}` is appended (the reason of a
 settings file. The sprint's secret appears in no row, view or stderr line. `_prepared_launch`
 passes `manager.new_launch` `sprints.notice_block` of the project's open notices for the sprint
 (every other sprint's, never its own, #1118), so a first launch, an owner retry and a takeover
-all carry the block before the goal; a wake does not (the manager reads it with `sprint inbox`).
+all carry the block before the goal; a wake does not (the manager reads it with `sprint inbox`). It also passes `goal_pictures`, `str(pictures_dir / id)` for each id of the sprint's `goal_pictures`, which the prompt ends with after the goal.
 
 Profile choice (#1011, ADR-console-023): `GET /api/profile` answers the profile a new session should
 use, `manager.session_profile` over `capacity.capacity_view` of the profile directories read at that
@@ -1975,10 +1988,11 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, project_question, account_add, account_remove, activation, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, idle, inbox,
-    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, transcript_digest, write_guard)
+    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
+from agent_tools.console.pictures import NotPng, checked_complete_png, store as store_png  # `state_goal` has a `pictures` parameter
 from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
     MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
@@ -2131,7 +2145,7 @@ APPROVAL_THREAD = "console-adoption-approval"
 SIGNIN_THREAD = "console-signin-deadline"
 SIGNIN_TICK_SECONDS = 1.0
 MAX_ANSWER_BYTES = 4096
-MAX_GOAL_BYTES = 16384
+MAX_GOAL_BYTES = 16384 + sprints.MAX_PICTURES * (-(-pictures.MAX_BYTES // 3) * 4)  # the text, plus eight base64 pictures
 MAX_PROJECT_QUESTION_BYTES = 16384
 MAX_WITHDRAW_BYTES = 4096
 MAX_BRIEF_BYTES = 32768
@@ -2212,6 +2226,8 @@ ADOPTION_SECONDS = 120.0
 ADOPTION_THREAD = "console-adoption-poll"
 MOVEMENT_SECONDS = 120.0
 MOVEMENT_THREAD = "console-movement-poll"
+SUITE_TIME_SECONDS = 900.0
+SUITE_TIME_THREAD = "console-suite-time-poll"
 RETENTION_SECONDS = 86400.0
 RETENTION_THREAD = "console-retention"
 DIGEST_SECONDS = 60.0
@@ -2478,7 +2494,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         try:
             if route == GOAL_PATH:
-                project_id, goal = sprints.parse_goal(body)
+                project_id, goal, goal_pictures = sprints.parse_goal(body)
             else:
                 project_id, sprint_id = sprints.parse_withdraw(body)
         except ValueError:
@@ -2486,7 +2502,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         try:
             if route == GOAL_PATH:
-                console.state_goal(project_id, goal, by=by)
+                console.state_goal(project_id, goal, goal_pictures, by=by)
             else:
                 console.withdraw_goal(project_id, sprint_id)
         except sprints.Refused as error:
@@ -4537,6 +4553,8 @@ class ConsoleService(ActionPermit):
                  session_reader: Callable[[Sequence[Path], Sequence[movement.SessionTarget]],
                                           tuple[movement.SessionReading, ...]] = movement.read_sessions,
                  movement_seconds: float = MOVEMENT_SECONDS,
+                 suite_time_reader: Callable[[str, float], suite_time.SuiteTime | None] | None = None,
+                 suite_time_seconds: float = SUITE_TIME_SECONDS,
                  activation_reader: Callable[[Iterable[str]], activation.Activation | None] | None = None,
                  activation_seconds: float = ACTIVATION_SECONDS,
                  activator: activation_run.Activator | None = None,
@@ -4780,6 +4798,10 @@ class ConsoleService(ActionPermit):
         self._movement_seconds = movement_seconds
         self._movement: dict[str, movement.ProjectMovement] = {}
         self._movement_thread: threading.Thread | None = None
+        self._suite_time_reader = suite_time_reader
+        self._suite_time_seconds = suite_time_seconds
+        self._suite_time: dict[str, suite_time.SuiteTime] = {}
+        self._suite_time_thread: threading.Thread | None = None
         self._activation_reader = activation_reader
         self._activation_seconds = activation_seconds
         self._activation: activation.Activation | None = None
@@ -5179,7 +5201,7 @@ class ConsoleService(ActionPermit):
                 cap, self._use.last, None, self._waiting_logins())),
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
-            nudges=self._nudger is not None, looked=self._looked, movement=self._movement, engine_runs=self._engine_states,
+            nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
             moves=self._move_notes, issue_titles=self._titles, host_alerts=self._host_alerts_entry)
         return inputs
 
@@ -5599,22 +5621,55 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(text)
         return sprint
 
-    def state_goal(self, project_id: str, goal: str, *,
+    def state_goal(self, project_id: str, goal: str, pictures: Sequence[bytes] = (), *,
                    by: "guest.GuestActor | None" = None) -> str:
-        """Append one `goal.stated` event for a registered project and return the new sprint id."""
+        """Append one `goal.stated` event for a registered project and return the new sprint id.
+
+        Each of `pictures` is stored with `store_png` (`pictures.store`) before the row, whose `pictures` member lists
+        their ids in the order sent, only when there are any. Before anything is stored, a secret made or a row
+        appended it refuses with `sprints.Refused`: a goal holding the pictures header line
+        (`GOAL_HOLDS_PICTURES_HEADER`, right after `checked_goal`), then more than `sprints.MAX_PICTURES` (`GOAL_TOO_MANY_PICTURES`), then
+        picture m over `MAX_PICTURE_BYTES` (`GOAL_PICTURE_BIG`), then picture m failing `checked_complete_png`
+        (`GOAL_PICTURE_BAD`, with the `NotPng` reason: a PNG cut short is refused like any other bad one). When the
+        row's append (or a later store) fails, the sprint secret is removed and so is each picture file this call
+        wrote; a file already stored before the call stays.
+        """
         with self._ingest:
             self._guest_refusal(by, project_id)
             if project_id not in self._states:
                 raise sprints.Refused(sprints.UNREGISTERED)
             goal = sprints.checked_goal(goal)
+            if manager.holds_pictures_header(goal):
+                raise sprints.Refused(sprints.GOAL_HOLDS_PICTURES_HEADER)
+            if len(pictures) > sprints.MAX_PICTURES:
+                raise sprints.Refused(sprints.GOAL_TOO_MANY_PICTURES)
+            for m, data in enumerate(pictures, 1):
+                if len(data) > MAX_PICTURE_BYTES:
+                    raise sprints.Refused(sprints.GOAL_PICTURE_BIG.format(m=m))
+            for m, data in enumerate(pictures, 1):
+                try:
+                    checked_complete_png(data)
+                except NotPng as error:
+                    raise sprints.Refused(sprints.GOAL_PICTURE_BAD.format(m=m, reason=error)) from error
             sprint_id = sprints.new_sprint_id()
             sprints.create_secret(self._sprint_secrets, sprint_id)
+            created: list[str] = []
             try:
+                ids = []
+                for data in pictures:
+                    picture_id, written = store_png(self.pictures_dir, data)
+                    ids.append(picture_id)
+                    if written:
+                        created.append(picture_id)
                 appended = self.log.append(
                     [(GOAL_STATED, project_id, {"sprint_id": sprint_id, "goal": goal,
+                                                **({"pictures": ids} if ids else {}),
                                                 **_by(by)})])
             except BaseException:
                 sprints.remove_secret(self._sprint_secrets, sprint_id)
+                for picture_id in created:  # only the files this request wrote; a stored one a resend found stays
+                    with contextlib.suppress(OSError):
+                        os.unlink(self.pictures_dir / picture_id)
                 raise
             self._apply(appended)
             if self._launcher is not None:
@@ -7978,6 +8033,8 @@ class ConsoleService(ActionPermit):
         return manager.new_launch(sprint_id, project_id, sprint.goal, project.root, choice,
                                   secret, self._sprint_secrets, takeover=takeover,
                                   seen_after=sprint.manager_seen_seq or 0, notices=notices,
+                                  goal_pictures=[str(self.pictures_dir / picture)
+                                                 for picture in sprint.goal_pictures],
                                   **resumed)
 
     def _unexcluded_launch(self, launch: manager.Launch, token: object,
@@ -9837,6 +9894,8 @@ class ConsoleService(ActionPermit):
             self._guest_refusal(by, project_id)
             self._steered(by, project_id, sprint_id)
             sprint, asked = self._open_question(project_id, sprint_id, round_id, index)
+            if text is not None and asked.need is not None and asked.need.get("credential") is True:
+                raise sprints.Refused(sprints.CREDENTIAL_ANSWER)
             words = None
             if choice is not None:
                 if not 0 <= choice < len(asked.options):
@@ -11222,6 +11281,39 @@ class ConsoleService(ActionPermit):
                     locking=locking, live=live)
                 self._publish()
 
+    def poll_suite_time(self) -> None:
+        """One local read of the suite time of every registered project; see the module docstring."""
+        if self._suite_time_reader is None:
+            return
+        with self._ingest:
+            roots = {project_id: state.root for project_id, state in self._states.items()}
+        for project_id, root in sorted(roots.items()):
+            if self._stop.is_set():
+                return
+            try:
+                reading = self._suite_time_reader(root, self._clock())
+                failed = False
+            except Exception as error:
+                print(f"console: suite_time_read_failed {project_id} {type(error).__name__}: {error}",
+                      file=sys.stderr)
+                reading, failed = None, True
+            with self._ingest:
+                if project_id not in self._states or self._closed:
+                    continue
+                if failed or self._suite_time.get(project_id) == reading:
+                    continue
+                if reading is None:
+                    del self._suite_time[project_id]
+                else:
+                    self._suite_time[project_id] = reading
+                self._publish()
+        with self._ingest:
+            dropped = [project_id for project_id in self._suite_time if project_id not in roots]
+            for project_id in dropped:
+                del self._suite_time[project_id]
+            if dropped and not self._closed:
+                self._publish()
+
     def _forge_read(self, project_id: str, line: str, read: Callable[[], object]) -> tuple[bool, object]:
         """`read()` with retries: (True, None) when the poll ended, (False, None) on a failure, else (False, answer)."""
         try:
@@ -11279,6 +11371,15 @@ class ConsoleService(ActionPermit):
             except Exception as error:
                 print(f"console: movement_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
             if self._stop.wait(self._movement_seconds):
+                return
+
+    def _suite_times(self) -> None:
+        while True:
+            try:
+                self.poll_suite_time()
+            except Exception as error:
+                print(f"console: suite_time_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
+            if self._stop.wait(self._suite_time_seconds):
                 return
 
     def _track(self) -> None:
@@ -11354,6 +11455,10 @@ class ConsoleService(ActionPermit):
             self._movement_thread = threading.Thread(
                 target=self._move, name=MOVEMENT_THREAD, daemon=True)
             self._movement_thread.start()
+        if self._suite_time_reader is not None:
+            self._suite_time_thread = threading.Thread(
+                target=self._suite_times, name=SUITE_TIME_THREAD, daemon=True)
+            self._suite_time_thread.start()
         self._retention_thread = threading.Thread(
             target=self._retain_loop, name=RETENTION_THREAD, daemon=True)
         self._retention_thread.start()
@@ -11401,7 +11506,7 @@ class ConsoleService(ActionPermit):
             activate = self._activate_thread
         for thread in (
             self._watcher, self._session_poller, self._tracker_thread, self._activation_thread, activate,
-            self._adoption_thread, self._movement_thread, self._retention_thread, self._digest_thread,
+            self._adoption_thread, self._movement_thread, self._suite_time_thread, self._retention_thread, self._digest_thread,
             self._spend_thread, self._serve_thread, self._probe_thread, self._signin_thread,
             self._trust_start_thread,
         ):

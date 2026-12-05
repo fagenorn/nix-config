@@ -298,7 +298,7 @@ public sealed class ForgeLandReleaseHolderTests
         var world = SyncWorld(A);
         var mine = await ForgeMarkers.CommitPullsAsync(world.Forge, Slug, B, Token);
 
-        var outcome = await new ForgeLand(world.Forge).AcquireOnceAsync(Slug, Branch, B, mine, _ => Task.FromResult(ForgeRefsWorld.Node), null, Token);
+        var outcome = await new ForgeLand(world.Forge, new FakeLandClock()).AcquireOnceAsync(Slug, Branch, B, mine, _ => Task.FromResult(ForgeRefsWorld.Node), null, Token);
 
         Assert.Equal(("held_by", A, 30), (outcome.Verdict, outcome.LockSha, (int)outcome.Pr!.Value));
         // Eligibility, create, ref read, commit lookup of the lock, open listing.

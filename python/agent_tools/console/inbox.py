@@ -237,7 +237,7 @@ from agent_tools.claims import forge_markers as fm
 from agent_tools.claims import forge_owner_action as foa
 from agent_tools.canonical import telemetry_digest
 from agent_tools.delivery import look_marker
-from agent_tools.delivery.acceptance_criteria import Criterion, ac_id, acceptance_criteria, body_lines
+from agent_tools.claims.issue_body import Criterion, ac_id, acceptance_criteria, body_lines
 from agent_tools.console import pictures, sprints
 from agent_tools.console.sprints import (
     MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, NOW_WAIT_TEXT, SprintState, cut, ended_at, sprint_title)

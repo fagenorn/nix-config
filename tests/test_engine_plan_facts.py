@@ -87,7 +87,7 @@ class PlanFactsTest(unittest.TestCase):
         self.assertEqual(step(deliver, "start")["returns"],
                          ["applies.details", "preflight.merged_refs", "preflight.branch", "preflight.worktree_path"])
         self.assertEqual(step(deliver, "plan-preflight")["in"],
-                         ["run.repo_root", "run.issue", "start.branch", "start.worktree_path"])
+                         ["run.repo_root", "run.issue", "start.branch", "start.worktree_path", "run.holder"])
         for key in PLAN_STEPS:
             planned = step(deliver, key)
             self.assertEqual(planned["in"][-4:], APPENDED, key)

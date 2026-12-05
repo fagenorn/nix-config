@@ -1103,11 +1103,13 @@ class PurityTest(unittest.TestCase):
         core_imports = {"agent_tools.delivery.engine_graders"} | {f"agent_tools.delivery.engine_actions.{name}" for name in action_names}
         self.assertEqual(impure(core, common | core_imports), [])
         lane_rule = (delivery / "lane_rule.py").read_text(encoding="utf-8")
-        grading = {"agent_tools.delivery.lane_rule", "agent_tools.delivery.acceptance_criteria"}
+        grading = {"agent_tools.delivery.lane_rule", "agent_tools.claims.issue_body"}
         self.assertEqual(impure(graders, common | grading), [])
         self.assertEqual(impure(lane_rule, common | {"re"}), [])
-        criteria = (delivery / "acceptance_criteria.py").read_text(encoding="utf-8")
-        self.assertEqual(impure(criteria, common | {"re"}), [])
+        criteria = (delivery.parent / "claims/issue_body.py").read_text(encoding="utf-8")
+        parser_allowed = {"__future__", "dataclasses", "re"}
+        self.assertEqual(impure(criteria, parser_allowed), [])
+        self.assertNotEqual(impure(criteria + "\nimport typing\n", parser_allowed), [])
 
     def test_the_purity_check_refuses_an_impure_source(self) -> None:
         allowed = {"__future__", "dataclasses", "typing"}

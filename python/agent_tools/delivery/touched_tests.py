@@ -2,7 +2,7 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]...
+[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--online-only GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
 [--env-after-build NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
@@ -62,6 +62,12 @@ the pair tests of changed pair sources that are not members. With no match no bu
 the selection is the rules above. `--build-when` without `--build-command` is a usage error
 (exit 2), as is a `--pair` or `--cover` value with no `=` or an empty side.
 
+Online-only members: `--online-only GLOB` (`fnmatch`, repeatable) names suite members that `test-touched` leaves to
+the full suite (`just test`, CI's `Agent Workflow Tests`): a member it matches is dropped from every selection, a
+full one, a retry's and one changed under its own name included. `rules` does not carry the globs: `compare` keeps
+an online-only member in what each side picks, because the landing freshness decision needs the combination of a
+branch and a moved base that meet only in that member to be seen as overlapping (CI runs it).
+
 Environment member: `--env-from MEMBER=CMD` names a test file that needs variables only a
 build gives it. When MEMBER is selected, the build command runs first (unless a full
 selection already ran it), then CMD runs from the root and prints one `NAME=VALUE` line per
@@ -75,6 +81,13 @@ at the `SUITE_RUNNER_REPORT` path (resolved against the root) covering the whole
 a run that wrote no report adds no rows. `--env-from` without
 `--build-command` is a usage error (exit 2), as is a value with no `=` or an empty side, or
 the same MEMBER twice.
+
+Results file (issue 2140): `--results PATH` writes the common results form, `{"tests": [{"name", "passed",
+"seconds"}]}`, of the whole selection at PATH (resolved against the root). Each suite-runner process of the
+selection writes its own `--results` form to a temporary file and the runs' tests are merged, in run order, into
+one form, as the `SUITE_RUNNER_REPORT` merge does; a run that wrote none adds no rows. A selection that runs
+no suite member writes `{"tests": []}`. A results file that cannot be written is named on stderr and never changes
+the exit status of the selection.
 
 Variable after the build: `--env-after-build NAME=CMD` gives every run NAME, set to what CMD prints
 (trimmed). CMD runs from the root once the build step is over, so it reads what that build made,
@@ -427,6 +440,16 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
             "full_because": full_because, "selected": selected}
 
 
+def without_online_only(selected: Sequence[str], online_only: Sequence[str], members: Sequence[str]) -> list[str]:
+    """`selected` without the suite `members` an `--online-only` glob (`fnmatch`) names: they run in CI alone.
+
+    A path outside the suite (a `--pair` target) stays: no CI suite run excludes it.
+    """
+    suite = set(members)
+    return [m for m in selected
+            if m not in suite or not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
+
+
 def dotnet_target_list(root: Path, exact: Sequence[str],
                        inputs: Mapping[str, Sequence[str]] | None = None) -> list[str]:
     """The .NET test targets the exact changed paths select; `OSError` or `Refusal` when they cannot be read."""
@@ -756,6 +779,17 @@ def _say(stream, line: str) -> None:
     print(line, file=stream, flush=True)
 
 
+def _write_results(path: Path, parts: Sequence[Path]) -> None:
+    """Write the common results form of the runs' `parts` at `path`; a failure is said on stderr and never changes the
+    checks' exit status, the missing timings being the only loss."""
+    try:
+        tests = [row for part in parts if part.is_file()
+                 for row in json.loads(part.read_text(encoding="utf-8"))["tests"]]
+        write_report(path, {"tests": tests})
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        _say(sys.stderr, f"test-touched: cannot write the results {path}: {error}")
+
+
 def main(argv: Sequence[str] | None = None, *,
          execute: Callable[..., int] | None = None,
          capture: Callable[[list[str], Path], tuple[int, str]] | None = None,
@@ -770,9 +804,11 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--new-test-judges", default=None)
     parser.add_argument("--suite-file", default="justfile")
     parser.add_argument("--build-when", action="append", default=[])
+    parser.add_argument("--online-only", action="append", default=[])
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
     parser.add_argument("--env-after-build", action="append", default=[])
+    parser.add_argument("--results", default=None)
     parser.add_argument("--dotnet-tests", action="store_true")
     parser.add_argument("--dotnet-input", action="append", default=[])
     args = parser.parse_args(argv)
@@ -837,6 +873,7 @@ def main(argv: Sequence[str] | None = None, *,
         wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
         chosen["selected"] = [m for m in members if m in wanted] + [
             t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
+    chosen["selected"] = without_online_only(chosen["selected"], args.online_only, members)  # once, after every merge: a retry too
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:
@@ -876,6 +913,8 @@ def main(argv: Sequence[str] | None = None, *,
             return code
     selected = chosen["selected"]
     if not selected and not dotnet_targets:
+        if args.results:
+            _write_results(root / args.results, [])
         _say(sys.stdout, f"test-touched: no suite member is touched by {base}...HEAD")
         return 0
     prepared: dict[str, dict[str, str]] = {}
@@ -920,8 +959,12 @@ def main(argv: Sequence[str] | None = None, *,
     results: list[int] = []
     with tempfile.TemporaryDirectory(prefix="touched-tests-report-") as scratch:
         parts: list[Path] = []
+        result_parts: list[Path] = []
         for index, (members_run, extra) in enumerate(launches):
             argv_run = [*runner, *members_run]
+            if args.results:
+                result_parts.append(Path(scratch) / f"{index}-results.json")
+                argv_run = [*runner, "--results", str(result_parts[-1]), *members_run]
             if merging:
                 parts.append(Path(scratch) / f"{index}.json")
                 extra = {**(extra or {}), REPORT_ENV: str(parts[-1])}
@@ -931,6 +974,8 @@ def main(argv: Sequence[str] | None = None, *,
                    for part in parts if part.is_file()]
         if written:
             write_report(root / report_value, merge_reports(written))
+        if args.results:
+            _write_results(root / args.results, result_parts)
     if dotnet_targets:
         try:
             tools = (dotnet_tools or tools_directory)(root)

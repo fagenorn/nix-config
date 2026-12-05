@@ -28,7 +28,7 @@ clause (`, threshold:`, `, expiry:`, `, trigger:`, a semicolon in place of the c
 `posted` or `posting` (not as part of a hyphenated word, as in `post-deploy`), so
 `measured: post the before and after numbers` is one and `measured: a stubbed engine run` is not.
 
-The module imports nothing but `re` and `dataclasses`: the engine core's purity test pins that."""
+The module imports nothing but `re` and `dataclasses` (and `__future__` for its annotations): the engine core's purity test pins that."""
 
 from __future__ import annotations
 

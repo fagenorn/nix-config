@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import fail_proof
+from agent_tools.verification import suite_record
 
 TIER = "integration"  # every case builds a git repository and runs a shell adapter as a child
 
@@ -65,7 +66,7 @@ def snapshot(root, tests, adapter="adapter.sh"):
             "bindings": {"commands": commands, "workflow": {"tests": tests} if tests else {}}}
 
 
-class FailProofTests(unittest.TestCase):
+class ProveTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -94,14 +95,15 @@ class FailProofTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def prove(self, tests, expect=0, documents=None):
+    def prove(self, tests, expect=0, documents=None, which=None):
         out = io.StringIO()
         with mock.patch.object(fail_proof.resolve_project, "resolve",
                                return_value=snapshot(self.root, tests)), \
                 mock.patch.dict(os.environ, {"PROOF_LOG": str(self.log)}), \
                 contextlib.redirect_stdout(out):
             code = fail_proof.main(["prove", "--repo-root", str(self.root),
-                                    "--integration-branch", "main", "--head", self.head,
+                                    "--integration-branch", "main",
+                                    *(which or ["--head", self.head]),
                                     "--run-dir", str(self.run_dir),
                                     *([] if documents is None else ["--documents", json.dumps(documents)])])
         self.assertEqual(code, expect, out.getvalue())
@@ -138,6 +140,29 @@ class FailProofTests(unittest.TestCase):
         self.assertEqual((result["verdict"], result["measured"], result["reason"], result["tests"]),
                          ("unmeasured", False, "no tests declaration", []))
         self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_a_measured_proof_of_a_branch_is_kept_with_its_head_for_the_checks_run(self):
+        kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
+            / "agent-fail-proof" / "issue.json"
+        self.prove(self.declared(), which=["--head", self.head])
+        self.assertFalse(kept.exists())
+        result = self.prove(self.declared(), which=["--branch", "issue"])
+        proof = suite_record.read_proof(kept)
+        self.assertEqual((proof["verdict"], proof["head"]), ("passing", self.head))
+        self.assertEqual(proof["tests"], result["tests"])
+        self.assertEqual({row["name"]: row["fails_without_change"] for row in proof["tests"]},
+                         {"tests/dep.sh": True, "tests/indep.sh": False})
+        before = kept.read_bytes()
+        self.prove(None, which=["--branch", "issue"])
+        self.assertEqual(kept.read_bytes(), before)
+
+    def test_a_hand_off_file_that_cannot_be_written_is_an_error_verdict_not_a_traceback(self):
+        kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
+            / "agent-fail-proof" / "issue.json"
+        kept.mkdir(parents=True)
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual((result["verdict"], result["measured"]), ("error", False))
+        self.assertIn("could not be kept", result["reason"])
 
     def test_a_document_with_a_blank_behaviour_documents_nothing(self):
         for behaviour in ("", "  \n"):
