@@ -715,7 +715,7 @@ be stuck"), except that a stated pause (`paused`, "paused") or a stated wait who
 passed. `ball_text` is `BALL_TEXT[ball]`. `now_text` (`sprint_now`) is the first that holds: a stop requested,
 `NOW_STOPPING_TEXT`; a manager that cannot hear the console (#1229: the sprint's manager session has `SessionMovement.held`, its
 transcript's last peer message being one the client held and did not deliver), `NOW_DEAF_TEXT`; an open permission card of the
-sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START_TEXT` (`state` stays `drafting`); no brief or
+sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START_TEXT` (`state` stays `drafting`); no brief while its first manager waits for an account with room (a recorded `manager.waiting`), `NOW_QUOTA_TEXT` (the turn is paused until the wait's `until`); no brief or
 one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner, `NOW_BRIEF_TEXT`; an open question,
 `NOW_QUESTION_TEXT` with the first one's text; a waiting item (`waiting` above 0) while an answered look card's approval failed
 to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT`; any other waiting item,
@@ -1820,6 +1820,8 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
         return RULE_OWNER, NOW_PERMISSION_TEXT
     if failed_start:
         return RULE_OWNER, NOW_FAILED_START_TEXT
+    if brief is None and state.manager is not None and state.manager.state == WAITING:
+        return RULE_QUOTA, NOW_QUOTA_TEXT
     if brief is None or brief.decision not in (APPROVED, NONE):
         return RULE_OTHER, NOW_DRAFTING_TEXT
     if brief.decision == NONE:
@@ -2000,7 +2002,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         state, quota, listed, waiting, stages, ball, sprint_wait(state, now_ms, listed, waits),
         failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work))
     limit = rule == RULE_OTHER and "usage-limit" in engine.waits and now_text == engine.later
-    until = (None if quota is None else quota.until) if rule == RULE_QUOTA else (
+    first_wait = state.brief is None and state.manager is not None and state.manager.state == WAITING
+    until = (quota.until if quota is not None else state.manager.until if first_wait else None) if rule == RULE_QUOTA else (
         hold[1] if rule == RULE_WAIT_UNTIL and hold is not None else engine.later_until if limit else None)
     turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until)
     now_titled = (progressing and work is not None and now_text is not None and now_text in (

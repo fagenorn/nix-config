@@ -3,7 +3,7 @@ import dataclasses
 import unittest
 
 from agent_tools.console.movement import PullMovement
-from agent_tools.console.sprints import LiveFault
+from agent_tools.console.sprints import LiveFault, Manager
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_sprint_engine import LIVE, engine_state
@@ -22,6 +22,9 @@ STATED = dataclasses.replace(BASE, report=dataclasses.replace(BASE.report, wait_
 PAUSED = dataclasses.replace(BASE, report=dataclasses.replace(BASE.report, paused="the lead paused it"))
 OPEN_QUESTION = {("p00", "k1"): open_item("p00", "k1", 4)}
 LATER_UNTIL = "2026-11-12T12:00:00Z"
+FIRST_WAIT_UNTIL = iso(R + 90 * MIN)
+AWAITING_FIRST_MANAGER = dataclasses.replace(
+    sprint(A), manager=Manager("waiting", iso(R), None, None, None, FIRST_WAIT_UNTIL))
 
 
 def shown(sprint_state, **extra):
@@ -52,6 +55,8 @@ class SprintTurnTest(unittest.TestCase):
              ("lead", "waits on the lead", None)),
             ("a usage limit", shown(BASE, engine_runs=[engine_state("sprint-usage-limit.jsonl", LIVE)]),
              ("paused", "paused until", LATER_UNTIL)),
+            ("a first manager waiting for an account with room", shown(AWAITING_FIRST_MANAGER),
+             ("paused", "paused until", FIRST_WAIT_UNTIL)),
             ("a free host slot", shown(BASE, engine_runs=[engine_state("sprint-host-slot.jsonl", LIVE)]),
              ("moving", "moving on its own", None)),
         )
