@@ -2405,6 +2405,11 @@ def declares_live_faults() -> bool:
     return hasattr(ConsoleService, "withdraw_live_fault")
 
 
+def shows_goal_pictures() -> bool:
+    """Whether this page can show a goal's pictures (a base commit's `SprintState` has no `goal_pictures`), so a before picture waits for none."""
+    return "goal_pictures" in SprintState.__dataclass_fields__
+
+
 def offers_account_changes() -> bool:
     """Whether this service lets an account be signed out alone (a base commit's service has no such method)."""
     return hasattr(ConsoleService, "sign_out_account")
@@ -3381,7 +3386,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         if state in ("goal-open", "goal-near", "goal-over", "goal-picture"):
             page.focus("textarea.goal-text")
             page.wait_for_selector(".goal-box")
-            if state == "goal-picture":
+            if state == "goal-picture" and shows_goal_pictures():
                 page.evaluate(PASTE_PICTURE, base64.b64encode(GOAL_PICTURE).decode())
                 page.wait_for_selector(".goal-picture-img")
             if state == "goal-near":
@@ -3404,7 +3409,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             tell = tuple(page.evaluate(TELL_READING))
         if state in ("sprint-fold-open", "sprint-goal-picture"):
             open_end_fold(page)
-        if state == "sprint-goal-picture":
+        if state == "sprint-goal-picture" and shows_goal_pictures():
             page.wait_for_selector('.sprint-detail img[src^="blob:"]')
         paneled = (state in ("ask-box", "ask-goal", "questions-open", "question-read",
                              *DEEPER_STATES)

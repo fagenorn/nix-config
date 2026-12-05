@@ -2342,6 +2342,52 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 again.close()
         self.assertEqual(plain["goal_pictures"], [])
 
+    @mock.patch.object(shots, "STYLE_CHECKS", ())
+    def test_the_goal_picture_states_wait_for_no_picture_a_base_page_cannot_render(self) -> None:
+        for state in ("goal-picture", "sprint-goal-picture"):
+            calls: list[tuple[str, tuple]] = []
+
+            class Page(FixedPage):
+                def goto(self, url):
+                    calls.append(("goto", (url,)))
+
+                def wait_for_selector(self, selector):
+                    calls.append(("wait_for_selector", (selector,)))
+
+                def focus(self, selector):
+                    calls.append(("focus", (selector,)))
+
+                def click(self, selector):
+                    calls.append(("click", (selector,)))
+
+                def evaluate(self, expression, arg=None):
+                    calls.append(("evaluate", (expression, arg)))
+                    if expression == shots.SCROLL_Y:
+                        return 0.0
+                    if expression == "document.documentElement.scrollWidth":
+                        return 480
+                    if expression in (shots.SHORT_CONTROLS, shots.ACTS_ROW, shots.SMALL_TARGETS):
+                        return []
+                    return 0
+
+                def screenshot(self, path, full_page, **options):
+                    calls.append(("screenshot", (path, full_page)))
+
+                def close(self):
+                    pass
+
+            class Browser:
+                def new_page(self, viewport, **options):
+                    return Page()
+
+            with self.subTest(state), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(shots, "shows_goal_pictures", return_value=False):
+                shots._shoot(Browser(), "http://console.test/", state, 480, Path(tmp))
+                waited = [c[1][0] for c in calls if c[0] == "wait_for_selector"]
+                self.assertNotIn(".goal-picture-img", waited)
+                self.assertNotIn('.sprint-detail img[src^="blob:"]', waited)
+                self.assertEqual(calls[-1][0], "screenshot")
+
     def test_the_guest_shot_goes_through_a_stand_in_serve(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             now_s = time.time()
