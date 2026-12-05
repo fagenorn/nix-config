@@ -42,9 +42,9 @@ class SprintEndFoldTest(unittest.TestCase):
         self.assertEqual(len(in_line(line, "button", "stop")), 1)
         self.assertEqual(len(in_line(line, "button", "withdraw")), 1)
         (line,) = sprint_lines(asked)
-        self.assertEqual(len([c for c in line["children"] if has_class(c, "stop-ask")]), 1)
-        self.assertEqual(of_class(detail(line), "span", "stop-ask"), [])
-        self.assertEqual(len([c for c in line["children"] if has_class(c, "stop-confirm")]), 1)
+        self.assertEqual([c for c in line["children"] if has_class(c, "stop-ask") or has_class(c, "stop-confirm")], [])
+        self.assertEqual(len([c for c in detail(line)["children"] if has_class(c, "stop-ask")]), 1)
+        self.assertEqual(len([c for c in detail(line)["children"] if has_class(c, "stop-confirm")]), 1)
         self.assertTrue(detail(line)["open"])
         self.assertTrue(more_fold(line)["open"])
         (line,) = sprint_lines(closing)
@@ -52,7 +52,7 @@ class SprintEndFoldTest(unittest.TestCase):
         self.assertNotEqual(of_class(fold, "div", "closing-report"), [])
         self.assertEqual(fold["children"][-1]["key"], MORE_KEY)
 
-    def test_tell_the_manager_keeps_one_place_above_the_fold_and_the_stops_close_the_open_report(self) -> None:
+    def test_tell_the_manager_keeps_one_place_in_the_fold_and_the_stops_close_the_open_report(self) -> None:
         sprint = {**SPRINT, "stoppable": True, "tracker_url": "https://example.invalid/t/1"}
         closed, opened, ended = render([
             START, {"frame": with_sprints([sprint])}, {"snapshot": True},
@@ -62,17 +62,19 @@ class SprintEndFoldTest(unittest.TestCase):
         places = []
         for snap in (closed, opened, ended):
             (line,) = sprint_lines(snap)
-            kids = line["children"]
+            self.assertEqual([c for c in line["children"] if has_class(c, "sprint-acts")], [])
+            (fold,) = [c for c in line["children"] if has_class(c, "sprint-detail")]
+            kids = fold["children"]
             (acts,) = [c for c in kids if has_class(c, "sprint-acts")]
-            (fold,) = [c for c in kids if has_class(c, "sprint-detail")]
-            (status,) = [c for c in kids if has_class(c, "sp-head")]
+            (goal,) = [c for c in kids if has_class(c, "sprint-goal-full")]
+            (status,) = [c for c in kids if has_class(c, "sp-status")]
             self.assertEqual(len(of_class(acts, "button", "tell-open")), 1)
             self.assertEqual(of_class(line, "details", "sprint-more")[0], fold["children"][-1])
             self.assertEqual(
                 [c["tag"] for c in fold["children"][-2:]], ["a", "details"])
             self.assertTrue(has_class(fold["children"][-2], "tracker"))
             self.assertLess(kids.index(status), kids.index(acts))
-            self.assertLess(kids.index(acts), kids.index(fold))
+            self.assertLess(kids.index(acts), kids.index(goal))
             places.append(kids.index(acts))
         self.assertEqual(len(set(places)), 1)
 

@@ -383,7 +383,8 @@ class SharingPanelTest(unittest.TestCase):
 GUEST = service.GUEST_PAGE
 SCOPED = guest.scrub(consoleview.derive_view(**guest.scoped(guest_inputs(), frozenset({"owner/p01"}))))
 OWNER_SPRINT = {**SPRINT, "stoppable": True, "retry": True, "ball": "owner",
-                "ball_text": "waiting on you", "now_text": "waiting for your answer: Which store?"}
+                "ball_text": "waiting on you", "turn": "owner", "turn_text": "waits on you",
+                "now_text": "waiting for your answer: Which store?"}
 OWNER_BASE = consoleview.derive_view(**guest_inputs())
 OWNER_FRAME = {
     **OWNER_BASE, "capacity": F3["capacity"], "activation": ACTIVATION,
@@ -520,7 +521,7 @@ class GuestPageTest(unittest.TestCase):
             {**e, "sprints": [checked]} if e["project_id"] == "owner/p01" else e for e in OWNER_FRAME["entries"]]}
         snap = page_of(GUEST, [START, {"frame": frame}])
         shown = sprint_text(snap)
-        self.assertIn("waiting on the owner", shown)
+        self.assertIn("waits on the owner", shown)
         self.assertIn("The owner's check: Which store?", shown)
         balls = [n for n in nodes(snap["projects"]) if has_class(n, "sprint-ball")]
         self.assertTrue(balls)
@@ -1029,11 +1030,11 @@ class GuestSteerPageTest(unittest.TestCase):
         frame = owner_frame_with([mine, theirs, terminal], inbox={"open": [asked], "answered": []})
         snap = page_of(GUEST, [START, {"frame": frame}])
         text = full(sprint_of(snap, "Mine"))
-        self.assertIn("waiting on you", text)
+        self.assertIn("waits on you", text)
         self.assertIn("waiting for your answer: Which store?", text)
         self.assertNotIn("the owner", text)
         text = full(sprint_of(snap, "Theirs"))
-        self.assertIn("waiting on the owner", text)
+        self.assertIn("waits on the owner", text)
         self.assertIn("waiting for the owner's answer: Which store?", text)
         self.assertIn("waiting for the owner's answer in the manager's terminal",
                       full(sprint_of(snap, "Terminal")))

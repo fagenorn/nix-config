@@ -9,17 +9,26 @@ import unittest
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_guest_page import GUEST, page_of, sprint_text
 from .test_console_page import (
-    PAGE, REPORTED, SPRINT, START, full, has_class, nodes, render, sprint_lines, top, top_text, with_sprints)
+    PAGE, REPORTED, SPRINT, START, detail, full, has_class, nodes, render, sprint_lines, top, top_text, with_sprints)
 from .test_console_view import A, MIN, T0_MS, entry as view_entry, line as view_line, reported, started
 from .test_console_work_sentence import SECOND, FIRST, TITLES, folded
 
 TIER = "fast"
 
 
-def top_of(frame_sprint: dict) -> list:
+def row_of(frame_sprint: dict) -> dict:
     (snap,) = render([START, {"frame": with_sprints([frame_sprint])}, {"snapshot": True}])
     (row,) = sprint_lines(snap)
-    return top(row)
+    return row
+
+
+def top_of(frame_sprint: dict) -> list:
+    return top(row_of(frame_sprint))
+
+
+def fold_of(frame_sprint: dict) -> list:
+    """The nodes inside the row's sprint-detail fold, where the work line, grid and legend now sit."""
+    return nodes(detail(row_of(frame_sprint)))
 
 
 def legend_texts(row_top: list) -> list:
@@ -31,9 +40,9 @@ class SprintWorkPageTest(unittest.TestCase):
         it = reported(started(A), T0_MS, issues=(
             (1, "landed"), (2, "building"), (3, "queued"), (4, "held"), (5, "landed")))
         sprint = view_entry(view_line(it, T0_MS + MIN))
-        (snap,) = render([START, {"frame": with_sprints([sprint])}, {"snapshot": True}])
-        (row,) = sprint_lines(snap)
-        row_top = top(row)
+        row = row_of(sprint)
+        self.assertEqual([n for n in top(row) if has_class(n, "pip-legend") or has_class(n, "pips")], [])
+        row_top = nodes(detail(row))
         (legend,) = [n for n in row_top if has_class(n, "pip-legend")]
         self.assertEqual([n for n in row_top if has_class(n, "pip-count")], [])
         items = [c for c in legend["children"] if has_class(c, "legend-item")]
@@ -66,23 +75,24 @@ class SprintWorkPageTest(unittest.TestCase):
         it = folded(FIRST, SECOND)
         titles = {it.project_id: TITLES}
         sprint = view_entry(view_line(it, T0_MS + MIN, issue_titles=titles))
-        (snap,) = render([START, {"frame": with_sprints([sprint])}, {"snapshot": True}])
-        (row,) = sprint_lines(snap)
+        row = row_of(sprint)
         face = top_text(row)
-        self.assertEqual([n for n in top(row) if has_class(n, "sp-now")], [])
-        (work,) = [n for n in top(row) if has_class(n, "sp-work")]
+        (sentence,) = [n for n in top(row) if has_class(n, "sp-now")]
+        self.assertEqual(full(sentence), sprint["now_text"])
+        self.assertEqual([n for n in top(row) if has_class(n, "sp-work")], [])
+        (work,) = [n for n in nodes(detail(row)) if has_class(n, "sp-work")]
         self.assertEqual([full(line) for line in work["children"]], [
             "Working on: \u201cResume a broken upload\u201d",
             "Just finished: \u201cSave a checkpoint per part\u201d",
             "Next: \u201cShow the retry button\u201d"])
         self.assertIsNone(re.search(r"#\d|\b10[123]\b", face))
         self.assertEqual(face.count(sprint["title"]), 1)
-        self.assertEqual(legend_texts(top(row)), ["1 done", "1 in work", "1 waiting to start"])
+        self.assertEqual(legend_texts(nodes(detail(row))), ["1 done", "1 in work", "1 waiting to start"])
 
     def test_each_part_is_its_own_line_with_its_title_set_apart_in_a_heavier_weight(self) -> None:
         it = folded(FIRST, SECOND)
         sprint = view_entry(view_line(it, T0_MS + MIN, issue_titles={it.project_id: TITLES}))
-        row_top = top_of(sprint)
+        row_top = fold_of(sprint)
         (work,) = [n for n in row_top if has_class(n, "sp-work")]
         lines = work["children"]
         self.assertEqual([c["cls"] for c in lines], ["work-line"] * 3)
@@ -97,21 +107,23 @@ class SprintWorkPageTest(unittest.TestCase):
         self.assertRegex(weight.group(1), r"font-weight:\s*[5-9]00")
         wait = {**REPORTED, "now_text": "waiting for CI on its pull request", "now_titled": False,
                 "work_text": sprint["now_text"]}
-        (work,) = [n for n in top_of(wait) if has_class(n, "sp-work")]
+        (work,) = [n for n in fold_of(wait) if has_class(n, "sp-work")]
         self.assertEqual([c["cls"] for c in work["children"]], ["work-line"] * 3)
 
-    def test_a_wait_shows_the_work_line_before_its_now_line_and_none_without_it(self) -> None:
+    def test_a_wait_shows_its_sentence_on_the_row_and_the_work_line_in_the_fold_and_none_without_it(self) -> None:
         wait = {**REPORTED, "now_text": "waiting for CI on its pull request",
                 "work_text": "Working on: \u201cResume a broken upload\u201d", "now_titled": False}
-        order = [(n["cls"].split()[0], full(n)) for n in top_of(wait)
-                 if has_class(n, "sp-work") or has_class(n, "sp-now")]
-        self.assertEqual(order, [("sp-work", "Working on: \u201cResume a broken upload\u201d"),
-                                 ("sp-now", "waiting for CI on its pull request")])
+        row = row_of(wait)
+        self.assertEqual([(n["cls"].split()[0], full(n)) for n in top(row)
+                          if has_class(n, "sp-work") or has_class(n, "sp-now")],
+                         [("sp-now", "waiting for CI on its pull request")])
+        self.assertEqual([(n["cls"].split()[0], full(n)) for n in nodes(detail(row)) if has_class(n, "sp-work")],
+                         [("sp-work", "Working on: \u201cResume a broken upload\u201d")])
         empty = {**REPORTED, "work_text": None,
                  "progress": {"landed": 0, "in_delivery": 0, "queued": 0, "held": 0, "total": 0},
                  "progress_text": "0 done", "issues": [], "legend": []}
         for quiet in (SPRINT, {**REPORTED, "work_text": None}, empty):
-            row_top = top_of(quiet)
+            row_top = fold_of(quiet)
             self.assertEqual([n for n in row_top if has_class(n, "sp-work")], [])
             self.assertEqual(legend_texts(row_top), [])
 
