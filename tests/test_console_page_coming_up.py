@@ -90,6 +90,14 @@ class PageComingUpTest(unittest.TestCase):
         self.assertIn("Read the hourly rows at 10:00.", text)
         self.assertEqual([n for n in nodes(shown) if n["tag"] in ("button", "input", "textarea", "select")], [],
                          "a waiting check is answered by nobody until it is due, blocked or not")
+        self.assertEqual([full(n) for n in nodes(shown) if n["tag"] == "a"], ["#31"],
+                         "the owner's only link is the wait line's issue, never an answer on the tracker")
+
+    def test_a_guest_gets_the_wait_line_of_a_waiting_row_without_any_tracker_link(self) -> None:
+        snap = harness([START, {"frame": WAITS_VIEW}, {"snapshot": "page"}], service.GUEST_PAGE)[-1]
+        (line,) = lines(snap)
+        self.assertEqual([n for n in nodes(line) if has_class(n, "wait")][0]["tag"], "p")
+        self.assertEqual([n for n in nodes(line) if n["tag"] == "a"], [], "no tracker link for a guest")
 
     def test_a_check_that_also_waits_offers_no_answer_in_its_row(self) -> None:
         (opened,) = render([START, {"frame": WAITS_VIEW}, {"open": KEY}, {"snapshot": True}])
