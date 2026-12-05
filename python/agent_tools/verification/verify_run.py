@@ -672,7 +672,13 @@ class _Pass:
         """The outcome, exit, trimmed output, command line and facts of one run."""
         run, expect = check["run"], check.get("expect")
         if "probe" in run:
-            probe = verify_facts.run_probe(run, self.ctx)
+            try:
+                probe = verify_facts.run_probe(run, self.ctx)
+            except ForgeError as error:
+                cause = verify_exec.http_cause(error.detail) if error.code == "gh_failed" else None
+                if cause is None:
+                    raise
+                return cause, None, verify_exec.trim(error.detail), f"probe {run['probe']}", {}
             outcome = verify_exec.classify(verify_exec.Result(probe.exit, probe.output, "", False), expect)
             return outcome, probe.exit, verify_exec.trim(probe.output), f"probe {run['probe']}", probe.facts
         commit = self.project.commit if "command" in run else (run.get("at") or self.block["merge"])

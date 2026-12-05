@@ -11,7 +11,7 @@ import unittest
 from agent_tools.claims import forge_markers as fm
 from agent_tools.verification import verify_exec as vx, verify_run as vr
 
-from .test_verify_pending import ISSUE, SLUG, PassBase, Refs, bindings, check, line, ok_check
+from .test_verify_pending import ISSUE, RELEASES, SLUG, PassBase, Refs, bindings, check, line, ok_check
 
 TIER = "integration"  # its pass cases run PassBase passes against ForgeWorld and spawn real children
 
@@ -74,6 +74,11 @@ class CouldNotRunTest(PassBase):
         self.assert_could_not_run("missing_tool")
         self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "missing_tool")])
         self.assertEqual(self.markers("verify-result"), [])
+        installed = {**missing, "commands": {**missing["commands"], "check-missing": {
+            "argv": ["verify-ok"], "cwd": str(self.world.checkout), "env": []}}}
+        self.project = dataclasses.replace(self.project, bindings=installed)
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pass", "changed"), line(None, None, "closed", "verified")])
+        self.assertEqual(self.world.issue()["state"], "closed")
 
     def test_a_shell_that_cannot_find_the_tool_is_could_not_run_and_is_retried(self):
         self.world.respond("verify-bad", [], exit=127, stderr="verify-bad: command not found\n")
@@ -88,7 +93,7 @@ class CouldNotRunTest(PassBase):
         self.assert_retried("verify-bad", "unauthorized")
 
     def test_a_rate_limit_is_could_not_run_and_is_retried(self):
-        self.world.respond("verify-bad", [], exit=1, stdout="HTTP 429: API rate limit exceeded\n")
+        self.world.respond("verify-bad", [], exit=1, stderr="gh: API rate limit exceeded for user ID 1 (HTTP 429)\n")
         self.hold_bad()
         self.assert_could_not_run("rate_limited")
         self.assert_retried("verify-bad", "rate_limited")
@@ -98,12 +103,63 @@ class CouldNotRunTest(PassBase):
         self.assert_could_not_run("not_yet")
         self.assert_retried("verify-later", "not_yet")
 
+    def observe(self, tool, cause, **response):
+        """An observation (`mode: observe`) that could not run is no miss: it files nothing and the issue stays open."""
+        self.world.respond(tool, [], **response)
+        self.hold(check(run={"command": "check-" + tool.split("-")[1]}, mode="observe"))
+        self.assert_could_not_run(cause)
+        self.assert_retried(tool, cause)
+        self.assertEqual(self.world.issue()["state"], "open")
+
+    def test_an_observation_that_hit_a_missing_tool_is_not_a_miss(self):
+        self.observe("verify-bad", "missing_tool", exit=127, stderr="verify-bad: command not found\n")
+
+    def test_an_observation_refused_its_login_is_not_a_miss(self):
+        self.observe("verify-bad", "unauthorized", exit=1, stderr="gh: Bad credentials (HTTP 401)\n")
+
+    def test_an_observation_that_hit_a_rate_limit_is_not_a_miss(self):
+        self.observe("verify-bad", "rate_limited", exit=1, stderr="gh: API rate limit exceeded (HTTP 429)\n")
+
+    def test_an_observation_whose_trigger_has_not_fired_is_not_a_miss(self):
+        self.observe("verify-later", "not_yet", exit=75)
+
+    def test_an_observation_that_judged_is_a_miss_and_closes_the_issue(self):
+        self.hold(check(run={"command": "check-bad"}, mode="observe"))
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "miss", "changed"), line(None, None, "closed", "verified")])
+        self.assertEqual(self.world.issue()["state"], "closed")
+
     def test_a_check_that_could_not_run_then_passes_and_closes_the_issue(self):
-        self.world.respond("verify-bad", [], exit=1, stderr="HTTP 429\n")
+        self.world.respond("verify-bad", [], exit=1, stderr="gh: API rate limit exceeded (HTTP 429)\n")
         self.hold_bad()
         self.run_pass()
         self.world.respond("verify-bad", [], exit=0)
         self.assertEqual(self.run_pass(), [line(0, "AC1", "pass", "changed"), line(None, None, "closed", "verified")])
+
+    def test_a_failure_whose_assertion_names_a_status_is_still_a_failure(self):
+        for text in ("FAIL: rate limit not enforced", "AssertionError: expected 401 Unauthorized for anonymous request",
+                     "expected HTTP 401, got HTTP 200"):
+            with self.subTest(text):
+                self.world.respond("verify-bad", [], exit=1, stderr=text + "\n")
+                self.hold_bad()
+                self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "changed")])
+                self.assertIn("verification-failed", self.world.issue()["labels"])
+
+    def test_a_built_in_probe_refused_by_the_forge_is_could_not_run_and_the_next_check_runs(self):
+        for stderr, cause in (("gh: API rate limit exceeded (HTTP 429)", "rate_limited"),
+                              ("gh: Bad credentials (HTTP 401)", "unauthorized")):
+            with self.subTest(cause):
+                self.world.respond("gh", RELEASES, exit=1, stderr=stderr + "\n")
+                probe = check(run={"probe": "count_since", "source": "releases",
+                                   "since": "2026-11-01T00:00:00+00:00", "n": 1})
+                self.hold(probe, ok_check(ac="AC2"))
+                self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", cause),
+                                                   line(1, "AC2", "pass", "changed")])
+
+    def test_a_built_in_probe_that_the_forge_failed_otherwise_still_skips_the_issue(self):
+        self.world.respond("gh", RELEASES, exit=1, stderr="gh: Forbidden (HTTP 403)\n")
+        probe = check(run={"probe": "count_since", "source": "releases", "since": "2026-11-01T00:00:00+00:00", "n": 1})
+        self.hold(probe, ok_check(ac="AC2"))
+        self.assertEqual(self.run_pass(), [line(None, None, "skipped", "forge_error")])
 
     def test_a_plain_failure_is_still_a_failure(self):
         self.hold_bad()
@@ -123,8 +179,10 @@ class CauseTest(unittest.TestCase):
         self.assertEqual(self.cause(127), "missing_tool")
         self.assertEqual(self.cause(1, stderr="gh: Bad credentials (HTTP 401)"), "unauthorized")
         self.assertEqual(self.cause(2, stdout="HTTP/2.0 401 Unauthorized"), "unauthorized")
+        self.assertEqual(self.cause(22, stderr="curl: (22) The requested URL returned error: 401"), "unauthorized")
         self.assertEqual(self.cause(1, stderr="gh: API rate limit exceeded (HTTP 429)"), "rate_limited")
-        self.assertEqual(self.cause(1, stdout="429 Too Many Requests"), "rate_limited")
+        self.assertEqual(self.cause(1, stdout="HTTP/1.1 429 Too Many Requests"), "rate_limited")
+        self.assertEqual(self.cause(22, stderr="curl: (22) The requested URL returned error: 429"), "rate_limited")
 
     def test_a_run_that_passed_or_ended_otherwise_has_no_cause(self):
         self.assertIsNone(self.cause(0, stdout="HTTP 429 seen and retried"))
@@ -134,6 +192,14 @@ class CauseTest(unittest.TestCase):
         self.assertIsNone(self.cause(-15))
         self.assertIsNone(self.cause(1, stdout="expected 4010 rows, got 3"))
         self.assertIsNone(self.cause(1))
+
+    def test_an_assertion_that_names_a_status_or_a_limit_is_a_judged_failure(self):
+        for text in ("FAIL: rate limit not enforced", "rate limit was not enforced",
+                     "AssertionError: expected 401 Unauthorized for anonymous request",
+                     "expected HTTP 401, got HTTP 200", "expected 429 after 100 requests, got 200",
+                     "expected Bad credentials error"):
+            for out in ({"stdout": text}, {"stderr": text}):
+                self.assertIsNone(self.cause(1, **out), text)
 
 
 if __name__ == "__main__":
