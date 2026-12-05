@@ -5872,7 +5872,7 @@ function drawProjects(view) {
     // The rows follow whose turn it is (view.turns.order); a sprint the order misses comes last, in view order.
     const rank = new Map(((view.turns || {}).order || []).map((id, i) => [id, i]));
     running.sort((x, y) => (rank.has(x.sprint.sprint_id) ? rank.get(x.sprint.sprint_id) : rank.size) - (rank.has(y.sprint.sprint_id) ? rank.get(y.sprint.sprint_id) : rank.size));
-    if (view.turns) section.appendChild(phrase("p", "turn-count", ownerWords(view.turns.text) + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
+    if (view.turns) section.appendChild(phrase("p", "turn-count", turnCountText(view.turns.text, running) + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
     const blocks = el("ul", "sprint-blocks");
     const position = new Map(running.map(({ sprint }, i) => [sprint.sprint_id, i]));
     const after = new Map();
@@ -6756,6 +6756,16 @@ if (guestDoor) {
 }
 function ownerSays(text) {
   return guestDoor ? text.replace(/^You$/, "The owner").replace(/^for you$/, "for the owner") : text;
+}
+// A colleague's count line names "you" only for the owner-turn rows that are theirs to answer, as each row does (`steersHere`); the rest wait on the owner.
+function turnCountText(text, running) {
+  const found = /^(\d+) waits? on you(.*)$/.exec(text);
+  if (!guestDoor || found === null) return ownerWords(text);
+  const total = Number(found[1]);
+  const mine = Math.min(total, running.filter(({ sprint }) => sprint.turn === "owner" && steersHere(sprint)).length);
+  const part = (n, who) => n + (n === 1 ? " waits on " : " wait on ") + who;
+  const parts = [mine > 0 ? part(mine, "you") : null, total - mine > 0 ? part(total - mine, "the owner") : null].filter((p) => p !== null);
+  return parts.join(", ") + ownerWords(found[2]);
 }
 function ownerWords(text, whole) {
   if (!guestDoor) return text;

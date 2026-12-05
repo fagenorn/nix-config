@@ -1028,7 +1028,12 @@ class GuestSteerPageTest(unittest.TestCase):
         asked = question(0, "Which store?", ["sqlite", "files"], "files", project_id="owner/p01",
                          steer=True, started_by=COLLEAGUE)
         frame = owner_frame_with([mine, theirs, terminal], inbox={"open": [asked], "answered": []})
+        frame["turns"] = {"text": "3 wait on you, 1 moving on its own", "until": None,
+                          "order": [s["sprint_id"] for s in (mine, theirs, terminal)]}
         snap = page_of(GUEST, [START, {"frame": frame}])
+        (count,) = named(snap["projects"], "turn-count")
+        self.assertEqual(full(count), "1 waits on you, 2 wait on the owner, 1 moving on its own",
+                         "the count line says what each row says")
         text = full(sprint_of(snap, "Mine"))
         self.assertIn("waits on you", text)
         self.assertIn("waiting for your answer: Which store?", text)
