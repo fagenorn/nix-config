@@ -2936,6 +2936,7 @@ class SprintViewTest(unittest.TestCase):
             "state": "drafting", "state_text": "drafting the brief",
             "ball": "manager", "ball_text": "manager working", "held_since": None, "now_text": "drafting the brief",
             "now_until": None, "now_reason": None,
+            "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "faults_text": None,
             "stated_at": T0, "started_by": None, "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
             "manager_state": "none", "manager_until": None, "retry": True, "move": False,
             "progress": None, "progress_text": None, "status": None, "status_at": None, "work_text": None,

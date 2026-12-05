@@ -1,8 +1,9 @@
 """The desk page draws each running sprint as one closed calm row (#1806)."""
+import copy
 import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_page import REPORTED, START, full, has_class, nodes, render, sprint_lines, top, utc, with_sprints
+from .test_console_page import REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
 
 TIER = "fast"
 
@@ -36,33 +37,64 @@ SEVEN = (
 
 
 def outside(line):
-    """The row's nodes outside its sprint-detail fold, summary and all."""
-    return top(line)
+    """The closed row as a reader sees it: the head and the closed fold's summary, not the fold's container or body."""
+    return [n for n in visible(line) if not (n["tag"] == "details" and has_class(n, "sprint-detail"))]
 
 
 class PageDeskRowsTest(unittest.TestCase):
+    def closed_row(self, line, sprint) -> None:
+        """What a reader sees of one closed row: its head and its closed fold's summary, and nothing else."""
+        shown = outside(line)
+        paused = sprint["turn_until"] is not None
+        label_text = "paused until Thu 04:30" if paused else sprint["turn_text"]
+        sentence_text = "waiting until Thu 04:30" if paused else sprint["now_text"]
+        reading = ["owner/p00", sprint["title"], label_text, sentence_text]
+        if sprint["faults_text"] is not None:
+            reading.append(sprint["faults_text"])
+        reading.append("Show the report")
+        self.assertEqual(" ".join(" ".join(n["text"] for n in shown).split()), " ".join(reading),
+                         "a closed row reads its project, title, label, sentence, faults and the fold's summary")
+        self.assertEqual([full(n) for n in shown if n["tag"] == "summary"], ["Show the report"])
+        classes = {c for n in shown for c in n["cls"].split()}
+        self.assertLessEqual(classes, CLOSED_ROW, "only the closed row's parts lie outside the fold")
+        self.assertEqual([n["tag"] for n in shown if n["tag"] in ("button", "input", "textarea", "select", "a")],
+                         [], "no Tell box, retry or link outside the fold")
+        self.assertEqual([full(n) for n in shown if has_class(n, "sp-project")], ["owner/p00"])
+        self.assertEqual([full(n) for n in shown if has_class(n, "title-line")], [sprint["title"]])
+        (label,) = [n for n in shown if has_class(n, "sprint-ball")]
+        self.assertEqual(full(label), label_text)
+        self.assertIs(has_class(label, "needs"), sprint["turn"] == "owner")
+        (sentence,) = [n for n in shown if has_class(n, "sp-now")]
+        self.assertEqual(full(sentence), sentence_text)
+        faults = [full(n) for n in shown if has_class(n, "sp-faults")]
+        self.assertEqual(faults, [] if sprint["faults_text"] is None else [sprint["faults_text"]])
+        (fold,) = [n for n in nodes(line) if n["tag"] == "details" and has_class(n, "sprint-detail")]
+        self.assertFalse(fold["open"])
+
+    def test_a_count_in_a_closed_rows_fold_summary_fails_the_closed_row_checks(self) -> None:
+        (snap,) = render([START, {"frame": with_sprints(list(SEVEN))}, {"snapshot": True}])
+        line = sprint_lines(snap)[0]
+        self.closed_row(line, SEVEN[0])
+        injections = {
+            "classless text": {"tag": "span", "cls": "", "text": "3 done", "children": [], "open": False},
+            "a grid": {"tag": "span", "cls": "sp-grid", "text": "", "children": [], "open": False},
+        }
+        for name, extra in injections.items():
+            with self.subTest(name):
+                injected = copy.deepcopy(line)
+                (fold,) = [n for n in nodes(injected) if n["tag"] == "details" and has_class(n, "sprint-detail")]
+                (summary,) = [c for c in fold["children"] if c["tag"] == "summary"]
+                summary["children"].append(copy.deepcopy(extra))
+                with self.assertRaises(AssertionError):
+                    self.closed_row(injected, SEVEN[0])
+
     def test_a_closed_row_shows_one_label_and_one_sentence_and_no_grid_count_or_lane(self) -> None:
         (snap,) = render([START, {"frame": with_sprints(list(SEVEN))}, {"snapshot": True}])
         lines = sprint_lines(snap)
         self.assertEqual(len(lines), 7)
         for sprint, line in zip(SEVEN, lines):
             with self.subTest(sprint["title"]):
-                shown = outside(line)
-                classes = {c for n in shown for c in n["cls"].split()}
-                self.assertLessEqual(classes, CLOSED_ROW, "only the closed row's parts lie outside the fold")
-                self.assertEqual([n["tag"] for n in shown if n["tag"] in ("button", "input", "textarea", "select", "a")],
-                                 [], "no Tell box, retry or link outside the fold")
-                self.assertEqual([full(n) for n in shown if has_class(n, "sp-project")], ["owner/p00"])
-                self.assertEqual([full(n) for n in shown if has_class(n, "title-line")], [sprint["title"]])
-                (label,) = [n for n in shown if has_class(n, "sprint-ball")]
-                self.assertTrue(full(label).startswith(sprint["turn_text"]), full(label))
-                self.assertIs(has_class(label, "needs"), sprint["turn"] == "owner")
-                (sentence,) = [n for n in shown if has_class(n, "sp-now")]
-                self.assertTrue(full(sentence).startswith(sprint["now_text"]), full(sentence))
-                faults = [full(n) for n in shown if has_class(n, "sp-faults")]
-                self.assertEqual(faults, [] if sprint["faults_text"] is None else [sprint["faults_text"]])
-                (fold,) = [n for n in nodes(line) if n["tag"] == "details" and has_class(n, "sprint-detail")]
-                self.assertFalse(fold["open"])
+                self.closed_row(line, sprint)
         self.assertEqual([has_class(n, "needs") for n in nodes(snap["projects"]) if has_class(n, "sprint-ball")],
                          [True, False, False, False, False, False, False])
         paused = [full(n) for n in nodes(lines[5]) if has_class(n, "sprint-ball")]

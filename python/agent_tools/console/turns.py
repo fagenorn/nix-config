@@ -24,7 +24,7 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import NamedTuple
 
-from .sprints import BALL_NOBODY
+from agent_tools.console.sprints import BALL_NOBODY
 
 OWNER, LEAD, MOVING, PAUSED = "owner", "lead", "moving", "paused"
 RANK = {OWNER: 0, LEAD: 1, MOVING: 2, PAUSED: 3}

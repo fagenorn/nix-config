@@ -568,6 +568,7 @@ class GoalRouteTest(Case):
             "ball": "manager", "ball_text": "manager working", "held_since": None,
             "now_text": "drafting the brief",
             "now_until": None, "now_reason": None,
+            "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "faults_text": None,
             "stated_at": at, "started_by": None,
             "age_text": "goal set just now", "manager_text": "managers are not available on this host yet",
             "manager_state": "unavailable", "manager_until": None, "retry": False, "move": False,

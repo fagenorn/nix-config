@@ -31,6 +31,19 @@ from .test_console_screenshot_clock import chromium_or_skip
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 
+# What each running sprint of the desk-rows state reads: (turn, label, sentence). Three of them read as moving, so only
+# a per-title check tells them apart (#1806).
+DESK_READINGS: dict[str, tuple[str, str, str]] = {
+    "Add resumable uploads.": ("owner", "waits on you", "waiting for you: the manager failed to start"),
+    "Fix the settings page": ("lead", "waits on the lead", "merge refused: the checks failed on the pull request"),
+    "Keep the importer fast": ("moving", "moving on its own", "Working on 1 issue."),
+    "Retire the old exporter": ("moving", "moving on its own", "waiting its turn to merge, position 1"),
+    "Try a new cache": ("moving", "may be stuck", "last seen working on 1 issue."),
+    "Speed up the nightly build": ("paused", "paused", "paused: the lead freed its account for a release"),
+    "Tidy the release notes": ("paused", "paused until", "waiting until"),
+}
+
+
 def fixture_paths(fixture):
     paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled")
              for value in ([getattr(fixture, field.name)] if field.name != "projects"
@@ -2671,13 +2684,14 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 ended = [s for s in sprints if s["ended_at"] is not None]
                 self.assertEqual(launches, [])
                 for sprint in running:
-                    if state == "failed-start":
+                    if state == "failed-start" or (state == "desk-rows" and sprint["manager_state"] == "failed"):
                         continue
                     self.assertEqual(sprint["manager_state"], "started", sprint["title"])
                     self.assertIsNone(sprint["manager_text"], sprint["title"])
                     self.assertIsNone(re.search(r"#\d", sprint["now_text"]), sprint["title"])
                     self.assertNotEqual(sprint["now_text"], sprint["title"])
-                    self.assertNotEqual(sprint["now_text"], sprint["status"])
+                    if sprint["turn"] != "lead":  # a refused merge's sentence is its status, by design
+                        self.assertNotEqual(sprint["now_text"], sprint["status"])
                     self.assertEqual(
                         [m for m in sprint["messages"]
                          if m["kind"] == "approved" and m["state"] == "picked_up"], [])
@@ -2740,6 +2754,14 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         [c["text"] for c in running[0]["checks"]],
                         ["Your check: Do the before and after pictures read well?"])
                     self.assertEqual(view["statement"]["inbox_items"], 1)
+                elif state == "desk-rows":
+                    self.assertEqual({s["title"]: (s["turn"], s["turn_text"], s["now_text"]) for s in running},
+                                     DESK_READINGS)
+                    self.assertEqual([s["title"] for s in running if s["turn_until"]], ["Tidy the release notes"])
+                    by_id = {s["sprint_id"]: s for s in running}
+                    self.assertEqual(sorted(view["turns"]["order"]), sorted(by_id))
+                    self.assertEqual([by_id[i]["turn"] for i in view["turns"]["order"]],
+                                     ["owner", "lead", "moving", "moving", "moving", "paused", "paused"])
                 elif state == "nothing-running":
                     self.assertEqual(running, [])
                 elif state == "failed-start":
