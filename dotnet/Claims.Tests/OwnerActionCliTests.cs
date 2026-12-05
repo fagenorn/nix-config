@@ -28,7 +28,7 @@ public sealed class OwnerActionCliTests
 
     private static string[] Common(string command) => [command, "--repo", Slug, "--issue", Issue.ToString(), "--holder", Me];
 
-    private static JsonObject Stamped(int id, string body) => ForgeMarkersWorld.Comment(id, body, Old);
+    private static JsonObject Stamped(int id, string body) => ForgeMarkersWorld.Comment(id, body, Old, "OWNER");
 
     private static IReadOnlyList<BigInteger> LiveIds(ForgeClaimWorld world) => [.. world.Live("owner-action").Select(marker => marker.CommentId)];
 
