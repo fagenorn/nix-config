@@ -336,6 +336,7 @@ class LedgerContractTest(unittest.TestCase):
         self.assertEqual(engine_run_evidence.OPTIONAL_RUN_MEMBERS, frozenset(engine_ledger.OPTIONAL_RUN_MEMBERS))
         self.assertEqual(engine_run_evidence.STAGES, procedure_terms.STAGES)
         self.assertEqual(engine_run_evidence.NEEDS, procedure_terms.NEEDS)
+        self.assertEqual(engine_run_evidence.STOP_CAUSES, engine_ledger.STOP_CAUSES)
         self.assertEqual({kind: frozenset(members) for kind, members in engine_run_evidence.EVENT_MEMBERS.items()},
                          dict(engine_ledger.EVENT_MEMBERS))
         self.assertEqual({kind: frozenset(members) for kind, members in engine_run_evidence.EVENT_OPTIONAL.items()},
@@ -393,6 +394,7 @@ class LedgerContractTest(unittest.TestCase):
             "step_entered": {**step, "stage": "setup"},
             "session_starting": {**step, "session": "x", "role": "planner", "account": "a"},
             "process_started": {**step, "pid": 7, "started": at},
+            "process_stopped": {**step, "cause": "request", "ended": [5, 6]},
             "session_resuming": {**step, "session": "x", "attempt": 2},
             "session_answered": {**step, "session": "x", "attempt": 1, "account": "a"},
             "result_stored": {**step, "result": "results/s.1.json", "wall_seconds": 1.5, "turns": 2,
@@ -425,7 +427,7 @@ class LedgerContractTest(unittest.TestCase):
         samples += [(kind, {"event": kind, "at": at, **valid[kind], **extra}) for kind, extra in (
             ("run_continued", {"answer": "A"}), ("stop_reached", {"named": named}),
             ("transition_taken", {"named": named}), ("review_round", {"findings": [{"summary": "s"}]}),
-            ("process_started", {"answered": True}))]
+            ("process_started", {"answered": True}), ("process_started", {"cwd": "/w"}))]
         samples += [("call", {"event": "call", "at": at, **valid["call"], "index": 1}),
                     ("run_continued", {"event": "run_continued", "at": at, "visit": 1}),
                     ("wait_started", {"event": "wait_started", "at": at, "wait": "lock", "until": None})]

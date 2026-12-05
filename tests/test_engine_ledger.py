@@ -65,6 +65,8 @@ EXAMPLES = {
                          "session": "s-1", "role": "implementer", "account": "p1"},
     "process_started": {"event": "process_started", "at": AT, "step": "draft", "visit": 1,
                         "pid": 4242, "started": AT},
+    "process_stopped": {"event": "process_stopped", "at": AT, "step": "draft", "visit": 1,
+                        "cause": "request", "ended": [11, 12]},
     "session_resuming": {"event": "session_resuming", "at": AT, "step": "draft", "visit": 1,
                          "session": "s-1", "attempt": 2},
     "session_answered": {"event": "session_answered", "at": AT, "step": "draft", "visit": 1,
@@ -839,16 +841,18 @@ class StatusTest(unittest.TestCase):
             before = tree_digest(Path(tmp) / ".agents")
             result = run_status(tmp, "1511")
             run_dir = root / RUN_ID
-            expected = compact(engine_ledger.fold(
+            fold = engine_ledger.fold(
                 engine_ledger.read_run(run_dir),
                 engine_ledger.replay(run_dir / "events.jsonl"),
                 engine_ledger.process_alive,
-                engine_ledger.read_holder(run_dir)).as_json())
+                engine_ledger.read_holder(run_dir))
+            expected = compact({**fold.as_json(), "strays": []})
             self.assertEqual((result.returncode, result.stderr), (0, ""))
             self.assertEqual(result.stdout, expected)
             printed = json.loads(result.stdout)
             self.assertEqual((printed["stage"], printed["step"]), ("setup", "scope"))
             self.assertEqual(printed["stop"], STOP)
+            self.assertEqual(printed["strays"], [])
             self.assertEqual(tree_digest(Path(tmp) / ".agents"), before)
 
     def test_status_reports_the_lock_holder(self):

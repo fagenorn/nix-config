@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,11 +28,14 @@ OPTIONAL_RUN_MEMBERS = frozenset(("tracker", "parent", "starter"))
 STAGES = ("setup", "planning", "plan review", "building", "final review",
           "verifying", "awaiting look", "landing", "closing out", "done")
 NEEDS = ("owner-decision", "owner-look", "retry", "nothing")
+# The causes a `process_stopped` names (the ledger's `STOP_CAUSES`; pinned to it by the contract test).
+STOP_CAUSES = ("request", "bound", "signal", "exit", "stray")
 # The members of each event type besides `event` and `at`, and those it may carry besides.
 EVENT_MEMBERS = {
     "step_entered": ("step", "visit", "stage"),
     "session_starting": ("step", "visit", "session", "role", "account"),
     "process_started": ("step", "visit", "pid", "started"),
+    "process_stopped": ("step", "visit", "cause", "ended"),
     "session_resuming": ("step", "visit", "session", "attempt"),
     "session_answered": ("step", "visit", "session", "attempt", "account"),
     "result_stored": ("step", "visit", "result", "wall_seconds", "turns", "tokens", "spend_usd"),
@@ -54,7 +58,7 @@ EVENT_MEMBERS = {
     "run_done": (),
 }
 EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"),
-                  "transition_taken": ("dropped", "named"), "process_started": ("answered",),
+                  "transition_taken": ("dropped", "named"), "process_started": ("answered", "cwd"),
                   "stop_reached": ("named", "look"),
                   "run_continued": ("step", "visit", "answer")}
 
@@ -127,7 +131,9 @@ MEMBER_CHECKS = {
     "dropped": lambda v: isinstance(v, list) and bool(v) and all(_is_dropped(one) for one in v),
     "named": lambda v: isinstance(v, list) and bool(v) and all(_is_named(one) for one in v),
     "findings": lambda v: isinstance(v, list) and all(isinstance(one, dict) for one in v),
-    "answered": lambda v: v is True,
+    "answered": lambda v: v is True, "cause": lambda v: v in STOP_CAUSES,
+    "ended": lambda v: isinstance(v, list) and all(_int(one, 1) for one in v),
+    "cwd": lambda v: isinstance(v, str) and os.path.isabs(v),
     "state": lambda v: v in ("open", "closed"), "digest": _text(re.compile(r"^[0-9a-f]{16}$"))}
 
 _SHA256 = _text(re.compile(r"[0-9a-f]{64}"))
