@@ -239,6 +239,7 @@ summary { min-height: 24px; }
 .pip.pip-queued { border: 1.5px solid var(--s2); }
 .pip.pip-held { background: linear-gradient(90deg, var(--yellow) 0 3.5px, transparent 3.5px 5.5px, var(--yellow) 5.5px 9px); border-radius: 1.5px; }
 .sprint-ball { font-weight: 600; }
+.sp-faults { grid-column: 2 / -1; margin: 0; color: var(--red); }
 .st-go { color: var(--green); }
 .st-wait { color: var(--yellow); }
 .st-dim { color: var(--ov2); }
@@ -784,13 +785,14 @@ function permissionNote(sprint) {
   if (typeof sprint.permission_text !== "string") return null;
   return el("p", "permission", "Permission mode " + sprint.permission_text);
 }
-function sprintDetail(sprint) {
+function sprintDetail(sprint, lead = []) {
   const fold = el("details", "sprint-detail");
   fold.dataset.key = "sprint:" + sprint.sprint_id;
   const reported = typeof sprint.status === "string";
   // A sprint whose closing report arrived while it is still stopping has no ended_at yet: its fold keeps the report.
   const closed = sprint.closing !== null && typeof sprint.closing === "object";
   fold.appendChild(el("summary", "", reported || closed ? "Show the report" : "Show the goal"));
+  for (const node of lead) fold.appendChild(node);
   if (reported) fold.appendChild(el("p", "report-status", sprint.status));
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
   const mode = permissionNote(sprint);
@@ -841,6 +843,11 @@ function ballLook(sprint) {
   const look = BALL_LOOKS.get(sprint.ball);
   if (look === undefined) throw new Error("unknown sprint ball " + JSON.stringify(sprint.ball));
   return guestDoor && look.tone === "needs" ? { ...look, tone: "st-wait" } : look;
+}
+// The turn's own look: the owner's turn is the one orange look, the lead's wait is dim, a pause is dim, and a sprint moving on its own is green, or dashed when nobody holds the ball.
+const TURN_BALLS = { owner: "owner", lead: "waiting", paused: "paused" };
+function turnLook(sprint) {
+  return ballLook({ ball: TURN_BALLS[sprint.turn] || (sprint.ball === "nobody" ? "nobody" : "manager") });
 }
 function pipGroup(stage) {
   return stage === "landed" || stage === "held" || stage === "queued" ? stage : "delivery";
@@ -1057,9 +1064,6 @@ const YOURS_NOW = ["waiting for your approval of the brief", "waiting for your a
 function nowWords(text, acts) {
   return acts && typeof text === "string" && YOURS_NOW.some((lead) => text.startsWith(lead)) ? text : ownerWords(text);
 }
-function ballWords(text, acts) {
-  return acts && text === "waiting on you" ? text : ownerWords(text);
-}
 function drawSprint(item, entry, sprint) {
   const state = withdrawals.get(sprint.sprint_id);
   const yours = steersHere(sprint);
@@ -1067,12 +1071,12 @@ function drawSprint(item, entry, sprint) {
   item.dataset.sprintId = sprint.sprint_id;
   const before = Array.from(item.children).find((c) => c.className === "sprint-detail");
   const wasOpen = before !== undefined && before.open === true;
-  const moreBefore = before === undefined ? undefined : Array.from(before.children).find((c) => c.className === "sprint-more");
-  const moreWasOpen = moreBefore !== undefined && moreBefore.open === true;
-  const earlierBefore = Array.from(item.children).find((c) => c.className === "sprint-earlier");
-  const earlierWasOpen = earlierBefore !== undefined && earlierBefore.open === true;
+  const kept = (cls) => before === undefined ? undefined : Array.from(before.children).find((c) => c.className === cls);
+  const moreWasOpen = kept("sprint-more") !== undefined && kept("sprint-more").open === true;
+  const earlierWasOpen = kept("sprint-earlier") !== undefined && kept("sprint-earlier").open === true;
   item.replaceChildren();
-  const look = ballLook(sprint);
+  // The closed row is the head: project, title, one turn label, one sentence and the red faults line. Every other part is appended unchanged to the fold.
+  const look = turnLook(sprint);
   const head = el("div", "sp-head");
   const mark = el("span", "sic " + look.mark + " " + look.tone);
   mark.appendChild(icon(look.icon));
@@ -1081,6 +1085,21 @@ function drawSprint(item, entry, sprint) {
   who.appendChild(el("span", "sp-project", entry.project_id));
   who.appendChild(el("span", "title-line", sprint.title));
   head.appendChild(who);
+  const turnText = yours && sprint.turn === "owner" ? sprint.turn_text : ownerWords(sprint.turn_text);
+  head.appendChild(typeof sprint.turn_until === "string"
+    ? phrase("span", "sprint-ball " + look.tone, turnText + " ", timeEl("weekday", sprint.turn_until, "until"))
+    : el("span", "sprint-ball " + look.tone, turnText));
+  const titled = sprint.now_titled === true;
+  const nowText = nowWords(sprint.now_text, nowSteers(sprint));
+  const nowWhy = typeof sprint.now_reason === "string" ? ": " + sprint.now_reason : null;
+  const now = typeof sprint.now_until === "string"
+    ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"), nowWhy)
+    : el("p", "sp-now", nowText);
+  now.setAttribute("title", typeof sprint.now_until === "string" ? nowText + " " + timeWords("weekday", sprint.now_until) + (nowWhy || "") : nowText);
+  head.appendChild(now);
+  if (typeof sprint.faults_text === "string") head.appendChild(el("p", "sp-faults", sprint.faults_text));
+  item.appendChild(head);
+  const moved = [];
   const progress = sprint.progress;
   if (progress !== null && typeof progress === "object" && progress.total > 0) {
     const prog = el("span", "sp-prog");
@@ -1091,20 +1110,11 @@ function drawSprint(item, entry, sprint) {
     prog.appendChild(pips);
     const key = (sprint.legend || []).map((p) => phrase("span", "legend-item", el("i", "pip pip-" + p.group), p.text));
     prog.appendChild(phrase("span", "pip-legend", ...key));
-    head.appendChild(prog);
+    moved.push(prog);
   }
-  const titled = sprint.now_titled === true;
   const work = titled ? sprint.now_text : sprint.work_text;
-  if (typeof work === "string") head.appendChild(workLines(el("p", "sp-work"), work));
-  const nowText = nowWords(sprint.now_text, nowSteers(sprint));
-  const nowWhy = typeof sprint.now_reason === "string" ? ": " + sprint.now_reason : null;
-  const now = typeof sprint.now_until === "string"
-    ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"), nowWhy)
-    : el("p", "sp-now", nowText);
-  now.setAttribute("title", typeof sprint.now_until === "string" ? nowText + " " + timeWords("weekday", sprint.now_until) + (nowWhy || "") : nowText);
-  if (!titled) head.appendChild(now);
+  if (typeof work === "string") moved.push(workLines(el("p", "sp-work"), work));
   const words = el("p", "sp-status");
-  words.appendChild(el("span", "sprint-ball " + look.tone, ballWords(sprint.ball_text, yours)));
   if (typeof sprint.state_until === "string") words.appendChild(timeEl("weekday", sprint.state_until, "until"));
   if (typeof sprint.status_at === "string") words.appendChild(phrase("span", "status-age", "reported ", timeEl("ago", sprint.status_at, "")));
   const age = el("span", "age");
@@ -1113,10 +1123,9 @@ function drawSprint(item, entry, sprint) {
   words.appendChild(age);
   if (typeof sprint.started_by === "string") words.appendChild(el("span", "started-by", "started by " + sprint.started_by));
   if (guestDoor && typeof sprint.account_label === "string") words.appendChild(el("span", "sprint-account", "on " + sprint.account_label));
-  head.appendChild(words);
-  item.appendChild(head);
+  moved.push(words);
   const spendBox = spendLine("sprint", sprint.sprint_id);
-  if (spendBox !== null) item.appendChild(spendBox);
+  if (spendBox !== null) moved.push(spendBox);
   const checks = sprint.checks || [];
   const waits = Array.isArray(sprint.waits) ? sprint.waits : [];
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
@@ -1129,17 +1138,17 @@ function drawSprint(item, entry, sprint) {
       list.appendChild(line);
     }
     for (const wait of waits) list.appendChild(waitLine(wait, "li"));
-    item.appendChild(list);
+    moved.push(list);
   }
-  if (sprint.manager_text !== null && sprint.manager_text !== undefined) item.appendChild(el("span", "manager", sprint.manager_text));
-  if (typeof sprint.manager_until === "string") item.appendChild(timeEl("weekday", sprint.manager_until, "until"));
-  // Tell the manager keeps one place, directly under the status lines, open report or closed.
+  if (sprint.manager_text !== null && sprint.manager_text !== undefined) moved.push(el("span", "manager", sprint.manager_text));
+  if (typeof sprint.manager_until === "string") moved.push(timeEl("weekday", sprint.manager_until, "until"));
+  // Tell the manager keeps one place, directly under the status lines, in the fold.
   const controls = el("div", "sprint-acts");
   const hasControls = !guestDoor || sprint.steer === true;
   if (hasControls) {
     controls.appendChild(tellBox(item, entry, sprint));
     if (guestDoor) controls.dataset.steer = "1";
-    item.appendChild(controls);
+    moved.push(controls);
   }
   const retrying = retries.get(sprint.sprint_id);
   const [verb, label] = sprint.retry === true ? ["retry", "Retry"]
@@ -1148,20 +1157,22 @@ function drawSprint(item, entry, sprint) {
     const again = actionButton(verb + " btn-quiet", label, () => retry(item, entry, sprint));
     if (retrying !== undefined && retrying.phase === "sending") again.setAttribute("disabled", "");
     markBusy(again, retrying !== undefined && retrying.phase === "sending");
-    item.appendChild(again);
+    moved.push(again);
   }
   if (verb !== null && retrying !== undefined && retrying.phase === "failed") {
-    item.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
+    moved.push(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
   }
-  const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(item, entry, sprint) : null;
-  if (typeof sprint.stop_text === "string") item.appendChild(el("span", "stop-fail", sprint.stop_text));
-  const fold = sprintDetail(sprint);
+  const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(moved, item, entry, sprint) : null;
+  if (typeof sprint.stop_text === "string") moved.push(el("span", "stop-fail", sprint.stop_text));
+  const exchange = el("div", "sprint-life");
+  messageLife(exchange, sprint, earlierWasOpen);
+  moved.push(...Array.from(exchange.children));
+  const fold = sprintDetail(sprint, moved);
   if (wasOpen) fold.open = true;
   item.appendChild(fold);
   if (state !== undefined && state.phase === "failed") {
     item.appendChild(el("span", "fail", "Could not drop: " + state.reason));
   }
-  messageLife(item, sprint, earlierWasOpen);
   if (typeof sprint.reach_text === "string") item.appendChild(el("span", "unreachable", sprint.reach_text));
   if (guestDoor) return;
   const more = el("details", "sprint-more");
@@ -1175,7 +1186,7 @@ function drawSprint(item, entry, sprint) {
   more.appendChild(button);
   fold.appendChild(more);
 }
-function stopControls(item, entry, sprint) {
+function stopControls(into, item, entry, sprint) {
   const id = sprint.sprint_id;
   const state = stops.get(id);
   const asking = state !== undefined && (state.phase === "confirming" || state.phase === "sending");
@@ -1187,22 +1198,22 @@ function stopControls(item, entry, sprint) {
       refillRows(id);
     });
   } else {
-    item.appendChild(el("span", "stop-ask",
+    into.push(el("span", "stop-ask",
       "Stop this sprint? The manager finishes what is mid-merge, starts nothing new and reports."));
     const confirm = actionButton("stop-confirm btn-quiet", "Stop and report", () => stop(item, entry, sprint));
     if (state.phase === "sending") confirm.setAttribute("disabled", "");
     markBusy(confirm, state.phase === "sending");
-    item.appendChild(confirm);
+    into.push(confirm);
     const cancel = actionButton("stop-cancel btn-quiet", "Cancel", () => {
       stops.delete(id);
       refillRows(id);
     });
     if (state.phase === "sending") cancel.setAttribute("disabled", "");
     markBusy(cancel, state.phase === "sending");
-    item.appendChild(cancel);
+    into.push(cancel);
   }
   if (state !== undefined && state.phase === "failed") {
-    item.appendChild(el("span", "fail", "Could not stop: " + state.reason));
+    into.push(el("span", "fail", "Could not stop: " + state.reason));
   }
   return button;
 }
