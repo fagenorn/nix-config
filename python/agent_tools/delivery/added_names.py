@@ -36,10 +36,10 @@ subclass that overrides it without `super()` is not reached, and a `<Class>.<nam
 `<Class>.<name>` call runs read `cls` as that class. A statement that binds no name of its own (an `if`, a `try`) is the
 statement of every name bound inside it; a statement that binds no name at all, and a statement that calls or decorates
 (`RESULT = register()`, a `for` loop, a `@register` def, a mutation such as `cache.append(value())`) whether or not it also
-binds a name, runs at import, as does a class header with keywords (`metaclass=Meta`), so it is a root of every test, as are the module fixtures and each member of the test's class
+binds a name, runs at import, as does a class header with keywords (`metaclass=Meta`) or a subscripted base (`Helper[int]`), so it is a root of every test, as are the module fixtures and each member of the test's class
 that `unittest.TestCase` names or that is a dunder (`run`, `debug`, `__call__`, `__init__`, the hooks), which the framework
 calls with no reference in a test body. An edited member of a helper class, or of a test class, is reached by a load of the
-class name or of a class that inherits it in the file (an instance; a base named in a class header is not one) and by a `<Class>.<name>` lookup that finds it, not by
+class name, a call of `cls`, `type(self)` or `self.__class__` in a member that runs for that class, or of a class that inherits it in the file (an instance; a base named in a class header is not one) and by a `<Class>.<name>` lookup that finds it, not by
 a lookup of another member. `inheritors(work_text, owner, test, tests)` lists
 the copies of an edited or added test method of `owner` that its in-file descendants run: those that inherit it, and those
 that override it and call `super().<test>` (the lookup goes on down the lineage) or `<Class>.<test>` (it runs what `<Class>`
@@ -263,6 +263,8 @@ class _Reads:
         self.attributes: set[str] = set()
         self.supers: set[str] = set()
         self.qualified: set[tuple[str, str]] = set()
+        # A call of `cls`, `type(self)` or `self.__class__` builds an instance of the class the node runs for.
+        self.built = any(isinstance(inner, ast.Call) and _is_self(inner.func) for inner in ast.walk(node))
         qualified_owners: set[int] = set()
         for inner in ast.walk(node):
             if not isinstance(inner, ast.Attribute):
@@ -388,9 +390,12 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
             pieces = [(piece, None) for piece in _header(node)]
         else:
             pieces = [(node, None)]
-        # A class header with keywords (`metaclass=Meta`) runs the metaclass at import with no call node.
+        # A class header with keywords (`metaclass=Meta`) runs the metaclass at import with no call node, and so does a
+        # subscripted base (`Helper[int]` runs `Helper.__class_getitem__`, then the `__init_subclass__` of what it returns).
         runs = (not bound_units(node) and not _hidden(node)) or (
             bool(getattr(node, "decorator_list", ())) or (isinstance(node, ast.ClassDef) and bool(node.keywords))
+            or (isinstance(node, ast.ClassDef) and any(isinstance(inner, ast.Subscript) for base in node.bases
+                                                       for inner in ast.walk(base)))
             or any(isinstance(inner, ast.Call) for piece, _ in pieces for inner in ast.walk(piece)))
         imported += [_Walk(piece, owner, owner) for piece, owner in pieces] if runs else []
     wanted = members or {}
@@ -450,6 +455,8 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
             reads = _Reads(walk.node, classes, bases)
             found.names.update(reads.names)
             found.used.update(reads.used)
+            if reads.built and walk.head is not None:
+                found.used.add(walk.head)
             for name in reads.names - followed:
                 followed.add(name)
                 push(statement_walk(node) for node in statements.get(name, []) if node not in family)

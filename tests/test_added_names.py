@@ -263,6 +263,49 @@ class InheritedMemberLoadTests(unittest.TestCase):
         self.assertEqual(reached, ["Other.test_b"])
 
 
+class ClassMethodFactoryTests(unittest.TestCase):
+    def test_an_instance_a_classmethod_builds_with_cls_reaches_the_edited_member(self):
+        template = ("import unittest\n\n\nclass Walk(unittest.TestCase):\n    @classmethod\n    def create(cls):\n"
+                    "        return {build}\n\n    def compute(self):\n        return 1\n\n    def test_a(self):\n        pass\n\n\n"
+                    "class Other(unittest.TestCase):\n    def test_b(self):\n"
+                    "        self.assertEqual(Walk.create().compute(), 1)\n\n    def test_c(self):\n        pass\n")
+
+        for build in ("cls('test_a')", "type(cls('test_a'))('test_a')", "Walk('test_a')"):
+            with self.subTest(build=build):
+                reached = reach(template.format(build=build), set(), {"Other": ["test_b", "test_c"]}, {"Walk": {"compute"}})
+
+                self.assertEqual(reached, ["Other.test_b"])
+
+    def test_a_classmethod_that_builds_nothing_does_not_reach_the_edited_member(self):
+        text = ("import unittest\n\n\nclass Walk(unittest.TestCase):\n    @classmethod\n    def create(cls):\n"
+                "        return 1\n\n    def compute(self):\n        return 1\n\n    def test_a(self):\n        pass\n\n\n"
+                "class Other(unittest.TestCase):\n    def test_b(self):\n        self.assertEqual(Walk.create(), 1)\n")
+
+        self.assertEqual(reach(text, set(), {"Other": ["test_b"]}, {"Walk": {"compute"}}), [])
+
+
+class SubscriptedBaseTests(unittest.TestCase):
+    TEMPLATE = ("import unittest\n\nREGISTRY = {{}}\n\n\nclass Helper:\n{hook}\n\n\nclass Plugin(Helper[int]):\n    pass\n\n\n"
+                "class T(unittest.TestCase):\n    def test_registry(self):\n        self.assertEqual(REGISTRY[{key}], 1)\n\n"
+                "    def test_other(self):\n        pass\n")
+    HOOKS = {
+        "class_getitem": ("    def __class_getitem__(cls, item):\n        REGISTRY[item] = {value}\n        return cls", "int"),
+        "init_subclass": ("    def __init_subclass__(cls):\n        REGISTRY[cls.__name__] = {value}", "'Plugin'"),
+    }
+
+    def test_a_subscripted_base_runs_its_helper_class_at_import(self):
+        for label, (hook, key) in self.HOOKS.items():
+            with self.subTest(hook=label):
+                base = self.TEMPLATE.format(hook=hook.format(value=1), key=key)
+                work = self.TEMPLATE.format(hook=hook.format(value=2), key=key)
+
+                changed = changed_names(base, work, ("T",))
+
+                self.assertEqual(changed, frozenset({"Helper"}))
+                self.assertEqual(reach(work, changed, {"T": ["test_registry", "test_other"]}),
+                                 ["T.test_registry", "T.test_other"])
+
+
 class MetaclassTests(unittest.TestCase):
     def test_a_metaclass_runs_at_import_through_a_class_header_that_names_it(self):
         base = ("import unittest\n\nREGISTRY = {}\n\n\nclass Meta(type):\n    def __new__(mcs, name, bases, body):\n"
