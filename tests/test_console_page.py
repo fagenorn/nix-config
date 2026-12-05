@@ -8022,7 +8022,7 @@ class StripPageTest(unittest.TestCase):
         budget = 1360 - 2 * 48 - 7 * 9 - 192 - len("Reconnecting…") * 7 - 3 * 28
         self.assertLessEqual(used, budget)
 
-    def test_at_1440_the_rendered_strip_is_one_unclipped_line_beside_the_goal_bar(self) -> None:
+    def test_at_1440_the_rendered_strip_is_one_unclipped_line_above_the_goal_box(self) -> None:
         # Real geometry in headless Chromium; skipped where Playwright or its browser is not installed.
         try:
             from playwright.sync_api import Error, sync_playwright
@@ -8041,6 +8041,7 @@ class StripPageTest(unittest.TestCase):
         measure = """() => {
           const cap = document.getElementById('capacity');
           const bar = document.getElementById('goal').getBoundingClientRect();
+          const top = document.querySelector('header.top').getBoundingClientRect();
           const box = cap.getBoundingClientRect();
           const kids = [...cap.children].map((e) => e.getBoundingClientRect());
           return {
@@ -8050,7 +8051,9 @@ class StripPageTest(unittest.TestCase):
             flush: kids.length === 2 && Math.abs(kids[1].left - kids[0].right) < 1,
             inside: kids.every((r) => r.left >= box.left && r.right <= box.right),
             fits: cap.scrollWidth <= cap.clientWidth,
-            beside: box.top < bar.bottom && bar.top < box.bottom,
+            inTop: cap.closest('header.top') !== null,
+            shown: bar.width > 0 && bar.height > 0,
+            below: bar.top >= top.bottom,
           };
         }"""
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
@@ -8076,7 +8079,9 @@ class StripPageTest(unittest.TestCase):
         self.assertEqual(got["tops"], 1, got)
         self.assertTrue(got["inside"], got)
         self.assertTrue(got["fits"], got)
-        self.assertTrue(got["beside"], got)
+        self.assertTrue(got["inTop"], got)
+        self.assertTrue(got["shown"], got)
+        self.assertTrue(got["below"], got)
 
     def test_an_empty_strip_still_opens_the_panel(self) -> None:
         snap = opened({**view([]), "capacity": console_capacity.EMPTY})
