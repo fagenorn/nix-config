@@ -1468,12 +1468,14 @@ propagates, only after the retries when it is a transport failure, and appends n
 A review item (#1113) is answered through `criterion_path` (default `answer.answer_criterion`) with the same
 refusals, retries and marking.
 
-Goals (#886, ADR-console-011): `state_goal(project_id, goal)`, under the ingest lock, raises
+Goals (#886, ADR-console-011): `state_goal(project_id, goal, pictures=())`, under the ingest lock, raises
 `sprints.Refused` with `UNREGISTERED` when the project is not in the folded states, then applies
 `sprints.checked_goal` (`EMPTY`, `TOO_LONG`); it then makes a new sprint id, creates the sprint's
 secret (`sprints.create_secret`) in `sprint-secrets/` beside the event log (`sprint_secrets`, like
-`page-token`), appends exactly one `goal.stated` row `{"sprint_id", "goal"}` (the stripped goal),
-removing the secret and re-raising when the append fails, then folds and publishes; it returns the
+`page-token`), stores each of `pictures` (a sequence of PNG bytes, #2245) with `pictures.store` into `pictures_dir`,
+then appends exactly one `goal.stated` row `{"sprint_id", "goal"}` (the stripped goal) plus `"pictures": [<sha256 ids in
+the order sent>]` only when there are pictures, so a goal with none keeps the old row shape; the fold reads the ids into
+`SprintState.goal_pictures`. It removes the secret and re-raising when the append fails, then folds and publishes; it returns the
 id. `withdraw_goal(project_id, sprint_id)`, under the lock, raises `Refused(NOT_OPEN)` unless the
 folded sprint exists and belongs to that project (registration is not checked: a sprint of a project
 that left the registry is hidden, and withdrawing it is harmless), appends exactly one
@@ -1987,6 +1989,7 @@ from agent_tools.console import (
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
+from agent_tools.console.pictures import store as store_png  # `state_goal` has a `pictures` parameter
 from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
     MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
@@ -2488,7 +2491,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         try:
             if route == GOAL_PATH:
-                project_id, goal = sprints.parse_goal(body)
+                project_id, goal, goal_pictures = sprints.parse_goal(body)
             else:
                 project_id, sprint_id = sprints.parse_withdraw(body)
         except ValueError:
@@ -2496,7 +2499,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         try:
             if route == GOAL_PATH:
-                console.state_goal(project_id, goal, by=by)
+                console.state_goal(project_id, goal, goal_pictures, by=by)
             else:
                 console.withdraw_goal(project_id, sprint_id)
         except sprints.Refused as error:
@@ -5615,9 +5618,13 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(text)
         return sprint
 
-    def state_goal(self, project_id: str, goal: str, *,
+    def state_goal(self, project_id: str, goal: str, pictures: Sequence[bytes] = (), *,
                    by: "guest.GuestActor | None" = None) -> str:
-        """Append one `goal.stated` event for a registered project and return the new sprint id."""
+        """Append one `goal.stated` event for a registered project and return the new sprint id.
+
+        Each of `pictures` is stored with `store_png` (`pictures.store`) before the row, whose `pictures` member lists
+        their ids in the order sent, only when there are any (#2245).
+        """
         with self._ingest:
             self._guest_refusal(by, project_id)
             if project_id not in self._states:
@@ -5626,8 +5633,10 @@ class ConsoleService(ActionPermit):
             sprint_id = sprints.new_sprint_id()
             sprints.create_secret(self._sprint_secrets, sprint_id)
             try:
+                ids = [store_png(self.pictures_dir, data)[0] for data in pictures]
                 appended = self.log.append(
                     [(GOAL_STATED, project_id, {"sprint_id": sprint_id, "goal": goal,
+                                                **({"pictures": ids} if ids else {}),
                                                 **_by(by)})])
             except BaseException:
                 sprints.remove_secret(self._sprint_secrets, sprint_id)

@@ -926,6 +926,26 @@ class PictureRetentionTest(PictureCase):
         self.assertEqual(len(lines), 2)
 
 
+class PictureGoalTest(PictureCase):
+    def test_a_goals_pictures_are_stored_referenced_in_order_and_kept_by_the_sweep(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", "make the importer resumable", [WIDE, PIXEL])
+        ids = [hashlib.sha256(body).hexdigest() for body in (WIDE, PIXEL)]
+        self.assertEqual(self.entries(), sorted(ids))
+        for picture_id, body in zip(ids, (WIDE, PIXEL)):
+            path = self.pictures_dir / picture_id
+            self.assertEqual(path.read_bytes(), body)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        (row, _), = self.rows("goal.stated")
+        self.assertEqual(row["pictures"], ids)
+        self.assertEqual(svc._sprints[sid].goal_pictures, tuple(ids))
+        self.assertLessEqual(set(ids), svc._sprints[sid].pictures)
+        for picture_id in ids:
+            age(self.pictures_dir / picture_id, 3 * 86400)
+        svc.retain()
+        self.assertEqual(self.entries(), sorted(ids))
+
+
 def values(headers, name):
     return [value for key, value in headers if key.lower() == name.lower()]
 

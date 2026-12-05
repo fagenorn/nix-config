@@ -31,10 +31,17 @@ class ParseTest(unittest.TestCase):
     def test_a_goal_body_is_a_project_and_a_text(self):
         self.assertEqual(
             sprints.parse_goal(b'{"project_id": "owner/p00", "goal": "make the importer resumable"}'),
-            ("owner/p00", "make the importer resumable"))
+            ("owner/p00", "make the importer resumable", ()))
         self.assertEqual(sprints.parse_goal(b'{"project_id": "owner/p00", "goal": ""}'),
-                         ("owner/p00", ""))
+                         ("owner/p00", "", ()))
+        self.assertEqual(
+            sprints.parse_goal(b'{"project_id": "owner/p00", "goal": "g", "pictures": ["AAEC", "/w=="]}'),
+            ("owner/p00", "g", (b"\x00\x01\x02", b"\xff")))
         for body in (b"not json", b"[1]", b'{"project_id": "owner/p00"}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": "AAEC"}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": [1]}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": ["AA EC"]}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": ["AAE"]}',
                      b'{"project_id": "owner/p00", "goal": "g", "x": 1}',
                      b'{"project_id": "", "goal": "g"}',
                      b'{"project_id": 1, "goal": "g"}',
