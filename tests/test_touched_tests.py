@@ -23,6 +23,7 @@ from unittest import mock
 
 from agent_tools.delivery import comment_lint
 from agent_tools.delivery import touched_tests as touched_tests_module
+from agent_tools.delivery.local_suite import load_online_only
 from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
@@ -346,6 +347,18 @@ class TouchedTestsTest(FixtureRepoCase):
                          [["just", "build"], [*RUNNER, "tests/test_alpha.py", "tests/test_beta.py"]])
         self.assertIn("hosts/m.nix", err)
         self.assertEqual(code, 0)
+
+    def test_main_runs_no_member_an_online_only_file_lists(self):
+        self.write("online.json", json.dumps(["tests/test_alpha.py"]))
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
+                                       "--build-command", "just build", "--build-when", "*.nix",
+                                       "--online-only-file", "online.json")
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls],
+                         [["just", "build"], [*RUNNER, "tests/test_beta.py"]])
+        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_beta.py"])
 
     def test_main_writes_the_selection_to_the_file_the_variable_names(self):
         out = self.root / "selection.json"
@@ -1425,14 +1438,18 @@ class RecipeTest(unittest.TestCase):
 
     def test_the_testing_standard_names_every_online_only_member_the_recipe_leaves_out(self):
         words = shlex.split(self.recipe.splitlines()[-1])
-        globs = [words[i + 1] for i, word in enumerate(words) if word == "--online-only"]
-        self.assertTrue(globs, "the recipe passes no --online-only glob")
+        files = [words[i + 1] for i, word in enumerate(words) if word == "--online-only-file"]
+        self.assertTrue(files, "the recipe passes no --online-only-file")
+        globs = [g for f in files for g in load_online_only(REPO_ROOT / f)]
+        self.assertTrue(globs, "the recipe's online-only list is empty")
         standard = (REPO_ROOT / "docs" / "standards" / "testing.md").read_text(encoding="utf-8")
         sections = [part for part in standard.split("\n### ") if part.lstrip("# ").startswith("P15.")]
         self.assertEqual(len(sections), 1, "the testing standard has no single P15 section")
         section = sections[0]
-        self.assertIn("--online-only", section)
+        self.assertIn("--online-only-file", section)
         self.assertIn("Agent Workflow Tests", section)
+        for file in files:
+            self.assertIn(file, section)
         for glob in globs:
             self.assertIn(glob, section)
 
@@ -1528,7 +1545,10 @@ class RecipeTest(unittest.TestCase):
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
             cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
-        return without_online_only(chosen["selected"], self.recipe_values("--online-only"), members)
+        online_only = [*self.recipe_values("--online-only"),
+                       *(g for f in self.recipe_values("--online-only-file")
+                         for g in load_online_only(REPO_ROOT / f))]
+        return without_online_only(chosen["selected"], online_only, members)
 
     def engine_tests(self) -> set[str]:
         return {m for m in suite_members(self.justfile, REPO_ROOT)
