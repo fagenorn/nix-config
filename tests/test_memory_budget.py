@@ -249,9 +249,13 @@ class FloorDaemonTest(unittest.TestCase):
             ("margin-gib", "floorMarginGiB"), ("fall-gib", "floorFallGiB"), ("min-tree-gib", "floorMinTreeGiB"), ("fast-seconds", "fastSampleSeconds"),
             ("slow-seconds", "slowSampleSeconds"), ("run-bound-gib", "runBoundGiB"),
             ("omlx-jetsam-priority", "omlxJetsamPriority"),
+            ("pressure-gib", "floorPressureGiB"), ("pressure-gap-minutes", "floorPressureGapMinutes"),
         ):
             with self.subTest(flag=flag):
                 self.assertIn(f"--{flag} {budget[key]} ", command)
+        self.assertEqual((budget["floorPressureGiB"], budget["floorPressureGapMinutes"]), (115, 30))
+        self.assertEqual(budget["floorPressureGapMinutes"], budget["omlxRestartMinMinutes"])
+        self.assertIn("--census-record /var/db/memory-watch/census.json ", command)
         self.assertIn(f"--agent-user {self.got['owner']} ", command)
         for needle in ("--watch-log", ".omlx"):
             with self.subTest(needle=needle):
