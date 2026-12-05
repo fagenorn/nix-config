@@ -26,7 +26,10 @@ public static class CommandTable
                     new ForgeClaim(forge, new ClaimHost()),
                     loggers.CreateLogger<ForgeClaimCommand>(),
                     clock.SleepAsync,
-                    new ForgeLand(forge, clock, new LandProcesses(environment, (arguments, timeout, token) => runner.RunAsync("/bin/ps", arguments, [], timeout, token)))).RunAsync(rest, output, cancellationToken);
+                    new ForgeLand(forge, clock, new LandProcesses(
+                        environment,
+                        (arguments, timeout, token) => runner.RunAsync("/bin/ps", arguments, [], timeout, token),
+                        arguments => runner.StartDetached(arguments, "/dev/null", new Dictionary<string, string>())))).RunAsync(rest, output, cancellationToken);
             },
             ["owner-actions"] = (rest, output, gh, loggers, _, cancellationToken) =>
                 new OwnerActionsCommand(
