@@ -86,6 +86,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
@@ -176,10 +177,16 @@ def fetch_integration(root: Path, integration_branch: str) -> None:
         raise ProofError(f"git fetch: {done.stderr.strip() or done.returncode}")
 
 
+def same_name(left: str, right: str) -> bool:
+    """Whether two path components are one name where the filesystem ignores case and Unicode normalization (APFS
+    does both, and git's `core.precomposeunicode` hides the second): equal once normalized (NFC) and case-folded."""
+    return unicodedata.normalize("NFC", left).casefold() == unicodedata.normalize("NFC", right).casefold()
+
+
 def disk_spellings(worktree: Path, name: str, listed: dict[str, list[str]]) -> list[str]:
-    """The paths under `worktree` whose components equal those of `name` once case is folded: where git ignores case
-    the file a path names may be spelt otherwise on disk, and `ls-files` matches the spelling exactly. Only a real
-    directory is entered; `listed` caches each directory's entries."""
+    """The paths under `worktree` whose components are the same names as those of `name` (`same_name`): where git
+    ignores case the file a path names may be spelt otherwise on disk, and `ls-files` matches the spelling exactly.
+    Only a real directory is entered; `listed` caches each directory's entries."""
     found = [""]
     for part in PurePosixPath(name).parts:
         stepped = []
@@ -192,7 +199,7 @@ def disk_spellings(worktree: Path, name: str, listed: dict[str, list[str]]) -> l
                 except OSError:
                     listed[prefix] = []
             stepped.extend(f"{prefix}/{entry}" if prefix else entry
-                           for entry in listed[prefix] if entry.casefold() == part.casefold())
+                           for entry in listed[prefix] if same_name(entry, part))
         found = stepped
     return found
 
@@ -207,8 +214,8 @@ def ignored_at_added_paths(worktree: Path, tip: str) -> list[str]:
     parents = {str(parent) for name in added for parent in PurePosixPath(name).parents if str(parent) != "."}
     if git(worktree, "config", "--type=bool", "core.ignorecase", check=False).stdout.strip() == "true":
         spellings: dict[str, list[str]] = {}
-        added = [on_disk for name in added for on_disk in disk_spellings(worktree, name, spellings)]
-        parents = {on_disk for name in parents for on_disk in disk_spellings(worktree, name, spellings)}
+        added = [spelling for name in added for spelling in (name, *disk_spellings(worktree, name, spellings))]
+        parents = {spelling for name in parents for spelling in (name, *disk_spellings(worktree, name, spellings))}
     added = sorted({*added, *(parent for parent in parents
                               if (worktree / parent).is_symlink()
                               or (os.path.lexists(worktree / parent) and not (worktree / parent).is_dir()))})

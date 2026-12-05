@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -367,6 +368,40 @@ class ProveTest(unittest.TestCase):
                 self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
                 self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
                 (self.root / local).unlink()
+
+    def keeps_ignored_local_file_spelt_otherwise_in_unicode(self, added, local):
+        """The integration tip adds `added` (its bytes written to the index as given) over an ignored local file spelt
+        `local`: the same name once Unicode normalization is ignored. Where git ignores case the filesystem may too."""
+        git(self.root, "config", "core.ignorecase", "true")
+        (self.root / ".git" / "info" / "exclude").write_text("*.log\n", encoding="utf-8")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_ENV)
+        git(self.root, "checkout", "-q", "main")
+        self.write("tests/main.sh", "main\n")
+        blob = git(self.root, "hash-object", "-w", "tests/main.sh")
+        subprocess.run(["git", "-C", str(self.root), "update-index", "--add", "-z", "--index-info"],
+                       input=f"100644 {blob}\t{added}\0".encode("utf-8"), check=True, env=env, timeout=60)
+        git(self.root, "add", "tests/main.sh")
+        git(self.root, "commit", "-q", "-m", "main")
+        git(self.root, "checkout", "-q", "issue")
+        on_disk = os.path.join(os.fsencode(self.root), local.encode("utf-8"))
+        with open(on_disk, "w", encoding="utf-8") as out:
+            out.write("precious local\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn(unicodedata.normalize("NFC", local), unicodedata.normalize("NFC", result["reason"]))
+        with open(on_disk, encoding="utf-8") as kept:
+            self.assertEqual(kept.read(), "precious local\n")
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+
+    def test_an_ignored_local_file_in_decomposed_unicode_is_kept_when_the_tip_adds_it_composed(self):
+        self.keeps_ignored_local_file_spelt_otherwise_in_unicode(
+            unicodedata.normalize("NFC", "café.log"), unicodedata.normalize("NFD", "café.log"))
+
+    def test_an_ignored_local_file_in_composed_unicode_is_kept_when_the_tip_adds_it_decomposed(self):
+        self.keeps_ignored_local_file_spelt_otherwise_in_unicode(
+            unicodedata.normalize("NFD", "café.log"), unicodedata.normalize("NFC", "café.log"))
 
     def test_an_ignored_local_directory_that_holds_other_files_does_not_stop_the_merge(self):
         (self.root / ".git" / "info" / "exclude").write_text("cache\n", encoding="utf-8")
