@@ -82,6 +82,13 @@ trigger has not fired (`not_yet`, exit 75). The pass writes the one `verify-due`
 follow-up, so the next pass runs the check again. A pass of a check is a `verify-result` and the close, and posts
 no owner prompt.
 
+An unattended assert check that fails counts as failed only when three passes agree: each of the
+first two failing runs writes a `verify-fail-run` note and a `pending` line (`fail_1_of_3`, `fail_2_of_3`), and the
+third records the `fail`, labels and prompts as before. A pass settles the check, so no later failure counts (it
+posts one `verify-fail-cleared` note first, which closes every earlier `verify-fail-run` note in one write); a
+`could_not_run` run, like a `timeout` or an interruption, neither adds a note nor clears them. An observation
+(`mode: observe`), a run the owner approved and a check the owner acted on are judged on their first run.
+
 A run a signal ended is `interrupted`, never a result: the pass starts that check once more after the
 back-off `verify_interrupt` computes, still under the lease, and a second interruption holds the check
 `interrupted_twice` until the next pass, whose back-off is longer. Any run that ends without a signal
@@ -564,15 +571,15 @@ class _Pass:
                            f"{first}\n{sentence.replace(old, new)}{newline}{extra}")
 
     def run_leased(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
-                   prev: str | None, due: verify_facts.Due) -> None:
-        """Run `check` and record what changed, under the check's lease."""
+                   prev: str | None, due: verify_facts.Due, *, approved: bool = False) -> None:
+        """Run `check` and record what changed, under the check's lease; an `approved` run is attended."""
         lease = self.take_lease(ac, key)
         if lease is None:
             return self.line(index, ac, "pending", "lost_contest")
         try:
             if not self.unchanged_since(index, previous):
                 return self.line(index, ac, "pending", "lost_contest")
-            self.settle(index, check, ac, key, prev, due)
+            self.settle(index, check, ac, key, prev, due, approved=approved)
         finally:
             forge_markers.delete(self.slug, lease)
 
@@ -603,8 +610,9 @@ class _Pass:
         return (latest.comment_id if latest else None) == (previous.comment_id if previous else None)
 
     def settle(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], prev: str | None,
-               due: verify_facts.Due) -> None:
-        """Run the check and record what changed, under its lease."""
+               due: verify_facts.Due, *, approved: bool = False) -> None:
+        """Run the check and record what changed, under its lease; an `approved` run is the owner's one run,
+        so its failure counts at once."""
         waiting = self.live(verify_issues.DUE, key)
         lapsed = waiting is not None and self.lapsed(check, waiting.updated_at)
         on_expire = check.get("on_expire", "close")
@@ -629,6 +637,16 @@ class _Pass:
             "hit" if outcome == "met" else "miss")
         if state == prev:
             return self.line(index, ac, state, "unchanged")
+        if state != "fail":
+            self.clear_fail_runs(ac, key)
+        if state == "fail" and not approved:
+            seen = self.fail_runs(key) + 1
+            if seen < verify_issues.FAIL_RUNS:
+                if waiting is None:
+                    self.write(verify_issues.DUE, {**key, "host": self.host},
+                               f"{ac} failed on {self.host}: not yet counted.", key)
+                self.write_fail_run(index, ac, key, seen)
+                return self.line(index, ac, "pending", f"fail_{seen}_of_{verify_issues.FAIL_RUNS}")
         facts = {**due.facts, **facts}
         if state == "fail" and check.get("on_fail", "label") == "ask":
             posted = self.record(index, ac, state, code, facts, command, output)
@@ -641,6 +659,29 @@ class _Pass:
         self.line(index, ac, state, "changed")
         if state == "miss":
             self.follow_up(index, ac, key, posted, _fenced_of(posted.body))
+
+    def fail_runs(self, key: Mapping[str, str]) -> int:
+        """The failing runs noted for the check `key` since its last result or clearing, ended or not: either
+        settles the check, so a note before it belongs to a streak already closed."""
+        settled = max((m.comment_id for m in self.markers if m.kind in (verify_issues.RESULT, verify_issues.FAIL_CLEARED)
+                       and all(m.fields.get(k) == v for k, v in key.items())), default=0)
+        return sum(1 for m in forge_markers.contest(self.markers, verify_issues.FAIL_RUN, key)
+                   if m.comment_id > settled)
+
+    def clear_fail_runs(self, ac: str, key: Mapping[str, str]) -> None:
+        """Close the failing runs noted for the check `key` with one write, before the result that settles it is
+        posted: the write either lands whole or fails whole, and a result that never reaches the forge must not
+        leave notes standing for a later pass to count."""
+        if self.fail_runs(key):
+            forge_markers.post(self.slug, self.number, forge_markers.render(
+                verify_issues.FAIL_CLEARED, {**key, "ac": ac, "host": self.host},
+                f"{ac} passed on {self.host}: its earlier failing runs no longer count."))
+
+    def write_fail_run(self, index: int, ac: str, key: Mapping[str, str], seen: int) -> None:
+        """Note one failing run of the check, which no result records until the last one agrees."""
+        forge_markers.post(self.slug, self.number, forge_markers.render(
+            verify_issues.FAIL_RUN, {**key, "ac": ac, "host": self.host},
+            f"{ac} failed on {self.host}: {seen} of {verify_issues.FAIL_RUNS} passes."))
 
     # --- running ---------------------------------------------------------------
 
@@ -900,7 +941,7 @@ class _Pass:
             return self.ask_command(index, then_check, ac, key, previous, run["then"])  # asked after the act
         if not gate.runnable:
             return self.line(index, ac, "pending", gate.reason)
-        self.run_leased(index, then_check, ac, key, previous, prev, due)
+        self.run_leased(index, then_check, ac, key, previous, prev, due, approved=True)  # the owner acted: attended
 
     def command_entry(self, run: Mapping) -> Mapping | None:
         """The contract command entry a `command` run resolves to, else None."""
@@ -1020,7 +1061,7 @@ class _Pass:
                              f"{self.host} consumes approval {mark}.", {"consumed": mark})
             if not won.won:
                 return self.line(index, ac, "pending", "lost_contest")
-            self.settle(index, check, ac, key, prev, due)
+            self.settle(index, check, ac, key, prev, due, approved=True)
             forge_markers.end(self.slug, self.number, ticked.comment_id, "consumed")
         finally:
             forge_markers.delete(self.slug, lease)

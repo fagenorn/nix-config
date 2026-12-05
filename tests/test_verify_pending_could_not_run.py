@@ -141,6 +141,7 @@ class CouldNotRunTest(PassBase):
             with self.subTest(text):
                 self.world.respond("verify-bad", [], exit=1, stderr=text + "\n")
                 self.hold_bad()
+                self.earlier_fails()
                 self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "changed")])
                 self.assertIn("verification-failed", self.world.issue()["labels"])
 
@@ -163,6 +164,7 @@ class CouldNotRunTest(PassBase):
 
     def test_a_plain_failure_is_still_a_failure(self):
         self.hold_bad()
+        self.earlier_fails()
         self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "changed")])
         self.assertIn("verification-failed", self.world.issue()["labels"])
 
