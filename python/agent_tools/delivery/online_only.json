@@ -1,3 +1,26 @@
 [
-  "tests/test_dotnet_tools_path.py"
+  "tests/test_dotnet_tools_path.py",
+  "tests/test_engine_answer_stops.py",
+  "tests/test_engine_batch.py",
+  "tests/test_engine_brief_standards.py",
+  "tests/test_engine_cut_continue.py",
+  "tests/test_engine_default_entry.py",
+  "tests/test_engine_default_entry_continue.py",
+  "tests/test_engine_fail_proof.py",
+  "tests/test_engine_fail_proof_packet.py",
+  "tests/test_engine_land_forced_wait.py",
+  "tests/test_engine_land_forced_wait_report.py",
+  "tests/test_engine_land_moved_main.py",
+  "tests/test_engine_land_sync_verified.py",
+  "tests/test_engine_look_shoot.py",
+  "tests/test_engine_outline_build.py",
+  "tests/test_engine_outline_parallel.py",
+  "tests/test_engine_stubbed_findings.py",
+  "tests/test_engine_stubbed_issue_moved.py",
+  "tests/test_engine_stubbed_planned.py",
+  "tests/test_engine_stubbed_planned_stops.py",
+  "tests/test_engine_stubbed_review_early.py",
+  "tests/test_engine_stubbed_rounds.py",
+  "tests/test_engine_update_continue.py",
+  "tests/test_engine_update_reload.py"
 ]

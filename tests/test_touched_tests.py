@@ -23,7 +23,7 @@ from unittest import mock
 
 from agent_tools.delivery import comment_lint
 from agent_tools.delivery import touched_tests as touched_tests_module
-from agent_tools.delivery.local_suite import load_online_only
+from agent_tools.delivery.local_suite import load_online_only, local_members
 from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
@@ -1545,13 +1545,17 @@ class RecipeTest(unittest.TestCase):
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
             cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
-        online_only = [*self.recipe_values("--online-only"),
-                       *(g for f in self.recipe_values("--online-only-file")
-                         for g in load_online_only(REPO_ROOT / f))]
-        return without_online_only(chosen["selected"], online_only, members)
+        return without_online_only(chosen["selected"], self.recipe_online_only(), members)
+
+    def recipe_online_only(self) -> list[str]:
+        return [*self.recipe_values("--online-only"),
+                *(g for f in self.recipe_values("--online-only-file")
+                  for g in load_online_only(REPO_ROOT / f))]
 
     def engine_tests(self) -> set[str]:
-        return {m for m in suite_members(self.justfile, REPO_ROOT)
+        """The engine test members the recipe runs: the ones its online-only list does not leave out."""
+        members = suite_members(self.justfile, REPO_ROOT)
+        return {m for m in local_members(members, self.recipe_online_only())
                 if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")}
 
     def step_members(self, *steps: str) -> set[str]:
