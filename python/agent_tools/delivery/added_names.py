@@ -34,10 +34,13 @@ changed member is reached through `self`, `cls` or `<Class>.<name>` only by the 
 subclass that overrides it without `super()` is not reached, and a `<Class>.<name>` call reaches it from any class. A
 `super().<name>` finds the first base after the class that holds the call, never a farther one, and the members a
 `<Class>.<name>` call runs read `cls` as that class. A statement that binds no name of its own (an `if`, a `try`) is the
-statement of every name bound inside it; a statement that binds no name at all (a call, a mutation such as
-`cache.append(value())`) runs at import, so it is a root of every test, as are the module fixtures and an overridden `run`,
-`debug` or `__call__`. An edited member of a helper class is reached by a load of the class name (an instance) and by a
-`<Class>.<name>` lookup that finds it, not by a lookup of another member. `inheritors(work_text, owner, test, tests)` lists
+statement of every name bound inside it; a statement that binds no name at all, and a statement that calls or decorates
+(`RESULT = register()`, a `for` loop, a `@register` def, a mutation such as `cache.append(value())`) whether or not it also
+binds a name, runs at import, so it is a root of every test, as are the module fixtures and each member of the test's class
+that `unittest.TestCase` names or that is a dunder (`run`, `debug`, `__call__`, `__init__`, the hooks), which the framework
+calls with no reference in a test body. An edited member of a helper class, or of a test class, is reached by a load of the
+class name (an instance; a base named in a class header is not one) and by a `<Class>.<name>` lookup that finds it, not by
+a lookup of another member. `inheritors(work_text, owner, test, tests)` lists
 the copies of an edited or added test method of `owner` that its in-file descendants run: those that inherit it, and those
 that override it and call `super().<test>` or `<Class>.<test>`. A class whose tests cannot be listed is one case,
 reached through any member of it. The closure is read over the working
@@ -74,8 +77,6 @@ from typing import NamedTuple
 
 MODULE_FIXTURES = ("setUpModule", "tearDownModule", "part_finished")
 HOOKS = ("setUp", "tearDown", "setUpClass", "tearDownClass", "asyncSetUp", "asyncTearDown")
-# What the framework calls with no reference in a test body: the hooks and the entry points that run a test.
-ROOTS = (*HOOKS, "run", "debug", "__call__")
 FUNCTIONS = ast.FunctionDef | ast.AsyncFunctionDef
 DEFINITIONS = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 TESTCASE_NAMES = frozenset(dir(unittest.TestCase("run"))) | frozenset(dir(unittest.IsolatedAsyncioTestCase)) | frozenset(HOOKS)
@@ -251,10 +252,13 @@ def _members(node: ast.ClassDef) -> dict[str, list[ast.AST]]:
 
 
 class _Reads:
-    """What a node reads: bare names, `self`/`cls`/`super()` attributes, and `<Class>.<attribute>` of a class of the module."""
+    """What a node reads: bare names, `self`/`cls`/`super()` attributes, and `<Class>.<attribute>` of a class of the module.
+    `names` holds every bare name; `used` leaves out the names in `bases` (the ids of the base expressions of a class header),
+    which name a base and not an instance."""
 
-    def __init__(self, node: ast.AST, classes: Collection[str]) -> None:
+    def __init__(self, node: ast.AST, classes: Collection[str], bases: Collection[int] = ()) -> None:
         self.names: set[str] = set()
+        self.used: set[str] = set()
         self.attributes: set[str] = set()
         self.supers: set[str] = set()
         self.qualified: set[tuple[str, str]] = set()
@@ -273,6 +277,9 @@ class _Reads:
                     self.attributes.add(inner.attr)
         self.names = {inner.id for inner in ast.walk(node)
                       if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load) and id(inner) not in qualified_owners}
+        self.used = {inner.id for inner in ast.walk(node)
+                     if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load)
+                     and id(inner) not in qualified_owners and id(inner) not in bases}
 
 
 def _classes(tree: ast.Module) -> dict[str, ast.ClassDef]:
@@ -341,12 +348,15 @@ class _Closure(NamedTuple):
     names: set[str]
     resolved: set[tuple[str, str]]
     qualified: set[tuple[str, str]]
+    used: set[str]
 
 
 def _hit(found: _Closure, added: set[str], wanted: Mapping[str, Collection[str]]) -> bool:
     """Whether a reach holds a changed name, a changed member (`wanted` maps a class to them) that a lookup resolved to
-    (the class that defines the member, its name), or `<Class>.<name>` of a changed class that has no member-level change."""
+    (the class that defines the member, its name), a load of a class (not as a base in a class header) that has a changed
+    member, which reaches the member of an instance, or `<Class>.<name>` of a changed class that has no member-level change."""
     return bool(found.names & added
+                or found.used & wanted.keys()
                 or any(attribute in wanted.get(definer, ()) for definer, attribute in found.resolved)
                 or any(owner in added and owner not in wanted for owner, _attribute in found.qualified))
 
@@ -362,10 +372,24 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
         # A statement that binds no name of its own (an `if`, a `try`, a `with`) binds the names inside it.
         for name in [unit for unit, _text in bound_units(node)] or _hidden(node):
             statements.setdefault(name, []).append(node)
-    # What runs at import and every test sees: the module fixtures, and each statement that binds no name (a call, a mutation
-    # such as `cache.append(value())`, an `if`), which no test names and so no name load could reach.
-    imported = [node for name in MODULE_FIXTURES for node in statements.get(name, [])]
-    imported += [node for node in tree.body if not bound_units(node) and not _hidden(node)]
+    bases = {id(base) for node in classes.values() for base in node.bases}
+    # What runs at import and every test sees: the module fixtures, each statement that binds no name, and each statement
+    # that calls or decorates (`RESULT = register()`, a `for` loop, a `@register` def, a mutation such as
+    # `cache.append(value())`), whether or not it also binds a name: a test reaches it only by loading what it binds.
+    imported = [_Walk(node, None, None) for name in MODULE_FIXTURES for node in statements.get(name, [])]
+    for node in tree.body:
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            continue
+        if isinstance(node, ast.ClassDef):
+            pieces = [(piece, node.name) for piece in _class_level_of(node)]
+        elif isinstance(node, FUNCTIONS):
+            pieces = [(piece, None) for piece in _header(node)]
+        else:
+            pieces = [(node, None)]
+        runs = (not bound_units(node) and not _hidden(node)) or (
+            bool(getattr(node, "decorator_list", ())) or any(isinstance(inner, ast.Call) for piece, _ in pieces
+                                                              for inner in ast.walk(piece)))
+        imported += [_Walk(piece, owner, owner) for piece, owner in pieces] if runs else []
     wanted = members or {}
     changed = set(added)
     lineages: dict[str, list[ast.ClassDef]] = {}
@@ -398,7 +422,7 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
         return _Walk(node, node.name, node.name) if isinstance(node, ast.ClassDef) else _Walk(node, None, None)
 
     def closure(roots: list[_Walk], family: list[ast.ClassDef]) -> _Closure:
-        found = _Closure(set(), set(), set())
+        found = _Closure(set(), set(), set(), set())
         visited: set[tuple[int, str | None, str | None]] = set()
         queue: list[_Walk] = []
         followed: set[str] = set()
@@ -417,8 +441,9 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
         push(roots)
         while queue:
             walk = queue.pop()
-            reads = _Reads(walk.node, classes)
+            reads = _Reads(walk.node, classes, bases)
             found.names.update(reads.names)
+            found.used.update(reads.used)
             for name in reads.names - followed:
                 followed.add(name)
                 push(statement_walk(node) for node in statements.get(name, []) if node not in family)
@@ -442,12 +467,14 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
         return found
 
     def roots_of(owner: str, family: list[ast.ClassDef]) -> list[_Walk]:
-        def walks(name: str) -> list[_Walk]:
-            hit = winning(owner).get(name)
-            return [_Walk(node, hit.definer.name, owner) for node in hit.nodes] if hit is not None else []
+        def walks(name: str, hit: _Found) -> list[_Walk]:
+            return [_Walk(node, hit.definer.name, owner) for node in hit.nodes]
 
-        return [*(_Walk(node, None, None) for node in imported), *(walk for name in ROOTS for walk in walks(name)),
-                *(_Walk(inner, node.name, owner) for node in family for inner in _class_level_of(node))]
+        # Every member the framework calls with no reference in a test body: the hooks, `run`, `debug`, an overridden
+        # `__init__` (the loader builds each test through it) and any other member that `unittest.TestCase` names or a dunder.
+        called = (walk for name, hit in winning(owner).items()
+                  if name in TESTCASE_NAMES or (name.startswith("__") and name.endswith("__")) for walk in walks(name, hit))
+        return [*imported, *called, *(_Walk(inner, node.name, owner) for node in family for inner in _class_level_of(node))]
 
     reached: list[str] = []
     for owner, listed in tests.items():

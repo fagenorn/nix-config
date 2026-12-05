@@ -168,6 +168,39 @@ class ImportTimeTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(reach(text, {name}, self.TESTS), ["T.test_reads", "T.test_unrelated"])
 
+    def test_a_statement_that_calls_and_also_binds_a_name_runs_at_import_and_reaches_every_test(self):
+        head = ("import unittest\n\nREGISTRY = {}\n\n\ndef register(*args):\n    REGISTRY['value'] = 1\n    return args\n\n\n")
+        tail = ("\n\nclass T(unittest.TestCase):\n    def test_reads(self):\n        self.assertEqual(REGISTRY['value'], 1)\n\n"
+                "    def test_unrelated(self):\n        pass\n")
+        rows = [
+            ("a for loop", "for item in range(1):\n    register(item)"),
+            ("an assignment of a call", "RESULT = register()"),
+            ("a decorator", "@register\ndef case():\n    pass"),
+            ("an if that calls and binds", "if True:\n    register()\n    FLAG = 1"),
+        ]
+        for label, statement in rows:
+            with self.subTest(label):
+                self.assertEqual(reach(head + statement + tail, {"register"}, self.TESTS), ["T.test_reads", "T.test_unrelated"])
+
+    def test_a_statement_that_calls_nothing_does_not_reach_a_test_that_never_names_the_changed_helper(self):
+        text = ("import unittest\n\n\ndef helper():\n    return 1\n\n\nLIMIT = 3\n\n\nclass T(unittest.TestCase):\n"
+                "    def test_reads(self):\n        self.assertEqual(helper(), 1)\n\n    def test_unrelated(self):\n        pass\n")
+
+        self.assertEqual(reach(text, {"helper"}, self.TESTS), ["T.test_reads"])
+
+    def test_an_overridden_initializer_or_framework_call_reaches_every_test_through_what_it_calls(self):
+        head = "import unittest\n\n\nclass T(unittest.TestCase):\n"
+        tail = ("    def helper(self):\n        return 1\n\n    def test_reads(self):\n        self.assertEqual(self.helper(), 1)\n\n"
+                "    def test_unrelated(self):\n        pass\n")
+        rows = [
+            ("__init__", "    def __init__(self, name):\n        super().__init__(name)\n        self.x = self.helper()\n\n"),
+            ("shortDescription", "    def shortDescription(self):\n        return str(self.helper())\n\n"),
+        ]
+        for label, override in rows:
+            with self.subTest(label):
+                self.assertEqual(reach(head + override + tail, set(), self.TESTS, {"T": {"helper"}}),
+                                 ["T.test_reads", "T.test_unrelated"])
+
     def test_an_overridden_run_reaches_every_test_through_what_it_calls(self):
         text = ("import unittest\n\n\ndef helper():\n    return 1\n\n\nclass T(unittest.TestCase):\n"
                 "    def run(self, result=None):\n        self.value = helper()\n        return super().run(result)\n\n"
@@ -205,6 +238,17 @@ class ReceiverTests(unittest.TestCase):
 
         self.assertEqual(reach(text, {"Helpers"}, tests, {"Helpers": {"one"}}), ["T.test_one", "T.test_instance"])
         self.assertEqual(reach(text, {"Helpers"}, tests), ["T.test_one", "T.test_two", "T.test_instance"])
+
+
+class InstanceOfATestClassTests(unittest.TestCase):
+    def test_a_load_of_a_test_class_name_reaches_its_changed_member_but_a_class_header_does_not(self):
+        text = ("import unittest\n\n\nclass Walk(unittest.TestCase):\n    def compute(self):\n        return 1\n\n"
+                "    def test_a(self):\n        pass\n\n\nclass Other(Walk):\n    def test_b(self):\n"
+                "        self.assertEqual(Walk('test_a').compute(), 1)\n\n    def test_c(self):\n        pass\n")
+
+        reached = reach(text, set(), {"Other": ["test_b", "test_c"]}, {"Walk": {"compute"}})
+
+        self.assertEqual(reached, ["Other.test_b"])
 
 
 class OverridingDescendantTests(unittest.TestCase):
