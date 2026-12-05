@@ -1,9 +1,16 @@
 """The goal box's count, its over-the-limit Send and its refusal that survives closing the box (#1214)."""
 
+import base64
 import json
+import os
 import re
 import unittest
 
+from agent_tools.console import pictures
+
+from . import console_test_support as support
+from . import test_console_pictures as pics
+from .test_console_questions import JSON
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .test_console_controls import CONSOLE_URL, PAGE, PAGE_STUBS, SETTLE, served
 from .test_console_page import (
@@ -513,3 +520,30 @@ class GoalPlaceChromiumTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GoalPictureRefusalTest(pics.PictureCase):
+    def post_goal(self, svc, goal_pictures):
+        body = {"project_id": "owner/p01", "goal": "make the importer resumable",
+                "pictures": [base64.b64encode(data).decode() for data in goal_pictures]}
+        return support.post_page(svc.address, "/api/goal", self.own(svc, **JSON), json.dumps(body).encode())
+
+    def test_a_goal_with_a_bad_picture_is_refused_with_its_reason_and_stores_nothing(self):
+        svc = self.open()
+        refusals = [
+            ("a JPEG", [pics.PIXEL, support.JPEG], f"picture 2: {pictures.SIGNATURE_WRONG}"),
+            ("over 2 MiB", [pics.padded(pictures.MAX_BYTES + 1)], "picture 1 is over 2 MiB"),
+            ("nine pictures", [pics.PIXEL] * 9, "a goal has at most 8 pictures"),
+        ]
+        for name, goal_pictures, reason in refusals:
+            with self.subTest(name):
+                status, _, body = self.post_goal(svc, goal_pictures)
+                self.assertEqual((status, body), (409, f"{reason}\n".encode()))
+                self.assertEqual(self.entries(), [])
+                self.assertEqual(self.rows("goal.stated"), [])
+                self.assertFalse((self.store.parent / "sprint-secrets").exists()
+                                 and os.listdir(self.store.parent / "sprint-secrets"))
+        status, _, _ = self.post_goal(svc, [pics.WIDE, pics.PIXEL])
+        self.assertEqual(status, 204)
+        self.assertEqual(len(self.entries()), 2)
+        self.assertEqual(len(self.rows("goal.stated")), 1)

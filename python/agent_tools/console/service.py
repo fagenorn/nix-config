@@ -289,7 +289,11 @@ note, confirm)`; an `answer.Refused` or a `verify_answer.Refused` is the same st
 `ForgeError` and any other exception are mapped and retried as above. Success is an empty `204`. No refusal
 appends to the event log. `POST /api/goal` and `POST /api/withdraw` carry one JSON body each and run the same
 checks, in the same order and with the same statuses and texts as the answer route (one helper
-serves the three), with the limits `MAX_GOAL_BYTES` (16384) and `MAX_WITHDRAW_BYTES` (4096). A body
+serves the three), with the limits `MAX_GOAL_BYTES` (16384 plus eight base64 2 MiB pictures; the guest door runs the same helper with the
+same limit) and `MAX_WITHDRAW_BYTES` (4096). The goal body may carry `"pictures": [<base64 PNG>, ...]` (#2245); under
+the ingest lock, after `checked_goal`, `state_goal` refuses with 409 and stores nothing, makes no secret and appends no row
+for more than `sprints.MAX_PICTURES` pictures (`a goal has at most 8 pictures`), then for picture m over
+`MAX_PICTURE_BYTES` (`picture m is over 2 MiB`), then for picture m that is not a PNG (`picture m: <the NotPng reason>`). A body
 `sprints.parse_goal` does not accept is 400 `bad goal`; `sprints.Refused` is one stderr line
 `console: goal_refused <reason>` and 409 with the reason; any other exception is `console:
 goal_failed <Type>: <message>` and 500 `goal failed`; success is an empty `204`. The withdraw route
@@ -1989,7 +1993,7 @@ from agent_tools.console import (
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
-from agent_tools.console.pictures import store as store_png  # `state_goal` has a `pictures` parameter
+from agent_tools.console.pictures import NotPng, checked_png, store as store_png  # `state_goal` has a `pictures` parameter
 from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
     MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
@@ -2142,7 +2146,7 @@ APPROVAL_THREAD = "console-adoption-approval"
 SIGNIN_THREAD = "console-signin-deadline"
 SIGNIN_TICK_SECONDS = 1.0
 MAX_ANSWER_BYTES = 4096
-MAX_GOAL_BYTES = 16384
+MAX_GOAL_BYTES = 16384 + sprints.MAX_PICTURES * (-(-pictures.MAX_BYTES // 3) * 4)  # the text, plus eight base64 pictures
 MAX_PROJECT_QUESTION_BYTES = 16384
 MAX_WITHDRAW_BYTES = 4096
 MAX_BRIEF_BYTES = 32768
@@ -5623,13 +5627,26 @@ class ConsoleService(ActionPermit):
         """Append one `goal.stated` event for a registered project and return the new sprint id.
 
         Each of `pictures` is stored with `store_png` (`pictures.store`) before the row, whose `pictures` member lists
-        their ids in the order sent, only when there are any (#2245).
+        their ids in the order sent, only when there are any (#2245). Before anything is stored, a secret made or a row
+        appended it refuses with `sprints.Refused`: more than `sprints.MAX_PICTURES` (`GOAL_TOO_MANY_PICTURES`), then
+        picture m over `MAX_PICTURE_BYTES` (`GOAL_PICTURE_BIG`), then picture m failing `checked_png`
+        (`GOAL_PICTURE_BAD`, with the `NotPng` reason).
         """
         with self._ingest:
             self._guest_refusal(by, project_id)
             if project_id not in self._states:
                 raise sprints.Refused(sprints.UNREGISTERED)
             goal = sprints.checked_goal(goal)
+            if len(pictures) > sprints.MAX_PICTURES:
+                raise sprints.Refused(sprints.GOAL_TOO_MANY_PICTURES)
+            for m, data in enumerate(pictures, 1):
+                if len(data) > MAX_PICTURE_BYTES:
+                    raise sprints.Refused(sprints.GOAL_PICTURE_BIG.format(m=m))
+            for m, data in enumerate(pictures, 1):
+                try:
+                    checked_png(data)
+                except NotPng as error:
+                    raise sprints.Refused(sprints.GOAL_PICTURE_BAD.format(m=m, reason=error)) from error
             sprint_id = sprints.new_sprint_id()
             sprints.create_secret(self._sprint_secrets, sprint_id)
             try:
