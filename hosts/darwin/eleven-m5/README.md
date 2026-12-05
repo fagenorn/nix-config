@@ -445,6 +445,14 @@ growth is real and the server is idle.
   the gate's start plus its 120-second timeout. A lock file beside it makes overlapping samples
   take turns.
 - Records: `~/.omlx/memory/omlx-restarts.jsonl` holds one line per attempt.
+- Card: a restart that keeps deferring for 24 hours queues one card in the state's outbox (the span,
+  the reasons with their counts and the last figures). With `--card-repo fagenorn/nix-config` the watcher
+  raises it through `gh`: it files one issue marked `<!-- agent:omlx-restart-deferred v1 -->`, or reuses
+  the open one, and posts one `decision` owner-action on it, which the console inbox shows. Nothing acts
+  on the answer; closing the issue or answering it lets the next day of deferral raise a new card. The
+  daemon has the same `PATH` (gh and git first, from `owner-job-path.nix`) and `HOME` as `suite-upkeep`
+  and no token or sops secret: `gh` reads its own login. A card `gh` cannot raise stays in the outbox
+  and is retried every minute, with one stderr line in the watch log.
 - Log: every attempt adds one `omlx_restart outcome=<outcome> available_gib=... unowned_gib=...
   compressor_gib=... reason=...` line to `~/.omlx/logs/memory-watch.log`.
 

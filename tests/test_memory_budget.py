@@ -151,6 +151,21 @@ class WatcherDeclarationTest(unittest.TestCase):
         self.assertEqual(self.watch["home"], f"/Users/{owner}")
         self.assertRegex(self.watch["command"], r"^/nix/store/[0-9a-z]{32}-agent-platform/bin/omlx-memory-watch sample ")
 
+    def test_the_watcher_reaches_gh_through_the_owner_job_path(self):
+        # The card of a restart deferred for a day is raised with gh, which a daemon finds only on its own PATH.
+        watch, upkeep = self.watch, self.got["upkeep"]
+        self.assertIsNotNone(watch["path"], "the watcher has no PATH, so gh is not on it")
+        self.assertEqual((watch["path"], watch["home"]), (upkeep["path"], upkeep["home"]))
+        entries = watch["path"].split(":")
+        self.assertRegex(entries[0], r"^/nix/store/[0-9a-z]{32}-gh-[^/]+/bin$")
+        self.assertTrue(any(re.fullmatch(r"/nix/store/\S+-git-[^/]+/bin", e) for e in entries[:3]), entries)
+        self.assertIn("/run/current-system/sw/bin", entries)
+        self.assertIn("--card-repo fagenorn/nix-config ", watch["command"])
+        self.assertNotIn("TOKEN", watch["command"].upper())
+        for name in self.got["sopsSecrets"]:
+            with self.subTest(secret=name):
+                self.assertFalse({"gh", "github", "forge"} & set(name.lower().split("_")), name)
+
     def test_the_watcher_uses_the_budgeted_floor_priority_and_record(self):
         command, budget = self.watch["command"], self.budget
         owner = self.got["owner"]
