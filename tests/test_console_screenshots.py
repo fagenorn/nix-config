@@ -1068,8 +1068,8 @@ def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_sixty_five_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 65)
+    def test_the_set_is_sixty_seven_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 67)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1093,7 +1093,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STATES[shots.STATES.index("adoption-moved") + 1],
                          "adoption-failed")
         self.assertEqual(shots.ADOPTION_STATES, ("adoption-merge", "adoption-moved", "adoption-failed"))
-        self.assertEqual(shots.STATES[-37:-9], ("goal-open", "goal-near", "goal-over", "inbox-card",
+        self.assertEqual(shots.STATES[-38:-9], ("goal-open", "goal-near", "goal-over", "goal-picture", "inbox-card",
                                               "question-words", "question-refused", "action-question",
                                               "look-card", "look-moved", "look-failed", "look-words-refused",
                                               "accounts-panel", "ask-box", "questions-closed",
@@ -2268,6 +2268,79 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     self.assertLess(before.index(fill), before.index(hint))
                 else:
                     self.assertNotIn(hint, calls)
+
+    @mock.patch.object(shots, "STYLE_CHECKS", ())
+    def test_the_goal_picture_states_paste_a_picture_and_seed_a_goal_with_one(self) -> None:
+        self.assertEqual(shots.STATES[shots.STATES.index("goal-over") + 1], "goal-picture")
+        self.assertEqual(shots.STATES[shots.STATES.index("sprint-fold-open") + 1], "sprint-goal-picture")
+        calls: list[tuple[str, tuple]] = []
+
+        class Page(FixedPage):
+            def goto(self, url):
+                calls.append(("goto", (url,)))
+
+            def wait_for_selector(self, selector):
+                calls.append(("wait_for_selector", (selector,)))
+
+            def focus(self, selector):
+                calls.append(("focus", (selector,)))
+
+            def click(self, selector):
+                calls.append(("click", (selector,)))
+
+            def evaluate(self, expression, arg=None):
+                calls.append(("evaluate", (expression, arg)))
+                if expression == shots.SCROLL_Y:
+                    return 0.0
+                if expression == "document.documentElement.scrollWidth":
+                    return 480
+                if expression in (shots.SHORT_CONTROLS, shots.ACTS_ROW, shots.SMALL_TARGETS):
+                    return []
+                return 0
+
+            def screenshot(self, path, full_page, **options):
+                calls.append(("screenshot", (path, full_page)))
+
+            def close(self):
+                pass
+
+        class Browser:
+            def new_page(self, viewport, **options):
+                return Page()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            shots._shoot(Browser(), "http://console.test/", "goal-picture", 480, Path(tmp))
+        before = calls[:next(i for i, c in enumerate(calls) if c[0] == "screenshot")]
+        pasted = [c for c in before if c[0] == "evaluate" and "paste" in c[1][0]]
+        self.assertEqual(len(pasted), 1)
+        expression, sent = pasted[0][1]
+        self.assertIn("textarea.goal-text", expression)
+        self.assertTrue(base64.b64decode(sent).startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIn(("focus", ("textarea.goal-text",)), before)
+        shown = ("wait_for_selector", (".goal-picture-img",))
+        self.assertIn(shown, before)
+        self.assertLess(before.index(pasted[0]), before.index(shown))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), "sprint-goal-picture", now_s)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                (sprint,) = all_sprints(json.loads(svc.view_bytes))
+                pictures_dir = svc.pictures_dir
+            finally:
+                svc.close()
+                (shown_picture,) = sprint["goal_pictures"]
+                self.assertTrue(
+                    (pictures_dir / shown_picture["id"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+        with tempfile.TemporaryDirectory() as tmp:
+            base = shots.build_fixture(Path(tmp), "sprint-fold-open", now_s)
+            again = shots.start_service(base, now_s)
+            try:
+                (plain,) = all_sprints(json.loads(again.view_bytes))
+            finally:
+                again.close()
+        self.assertEqual(plain["goal_pictures"], [])
 
     def test_the_guest_shot_goes_through_a_stand_in_serve(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
