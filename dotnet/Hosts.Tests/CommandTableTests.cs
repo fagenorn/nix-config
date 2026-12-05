@@ -23,7 +23,7 @@ public sealed class CommandTableTests
         var code = CommandTable.Build(output).Parse(["commands", "--json"]).Invoke();
 
         Assert.Equal(0, code);
-        Assert.Equal("[\"commands\",\"forge-claim\",\"forge-issue\"]\n", output.ToString());
+        Assert.Equal("[\"commands\",\"forge-claim\",\"forge-issue\",\"owner-actions\"]\n", output.ToString());
     }
 
     [Fact]
@@ -34,7 +34,7 @@ public sealed class CommandTableTests
         var code = CommandTable.Build(output).Parse(["commands"]).Invoke();
 
         Assert.Equal(0, code);
-        Assert.Equal("commands\nforge-claim\nforge-issue\n", output.ToString());
+        Assert.Equal("commands\nforge-claim\nforge-issue\nowner-actions\n", output.ToString());
     }
 
     [Fact]
@@ -46,9 +46,9 @@ public sealed class CommandTableTests
     }
 
     [Fact]
-    public void TheTableHoldsTheListingAndTheForgeCommands()
+    public void TheTableHoldsTheListingTheForgeCommandsAndOwnerActions()
     {
-        Assert.Equal(new[] { "commands", "forge-claim", "forge-issue" }, CommandTable.Ids);
+        Assert.Equal(new[] { "commands", "forge-claim", "forge-issue", "owner-actions" }, CommandTable.Ids);
     }
 
     [Fact]
