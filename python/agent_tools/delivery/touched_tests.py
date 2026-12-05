@@ -2,7 +2,7 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
+[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--online-only GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
 [--env-after-build NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
@@ -61,6 +61,12 @@ stderr (a non-zero build exit is the result with no suite run), then runs every 
 the pair tests of changed pair sources that are not members. With no match no build runs and
 the selection is the rules above. `--build-when` without `--build-command` is a usage error
 (exit 2), as is a `--pair` or `--cover` value with no `=` or an empty side.
+
+Online-only members: `--online-only GLOB` (`fnmatch`, repeatable) names suite members that `test-touched` leaves to
+the full suite (`just test`, CI's `Agent Workflow Tests`): a member it matches is dropped from every selection, a
+full one, a retry's and one changed under its own name included. `rules` does not carry the globs: `compare` keeps
+an online-only member in what each side picks, because the landing freshness decision needs the combination of a
+branch and a moved base that meet only in that member to be seen as overlapping (CI runs it).
 
 Environment member: `--env-from MEMBER=CMD` names a test file that needs variables only a
 build gives it. When MEMBER is selected, the build command runs first (unless a full
@@ -434,6 +440,16 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
             "full_because": full_because, "selected": selected}
 
 
+def without_online_only(selected: Sequence[str], online_only: Sequence[str], members: Sequence[str]) -> list[str]:
+    """`selected` without the suite `members` an `--online-only` glob (`fnmatch`) names: they run in CI alone.
+
+    A path outside the suite (a `--pair` target) stays: no CI suite run excludes it.
+    """
+    suite = set(members)
+    return [m for m in selected
+            if m not in suite or not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
+
+
 def dotnet_target_list(root: Path, exact: Sequence[str],
                        inputs: Mapping[str, Sequence[str]] | None = None) -> list[str]:
     """The .NET test targets the exact changed paths select; `OSError` or `Refusal` when they cannot be read."""
@@ -788,6 +804,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--new-test-judges", default=None)
     parser.add_argument("--suite-file", default="justfile")
     parser.add_argument("--build-when", action="append", default=[])
+    parser.add_argument("--online-only", action="append", default=[])
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
     parser.add_argument("--env-after-build", action="append", default=[])
@@ -856,6 +873,7 @@ def main(argv: Sequence[str] | None = None, *,
         wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
         chosen["selected"] = [m for m in members if m in wanted] + [
             t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
+    chosen["selected"] = without_online_only(chosen["selected"], args.online_only, members)  # once, after every merge: a retry too
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:

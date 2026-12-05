@@ -82,7 +82,7 @@ A project question and its follow-ups, in order: a follow-up's session gets the 
 _Avoid_: conversation, chat
 
 **Picture**:
-One PNG a manager sent to the console, kept by the console under its SHA-256 hash and shown only to the page; one nobody references is removed a day after it was last sent (ADR-console-036). A question's, a brief's and a report's pictures are shown as thumbnails on their card (a report's in its Detail fold) and full size in a modal viewer (ADR-console-038); an owner check card shows the PNGs its prompt names under the project's root or a configured screenshot location the same way (ADR-console-045).
+One PNG a manager sent to the console, kept by the console under its SHA-256 hash and shown only to the page; one nobody references is removed a day after it was last sent (ADR-console-036). A question's, a brief's and a report's pictures are shown as thumbnails on their card (a report's in its Detail fold) and full size in a modal viewer (ADR-console-038); an owner check card shows the PNGs its prompt names under the project's root or a configured screenshot location the same way (ADR-console-045). The owner, or a guest who may state a goal, may send up to eight with a goal, under the same limits (ADR-console-109).
 _Avoid_: screenshot file, attachment
 
 **Nudge**:

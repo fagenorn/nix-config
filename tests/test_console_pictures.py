@@ -21,7 +21,7 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.console import event_log, pictures, service, sprint, sprints, write_guard
+from agent_tools.console import event_log, guest, pictures, service, sprint, sprints, write_guard
 from agent_tools.console.event_log import PICTURE_STORED, Event
 from agent_tools.console.pictures import SIGNATURE
 
@@ -89,6 +89,36 @@ class PngCheckTest(unittest.TestCase):
                 with self.assertRaises(pictures.NotPng) as caught:
                     pictures.checked_png(body)
                 self.assertEqual(str(caught.exception), reason)
+
+
+class CompletePngCheckTest(unittest.TestCase):
+    def test_a_whole_png_passes(self):
+        for body in (PIXEL, WIDE, PIXEL + b"trailing"):
+            with self.subTest(length=len(body)):
+                pictures.checked_complete_png(body)
+
+    def test_a_png_cut_short_or_with_a_bad_chunk_is_refused_with_its_reason(self):
+        idat_at = PIXEL.index(b"IDAT") - 4
+        bad_crc = PIXEL[:idat_at + 20] + bytes([PIXEL[idat_at + 20] ^ 0xFF]) + PIXEL[idat_at + 21:]
+        no_data = png()
+        rows = [
+            ("header only", PIXEL[:33]),
+            ("cut inside the data chunk", PIXEL[:idat_at + 15]),
+            ("cut before IEND", PIXEL[:-12]),
+            ("cut inside IEND", PIXEL[:-3]),
+            ("bad chunk crc", bad_crc),
+            ("no image data", no_data),
+        ]
+        for name, body in rows:
+            with self.subTest(name):
+                with self.assertRaises(pictures.NotPng) as caught:
+                    pictures.checked_complete_png(body)
+                self.assertEqual(str(caught.exception), pictures.INCOMPLETE)
+
+    def test_a_bad_header_keeps_the_header_reason(self):
+        with self.assertRaises(pictures.NotPng) as caught:
+            pictures.checked_complete_png(JPEG)
+        self.assertEqual(str(caught.exception), pictures.SIGNATURE_WRONG)
 
 
 class PictureStoreTest(unittest.TestCase):
@@ -926,6 +956,39 @@ class PictureRetentionTest(PictureCase):
         self.assertEqual(len(lines), 2)
 
 
+class PictureGoalTest(PictureCase):
+    def test_a_goals_pictures_are_stored_referenced_in_order_and_kept_by_the_sweep(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", "make the importer resumable", [WIDE, PIXEL])
+        ids = [hashlib.sha256(body).hexdigest() for body in (WIDE, PIXEL)]
+        self.assertEqual(self.entries(), sorted(ids))
+        for picture_id, body in zip(ids, (WIDE, PIXEL)):
+            path = self.pictures_dir / picture_id
+            self.assertEqual(path.read_bytes(), body)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        (row, _), = self.rows("goal.stated")
+        self.assertEqual(row["pictures"], ids)
+        self.assertEqual(svc._sprints[sid].goal_pictures, tuple(ids))
+        self.assertLessEqual(set(ids), svc._sprints[sid].pictures)
+        for picture_id in ids:
+            age(self.pictures_dir / picture_id, 3 * 86400)
+        svc.retain()
+        self.assertEqual(self.entries(), sorted(ids))
+
+    def test_the_sprint_entry_lists_the_goals_pictures_and_the_guest_scope_counts_them(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", "make the importer resumable", [WIDE, PIXEL])
+        other = svc.state_goal("owner/p01", "a goal with no pictures")
+        ids = [hashlib.sha256(body).hexdigest() for body in (WIDE, PIXEL)]
+        view = view_of(svc)
+        entries = {s["sprint_id"]: s for e in view["entries"] for s in e.get("sprints", [])}
+        self.assertEqual(entries[sid]["goal_pictures"],
+                         [{"id": ids[0], "line": "Picture 1 of the goal", "pair": None},
+                          {"id": ids[1], "line": "Picture 2 of the goal", "pair": None}])
+        self.assertEqual(entries[other]["goal_pictures"], [])
+        self.assertLessEqual(set(ids), guest.picture_ids(view))
+
+
 def values(headers, name):
     return [value for key, value in headers if key.lower() == name.lower()]
 
@@ -1566,5 +1629,8 @@ class PictureDocsTest(unittest.TestCase):
             for term in ("**Picture**:", "**Question round**:"))
         self.assertIn("ADR-console-036", picture)
         self.assertIn("ADR-console-038", picture)
+        self.assertIn("ADR-console-109", picture)
         self.assertIn("ADR-console-038", question_round)
+        self.assertTrue(
+            (ROOT / "docs/areas/console/adr/109-the-owner-may-send-pictures-with-a-goal.md").is_file())
         self.assertIn("| Picture | Console |", self.doc("docs/CONTEXT-MAP.md"))
