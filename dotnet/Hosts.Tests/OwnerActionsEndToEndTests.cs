@@ -124,30 +124,37 @@ public sealed class OwnerActionsEndToEndTests : IDisposable
         Assert.Empty(gh.GitCalls);
     }
 
-    private static async Task<string> GroupOfAsync(int process)
-    {
-        using var ps = Process.Start(new ProcessStartInfo("ps", ["-o", "pgid=", "-p", process.ToString(CultureInfo.InvariantCulture)]) { RedirectStandardOutput = true })!;
-        var text = await ps.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
-        await ps.WaitForExitAsync(TestContext.Current.CancellationToken);
-        return text.Trim();
-    }
-
     private bool Refreshed() => File.ReadAllText(Entry).Contains("\"count\": 2", StringComparison.Ordinal) && ClaimFree();
 
     [Fact]
     public async Task ReturnsBeforeTheRefreshFinishes()
     {
-        gh.Answers(items: 2, seconds: 2);
-        var watch = Stopwatch.StartNew();
+        gh.Holds(items: 2);
+        try
+        {
+            var watch = Stopwatch.StartNew();
 
-        var result = await FinishAsync(Start(), widgets);
-        watch.Stop();
+            var result = await FinishAsync(Start(), widgets);
+            watch.Stop();
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1.5), $"the statusline took {watch.Elapsed}");
-        Assert.Equal((0, Printed, ""), result);
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1.5), $"the statusline took {watch.Elapsed}");
+            Assert.Equal((0, Printed, ""), result);
+
+            // The gh is held, so its process is alive to be read, with no process started to read it.
+            await WaitForAsync(() => gh.Pids.Count > 0, "the detached refresh never ran gh");
+            var (pid, parent) = Assert.Single(gh.Pids);
+            var group = ProcessGroup.Of(pid);
+            Assert.True(group > 0, $"getpgid of the gh gave {group}");
+            Assert.NotEqual(ProcessGroup.Of(0), group); // the refresh has a session of its own
+            Assert.Equal(parent, group); // gh's parent is the refresh child, which leads that session
+        }
+        finally
+        {
+            gh.Release();
+        }
+
         await WaitForAsync(Refreshed, "the detached refresh never rewrote the cache and released the claim");
         AssertOneSearch();
-        Assert.NotEqual(await GroupOfAsync(Environment.ProcessId), gh.Group); // the refresh has a session of its own
         Assert.Contains("\"refreshed\": [\"octo/widgets\"]", File.ReadAllText(Log));
     }
 
