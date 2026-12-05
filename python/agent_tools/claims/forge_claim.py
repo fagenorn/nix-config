@@ -133,7 +133,8 @@ A claim not marked `stopped`, or another host's or sprint's, is `held_by` as eve
 
 The `land` subcommand (`land acquire|release|status|refresh|hold`, issue 629; `land release --keep-place
 --since <forge seconds>` keeps the caller's place in the queue, issue 1999, and starts the hidden `land keep`
-beater; `land forget --repo --branch --pr <n>` deletes the return registrations and free times of that pull
+beater, which follows the session above this process's step when the hidden `--from-step` says a step process
+runs it; `land forget --repo --branch --pr <n>` deletes the return registrations and free times of that pull
 request and nothing else, once, never retried) is the cross-host land lock
 of `agent_tools.claims.forge_land_lock`: `main` routes it there and reports its usage errors in its
 own one-line shape. `land acquire --release` (issue 875) acquires it for a release pull request,
@@ -288,6 +289,7 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--tries", type=_ranged(1, TRIES, "tries"), default=None, help=argparse.SUPPRESS)
             sub.add_argument("--keep-place", action="store_true")
             sub.add_argument("--since", type=_seconds, default=None)
+            sub.add_argument("--from-step", action="store_true", help=argparse.SUPPRESS)
         elif name == "hold":
             sub.add_argument("--seconds", type=_hold_seconds, default=0)
             sub.add_argument("--detach", action="store_true")

@@ -4,7 +4,7 @@ from unittest import mock
 from agent_tools.claims import forge_land_lock as land_lock
 
 from . import test_forge_land_lock as base
-from .test_forge_land_lock import A, B, D, EPOCH, REF, SLUG, land, run
+from .test_forge_land_lock import A, B, BRANCH, D, EPOCH, REF, SLUG, land, run
 
 TIER = "fast"
 
@@ -148,6 +148,25 @@ class ReturnPlaceTest(base.QueueTest):
         self.assertEqual((code, out["verdict"], out["since"], out["position"], out["ahead"]), (0, "acquired", EPOCH, 1, []))
         self.assertEqual(self.world.refs()[REF], A)
 
+    def test_a_release_run_by_a_step_gives_its_keeper_the_session_above_the_step_not_the_step(self):
+        # the release child's parent (300) is the short-lived `landing`; its parent (100) is the session
+        chain = {300: (200, "T", "python3"), 200: (100, "T", "bash"), 100: (50, "T", "claude")}
+        self.world.set_ref(REF, A)
+        self.forge_time(100)
+        self.now = 100
+        owners = {}
+        for flags in ((), ("--from-step",)):
+            self.world.set_ref(REF, A)
+            for ref in [r for r in self.world.refs() if r.startswith(RETURN)]:
+                self.world.set_ref(ref, None)
+            with mock.patch.object(land_lock, "spawn_keeper", return_value=4343) as spawn, \
+                    mock.patch.object(land_lock.os, "getppid", return_value=300), \
+                    mock.patch.object(land_lock, "_proc", side_effect=chain.get):
+                code, out = run(*land("release", A, "--keep-place", "--since", str(EPOCH), *flags))
+            self.assertEqual((code, out["verdict"]), (0, "released"))
+            owners[flags] = spawn.call_args.args[4]
+        self.assertEqual(owners, {(): (300, "T"), ("--from-step",): (100, "T")})
+
     def test_a_second_keep_place_release_of_the_same_pull_request_changes_nothing(self):
         self.free_it()
         refs = self.world.refs()
@@ -169,6 +188,46 @@ class ReturnPlaceTest(base.QueueTest):
             code, out = run(*land("keep", A, "--pr", "11", "--since", str(EPOCH), "--seconds", "600"))
         self.assertEqual((code, out["verdict"], clock.slept), (0, "ended", [60, 60]))
         self.assertEqual(beats, [[f"{EPOCH}-11-{EPOCH}"], [f"{EPOCH}-11-{EPOCH + 60}"]])  # as each sleep ends
+
+    def forget_args(self):
+        return ["land", "forget", "--repo", SLUG, "--branch", BRANCH, "--pr", "11"]
+
+    def test_a_forget_that_runs_between_a_keepers_read_and_its_write_leaves_no_registration(self):
+        self.world.set_ref(f"{RETURN}freed-11-{EPOCH}", A)
+        self.world.set_ref(f"{RETURN}{EPOCH}-11-{EPOCH}", A)
+        real, forgot = land_lock.write_lease, []
+
+        def forgotten_first(*args, **kwargs):
+            if not forgot:
+                forgot.append(run(*self.forget_args()))  # the landing's forget lands after the keeper's read
+            return real(*args, **kwargs)
+
+        clock = self.clock(lambda elapsed: None)
+        with mock.patch.object(land_lock, "write_lease", forgotten_first), \
+                mock.patch.object(land_lock, "monotonic", clock.monotonic), mock.patch.object(land_lock, "sleep", clock.sleep):
+            code, out = run(*land("keep", A, "--pr", "11", "--since", str(EPOCH), "--seconds", "600"))
+        self.assertEqual((forgot[0][0], forgot[0][1]["verdict"]), (0, "forgotten"))
+        self.assertEqual((code, out["verdict"]), (0, "ended"))
+        self.assertEqual(self.returned(), {})
+
+    def test_a_forget_removes_the_registration_a_keeper_rewrote_after_the_free_time_went(self):
+        self.world.set_ref(f"{RETURN}freed-11-{EPOCH}", A)
+        self.world.set_ref(f"{RETURN}{EPOCH}-11-{EPOCH}", A)
+        self.forge_time(100)
+        swapped, kept = land_lock.fm.cas_ref, []
+
+        def keeper_beats_after_the_free_time(slug, node, ref, old, new):
+            failure = swapped(slug, node, ref, old, new)
+            if ref.endswith(f"freed-11-{EPOCH}") and not kept:
+                kept.append(land_lock.write_lease(  # a keeper that read the free time before it was deleted
+                    SLUG, BRANCH, lambda: node, 11, A, EPOCH,
+                    [w for w in land_lock.read_returns(SLUG, BRANCH)[0]], EPOCH + 60, prefix=RETURN))
+            return failure
+
+        with mock.patch.object(land_lock.fm, "cas_ref", keeper_beats_after_the_free_time):
+            code, out = run(*self.forget_args())
+        self.assertEqual((code, out["verdict"], len(kept)), (0, "forgotten", 1))
+        self.assertEqual(self.returned(), {})
 
     def world_return(self):
         return next(r for r in self.world.refs() if r.startswith(RETURN + str(EPOCH)[0]))

@@ -400,7 +400,8 @@ class SyncUnlockStepsTest(Walk):
 
     def setUp(self):
         super().setUp()
-        install(self, InProcessChild())  # the land lock's children run in this process, on the walk's clock
+        self.child = InProcessChild()
+        install(self, self.child)  # the land lock's children run in this process, on the walk's clock
 
     RETURN = "refs/agent-locks/land-return/main/"
 
@@ -419,6 +420,9 @@ class SyncUnlockStepsTest(Walk):
         self.assertEqual(sorted(name.split("-")[0] for name in self.returned()), sorted(["freed", str(since)]))
         self.assertEqual(self.keeper.call_count, 1)
         self.assertEqual(self.keeper.call_args.args[1:3], (7, since))
+        # the child's parent is this short-lived step, so the keeper is told to follow the session above it
+        released = [argv for argv in self.child.argvs if "release" in argv]
+        self.assertEqual([("--keep-place" in argv, "--from-step" in argv) for argv in released], [(True, True)])
         self.assertEqual(self.go("lock"), ("held", "fresh"))  # after the sync and the unlocked gate
         self.assertEqual(land_tally.first_since(self.holder), since)  # the ledger's first place is the one kept
         self.assertEqual(land_tally.stored(self.attempt, "lock", 2)["lock"]["since"], since)

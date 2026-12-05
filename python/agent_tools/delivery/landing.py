@@ -634,10 +634,11 @@ def _lock_call(action: str, repo: str, branch: str, sha: str, *, wait: bool = Fa
     tail += ["--wait"] if wait else []
     tail += ["--bound", str(bound)] if bound is not None else []
     tail += ["--tries", str(tries)] if tries is not None else []
-    tail += ["--keep-place", "--since", str(since)] if since is not None else []
+    # `--from-step`: this process ends with the step, so the keeper follows the session above it, as it did in process
+    tail += ["--keep-place", "--since", str(since), "--from-step"] if since is not None else []
     try:
         answer = land_lock_adapter.land([*siblings.platform_argv(land_lock_adapter.NAME, land_lock_adapter.ROW), *tail])
-    except (ValueError, siblings.DotnetToolUnset) as error:
+    except (ValueError, OSError, siblings.DotnetToolUnset) as error:
         raise Failure("payload_invalid", f"the land lock answered no line: {error}") from None
     if not isinstance(answer, dict) or not isinstance(answer.get("verdict"), str):
         raise Failure("payload_invalid", "the land lock answered no verdict")

@@ -41,7 +41,7 @@ class NotStarted:
             spawned.write(json.dumps(argv[argv.index("land"):]) + "\n")
 
 
-def owner() -> tuple[int, str] | None:
+def owner(_above: int = 0) -> tuple[int, str] | None:
     pid, _, started = os.environ.get("CLAIMS_PARITY_OWNER", "").partition(" ")
     return (int(pid), started) if pid else None
 

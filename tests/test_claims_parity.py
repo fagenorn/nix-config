@@ -200,7 +200,7 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertIn("land acquire --branch --lease --repo --sha", [case["form"] for case in land])
         self.assertIn("land hold --branch --detach --repo --sha", [case["form"] for case in land])
         self.assertEqual(sorted(argv[1] for case in land for argv in case["result"].get("spawned", [])),
-                         ["hold", "hold", "keep", "keep"])
+                         ["hold", "hold", "keep", "keep", "keep"])
 
     def test_owner_action_replays_same_on_python(self):
         code, out = replay("--only", "owner-action/")

@@ -1101,9 +1101,11 @@ def _proc(pid: int) -> tuple[int, str, str] | None:
     return int(words[0]), " ".join(words[1:6]), " ".join(words[6:])
 
 
-def find_owner() -> tuple[int, str] | None:
+def find_owner(above: int = 0) -> tuple[int, str] | None:
     """The pid and start time of the nearest ancestor of this process that is not a shell (the session
-    that runs the step), or None when there is none to be found."""
+    that runs the step), or None when there is none to be found. `above` ancestors that are not shells are
+    passed over first: a child that a short-lived step process runs (`landing`, `release --from-step`) names the
+    session above that step, which ends when the child's answer is read."""
     pid = os.getppid()
     for _ in range(OWNER_DEPTH):
         info = _proc(pid) if pid > 1 else None
@@ -1111,7 +1113,9 @@ def find_owner() -> tuple[int, str] | None:
             return None
         parent, started, command = info
         if os.path.basename(command).lstrip("-") not in SHELLS:
-            return pid, started
+            if above <= 0:
+                return pid, started
+            above -= 1
         pid = parent
     return None
 
@@ -1254,8 +1258,16 @@ def _forget_place(args: Any, node_id: str, pr: int) -> None:
 
 
 def _forget(args: Any) -> tuple[int, dict[str, Any]]:
-    """Delete the return registrations and free times of `--pr` and nothing else; not retried."""
-    left = _drop_place(args, fm.repo_node_id(args.repo), args.pr)
+    """Delete the return registrations and free times of `--pr` and nothing else; not retried.
+
+    The free time goes first and the registrations are read after it: the keeper rewrites a registration only
+    while the free time is there and takes its own rewrite back when it is gone (`_keep`), so a beat written
+    in between is read here, and one written after it is the keeper's to delete."""
+    node_id = fm.repo_node_id(args.repo)
+    _, freed = read_returns(args.repo, args.branch)
+    left = drop_leases(args.repo, lambda: node_id, [f for f in freed if f.pr == args.pr])
+    regs, _ = read_returns(args.repo, args.branch)
+    left += drop_leases(args.repo, lambda: node_id, [w for w in regs if w.pr == args.pr])
     if left:
         raise forge_api.ForgeError("gh_failed", f"{left[0].ref} was not deleted")
     return 0, result(args, "forgotten", pr=args.pr)
@@ -1263,7 +1275,8 @@ def _forget(args: Any) -> tuple[int, dict[str, Any]]:
 
 def _start_keeper(args: Any, place: dict[str, int]) -> int | None:
     try:
-        return spawn_keeper(args, place["pr"], place["since"], HOLD_BOUND, find_owner())
+        return spawn_keeper(args, place["pr"], place["since"], HOLD_BOUND,
+                            find_owner(1 if getattr(args, "from_step", False) else 0))
     except OSError:
         return None  # the registration lapses after LEASE_LAPSE instead
 
@@ -1309,7 +1322,8 @@ def _release(args: Any, attempts: Attempts | None = None) -> tuple[int, dict[str
 
 def _keep(args: Any) -> tuple[int, dict[str, Any]]:
     """ADR-claims-013: rewrite the beat of the return registration of `--pr` every `LEASE_BEAT` seconds for
-    `--seconds`, until it is gone or its owner is."""
+    `--seconds`, until it or its free time is gone or its owner is: a beat written after `land forget` took the
+    free time is deleted again."""
     cached: list[str] = []
 
     def node() -> str:
@@ -1323,13 +1337,17 @@ def _keep(args: Any) -> tuple[int, dict[str, Any]]:
         if owner is not None and not owner_alive(owner, getattr(args, "owner_start", None)):
             return 0, result(args, "abandoned", pr=args.pr)
         now = int(forge_api.server_now().timestamp())
-        regs, _ = read_returns(args.repo, args.branch)
+        regs, freed = read_returns(args.repo, args.branch)
         mine = trusted([w for w in regs if w.pr == args.pr and w.oid == args.sha], now)
-        if not mine:
+        if not mine or not any(f.pr == args.pr for f in freed):
             return 0, result(args, "ended", pr=args.pr)
         prior = effective(mine)
         write_lease(args.repo, args.branch, node, args.pr, args.sha, prior.since, mine, now,
                     prefix=return_prefix(args.branch))
+        regs, freed = read_returns(args.repo, args.branch)
+        if not any(f.pr == args.pr for f in freed):  # `land forget` took the free time after the read above
+            drop_leases(args.repo, node, [w for w in regs if w.pr == args.pr])
+            return 0, result(args, "ended", pr=args.pr)
         left = args.seconds - (monotonic() - start)
         if left <= 0:
             return 0, result(args, "kept", pr=args.pr, since=prior.since)

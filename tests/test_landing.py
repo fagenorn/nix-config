@@ -1225,6 +1225,19 @@ class ReleaseTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.assertNotIn(LOCK_REF, land.forge.refs())
         self.assertEqual(children.argvs[1:], [[*base, "land", "status", *tail], [*base, "land", "release", *tail, "--tries", "1"]])
 
+    def test_a_land_lock_child_that_cannot_start_is_a_closed_failure_and_an_unreleased_lock(self):
+        class Unstartable:
+            def run(self, argv, **kwargs):
+                raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+        land, holder, _ = self.world(SHA)
+        install(self, Unstartable())
+        status, freed = self.free(land, holder)
+        self.assertEqual((status, freed["verdict"]), (0, "unreleased"), freed)
+        self.assertIn("payload_invalid", freed["detail"])
+        status, taken = land.call("lock", "--repo", SLUG, "--integration-branch", "main", "--head", SHA)
+        self.assertEqual((status, taken["verdict"], taken["error"]), (1, "error", "payload_invalid"), taken)
+
     def test_release_forgets_the_return_registration_through_land_forget(self):
         land, holder, attempt = self.world(SHA)
         self.visit(attempt, "opened", 1, "open", {"verdict": "open", "pr": 7, "head": SHA})
