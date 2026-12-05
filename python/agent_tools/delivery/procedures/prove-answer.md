@@ -1,4 +1,4 @@
-The engine ran the tests that issue {{run.issue}} adds or changes in a throwaway checkout, once with the change and once with the change's non-test part removed (origin/{{preflight.integration_branch}} is the base). Each test below still passes without the change: nothing in it needs the change. These tests: {{prove.passing}}. The engine's full result of that proof, one row per test: {{prove.tests}}.
+The engine ran the tests that issue {{run.issue}} adds or changes in a throwaway checkout, once with the change and once with the change's non-test part removed (origin/{{preflight.integration_branch}} is the base). Each test below is one the change adds or edits, and it still passes without the change: nothing in it needs the change. A test the change neither adds nor edits never comes here: the proof records it as a warning only. These tests: {{prove.passing}}. The engine's full result of that proof, one row per test: {{prove.tests}}.
 
 Work in the worktree {{preflight.worktree_path}} on branch {{preflight.branch}}. Run git as git -C <worktree> and name every file by its absolute path. Your session runs in that worktree. For example:
 
