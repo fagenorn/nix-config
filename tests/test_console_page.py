@@ -4832,6 +4832,7 @@ class PageMessageTest(unittest.TestCase):
 
 HINT_TEXT = "The manager picks it up within a minute."
 EARLIER_KEY = "earlier:" + "a" * 16
+THREAD_KEY = "thread:" + "a" * 16
 LIFE_SPRINT = {**REPORTED, "tell_text": HINT_TEXT, "stoppable": True}
 
 
@@ -4863,7 +4864,7 @@ class PageMessageLifeTest(unittest.TestCase):
             life_entry(5, "replied", "replied", reply=REPLY_TEXT),
         ]
         before, after = render([
-            START, {"frame": life_frame(messages)}, {"open": DETAIL_KEY}, {"snapshot": True},
+            START, {"frame": life_frame(messages)}, {"open": DETAIL_KEY}, {"open": THREAD_KEY}, {"snapshot": True},
             {"open": EARLIER_KEY}, {"snapshot": True},
         ])
         (line,) = sprint_lines(before)
@@ -4946,7 +4947,8 @@ class PageMessageLifeTest(unittest.TestCase):
             {"snapshot": True},
         ])
         (line,) = sprint_lines(fresh)
-        self.assertEqual([full(n) for n in of_class(line, "span", "message-new")], ["new"])
+        # The closed Messages fold carries the mark too; the exchange keeps its own.
+        self.assertEqual([full(n) for n in of_class(line, "span", "message-new")], ["new reply", "new"])
         (line,) = sprint_lines(old)
         self.assertEqual(of_class(line, "span", "message-new"), [])
 
@@ -5247,14 +5249,16 @@ class PageSprintControlsTest(unittest.TestCase):
     def test_the_newest_message_shows_and_the_rest_sit_in_the_earlier_fold(self) -> None:
         many = {**SPRINT, "messages": PageMessageTest.messages(None), "reach_text": None}
         one = {**SPRINT, "messages": [message_entry(3, "text", "sent")], "reach_text": None}
-        shut, closed, opened, single = render([
+        shut, closed, threaded, opened, single = render([
             START, {"frame": with_sprints([many])}, {"snapshot": True}, {"open": DETAIL_KEY}, {"snapshot": True},
-            {"open": EARLIER_KEY}, {"snapshot": True},
+            {"open": THREAD_KEY}, {"snapshot": True}, {"open": EARLIER_KEY}, {"snapshot": True},
             {"frame": with_sprints([one])}, {"snapshot": True},
         ])
         (line,) = sprint_lines(shut)
         self.assertNotIn("a third note", visible_text(line), "the messages sit in the sprint's fold")
         (line,) = sprint_lines(closed)
+        self.assertNotIn("a third note", visible_text(line), "and behind their own closed fold")
+        (line,) = sprint_lines(threaded)
         shown = visible_text(line)
         self.assertIn("a third note", shown)
         self.assertIn("Manager: " + REPLY_TEXT, shown)
@@ -5267,7 +5271,7 @@ class PageSprintControlsTest(unittest.TestCase):
         (line,) = sprint_lines(single)
         self.assertIn(TELL_TEXT, visible_text(line))
         (fold,) = [n for n in nodes(line) if n["key"] == DETAIL_KEY]
-        self.assertEqual([c["cls"] for c in fold["children"]][-2:], ["sprint-goal-full", "sprint-more"])
+        self.assertEqual([c["cls"] for c in fold["children"]][-3:], ["sprint-goal-full", "sprint-thread", "sprint-more"])
 
 
 STALL = {

@@ -292,6 +292,9 @@ summary { min-height: 24px; }
 .manager-line .message-reply { flex: 1 1 auto; padding-left: 0; }
 .message-action { flex: 1 0 100%; padding-left: 16px; color: var(--sub0); }
 .sprint-exchange { flex: 1 0 100%; }
+.sprint-thread { flex: 1 0 100%; font-size: .8125rem; }
+.sprint-thread > summary { cursor: pointer; color: var(--ov2); }
+.sprint-thread > summary .message-new { margin-left: 10px; }
 .sprint-earlier { flex: 1 0 100%; font-size: .8125rem; }
 .sprint-earlier summary { cursor: pointer; color: var(--ov2); }
 .message-new { font-weight: 600; color: var(--text); }
@@ -816,7 +819,7 @@ function reportGroups(groups) {
   }
   return report;
 }
-function sprintDetail(sprint, lead = []) {
+function sprintDetail(sprint, lead = [], thread = []) {
   const fold = el("details", "sprint-detail");
   fold.dataset.key = "sprint:" + sprint.sprint_id;
   const reported = typeof sprint.status === "string";
@@ -859,6 +862,7 @@ function sprintDetail(sprint, lead = []) {
   if (typeof sprint.milestone === "string") {
     fold.appendChild(el("p", "milestone", "Task list: " + sprint.milestone));
   }
+  for (const node of thread) fold.appendChild(node);
   if (closed) {
     fold.appendChild(closingReport(sprint));
     return fold;
@@ -1110,7 +1114,10 @@ function drawSprint(item, entry, sprint) {
   const wasOpen = before !== undefined && before.open === true;
   const kept = (cls) => before === undefined ? undefined : Array.from(before.children).find((c) => c.className === cls);
   const moreWasOpen = kept("sprint-more") !== undefined && kept("sprint-more").open === true;
-  const earlierWasOpen = kept("sprint-earlier") !== undefined && kept("sprint-earlier").open === true;
+  const threadWas = kept("sprint-thread");
+  const threadWasOpen = threadWas !== undefined && threadWas.open === true;
+  const earlierWas = threadWas === undefined ? undefined : Array.from(threadWas.children).find((c) => c.className === "sprint-earlier");
+  const earlierWasOpen = earlierWas !== undefined && earlierWas.open === true;
   item.replaceChildren();
   // The closed row is the head: project, title, one turn label, one sentence and the red faults line. Every other part is appended unchanged to the fold.
   const look = turnLook(sprint);
@@ -1205,8 +1212,19 @@ function drawSprint(item, entry, sprint) {
   if (typeof sprint.stop_text === "string") moved.push(el("span", "stop-fail", sprint.stop_text));
   const exchange = el("div", "sprint-life");
   messageLife(exchange, sprint, earlierWasOpen);
-  moved.push(...Array.from(exchange.children));
-  const fold = sprintDetail(sprint, moved);
+  // The messages sit last in the fold under their own closed fold, after the report and before the tracker link.
+  const thread = [];
+  if (exchange.children.length > 0) {
+    const messages = el("details", "sprint-thread");
+    messages.dataset.key = "thread:" + sprint.sprint_id;
+    if (threadWasOpen) messages.open = true;
+    const summary = el("summary", "", "Messages");
+    if (hasNewReply(sprint)) summary.appendChild(el("span", "message-new", "new reply"));
+    messages.appendChild(summary);
+    for (const node of Array.from(exchange.children)) messages.appendChild(node);
+    thread.push(messages);
+  }
+  const fold = sprintDetail(sprint, moved, thread);
   if (wasOpen) fold.open = true;
   item.appendChild(fold);
   if (state !== undefined && state.phase === "failed") {

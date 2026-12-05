@@ -86,3 +86,28 @@ class PageOpenedRowTest(unittest.TestCase):
         # A titled row's head carries the first line of its reading only.
         head = {**FIXTURE, "now_text": FIXTURE["now_text"].split("\n")[0]}
         desk_rows.PageDeskRowsTest.closed_row(self, closed_line, head)
+
+    def test_the_messages_sit_in_a_closed_fold_after_the_report_and_a_second_tap_closes_the_row(self) -> None:
+        frame = {"frame": with_sprints([FIXTURE])}
+        (line,) = sprint_lines(render([START, frame, {"open": "sprint:" + ID}, {"snapshot": True}])[0])
+        fold = detail(line)
+        shown = visible(fold)
+        children = fold["children"]
+        (thread,) = [c for c in children if has_class(c, "sprint-thread")]
+        self.assertEqual(thread["tag"], "details")
+        self.assertFalse(thread["open"])
+        self.assertEqual(thread["key"], "thread:" + ID)
+        (summary,) = [c for c in thread["children"] if c["tag"] == "summary"]
+        self.assertEqual(full(summary), "Messages")
+        self.assertNotIn("keep going", " ".join(n["text"] for n in shown))
+        order = [(c["cls"].split() or [c["tag"]])[0] for c in children]
+        self.assertEqual([c for c in order if c in ("sp-work", "sp-done", "sprint-checks", "sprint-report", "next",
+                                                    "sprint-thread", "tracker", "sprint-more")],
+                         ["sp-work", "sp-done", "sprint-checks", "sprint-report", "next", "sprint-thread",
+                          "tracker", "sprint-more"])
+        self.assertEqual(order[-3:], ["sprint-thread", "tracker", "sprint-more"])
+        key = "sprint:" + ID
+        (back,) = render([START, frame, {"open": key}, {"close": key}, {"snapshot": True}])
+        (closed_line,) = sprint_lines(back)
+        head = {**FIXTURE, "now_text": FIXTURE["now_text"].split("\n")[0]}
+        desk_rows.PageDeskRowsTest.closed_row(self, closed_line, head)

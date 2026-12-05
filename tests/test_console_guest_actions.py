@@ -1089,7 +1089,7 @@ class BothPagesTest(GuestWriteCase):
         for name, page, frame, noted in (("owner", PAGE.read_bytes(), owner_frame, "You: owner note"),
                                          ("guest", GUEST, guest_frame, "The owner: owner note")):
             with self.subTest(name):
-                snap = page_of(page, [START, {"frame": frame}, {"open": "earlier:" + sid}])
+                snap = page_of(page, [START, {"frame": frame}, {"open": "thread:" + sid}, {"open": "earlier:" + sid}])
                 (first,) = [n for n in nodes(snap["projects"]) if n["tag"] == "li"
                             and has_class(n, "sprint") and PARTS["title"] in full(n)]
                 (second,) = [n for n in nodes(snap["projects"]) if n["tag"] == "li"
@@ -1121,7 +1121,7 @@ class BothPagesTest(GuestWriteCase):
         guest_frame = json.loads(svc.guest_view_bytes(COLLEAGUE))
         for name, page, frame in (("owner", PAGE.read_bytes(), owner_frame), ("guest", GUEST, guest_frame)):
             with self.subTest(name):
-                snap = page_of(page, [START, {"frame": frame}, {"open": "earlier:" + sid}])
+                snap = page_of(page, [START, {"frame": frame}, {"open": "thread:" + sid}, {"open": "earlier:" + sid}])
                 lines = [full(n) for n in named(snap["projects"], "message-text")]
                 for text in asks:
                     self.assertIn(f"Answered by {COLLEAGUE}: {text} Answer: {QUESTION['options'][0]}", lines)
