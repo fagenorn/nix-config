@@ -322,6 +322,9 @@ class ReactiveStepTest(unittest.TestCase):
         self.gate_calls = []
         self.sent = []
         self.answers = []
+        self.cards = []
+        self.card_answers = []
+        self.moment = None
         self.persisted = []
         self.outcome = self.m.Gate("restarted", "omlx-restart restarted oMLX")
 
@@ -339,11 +342,20 @@ class ReactiveStepTest(unittest.TestCase):
         self.sent.append((kind, text, logged))
         return self.answers.pop(0) if self.answers else "sent"
 
+    def raise_card(self, text):
+        self.cards.append((self.moment, text))
+        return self.card_answers.pop(0) if self.card_answers else True
+
     def go(self, clock, unowned=OVER, day=DAY, gate=None):
+        return self.go_at(datetime.fromisoformat(at(clock, day)), unowned, gate)
+
+    def go_at(self, moment, unowned=OVER, gate=None):
         found = None if unowned is None else {"unowned_bytes": unowned}
+        self.moment = moment
         return self.m.step(
-            self.dir, found, self.reading, datetime.fromisoformat(at(clock, day)), self.limits,
-            elapsed=self.clock.elapsed, gate=gate or self.gate, deliver=self.deliver, persist=self.persist)
+            self.dir, found, self.reading, moment, self.limits,
+            elapsed=self.clock.elapsed, gate=gate or self.gate, deliver=self.deliver, persist=self.persist,
+            raise_card=self.raise_card)
 
     def records(self):
         path = self.dir / self.m.RESTARTS_NAME
@@ -587,3 +599,52 @@ class ReactiveStepTest(unittest.TestCase):
         self.assertEqual(self.sent[0][1], self.sent[1][1])
         self.assertEqual((self.sent[0][2], self.sent[1][2]), (False, True))
         self.assertEqual(self.held()["outbox"], [])
+
+    def deferring(self, reason="1 active, 0 waiting requests"):
+        self.outcome = self.m.Gate("deferred", reason)
+
+    def test_a_day_of_deferrals_queues_one_card(self):
+        self.deferring()
+        first = datetime.fromisoformat(at("12:00"))
+        for minute in range(25 * 60 + 1):
+            self.go_at(first + timedelta(minutes=minute))
+        # The third over sample, 12:02, is the first deferral; 24 hours later is the first card sample.
+        self.assertEqual([moment for moment, _ in self.cards], [datetime.fromisoformat(at("12:02", "2026-11-25"))])
+        text = self.cards[0][1]
+        self.assertIn("eleven-m5", text)
+        self.assertIn("since 2026-11-24T12:02:00", text)
+        self.assertIn("24.0 hours", text)
+        self.assertIn("1 active, 0 waiting requests x1441", text)
+        self.assertIn("available 40.0 GiB", text)
+        held = self.held()
+        self.assertEqual((held["deferring_since_at"], held["card_raised"]), (at("12:02"), True))
+        self.assertEqual(held["outbox"], [])
+        # A restarted outcome clears the clock and the card flag.
+        self.outcome = self.m.Gate("restarted", "omlx-restart restarted oMLX")
+        self.go_at(first + timedelta(minutes=25 * 60 + 1))
+        held = self.held()
+        self.assertEqual((held["deferring_since_at"], held["card_raised"], held["deferral_reasons"]), (None, False, {}))
+        self.assertEqual(len(self.cards), 1)
+
+    def test_a_card_not_raised_is_retried_and_an_episode_end_clears_the_clock(self):
+        self.deferring()
+        self.card_answers = [False, False]
+        for clock in ("12:00", "12:01", "12:02"):
+            self.go(clock)
+        self.assertEqual(self.held()["deferring_since_at"], at("12:02"))
+        # The next day's samples keep deferring; 12:01 is a minute short of the 24 hours.
+        for clock in ("11:59", "12:00", "12:01"):
+            self.go(clock, day="2026-11-25")
+        self.assertEqual(self.cards, [])
+        self.go("12:02", day="2026-11-25")
+        self.assertEqual([entry["kind"] for entry in self.held()["outbox"]], ["card"])
+        self.assertTrue(self.held()["card_raised"])
+        self.go("12:03", day="2026-11-25", unowned=None)
+        self.assertEqual(len(self.cards), 2)
+        self.assertEqual(len(self.held()["outbox"]), 1)
+        self.go("12:04", day="2026-11-25", unowned=None)
+        self.assertEqual(len(self.cards), 3)
+        self.assertEqual(self.held()["outbox"], [])
+        self.go("12:05", day="2026-11-25", unowned=UNDER)
+        held = self.held()
+        self.assertEqual((held["deferring_since_at"], held["card_raised"]), (None, False))
