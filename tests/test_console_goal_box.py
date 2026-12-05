@@ -712,6 +712,23 @@ class GoalPictureBoxTest(unittest.TestCase):
         self.assertEqual(goals(snap), [])
         self.assertIs(send_of(snap)["disabled"], False)
 
+    def test_previews_removed_after_send_never_let_the_send_carry_more_than_eight(self):
+        (snap,) = render([
+            *self.OPENED,
+            {"paste": {"cls": "goal-text", "files": [self.PNG] * 7}},
+            {"drop": {"cls": "goal-box", "files": [self.HELD, self.PNG, self.PNG, self.PNG]}},
+            {"click": "goal-send"},
+            {"click": "goal-picture-remove", "nth": 0},
+            {"click": "goal-picture-remove", "nth": 0},
+            {"click": "goal-picture-remove", "nth": 0},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual(goals(snap), [])
+        self.assertIs(send_of(snap)["disabled"], False)
+        self.assertEqual(len(goal_named(snap, "goal-picture")), 8)
+        (line,) = goal_fail(snap)
+        self.assertTrue(line.startswith("Could not send: a goal has at most 8 pictures"), line)
+
     def test_pictures_dropped_while_one_converts_never_pass_eight(self):
         (snap,) = render([
             *self.OPENED,
