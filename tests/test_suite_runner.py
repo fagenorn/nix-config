@@ -539,6 +539,52 @@ class ScheduleOrderTest(RunnerCase):
         self.assertEqual(failed, ["test_m0.py", "test_m2.py"])
 
 
+class AloneMemberTest(RunnerCase):
+    def test_an_alone_member_runs_after_the_parallel_members_with_no_other_member_running(self):
+        # Each member logs its start and end instants (`time.time()`, one file per member), and
+        # holds for a moment between them so overlapping members are visible. No member is
+        # recorded, so without the hold-back the first listed, the alone one, starts first.
+        script = (f'"{sys.executable}" -c "import time; print(repr(time.time()))"')
+        source = (f'name="$(basename "$0")"\n'
+                  f'{script} > "$SUITE_RUNNER_TEST_BARRIER/live/$name.start"\n'
+                  'sleep 0.5\n'
+                  f'{script} > "$SUITE_RUNNER_TEST_BARRIER/live/$name.end"\n')
+        names = ["alone.sh", "a.sh", "b.sh", "c.sh", "d.sh"]
+        for name in names:
+            self.member(name, source)
+        alone_file = self.work / "alone.json"
+        alone_file.write_text(json.dumps(["alone.sh", "absent.sh"]), encoding="utf-8")
+        self.assertEqual(suite_runner.load_alone(alone_file), ["alone.sh", "absent.sh"])
+        results_path = self.work / "results.json"
+        out = io.BytesIO()
+        cwd = os.getcwd()
+        os.chdir(self.work)
+        try:
+            with mock.patch.dict(os.environ, {"SUITE_RUNNER_TEST_BARRIER": str(self.barrier)}):
+                code = suite_runner.run_suite(names, jobs=4, out=out, alone=["alone.sh", "absent.sh"],
+                                              results_path=results_path)
+        finally:
+            os.chdir(cwd)
+        text = out.getvalue().decode()
+        self.assertEqual(code, 0, text)
+
+        def instant(name: str, edge: str) -> float:
+            return float((self.barrier / "live" / f"{name}.{edge}").read_text())
+
+        others = [name for name in names if name != "alone.sh"]
+        self.assertGreater(instant("alone.sh", "start"), max(instant(n, "end") for n in others))
+        self.assertTrue(all(instant(n, "start") < instant(n, "end") for n in names))
+        # The others still ran side by side: the hold-back takes nothing from the pool.
+        self.assertLess(max(instant(n, "start") for n in others),
+                        min(instant(n, "end") for n in others))
+        self.assertRegex(self.block(text, "alone.sh")[1], r" passed exit=0 ")
+        self.assertTrue(any(ROW.match(line) and line.endswith(" alone.sh")
+                            for line in text.splitlines()))
+        results = json.loads(results_path.read_text(encoding="utf-8"))
+        self.assertEqual([row["name"] for row in results["tests"]], names)
+        self.assertTrue(all(row["passed"] for row in results["tests"]))
+
+
 class CommittedTimingsTest(unittest.TestCase):
     def test_the_timings_name_every_member_slower_than_35_seconds_on_the_last_full_run(self):
         timings = suite_runner.load_timings()
