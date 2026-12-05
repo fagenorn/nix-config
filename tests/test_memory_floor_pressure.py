@@ -65,6 +65,7 @@ def replay(window, trees):
         # A daemon restart between samples: the loop is rebuilt from what the record kept.
         enforce_once(LIMITS, OWNERS, io, restore_loop(json.loads(json.dumps(record))), record, lambda line: None)
         kills += [entry for entry in record.get("recent", []) if entry["seq"] > len(kills)]
+    fake.record = record
     return fake, kills
 
 
@@ -79,6 +80,7 @@ class PressureReplayTest(unittest.TestCase):
                 (entry,) = kills
                 self.assertEqual(entry["at"][11:19], over)
                 self.assertLess(datetime.fromisoformat(entry["at"]), datetime.fromisoformat(windows[name]["kill_at"]))
+                self.assertEqual(fake.record["pressure_line_bytes"], 115 * GIB)
                 self.assertEqual(entry["root_pid"], 302)  # the largest of the three trees goes first
                 row = next(sample for sample in windows[name]["samples"] if sample[0][11:19] == over)
                 self.assertEqual(entry["pressure_bytes"], row[2] + row[3])

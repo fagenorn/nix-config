@@ -123,7 +123,9 @@ to stderr and exits 1: `footprint timed out after <N> s`, `footprint could not r
 floor daemon, which never writes this watcher's log or alerts) reads the floor record once per run
 and keeps `floor_kills_seen`, `floor_unmet_seen`, `priority_unset_open` and `floor_log` (kill lines not yet printed) in
 the state. Each `recent` entry whose `seq` is above `floor_kills_seen` queues one `memory_kill`
-alert, in `seq` order, and puts its `kill_line` in `floor_log`; `sample` prints `floor_log` to
+alert, in `seq` order, and puts its `kill_line` in `floor_log`; an entry with reason `pressure` and
+`pressure_bytes` is worded by that figure (compressor plus unowned memory) and the record's
+`pressure_line_bytes`, not as under the floor, and its `floor_kill` event carries `pressure_gib`; `sample` prints `floor_log` to
 stdout, the watch log, and empties it before the state is written. The first sight of the record
 only sets `floor_kills_seen` to its `kills`. When the record's `omlx_pid` is launchctl's pid, its
 `omlx_kernel_priority` is an integer and `omlx_priority_resets` is 0, the kernel priority replaces
@@ -543,14 +545,21 @@ def _fold_floor(state: dict, found: dict | None, reading: dict, events: list) ->
             entries = [entry for entry in found.get("recent") or []
                        if isinstance(entry, dict) and _int(entry.get("seq")) is not None and entry["seq"] > seen]
             for entry in sorted(entries, key=lambda entry: entry["seq"]):
-                bound = entry["reason"] == "run_bound"
-                why = (f"over the {found['run_bound_bytes'] // GIB} GiB run bound" if bound
-                       else f"under the {found['floor_bytes'] // GIB} GiB floor")
+                pressure = _int(entry.get("pressure_bytes")) if entry["reason"] == "pressure" else None
+                if pressure is not None:
+                    line = _int(found.get("pressure_line_bytes"))
+                    why = (f"compressor plus unowned memory {pressure / GIB:.1f} GiB"
+                           + (f" over the {line // GIB} GiB pressure line" if line is not None else ""))
+                elif entry["reason"] == "run_bound":
+                    why = f"over the {found['run_bound_bytes'] // GIB} GiB run bound"
+                else:
+                    why = f"under the {found['floor_bytes'] // GIB} GiB floor"
                 state["floor_log"].append(kill_line(entry))
                 events.append({
                     "kind": "floor_kill", "at": entry["at"], "reason": entry["reason"], "owner": entry["owner"],
                     "root_pid": entry["root_pid"], "signals": entry["signals"],
                     "tree_gib": round(entry["tree_bytes"] / GIB, 1),
+                    **({"pressure_gib": round(pressure / GIB, 1)} if pressure is not None else {}),
                 })
                 state["pending"].append({
                     "kind": "memory_kill", "logged": False,
