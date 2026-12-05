@@ -160,21 +160,28 @@ ascending and without repeats, the open issues of the same repository (the slug 
 case-insensitively) that the issue blocks; a pull request's is `[]`. It carries its `blockedBy`
 connection the same way (at most 100 nodes, the same refusals), and `blocked_by` lists, ascending and
 without repeats, the open issues of the same repository that block it; a pull request's is `[]`.
+`blocked_elsewhere` lists, sorted and without repeats, the open blockers of other repositories, each as
+`<nameWithOwner>#<n>` as the forge names it (a pull request's is `[]`); it never mixes into `blocked_by`, which stays
+this repository's integers, so only this repository's blockers can match a local sprint.
 
 The card that is not ready: an item is not ready when its `blocked_by` is a non-empty list of issue numbers
-(`is_not_ready`, over `open_blockers`). A `blocked_by` that is missing, not a list, or holds anything but integers
-reads as ready, so a malformed read never hides a card. Every reader of the owner's waiting items asks
+(`open_blockers`) or its `blocked_elsewhere` is a non-empty list of strings (`elsewhere_blockers`), which
+`is_not_ready` asks. A `blocked_by` that is missing, not a list, or holds anything but integers, and a
+`blocked_elsewhere` that is not a list of strings, read as no blockers, so an item with neither reads as ready, so a malformed read never hides a card. Every reader of the owner's waiting items asks
 `is_not_ready` (the view's heading and cards, the manager's waiting count, the digest's moments), so none counts
 what the desk does not (`split_not_ready` splits inbox records into the ready and the not ready).
 
 The view keeps a not-ready item out of `inbox_items`, the headline, every sentence branch, `inbox.open`, the
 project entries' open records and so every sprint's `waiting` and `ball`, and lists it in `inbox.coming_up`,
-ordered like the open tracker items, each entry the item's inbox entry plus `"not_ready": {"text", "issues"}`
-(`not_ready_reason`; the page reads `item.not_ready.text`): `issues` are the blockers ascending, and `text` is
+ordered like the open tracker items, each entry the item's inbox entry plus `"not_ready": {"text", "issues",
+"elsewhere"}` (`not_ready_reason`; the page reads `item.not_ready.text`): `issues` are this repository's blockers
+ascending, `elsewhere` the other repositories' blockers (`<owner/repo>#<n>`), and `text` is
 `NOT_READY_SPRINT_TEXT`, "Not ready yet; the <sprint title> sprint will tell you.", naming the first live drafted
-sprint of the item's project whose report names a blocker, else `NOT_READY_ISSUE_TEXT`, "Not ready yet; #<n> comes
-first.", with the smallest blocker; an item that also waits (a `wait` member) is listed too, its `not_ready` adding
-`"wait"`, the wait's text, so the row keeps what the ordinary wait line says. Nothing is stored: the list is derived on each read, so a blocker that closes
+sprint of the item's project whose report names one of this repository's blockers (a blocker of another
+repository never matches a local sprint), else `NOT_READY_ISSUE_TEXT`, "Not ready yet; #<n> comes
+first.", with the smallest of this repository's blockers, else `NOT_READY_ELSEWHERE_TEXT`, "Not ready yet;
+<owner/repo>#<n> comes first.", with the first blocker of another repository; an item that also waits (a `wait` member) is listed too, its `not_ready` adding
+`"wait"`, the whole wait entry (key, issue, url, until, text), so the row draws what the ordinary wait line says. Nothing is stored: the list is derived on each read, so a blocker that closes
 drops the line on the next tracker read.
 
 `read_items` makes at most `MAX_CALLS` calls for each of its two searches and asks `cancelled()` before
@@ -195,7 +202,8 @@ is sorted by `key` and holds only JSON-native values; every item is
     {"key": "<slug>#<issue>/<comment id>", "project_id", "repo", "issue", "comment_id", "url",
      "reason", "kind", "question", "detail", "questions": [{"question", "options", "chosen", "recommended"}]
      (decision only), "items": [str] (conflict and needs-label only), "answers": [str], "paid": bool,
-     "confirm", "answered", "held_work", "blocking": [int], "blocked_by": [int]} and, for a verification prompt or a review item, "version", "check_id"
+     "confirm", "answered", "held_work", "blocking": [int], "blocked_by": [int],
+     "blocked_elsewhere": [str]} and, for a verification prompt or a review item, "version", "check_id"
      and "reading" (and, for a review item only, "criterion"; its "comment_id" is None), and for a review item or a
      `verify-ask` prompt "held_check" and "steps_missing"
 (and, once `attach_pictures` has run, "pictures" and "missing_pictures")
@@ -333,8 +341,8 @@ def _held_work(node: dict) -> int:
     raise _invalid(f"search node type {kind!r}")
 
 
-def _open_issues(node: dict, slug: str, field: str) -> list[int]:
-    """The open issues of `slug` in the `field` connection of an issue node, ascending and without repeats."""
+def _open_nodes(node: dict, field: str) -> list[dict]:
+    """The open issues of the `field` connection of an issue node, each checked well formed; a pull request has none."""
     if node.get("__typename") == "PullRequest":
         return []
     connection = node.get(field)
@@ -350,8 +358,13 @@ def _open_issues(node: dict, slug: str, field: str) -> list[int]:
         if (isinstance(number, bool) or not isinstance(number, int) or other.get("state") not in ("OPEN", "CLOSED")
                 or not isinstance(repository, dict) or not isinstance(repository.get("nameWithOwner"), str)):
             raise _invalid(f"a {field} issue is malformed")
-    return sorted({o["number"] for o in nodes if o["state"] == "OPEN"
-                   and o["repository"]["nameWithOwner"].casefold() == slug.casefold()})
+    return [o for o in nodes if o["state"] == "OPEN"]
+
+
+def _open_issues(node: dict, slug: str, field: str) -> list[int]:
+    """The open issues of `slug` in the `field` connection of an issue node, ascending and without repeats."""
+    return sorted({o["number"] for o in _open_nodes(node, field)
+                   if o["repository"]["nameWithOwner"].casefold() == slug.casefold()})
 
 
 def _blocking(node: dict, slug: str) -> list[int]:
@@ -362,6 +375,12 @@ def _blocking(node: dict, slug: str) -> list[int]:
 def _blocked_by(node: dict, slug: str) -> list[int]:
     """The open issues of `slug` that block this issue, ascending."""
     return _open_issues(node, slug, "blockedBy")
+
+
+def _blocked_elsewhere(node: dict, slug: str) -> list[str]:
+    """The open issues of other repositories that block this issue, as `<nameWithOwner>#<n>`, sorted, no repeats."""
+    return sorted({f"{o['repository']['nameWithOwner']}#{o['number']}" for o in _open_nodes(node, "blockedBy")
+                   if o["repository"]["nameWithOwner"].casefold() != slug.casefold()})
 
 
 def _blocking_titles(node: dict, slug: str) -> dict[int, str]:
@@ -752,6 +771,7 @@ def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], 
     held_work = _held_work(node)
     blocks = _blocking(node, slug)
     blockers = _blocked_by(node, slug)
+    elsewhere = _blocked_elsewhere(node, slug)
     number = node.get("number")
     if isinstance(number, bool) or not isinstance(number, int):
         raise _invalid("search node number is not an integer")
@@ -820,6 +840,7 @@ def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], 
                 items.append(_waiting_item(project_id, slug, number, held_work, held, wait, blocks))
     for item in items:
         item["blocked_by"] = list(blockers)
+        item["blocked_elsewhere"] = list(elsewhere)
     return sorted(items, key=lambda item: item["key"])
 
 
@@ -1182,6 +1203,7 @@ DONE_ONE_TEXT = "1 sprint is working"
 DONE_MANY_TEXT = "{n} sprints are working"
 NOT_READY_SPRINT_TEXT = "Not ready yet; the {title} sprint will tell you."
 NOT_READY_ISSUE_TEXT = "Not ready yet; #{issue} comes first."
+NOT_READY_ELSEWHERE_TEXT = "Not ready yet; {blocker} comes first."
 
 
 def open_blockers(item: Mapping) -> list[int]:
@@ -1193,9 +1215,18 @@ def open_blockers(item: Mapping) -> list[int]:
     return sorted(set(found))
 
 
+def elsewhere_blockers(item: Mapping) -> list[str]:
+    """The open blockers of other repositories of `item`, sorted; `[]` when `blocked_elsewhere` is missing or
+    malformed, so a malformed read never hides a card."""
+    found = item.get("blocked_elsewhere")
+    if not isinstance(found, list) or not all(isinstance(n, str) for n in found):
+        return []
+    return sorted(set(found))
+
+
 def is_not_ready(item: Mapping) -> bool:
-    """Whether `item` has open blockers: it waits on nobody and the view lists it in `coming_up`."""
-    return bool(open_blockers(item))
+    """Whether `item` has open blockers here or elsewhere: it waits on nobody and the view lists it in `coming_up`."""
+    return bool(open_blockers(item) or elsewhere_blockers(item))
 
 
 def split_not_ready(records: Iterable) -> tuple[list, list]:
@@ -1205,13 +1236,16 @@ def split_not_ready(records: Iterable) -> tuple[list, list]:
 
 
 def not_ready_reason(item: Mapping, drafted: Iterable[SprintState], named: Callable[[SprintState], set]) -> dict:
-    """The not-ready line of `item`: the first live sprint of `drafted` whose `named` issues hold a blocker is the
-    one that will tell the owner, else the smallest blocker comes first."""
+    """The not-ready line of `item`: the first live sprint of `drafted` whose `named` issues hold one of this
+    repository's blockers is the one that will tell the owner, else the smallest such blocker comes first, else
+    the first blocker of another repository does. `elsewhere` lists the other repositories' blockers."""
     found = open_blockers(item)
+    elsewhere = elsewhere_blockers(item)
     sprint = next((s for s in drafted if ended_at(s) is None and not named(s).isdisjoint(found)), None)
     text = (NOT_READY_SPRINT_TEXT.format(title=sprint_title(sprint)) if sprint is not None
-            else NOT_READY_ISSUE_TEXT.format(issue=found[0]))
-    return {"text": text, "issues": found}
+            else NOT_READY_ISSUE_TEXT.format(issue=found[0]) if found
+            else NOT_READY_ELSEWHERE_TEXT.format(blocker=elsewhere[0]))
+    return {"text": text, "issues": found, "elsewhere": elsewhere}
 
 
 def _sprints(projects: Iterable[Mapping]) -> list[Mapping]:

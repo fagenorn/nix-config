@@ -29,6 +29,7 @@ from agent_tools.console.spend import Tokens
 from agent_tools.console.sprints import FAILED, STARTED, Manager, Notice
 from agent_tools.console.suite_time import SuiteTime
 from agent_tools.console.view import REGISTERED, derive_view, encode_view
+from . import test_console_view_coming_up as coming
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .test_console_capacity import T, iso, reading_of, report, window
 from .test_console_signin import SIGNED_IN
@@ -603,6 +604,35 @@ class ScopeTest(unittest.TestCase):
         encoded = encode_view(result)
         for secret in (COLLEAGUE.encode(), TAILNET.encode()):
             self.assertNotIn(secret, encoded)
+
+    def test_scrub_hides_the_repository_that_blocks_a_coming_up_card_and_keeps_it_blocked(self):
+        reason = {"text": "Not ready yet; secret/repo#7 comes first.", "issues": [],
+                  "elsewhere": ["secret/repo#7", "other/hidden#9"]}
+        mixed = {"text": "Not ready yet; #41 comes first.", "issues": [41], "elsewhere": ["secret/repo#7"]}
+        view = {"inbox": {"open": [], "answered": [],
+                          "coming_up": [{"key": "a", "not_ready": reason}, {"key": "b", "not_ready": mixed}]}}
+        result = guest.scrub(view)
+        first, second = (entry["not_ready"] for entry in result["inbox"]["coming_up"])
+        self.assertEqual(first["text"], guest.NOT_READY_ELSEWHERE_GUEST_TEXT)
+        self.assertEqual(second["text"], "Not ready yet; #41 comes first.")
+        self.assertEqual(second["issues"], [41])
+        self.assertEqual([len(first["elsewhere"]), len(second["elsewhere"])], [2, 1])
+        encoded = encode_view(result)
+        for secret in (b"secret/repo", b"other/hidden"):
+            self.assertNotIn(secret, encoded)
+        self.assertEqual(view["inbox"]["coming_up"][0]["not_ready"], reason)
+
+    def test_scrub_hides_the_repository_in_the_blocked_elsewhere_of_an_entry_the_view_derives(self):
+        record = coming.blocked_item("later", 22, [], blocked_elsewhere=["secret/private#7", "other/hidden#9"])
+        view = derive_view([coming.state("p00", 1)], {("p00", "later"): record},
+                           sprints={coming.A: coming.dotnet()}, now_ms=coming.R + coming.MIN)
+        result = guest.scrub(view)
+        (entry,) = result["inbox"]["coming_up"]
+        self.assertEqual(entry["blocked_elsewhere"], [guest.ELSEWHERE_HIDDEN] * 2)
+        encoded = encode_view(result)
+        for secret in (b"secret/private", b"other/hidden"):
+            self.assertNotIn(secret, encoded)
+        self.assertEqual(view["inbox"]["coming_up"][0]["blocked_elsewhere"], ["secret/private#7", "other/hidden#9"])
 
     def test_picture_ids_walk_every_pictures_list(self):
         walked = {"inbox": {"open": [{"pictures": [{"id": "a"}, {"id": "b"}]}]},
