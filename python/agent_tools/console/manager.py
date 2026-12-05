@@ -104,7 +104,11 @@ the first `The goal: ` that is not on a line beginning with `- ` (a notice line 
 `The goal: `) and runs to the end of the prompt, except that a launch given `goal_pictures` (the
 absolute paths of the goal's pictures, #2245) ends its prompt, in every form (fresh, retry, takeover,
 resume and the fallback), with the goal, a blank line, `GOAL_PICTURES_HEADER` and one `<n>. <path>` line
-for each path in the order sent: then the goal ends before that final block. `GOAL_MARK` is that text.
+for each path in the order sent: then the goal ends before that final block. The console writes that
+header last, after the goal: for a goal with pictures, and for a stored goal that holds the header line
+(`holds_pictures_header`), where the block is the header alone when it has no pictures. `state_goal`
+refuses a new goal that holds the line, and the paths are files of the console's picture store.
+`GOAL_MARK` is that text.
 
 Settings file. `claude --bg` hands the session to one supervisor per configuration directory,
 and a supervisor that is already running may start the session with its own environment, not the
@@ -251,6 +255,12 @@ CHOICE_FILE = "chosen-profile"
 
 GOAL_MARK = "The goal: "
 GOAL_PICTURES_HEADER = "The goal's pictures, in the order sent:"
+
+
+def holds_pictures_header(goal: str) -> bool:
+    """True when some line of `goal`, once stripped, is `GOAL_PICTURES_HEADER`, which only the console writes last."""
+    return any(line.strip() == GOAL_PICTURES_HEADER for line in goal.splitlines())
+
 PROMPT_LEAD = ("You are the manager of one sprint, started by the console. "
                'Run "sprint contract" first and follow what it prints. ' + GOAL_MARK)
 TAKEOVER_LEAD = ("You take over one sprint whose manager is gone, started by the console. "
@@ -419,8 +429,9 @@ def new_launch(sprint_id: str, project_id: str, goal: str, root: str, profile: s
         raise ValueError("a resume launch is a takeover launch")
     blocks = [block for block in (notices, unheld) if block]
 
-    ending = "" if not goal_pictures else "\n\n" + "\n".join(
-        [GOAL_PICTURES_HEADER, *(f"{n}. {path}" for n, path in enumerate(goal_pictures, 1))])
+    ending = "\n\n" + "\n".join(
+        [GOAL_PICTURES_HEADER, *(f"{n}. {path}" for n, path in enumerate(goal_pictures, 1))]
+    ) if goal_pictures or holds_pictures_header(goal) else ""
 
     def prompt_of(lead: str) -> str:
         if not blocks:

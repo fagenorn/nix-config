@@ -44,7 +44,8 @@ propagates. The secret appears in no row, view, stream frame, answer or stderr l
 
 The goal is the sent text with `str.strip()` applied (`checked_goal`). The refusals, in the order the
 service applies them: `UNREGISTERED` (the service's check, not made here), `EMPTY` after stripping,
-`TOO_LONG` over `MAX_GOAL_CHARS` code points after stripping. The stored goal is the stripped text.
+`TOO_LONG` over `MAX_GOAL_CHARS` code points after stripping, then `GOAL_HOLDS_PICTURES_HEADER` for a goal
+holding the manager's pictures header line (`manager.holds_pictures_header`). The stored goal is the stripped text.
 `Refused` carries the one-line reason as `str(error)`. A goal's pictures are refused by the service, in this order
 (#2245): `GOAL_TOO_MANY_PICTURES` over `MAX_PICTURES`, `GOAL_PICTURE_BIG` for picture `m` over 2 MiB and
 `GOAL_PICTURE_BAD` for picture `m` that `pictures.checked_png` rejects (with its reason).
@@ -872,6 +873,7 @@ SPRINT_ID = re.compile(r"[0-9a-f]{16}")
 UNREGISTERED = "this project is not registered"
 EMPTY = "write the goal first"
 TOO_LONG = "a goal is at most 2000 characters"
+GOAL_HOLDS_PICTURES_HEADER = "a goal cannot hold the line that marks its pictures"
 GOAL_TOO_MANY_PICTURES = f"a goal has at most {MAX_PICTURES} pictures"
 GOAL_PICTURE_BIG = "picture {m} is over 2 MiB"
 GOAL_PICTURE_BAD = "picture {m}: {reason}"

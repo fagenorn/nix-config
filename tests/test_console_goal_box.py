@@ -6,7 +6,7 @@ import os
 import re
 import unittest
 
-from agent_tools.console import pictures
+from agent_tools.console import manager, pictures, sprints
 
 from . import console_test_support as support
 from . import test_console_pictures as pics
@@ -523,8 +523,8 @@ if __name__ == "__main__":
 
 
 class GoalPictureRefusalTest(pics.PictureCase):
-    def post_goal(self, svc, goal_pictures):
-        body = {"project_id": "owner/p01", "goal": "make the importer resumable",
+    def post_goal(self, svc, goal_pictures, goal="make the importer resumable"):
+        body = {"project_id": "owner/p01", "goal": goal,
                 "pictures": [base64.b64encode(data).decode() for data in goal_pictures]}
         return support.post_page(svc.address, "/api/goal", self.own(svc, **JSON), json.dumps(body).encode())
 
@@ -547,6 +547,30 @@ class GoalPictureRefusalTest(pics.PictureCase):
         self.assertEqual(status, 204)
         self.assertEqual(len(self.entries()), 2)
         self.assertEqual(len(self.rows("goal.stated")), 1)
+
+    def test_a_goal_with_two_faults_is_refused_for_the_first_in_order(self):
+        svc = self.open()
+        default = "make the importer resumable"
+        header_goal = "make it resumable\n" + manager.GOAL_PICTURES_HEADER
+        refusals = [
+            ("header and nine pictures", header_goal, [pics.PIXEL] * 9,
+             sprints.GOAL_HOLDS_PICTURES_HEADER),
+            ("header and a JPEG", header_goal, [support.JPEG], sprints.GOAL_HOLDS_PICTURES_HEADER),
+            ("too long and header", "x" * (sprints.MAX_GOAL_CHARS + 1) + "\n" + manager.GOAL_PICTURES_HEADER,
+             [], sprints.TOO_LONG),
+            ("nine pictures, one over 2 MiB", default,
+             [pics.padded(pictures.MAX_BYTES + 1)] + [pics.PIXEL] * 8, "a goal has at most 8 pictures"),
+            ("a JPEG, then one over 2 MiB", default,
+             [support.JPEG, pics.padded(pictures.MAX_BYTES + 1)], "picture 2 is over 2 MiB"),
+        ]
+        for name, goal, goal_pictures, reason in refusals:
+            with self.subTest(name):
+                status, _, body = self.post_goal(svc, goal_pictures, goal)
+                self.assertEqual((status, body), (409, f"{reason}\n".encode()))
+                self.assertEqual(self.entries(), [])
+                self.assertEqual(self.rows("goal.stated"), [])
+                self.assertFalse((self.store.parent / "sprint-secrets").exists()
+                                 and os.listdir(self.store.parent / "sprint-secrets"))
 
 
 class GoalPictureCardTest(unittest.TestCase):

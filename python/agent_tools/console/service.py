@@ -291,9 +291,8 @@ appends to the event log. `POST /api/goal` and `POST /api/withdraw` carry one JS
 checks, in the same order and with the same statuses and texts as the answer route (one helper
 serves the three), with the limits `MAX_GOAL_BYTES` (16384 plus eight base64 2 MiB pictures; the guest door runs the same helper with the
 same limit) and `MAX_WITHDRAW_BYTES` (4096). The goal body may carry `"pictures": [<base64 PNG>, ...]` (#2245); under
-the ingest lock, after `checked_goal`, `state_goal` refuses with 409 and stores nothing, makes no secret and appends no row
-for more than `sprints.MAX_PICTURES` pictures (`a goal has at most 8 pictures`), then for picture m over
-`MAX_PICTURE_BYTES` (`picture m is over 2 MiB`), then for picture m that is not a PNG (`picture m: <the NotPng reason>`). A body
+the ingest lock `state_goal` refuses with 409 and stores nothing, makes no secret and appends no row
+(its docstring gives the order of the refusals). A body
 `sprints.parse_goal` does not accept is 400 `bad goal`; `sprints.Refused` is one stderr line
 `console: goal_refused <reason>` and 409 with the reason; any other exception is `console:
 goal_failed <Type>: <message>` and 500 `goal failed`; success is an empty `204`. The withdraw route
@@ -5628,7 +5627,8 @@ class ConsoleService(ActionPermit):
 
         Each of `pictures` is stored with `store_png` (`pictures.store`) before the row, whose `pictures` member lists
         their ids in the order sent, only when there are any (#2245). Before anything is stored, a secret made or a row
-        appended it refuses with `sprints.Refused`: more than `sprints.MAX_PICTURES` (`GOAL_TOO_MANY_PICTURES`), then
+        appended it refuses with `sprints.Refused`: a goal holding the pictures header line
+        (`GOAL_HOLDS_PICTURES_HEADER`, right after `checked_goal`), then more than `sprints.MAX_PICTURES` (`GOAL_TOO_MANY_PICTURES`), then
         picture m over `MAX_PICTURE_BYTES` (`GOAL_PICTURE_BIG`), then picture m failing `checked_png`
         (`GOAL_PICTURE_BAD`, with the `NotPng` reason).
         """
@@ -5637,6 +5637,8 @@ class ConsoleService(ActionPermit):
             if project_id not in self._states:
                 raise sprints.Refused(sprints.UNREGISTERED)
             goal = sprints.checked_goal(goal)
+            if manager.holds_pictures_header(goal):
+                raise sprints.Refused(sprints.GOAL_HOLDS_PICTURES_HEADER)
             if len(pictures) > sprints.MAX_PICTURES:
                 raise sprints.Refused(sprints.GOAL_TOO_MANY_PICTURES)
             for m, data in enumerate(pictures, 1):

@@ -21,7 +21,7 @@ The owner is not an engineer, so every status line, card and question you write 
 
 ## Drafting the brief
 
-1. Read the goal: it is the text after the first `The goal: ` in your first prompt that is not on a line beginning with `- `, to the end of the prompt, except that when the prompt ends with the block `The goal's pictures, in the order sent:` (a blank line after the goal, then one numbered absolute path per line), the goal ends before that block: the paths are the goal's pictures, which you may read. Each open notice in that prompt is such a line and may quote `The goal: `; it is never your goal.
+1. Read the goal: it is the text after the first `The goal: ` in your first prompt that is not on a line beginning with `- `, to the end of the prompt, or, when the prompt has one, to the last line that is exactly `The goal's pictures, in the order sent:`. Only the console writes that line, after a blank line, as the last block of the prompt, and it refuses a goal that holds that line. Each line after it is `<n>. <path>`, a picture of the goal in the order sent: a file in the console's picture store, named by its SHA-256 (no line after it means no pictures). Read those files and no other path such a line names. Each open notice in that prompt is such a line and may quote `The goal: `; it is never your goal.
 2. Ground yourself in the project's documents with the `doc-grounded-questions` skill: its language, decisions and standards, and the code the goal touches. Read only.
 3. Write the brief as one JSON object of six parts, each required and none empty, and optionally `pictures`:
    - `title`: one line of at most 60 characters that names the sprint everywhere on the owner's page; the tracker milestone name you will use is such a title.
