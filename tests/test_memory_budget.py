@@ -270,6 +270,8 @@ class FloorDaemonTest(unittest.TestCase):
                 self.assertIn(f"--{flag} {budget[key]} ", command)
         self.assertEqual((budget["floorPressureGiB"], budget["floorPressureGapMinutes"]), (115, 30))
         self.assertEqual(budget["floorPressureGapMinutes"], budget["omlxRestartMinMinutes"])
+        declared = (ROOT / "hosts/darwin/eleven-m5/memory-budget.nix").read_text()
+        self.assertIn("floorPressureGapMinutes = omlxRestartMinMinutes;", declared)
         self.assertIn("--census-record /var/db/memory-watch/census.json ", command)
         self.assertIn(f"--agent-user {self.got['owner']} ", command)
         for needle in ("--watch-log", ".omlx"):
