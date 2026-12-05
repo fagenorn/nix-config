@@ -51,7 +51,9 @@ A `load_tests` hook may call the loader itself: only the outermost call filters,
 every test and the filter runs once on the suite the hook returns.
 
 Exits. Those of `python -m unittest`: 1 when the result is not successful, else 5 when no
-test ran and none was skipped, else 0. A usage error exits 2 before any test runs;
+test ran and none was skipped, else 0. With `SUITE_PART_MEASURED=1` (the suite runner sets it for a run that writes a
+results file, issue 2262) 5 means no test ran at all: a class whose fixture skips it runs no test and exits 5, so the
+results file can say it was not measured. A usage error exits 2 before any test runs;
 `--list` exits 0, or 1 when the suite held a loader failure or a `TestSuite` subclass.
 """
 
@@ -66,6 +68,7 @@ from typing import TextIO
 from unittest.util import strclass
 
 FAILED_CLASSES = "suite-part: failed classes "
+MEASURED_ENV = "SUITE_PART_MEASURED"
 
 LOADER_MODULE = "unittest.loader"
 FIXTURE = re.compile(r"^(?P<method>\w+) \((?P<parent>.+)\)$")
@@ -203,10 +206,10 @@ def failed_classes(result: unittest.TestResult, names: Mapping[str, str],
     return sorted({failed_class(test, names, module) for test in tests})
 
 
-def exit_code(result: unittest.TestResult) -> int:
+def exit_code(result: unittest.TestResult, measured: bool = False) -> int:
     if not result.wasSuccessful():
         return 1
-    if result.testsRun == 0 and len(result.skipped) == 0:
+    if result.testsRun == 0 and (measured or len(result.skipped) == 0):
         return 5
     return 0
 
@@ -253,7 +256,7 @@ def run_part(args: argparse.Namespace, module: str | None) -> int:
     if not result.wasSuccessful() or ending:
         print(FAILED_CLASSES + ",".join(sorted({*failed_classes(result, loader.names, module), *ending})),
               file=sys.stderr)
-    return 1 if ending else exit_code(result)
+    return 1 if ending else exit_code(result, os.environ.get(MEASURED_ENV) == "1")
 
 
 def part_finished(module: str | None) -> list[str]:

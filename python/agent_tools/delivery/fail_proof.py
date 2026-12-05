@@ -27,16 +27,17 @@ step reported is model text, which never rides this command's line.
    A deleted path is never a test to run.
    A `--branch` call whose change holds a changed test first syncs the branch: with an `origin` remote it fetches the
    integration branch into `refs/remotes/origin/<name>`, and when the integration tip is not an ancestor of the branch
-   tip it runs `git merge --no-ff -m 'Merge <ref> into <branch>' <tip>` in the worktree the branch is checked out in
+   tip it runs `git merge --no-ff --commit -m 'Merge <ref> into <branch>' <tip>` in the worktree the branch is checked out in, after
+   refusing (an `error`) when an ignored local file lies at a path the tip adds, which the merge would overwrite
    (`<ref>` is `origin/<name>` when that ref exists, else `<name>`). The merge base, the changed paths and the head are
-   then read again from the merged tip, so the proof selects with the integration branch's code and measures only the
+   then read again from the merged tip (and from the fetched tip when nothing was merged), so the proof selects with the integration branch's code and measures only the
    branch's own tests. A branch that already holds the tip, a `--head` call, a change with no changed test and a stacked
    run (its `--run-dir` holds a `stack.json`: it takes in only its blocker's head until the blocker lands,
    ADR-delivery-040) are never merged; a stack record that cannot be read is an `error`. A merge that leaves unmerged
    paths is aborted and is the `error` verdict, before any checkout, with the conflicting `files`, `named` findings that
    restate each as a file that conflicts with `<ref>`, and a reason naming them; a branch checked out in no worktree, a
    merge already in progress there, a failed fetch and a merge that fails with no unmerged path (its merge state
-   aborted) are each an `error` (issue 2262). The fetch is run once more after a pause when it lost a race for the
+   aborted), or whose abort fails (the merge is then still in progress), are each an `error` (issue 2262). The fetch is run once more after a pause when it lost a race for the
    tracking ref to another fetch of the repository or when the network failed it; a fetch that fails again is the `error`.
 3. The work is in one detached throwaway checkout of the head, `<run-dir>/fail-proof/checkout-<head>`,
    made with `git worktree add`, so the proof's runs never touch the project's own worktree: only item 2's sync writes
@@ -59,7 +60,8 @@ step reported is model text, which never rides this command's line.
    read as a proof. A row marked `"ran": false` in either run is no error and no verdict: it is unmeasured, never
    passing and never failing with the change, left out of `tests`, `passing` and every stop, listed in the result's
    `unmeasured` (written only when not empty) and named by `reason` (`no test ran in <names>`); a proof whose every row
-   ran no test is `unmeasured` (issue 2262). A results
+   ran no test is `unmeasured` (issue 2262); the `error` of a test that fails with the change still lists such rows in
+   `unmeasured`. A results
    file is read and cleared only where no symbolic link lies on its path.
 6. `--documents` is the answer of the implementer's `prove-answer` step (the engine's `documents` input): a JSON list of
    `{"test", "behaviour"}`, each naming a test that passes without the change and the existing behaviour it covers.
@@ -103,7 +105,10 @@ NO_TEST_RAN = "no test ran in"
 
 
 class ProofError(Exception):
-    """A step that could not give a proof; its message is the reason."""
+    """A step that could not give a proof; its message is the reason. `unmeasured` names the rows of the run that ran no
+    test, kept in the error result beside the genuine failure."""
+
+    unmeasured: list[str] = []
 
 
 class NoTestsSelected(ProofError):
@@ -171,6 +176,20 @@ def fetch_integration(root: Path, integration_branch: str) -> None:
         raise ProofError(f"git fetch: {done.stderr.strip() or done.returncode}")
 
 
+def ignored_at_added_paths(worktree: Path, tip: str) -> list[str]:
+    """The ignored local files of `worktree` at a path `tip` adds since the merge base: the merge (whose strategy
+    overwrites an ignored file whatever `--no-overwrite-ignore` says) would destroy them."""
+    base = git(worktree, "merge-base", "HEAD", tip).stdout.strip()
+    added = [name for name in git(worktree, "--literal-pathspecs", "diff", "--name-only", "--no-renames",
+                                  "--diff-filter=A", "-z", base, tip).stdout.split("\0") if name]
+    found: list[str] = []
+    for start in range(0, len(added), CHUNK):
+        listed = git(worktree, "--literal-pathspecs", "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+                     "--", *added[start:start + CHUNK]).stdout
+        found.extend(name for name in listed.split("\0") if name)
+    return found
+
+
 def sync_branch(root: Path, branch: str, integration_branch: str) -> str | None:
     """Merge the integration branch into `branch` where it is checked out when its tip is not already in `branch`: the
     new head, or None when nothing was merged. A merge that leaves unmerged paths is aborted and is a `SyncConflict`."""
@@ -190,13 +209,24 @@ def sync_branch(root: Path, branch: str, integration_branch: str) -> str | None:
         raise ProofError(f"the branch {branch} is behind {ref} and is checked out in no worktree to merge it in")
     if git(worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
         raise ProofError(f"a merge is already in progress in {worktree}: conclude or abort it first")
-    merged = git(worktree, "merge", "--no-ff", "-m", f"Merge {ref} into {branch}", tip, check=False)
+    overwritten = ignored_at_added_paths(worktree, tip)
+    if overwritten:
+        raise ProofError(f"merging {ref} into {branch} would overwrite the ignored local file "
+                         f"{', '.join(overwritten)} in {worktree}: move it away first")
+    # `--commit` so a `branch.<name>.mergeOptions` of `--no-commit` cannot leave the tip unchanged.
+    merged = git(worktree, "merge", "--no-ff", "--commit", "-m", f"Merge {ref} into {branch}", tip, check=False)
     if merged.returncode == 0:
-        return local_tip(root, branch)
+        head = local_tip(root, branch)
+        if git(root, "merge-base", "--is-ancestor", tip, head, check=False).returncode != 0:
+            raise ProofError(f"git merge of {ref} into {branch} left the branch without {ref}'s tip")
+        return head
     unmerged = git(worktree, "diff", "--name-only", "-z", "--diff-filter=U", check=False).stdout
     files = [name for name in unmerged.split("\0") if name]
     if git(worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
-        git(worktree, "merge", "--abort", check=False)
+        aborted = git(worktree, "merge", "--abort", check=False)
+        if aborted.returncode != 0:
+            raise ProofError(f"git merge --abort failed in {worktree}, so its merge of {ref} is still in progress: "
+                             f"abort it first ({aborted.stderr.strip() or aborted.returncode})")
     if files:
         raise SyncConflict(f"the branch {branch} conflicts with {ref} in {', '.join(files)}: merge {ref} into it in "
                            f"{worktree}, resolve those files, commit and continue", files, ref)
@@ -385,8 +415,8 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         except stacked_branch.StackError as error:
             raise ProofError(str(error)) from None
         synced = None if stacked is not None else sync_branch(root, keep_for, integration_branch)
-        if synced is not None:
-            head = synced
+        if stacked is None:  # the fetch may have moved the integration tip even where nothing was merged
+            head = synced or head
             base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
             changed = changed_paths(root, base, head)
             is_test = {path: resolve_project.any_path_matches([path], declared["paths"])
@@ -410,7 +440,11 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
             return unmeasured(f"{NO_CHANGED_TEST} case: the run selected none of {', '.join(test_paths)}")
         failing = sorted(name for name, row in with_change.items() if row["ran"] and not row["passed"])
         if failing:
-            raise ProofError(f"{', '.join(failing)} does not pass with the change")
+            idle = sorted(name for name, row in with_change.items() if not row["ran"])
+            reason = f"{', '.join(failing)} does not pass with the change"
+            error = ProofError(f"{reason}; {NO_TEST_RAN} {', '.join(idle)}" if idle else reason)
+            error.unmeasured = idle
+            raise error
         # The run without the change starts from a clean checkout: what the first run built or edited must not reach it.
         remove_checkout(root, checkout)
         add_checkout(root, checkout, head)
@@ -496,7 +530,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except ProofError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
-                                   "tests": [], "passing": []})
+                                   "tests": [], "passing": [],
+                                   **({"unmeasured": error.unmeasured} if error.unmeasured else {})})
         return 1
     resolve_project.emit_json(result)
     return 0

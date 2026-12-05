@@ -92,6 +92,23 @@ class SuiteRunnerResultsTests(unittest.TestCase):
         again = json.loads((self.directory / "out" / "results.json").read_text(encoding="utf-8"))
         self.assertEqual([row["name"] for row in again["tests"]], ["good.py"])
 
+    def test_a_case_whose_class_fixture_skips_is_recorded_as_not_run_never_as_passing(self):
+        (self.directory / "skipped.py").write_text(
+            "import unittest\n\n\nclass Skipped(unittest.TestCase):\n"
+            "    @classmethod\n    def setUpClass(cls):\n        raise unittest.SkipTest('no fixture')\n\n"
+            "    def test_one(self):\n        pass\n", encoding="utf-8")
+        for jobs in ("1", "2"):
+            with self.subTest(jobs=jobs):
+                self.run_runner("--jobs", jobs, "--results", "out/results.json", "skipped.py::Skipped", "good.py")
+                form = json.loads((self.directory / "out" / "results.json").read_text(encoding="utf-8"))
+                rows = {row["name"]: row for row in form["tests"]}
+                self.assertEqual(rows["skipped.py::Skipped"]["ran"], False)
+                self.assertEqual(rows["skipped.py::Skipped"]["passed"], False)
+                self.assertNotIn("ran", rows["good.py"])
+        # Outside a measured run the same case still passes, as unittest has it.
+        plain = self.run_runner("--jobs", "1", "skipped.py::Skipped")
+        self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
+
     def test_proof_base_runs_each_case_of_the_named_paths_as_a_member_of_its_own(self):
         environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         for argv in (["init", "-q"], ["add", "good.py", "bad.py"],

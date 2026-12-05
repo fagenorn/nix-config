@@ -413,6 +413,17 @@ class SuitePartTest(unittest.TestCase):
         lines = [line for line in failed.stderr.splitlines() if line.strip()]
         self.assertEqual(lines[-1], "suite-part: failed classes part_finished")
 
+    def test_a_class_whose_fixture_skips_runs_no_test_and_exits_5_only_when_the_runner_asks_for_a_measured_run(self):
+        (self.work / "test_skip.py").write_text(
+            "import unittest\n\n\nclass Skipped(unittest.TestCase):\n"
+            "    @classmethod\n    def setUpClass(cls):\n        raise unittest.SkipTest('no fixture')\n\n"
+            "    def test_one(self):\n        pass\n")
+        rows = (({}, 0), ({"SUITE_PART_MEASURED": ""}, 0), ({"SUITE_PART_MEASURED": "1"}, 5))
+        for extra, expected in rows:
+            with self.subTest(extra=extra):
+                done = self.part("test_skip.py", "--only", "Skipped", extra=extra)
+                self.assertEqual(done.returncode, expected, done.stderr)
+
     def test_usage_errors_exit_2_before_any_test_runs(self):
         (self.work / "run.sh").write_text("true\n")
         rows = (

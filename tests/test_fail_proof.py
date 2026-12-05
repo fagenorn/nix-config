@@ -44,6 +44,7 @@ for file in "$@"; do
     tests/art.sh) if [ "$had" = 0 ]; then passed=true; else passed=false; fi ;;
     *) passed=true ;;
   esac
+  case " $FAIL " in *" $file "*) passed=false ;; esac
   suffix=''
   case " $NO_RUN " in
     *" $file "*) if [ -f src/feature.txt ]; then passed=false; else passed=true; fi; suffix=', "ran": false' ;;
@@ -65,7 +66,7 @@ def git(root, *args):
 
 
 def snapshot(root, tests, adapter="adapter.sh"):
-    commands = {"prove": {"argv": ["sh", adapter], "cwd": str(root), "env": ["PROOF_LOG", "NO_RUN"]},
+    commands = {"prove": {"argv": ["sh", adapter], "cwd": str(root), "env": ["PROOF_LOG", "NO_RUN", "FAIL"]},
                 "form": {"argv": ["sh", "-c", "cat out/results.json"], "cwd": str(root), "env": []}}
     return {"project": {"root": str(root), "id": "example/fixture"},
             "bindings": {"commands": commands, "workflow": {"tests": tests} if tests else {}}}
@@ -110,11 +111,11 @@ class ProveTest(unittest.TestCase):
         git(self.root, "checkout", "-q", "issue")
         return tip
 
-    def prove(self, tests, expect=0, documents=None, which=None, no_run=""):
+    def prove(self, tests, expect=0, documents=None, which=None, no_run="", fail=""):
         out = io.StringIO()
         with mock.patch.object(fail_proof.resolve_project, "resolve",
                                return_value=snapshot(self.root, tests)), \
-                mock.patch.dict(os.environ, {"PROOF_LOG": str(self.log), "NO_RUN": no_run, **GIT_ENV}), \
+                mock.patch.dict(os.environ, {"PROOF_LOG": str(self.log), "NO_RUN": no_run, "FAIL": fail, **GIT_ENV}), \
                 contextlib.redirect_stdout(out):
             code = fail_proof.main(["prove", "--repo-root", str(self.root),
                                     "--integration-branch", "main",
@@ -187,6 +188,13 @@ class ProveTest(unittest.TestCase):
         self.assertEqual(result["unmeasured"], ["tests/dep.sh", "tests/indep.sh"])
         self.assertEqual(result["reason"], "no test ran in tests/dep.sh, tests/indep.sh")
         self.assertFalse(kept.exists())
+
+    def test_a_first_run_that_fails_a_test_and_has_a_row_that_ran_no_test_names_both_in_the_error(self):
+        result = self.prove(self.declared(), expect=1, no_run="tests/indep.sh", fail="tests/dep.sh")
+        self.assertEqual((result["verdict"], result["measured"], result["tests"]), ("error", False, []))
+        self.assertIn("tests/dep.sh does not pass with the change", result["reason"])
+        self.assertIn("no test ran in tests/indep.sh", result["reason"])
+        self.assertEqual(result["unmeasured"], ["tests/indep.sh"])
 
     def test_a_proof_whose_rows_all_ran_carries_no_unmeasured_member(self):
         result = self.prove(self.declared())
@@ -296,6 +304,64 @@ class ProveTest(unittest.TestCase):
         kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
             / "agent-fail-proof" / "issue.json"
         self.assertFalse(kept.exists())
+
+    def test_a_merge_option_that_asks_for_no_commit_still_ends_in_a_merge_commit_that_is_proved(self):
+        main_tip = self.move_main("tests/main.sh", "main\n")
+        git(self.root, "config", "branch.issue.mergeOptions", "--no-commit")
+        self.prove(self.declared(), which=["--branch", "issue"])
+        new_head = git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(git(self.root, "rev-list", "--parents", "-n", "1", "HEAD"),
+                         f"{new_head} {self.head} {main_tip}")
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(),
+                         [f"{main_tip} tests/dep.sh tests/indep.sh"] * 2)
+
+    def test_an_ignored_local_file_at_a_path_the_integration_branch_starts_tracking_is_kept(self):
+        (self.root / ".git" / "info" / "exclude").write_text("src/kept.txt\n", encoding="utf-8")
+        git(self.root, "checkout", "-q", "main")
+        self.write("src/kept.txt", "tracked on main\n")
+        self.write("tests/main.sh", "main\n")
+        git(self.root, "add", "-f", "src/kept.txt", "tests/main.sh")
+        git(self.root, "commit", "-q", "-m", "main")
+        git(self.root, "checkout", "-q", "issue")
+        self.write("src/kept.txt", "local only\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("src/kept.txt", result["reason"])
+        self.assertEqual((self.root / "src" / "kept.txt").read_text(encoding="utf-8"), "local only\n")
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+
+    def test_a_fetch_that_advances_a_stale_tracking_ref_to_a_commit_the_branch_holds_reselects_the_tests(self):
+        main_tip = self.move_main("tests/main.sh", "main\n")
+        git(self.root, "merge", "-q", "--no-ff", "-m", "take main", "main")
+        origin = self.root.parent / "origin.git"
+        git(self.root.parent, "init", "-q", "--bare", "-b", "main", str(origin))
+        git(self.root, "remote", "add", "origin", str(origin))
+        git(self.root, "push", "-q", "origin", "main")
+        git(self.root, "update-ref", "refs/remotes/origin/main", self.tip)
+        mock_pause = mock.patch.object(fail_proof.time, "sleep")
+        with mock_pause:
+            result = self.prove(self.declared(), which=["--branch", "issue"])
+        self.assertEqual(sorted(row["name"] for row in result["tests"]), ["tests/dep.sh", "tests/indep.sh"])
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(),
+                         [f"{main_tip} tests/dep.sh tests/indep.sh"] * 2)
+
+    def test_a_merge_abort_that_fails_after_a_conflict_is_an_error_saying_the_merge_is_still_in_progress(self):
+        self.move_main("src/lib.txt", "main\n")
+        real = fail_proof.git
+
+        def refusing(root, *args, check=True):
+            if args[:2] == ("merge", "--abort"):
+                return subprocess.CompletedProcess(args, 128, "", "boom")
+            return real(root, *args, check=check)
+
+        with mock.patch.object(fail_proof, "git", refusing):
+            result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertNotIn("files", result)
+        self.assertIn("still in progress", result["reason"])
+        self.assertTrue((self.root / ".git" / "MERGE_HEAD").exists())
 
     def test_a_branch_already_up_to_date_is_proved_with_no_merge_commit(self):
         count = git(self.root, "rev-list", "--count", "HEAD")
