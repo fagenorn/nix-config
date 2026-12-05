@@ -265,7 +265,7 @@ public static class ForgeIssueArguments
     }
 
     /// <summary>Python's UnicodeDecodeError text for the first malformed byte, or null for UTF-8 bytes.</summary>
-    private static string? Undecodable(byte[] bytes)
+    internal static string? Undecodable(byte[] bytes)
     {
         for (var i = 0; i < bytes.Length;)
         {
@@ -285,7 +285,7 @@ public static class ForgeIssueArguments
 
     /// <summary>The path as Python's <c>Path</c> spells it in an OSError: no empty or <c>.</c> segments, an empty
     /// path is <c>.</c>.</summary>
-    private static string PosixText(string path)
+    internal static string PosixText(string path)
     {
         var rooted = path.StartsWith('/');
         var lead = path.StartsWith("//", StringComparison.Ordinal) && !path.StartsWith("///", StringComparison.Ordinal) ? "//" : rooted ? "/" : "";
