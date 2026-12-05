@@ -64,8 +64,9 @@ the selection is the rules above. `--build-when` without `--build-command` is a 
 
 Online-only members: `--online-only GLOB` (`fnmatch`, repeatable) names suite members that `test-touched` leaves to
 the full suite (`just test`, CI's `Agent Workflow Tests`): a member it matches is dropped from every selection, a
-full one, a retry's and one changed under its own name included, and `rules` gains `online_only`, the globs, only when the flag is
-given, which `compare` replays.
+full one, a retry's and one changed under its own name included. `rules` does not carry the globs: `compare` keeps
+an online-only member in what each side picks, because the landing freshness decision needs the combination of a
+branch and a moved base that meet only in that member to be seen as overlapping (CI runs it).
 
 Environment member: `--env-from MEMBER=CMD` names a test file that needs variables only a
 build gives it. When MEMBER is selected, the build command runs first (unless a full
@@ -635,13 +636,11 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
         chosen = selection(changed, members, merged, source_roots=roots,
                            pairs=rules["pairs"], covers=rules["covers"],
                            cover_table=rules.get("cover_table"), build_globs=rules["build_when"],
-                           online_only=rules.get("online_only", ()),
                            judges=judges(new_files, members, listed, nightly))
         tip_chosen = selection(changed, own_members, lambda path: own.get(path, ""),
                                source_roots=roots, pairs=rules["pairs"],
                                covers=rules["covers"], cover_table=rules.get("cover_table"),
                                build_globs=rules["build_when"],
-                               online_only=rules.get("online_only", ()),
                                judges=judges(new_files, own_members, listed, nightly))
         chosen = {**chosen, "selected": [*chosen["selected"],
                                          *(m for m in tip_chosen["selected"] if m not in chosen["selected"])]}
@@ -894,8 +893,6 @@ def main(argv: Sequence[str] | None = None, *,
             rules["cover_table"] = cover_table
         if listed_judges is not None:
             rules["new_test_judges"] = listed_judges
-        if args.online_only:
-            rules["online_only"] = args.online_only
         held = {} if added is None else {"members": added}
         document = json.dumps({"base": base, **chosen, **held, "rules": rules}, sort_keys=True,
                               separators=(",", ":")) + "\n"

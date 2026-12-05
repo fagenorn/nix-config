@@ -1131,6 +1131,14 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(selected["moved"]["changed"], ["notes.txt", "tests/test_alpha.py"])
         self.assertEqual(selected["overlap"], ["tests/test_alpha.py"])
 
+    def test_an_online_only_member_both_sides_pick_still_overlaps_because_landing_runs_it_in_ci(self):
+        self.main_moves("tests/test_beta.py", "import json\nPATH = 'notes.txt'\n")
+        self.write("notes.txt", "branch\n")
+        self.commit("branch changes the file the member reads")
+        self.assertEqual(compare(self.root, "main", self.RULES)["overlap"], ["tests/test_beta.py"])
+        rules = {**self.RULES, "online_only": ["tests/test_beta.py"]}
+        self.assertEqual(compare(self.root, "main", rules)["overlap"], ["tests/test_beta.py"])
+
     def test_compare_replays_the_cover_table_the_rules_carry_and_an_older_record_without_one_selects_as_before(self):
         self.main_moves("notes.txt", "two\n")
         table = {"steps": {}, "catch_all": {"sources": ["notes.txt"], "members": ["tests/test_beta.py"]}}
