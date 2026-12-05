@@ -66,10 +66,16 @@ def reap(pid: int) -> None:
 
 
 def reap_from(pidfile: Path) -> None:
+    """Reap every pid the file names: one pid or several, whitespace apart; a missing or half-written file reaps none."""
     try:
-        reap(int(pidfile.read_text()))
-    except (FileNotFoundError, ValueError):
-        pass
+        words = pidfile.read_text().split()
+    except FileNotFoundError:
+        return
+    for word in words:
+        try:
+            reap(int(word))
+        except ValueError:
+            pass
 
 
 class StopRequestTest(unittest.TestCase):
@@ -492,12 +498,27 @@ class FailedFirstReadTest(unittest.TestCase):
             self.addCleanup(reap, root.pid)
             until(self, lambda: pid_in(pidfile), 10)
             root_pid, child_pid = (int(word) for word in pidfile.read_text().split())
+            self.addCleanup(reap, child_pid)  # the pidfile is gone when cleanups run; a surviving child must still end
+            self.addCleanup(reap, root_pid)
             with mock.patch.object(engine_stop, "_walk", side_effect=walk):
                 ended = engine_stop.end_tree(root_pid)
             self.assertGreaterEqual(len(reads), 2)
             self.assertLessEqual({root_pid, child_pid}, set(ended))
             root.wait(10)
             gone(self, child_pid)
+
+    def test_a_root_whose_every_read_fails_is_still_ended_after_the_retries(self):
+        root = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                start_new_session=True, stdin=subprocess.DEVNULL)
+        self.addCleanup(root.wait)
+        self.addCleanup(reap, root.pid)
+        started = time.monotonic()
+        with mock.patch.object(engine_stop, "_walk", return_value=None):
+            ended = engine_stop.end_tree(root.pid)
+        elapsed = time.monotonic() - started
+        self.assertEqual(ended, (root.pid,))
+        self.assertLess(root.wait(10), 0)
+        self.assertLess(elapsed, engine_stop.END_SECONDS + engine_stop.WAIT_SLACK_SECONDS)
 
 
 class UnreadTableTest(unittest.TestCase):

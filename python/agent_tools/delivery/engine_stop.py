@@ -33,8 +33,8 @@ ended. Each gets SIGTERM and then SIGCONT, so a frozen process runs its handler.
 seconds: `GRACE_POLLS` polls `POLL_SECONDS` apart, each walking the table again from every pid already known and
 adding any new one (a child reparented to init, one forked during the grace), which gets the same two signals. A walk
 that times out or fails is a poll that found nothing new, except before the first signals: a root whose first
-`DISCOVERY_RETRIES` walks all fail is kept frozen and walked again (each retry a poll counted in the grace), so a root that dies
-on SIGTERM cannot leave a child nobody has named. A first walk that finds nothing alive (a root already
+`DISCOVERY_RETRIES` walks all fail is kept frozen and walked again (each retry a poll counted in the grace), so a
+root that dies on SIGTERM cannot leave a child nobody has named. A first walk that finds nothing alive (a root already
 reaped with no group member left) returns at once with no pid. The grace ends early once no known pid is alive. Every
 survivor of a last walk then gets SIGKILL. `END_SECONDS` is the worst case of one call (every walk at its bound, every
 poll slept); `end_tree` never reads it as a deadline, it is for callers that budget wall time. `end_group` is the
@@ -49,8 +49,9 @@ signals and the grace are those described above. A failure inside the poller SIG
 hand and wakes every waiter. `end_tree(root)` is `end_trees([root])[root]`, so every caller shares the poller. The
 poller holds at most `MAX_ROOTS` roots; a root offered past that gets `killpg` SIGKILL to its group and SIGKILL to
 itself at once and returns just itself, with no walk, no wait and no thread, so a pile-up is bounded and a descendant
-of that root in a session of its own is missed. A root already in hand is shared, not added twice. A root that is not a positive `int` (0, a negative pid and a bool
-mean a group or a broadcast to `kill`) is never signalled and returns no pid.
+of that root in a session of its own is missed. A root already in hand is shared, not added twice. A root that is not
+a positive `int` (0, a negative pid and a bool mean a group or a broadcast to `kill`) is never signalled and returns
+no pid.
 
 The group is always signalled by its id as well, whether or not the table was read: `killpg(root)` with SIGTERM and
 SIGCONT beside the first per-pid signals and with SIGKILL beside the last (and when the first walk finds nothing), a
@@ -283,7 +284,8 @@ def _send_group(root: int, signum: int) -> None:
 
 
 class _Root:
-    """One root in the poller's hand: the pids it knows, how many walks it has had and the event its waiter sleeps on."""
+    """One root in the poller's hand: the pids it knows, how many walks it has had, whether it has been signalled
+    and the event its waiter sleeps on."""
 
     def __init__(self, root: int) -> None:
         self.root = root
