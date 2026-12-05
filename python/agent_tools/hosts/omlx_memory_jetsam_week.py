@@ -5,17 +5,19 @@ each line of the memory watcher's `DIR/memory-peaks.jsonl` (default `~/.omlx/mem
 one JSON line. It exits 0 met, 1 not met, 75 not yet, 2 (stderr, nothing on stdout) when a line is
 not a JSON object with a text `day` and a number `jetsam_exits`.
 
-A full day is a peaks line whose `day` is later than `--since`; the `--since` day itself is never
-judged, and a missing peaks file has no full day. A full day with `jetsam_exits > 0` is not met
-and names the earliest such day (`{"verdict": "not_met", "day", "jetsam_exits"}`), even before 7
-days have passed. Otherwise 7 full days is met (`{"verdict": "met", "full_days": n}`) and fewer
-is `{"verdict": "not_yet", "full_days": n}`. The check posts no command and no owner text.
+The week is the 7 distinct dates after `--since`; the `--since` day itself is never judged, a day
+later than the 7th is never judged, and a missing peaks file has no full day. A date is full when a
+peaks line names it; several lines for one date count once, the most `jetsam_exits` of them. A full
+date with `jetsam_exits > 0` is not met and names the earliest such date (`{"verdict": "not_met",
+"day", "jetsam_exits"}`), even before all 7 dates are in. Otherwise all 7 dates full is met
+(`{"verdict": "met", "full_days": 7}`) and fewer is `{"verdict": "not_yet", "full_days": n}`. The
+check posts no command and no owner text.
 """
 
 import argparse
 import json
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 PEAKS_NAME = "memory-peaks.jsonl"
@@ -27,14 +29,19 @@ UNREADABLE = 2
 
 
 def decide_week(since: str, lines: list[dict]) -> tuple[int, dict]:
-    """The exit code and the JSON answer for the peaks `lines` after the `since` day."""
-    days = sorted((line for line in lines if line["day"] > since), key=lambda line: line["day"])
-    for line in days:
-        if line["jetsam_exits"] > 0:
-            return NOT_MET, {"verdict": "not_met", "day": line["day"], "jetsam_exits": line["jetsam_exits"]}
-    if len(days) >= FULL_DAYS:
-        return MET, {"verdict": "met", "full_days": len(days)}
-    return NOT_YET, {"verdict": "not_yet", "full_days": len(days)}
+    """The exit code and the JSON answer for the peaks `lines` of the 7 dates after the `since` day."""
+    first = date.fromisoformat(since)
+    week = {(first + timedelta(days=offset)).isoformat() for offset in range(1, FULL_DAYS + 1)}
+    exits: dict[str, int] = {}
+    for line in lines:
+        if line["day"] in week:
+            exits[line["day"]] = max(exits.get(line["day"], 0), line["jetsam_exits"])
+    for day in sorted(exits):
+        if exits[day] > 0:
+            return NOT_MET, {"verdict": "not_met", "day": day, "jetsam_exits": exits[day]}
+    if len(exits) == FULL_DAYS:
+        return MET, {"verdict": "met", "full_days": FULL_DAYS}
+    return NOT_YET, {"verdict": "not_yet", "full_days": len(exits)}
 
 
 def _read_peaks(directory: Path) -> list[dict]:

@@ -63,6 +63,24 @@ class JetsamWeekTest(unittest.TestCase):
         early_bad = self.run_lines(days(3, {"2026-12-07": 2}))
         self.assertEqual(early_bad.returncode, 1, early_bad.stderr)
 
+    def test_only_the_seven_distinct_dates_after_since_are_judged(self):
+        week = days(7)
+        duplicate = self.run_lines(days(6) + [days(6)[-1]])
+        self.assertEqual(duplicate.returncode, 75, duplicate.stderr)
+        self.assertEqual(json.loads(duplicate.stdout), {"verdict": "not_yet", "full_days": 6})
+
+        later = self.run_lines(days(6) + days(8)[-1:])
+        self.assertEqual(later.returncode, 75, later.stderr)
+        self.assertEqual(json.loads(later.stdout), {"verdict": "not_yet", "full_days": 6})
+
+        after = self.run_lines(days(8, {"2026-12-13": 1}))
+        self.assertEqual(after.returncode, 0, after.stderr)
+        self.assertEqual(json.loads(after.stdout), {"verdict": "met", "full_days": 7})
+
+        twice = self.run_lines(week + [{"day": "2026-12-08", "jetsam_exits": 2, "samples": 1}])
+        self.assertEqual(twice.returncode, 1, twice.stderr)
+        self.assertEqual(json.loads(twice.stdout), {"verdict": "not_met", "day": "2026-12-08", "jetsam_exits": 2})
+
     def test_a_line_that_is_not_a_json_object_is_unreadable(self):
         result = self.run_check('{"day": "2026-12-06", "jetsam_exits": 0}\n[1]\n')
         self.assertEqual(result.returncode, 2)
