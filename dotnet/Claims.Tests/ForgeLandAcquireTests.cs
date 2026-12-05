@@ -20,22 +20,15 @@ public sealed class ForgeLandAcquireTests
     // The forge's clock, in seconds, when the test begins: 2026-11-06T10:00:00Z.
     private const long Epoch = 1793959200;
 
-    /// <summary>Runs <c>land &lt;action&gt;</c> over <paramref name="gh"/>, every sleep recorded in <paramref name="slept"/> and none taken.</summary>
-    private static async Task<(int Exit, JsonObject Out)> Run(IGh gh, List<TimeSpan> slept, string action, string sha, CancellationToken cancellationToken)
+    /// <summary>Runs <c>land &lt;action&gt;</c> over <paramref name="gh"/>, every sleep recorded by <paramref name="clock"/> and none taken.</summary>
+    private static async Task<(int Exit, JsonObject Out)> Run(IGh gh, FakeLandClock clock, string action, string sha, CancellationToken cancellationToken)
     {
         var forge = new Forge(gh, NullLogger<Forge>.Instance);
         var command = new ForgeClaimCommand(
             new ForgeClaim(forge, new ClaimHost(_ => null)),
             NullLogger<ForgeClaimCommand>.Instance,
-            (span, _) =>
-            {
-                lock (slept)
-                {
-                    slept.Add(span);
-                }
-
-                return Task.CompletedTask;
-            });
+            (_, _) => Task.CompletedTask, // the command's transient-retry backoff, none taken
+            land: new ForgeLand(forge, clock));
         var output = new StringWriter();
         var exit = await command.RunAsync(["land", action, "--repo", Slug, "--branch", Branch, "--sha", sha], output, cancellationToken);
         var lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -43,7 +36,7 @@ public sealed class ForgeLandAcquireTests
     }
 
     private static Task<(int Exit, JsonObject Out)> Run(ForgeLandWorld world, string sha, CancellationToken cancellationToken) =>
-        Run(world.Refs, [], "acquire", sha, cancellationToken);
+        Run(world.Refs, new FakeLandClock(), "acquire", sha, cancellationToken);
 
     private static string Verdict(JsonObject answer) => answer["verdict"]!.GetValue<string>();
 
@@ -254,7 +247,7 @@ public sealed class ForgeLandAcquireTests
             return IsSwap(argv) ? Lied() : answer;
         });
 
-        var (exit, answer) = await Run(lyingToTheCaller, [], "acquire", A, Token);
+        var (exit, answer) = await Run(lyingToTheCaller, new FakeLandClock(), "acquire", A, Token);
 
         Assert.Equal((0, "acquired", "closed", A), (exit, Verdict(answer), answer["took_over"]!.GetValue<string>(), answer["lock_sha"]!.GetValue<string>()));
         Assert.Equal(new Dictionary<string, string> { [Ref] = A }, applied.Refs.Refs());
@@ -275,12 +268,12 @@ public sealed class ForgeLandAcquireTests
             await Steal(raced, argv, A, C);
             return Lied();
         });
-        var slept = new List<TimeSpan>();
+        var clock = new FakeLandClock();
 
-        var (lostExit, lost) = await Run(lyingThenTaken, slept, "acquire", A, Token);
+        var (lostExit, lost) = await Run(lyingThenTaken, clock, "acquire", A, Token);
 
         Assert.Equal((3, "lost_to", C, 13), (lostExit, Verdict(lost), lost["lock_sha"]!.GetValue<string>(), lost["pr"]!.GetValue<int>()));
-        Assert.Empty(slept);
+        Assert.Empty(clock.Slept);
         Assert.Equal(new Dictionary<string, string> { [Ref] = C }, raced.Refs.Refs());
     }
 
@@ -290,14 +283,14 @@ public sealed class ForgeLandAcquireTests
         var world = new ForgeLandWorld(B);
         world.Pulls(A, LandPull(11, sha: A));
         world.Pulls(B, LandPull(11, sha: A));
-        var slept = new List<TimeSpan>();
+        var clock = new FakeLandClock();
 
-        var (exit, answer) = await Run(StaleAfterSwap(world, B, 2), slept, "acquire", A, Token);
+        var (exit, answer) = await Run(StaleAfterSwap(world, B, 2), clock, "acquire", A, Token);
 
         Assert.Equal((0, "moved", A), (exit, Verdict(answer), answer["lock_sha"]!.GetValue<string>()));
         Assert.Equal(new Dictionary<string, string> { [Ref] = A }, world.Refs.Refs());
         Assert.Single(Swaps(world));
-        Assert.Equal(new[] { Delay, Delay }, slept);
+        Assert.Equal(new[] { Delay, Delay }, clock.Slept);
     }
 
     [Fact]
@@ -306,12 +299,12 @@ public sealed class ForgeLandAcquireTests
         var world = new ForgeLandWorld(B);
         world.Pulls(A, LandPull(11, sha: A));
         world.Pulls(B, LandPull(11, sha: A));
-        var slept = new List<TimeSpan>();
+        var clock = new FakeLandClock();
 
-        var (exit, answer) = await Run(StaleAfterSwap(world, B, 20), slept, "acquire", A, Token);
+        var (exit, answer) = await Run(StaleAfterSwap(world, B, 20), clock, "acquire", A, Token);
 
         Assert.Equal((3, "lost_to", B), (exit, Verdict(answer), answer["lock_sha"]!.GetValue<string>()));
-        Assert.Equal(ForgeLand.ReadbackRetries, slept.Count);
+        Assert.Equal(ForgeLand.ReadbackRetries, clock.Slept.Count);
     }
 
     [Fact]
@@ -331,12 +324,12 @@ public sealed class ForgeLandAcquireTests
 
             return reply;
         });
-        var slept = new List<TimeSpan>();
+        var clock = new FakeLandClock();
 
-        var (exit, answer) = await Run(racing, slept, "acquire", A, Token);
+        var (exit, answer) = await Run(racing, clock, "acquire", A, Token);
 
         Assert.Equal((3, "lost_to", C), (exit, Verdict(answer), answer["lock_sha"]!.GetValue<string>()));
-        Assert.Empty(slept);
+        Assert.Empty(clock.Slept);
     }
 
     [Fact]
@@ -348,7 +341,7 @@ public sealed class ForgeLandAcquireTests
             world.Pulls(A, LandPull(11, sha: A));
             world.Pulls(B, ClosedHolder(12, B));
 
-            var (exit, answer) = await Run(new Tap(world.Refs, (argv, next) => IsSwap(argv) ? Task.FromResult(failure) : next()), [], "acquire", A, Token);
+            var (exit, answer) = await Run(new Tap(world.Refs, (argv, next) => IsSwap(argv) ? Task.FromResult(failure) : next()), new FakeLandClock(), "acquire", A, Token);
 
             Assert.Equal((1, "error", code), (exit, Verdict(answer), answer["error"]!.GetValue<string>()));
             Assert.Equal(new Dictionary<string, string> { [Ref] = B }, world.Refs.Refs());
@@ -370,7 +363,7 @@ public sealed class ForgeLandAcquireTests
             world.Pulls(A, LandPull(11, sha: A));
             world.Pulls(B, ClosedHolder(12, B));
 
-            var (exit, answer) = await Run(new Tap(world.Refs, (argv, next) => IsSwap(argv) ? Task.FromResult(failure) : next()), [], "acquire", A, Token);
+            var (exit, answer) = await Run(new Tap(world.Refs, (argv, next) => IsSwap(argv) ? Task.FromResult(failure) : next()), new FakeLandClock(), "acquire", A, Token);
 
             Assert.Equal((1, code, transient), (exit, answer["error"]!.GetValue<string>(), answer["transient"]!.GetValue<bool>()));
             Assert.Equal(new Dictionary<string, string> { [Ref] = B }, world.Refs.Refs());
@@ -415,7 +408,7 @@ public sealed class ForgeLandAcquireTests
             return await next();
         });
 
-        var results = await Task.WhenAll(Run(gh, [], "acquire", A, Token), Run(gh, [], "acquire", B, Token));
+        var results = await Task.WhenAll(Run(gh, new FakeLandClock(), "acquire", A, Token), Run(gh, new FakeLandClock(), "acquire", B, Token));
 
         Assert.Equal(2, arrived);
         Assert.Equal(new[] { (0, "acquired"), (3, "held_by") }, results.Select(result => (result.Exit, Verdict(result.Out))).Order());
@@ -448,7 +441,7 @@ public sealed class ForgeLandAcquireTests
             return await next();
         });
 
-        var results = await Task.WhenAll(Run(gh, [], "acquire", A, Token), Run(gh, [], "acquire", B, Token));
+        var results = await Task.WhenAll(Run(gh, new FakeLandClock(), "acquire", A, Token), Run(gh, new FakeLandClock(), "acquire", B, Token));
 
         Assert.Equal(new[] { (0, "acquired"), (3, "lost_to") }, results.Select(result => (result.Exit, Verdict(result.Out))).Order());
         var winner = results.First(result => result.Exit == 0).Out;
@@ -474,7 +467,7 @@ public sealed class ForgeLandAcquireTests
             world.Pulls(B, lockKind == "b" ? LandPull(12, sha: B) : ClosedHolder(12, B));
         }
 
-        var (exit, answer) = await Run(world.Refs, [], action, A, Token);
+        var (exit, answer) = await Run(world.Refs, new FakeLandClock(), action, A, Token);
 
         Assert.Equal((expectedExit, verdict), (exit, Verdict(answer)));
         Assert.DoesNotContain(world.Calls, call => call.Any(part => part.Contains("rate_limit", StringComparison.Ordinal)));
