@@ -152,5 +152,18 @@ class GlobalTests(unittest.TestCase):
         self.assertIsInstance(changed_names(base, base + "NEW = 3\n", ()), str)
 
 
+class ModuleFixtureTests(unittest.TestCase):
+    def test_an_edited_module_fixture_keeps_the_file_whole_and_an_edited_helper_narrows(self):
+        base = ("import unittest\n\n\ndef setUpModule():\n    pass\n\n\ndef tearDownModule():\n    pass\n\n\n"
+                "def helper():\n    return 1\n")
+
+        for fixture in ("setUpModule", "tearDownModule"):
+            with self.subTest(fixture):
+                work = base.replace(f"def {fixture}():\n    pass", f"def {fixture}():\n    return None")
+
+                self.assertEqual(changed_names(base, work, ()), f"the module fixture `{fixture}` is edited")
+        self.assertEqual(changed_names(base, base.replace("return 1", "return 2"), ()), frozenset({"helper"}))
+
+
 if __name__ == "__main__":
     unittest.main()
