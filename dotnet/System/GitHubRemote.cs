@@ -68,7 +68,8 @@ public static class GitHubRemote
     /// <summary>The git dir of the checkout containing <paramref name="start"/>: the first <c>.git</c> found walking upward (a directory, or a <c>gitdir:</c> file).</summary>
     private static string? GitDir(string start)
     {
-        var here = Resolve(Path.GetFullPath(start), 0);
+        // Not Path.GetFullPath: it would collapse a ".." before a symlink before it, which belongs to the link's target.
+        var here = Resolve(Path.IsPathRooted(start) ? start : Path.Combine(Directory.GetCurrentDirectory(), start), 0);
         if (File.Exists(here))
         {
             here = Path.GetDirectoryName(here)!;
@@ -108,7 +109,7 @@ public static class GitHubRemote
             : Path.Combine(gitDir, "config");
     }
 
-    /// <summary>The path with every symlink in it followed (a path that does not exist keeps its tail as written), as Python's <c>Path.resolve</c> does.</summary>
+    /// <summary>The path with every symlink in it followed, and each <c>..</c> taken from the directory the part before it led to (a path that does not exist keeps its tail as written), as Python's <c>Path.resolve</c> does.</summary>
     private static string Resolve(string full, int depth)
     {
         if (depth > 40)
@@ -120,10 +121,22 @@ public static class GitHubRemote
         var current = root;
         foreach (var part in full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
         {
+            if (part == ".")
+            {
+                continue;
+            }
+
+            if (part == "..")
+            {
+                current = Path.GetDirectoryName(current) ?? root;
+                continue;
+            }
+
+            var directory = current;
             current = Path.Combine(current, part);
             if (new FileInfo(current).LinkTarget is { } target)
             {
-                current = Resolve(Path.GetFullPath(target, Path.GetDirectoryName(current)!), depth + 1);
+                current = Resolve(Path.IsPathRooted(target) ? target : Path.Combine(directory, target), depth + 1);
             }
         }
 

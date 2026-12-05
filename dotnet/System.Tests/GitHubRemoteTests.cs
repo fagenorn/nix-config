@@ -50,4 +50,32 @@ public sealed class GitHubRemoteTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void ADotDotAfterASymlinkLeavesTheLinksTarget()
+    {
+        var root = Directory.CreateTempSubdirectory("github-remote-link-").FullName;
+        try
+        {
+            Checkout(Path.Combine(root, "near"), "octo/near");
+            Checkout(Path.Combine(root, "far"), "octo/far");
+            Directory.CreateDirectory(Path.Combine(root, "far", "sub"));
+            // near/link leads into far/sub, so near/link/.. is far, though lexically it is near.
+            File.CreateSymbolicLink(Path.Combine(root, "near", "link"), Path.Combine(root, "far", "sub"));
+
+            Assert.Equal("octo/far", GitHubRemote.CheckoutSlug(Path.Combine(root, "near", "link", "..")));
+            Assert.Equal("octo/far", GitHubRemote.CheckoutSlug(Path.Combine(root, "near", "link")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void Checkout(string path, string slug)
+    {
+        Directory.CreateDirectory(Path.Combine(path, ".git"));
+        File.WriteAllText(Path.Combine(path, ".git", "config"), $"[remote \"origin\"]\n\turl = git@github.com:{slug}.git\n");
+    }
 }
