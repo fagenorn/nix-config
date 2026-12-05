@@ -89,7 +89,7 @@ candidates being the trees of at least the minimum that no smaller tree of an ea
 reach-the-floor sum does not apply, and the protected pids (oMLX and its descendants) are never candidates.
 It ends at most one tree in a sample, and none in a sample that already ended one for the floor or the run
 bound. The kill entry has reason `pressure` and `pressure_bytes`, the figure that triggered it. The time of
-the last pressure kill is kept in the record as `pressure_last_kill_at` and read back by `restore_loop`, so
+the last pressure kill (the time a signal landed, to the microsecond) is kept in the record as `pressure_last_kill_at` and read back by `restore_loop`, so
 the gap holds across a daemon restart, and the line is kept as `pressure_line_bytes` for the watch's alert; a time older than the gap holds nothing back. Without `--pressure-gib`
 there is no pressure trigger.
 
@@ -119,7 +119,7 @@ import struct
 import sys
 import time
 from collections.abc import Callable, Collection
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
@@ -811,7 +811,17 @@ def enforce_once(
         fresh = None
         before = available
         attempted.add(workload.root_pid)
-        signals = end_workload(workload, io, limits.grace_seconds)
+        delivered: list[int] = []
+
+        def deliver(pid: int, sig: int) -> None:
+            io.signal(pid, sig)
+            delivered.append(pid)  # not reached when the process was already gone
+
+        signals = end_workload(workload, replace(io, signal=deliver), limits.grace_seconds)
+        if reason == "pressure" and delivered:
+            # The gap starts when a signal landed: a tree that had already exited holds nothing back.
+            loop.pressure_last_kill_at = io.now()
+            record["pressure_last_kill_at"] = loop.pressure_last_kill_at.isoformat()
         started = io.now().isoformat(timespec="seconds")
         try:
             available = _timed(limits, io, record, out, "available", io.available)
@@ -903,12 +913,12 @@ def enforce_once(
 
 
 def _pressure(io: Io) -> int | None:
-    """Compressor plus the fresh census's unowned bytes (the compressor alone without one); None unread."""
+    """Compressor plus the fresh census's signed unowned bytes (the compressor alone without one); None unread."""
     compressor = io.compressor()
     if compressor is None:
         return None
     unowned = io.census()
-    return compressor + max(unowned or 0, 0)
+    return compressor + (unowned or 0)
 
 
 def _relieve_pressure(
@@ -939,8 +949,6 @@ def _relieve_pressure(
     )
     if chosen is None:
         return True
-    loop.pressure_last_kill_at = now
-    record["pressure_last_kill_at"] = now.isoformat(timespec="seconds")
     return end(chosen, "pressure", again, {"pressure_bytes": pressure})
 
 
@@ -965,7 +973,10 @@ def _read_back(io: Io, pid: int) -> int | str:
 def _prioritize(
     limits: Limits, io: Io, loop: Loop, record: dict, pid: int | None, out: Callable[[str], None]
 ) -> None:
-    """Read oMLX's kernel jetsam priority and raise it to the declared one; a higher value is kept."""
+    """Read oMLX's kernel jetsam priority and raise it to the declared one; a higher value is kept.
+
+    The record's `omlx_kernel_priority` is the value read back after a raise, so a relaunch's brief 40 is
+    not reported once the floor has raised it, and a raise the kernel did not take shows."""
     declared = limits.jetsam_priority
     if pid != loop.priority_pid:
         loop.priority_pid = pid
@@ -981,10 +992,13 @@ def _prioritize(
                 if loop.priority_set:
                     loop.priority_resets += 1
                 loop.priority_set = True
+                after = _read_back(io, pid)
                 out(
                     f"{io.now().isoformat(timespec='seconds')} jetsam_priority pid={pid}"
-                    f" from={current} to={declared} after={_read_back(io, pid)} resets={loop.priority_resets}\n"
+                    f" from={current} to={declared} after={after} resets={loop.priority_resets}\n"
                 )
+                # The record keeps what the kernel holds after the raise, not the value it had before.
+                current = None if after == "unread" else after
             elif current is not None and current > declared and loop.priority_kept_pid != pid:
                 loop.priority_kept_pid = pid
                 out(

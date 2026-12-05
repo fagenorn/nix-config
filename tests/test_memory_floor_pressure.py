@@ -57,8 +57,10 @@ class SampleIo(FakeIo):
         return dataclasses.replace(super().io(), compressor=lambda: self.sample[2], census=lambda: self.sample[3])
 
 
-def replay(window, trees):
+def replay(window, trees, signal=None):
     fake = SampleIo(agent_trees(trees))
+    if signal is not None:
+        fake.signal = signal
     io, record, kills = fake.io(), {}, []
     for sample in window["samples"]:
         fake.set(sample)
@@ -96,6 +98,38 @@ class PressureReplayTest(unittest.TestCase):
             times = [datetime.fromisoformat(e["at"]) for e in kills]
             self.assertTrue(all(b - a >= timedelta(minutes=30) for a, b in zip(times, times[1:])))
             self.assertEqual({sent for _, sent in fake.signals} & {OMLX, OMLX_CHILD}, set())
+
+
+def sample(at, compressor_gib, unowned_gib):
+    return [at, 30 * GIB, int(compressor_gib * GIB), int(unowned_gib * GIB)]
+
+
+class PressureEdgesTest(unittest.TestCase):
+    def test_a_negative_unowned_figure_lowers_the_pressure_it_is_added_to(self):
+        # 116 GiB compressed and -2 GiB unowned sum to 114 GiB, under the 115 GiB line.
+        window = {"samples": [sample("2026-12-01T10:00:00+00:00", 116, -2)]}
+        fake, kills = replay(window, 3)
+        self.assertEqual(kills, [])
+        self.assertEqual(fake.signals, [])
+        over = {"samples": [sample("2026-12-01T10:00:00+00:00", 116, 0)]}
+        self.assertEqual([entry["reason"] for entry in replay(over, 3)[1]], ["pressure"])
+
+    def test_a_tree_gone_before_its_signal_does_not_start_the_gap(self):
+        def gone(pid, sig):
+            raise ProcessLookupError(pid)
+
+        window = {"samples": [sample("2026-12-01T10:00:00+00:00", 120, 0), sample("2026-12-01T10:01:00+00:00", 120, 0)]}
+        fake, kills = replay(window, 3, signal=gone)
+        self.assertNotIn("pressure_last_kill_at", fake.record)
+        self.assertIsNone(restore_loop(fake.record).pressure_last_kill_at)
+        self.assertEqual(len(kills), 2)  # the next sample is not held back by a kill that signalled nobody
+
+    def test_the_gap_holds_to_the_fraction_of_a_second_across_a_restart(self):
+        # Killed at :00.900, so 30:00.000 later is :30:00.900; a sample at :30:00.200 is 29:59.3 in.
+        early = {"samples": [sample("2026-12-01T10:00:00.900000+00:00", 120, 0), sample("2026-12-01T10:30:00.200000+00:00", 120, 0)]}
+        self.assertEqual(len(replay(early, 3)[1]), 1)
+        due = {"samples": [sample("2026-12-01T10:00:00.900000+00:00", 120, 0), sample("2026-12-01T10:30:00.900000+00:00", 120, 0)]}
+        self.assertEqual(len(replay(due, 3)[1]), 2)
 
 
 if __name__ == "__main__":
