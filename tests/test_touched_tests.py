@@ -1405,6 +1405,19 @@ class RecipeTest(unittest.TestCase):
     def test_the_recipe_runs_the_dotnet_tests_a_change_touches(self):
         self.assertIn("--dotnet-tests", shlex.split(self.recipe.splitlines()[-1]))
 
+    def test_the_testing_standard_names_every_online_only_member_the_recipe_leaves_out(self):
+        words = shlex.split(self.recipe.splitlines()[-1])
+        globs = [words[i + 1] for i, word in enumerate(words) if word == "--online-only"]
+        self.assertTrue(globs, "the recipe passes no --online-only glob")
+        standard = (REPO_ROOT / "docs" / "standards" / "testing.md").read_text(encoding="utf-8")
+        paragraphs = [p for p in standard.split("\n\n") if p.startswith("`just test-touched`")]
+        self.assertEqual(len(paragraphs), 1, "P15 has no single paragraph starting with `just test-touched`")
+        paragraph = paragraphs[0]
+        self.assertIn("--online-only", paragraph)
+        self.assertIn("Agent Workflow Tests", paragraph)
+        for glob in globs:
+            self.assertIn(glob, paragraph)
+
     def test_the_recipe_selects_the_claims_tests_for_their_fixture(self):
         fixture = "tests/fixtures/forge-issue-dependencies.json"
         project = "dotnet/Claims.Tests/Claims.Tests.csproj"
