@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_ledger, engine_process_events, engine_session, engine_strays
+from tests.process_allowance import PROCESS_WAIT_SECONDS
 from tests.test_engine_deliver import STANDIN, EngineProject, step
 from tests.test_engine_session import (
     RESULT_NORMAL, agent_step, copy_roles, install_stub, write_procedures,
@@ -93,9 +94,9 @@ class StrayStatusTest(WorktreeRunTest):
         """A run of an implementer step in a worktree, stopped by request while its session hangs."""
         project, running, _ = self.started_run()
         argv, options = project.command("stop", "2224")
-        stopped = subprocess.run(argv, capture_output=True, timeout=60, **options)
+        stopped = subprocess.run(argv, capture_output=True, timeout=PROCESS_WAIT_SECONDS, **options)
         self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
-        self.assertEqual(running.wait(60), 3)
+        self.assertEqual(running.wait(PROCESS_WAIT_SECONDS), 3)
         (run,) = project.runs()
         return project, run
 
@@ -152,7 +153,7 @@ class SessionEndedFromOutsideTest(WorktreeRunTest):
         self.assertNotEqual(os.getpgid(in_group), leader)  # neither child is in the leader's group
         self.assertNotEqual(os.getsid(in_session), os.getsid(leader))
         os.kill(leader, signal.SIGTERM)  # as the memory floor does: the leader only
-        out, err = running.communicate(timeout=60)
+        out, err = running.communicate(timeout=PROCESS_WAIT_SECONDS)
         self.assertIn("exit -15", err, out + err)
         for pid in (leader, in_group, in_session):
             gone(self, pid)
@@ -178,7 +179,7 @@ class SessionEndedFromOutsideTest(WorktreeRunTest):
         os.kill(leader, signal.SIGTERM)  # the trap-mode leader ignores the first one
         time.sleep(1)
         os.kill(leader, signal.SIGTERM)
-        out, err = running.communicate(timeout=60)
+        out, err = running.communicate(timeout=PROCESS_WAIT_SECONDS)
         self.assertEqual(running.returncode, 0, out + err)
         for pid in (leader, in_group):
             gone(self, pid)

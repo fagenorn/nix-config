@@ -23,6 +23,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine_core, engine_ledger, engine_resume, engine_session, engine_stop
 from tests.outline_runs import RunTree
+from tests.process_allowance import PROCESS_WAIT_SECONDS
 from tests.process_liveness import process_alive
 from tests.test_engine_continue import gated
 from tests.test_engine_deliver import EngineProject, run_continued, shape, start_deliver, step
@@ -57,7 +58,7 @@ def rewrite(path: Path, **members) -> None:
     path.write_text(json.dumps(document), encoding="utf-8")
 
 
-def wait_until(test: unittest.TestCase, predicate, seconds: float = 30) -> None:
+def wait_until(test: unittest.TestCase, predicate, seconds: float = PROCESS_WAIT_SECONDS) -> None:
     deadline = time.monotonic() + seconds
     while not predicate():
         if time.monotonic() > deadline:
@@ -179,7 +180,7 @@ class LeftoverTest(unittest.TestCase):
         self.addCleanup(reap, hung["pid"])
         self.addCleanup(reap, hung["child"])
         running.kill()
-        running.wait(10)
+        running.wait(PROCESS_WAIT_SECONDS)
         return project, procedures, log, hung
 
     def test_a_leftover_session_group_is_ended_before_the_continued_run_launches_again(self):
@@ -281,7 +282,7 @@ class ResumeTest(unittest.TestCase):
         self.addCleanup(reap, hung["pid"])
         self.addCleanup(reap, hung["child"])
         running.kill()
-        running.wait(10)
+        running.wait(PROCESS_WAIT_SECONDS)
 
     def records(self, log: Path) -> list[dict]:
         return [json.loads(line) for line in log.read_text().splitlines()]

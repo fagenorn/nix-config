@@ -32,6 +32,7 @@ from agent_tools.delivery import (
     engine_shell, engine_stop,
 )
 from tests.engine_guards import standin_guard
+from tests.process_allowance import PROCESS_WAIT_SECONDS
 from tests.test_engine_commands import project, table
 from tests.test_engine_deliver import ANY_SENTENCE, EngineProject, step
 from tests.test_engine_keep_alive import KEEP_ALIVE
@@ -45,7 +46,7 @@ TIER = "integration"  # the polled cases start process groups
 HOLDER = {"pid": 42, "started": "2026-11-22T00:00:00Z"}
 
 
-def gone(test: unittest.TestCase, pid: int, *, group: bool = False, seconds: float = 5) -> None:
+def gone(test: unittest.TestCase, pid: int, *, group: bool = False, seconds: float = PROCESS_WAIT_SECONDS) -> None:
     deadline = time.monotonic() + seconds
     probe = os.killpg if group else os.kill
     while True:
@@ -289,7 +290,7 @@ class StopPollTest(unittest.TestCase):
         def refuse(pid: int) -> None:
             self.addCleanup(reap, pid)
             launcher.append(pid)
-            until(self, lambda: pid_in(self.pidfile), 8)
+            until(self, lambda: pid_in(self.pidfile))
             raise OSError("the ledger refused the event")
 
         began = time.monotonic()
@@ -333,7 +334,7 @@ class StopPollTest(unittest.TestCase):
             self.started.append((pid, os.getpgid(pid)))
 
             def terminate() -> None:
-                until(self, lambda: pid_in(self.pidfile), 10)
+                until(self, lambda: pid_in(self.pidfile))
                 os.kill(os.getpid(), signal.SIGTERM)
 
             threading.Thread(target=terminate, daemon=True).start()
@@ -407,7 +408,7 @@ def reap_recorded(engine_project: EngineProject) -> None:
                 reap(event["pid"])
 
 
-def until(test: unittest.TestCase, predicate, seconds: float = 30) -> None:
+def until(test: unittest.TestCase, predicate, seconds: float = PROCESS_WAIT_SECONDS) -> None:
     deadline = time.monotonic() + seconds
     while not predicate():
         if time.monotonic() > deadline:
@@ -437,7 +438,7 @@ class EndTreeTest(unittest.TestCase):
             self.addCleanup(root.wait)
             self.addCleanup(reap_from, pidfile)
             self.addCleanup(reap, root.pid)
-            until(self, lambda: pid_in(pidfile), 10)
+            until(self, lambda: pid_in(pidfile))
             root_pid, child_pid = (int(word) for word in pidfile.read_text().split())
             self.assertEqual(root_pid, root.pid)
             self.assertNotEqual(os.getpgid(child_pid), root.pid)  # the child left the root's group
@@ -497,7 +498,7 @@ class FailedFirstReadTest(unittest.TestCase):
             self.addCleanup(root.wait)
             self.addCleanup(reap_from, pidfile)
             self.addCleanup(reap, root.pid)
-            until(self, lambda: pid_in(pidfile), 10)
+            until(self, lambda: pid_in(pidfile))
             root_pid, child_pid = (int(word) for word in pidfile.read_text().split())
             self.addCleanup(reap, child_pid)  # the pidfile is gone when cleanups run; a surviving child must still end
             self.addCleanup(reap, root_pid)
@@ -532,7 +533,7 @@ class UnreadTableTest(unittest.TestCase):
                                 start_new_session=True, stdin=subprocess.DEVNULL)
         self.addCleanup(reap, root.pid)
         self.addCleanup(root.wait)
-        until(self, lambda: pid_in(pidfile), 10)
+        until(self, lambda: pid_in(pidfile))
         root_pid, member = (int(word) for word in pidfile.read_text().split())
         self.addCleanup(reap, member)
         self.assertEqual(os.getpgid(member), root_pid)  # the member is in the root's group
@@ -566,7 +567,7 @@ class OverflowTest(unittest.TestCase):
                 self.addCleanup(process.wait)
                 self.addCleanup(reap, process.pid)
             self.addCleanup(reap_from, pidfile)
-            until(self, lambda: pid_in(pidfile), 10)
+            until(self, lambda: pid_in(pidfile))
             root_pid, child_pid = (int(word) for word in pidfile.read_text().split())
             self.addCleanup(reap, child_pid)
             self.assertNotEqual(os.getpgid(child_pid), root_pid)  # the child left the root's group
@@ -597,7 +598,7 @@ class TermHandlerForkTest(unittest.TestCase):
             self.addCleanup(root.wait)
             self.addCleanup(reap, root.pid)
             self.addCleanup(reap_from, childfile)
-            until(self, lambda: pid_in(ready), 10)
+            until(self, lambda: pid_in(ready))
             ended = engine_stop.end_tree(root.pid)
             self.assertTrue(pid_in(childfile))  # the handler ran, and the root left the table before any later walk
             child_pid = int(childfile.read_text())
@@ -618,7 +619,7 @@ class TermHandlerForkTest(unittest.TestCase):
             self.addCleanup(root.wait)
             self.addCleanup(reap, root.pid)
             self.addCleanup(reap_from, childfile)
-            until(self, lambda: pid_in(ready), 10)
+            until(self, lambda: pid_in(ready))
             ended = engine_stop.end_tree(root.pid)
             self.assertTrue(pid_in(childfile))  # the handler ran and left a child to init that carries no token
             child_pid = int(childfile.read_text())
@@ -716,7 +717,7 @@ class EngineStopTest(unittest.TestCase):
     def stop(self, engine_project: EngineProject, issue: int):
         argv, options = engine_project.command("stop", str(issue))
         self.stop_began = time.monotonic()  # the bound counts from the request, not from its answer
-        return subprocess.run(argv, capture_output=True, timeout=60, **options)
+        return subprocess.run(argv, capture_output=True, timeout=PROCESS_WAIT_SECONDS, **options)
 
     def started(self, engine_project: EngineProject, name: str) -> bool:
         runs = engine_project.runs()
