@@ -207,7 +207,7 @@ public static partial class OwnerActions
         var names = labelNodes
             .Select(label => Member(label, "name"))
             .Where(name => name is { ValueKind: JsonValueKind.String })
-            .Select(name => name!.Value.GetString()!)
+            .Select(name => JsonText.String(name!.Value)!)
             .ToHashSet(StringComparer.Ordinal);
         var times = new List<string>();
         foreach (var counted in Counted.Where(names.Contains))
@@ -221,9 +221,9 @@ public static partial class OwnerActions
                 }
 
                 if (Member(@event, "label") is { ValueKind: JsonValueKind.Object } label
-                    && Member(label, "name") is { ValueKind: JsonValueKind.String } name && name.GetString() == counted)
+                    && Member(label, "name") is { ValueKind: JsonValueKind.String } name && JsonText.String(name) == counted)
                 {
-                    var at = createdAt.GetString()!;
+                    var at = JsonText.String(createdAt)!;
                     if (Instant(at) is null)
                     {
                         throw Invalid($"label event createdAt is not an ISO 8601 instant: {PythonRepr.Of(at)}");

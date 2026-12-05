@@ -357,6 +357,27 @@ public sealed class OwnerActionsRefreshTests : IDisposable
     }
 
     [Fact]
+    public async Task ALoneSurrogateEscapeInATimestampIsInvalidNotACrash()
+    {
+        var payload = Answer([Node(["owner-action"], [("owner-action", "SURROGATE")])], labelExists: false);
+        world.Gh.Respond(Search(), stdout: payload.ToJsonString().Replace("\"SURROGATE\"", "\"\\ud800\"", StringComparison.Ordinal));
+
+        var error = await Assert.ThrowsAsync<ForgeError>(() => RefreshAsync());
+
+        Assert.Equal("payload_invalid", error.Code);
+        Assert.DoesNotContain(CreateOwnerActionLabel(), world.Gh.Calls);
+    }
+
+    [Fact]
+    public async Task ALoneSurrogateEscapeInALabelNameIsAnotherLabel()
+    {
+        var payload = Answer([Node(["owner-action", "SURROGATE"], [("owner-action", Time(3))])]);
+        world.Gh.Respond(Search(), stdout: payload.ToJsonString().Replace("\"SURROGATE\"", "\"\\ud800\"", StringComparison.Ordinal));
+
+        Assert.Equal(Time(3), (await RefreshAsync()).Oldest);
+    }
+
+    [Fact]
     public async Task ARepeatedCursorIsInvalid()
     {
         world.Respond(Search(), Answer([], nextCursor: "c1"));
