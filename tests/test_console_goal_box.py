@@ -14,8 +14,8 @@ from .test_console_questions import JSON
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .test_console_controls import CONSOLE_URL, PAGE, PAGE_STUBS, SETTLE, served
 from .test_console_page import (
-    F3, FILLED, GOAL_ASK_FRAME, GOAL_FRAME, NOW_MS, START, box_open, full, goal_fail, goal_named,
-    goals, has_class, nodes, render)
+    A, ANSWERABLE, B, BRIEF, F3, FILLED, GOAL_ASK_FRAME, GOAL_FRAME, NOW_MS, SPRINT, START, box_open, full,
+    goal_fail, goal_named, goals, has_class, nodes, render, with_class, with_sprints)
 
 MANY_FRAME = {**GOAL_FRAME, "recent_projects": [f"owner/project-{i:02d}" for i in range(25)]}
 
@@ -547,3 +547,36 @@ class GoalPictureRefusalTest(pics.PictureCase):
         self.assertEqual(status, 204)
         self.assertEqual(len(self.entries()), 2)
         self.assertEqual(len(self.rows("goal.stated")), 1)
+
+
+class GoalPictureCardTest(unittest.TestCase):
+    PICTURES = [{"id": A, "line": "Picture 1 of the goal", "pair": None},
+                {"id": B, "line": "Picture 2 of the goal", "pair": None}]
+    FRAME = {**with_sprints([{**SPRINT, "goal_pictures": PICTURES}]),
+             "inbox": {"open": [BRIEF, ANSWERABLE], "answered": []}}
+
+    def test_the_goals_pictures_show_as_thumbnails_on_the_sprint_and_brief_cards_and_open_the_viewer(self):
+        (snap,) = render([START, {"frame": self.FRAME}, {"snapshot": True}])
+        (fold,) = [n for n in nodes(snap["projects"]) if has_class(n, "sprint-detail")]
+        (brief,) = [n for n in nodes(snap["inbox"]) if n["tag"] == "article" and has_class(n, "brief")]
+        (goal_fold,) = [n for n in nodes(brief) if n["tag"] == "details" and has_class(n, "brief-goal")]
+        for name, card in (("the sprint fold", fold), ("the brief card's goal fold", goal_fold)):
+            with self.subTest(name):
+                thumbs = with_class(card, "pic-thumb")
+                self.assertEqual([t["key"] for t in thumbs][0][-2:], "/0")
+                self.assertEqual([n["alt"] for n in with_class(card, "pic-img")],
+                                 [p["line"] for p in self.PICTURES])
+                srcs = [n["src"] for n in nodes(card) if n["tag"] == "img"]
+                self.assertEqual(len(srcs), 2)
+                for src in srcs:
+                    self.assertTrue(src.startswith("blob:"), src)
+        made = {m["picture"]: m["url"] for m in snap["object_urls"]["made"]}
+        for nth in (1, 3):
+            with self.subTest(click=nth):
+                (opened,) = render([START, {"frame": self.FRAME}, {"click": "pic-thumb", "nth": nth},
+                                    {"snapshot": True}])
+                self.assertFalse(opened["viewer"]["hidden"])
+                (img,) = with_class(opened["viewer"], "viewer-img")
+                self.assertEqual(img["src"], made[B])
+                (count,) = with_class(opened["viewer"], "viewer-count")
+                self.assertEqual(full(count), "2 of 2")

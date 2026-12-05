@@ -794,6 +794,8 @@ function sprintDetail(sprint) {
   fold.appendChild(el("summary", "", reported || closed ? "Show the report" : "Show the goal"));
   if (reported) fold.appendChild(el("p", "report-status", sprint.status));
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
+  const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
+  if (goalPictures !== null) fold.appendChild(goalPictures);
   const mode = permissionNote(sprint);
   if (mode !== null) fold.appendChild(mode);
   if (reported) {
@@ -4708,17 +4710,26 @@ async function sendReply(rec) {
   }
   redraw();
 }
-function sprintGoal(sprintId) {
+function sprintOf(sprintId) {
   if (lastView === null || !Array.isArray(lastView.entries)) return null;
   for (const entry of lastView.entries) {
     for (const project of entry.type === "quiet_group" ? entry.projects : [entry]) {
       const finished = project.finished_sprints;
       const shown = (project.sprints || []).concat(
         finished !== null && finished !== undefined && Array.isArray(finished.sprints) ? finished.sprints : []);
-      for (const sprint of shown) if (sprint.sprint_id === sprintId && typeof sprint.goal === "string") return sprint.goal;
+      for (const sprint of shown) if (sprint.sprint_id === sprintId && typeof sprint.goal === "string") return sprint;
     }
   }
   return null;
+}
+function sprintGoal(sprintId) {
+  const sprint = sprintOf(sprintId);
+  return sprint === null ? null : sprint.goal;
+}
+// The goal's pictures from the sprint entry, beside `sprintGoal`: the brief card's goal fold shows them (#2245).
+function sprintGoalPictures(sprintId) {
+  const sprint = sprintOf(sprintId);
+  return sprint === null ? null : pictureGallery("brief-goal/" + sprintId, sprint.goal_pictures);
 }
 function briefRecord(sprintId) {
   let rec = briefCards.get(sprintId);
@@ -4733,6 +4744,8 @@ function briefRecord(sprintId) {
     goalFold.appendChild(el("summary", "", "The goal"));
     const goalText = el("p");
     goalFold.appendChild(goalText);
+    const goalPictures = el("div", "brief-goal-pictures");
+    goalFold.appendChild(goalPictures);
     const parts = el("div", "parts");
     const act = el("div", "act");
     const field = el("textarea", "reply-text field-area");
@@ -4744,7 +4757,7 @@ function briefRecord(sprintId) {
     const rowHead = el("summary", "row-head");
     row.appendChild(rowHead);
     rec = {
-      card, top, head, title, goalSlot, goalFold, goalText, parts, act, field, status: el("p", "act"), item: null,
+      card, top, head, title, goalSlot, goalFold, goalText, goalPictures, parts, act, field, status: el("p", "act"), item: null,
       row, rowHead, seen: null,
     };
     rec.send = actionButton("reply-send btn-quiet", "Ask for changes", () => sendReply(rec));
@@ -4789,6 +4802,8 @@ function drawBrief(rec, item, lead) {
   rec.title.textContent = item.title;
   const goal = sprintGoal(item.sprint_id);
   rec.goalText.textContent = goal === null ? "" : goal;
+  const goalGallery = sprintGoalPictures(item.sprint_id);
+  rec.goalPictures.replaceChildren(...(goalGallery === null ? [] : [goalGallery]));
   rec.goalSlot.replaceChildren(...(goal === null ? [] : [rec.goalFold]));
   const gallery = pictureGallery(briefId(item), item.pictures);
   rec.parts.replaceChildren(
