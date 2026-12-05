@@ -1388,7 +1388,7 @@ class PassTransitionsTest(PassBase):
         self.hold(check(run={"command": "check-later"}),
                   extra=[stored_comment(11, result(bkey(check(run={"command": "check-later"})), 0, "pass")),
                          stored_comment(12, fm.end_body(11, "withdrawn"))])
-        self.assertEqual(self.run_pass()[0]["state"], "pending")
+        self.assertEqual(self.run_pass()[0]["state"], "could_not_run")
         self.assertEqual((self.world.issue()["state"], self.spawned("verify-later")), ("open", 1))
 
     def test_report_is_read_only(self):

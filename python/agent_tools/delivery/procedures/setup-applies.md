@@ -1,4 +1,5 @@
 You check whether issue {{run.issue}} of {{run.repo}} still applies before it is delivered. Change nothing.
+Run no test, no build and no suite runner, not even one test file: this check has no time for a test run. Judge from the issue, the code and the git history alone.
 The issue, with its comments:
 {{preflight.issue_text}}
 Read the code at {{preflight.base}}, already fetched, with read-only git commands and the file tools.

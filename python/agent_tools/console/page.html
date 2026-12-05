@@ -228,12 +228,18 @@ summary { min-height: 24px; }
 .sp-project { font-size: .75rem; color: var(--ov2); }
 .sp-now, .finished-line .wrap-up { flex: 1 0 100%; grid-column: 2 / -1; color: var(--text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .sp-work { flex: 1 0 100%; grid-column: 2 / -1; min-width: 0; color: var(--text); }
+.sp-done { flex: 1 0 100%; grid-column: 2 / -1; margin: 0; color: var(--text); }
+.sprint-report { flex: 1 0 100%; }
+.report-group { margin: 4px 0 0; }
+.report-label, .report-task { display: block; }
+.report-label { color: var(--ov2); }
+.report-issue { color: var(--lav); font-size: .75rem; text-underline-offset: 3px; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; }
 .work-line { display: flex; min-width: 0; white-space: pre; }
 .work-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .sprint .title-line { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
 .sprint-goal-full { color: var(--text); overflow-wrap: anywhere; }
 .sprint .age, .sprint .manager, .sprint .until, .sprint .status-age { color: var(--ov2); }
-.sp-head { flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) fit-content(40%); column-gap: 12px; row-gap: 2px; align-items: start; }
+.sp-head { cursor: pointer; flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) fit-content(40%); column-gap: 12px; row-gap: 2px; align-items: start; }
 .sp-status { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 0 8px; }
 .sp-prog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; font-size: .8125rem; color: var(--sub0); }
 .pips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; padding-top: 3px; }
@@ -286,6 +292,9 @@ summary { min-height: 24px; }
 .manager-line .message-reply { flex: 1 1 auto; padding-left: 0; }
 .message-action { flex: 1 0 100%; padding-left: 16px; color: var(--sub0); }
 .sprint-exchange { flex: 1 0 100%; }
+.sprint-thread { flex: 1 0 100%; font-size: .8125rem; }
+.sprint-thread > summary { cursor: pointer; color: var(--ov2); }
+.sprint-thread > summary .message-new { margin-left: 10px; }
 .sprint-earlier { flex: 1 0 100%; font-size: .8125rem; }
 .sprint-earlier summary { cursor: pointer; color: var(--ov2); }
 .message-new { font-weight: 600; color: var(--text); }
@@ -299,6 +308,10 @@ summary { min-height: 24px; }
 .sprint-checks .wait { margin: 0; padding: 2px 0; font-size: .8125rem; max-width: none; }
 .sprint-checks .live-fault { margin: 0; padding: 2px 0; font-size: .8125rem; max-width: none; }
 .live-fault-text { color: var(--red); overflow-wrap: anywhere; }
+.live-fault-evidence { font-size: .8125rem; }
+.live-fault-evidence > summary { cursor: pointer; color: var(--ov2); }
+.live-fault-evidence > p { margin: 0; color: var(--sub0); overflow-wrap: anywhere; }
+.sprint-checks .live-fault-withdraw { display: block; }
 .notice code { font: 500 .8125rem/1.4 ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; padding: 0 4px; background: var(--mantle); border-radius: 4px; white-space: nowrap; }
 .tell-hint { color: var(--ov2); font-size: .8125rem; }
 .finished-messages { padding: 0 0 8px 16px; }
@@ -791,7 +804,26 @@ function permissionNote(sprint) {
   if (typeof sprint.permission_text !== "string") return null;
   return el("p", "permission", "Permission mode " + sprint.permission_text);
 }
-function sprintDetail(sprint, lead = []) {
+// The report by group: a label, then each task as its title with its issue number as a small link inside the running text.
+function reportGroups(groups) {
+  const report = el("div", "sprint-report");
+  for (const group of groups) {
+    const block = el("p", "report-group");
+    block.appendChild(el("span", "report-label", group.text));
+    for (const task of group.issues) {
+      const line = el("span", "report-task");
+      if (typeof task.title === "string") line.appendChild(el("span", "report-title", task.title + " "));
+      const link = el("a", "report-issue", "#" + task.issue);
+      link.rel = "noreferrer";
+      if (isHttps(task.url)) link.href = task.url;
+      line.appendChild(link);
+      block.appendChild(line);
+    }
+    report.appendChild(block);
+  }
+  return report;
+}
+function sprintDetail(sprint, lead = [], thread = []) {
   const fold = el("details", "sprint-detail");
   fold.dataset.key = "sprint:" + sprint.sprint_id;
   const reported = typeof sprint.status === "string";
@@ -799,13 +831,15 @@ function sprintDetail(sprint, lead = []) {
   const closed = sprint.closing !== null && typeof sprint.closing === "object";
   fold.appendChild(el("summary", "", reported || closed ? "Show the report" : "Show the goal"));
   for (const node of lead) fold.appendChild(node);
+  const grouped = Array.isArray(sprint.report_groups) ? reportGroups(sprint.report_groups) : null;
+  if (grouped !== null) fold.appendChild(grouped);
   if (reported) fold.appendChild(el("p", "report-status", sprint.status));
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
   const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
   if (goalPictures !== null) fold.appendChild(goalPictures);
   const mode = permissionNote(sprint);
   if (mode !== null) fold.appendChild(mode);
-  if (reported) {
+  if (reported && grouped === null) {
     const list = el("ul", "sprint-issues");
     for (const issue of sprint.issues || []) {
       const row = el("li");
@@ -832,6 +866,7 @@ function sprintDetail(sprint, lead = []) {
   if (typeof sprint.milestone === "string") {
     fold.appendChild(el("p", "milestone", "Task list: " + sprint.milestone));
   }
+  for (const node of thread) fold.appendChild(node);
   if (closed) {
     fold.appendChild(closingReport(sprint));
     return fold;
@@ -864,6 +899,7 @@ const withdrawals = new Map();
 const stops = new Map();
 const retries = new Map();
 const faultWithdrawals = new Map();
+const evidenceOpen = new Set();
 const latestSprints = new Map();
 const latestFinished = new Map();
 const tellDrafts = new Map();
@@ -1083,7 +1119,10 @@ function drawSprint(item, entry, sprint) {
   const wasOpen = before !== undefined && before.open === true;
   const kept = (cls) => before === undefined ? undefined : Array.from(before.children).find((c) => c.className === cls);
   const moreWasOpen = kept("sprint-more") !== undefined && kept("sprint-more").open === true;
-  const earlierWasOpen = kept("sprint-earlier") !== undefined && kept("sprint-earlier").open === true;
+  const threadWas = kept("sprint-thread");
+  const threadWasOpen = threadWas !== undefined && threadWas.open === true;
+  const earlierWas = threadWas === undefined ? undefined : Array.from(threadWas.children).find((c) => c.className === "sprint-earlier");
+  const earlierWasOpen = earlierWas !== undefined && earlierWas.open === true;
   item.replaceChildren();
   // The closed row is the head: project, title, one turn label, one sentence and the red faults line. Every other part is appended unchanged to the fold.
   const look = turnLook(sprint);
@@ -1110,6 +1149,10 @@ function drawSprint(item, entry, sprint) {
   if (typeof sprint.faults_text === "string") head.appendChild(el("p", "sp-faults", sprint.faults_text));
   item.appendChild(head);
   const moved = [];
+  // The opened row reads: just finished, next, the tasks done with its grid, the status, Tell, the problems, then the report.
+  const finishing = [sprint.finished_text, sprint.next_text].filter((t) => typeof t === "string");
+  if (finishing.length > 0) moved.push(workLines(el("p", "sp-work"), finishing.join("\n")));
+  if (typeof sprint.done_text === "string") moved.push(el("p", "sp-done", sprint.done_text));
   const progress = sprint.progress;
   if (progress !== null && typeof progress === "object" && progress.total > 0) {
     const prog = el("span", "sp-prog");
@@ -1122,8 +1165,6 @@ function drawSprint(item, entry, sprint) {
     prog.appendChild(phrase("span", "pip-legend", ...key));
     moved.push(prog);
   }
-  const work = titled ? sprint.now_text : sprint.work_text;
-  if (typeof work === "string") moved.push(workLines(el("p", "sp-work"), work));
   const words = el("p", "sp-status");
   if (typeof sprint.state_until === "string") words.appendChild(timeEl("weekday", sprint.state_until, "until"));
   if (typeof sprint.status_at === "string") words.appendChild(phrase("span", "status-age", "reported ", timeEl("ago", sprint.status_at, "")));
@@ -1136,6 +1177,30 @@ function drawSprint(item, entry, sprint) {
   moved.push(words);
   const spendBox = spendLine("sprint", sprint.sprint_id);
   if (spendBox !== null) moved.push(spendBox);
+  if (sprint.manager_text !== null && sprint.manager_text !== undefined) moved.push(el("span", "manager", sprint.manager_text));
+  if (typeof sprint.manager_until === "string") moved.push(timeEl("weekday", sprint.manager_until, "until"));
+  // Tell the manager keeps one place, directly under the status lines, in the fold.
+  const controls = el("div", "sprint-acts");
+  const hasControls = !guestDoor || sprint.steer === true;
+  if (hasControls) {
+    controls.appendChild(tellBox(item, entry, sprint));
+    if (guestDoor) controls.dataset.steer = "1";
+    moved.push(controls);
+  }
+  const retrying = retries.get(sprint.sprint_id);
+  const [verb, label] = sprint.retry === true ? ["retry", "Retry"]
+    : sprint.move === true ? ["move", "Move to another account"] : [null, null];
+  // Retry or Move follows Tell the manager inside the same row of controls.
+  const after = hasControls ? controls : { appendChild: (node) => moved.push(node) };
+  if (verb !== null && !guestDoor) {
+    const again = actionButton(verb + " btn-quiet", label, () => retry(item, entry, sprint));
+    if (retrying !== undefined && retrying.phase === "sending") again.setAttribute("disabled", "");
+    markBusy(again, retrying !== undefined && retrying.phase === "sending");
+    after.appendChild(again);
+  }
+  if (verb !== null && retrying !== undefined && retrying.phase === "failed") {
+    after.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
+  }
   const checks = sprint.checks || [];
   const waits = Array.isArray(sprint.waits) ? sprint.waits : [];
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
@@ -1150,36 +1215,33 @@ function drawSprint(item, entry, sprint) {
     for (const wait of waits) list.appendChild(waitLine(wait, "li"));
     moved.push(list);
   }
-  if (sprint.manager_text !== null && sprint.manager_text !== undefined) moved.push(el("span", "manager", sprint.manager_text));
-  if (typeof sprint.manager_until === "string") moved.push(timeEl("weekday", sprint.manager_until, "until"));
-  // Tell the manager keeps one place, directly under the status lines, in the fold.
-  const controls = el("div", "sprint-acts");
-  const hasControls = !guestDoor || sprint.steer === true;
-  if (hasControls) {
-    controls.appendChild(tellBox(item, entry, sprint));
-    if (guestDoor) controls.dataset.steer = "1";
-    moved.push(controls);
-  }
-  const retrying = retries.get(sprint.sprint_id);
-  const [verb, label] = sprint.retry === true ? ["retry", "Retry"]
-    : sprint.move === true ? ["move", "Move to another account"] : [null, null];
-  if (verb !== null && !guestDoor) {
-    const again = actionButton(verb + " btn-quiet", label, () => retry(item, entry, sprint));
-    if (retrying !== undefined && retrying.phase === "sending") again.setAttribute("disabled", "");
-    markBusy(again, retrying !== undefined && retrying.phase === "sending");
-    moved.push(again);
-  }
-  if (verb !== null && retrying !== undefined && retrying.phase === "failed") {
-    moved.push(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
-  }
-  const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(moved, item, entry, sprint) : null;
-  if (typeof sprint.stop_text === "string") moved.push(el("span", "stop-fail", sprint.stop_text));
+  // The stopping controls wait for the End the sprint fold, last in the row, and never sit beside Tell.
+  const stopping = [];
+  const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(stopping, item, entry, sprint) : null;
+  if (typeof sprint.stop_text === "string") (guestDoor ? moved : stopping).push(el("span", "stop-fail", sprint.stop_text));
   const exchange = el("div", "sprint-life");
   messageLife(exchange, sprint, earlierWasOpen);
-  moved.push(...Array.from(exchange.children));
-  const fold = sprintDetail(sprint, moved);
+  // The messages sit last in the fold under their own closed fold, after the report and before the tracker link.
+  const thread = [];
+  if (exchange.children.length > 0) {
+    const messages = el("details", "sprint-thread");
+    messages.dataset.key = "thread:" + sprint.sprint_id;
+    if (threadWasOpen) messages.open = true;
+    const summary = el("summary", "", "Messages");
+    if (hasNewReply(sprint)) summary.appendChild(el("span", "message-new", "new reply"));
+    messages.appendChild(summary);
+    for (const node of Array.from(exchange.children)) messages.appendChild(node);
+    thread.push(messages);
+  }
+  const fold = sprintDetail(sprint, moved, thread);
   if (wasOpen) fold.open = true;
   item.appendChild(fold);
+  // A tap on the row's head (its title, status or problem count) opens or closes the fold like its summary; a tap on a control or link inside the head keeps its own meaning.
+  head.addEventListener("click", (event) => {
+    const hit = event !== undefined && event !== null ? event.target : null;
+    if (hit && typeof hit.closest === "function" && hit.closest("a, button, summary, input, textarea, select")) return;
+    fold.open = !fold.open;
+  });
   if (state !== undefined && state.phase === "failed") {
     item.appendChild(el("span", "fail", "Could not drop: " + state.reason));
   }
@@ -1187,9 +1249,11 @@ function drawSprint(item, entry, sprint) {
   if (guestDoor) return;
   const more = el("details", "sprint-more");
   more.dataset.key = "more:" + sprint.sprint_id;
-  if (moreWasOpen) more.open = true;
+  const stopAsked = stops.get(sprint.sprint_id);
+  if (moreWasOpen || (stopAsked !== undefined && (stopAsked.phase === "confirming" || stopAsked.phase === "sending"))) more.open = true;
   more.appendChild(el("summary", "more-open btn-quiet", "End the sprint"));
   if (stopButton !== null) more.appendChild(stopButton);
+  for (const node of stopping) more.appendChild(node);
   const button = actionButton("withdraw btn-danger", "Drop the sprint", () => withdraw(item, entry, sprint));
   if (state !== undefined && state.phase === "sending") button.setAttribute("disabled", "");
   markBusy(button, state !== undefined && state.phase === "sending");
@@ -1200,7 +1264,7 @@ function stopControls(into, item, entry, sprint) {
   const id = sprint.sprint_id;
   const state = stops.get(id);
   const asking = state !== undefined && (state.phase === "confirming" || state.phase === "sending");
-  // The Stop and report button sits under "End the sprint", inside the sprint's fold, beside Drop the sprint; the confirmation it opens stays on the sprint's line.
+  // The Stop and report button and the confirmation it opens sit under "End the sprint", before Drop the sprint.
   let button = null;
   if (!asking) {
     button = actionButton("stop btn-quiet", "Stop and report", () => {
@@ -1369,13 +1433,23 @@ function redrawSprint(id) {
     if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
   }
 }
-// A sprint's declared live faults as the first lines of a sprint-checks list: the sentence, and for the owner a Withdraw. redraw runs when a withdraw starts and when it ends.
+// A sprint's declared live faults as the first lines of a sprint-checks list: one sentence (`Users hit: ...`) with its closed evidence fold, and for the owner a Withdraw. redraw runs when a withdraw starts and when it ends.
 function liveFaultLines(list, sprint, projectId, redraw) {
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
   for (const fault of faults) {
     const state = faultWithdrawals.get(sprint.sprint_id + "#" + fault.id);
     const line = el("li", "live-fault");
-    line.appendChild(el("span", "live-fault-text", fault.text));
+    line.appendChild(el("span", "live-fault-text", fault.hit_text));
+    const evidence = el("details", "live-fault-evidence");
+    evidence.dataset.key = "evidence:" + sprint.sprint_id + "#" + fault.id;
+    if (evidenceOpen.has(evidence.dataset.key)) evidence.open = true;
+    evidence.addEventListener("toggle", () => {
+      if (evidence.open) evidenceOpen.add(evidence.dataset.key);
+      else evidenceOpen.delete(evidence.dataset.key);
+    });
+    evidence.appendChild(el("summary", "", "Evidence"));
+    evidence.appendChild(el("p", "", fault.evidence_text));
+    line.appendChild(evidence);
     if (!guestDoor) {
       const sending = state !== undefined && state.phase === "sending";
       const withdraw = actionButton("live-fault-withdraw btn-quiet", "Withdraw", () => withdrawLiveFault(sprint, projectId, fault, redraw));

@@ -867,7 +867,7 @@ class ReadingsRouteTest(Case):
             profile_dirs=profiles, clock=lambda: self.now[0], session_poll_seconds=3600)
 
     def capacity(self, svc):
-        return json.loads(svc.view_bytes)["capacity"]
+        return support.published_view(svc)["capacity"]
 
     def entry(self, svc, name):
         return next(e for e in self.capacity(svc)["profiles"] if e["profile"] == name)

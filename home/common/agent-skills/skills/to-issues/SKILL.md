@@ -76,7 +76,7 @@ One line per decision this slice depends on (ADR, wayfind ticket, spec section) 
 ## Acceptance criteria
 
 - [ ] [code] <observable outcome> — measured: <the test, check or CI job that observes it>
-- [ ] [evidence] <observable outcome> — measured: <trigger>, <command>, <threshold>, <expiry>
+- [ ] [evidence] <observable outcome> — measured: <trigger>, command: <id>, threshold: <threshold>, expiry: <expiry>
 - [ ] [human] <observable outcome> — measured: <who judges, in what environment>
 - [ ] [human] before merge: <what the owner looks at> — measured: <who judges, where>
 
@@ -90,11 +90,11 @@ Or "None - can start immediately" if no blockers.
 
 Write each criterion as `- [ ] [code|evidence|human] <observable outcome> — measured: <where>`:
 
-- `code`: a test, the build or a CI job any reviewer reruns at the head.
-- `evidence`: what only a deploy, an activation or time shows: a verify block's trigger, command, threshold and expiry, never "faster".
-- `human`: who judges, where, and why no agent can. A slice changing how something looks has one `before merge:` line exactly as templated.
+- `code`: a test, build or CI job rerun at the head.
+- `evidence`: what only a deploy, an activation or time shows, per the template.
+- `human`: who judges, where, and why no agent can. A changed look has one `before merge:` line as templated.
 
-Prefer `code`, then `evidence`, per `~/.agents/standards/acceptance-planning.md`. The `measured:` clause is the only place the body names a test, file or command.
+Prefer `code`, then `evidence`; hold after merge only for production, money, a customer or a number with a threshold (`~/.agents/standards/acceptance-planning.md` R10). The `measured:` clause is the only place the body names a test, file or command.
 
 The body is the contract, read weeks later by a stranger holding only that page: behavior and outcomes, no line numbers, nothing an implementer needs left only to a comment. Explain each glossary term, decision ID or slice label in a few words, or link it, at first use. Before publishing, reread each body as that stranger and rewrite or link any sentence that needs the spec, the plan or the conversation; then run `look-lint --body-file <f>` on it and fix each refusal.
 
