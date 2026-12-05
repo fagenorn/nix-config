@@ -193,8 +193,11 @@ variable. An unwritable path raises, and an empty or unset value writes nothing.
 Results file (issue 2139). `--results <path>`, relative to the working directory, writes the common results
 form of the fail proof, `{"tests": [{"name", "passed", "seconds"}]}`, after the report: one entry per run member, its
 name the member as given (a case keeps its `::`), `passed` its verdict and `seconds` its full-precision wall time.
-A `.py` member that exited 5 (no test ran) carries one more member, `"ran": false`, which the proof reads as an error
-naming the member, never as a failing test; it is written only when false, so every other entry keeps exactly those three.
+A run that writes it sets `SUITE_PART_MEASURED=1` for its members, so a case in which no test ran its body (its class fixture skips it, or a decorator or
+`skipTest` skips every test, though unittest exits 0) exits 5 too and fails there, as unmeasured, rather than passing
+(issue 2262; a whole `.py` member is run by `python -m unittest`, which does not read it).
+A `.py` member that exited 5 (no test ran) carries one more member, `"ran": false`, which the proof records as unmeasured,
+naming the member, never as a passing or a failing test; it is written only when false, so every other entry keeps exactly those three.
 With `--proof-base`, an entry that the selection marks as a case the change neither adds nor edits (issue 2251) carries
 `"untouched": true` too, written only when true.
 Each run replaces the file whole, parent directories created; a run that selects no member (`--changed-since`
@@ -230,7 +233,7 @@ from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
 
 from agent_tools.delivery import engine_stop, host_admission
-from agent_tools.delivery.suite_part import FAILED_CLASSES
+from agent_tools.delivery.suite_part import FAILED_CLASSES, MEASURED_ENV
 from agent_tools.delivery.suite_patterns import directory_listing, expand, path_listing
 from agent_tools.system.siblings import sibling_argv
 
@@ -1227,6 +1230,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
     with tempfile.TemporaryDirectory(prefix="suite-runner-pycache-") as cache, \
             contextlib.ExitStack() as stack:
         environment = member_environment(os.environ, cache)
+        if results_path is not None:
+            environment[MEASURED_ENV] = "1"
         # Without a scratch root (a host without `/dev/shm`, or `disk`) a parallel run still needs
         # a directory to hold its members' own directories, so it is made in the inherited one.
         parent = root if root is not None else (tempfile.gettempdir() if jobs > 1 else None)

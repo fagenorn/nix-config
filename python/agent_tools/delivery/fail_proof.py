@@ -27,8 +27,23 @@ step reported is model text, which never rides this command's line.
    remote-tracking ref exists, else the local branch) and `--head` are listed without rename
    detection and split by the `paths` globs, matched as the resolver matches every contract glob.
    A deleted path is never a test to run.
+   A `--branch` call whose change holds a changed test first syncs the branch: with an `origin` remote it fetches the
+   integration branch into `refs/remotes/origin/<name>`, and when the integration tip is not an ancestor of the branch
+   tip it runs `git merge --no-ff --commit -m 'Merge <ref> into <branch>' <tip>` in the worktree the branch is checked out in, after
+   refusing (an `error`) when an ignored local file lies at a path the tip adds or at a directory of one, which the merge would overwrite
+   (`<ref>` is `origin/<name>` when that ref exists, else `<name>`). The merge base, the changed paths and the head are
+   then read again from the merged tip (and from the fetched tip when nothing was merged), so the proof selects with the integration branch's code and measures only the
+   branch's own tests. A branch that already holds the tip, a `--head` call, a change with no changed test and a stacked
+   run (its `--run-dir` holds a `stack.json`: it takes in only its blocker's head until the blocker lands,
+   ADR-delivery-040) are never merged; a stack record that cannot be read is an `error`. A merge that leaves unmerged
+   paths is aborted and is the `error` verdict, before any checkout, with the conflicting `files`, `named` findings that
+   restate each as a file that conflicts with `<ref>`, and a reason naming them; a branch checked out in no worktree, a
+   merge already in progress there, a failed fetch and a merge that fails with no unmerged path (its merge state
+   aborted), or whose abort fails (the merge is then still in progress), are each an `error` (issue 2262). The fetch is run once more after a pause when it lost a race for the
+   tracking ref to another fetch of the repository or when the network failed it; a fetch that fails again is the `error`.
 3. The work is in one detached throwaway checkout of the head, `<run-dir>/fail-proof/checkout-<head>`,
-   made with `git worktree add`, so the project's own worktree is never touched. The checkout and its
+   made with `git worktree add`, so the proof's runs never touch the project's own worktree: only item 2's sync writes
+   there, one merge commit (issue 2262). The checkout and its
    results file are removed on every exit of the call. A call that was killed cannot remove them, so every call
    starts by removing what a killed one left under `<run-dir>/fail-proof/`: each checkout directory and each
    registration that names a path there, with `git worktree remove --force --force` and the deletion of only that
@@ -42,10 +57,13 @@ step reported is model text, which never rides this command's line.
    Run two is the same command on a second, clean checkout of the head, so nothing run one built or edited reaches it.
 5. A run whose results cannot be read as the common form (no file, no tests, a malformed entry, a duplicate name),
    whatever its exit status, a run that reports no tests but exits otherwise than 0, or whose run without the change
-   does (the error names the test paths the run was given), a row
-   marked `"ran": false` (the error names its target), a test that does not pass with the change, and a test of run
-   one that run two does not report, are an `error`: a target in which no test ran is never read as failing without the
-   change; a command that fails to start, or a run cut short, can never read as a proof. A results
+   does (the error names the test paths the run was given), a test that does not pass with the change, and a test of
+   run one that run two does not report, are an `error`; a command that fails to start, or a run cut short, can never
+   read as a proof. A row marked `"ran": false` in either run is no error and no verdict: it is unmeasured, never
+   passing and never failing with the change, left out of `tests`, `passing` and every stop, listed in the result's
+   `unmeasured` (written only when not empty) and named by `reason` (`no test ran in <names>`); a proof whose every row
+   ran no test is `unmeasured` (issue 2262); the `error` of a test that fails with the change still lists such rows in
+   `unmeasured`. A results
    file is read and cleared only where no symbolic link lies on its path.
 6. `--documents` is the answer of the implementer's `prove-answer` step (the engine's `documents` input): a JSON list of
    `{"test", "behaviour"}`, each naming a test that passes without the change and the existing behaviour it covers.
@@ -72,10 +90,12 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+import unicodedata
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-from agent_tools.delivery import never_rise, stdin_args
+from agent_tools.delivery import issue_branch, never_rise, stacked_branch, stdin_args
 from agent_tools.project_contract import resolve_project
 from agent_tools.verification import suite_record
 
@@ -87,10 +107,14 @@ CHUNK = 200
 HEAD = re.compile(r"[0-9a-f]{40}")
 NO_DECLARATION = "no tests declaration"
 NO_CHANGED_TEST = "no changed test"
+NO_TEST_RAN = "no test ran in"
 
 
 class ProofError(Exception):
-    """A step that could not give a proof; its message is the reason."""
+    """A step that could not give a proof; its message is the reason. `unmeasured` names the rows of the run that ran no
+    test, kept in the error result beside the genuine failure."""
+
+    unmeasured: list[str] = []
 
 
 class NoTestsSelected(ProofError):
@@ -123,6 +147,132 @@ def local_tip(root: Path, branch: str) -> str:
     if done.returncode != 0 or not HEAD.fullmatch(done.stdout.strip()):
         raise ProofError(f"the branch {branch!r} names no commit")
     return done.stdout.strip()
+
+
+class SyncConflict(ProofError):
+    """The merge of the integration branch into a behind branch left unmerged paths; it is aborted."""
+
+    def __init__(self, reason: str, files: list[str], ref: str):
+        super().__init__(reason)
+        self.files = files
+        self.ref = ref
+
+
+def worktree_of(root: Path, branch: str) -> Path | None:
+    """The worktree the repository has `branch` checked out in, None when it is checked out in none."""
+    here = None
+    for line in git(root, "worktree", "list", "--porcelain").stdout.splitlines():
+        if line.startswith("worktree "):
+            here = Path(line[len("worktree "):])
+        elif line == f"branch refs/heads/{branch}":
+            return here
+    return None
+
+
+def fetch_integration(root: Path, integration_branch: str) -> None:
+    """Fetch the integration branch into its remote-tracking ref, once more after a pause when the network failed it or
+    when it lost a race for that ref to another fetch of the same repository (as `issue_branch.fetch_origin` does); a
+    fetch that fails again is a `ProofError`."""
+    args = ("fetch", "--quiet", "origin", f"+refs/heads/{integration_branch}:refs/remotes/origin/{integration_branch}")
+    done = git(root, *args, check=False)
+    if done.returncode != 0 and (issue_branch.network_failure(done.stderr) or issue_branch.lost_race(done.stderr)):
+        time.sleep(issue_branch.FETCH_RETRY_PAUSE)
+        done = git(root, *args, check=False)
+    if done.returncode != 0:
+        raise ProofError(f"git fetch: {done.stderr.strip() or done.returncode}")
+
+
+def same_name(left: str, right: str) -> bool:
+    """Whether two path components are one name where the filesystem ignores case and Unicode normalization (APFS
+    does both, and git's `core.precomposeunicode` hides the second): equal once normalized (NFC) and case-folded."""
+    return unicodedata.normalize("NFC", left).casefold() == unicodedata.normalize("NFC", right).casefold()
+
+
+def disk_spellings(worktree: Path, name: str, listed: dict[str, list[str]]) -> list[str]:
+    """The paths under `worktree` whose components are the same names as those of `name` (`same_name`): where git
+    ignores case the file a path names may be spelt otherwise on disk, and `ls-files` matches the spelling exactly.
+    Only a real directory is entered; `listed` caches each directory's entries."""
+    found = [""]
+    for part in PurePosixPath(name).parts:
+        stepped = []
+        for prefix in found:
+            if prefix and (worktree / prefix).is_symlink():
+                continue
+            if prefix not in listed:
+                try:
+                    listed[prefix] = os.listdir(worktree / prefix)
+                except OSError:
+                    listed[prefix] = []
+            stepped.extend(f"{prefix}/{entry}" if prefix else entry
+                           for entry in listed[prefix] if same_name(entry, part))
+        found = stepped
+    return found
+
+
+def ignored_at_added_paths(worktree: Path, tip: str) -> list[str]:
+    """The ignored local files of `worktree` at a path `tip` adds since the merge base: the merge (whose strategy
+    overwrites an ignored file whatever `--no-overwrite-ignore` says) would destroy them. A file that lies where a
+    leading directory of an added path must be is one too: the merge deletes it to make room for the directory."""
+    base = git(worktree, "merge-base", "HEAD", tip).stdout.strip()
+    added = [name for name in git(worktree, "--literal-pathspecs", "diff", "--name-only", "--no-renames",
+                                  "--diff-filter=A", "-z", base, tip).stdout.split("\0") if name]
+    parents = {str(parent) for name in added for parent in PurePosixPath(name).parents if str(parent) != "."}
+    if git(worktree, "config", "--type=bool", "core.ignorecase", check=False).stdout.strip() == "true":
+        spellings: dict[str, list[str]] = {}
+        added = [spelling for name in added for spelling in (name, *disk_spellings(worktree, name, spellings))]
+        parents = {spelling for name in parents for spelling in (name, *disk_spellings(worktree, name, spellings))}
+    added = sorted({*added, *(parent for parent in parents
+                              if (worktree / parent).is_symlink()
+                              or (os.path.lexists(worktree / parent) and not (worktree / parent).is_dir()))})
+    found: list[str] = []
+    for start in range(0, len(added), CHUNK):
+        listed = git(worktree, "--literal-pathspecs", "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+                     "--", *added[start:start + CHUNK]).stdout
+        found.extend(name for name in listed.split("\0") if name)
+    return found
+
+
+def sync_branch(root: Path, branch: str, integration_branch: str) -> str | None:
+    """Merge the integration branch into `branch` where it is checked out when its tip is not already in `branch`: the
+    new head, or None when nothing was merged. A merge that leaves unmerged paths is aborted and is a `SyncConflict`."""
+    if "origin" in git(root, "remote").stdout.split():
+        fetch_integration(root, integration_branch)
+    tip = tip_of(root, integration_branch)
+    contained = git(root, "merge-base", "--is-ancestor", tip, f"refs/heads/{branch}", check=False)
+    if contained.returncode == 0:
+        return None
+    if contained.returncode != 1:
+        raise ProofError(f"git merge-base: {contained.stderr.strip() or contained.returncode}")
+    remote = git(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{integration_branch}",
+                 check=False).returncode == 0
+    ref = f"origin/{integration_branch}" if remote else integration_branch
+    worktree = worktree_of(root, branch)
+    if worktree is None:
+        raise ProofError(f"the branch {branch} is behind {ref} and is checked out in no worktree to merge it in")
+    if git(worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+        raise ProofError(f"a merge is already in progress in {worktree}: conclude or abort it first")
+    overwritten = ignored_at_added_paths(worktree, tip)
+    if overwritten:
+        raise ProofError(f"merging {ref} into {branch} would overwrite the ignored local file "
+                         f"{', '.join(overwritten)} in {worktree}: move it away first")
+    # `--commit` so a `branch.<name>.mergeOptions` of `--no-commit` cannot leave the tip unchanged.
+    merged = git(worktree, "merge", "--no-ff", "--commit", "-m", f"Merge {ref} into {branch}", tip, check=False)
+    if merged.returncode == 0:
+        head = local_tip(root, branch)
+        if git(root, "merge-base", "--is-ancestor", tip, head, check=False).returncode != 0:
+            raise ProofError(f"git merge of {ref} into {branch} left the branch without {ref}'s tip")
+        return head
+    unmerged = git(worktree, "diff", "--name-only", "-z", "--diff-filter=U", check=False).stdout
+    files = [name for name in unmerged.split("\0") if name]
+    if git(worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+        aborted = git(worktree, "merge", "--abort", check=False)
+        if aborted.returncode != 0:
+            raise ProofError(f"git merge --abort failed in {worktree}, so its merge of {ref} is still in progress: "
+                             f"abort it first ({aborted.stderr.strip() or aborted.returncode})")
+    if files:
+        raise SyncConflict(f"the branch {branch} conflicts with {ref} in {', '.join(files)}: merge {ref} into it in "
+                           f"{worktree}, resolve those files, commit and continue", files, ref)
+    raise ProofError(f"git merge: {merged.stderr.strip() or merged.stdout.strip() or merged.returncode}")
 
 
 def changed_paths(root: Path, base: str, head: str) -> list[tuple[str, str]]:
@@ -194,7 +344,7 @@ def run_command(checkout: Path, root: Path, entry: dict, extra: list[str],
 
 def read_form(raw: bytes, what: str, exit_code: int, test_paths: list[str]) -> dict[str, dict]:
     """The tests of the common form by name; anything else is a `ProofError`. `test_paths` are the paths the run was
-    given: an empty list of tests names them, and a row with `ran` false names its target."""
+    given: an empty list of tests names them. A row keeps its `ran`, false for a target in which no test ran."""
     try:
         form = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -212,11 +362,9 @@ def read_form(raw: bytes, what: str, exit_code: int, test_paths: list[str]) -> d
                 and math.isfinite(seconds) and seconds >= 0 and isinstance(entry.get("ran", True), bool)
                 and isinstance(entry.get("untouched", False), bool)):
             raise ProofError(f"{what} reported a test that is not name, passed and seconds")
-        if entry.get("ran", True) is False:
-            raise ProofError(f"{what} ran no tests in {entry['name']} (exit {exit_code})")
         if entry["name"] in found:
             raise ProofError(f"{what} reported {entry['name']} twice")
-        found[entry["name"]] = {"passed": entry["passed"], "seconds": seconds,
+        found[entry["name"]] = {"passed": entry["passed"], "seconds": seconds, "ran": entry.get("ran", True),
                                 "untouched": entry.get("untouched", False)}
     return found
 
@@ -305,6 +453,21 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     test_paths = sorted(path for status, path in changed if is_test[path] and status != "D")
     if not test_paths:
         return unmeasured(NO_CHANGED_TEST)
+    if keep_for is not None:
+        try:
+            stacked = stacked_branch.read(Path(run_dir))
+        except stacked_branch.StackError as error:
+            raise ProofError(str(error)) from None
+        synced = None if stacked is not None else sync_branch(root, keep_for, integration_branch)
+        if stacked is None:  # the fetch may have moved the integration tip even where nothing was merged
+            head = synced or head
+            base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
+            changed = changed_paths(root, base, head)
+            is_test = {path: resolve_project.any_path_matches([path], declared["paths"])
+                       for _status, path in changed}
+            test_paths = sorted(path for status, path in changed if is_test[path] and status != "D")
+            if not test_paths:
+                return unmeasured(NO_CHANGED_TEST)
     non_test = [(status, path) for status, path in changed if not is_test[path]]
     documented = read_documents([] if documents is None else documents)
     entry = snapshot["bindings"]["commands"][declared["run"]]
@@ -319,9 +482,13 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
             with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code, test_paths)
         except NoTestsSelected:
             return unmeasured(f"{NO_CHANGED_TEST} case: the run selected none of {', '.join(test_paths)}")
-        failing = sorted(name for name, row in with_change.items() if not row["passed"])
+        failing = sorted(name for name, row in with_change.items() if row["ran"] and not row["passed"])
         if failing:
-            raise ProofError(f"{', '.join(failing)} does not pass with the change")
+            idle = sorted(name for name, row in with_change.items() if not row["ran"])
+            reason = f"{', '.join(failing)} does not pass with the change"
+            error = ProofError(f"{reason}; {NO_TEST_RAN} {', '.join(idle)}" if idle else reason)
+            error.unmeasured = idle
+            raise error
         # The run without the change starts from a clean checkout: what the first run built or edited must not reach it.
         remove_checkout(root, checkout)
         add_checkout(root, checkout, head)
@@ -333,6 +500,8 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         unreported = sorted(set(with_change) - set(without))
         if unreported:
             raise ProofError(f"the run without the change did not report {', '.join(unreported)}")
+        ran_nothing = sorted(name for name, row in with_change.items()
+                             if not row["ran"] or not without[name]["ran"])
     finally:
         remove_checkout(root, checkout)
         try:
@@ -341,7 +510,10 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
             pass
     tests = [{"name": name, "passes_with_change": True,
               "fails_without_change": not without[name]["passed"],
-              "seconds": row["seconds"]} for name, row in sorted(with_change.items())]
+              "seconds": row["seconds"]} for name, row in sorted(with_change.items())
+             if name not in ran_nothing]
+    if len(ran_nothing) == len(with_change):
+        return {**unmeasured(f"{NO_TEST_RAN} {', '.join(ran_nothing)}"), "unmeasured": ran_nothing}
     for row in tests:
         if with_change[row["name"]]["untouched"]:
             row["untouched"] = True
@@ -354,6 +526,9 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
               "tests": tests, "passing": passing, "warnings": warnings}
     if passing:
         result["named"] = [{"finding": name, "restates": "a test that passes without the change"} for name in passing]
+    if ran_nothing:
+        result["unmeasured"] = ran_nothing
+        result["reason"] = f"{NO_TEST_RAN} {', '.join(ran_nothing)}"
     if keep_for is not None:
         try:
             suite_record.write_proof(proof_path(root, keep_for), head, result)
@@ -395,9 +570,16 @@ def main(argv: list[str] | None = None) -> int:
         resolve_project.emit_json({"verdict": "error", "measured": False, "error": {
             "code": error.code, "repair_id": error.repair_id, "violations": error.violations}})
         return 1
+    except SyncConflict as error:
+        resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
+                                   "tests": [], "passing": [], "files": error.files,
+                                   "named": [{"finding": name, "restates": f"a file that conflicts with {error.ref}"}
+                                             for name in error.files]})
+        return 1
     except ProofError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
-                                   "tests": [], "passing": []})
+                                   "tests": [], "passing": [],
+                                   **({"unmeasured": error.unmeasured} if error.unmeasured else {})})
         return 1
     resolve_project.emit_json(result)
     return 0
