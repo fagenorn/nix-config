@@ -102,6 +102,12 @@ DOTNET_RUNS = {
         '          cat "$RUNNER_TEMP/parity.txt"',
         '          test "$code" = 0',
         '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 73 cases, 0 differ"',
+        "          code=0",
+        "          python3 tests/claims_parity.py --only owner-action/ "
+        "--forge-claim \"$exe forge-claim\" > \"$RUNNER_TEMP/parity-owner-action.txt\" || code=$?",
+        '          cat "$RUNNER_TEMP/parity-owner-action.txt"',
+        '          test "$code" = 0',
+        '          test "$(tail -n 1 "$RUNNER_TEMP/parity-owner-action.txt")" = "parity: 71 cases, 0 differ"',
     ],
     "Root the build outputs and inputs": [
         "      - name: Root the build outputs and inputs",
@@ -234,17 +240,25 @@ class DotnetSolutionJobTest(unittest.TestCase):
     def test_the_replay_step_passes_only_on_exactly_the_recorded_case_count(self):
         script = "\n".join(line[10:] for line in owned(
             step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
-        for last, code, passes in (
-            ("parity: 73 cases, 0 differ", 0, True),
-            ("parity: 72 cases, 0 differ", 0, False),
-            ("parity: 73 cases, 1 differ", 1, False),
-            ("parity: 73 cases, 0 differ", 1, False),
+        # (last line and exit of the five-verb run, last line and exit of the owner-action run, whether the step passes)
+        for claims, owner, passes in (
+            (("parity: 73 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
+            (("parity: 72 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 73 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 73 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 73 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
+            (("parity: 73 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
+            (("parity: 73 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
+            (("parity: 73 cases, 0 differ", 0), ("parity: 73 cases, 0 differ", 0), False),
         ):
-            with self.subTest(last=last, code=code), tempfile.TemporaryDirectory() as scratch:
+            with self.subTest(claims=claims, owner=owner), tempfile.TemporaryDirectory() as scratch:
                 bin_dir = Path(scratch, "bin")
                 bin_dir.mkdir()
                 (bin_dir / "nix").write_text("#!/bin/sh\necho /nowhere\n")
-                (bin_dir / "python3").write_text(f"#!/bin/sh\necho 'a/case: same'\necho '{last}'\nexit {code}\n")
+                (bin_dir / "python3").write_text(
+                    "#!/bin/sh\necho 'a/case: same'\n"
+                    f"case \"$*\" in\n  *--only\\ owner-action/\\ *) echo '{owner[0]}'; exit {owner[1]};;\n"
+                    f"  *) echo '{claims[0]}'; exit {claims[1]};;\nesac\n")
                 for tool in bin_dir.iterdir():
                     tool.chmod(0o755)
                 done = subprocess.run(

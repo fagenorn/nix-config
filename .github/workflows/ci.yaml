@@ -110,8 +110,10 @@ jobs:
           HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$exe" commands > "$RUNNER_TEMP/commands.txt"
           grep -qx commands "$RUNNER_TEMP/commands.txt"
       # The recorded forge-claim corpus replays against the executable just built (the package path is already
-      # in the store): a differing case, or a missing forge-claim row, exits 1 and fails the job, and a replay that does not
-      # end on exactly the 73 recorded cases (a case removed from the corpus) fails it too.
+      # in the store), in two runs: the five claim verbs, then the owner-action verbs. A differing case, or a missing
+      # forge-claim row, exits 1 and fails the job, and a run that does not end on exactly its recorded cases (73 and 71:
+      # a case removed from the corpus) fails it too. The owner-action prefix ends in a slash, or it would also name
+      # the 59 `owner-actions/` cases, which this executable does not run.
       - name: Replay the claims parity corpus
         run: |
           exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
@@ -120,6 +122,11 @@ jobs:
           cat "$RUNNER_TEMP/parity.txt"
           test "$code" = 0
           test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 73 cases, 0 differ"
+          code=0
+          python3 tests/claims_parity.py --only owner-action/ --forge-claim "$exe forge-claim" > "$RUNNER_TEMP/parity-owner-action.txt" || code=$?
+          cat "$RUNNER_TEMP/parity-owner-action.txt"
+          test "$code" = 0
+          test "$(tail -n 1 "$RUNNER_TEMP/parity-owner-action.txt")" = "parity: 71 cases, 0 differ"
       # Each save starts from the entry it restored, so the cache step collects the store down to
       # 4G first; these roots keep the outputs and every input of the builds through that collection.
       - name: Root the build outputs and inputs

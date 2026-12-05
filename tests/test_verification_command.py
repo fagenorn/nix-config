@@ -678,6 +678,12 @@ DOTNET_PARITY_REPLAY = "\n".join([
     'cat "$RUNNER_TEMP/parity.txt"',
     'test "$code" = 0',
     'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 73 cases, 0 differ"',
+    "code=0",
+    'python3 tests/claims_parity.py --only owner-action/ --forge-claim "$exe forge-claim" '
+    '> "$RUNNER_TEMP/parity-owner-action.txt" || code=$?',
+    'cat "$RUNNER_TEMP/parity-owner-action.txt"',
+    'test "$code" = 0',
+    'test "$(tail -n 1 "$RUNNER_TEMP/parity-owner-action.txt")" = "parity: 71 cases, 0 differ"',
 ])
 SETUP = ("not-lint", "runner setup")
 
