@@ -128,7 +128,7 @@ alert, in `seq` order, and puts its `kill_line` in `floor_log`; an entry with re
 `pressure_line_bytes`, not as under the floor, and its `floor_kill` event carries `pressure_gib`; `sample` prints `floor_log` to
 stdout, the watch log, and empties it before the state is written. The first sight of the record
 only sets `floor_kills_seen` to its `kills`. When the record's `omlx_pid` is launchctl's pid, its
-`omlx_kernel_priority` is an integer and `omlx_priority_resets` is 0, that kernel priority is the
+`omlx_kernel_priority` is an integer, whatever `omlx_priority_resets` counts, that kernel priority is the
 sample's `omlx_jetsam_priority`, the only source (launchctl's own `jetsam priority` field is never read,
 so a missing or foreign record reads as null). A reading different from `--omlx-jetsam-priority` queues
 `jetsam_priority_mismatch` (both values in the text) once per episode (`priority_mismatch_open`); a
@@ -811,13 +811,12 @@ def kill_line(entry: dict) -> str:
 
 
 def kernel_priority(service: dict, found: dict | None) -> int | None:
-    """The floor daemon's kernel reading when it is oMLX's own and not put back, else None.
+    """The floor daemon's kernel reading when it is oMLX's own, else None; a reset count does not discard it.
 
-    launchctl's `jetsam priority` field is never read: it showed 40 while the kernel held 190."""
+    The record's value is the one read back after the floor's raise, so a raise the kernel did not keep shows. launchctl's `jetsam priority` field is never read: it showed 40 while the kernel held 190."""
     found = found or {}
     kernel = _int(found.get("omlx_kernel_priority"))
-    if kernel is not None and service["pid"] is not None and found.get("omlx_pid") == service["pid"] \
-            and found.get("omlx_priority_resets") == 0:
+    if kernel is not None and service["pid"] is not None and found.get("omlx_pid") == service["pid"]:
         return kernel
     return None
 

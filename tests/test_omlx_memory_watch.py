@@ -730,9 +730,9 @@ class FloorRecordTest(WatchCase):
             "eleven-m5: the memory floor ended _github-runner's workload cargo test (9 processes, "
             "31.0 GiB, over the 24 GiB run bound). Available 0.2 GiB before, 140.3 GiB after. " + SEE])
 
-    def test_the_kernel_priority_is_the_only_source_and_only_for_the_same_pid_and_no_reset(self):
+    def test_the_kernel_priority_is_the_only_source_and_only_for_the_same_pid(self):
         self.settings_on()
-        for pid, resets, expected in ((73552, 0, 100), (999, 0, None), (73552, 3, None)):
+        for pid, resets, expected in ((73552, 0, 100), (999, 0, None), (73552, 3, 100)):
             with self.subTest(pid=pid, resets=resets):
                 self.put_state(state(floor_kills_seen=0))
                 self.floor(omlx_pid=pid, omlx_priority_resets=resets, omlx_kernel_priority=100)
@@ -762,6 +762,16 @@ class FloorRecordTest(WatchCase):
         self.assertEqual(self.sample("--omlx-jetsam-priority", "190").returncode, 0)
         self.assertIsNone(self.read_state()["omlx_jetsam_priority"])
         self.assertEqual(self.texts()[2:], [])
+
+    def test_a_priority_the_kernel_keeps_at_40_after_repeated_raises_is_still_reported(self):
+        self.settings_on()
+        self.launchctl(launchctl(7, "(none)", priority=190))
+        self.floor(omlx_kernel_priority=40, omlx_priority_resets=3, declared_priority=190)
+        for _ in range(2):
+            self.assertEqual(self.sample("--omlx-jetsam-priority", "190").returncode, 0)
+        self.assertEqual(self.read_state()["omlx_jetsam_priority"], 40)
+        self.assertEqual([text for text in self.texts() if "kernel jetsam priority" in text], [
+            "eleven-m5: oMLX's kernel jetsam priority is 40, not the declared 190. " + SEE])
 
     def test_an_unset_priority_alerts_once_per_episode(self):
         self.settings_on()

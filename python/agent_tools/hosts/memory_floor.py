@@ -96,9 +96,10 @@ there is no pressure trigger.
 launchd ignores this daemon's `JetsamProperties` for oMLX, so the kernel jetsam priority is set
 here, on the running pid, through `memorystatus_control`: a relaunched oMLX gets the declared
 priority on the next sample. The helper raises a lower value to the declared one and never lowers
-a higher one; each set logs the value read back right after it. The record keeps the value read at
-the start of each sample (before any set) and counts the samples that found it under the declared
-value again after a set succeeded, so a value that does not hold shows.
+a higher one; each set logs the value read back right after it. The record keeps the value read
+back right after a set (the value read at the start of the sample when nothing was set) and counts the
+samples that found it under the declared value again after a set succeeded, so a value that does not
+hold shows.
 
 The `gate` command is the oMLX relaunch gate: it runs before `exec omlx serve` and waits while
 available memory is under the floor, so it holds only a starting oMLX, never a serving one, and

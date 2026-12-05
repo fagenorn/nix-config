@@ -374,16 +374,17 @@ value before it, the declared one and the value read back right after it
 [the order jetsam ends them in](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_memorystatus.c#L6497-L6551)
 and [the set validation](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_memorystatus.c#L3080-L3101).
 
-The record keeps the priority it read at the start of each sample, before any
-set, and counts how often it found the value below the declared one again after
-a successful set (`omlx_priority_resets`). The read-back in the log line shows
-the set took; the record's value is what the kernel held between samples. The
-sampler puts the record's value in `omlx_jetsam_priority`, so the day line shows
-whether the kernel kept it, and queues `jetsam_priority_unset` when the call
-failed or the resets are above zero. That record is the only source: the sampler never reads launchctl's
-`jetsam priority` field (it showed 40 while the kernel held 190), so a missing record, or one naming another
-pid or a reset count above zero, leaves the day line's `omlx_jetsam_priority` null, which `omlx-memory-day` does
-not judge.
+The record keeps the priority the kernel holds after the sample's set (the value read back
+right after it, or the value read at the start of the sample when nothing was set), and counts how
+often it found the value below the declared one again after a successful set
+(`omlx_priority_resets`). The read-back in the log line shows the set took; a record value under the
+declared one means the kernel did not keep the raise. The sampler puts the record's value in
+`omlx_jetsam_priority`, so the day line shows whether the kernel kept it, and queues
+`jetsam_priority_unset` when the call failed or the resets are above zero, and
+`jetsam_priority_mismatch` when the value differs from the declared one, whatever the resets count.
+That record is the only source: the sampler never reads launchctl's `jetsam priority` field (it showed
+40 while the kernel held 190), so a missing record, or one naming another pid, leaves the day line's
+`omlx_jetsam_priority` null, which `omlx-memory-day` does not judge.
 
 ### Unowned memory
 
