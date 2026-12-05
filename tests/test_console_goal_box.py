@@ -5,9 +5,9 @@ import re
 import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
-from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE, served
+from .test_console_controls import CONSOLE_URL, PAGE, PAGE_STUBS, SETTLE, served
 from .test_console_page import (
-    FILLED, GOAL_ASK_FRAME, GOAL_FRAME, NOW_MS, START, box_open, full, goal_fail, goal_named,
+    F3, FILLED, GOAL_ASK_FRAME, GOAL_FRAME, NOW_MS, START, box_open, full, goal_fail, goal_named,
     goals, has_class, nodes, render)
 
 MANY_FRAME = {**GOAL_FRAME, "recent_projects": [f"owner/project-{i:02d}" for i in range(25)]}
@@ -195,6 +195,30 @@ class GoalCountTest(unittest.TestCase):
         self.assertTrue(box_open(sent))
 
 
+class GoalPlaceTest(unittest.TestCase):
+    def test_the_box_never_stays_open_beside_a_header_panel(self):
+        frame = {**GOAL_FRAME, "capacity": F3["capacity"]}
+        cases = (
+            ("the picker open, then Accounts", [{"key": "g"}, {"click": "cap"}], False, True),
+            ("Accounts open, then the field focused", [{"click": "cap"}, {"focus_on": "goal-text"}],
+             True, False),
+        )
+        for label, moves, picker, accounts in cases:
+            with self.subTest(label):
+                (snap,) = render([START, {"frame": frame}, *moves, {"snapshot": True}])
+                self.assertIs(box_open(snap), picker)
+                self.assertIs(snap["accounts"]["hidden"], not accounts)
+
+    def test_the_field_at_rest_holds_three_lines_in_the_stylesheet(self):
+        css = PAGE.read_text(encoding="utf-8")
+        (rule,) = re.findall(r"\n\.goal-in \.goal-text \{([^}]*)\}", css)
+        px = {k: float(v) for k, v in re.findall(r"(?<![\w-])([a-z-]*height|padding): ?([\d.]+)px", rule)}
+        (line,) = re.findall(r"line-height: ([\d.]+)px", rule)
+        self.assertEqual(px["height"], px["min-height"])
+        content = px["min-height"] - 2 * px["padding"]
+        self.assertGreaterEqual(content, 3 * float(line))
+
+
 class GoalRefusalChromiumTest(unittest.TestCase):
     def chromium(self):
         """A launched Chromium; the test is skipped when playwright or Chromium is missing."""
@@ -324,6 +348,166 @@ class GoalRefusalChromiumTest(unittest.TestCase):
                 self.assertEqual(after["fails"], 0)
                 self.assertEqual(after["value"], 2100)
                 self.assertEqual(after["box"], over["box"])
+                self.assertEqual(errors, [])
+
+
+class GoalPlaceChromiumTest(unittest.TestCase):
+    chromium = GoalRefusalChromiumTest.chromium
+
+    def test_the_box_sits_centred_before_the_headline_three_lines_tall_at_rest(self):
+        browser = self.chromium()
+        measure = """() => {
+          const goal = document.getElementById("goal"), main = document.querySelector("main");
+          const text = document.querySelector("textarea.goal-text");
+          const g = goal.getBoundingClientRect(), m = main.getBoundingClientRect();
+          const cs = getComputedStyle(text);
+          const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+          return { before: goal.nextElementSibling !== null && goal.nextElementSibling.id === "statement",
+                   inMain: goal.parentElement === main, inTop: goal.closest("header.top") !== null,
+                   gCentre: (g.left + g.right) / 2, mCentre: (m.left + m.right) / 2,
+                   gWidth: g.width, mWidth: m.width, shown: g.width > 0 && g.height > 0,
+                   content: text.clientHeight - pad, line: parseFloat(cs.lineHeight),
+                   scroll: document.documentElement.scrollWidth, inner: innerWidth };
+        }"""
+        for width in (1440, 480):
+            with self.subTest(width=width):
+                page = browser.new_page(viewport={"width": width, "height": 900})
+                errors = []
+                page.on("pageerror", lambda err: errors.append(str(err)))
+                page.route(f"{CONSOLE_URL}/**", served)
+                page.add_init_script(PAGE_STUBS)
+                page.clock.set_fixed_time(NOW_MS)
+                page.goto(CONSOLE_URL + "/")
+                page.evaluate(SETTLE)
+                page.evaluate("(step) => window.__step(step)", {"frame": MANY_FRAME})
+                page.evaluate(SETTLE)
+                seen = page.evaluate(measure)
+                page.close()
+                self.assertTrue(seen["shown"])
+                self.assertTrue(seen["before"])
+                self.assertTrue(seen["inMain"])
+                self.assertFalse(seen["inTop"])
+                self.assertAlmostEqual(seen["gCentre"], seen["mCentre"], delta=1)
+                self.assertAlmostEqual(seen["gWidth"], min(seen["mWidth"], 720), delta=1)
+                self.assertGreaterEqual(seen["content"], 3 * seen["line"])
+                self.assertEqual(seen["scroll"], seen["inner"])
+                self.assertEqual(errors, [])
+
+    def test_the_box_grows_while_typing_and_stops_at_its_cap(self):
+        browser = self.chromium()
+        measure = """() => {
+          const t = document.querySelector("textarea.goal-text");
+          return { height: t.getBoundingClientRect().height, scroll: t.scrollHeight,
+                   client: t.clientHeight, cap: parseFloat(getComputedStyle(t).maxHeight),
+                   line: parseFloat(getComputedStyle(t).lineHeight) };
+        }"""
+        step = "(step) => window.__step(step)"
+        six = "\n".join(f"line {i}" for i in range(1, 7))
+        for width in (1440, 480):
+            with self.subTest(width=width):
+                page = browser.new_page(viewport={"width": width, "height": 900})
+                errors = []
+                page.on("pageerror", lambda err: errors.append(str(err)))
+                page.route(f"{CONSOLE_URL}/**", served)
+                page.add_init_script(PAGE_STUBS)
+                page.clock.set_fixed_time(NOW_MS)
+                page.goto(CONSOLE_URL + "/")
+                page.evaluate(SETTLE)
+                page.evaluate(step, {"frame": MANY_FRAME})
+                page.evaluate(SETTLE)
+                rest = page.evaluate(measure)
+                for move in ({"key": "g"}, {"input": {"cls": "goal-text", "value": six}}):
+                    page.evaluate(step, move)
+                    page.evaluate(SETTLE)
+                grown = page.evaluate(measure)
+                page.evaluate(step, {"frame": MANY_FRAME})
+                page.evaluate(SETTLE)
+                redrawn = page.evaluate(measure)
+                page.evaluate(step, {"input": {"cls": "goal-text", "value": "x" * 1800}})
+                page.evaluate(SETTLE)
+                capped = page.evaluate(measure)
+                page.evaluate(step, {"input": {"cls": "goal-text", "value": ""}})
+                page.evaluate(SETTLE)
+                cleared = page.evaluate(measure)
+                page.close()
+                self.assertGreater(grown["height"], rest["height"])
+                self.assertEqual(grown["scroll"], grown["client"])
+                self.assertEqual(redrawn["height"], grown["height"])
+                self.assertGreater(capped["cap"], grown["height"])
+                self.assertGreaterEqual(capped["cap"], 8 * capped["line"])
+                self.assertEqual(capped["height"], capped["cap"])
+                self.assertGreater(capped["scroll"], capped["client"])
+                self.assertEqual(cleared["height"], rest["height"])
+                self.assertEqual(errors, [])
+
+    def test_a_resize_refits_the_height_to_the_rewrapped_text(self):
+        browser = self.chromium()
+        measure = """() => {
+          const t = document.querySelector("textarea.goal-text");
+          return { height: t.getBoundingClientRect().height, scroll: t.scrollHeight, client: t.clientHeight,
+                   cap: parseFloat(getComputedStyle(t).maxHeight) };
+        }"""
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        errors = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.route(f"{CONSOLE_URL}/**", served)
+        page.add_init_script(PAGE_STUBS)
+        page.clock.set_fixed_time(NOW_MS)
+        page.goto(CONSOLE_URL + "/")
+        page.evaluate(SETTLE)
+        for step in ({"frame": MANY_FRAME}, {"input": {"cls": "goal-text", "value": "W" * 120}}):
+            page.evaluate("(step) => window.__step(step)", step)
+            page.evaluate(SETTLE)
+        wide = page.evaluate(measure)
+        page.set_viewport_size({"width": 375, "height": 900})
+        # A resize observer is delivered at the next rendered frame, after layout and ahead of paint.
+        page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        page.evaluate(SETTLE)
+        narrow = page.evaluate(measure)
+        page.close()
+        self.assertGreater(narrow["height"], wide["height"])
+        self.assertLess(narrow["height"], narrow["cap"])
+        self.assertEqual(narrow["scroll"], narrow["client"])
+        self.assertEqual(errors, [])
+
+    def test_the_picker_opens_under_the_box_and_the_phone_page_keeps_its_gutter(self):
+        browser = self.chromium()
+        measure = """() => {
+          const bar = document.getElementById("goal").getBoundingClientRect();
+          const box = document.querySelector(".goal-box");
+          const b = box.getBoundingClientRect();
+          const hit = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+          return { barLeft: bar.left, barWidth: bar.width, barBottom: bar.bottom,
+                   top: b.top, left: b.left, right: b.right, bottom: b.bottom,
+                   covered: hit === null || hit.closest(".goal-box") === null,
+                   scroll: document.documentElement.scrollWidth, inner: innerWidth,
+                   high: innerHeight };
+        }"""
+        for width in (1440, 480):
+            with self.subTest(width=width):
+                page = browser.new_page(viewport={"width": width, "height": 900})
+                errors = []
+                page.on("pageerror", lambda err: errors.append(str(err)))
+                page.route(f"{CONSOLE_URL}/**", served)
+                page.add_init_script(PAGE_STUBS)
+                page.clock.set_fixed_time(NOW_MS)
+                page.goto(CONSOLE_URL + "/")
+                page.evaluate(SETTLE)
+                page.evaluate("(step) => window.__step(step)", {"frame": MANY_FRAME})
+                page.evaluate(SETTLE)
+                page.evaluate("(step) => window.__step(step)", {"key": "g"})
+                page.evaluate(SETTLE)
+                seen = page.evaluate(measure)
+                page.close()
+                self.assertAlmostEqual(seen["top"], seen["barBottom"] + 6, delta=1)
+                self.assertAlmostEqual(seen["left"], seen["barLeft"], delta=1)
+                self.assertFalse(seen["covered"])
+                self.assertLessEqual(seen["right"], seen["inner"])
+                self.assertLessEqual(seen["bottom"], seen["high"])
+                if width == 480:
+                    self.assertAlmostEqual(seen["barWidth"], seen["inner"] - 32, delta=1)
+                    self.assertAlmostEqual(seen["barLeft"], 16, delta=1)
+                self.assertEqual(seen["scroll"], seen["inner"])
                 self.assertEqual(errors, [])
 
 
