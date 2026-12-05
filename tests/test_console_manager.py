@@ -3,6 +3,7 @@
 Run: just agent-workflow-tests
 """
 import dataclasses
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -172,6 +173,28 @@ class CommandTest(Case):
                 self.assertEqual(support.goal_of(launch(quoting, block).prompt), quoting)
                 self.assertEqual(launch("finish it", "").prompt, lead + "finish it")
                 self.assertEqual(support.goal_of(lead + "finish it"), "finish it")
+
+    def test_a_prompt_lists_the_goals_picture_paths_after_the_goal_in_order(self):
+        store = self.tmp / "state/console/events.sqlite3"
+        registry = self.tmp / "state/fleet/registry.json"
+        support.write_registry(registry, support.entries(2))
+        support.sign_in(store, "work")
+        launches = support.Launches()
+        svc = support.service(self, store, registry, launcher=launches, session_poll_seconds=3600,
+                              profile_dirs=[support.profile_dir(store, "work")])
+        svc.state_goal("owner/p01", "make the importer resumable", [support.WIDE, support.PIXEL])
+        svc.state_goal("owner/p01", "a goal with no pictures")
+        with_pictures, without = (call.prompt for call in launches.calls)
+        paths = [str(svc.pictures_dir / hashlib.sha256(body).hexdigest())
+                 for body in (support.WIDE, support.PIXEL)]
+        for path in paths:
+            self.assertTrue(os.path.isabs(path) and os.path.isfile(path), path)
+        self.assertTrue(with_pictures.endswith(
+            "The goal: make the importer resumable\n\n"
+            "The goal's pictures, in the order sent:\n"
+            f"1. {paths[0]}\n2. {paths[1]}"), with_pictures)
+        self.assertTrue(without.endswith("The goal: a goal with no pictures"), without)
+        self.assertNotIn("pictures, in the order sent", without)
 
     def test_managers_are_supported_on_linux_and_macos_only(self):
         self.assertIs(manager.supported("linux"), True)

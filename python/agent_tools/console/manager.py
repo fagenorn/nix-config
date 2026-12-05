@@ -101,7 +101,10 @@ line on each side and `The goal: ` starting its own line: the lead without its f
 a blank line, the blocks separated by blank lines, a blank line, then `The goal: ` and the goal.
 With none the prompt is the lead and the goal as before. In either form the goal is the text after
 the first `The goal: ` that is not on a line beginning with `- ` (a notice line may quote
-`The goal: `) and runs to the end of the prompt; `GOAL_MARK` is that text.
+`The goal: `) and runs to the end of the prompt, except that a launch given `goal_pictures` (the
+absolute paths of the goal's pictures, #2245) ends its prompt, in every form (fresh, retry, takeover,
+resume and the fallback), with the goal, a blank line, `GOAL_PICTURES_HEADER` and one `<n>. <path>` line
+for each path in the order sent: then the goal ends before that final block. `GOAL_MARK` is that text.
 
 Settings file. `claude --bg` hands the session to one supervisor per configuration directory,
 and a supervisor that is already running may start the session with its own environment, not the
@@ -247,6 +250,7 @@ if TYPE_CHECKING:
 CHOICE_FILE = "chosen-profile"
 
 GOAL_MARK = "The goal: "
+GOAL_PICTURES_HEADER = "The goal's pictures, in the order sent:"
 PROMPT_LEAD = ("You are the manager of one sprint, started by the console. "
                'Run "sprint contract" first and follow what it prints. ' + GOAL_MARK)
 TAKEOVER_LEAD = ("You take over one sprint whose manager is gone, started by the console. "
@@ -410,16 +414,19 @@ def new_launch(sprint_id: str, project_id: str, goal: str, root: str, profile: s
                seen_after: int = 0, notices: str = "",
                permission: permissions.Permission = permissions.FALLBACK,
                allow: tuple[str, ...] = (), resume: str | None = None,
-               unheld: str = "") -> Launch:
+               unheld: str = "", goal_pictures: Sequence[str] = ()) -> Launch:
     if resume is not None and not takeover:
         raise ValueError("a resume launch is a takeover launch")
     blocks = [block for block in (notices, unheld) if block]
 
+    ending = "" if not goal_pictures else "\n\n" + "\n".join(
+        [GOAL_PICTURES_HEADER, *(f"{n}. {path}" for n, path in enumerate(goal_pictures, 1))])
+
     def prompt_of(lead: str) -> str:
         if not blocks:
-            return lead + goal
+            return lead + goal + ending
         return (lead.removesuffix(GOAL_MARK).rstrip() + "\n\n" + "\n\n".join(blocks) + "\n\n"
-                + GOAL_MARK + goal)
+                + GOAL_MARK + goal + ending)
 
     if resume is not None:
         lead, fallback = RESUME_LEAD, prompt_of(TAKEOVER_LEAD)

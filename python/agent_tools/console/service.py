@@ -1523,7 +1523,7 @@ short_id?}` or `manager.failed {sprint_id, reason}` is appended (the reason of a
 settings file. The sprint's secret appears in no row, view or stderr line. `_prepared_launch`
 passes `manager.new_launch` `sprints.notice_block` of the project's open notices for the sprint
 (every other sprint's, never its own, #1118), so a first launch, an owner retry and a takeover
-all carry the block before the goal; a wake does not (the manager reads it with `sprint inbox`).
+all carry the block before the goal; a wake does not (the manager reads it with `sprint inbox`). It also passes `goal_pictures`, `str(pictures_dir / id)` for each id of the sprint's `goal_pictures`, which the prompt ends with after the goal (#2245).
 
 Profile choice (#1011, ADR-console-023): `GET /api/profile` answers the profile a new session should
 use, `manager.session_profile` over `capacity.capacity_view` of the profile directories read at that
@@ -8020,6 +8020,8 @@ class ConsoleService(ActionPermit):
         return manager.new_launch(sprint_id, project_id, sprint.goal, project.root, choice,
                                   secret, self._sprint_secrets, takeover=takeover,
                                   seen_after=sprint.manager_seen_seq or 0, notices=notices,
+                                  goal_pictures=[str(self.pictures_dir / picture)
+                                                 for picture in sprint.goal_pictures],
                                   **resumed)
 
     def _unexcluded_launch(self, launch: manager.Launch, token: object,
