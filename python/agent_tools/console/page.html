@@ -3488,6 +3488,8 @@ const TOP_PANELS = {
 function openTop(name) {
   if (lastView === null) return;
   for (const [other, shown] of Object.entries(TOP_PANELS)) if (other !== name && shown.isOpen()) closeTop(other);
+  // The goal picker sits in main, outside the sticky header's stacking context, so it would lie over this panel.
+  if (draft.open) closeGoal();
   const panel = TOP_PANELS[name];
   panel.back = document.activeElement;
   panel.set(true);
@@ -6086,6 +6088,15 @@ function growGoal() {
   goalText.style.height = "auto";
   goalText.style.height = (goalText.scrollHeight + goalText.offsetHeight - goalText.clientHeight) + "px";
 }
+// A narrower or wider page rewraps the text, so the height follows the width and not only the edits.
+if (typeof ResizeObserver === "function") {
+  let goalWidth = null;
+  new ResizeObserver((entries) => {
+    const width = entries[entries.length - 1].contentRect.width;
+    if (width !== goalWidth && goalWidth !== null) growGoal();
+    goalWidth = width;
+  }).observe(goalText);
+}
 goalText.addEventListener("input", (event) => {
   draft.text = event.target.value;
   growGoal();
@@ -6093,10 +6104,7 @@ goalText.addEventListener("input", (event) => {
   showGoalLimit();
 });
 goalText.addEventListener("focus", () => {
-  if (!draft.open) {
-    draft.open = true;
-    renderGoal();
-  }
+  if (!draft.open) openGoal();
 });
 const goalIn = el("div", "goal-in");
 goalIn.appendChild(goalText);
@@ -6643,12 +6651,18 @@ function buildGoalBox() {
   showGoalLimit();
   return box;
 }
+// A header panel closes as the picker opens, for the same reason openTop closes the picker.
+function closeTopPanels() {
+  for (const [name, shown] of Object.entries(TOP_PANELS)) if (shown.isOpen()) closeTop(name);
+}
 function openGoal() {
+  closeTopPanels();
   draft.open = true;
   renderGoal();
   goalText.focus();
 }
 function openGoalFor(projectId) {
+  closeTopPanels();
   draft.filter = "";
   draft.project = projectId;
   goalEdited();
