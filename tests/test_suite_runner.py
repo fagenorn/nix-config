@@ -34,6 +34,7 @@ from pathlib import Path
 from agent_tools.delivery import engine_stop, suite_runner
 from agent_tools.delivery.suite_runner import MemberResult
 from tests.process_liveness import process_alive
+from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EVAL_TREE_SCRIPT = "home/common/agent-skills/evals/tests/test-run-eval-tree.sh"
@@ -572,8 +573,9 @@ class AloneMemberTest(RunnerCase):
         os.chdir(self.work)
         try:
             with mock.patch.dict(os.environ, {"SUITE_RUNNER_TEST_BARRIER": str(self.barrier)}):
-                code = suite_runner.run_suite(names, jobs=4, out=out, alone=["alone.sh", "absent.sh"],
-                                              results_path=results_path)
+                # The list is read by the runner's own default loading, as a normal invocation reads it.
+                with mock.patch.object(suite_runner.load_alone, "__defaults__", (alone_file,)):
+                    code = suite_runner.run_suite(names, jobs=4, out=out, results_path=results_path)
         finally:
             os.chdir(cwd)
         text = out.getvalue().decode()
@@ -1277,31 +1279,48 @@ class ForeignOrphanSweepTest(RunnerCase):
     def test_an_orphan_a_launched_member_leaves_survives_this_process_end_tree_sweep(self):
         # This process imported `engine_stop`, so its environment holds the token a member would inherit
         # if the runner launched members with the parent environment; `end_tree` here sweeps the
-        # init-parented orphans that carry it. The member is launched by the runner itself, during the
-        # second walk of the poller, so the orphan it leaves is new to that walk and its group leader.
+        # init-parented orphans that carry it. The runner is started, and its member is running, before
+        # `end_tree` is entered; the member is released during the second walk of the poller, so the orphan
+        # it leaves is new to that walk and its group leader, and no start-up of the runner lies inside the
+        # window `end_tree` waits for.
         self.assertIn(engine_stop.OWNER_ENV, os.environ)
-        pidfile = self.work / "orphan.pid"
+        pidfile, ready, release = self.work / "orphan.pid", self.work / "ready", self.work / "release"
         starter = ("import subprocess, sys; "
-                   "p = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, "
+                   "p = subprocess.Popen(['sleep', '3600'], start_new_session=True, stdin=subprocess.DEVNULL, "
                    "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
                    "open(sys.argv[1], 'w').write(str(p.pid))")
-        self.member("daemon.sh", f'"{sys.executable}" -c "{starter}" "{pidfile}"\n')
-        root = subprocess.Popen(["sleep", "60"], start_new_session=True, stdin=subprocess.DEVNULL)
+        self.member("daemon.sh", f'touch "{ready}"\n'
+                                 f'while [ ! -e "{release}" ]; do sleep 0.01; done\n'
+                                 f'"{sys.executable}" -c "{starter}" "{pidfile}"\n')
+        runner = subprocess.Popen(
+            [sys.executable, "-m", "agent_tools.delivery.suite_runner", "daemon.sh"],
+            cwd=self.work, env=self.environment(1, 1, {}), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(runner.kill)
+        self.addCleanup(runner.wait)
+        deadline = time.monotonic() + PROCESS_WAIT_SECONDS
+        while not ready.exists():
+            self.assertLess(time.monotonic(), deadline, "the member did not start")
+            self.assertIsNone(runner.poll(), "the runner ended before the member started")
+            time.sleep(0.01)
+        root = subprocess.Popen(["sleep", "3600"], start_new_session=True, stdin=subprocess.DEVNULL)
         self.addCleanup(lambda: subprocess.run(["kill", "-9", str(root.pid)], capture_output=True, check=False))
         threading.Thread(target=root.wait, daemon=True).start()  # the root leaves the table once it ends
-        launched: list[subprocess.CompletedProcess] = []
+        launched: list[tuple[int, str]] = []
         real_walk = engine_stop._walk
         walks: list[int] = []
 
         def walk():
             walks.append(1)
             if len(walks) == 2:
-                launched.append(self.run_suite("daemon.sh"))
+                release.touch()
+                output, _ = runner.communicate(timeout=PROCESS_WAIT_SECONDS)
+                launched.append((runner.returncode, output))
             return real_walk()
 
         with mock.patch.object(engine_stop, "_walk", walk):
             engine_stop.end_tree(root.pid)
-        self.assertEqual([run.returncode for run in launched], [0], launched[0].stdout if launched else "")
+        self.assertEqual([code for code, _ in launched], [0], launched[0][1] if launched else "")
         orphan = int(pidfile.read_text())
         self.addCleanup(lambda: subprocess.run(["kill", "-9", str(orphan)], capture_output=True, check=False))
         self.assertEqual(engine_stop._owned({orphan}), set())
