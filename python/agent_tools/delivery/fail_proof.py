@@ -176,6 +176,27 @@ def fetch_integration(root: Path, integration_branch: str) -> None:
         raise ProofError(f"git fetch: {done.stderr.strip() or done.returncode}")
 
 
+def disk_spellings(worktree: Path, name: str, listed: dict[str, list[str]]) -> list[str]:
+    """The paths under `worktree` whose components equal those of `name` once case is folded: where git ignores case
+    the file a path names may be spelt otherwise on disk, and `ls-files` matches the spelling exactly. Only a real
+    directory is entered; `listed` caches each directory's entries."""
+    found = [""]
+    for part in PurePosixPath(name).parts:
+        stepped = []
+        for prefix in found:
+            if prefix and (worktree / prefix).is_symlink():
+                continue
+            if prefix not in listed:
+                try:
+                    listed[prefix] = os.listdir(worktree / prefix)
+                except OSError:
+                    listed[prefix] = []
+            stepped.extend(f"{prefix}/{entry}" if prefix else entry
+                           for entry in listed[prefix] if entry.casefold() == part.casefold())
+        found = stepped
+    return found
+
+
 def ignored_at_added_paths(worktree: Path, tip: str) -> list[str]:
     """The ignored local files of `worktree` at a path `tip` adds since the merge base: the merge (whose strategy
     overwrites an ignored file whatever `--no-overwrite-ignore` says) would destroy them. A file that lies where a
@@ -183,8 +204,12 @@ def ignored_at_added_paths(worktree: Path, tip: str) -> list[str]:
     base = git(worktree, "merge-base", "HEAD", tip).stdout.strip()
     added = [name for name in git(worktree, "--literal-pathspecs", "diff", "--name-only", "--no-renames",
                                   "--diff-filter=A", "-z", base, tip).stdout.split("\0") if name]
-    parents = {parent for name in added for parent in PurePosixPath(name).parents if str(parent) != "."}
-    added = sorted({*added, *(str(parent) for parent in parents
+    parents = {str(parent) for name in added for parent in PurePosixPath(name).parents if str(parent) != "."}
+    if git(worktree, "config", "--type=bool", "core.ignorecase", check=False).stdout.strip() == "true":
+        spellings: dict[str, list[str]] = {}
+        added = [on_disk for name in added for on_disk in disk_spellings(worktree, name, spellings)]
+        parents = {on_disk for name in parents for on_disk in disk_spellings(worktree, name, spellings)}
+    added = sorted({*added, *(parent for parent in parents
                               if (worktree / parent).is_symlink()
                               or (os.path.lexists(worktree / parent) and not (worktree / parent).is_dir()))})
     found: list[str] = []

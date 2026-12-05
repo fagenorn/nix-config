@@ -210,7 +210,7 @@ def tests_executed(result: unittest.TestResult) -> int:
     """The tests that ran their body: `testsRun` less each test skipped whole, by a decorator or by `skipTest` in its
     body (unittest counts those in `testsRun`). A skip inside a `subTest` or by a class fixture is not such a test."""
     skipped = {id(test) for test, _ in result.skipped
-               if isinstance(test, unittest.TestCase) and not hasattr(test, "test_case")}
+               if isinstance(test, unittest.TestCase) and not isinstance(test, unittest.case._SubTest)}
     return result.testsRun - len(skipped)
 
 

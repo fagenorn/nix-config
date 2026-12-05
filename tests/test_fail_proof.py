@@ -348,6 +348,26 @@ class ProveTest(unittest.TestCase):
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
         self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
 
+    def test_an_ignored_local_file_that_differs_from_an_added_path_only_by_case_is_kept_where_git_ignores_case(self):
+        git(self.root, "config", "core.ignorecase", "true")
+        (self.root / ".git" / "info" / "exclude").write_text("*.log\ncache\n", encoding="utf-8")
+        for added, local, text in (("Out.log", "out.log", "precious local\n"), ("Cache/x", "cache", "precious dir\n")):
+            with self.subTest(added=added):
+                git(self.root, "checkout", "-q", "main")
+                self.write(added, "upstream\n")
+                self.write("tests/main.sh", "main\n")
+                git(self.root, "add", "-f", added, "tests/main.sh")
+                git(self.root, "commit", "-q", "-m", f"main {added}")
+                git(self.root, "checkout", "-q", "issue")
+                (self.root / local).write_text(text, encoding="utf-8")
+                result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+                self.assertEqual(result["verdict"], "error")
+                self.assertIn(local, result["reason"])
+                self.assertEqual((self.root / local).read_text(encoding="utf-8"), text)
+                self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+                self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+                (self.root / local).unlink()
+
     def test_an_ignored_local_directory_that_holds_other_files_does_not_stop_the_merge(self):
         (self.root / ".git" / "info" / "exclude").write_text("cache\n", encoding="utf-8")
         git(self.root, "checkout", "-q", "main")

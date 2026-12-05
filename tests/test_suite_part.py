@@ -433,8 +433,10 @@ class SuitePartTest(unittest.TestCase):
             "    def test_one(self):\n        self.skipTest('no')\n\n    def test_two(self):\n        pass\n\n\n"
             "class SubSkipped(unittest.TestCase):\n    def test_one(self):\n"
             "        with self.subTest('a'):\n            self.skipTest('no')\n"
-            "        with self.subTest('b'):\n            pass\n")
-        rows = (("Decorated", 5, 0), ("InBody", 5, 0), ("Mixed", 0, 0), ("SubSkipped", 0, 0))
+            "        with self.subTest('b'):\n            pass\n\n\n"
+            "@unittest.skip('all')\nclass HasTestCaseMethod(unittest.TestCase):\n    def test_case(self):\n        pass\n")
+        rows = (("Decorated", 5, 0), ("InBody", 5, 0), ("Mixed", 0, 0), ("SubSkipped", 0, 0),
+                ("HasTestCaseMethod", 5, 0))
         for name, measured, plain in rows:
             for extra, expected in (({"SUITE_PART_MEASURED": "1"}, measured), ({}, plain)):
                 with self.subTest(name=name, extra=extra):
