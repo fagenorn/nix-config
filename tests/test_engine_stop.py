@@ -607,6 +607,27 @@ class TermHandlerForkTest(unittest.TestCase):
             gone(self, child_pid)
 
 
+    UNLINKED = ROOT.replace("start_new_session=True",
+                            "start_new_session=True, env={k: v for k, v in os.environ.items() if k != 'ENGINE_STOP_OWNER'}")
+
+    def test_a_process_with_no_link_to_the_tree_that_appears_under_init_meanwhile_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as name:
+            childfile, ready = Path(name) / "child", Path(name) / "ready"
+            root = subprocess.Popen([sys.executable, "-c", self.UNLINKED, str(childfile), str(ready)],
+                                    start_new_session=True, stdin=subprocess.DEVNULL)
+            self.addCleanup(root.wait)
+            self.addCleanup(reap, root.pid)
+            self.addCleanup(reap_from, childfile)
+            until(self, lambda: pid_in(ready), 10)
+            ended = engine_stop.end_tree(root.pid)
+            self.assertTrue(pid_in(childfile))  # the handler ran and left a child to init that carries no token
+            child_pid = int(childfile.read_text())
+            self.addCleanup(reap, child_pid)
+            self.assertIn(root.pid, ended)
+            self.assertNotIn(child_pid, ended)
+            os.kill(child_pid, 0)  # still alive: an unrelated process of the same user is never ended
+
+
 class ProcessEventsTest(unittest.TestCase):
     def test_a_stop_carrying_ended_pids_is_recorded_once_and_raised_again(self):
         with tempfile.TemporaryDirectory() as tmp:

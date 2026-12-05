@@ -393,6 +393,28 @@ class ActiveRunTest(unittest.TestCase):
         self.ended.assert_called_once_with(910001)
         self.assertEqual([(e["cause"], e["ended"]) for e in self.stopped(asking)], [("exit", [910001])])
 
+    def test_a_step_of_a_parent_or_its_called_child_sharing_a_worktree_ends_what_its_leader_left_there(self):
+        child = "2224-20260101T000002Z-cccc"
+        parent = self.run_dir("2224-20260101T000000Z-pppp", self.worktree, child=child)
+        called = self.run_dir(child, self.worktree)
+        self.hold(parent)
+        self.hold(called)  # one engine holds both, and both recorded the one worktree
+        with self.reading({910001: str(self.worktree.resolve())}):
+            self.assertEqual(engine_strays.end_in_worktree(self.worktree.resolve(), called), (910001,))
+            self.assertEqual(engine_strays.end_in_worktree(self.worktree.resolve(), parent), (910001,))
+        self.assertEqual(self.ended.call_count, 2)
+
+    def test_a_called_childs_step_still_spares_a_run_of_another_engine_that_shares_its_worktree(self):
+        child = "2224-20260101T000002Z-cccc"
+        parent = self.run_dir("2224-20260101T000000Z-pppp", child=child)
+        called = self.run_dir(child, self.worktree)
+        other = self.run_dir("2230-20260101T000003Z-xxxx", self.worktree)
+        for run in (parent, called, other):
+            self.hold(run)
+        with self.reading({910001: str(self.worktree.resolve())}):
+            self.assertEqual(engine_strays.end_in_worktree(self.worktree.resolve(), called), ())
+        self.ended.assert_not_called()
+
     def test_a_stray_whose_process_group_holds_a_process_in_a_live_runs_worktree_is_left_whole(self):
         a = self.run_dir("2224-20260101T000000Z-aaaa", self.worktree)
         b = self.run_dir("2230-20260101T000001Z-bbbb", self.other)

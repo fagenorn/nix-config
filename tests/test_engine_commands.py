@@ -512,6 +512,7 @@ class SpawnSiteTest(unittest.TestCase):
                     ("engine_shell.py", "read_head", "subprocess.run"),
                     ("engine_stop.py", "process_started_at", "subprocess.run"),
                     ("engine_stop.py", "_walk", "subprocess.run"),
+                    ("engine_stop.py", "_owned", "subprocess.run"),
                     ("engine_strays.py", "_lsof", "subprocess.run"),
                     ("engine_strays.py", "_table", "subprocess.run")]
         self.assertEqual(spawn_sites(sources), expected)

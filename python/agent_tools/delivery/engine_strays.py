@@ -20,7 +20,9 @@ that for one path. `end_in_worktree(path, run_dir)` ends each of them through `e
 earlier tree took is not signalled again, and one whose cwd is no longer the one read, as when its pid was reused while
 an earlier tree ended, is not signalled at all) and returns the sorted pids signalled. Given the `run_dir` of the run
 that asks, it ends none that, or whose tree, has its cwd in a worktree another live run recorded (`_spared`), so a
-session of an engine that shares the worktree is never ended by this one.
+session of an engine that shares the worktree is never ended by this one; the runs of the asking run's own call family
+(`_own_family`: its ancestors and everything they called, held by the one engine) are not another run, so the steps of
+a parent and its children that share a worktree each still end what their leader left there.
 
 `strays(run_dir)` is `in_worktrees` over every worktree the run's ledger recorded, each process once, answered only when
 the run's issue has no live run (`_live`: a run whose lock is held, with the children its `call` events name; the issue
@@ -220,12 +222,14 @@ def end_in_worktree(path: str | Path, run_dir: Path | None = None) -> tuple[int,
     """End the tree (`engine_stop.end_tree`) of every `in_worktree(path)` process; the sorted pids signalled.
 
     With the `run_dir` of the run that asks, a process that (or whose tree) works in a worktree another live run
-    recorded is left alone; a process whose cwd changed since it was read is left alone too."""
+    recorded is left alone, bar the runs of its own call family (`_own_family`: the run, its ancestors and every run
+    they called, which one engine holds and which share a worktree step after step); a process whose cwd changed
+    since it was read is left alone too."""
     read, links = _reading()
     protected: list[str] = []
     if run_dir is not None:
         live = _live(Path(run_dir).parent)
-        protected = _protected({run for run in live if run.name != Path(run_dir).name})
+        protected = _protected(live - _own_family(live, Path(run_dir)))
     ended: set[int] = set()
     for stray in _within(read, path):
         pid = stray["pid"]
@@ -289,6 +293,38 @@ def _issue_live(run_dir: Path, live: set[Path]) -> bool:
     return any(_same_issue(run_dir, other) for other in live)
 
 
+def _called(runs_root: Path, run: Path) -> list[Path]:
+    """The run dirs the `call` events of `run` name as children; none when its ledger cannot be read."""
+    try:
+        events = engine_ledger.replay(run / "events.jsonl")
+    except (engine_ledger.LedgerError, OSError):
+        return []
+    return [runs_root / e["child"] for e in events
+            if e["event"] == "call" and engine_ledger.RUN_ID_RE.fullmatch(str(e["child"]))]
+
+
+def _own_family(live: set[Path], run_dir: Path) -> set[Path]:
+    """The members of `live` in the call family of `run_dir`: the run, its ancestors (each live run whose `call` events
+    name it or an ancestor) and every run those ancestors called, one engine's parents and children that share a worktree."""
+    runs_root = Path(run_dir).parent
+    called = {run: _called(runs_root, run) for run in live}
+    family = {Path(run_dir)}
+    grown = True
+    while grown:  # up: a live run that called a member is one too
+        grown = False
+        for run, children in called.items():
+            if run not in family and any(child in family for child in children):
+                family.add(run)
+                grown = True
+    pending = list(family)
+    while pending:  # down: what each of them called
+        for child in called.get(pending.pop(), []):
+            if child in live and child not in family:
+                family.add(child)
+                pending.append(child)
+    return family
+
+
 def _live(runs_root: Path) -> set[Path]:
     """The live run dirs: each whose lock is held, with the children its `call` events name."""
     runs_root = Path(runs_root)
@@ -304,12 +340,7 @@ def _live(runs_root: Path) -> set[Path]:
         if run in live:
             continue
         live.add(run)
-        try:
-            events = engine_ledger.replay(run / "events.jsonl")
-        except (engine_ledger.LedgerError, OSError):  # a held run that cannot be read counts as live alone
-            continue
-        pending.extend(runs_root / e["child"] for e in events
-                       if e["event"] == "call" and engine_ledger.RUN_ID_RE.fullmatch(str(e["child"])))
+        pending.extend(_called(runs_root, run))  # a held run that cannot be read counts as live alone
     return live
 
 

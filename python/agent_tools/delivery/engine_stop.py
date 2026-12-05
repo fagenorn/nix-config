@@ -38,8 +38,15 @@ root that dies on SIGTERM cannot leave a child nobody has named. A first walk th
 reaped with no group member left) returns at once with no pid. A TERM handler may fork a child into a session of its own
 and exit before the next walk, which leaves the child to init with no link to the tree: a walk that finds a known pid
 gone since the last one therefore also takes every process that began since that walk (it was not in it), has init
-(pid 1) for its parent and leads a group of its own or is in a group a known pid leads, and it gets the same two signals (a process that init itself started in that interval is taken
-too; a reaper other than pid 1 is not recognised). The grace ends early once no known pid is alive. Every
+(pid 1) for its parent, leads a group of its own or is in a group a known pid leads, and carries this engine's
+`OWNER_ENV` token in its environment, and it gets the same two signals. The token is set in `os.environ` when this
+module is imported (a token already there, as in a nested engine, is kept), so every step the engine launches with the
+environment it inherited hands it down to whatever it forks: a process some other program started in that interval (an
+app opened from the Dock, a LaunchAgent, a daemonizing tool) has no link to the step and is never taken. The
+environment is read from `/proc/<pid>/environ`, else `ps -E -ww` (the `_owned` reading, bounded by `WALK_SECONDS`), only
+for the processes that began since the walk and have init for their parent; one whose environment cannot be read is not
+taken, and a launch given an environment of its own without the token is not covered; a reaper other than pid 1 is not
+recognised. The grace ends early once no known pid is alive. Every
 survivor of a last walk then gets SIGKILL. `END_SECONDS` is the worst case of one call (every walk at its bound, every
 poll slept); `end_tree` never reads it as a deadline, it is for callers that budget wall time. `end_group` is the
 caller's end of a child it owns: `end_tree`, then the leader's reap and the pipes' close, returning the ended pids.
@@ -76,6 +83,7 @@ import fcntl
 import json
 import os
 import random
+import secrets
 import signal
 import string
 import subprocess
@@ -101,6 +109,8 @@ WAIT_SLACK_SECONDS = 3
 MAX_ROOTS = 64
 OVERFLOW_WALKS = 3  # walks (each freezing what it finds) that name the trees of the roots past `MAX_ROOTS`
 DISCOVERY_RETRIES = 2  # walks that may fail before the root is signalled unread, the root frozen meanwhile
+OWNER_ENV = "ENGINE_STOP_OWNER"
+OWNER = os.environ.setdefault(OWNER_ENV, secrets.token_hex(8))  # inherited by everything a step forks
 
 
 class Stopped(Exception):
@@ -283,6 +293,25 @@ def tree_of(table: dict[int, tuple[int, int]], root: int) -> set[int]:
     return _tree(table, root, {root})
 
 
+def _owned(pids: Iterable[int]) -> set[int]:
+    """The `pids` whose environment carries this engine's `OWNER_ENV` token; one whose environment cannot be read is not."""
+    wanted = f"{OWNER_ENV}={OWNER}"
+    owned: set[int] = set()
+    for pid in sorted(pids):
+        try:
+            text = Path(f"/proc/{pid}/environ").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            try:
+                done = subprocess.run(["ps", "-E", "-ww", "-o", "command=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, timeout=WALK_SECONDS, check=False)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            text = done.stdout if done.returncode == 0 else ""
+        if wanted in text.split():
+            owned.add(pid)
+    return owned
+
+
 def _send(pids, signum: int) -> None:
     for pid in pids:
         with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -319,7 +348,8 @@ _poller: threading.Thread | None = None
 def _step(job: _Root, table: dict[int, tuple[int, int]] | None, orphans: frozenset[int] | set[int] = frozenset()) -> bool:
     """Advance one root by one walk of the shared table; True when the root is done.
 
-    `orphans` is what began since the walk before and has init for its parent: taken when a known pid ended meanwhile."""
+    `orphans` is what began since the walk before, has init for its parent and carries the engine's `OWNER_ENV` token:
+    taken when a known pid ended meanwhile."""
     known = job.known
     if table is None and not job.signalled and job.walks < DISCOVERY_RETRIES:
         job.walks += 1  # the root stays frozen: signalled now, it could end and leave a detached child nobody names
@@ -366,7 +396,7 @@ def _poll() -> None:
             orphans: set[int] = set()
             if table is not None:
                 if previous is not None:
-                    orphans = {pid for pid, (ppid, _) in table.items() if ppid == 1 and pid not in previous}
+                    orphans = _owned({pid for pid, (ppid, _) in table.items() if ppid == 1 and pid not in previous})
                 previous = set(table)
             for job in hand:
                 if _step(job, table, orphans):
