@@ -1,5 +1,6 @@
 using global::System.Globalization;
 using global::System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace AgentTools.Claims;
 
@@ -54,21 +55,8 @@ internal sealed class OwnerActionsClaim : IDisposable
         }
     }
 
-    /// <summary>Takes the lock of <paramref name="path"/>, waiting for its holder to release it, and holds it until disposed.
-    /// The file is not read or written: a started refresh holds the claim its statusline recorded.</summary>
-    public static async Task<OwnerActionsClaim> HoldAsync(string path, CancellationToken cancellationToken)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        while (true)
-        {
-            if (Open(path) is { } stream)
-            {
-                return new OwnerActionsClaim(stream);
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(20), cancellationToken);
-        }
-    }
+    /// <summary>The descriptor that holds the lock: a child that inherits a copy of it holds the claim after this one is disposed.</summary>
+    public SafeFileHandle Handle => stream.SafeFileHandle;
 
     public void Dispose() => stream.Dispose();
 

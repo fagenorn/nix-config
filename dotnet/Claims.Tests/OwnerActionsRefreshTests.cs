@@ -1,6 +1,7 @@
 using global::System.Text.Json.Nodes;
 using AgentTools.ProjectContract;
 using AgentTools.System;
+using Microsoft.Win32.SafeHandles;
 using Xunit;
 using static AgentTools.Claims.Tests.OwnerActionsWorld;
 
@@ -55,7 +56,7 @@ public sealed class OwnerActionsRefreshTests : IDisposable
 
     private sealed class NoStart : IRefreshStarter
     {
-        public void Start(IReadOnlyList<string> arguments, string log, string claim) => throw new InvalidOperationException("refresh starts nothing");
+        public void Start(IReadOnlyList<string> arguments, string log, SafeFileHandle claim) => throw new InvalidOperationException("refresh starts nothing");
     }
 
     [Fact]

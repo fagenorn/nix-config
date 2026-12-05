@@ -185,4 +185,69 @@ public sealed class ProcessRunnerTests
             directory.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task StartDetachedKeepsALockOnAnInheritedDescriptorFromTheCallersReleaseToTheChildsEnd()
+    {
+        var directory = Directory.CreateTempSubdirectory("start-detached-");
+        try
+        {
+            var log = Path.Combine(directory.FullName, "run.log");
+            var lockFile = Path.Combine(directory.FullName, "claim");
+            // The child is slow to do anything: a lock handed over by name would be free for its whole start.
+            var runner = new ProcessRunner(NullLogger<ProcessRunner>.Instance, self: ["/bin/sh", "-c", "sleep 1; echo \"$HELD\"", "self"]);
+            var held = new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+            runner.StartDetached([], log, new Dictionary<string, string>(), ("HELD", held.SafeFileHandle));
+            held.Dispose();
+
+            Assert.False(Free(lockFile), "the child holds the lock the caller released");
+            for (var attempt = 0; attempt < 300 && !Free(lockFile); attempt++)
+            {
+                await Task.Delay(100, TestContext.Current.CancellationToken);
+            }
+
+            Assert.True(Free(lockFile), "the lock ends with the child");
+            Assert.True(int.TryParse((await File.ReadAllTextAsync(log, TestContext.Current.CancellationToken)).Trim(), out var number) && number > 2);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void StartDetachedFailsWhenTheToolCannotBeExecuted()
+    {
+        var directory = Directory.CreateTempSubdirectory("start-detached-");
+        try
+        {
+            var log = Path.Combine(directory.FullName, "run.log");
+            var tool = Path.Combine(directory.FullName, "tool");
+            File.WriteAllText(tool, "#!/bin/sh\n");
+            File.SetUnixFileMode(tool, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var runner = new ProcessRunner(NullLogger<ProcessRunner>.Instance, self: [tool]);
+
+            Assert.Throws<ProcessNotStarted>(() => runner.StartDetached(["refresh"], log, new Dictionary<string, string>()));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static bool Free(string path)
+    {
+        try
+        {
+            using var _ = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
 }

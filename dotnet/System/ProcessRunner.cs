@@ -1,6 +1,8 @@
 using global::System.ComponentModel;
 using global::System.Diagnostics;
+using global::System.Runtime.InteropServices;
 using global::System.Text;
+using Microsoft.Win32.SafeHandles;
 using Microsoft.Extensions.Logging;
 
 namespace AgentTools.System;
@@ -19,6 +21,8 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger, TimeSpan? drain
 {
     /// <summary>The environment variable a detached child finds set: its host entry then starts a session of its own.</summary>
     public const string DetachedMarker = "AGENT_TOOLS_DETACHED";
+
+    private const int ExecutePermission = 1; // X_OK
 
     private static readonly TimeSpan DefaultDrainGrace = TimeSpan.FromSeconds(5);
 
@@ -95,18 +99,31 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger, TimeSpan? drain
     /// because a started process cannot be given a file for its streams; the child it execs is the tool itself. The wrapper
     /// ignores a hang-up before it execs, and the disposition outlives the exec, so the child is safe from its caller's
     /// process group until its host entry has made it a session of its own (<see cref="Session"/>). The log is created or
-    /// truncated here first and the tool's file is looked for, so a failure of either is this method's, not the wrapper's.
+    /// truncated here first and the tool's file is looked for and tested for execute permission, so a failure of any of
+    /// those is this method's, not the wrapper's.
+    /// <para>
+    /// An <paramref name="inherited"/> descriptor is handed to the child as a copy that shares its open file description, and
+    /// the copy's number is set in the child's environment under the pair's variable. A lock on that description (the claim
+    /// of a refresh) is then held by the parent and the child at once, with no instant between the parent's release and the
+    /// child's start in which no process holds it, and it ends when the last of them closes it. The child inherits it
+    /// until it exits; the runner's own copy is closed as soon as the start returns. A started child consumes the handle: its descriptor is closed
+    /// without unlocking it and the handle is invalid afterwards; a start that failed leaves it as it was.
+    /// </para>
     /// </summary>
-    /// <exception cref="ProcessNotStarted">The tool is missing or the start failed.</exception>
-    /// <exception cref="IOException">The log could not be written.</exception>
+    /// <exception cref="ProcessNotStarted">The tool is missing or is not executable, or the start failed.</exception>
+    /// <exception cref="IOException">The log could not be written, or the descriptor could not be copied.</exception>
     /// <exception cref="UnauthorizedAccessException">The log could not be written.</exception>
-    public void StartDetached(IReadOnlyList<string> arguments, string log, IReadOnlyDictionary<string, string> environment)
+    public void StartDetached(
+        IReadOnlyList<string> arguments,
+        string log,
+        IReadOnlyDictionary<string, string> environment,
+        (string Variable, SafeFileHandle Handle)? inherited = null)
     {
         var command = self ?? SelfCommand();
-        if (!Exists(command[0]))
+        if (!Executable(command[0]))
         {
-            logger.LogWarning("{Program} was not found to start detached", command[0]);
-            throw new ProcessNotStarted($"{command[0]}: not found");
+            logger.LogWarning("{Program} was not found or not executable to start detached", command[0]);
+            throw new ProcessNotStarted($"{command[0]}: not found or not executable");
         }
 
         var logPath = Path.GetFullPath(log);
@@ -131,24 +148,60 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger, TimeSpan? drain
         }
 
         info.Environment[DetachedMarker] = "1";
+        var copy = -1;
         try
         {
+            if (inherited is { } keep)
+            {
+                copy = Dup(checked((int)keep.Handle.DangerousGetHandle()));
+                if (copy == -1)
+                {
+                    throw new IOException($"the descriptor could not be copied: errno {Marshal.GetLastPInvokeError()}");
+                }
+
+                info.Environment[keep.Variable] = copy.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
+            }
+
             using var process = Process.Start(info) ?? throw new ProcessNotStarted("the detached start returned no process");
+            if (inherited is { } given)
+            {
+                // Handed over: a SafeFileHandle's own release would unlock the description the child now shares.
+                _ = Close(checked((int)given.Handle.DangerousGetHandle()));
+                given.Handle.SetHandleAsInvalid();
+            }
         }
         catch (Exception error) when (error is Win32Exception or InvalidOperationException)
         {
             logger.LogWarning(error, "{Program} did not start detached", command[0]);
             throw new ProcessNotStarted(error.Message);
         }
+        finally
+        {
+            if (copy >= 0)
+            {
+                _ = Close(copy);
+            }
+        }
     }
 
-    /// <summary>Whether <paramref name="program"/> is a file: as written when it has a directory part, else on the PATH.</summary>
-    private static bool Exists(string program) =>
-        program.Contains('/')
-            ? File.Exists(program)
+    [DllImport("libc", EntryPoint = "dup", SetLastError = true)]
+    private static extern int Dup(int descriptor);
+
+    [DllImport("libc", EntryPoint = "close")]
+    private static extern int Close(int descriptor);
+
+    [DllImport("libc", EntryPoint = "access", SetLastError = true)]
+    private static extern int Access([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int mode);
+
+    /// <summary>Whether <paramref name="program"/> is a file the caller may execute: as written when it has a directory part, else
+    /// the first on the PATH that is.</summary>
+    private static bool Executable(string program) =>
+        (program.Contains('/')
+            ? [program]
             : (Environment.GetEnvironmentVariable("PATH") ?? "")
                 .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-                .Any(folder => File.Exists(Path.Combine(folder, program)));
+                .Select(folder => Path.Combine(folder, program)))
+        .Any(path => File.Exists(path) && Access(path, ExecutePermission) == 0);
 
     /// <summary>This executable, and the entry assembly after it when the <c>dotnet</c> muxer hosts it.</summary>
     private static string[] SelfCommand()

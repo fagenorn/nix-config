@@ -13,7 +13,7 @@ public static partial class OwnerActions
     /// <summary>Refresh attempts are at least this many seconds apart, whatever their outcome.</summary>
     public const int RetryAfter = 120;
 
-    /// <summary>The variable a started refresh finds: the claim file it takes the lock of before it refreshes.</summary>
+    /// <summary>The variable a started refresh finds: the number of the inherited descriptor that holds the claim lock until the refresh exits.</summary>
     public const string ClaimVariable = "AGENT_TOOLS_OWNER_ACTIONS_CLAIM";
 
     // Python's json.loads recurses to its limit of about a thousand levels.
@@ -103,7 +103,7 @@ public static partial class OwnerActions
 
         try
         {
-            starter.Start(["refresh", "--repo", slug], LogPath(slug), ClaimPath(slug));
+            starter.Start(["refresh", "--repo", slug], LogPath(slug), claim.Handle);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or ProcessNotStarted)
         {

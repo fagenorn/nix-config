@@ -8,8 +8,10 @@
 // unreadable registry `owner-actions: registry: ...` with `"repo": null`. It exits 0 when nothing failed, 1 otherwise.
 // Usage and help are argparse's: help on stdout with exit 0, a refusal as the parser's usage and
 // `<prog>: error: <message>` on stderr with exit 2, before any `gh` call.
+using global::System.Globalization;
 using AgentTools.ProjectContract;
 using AgentTools.System;
+using Microsoft.Win32.SafeHandles;
 using static AgentTools.Claims.Argparse;
 
 namespace AgentTools.Claims;
@@ -73,10 +75,12 @@ public sealed class OwnerActionsCommand(Forge forge, IRefreshStarter starter, Te
 
     private async Task<int> RefreshAsync(string? repo, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
-        // A refresh a statusline started takes that statusline's claim first, and holds it until it exits (P7).
+        // A refresh a statusline started inherited that statusline's claim, and holds it until it exits (P7). Gh runs
+        // started below inherit the descriptor too, and a gh that outlives the refresh would keep the claim a little longer.
         using var claim = Environment.GetEnvironmentVariable(OwnerActions.ClaimVariable) is { Length: > 0 } claimed
-            ? await OwnerActionsClaim.HoldAsync(claimed, cancellationToken)
-            : null;
+            && int.TryParse(claimed, NumberStyles.None, CultureInfo.InvariantCulture, out var descriptor) && descriptor > 2
+                ? new SafeFileHandle(descriptor, ownsHandle: true)
+                : null;
         var refreshed = new List<string>();
         var failed = new List<(string? Repo, string Error)>();
         IReadOnlyList<string> slugs;

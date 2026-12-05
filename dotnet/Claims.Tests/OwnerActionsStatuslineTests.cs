@@ -3,6 +3,7 @@ using global::System.Globalization;
 using global::System.Text.Json;
 using AgentTools.ProjectContract;
 using AgentTools.System;
+using Microsoft.Win32.SafeHandles;
 using Xunit;
 using static AgentTools.Claims.Tests.OwnerActionsWorld;
 
@@ -85,7 +86,7 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
         }
     }
 
-    private sealed record Start(IReadOnlyList<string> Arguments, string Log, string Claim);
+    private sealed record Start(IReadOnlyList<string> Arguments, string Log, bool ClaimHeld);
 
     private sealed class RecordingStarter : IRefreshStarter
     {
@@ -114,11 +115,11 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
             }
         }
 
-        public void Start(IReadOnlyList<string> arguments, string log, string claim)
+        public void Start(IReadOnlyList<string> arguments, string log, SafeFileHandle claim)
         {
             lock (starts)
             {
-                starts.Add(new Start([.. arguments], log, claim));
+                starts.Add(new Start([.. arguments], log, claim is { IsInvalid: false, IsClosed: false }));
             }
 
             Meanwhile?.Invoke();
@@ -219,7 +220,7 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
         var start = Assert.Single(starter.Starts);
         Assert.Equal(["refresh", "--repo", Slug], start.Arguments);
         Assert.Equal(OwnerActions.LogPath(Slug), start.Log);
-        Assert.Equal(OwnerActions.ClaimPath(Slug), start.Claim);
+        Assert.True(start.ClaimHeld, "the starter is handed the claim's open descriptor");
         Assert.Equal($"{world.Home}/.agents/state/owner-actions/octo/widgets.log", start.Log);
         Assert.True(ClaimFree(Slug), "the parent must release its claim");
     }
@@ -399,31 +400,29 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
     }
 
     [Fact]
-    public async Task ARefreshStartedByAStatuslineWaitsForItsClaimThenRefreshesAndReleasesIt()
+    public async Task ARefreshStartedByAStatuslineHoldsTheDescriptorItInheritedUntilItEnds()
     {
         Attempted(Slug, 5);
         var claim = OwnerActions.ClaimPath(Slug);
         var recorded = File.ReadAllBytes(claim);
         world.Respond(Search(), Answer([Node(["owner-action"])]));
-        var held = new FileStream(claim, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        Environment.SetEnvironmentVariable(OwnerActions.ClaimVariable, claim);
+        var inherited = File.OpenHandle(claim, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        // The refresh owns the descriptor from here, as a child owns one it inherited: the handle object must not close it again.
+        var descriptor = (int)inherited.DangerousGetHandle();
+        inherited.SetHandleAsInvalid();
+        Environment.SetEnvironmentVariable(OwnerActions.ClaimVariable, descriptor.ToString(CultureInfo.InvariantCulture));
         try
         {
+            Assert.False(ClaimFree(Slug), "the descriptor holds the lock before the refresh");
+
             var refresh = new OwnerActionsCommand(world.Forge, starter, TextReader.Null)
                 .RunAsync(["refresh", "--repo", Slug], new StringWriter(), new StringWriter(), Token);
-
-            await Task.Delay(300, Token);
-            Assert.False(refresh.IsCompleted, "the refresh must wait for the claim");
-            Assert.Empty(world.Gh.Calls);
-
-            held.Dispose();
 
             Assert.Equal(0, await refresh.WaitAsync(TimeSpan.FromSeconds(10), Token));
         }
         finally
         {
             Environment.SetEnvironmentVariable(OwnerActions.ClaimVariable, null);
-            held.Dispose();
         }
 
         Assert.Equal([Search()], world.Gh.Calls);

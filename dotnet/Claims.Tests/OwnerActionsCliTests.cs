@@ -1,4 +1,5 @@
 using AgentTools.ProjectContract;
+using Microsoft.Win32.SafeHandles;
 using Xunit;
 using static AgentTools.Claims.Tests.OwnerActionsWorld;
 
@@ -31,7 +32,7 @@ public sealed class OwnerActionsCliTests : IDisposable
 
     private sealed class NoStart : IRefreshStarter
     {
-        public void Start(IReadOnlyList<string> arguments, string log, string claim) => throw new InvalidOperationException("refresh starts nothing");
+        public void Start(IReadOnlyList<string> arguments, string log, SafeFileHandle claim) => throw new InvalidOperationException("refresh starts nothing");
     }
 
     private void RegisterBoth() => Register(Checkout(Path.Combine(world.Root, "w"), Slug), Checkout(Path.Combine(world.Root, "g"), Other));

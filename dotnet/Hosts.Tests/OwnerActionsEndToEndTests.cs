@@ -147,6 +147,7 @@ public sealed class OwnerActionsEndToEndTests : IDisposable
             Assert.True(group > 0, $"getpgid of the gh gave {group}");
             Assert.NotEqual(ProcessGroup.Of(0), group); // the refresh has a session of its own
             Assert.Equal(parent, group); // gh's parent is the refresh child, which leads that session
+            Assert.False(ClaimFree(), "the refresh child holds the claim the statusline took, from its start to its end");
         }
         finally
         {
