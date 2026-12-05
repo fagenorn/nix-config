@@ -316,3 +316,24 @@ class EngineBatchStepTest(unittest.TestCase):
         with mock.patch.object(engine_batch, "_list_label", return_value=[7]) as listed:
             self.assertEqual(engine_batch._label_issues("example/fixture", "example/fixture", "other"), [7])
         listed.assert_called_once()
+
+
+class EngineOwnerTokenTest(unittest.TestCase):
+    PRINT_OWNER = "from agent_tools.delivery import engine_stop; print(engine_stop.OWNER)"
+
+    def test_each_engine_a_batch_spawns_mints_a_token_of_its_own_that_is_not_the_batchs(self) -> None:
+        from agent_tools.delivery import engine_stop
+        source = str(Path(engine_stop.__file__).resolve().parents[2])
+        env = {"PYTHONPATH": os.pathsep.join([source, *filter(None, [os.environ.get("PYTHONPATH")])]),
+               engine_stop.OWNER_ENV: engine_stop.OWNER}  # the batch's own environment, as importing engine_stop leaves it
+        tokens = []
+        with tempfile.TemporaryDirectory() as name, mock.patch.dict(os.environ, env), \
+                mock.patch.object(engine_batch, "sibling_argv", lambda module: ["python3", "-c", self.PRINT_OWNER]):
+            for issue in (1, 2):
+                child = engine_batch._spawn(issue, Path(name))
+                self.addCleanup(child.out.close)
+                self.addCleanup(child.err.close)
+                self.assertEqual(child.process.wait(timeout=60), 0, engine_batch._read_all(child.err))
+                tokens.append(engine_batch._read_all(child.out).strip())
+        self.assertEqual(len(set(tokens)), 2, tokens)  # one engine's orphan check never takes another engine's fork
+        self.assertNotIn(engine_stop.OWNER, tokens)

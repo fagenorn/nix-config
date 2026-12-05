@@ -40,7 +40,8 @@ and exit before the next walk, which leaves the child to init with no link to th
 gone since the last one therefore also takes every process that began since that walk (it was not in it), has init
 (pid 1) for its parent, leads a group of its own or is in a group a known pid leads, and carries this engine's
 `OWNER_ENV` token in its environment, and it gets the same two signals. The token is set in `os.environ` when this
-module is imported (a token already there, as in a nested engine, is kept), so every step the engine launches with the
+module is imported (a token already there, as in an engine nested in a step, is kept; `engine_batch` starts each
+engine without its own token, so engines running side by side never share one), so every step the engine launches with the
 environment it inherited hands it down to whatever it forks: a process some other program started in that interval (an
 app opened from the Dock, a LaunchAgent, a daemonizing tool) has no link to the step and is never taken. The
 environment is read from `/proc/<pid>/environ`, else `ps -E -ww` (the `_owned` reading, bounded by `WALK_SECONDS`), only

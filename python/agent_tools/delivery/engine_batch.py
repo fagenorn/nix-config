@@ -76,7 +76,7 @@ from typing import IO
 from urllib.parse import quote
 
 from agent_tools.delivery import (
-    engine_batch_intake, engine_guard, engine_housekeeping, engine_ledger, engine_shell, issue_reads)
+    engine_batch_intake, engine_guard, engine_housekeeping, engine_ledger, engine_shell, engine_stop, issue_reads)
 from agent_tools.delivery.engine_batch_intake import Blocker, IssueFacts
 from agent_tools.delivery.engine_runs import Refused
 from agent_tools.system import forge_api
@@ -245,8 +245,11 @@ class Child:
 
 def _spawn(issue: int, directory: Path) -> Child:
     out, err = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+    # The batch runs no step tree, so its own `OWNER_ENV` token (set on import) is not handed down: each engine mints
+    # its own, and one engine's orphan check never takes a process another engine's step forked.
+    environment = {key: value for key, value in os.environ.items() if key != engine_stop.OWNER_ENV}
     process = subprocess.Popen([*sibling_argv("delivery.engine"), "deliver", str(issue), "--batch", str(directory)],
-                               stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+                               stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=environment)
     return Child(process, out, err)
 
 
