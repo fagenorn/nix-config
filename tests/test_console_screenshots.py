@@ -27,7 +27,7 @@ from agent_tools.console import account_add, answer, approve, event_log, picture
 from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
-from .console_screenshot_controls import OPEN_SPRINT_FOLDS
+from .console_screenshot_controls import END_FOLD, OPEN_SPRINT_FOLDS
 from .test_console_screenshot_clock import chromium_or_skip
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -76,6 +76,8 @@ def fake_browser(present):
             self.clicks = []
             self.waits = []
             self.reads = 0
+            self.row_open_reads = 0
+            self.phone_fault = False
             self.card = ()
             self.fills = []
             self.style = []
@@ -174,6 +176,22 @@ def fake_browser(present):
             if expression == shots.CARD_READING:
                 self.reads += 1
                 return list(self.card)
+            if expression == shots.ROW_OPEN_LINKS:
+                self.row_open_reads += 1
+                return {"links": [{"width": 30, "height": 24} for _ in range(shots.REPORT_TASKS)],
+                        "probe": {"width": 26, "height": 24}}
+            if expression == shots.ROW_OPEN_PARTS:
+                asking = page.clicks.count(shots.ROW_OPEN_STOP) > page.clicks.count(shots.ROW_OPEN_CANCEL)
+                stops = ("stop-ask", "stop-confirm", "stop-cancel", "withdraw") if asking else ("stop", "withdraw")
+                parts = {"tell": {"top": 400, "bottom": 440}, "before": {"top": 900, "bottom": 924},
+                         "more": {"top": 940, "bottom": 1100},
+                         "stops": [{"cls": cls, "top": 960 + 40 * i, "bottom": 990 + 40 * i} for i, cls in enumerate(stops)]}
+                if self.phone_fault and self.viewports and self.viewports[-1]["width"] == 390:
+                    parts["stops"][-1]["top"] = 410  # a stopping control beside Tell, at a phone's width only
+                return parts
+            if expression == shots.ROW_OPEN_FOLD:
+                shut = (page.clicks.count(shots.SPRINT_FOLD) + page.clicks.count(shots.ROW_HEAD)) % 2 == 0
+                return {"open": not shut, "tell_shown": not shut}
             if expression == shots.ACTS_ROW:
                 return []
             if expression == shots.SCROLL_Y:
@@ -1082,8 +1100,8 @@ def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_sixty_eight_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 68)
+    def test_the_set_is_sixty_nine_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 69)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1246,6 +1264,56 @@ class ScreenshotFixtureTest(unittest.TestCase):
                             self.assertLess(order.index(selector), order.index("shot"))
                         else:
                             self.assertNotIn(selector, page.waits)
+
+    def test_the_desk_row_open_state_seeds_a_five_task_report_a_thread_and_a_problem(self) -> None:
+        self.assertIn("desk-row-open", shots.STATES)
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), "desk-row-open", now_s)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        (sprint,) = [s for s in all_sprints(view) if s["ended_at"] is None]
+        groups = sprint["report_groups"]
+        self.assertEqual([g["text"] for g in groups], ["Working now", "Next", "Done", "Waiting for proof it works"])
+        self.assertEqual([len(g["issues"]) for g in groups], [2, 1, 1, 1])
+        self.assertTrue(all(isinstance(i["title"], str) for g in groups for i in g["issues"]))
+        self.assertEqual(sprint["done_text"], "1 of 5 tasks done")
+        self.assertTrue(sprint["finished_text"].startswith("Just finished:"))
+        self.assertTrue(sprint["next_text"].startswith("Next:"))
+        self.assertGreaterEqual(len(sprint["messages"]), 2)
+        self.assertEqual(sprint["messages"][-1]["state"], "replied")
+        (fault,) = sprint["live_faults"]
+        self.assertEqual(fault["hit_text"], "Users hit: saving the settings form drops the billing address")
+        with tempfile.TemporaryDirectory() as tmp:
+            browser, page = fake_browser(set())
+            with mock.patch.object(shots, "opens_rows", return_value=True):
+                shot = shots._shoot(browser, "http://console.test/", "desk-row-open", 1440, Path(tmp))
+        self.assertEqual(page.clicks, [shots.SPRINT_FOLD, END_FOLD, shots.ROW_OPEN_STOP, shots.SPRINT_FOLD,
+                                       shots.SPRINT_FOLD, shots.ROW_HEAD, shots.ROW_HEAD, shots.ROW_OPEN_CANCEL])
+        self.assertEqual(page.row_open_reads, 2)
+        self.assertEqual([size["width"] for size in page.viewports], [390])
+        self.assertEqual(shot.row_open, ())
+
+    def test_a_fault_confined_to_390_px_fails_the_desk_row_open_shot_at_every_shot_width(self) -> None:
+        for width in (1440, 480):
+            with self.subTest(width=width), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser(set())
+                page.phone_fault = True
+                with mock.patch.object(shots, "opens_rows", return_value=True):
+                    shot = shots._shoot(browser, "http://console.test/", "desk-row-open", width, Path(tmp))
+                self.assertTrue(shot.row_open)
+                self.assertTrue(all(miss.startswith("at 390 px: ") for miss in shot.row_open), shot.row_open)
+
+    def test_a_base_run_never_reads_the_opened_row_it_cannot_draw(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            browser, page = fake_browser(set())
+            with mock.patch.object(shots, "opens_rows", return_value=False):
+                shot = shots._shoot(browser, "http://console.test/", "desk-row-open", 1440, Path(tmp))
+        self.assertEqual(page.row_open_reads, 0)
+        self.assertEqual(shot.row_open, ())
 
     def test_the_desk_spend_shot_opens_every_sprint_fold_so_the_running_sprints_figure_shows(self) -> None:
         for state, opens in (("desk-spend", True), ("finished-list", False)):
@@ -3010,7 +3078,10 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         "proven": shots.LIVE_FAULT_PROVEN, "at": faults[0]["at"],
                         "text": "Fault users meet now in production on #12: saving the settings form "
                                 "drops the billing address, seen 12:10 UTC today, proven by a "
-                                "saved form read back from the production database"}])
+                                "saved form read back from the production database",
+                        "hit_text": "Users hit: saving the settings form drops the billing address",
+                        "evidence_text": "Seen 12:10 UTC today on #12, proven by a saved form read "
+                                         "back from the production database"}])
                     self.assertEqual(view["statement"]["inbox_items"], 0)
                 elif state in ("ask-box", "ask-goal"):
                     web = next(p for p in entries_of(view) if p["project_id"] == "owner/web")
