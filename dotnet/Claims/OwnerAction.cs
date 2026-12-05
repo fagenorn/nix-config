@@ -203,7 +203,7 @@ public sealed class OwnerAction(Forge forge)
 
             // A prompt posted after the listing above is live now and was labelled before this removal: a new listing puts the label back.
             var again = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, decision ? OwnerActionPrompt.Trusted : null, cancellationToken);
-            if (again.Any(marker => marker.Kind == OwnerActionPrompt.Kind && ForgeMarkers.IsLive(marker, again)))
+            if (again.Any(marker => marker.Kind == OwnerActionPrompt.Kind && !named.Contains(marker.CommentId) && ForgeMarkers.IsLive(marker, again)))
             {
                 await LabelAsync(request, cancellationToken);
             }

@@ -463,9 +463,10 @@ def _end(args: Any) -> tuple[int, dict[str, Any]]:
                for m in markers):
         forge_api.remove_label(args.repo, args.issue, LABEL[0])
         # A prompt posted after the listing above is live now and was labelled before this removal:
-        # a new listing puts the label back, as `forge_claim.retire_owner_actions` does.
+        # a new listing puts the label back, as `forge_claim.retire_owner_actions` does. The prompts
+        # this call ended stay ended whoever the listing's filter admits as the author of their end.
         again = fm.list_markers(args.repo, args.issue, TRUSTED if decision else None)
-        if any(m.kind == KIND and fm.is_live(m, again) for m in again):
+        if any(m.kind == KIND and m.comment_id not in named and fm.is_live(m, again) for m in again):
             _label_owner_action(args)
     if not named:
         return 0, result(args, "none", ended=[])
