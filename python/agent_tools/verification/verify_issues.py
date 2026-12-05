@@ -40,8 +40,8 @@ TRUSTED = ("OWNER", "MEMBER")
 RESULT, RUN, WINDOW, DUE, FOLLOWUP, CLOSED, FOLLOWUP_OF = (
     "verify-result", "verify-run", "window-open", "verify-due",
     "verify-followup", "verify-closed", "verify-followup-of")
-# One failing run of an unattended check that no result records yet: the check counts as failed when `FAIL_RUNS`
-# passes agree (issue 2275).
+# A note of one failing run of an unattended check that no result records yet: the check counts as failed
+# when `FAIL_RUNS` passes agree.
 FAIL_RUN = "verify-fail-run"
 FAIL_RUNS = 3
 

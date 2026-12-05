@@ -273,6 +273,14 @@ class ApproveConsumeTest(OwnerBase):
         self.assertEqual((self.spawned("verify-ok"), len(self.prompts("verify-approve")), self.consumptions()),
                          (0, 1, []))
 
+    def test_an_approved_run_that_fails_records_the_failure_at_once(self):
+        self.hold(check(effects="paid", run={"command": "check-bad"}))
+        self.run_pass()
+        prompt, = self.prompts("verify-approve")
+        self.tick(prompt.comment_id, "Run it")
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "changed")])
+        self.assertEqual(self.results(), ["fail"])
+
     def test_only_the_named_host_consumes_a_ticked_box(self):
         self.hold(ok_check(effects="live"))
         self.run_pass("mbp")

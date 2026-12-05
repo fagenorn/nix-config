@@ -1,11 +1,13 @@
-"""A failing unattended check counts as failed only after three passes agree (issue 2275).
+"""A failing unattended check counts as failed only after three passes agree.
 
 Runner passes over a held issue against ForgeWorld, the check's command answering a scripted sequence: the
 first two failing runs are only noted, the third records the failure; a pass in between settles the check
 and no later failure counts; a pass that could not run neither counts toward the streak nor clears it.
 Run: just agent-workflow-tests
 """
-from .test_verify_pending import PassBase, check, line
+from agent_tools.claims import forge_markers as fm
+
+from .test_verify_pending import ISSUE, SLUG, PassBase, check, line
 
 TIER = "integration"  # its pass cases run PassBase passes against ForgeWorld and spawn real children
 
@@ -60,7 +62,16 @@ class FailStreakTest(PassBase):
         self.assertEqual((self.recorded(), self.failed()), (["fail"], True))
 
     def test_the_streak_of_one_check_is_not_the_streak_of_another(self):
-        self.hold(check(run={"command": "check-bad"}), check(ac="AC2", run={"command": "check-bad"}))
-        self.assertEqual([entry["reason"] for entry in self.run_pass()], ["fail_1_of_3", "fail_1_of_3"])
-        self.assertEqual([entry["reason"] for entry in self.run_pass()], ["fail_2_of_3", "fail_2_of_3"])
-        self.assertEqual([entry["reason"] for entry in self.run_pass()], ["changed", "changed"])
+        self.hold(check(run={"command": "check-bad"}), check(run={"command": "check-bad"}))
+        for seen in ("fail_1_of_3", "fail_2_of_3", "changed"):
+            self.assertEqual([(entry["check"], entry["reason"]) for entry in self.run_pass()],
+                             [(0, seen), (1, seen)])
+
+    def test_ending_a_pass_result_does_not_revive_the_failures_before_it(self):
+        self.hold_bad()
+        self.assertEqual(self.ac1("fail"), line(0, "AC1", "pending", "fail_1_of_3"))
+        self.assertEqual(self.ac1("fail"), line(0, "AC1", "pending", "fail_2_of_3"))
+        self.assertEqual(self.ac1("pass"), line(0, "AC1", "pass", "changed"))
+        passed, = self.markers("verify-result")
+        fm.end(SLUG, ISSUE, passed.comment_id, "retracted")
+        self.assertEqual(self.ac1("fail"), line(0, "AC1", "pending", "fail_1_of_3"))

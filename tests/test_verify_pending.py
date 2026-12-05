@@ -1197,7 +1197,7 @@ class PassBase(unittest.TestCase):
         return [m for m in found if m and m.kind == kind]
 
     def earlier_fails(self, **kwargs):
-        """Two passes of a failing check that record nothing, so the next one is the third and counts (issue 2275)."""
+        """Two passes of a failing check that note it but record no result, so the next one is the third and counts."""
         for _ in range(2):
             self.run_pass(**kwargs)
 
