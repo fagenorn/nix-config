@@ -11124,6 +11124,36 @@
    }
   },
   {
+   "name": "land/help/forget",
+   "argv": [
+    "land",
+    "forget",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land forget -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim land forget [-h] --repo REPO --branch BRANCH --pr PR\n\noptions:\n  -h, --help       show this help message and exit\n  --repo REPO\n  --branch BRANCH\n  --pr PR\n",
+    "gh": []
+   }
+  },
+  {
    "name": "owner-action/post/conflict-items-file",
    "argv": [
     "owner-action",

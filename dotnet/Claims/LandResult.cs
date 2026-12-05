@@ -20,7 +20,7 @@ public sealed record LandResult(
     int? WaitedS = null,
     IReadOnlyDictionary<string, object?>? Extras = null)
 {
-    private static readonly string[] Actions = ["acquire", "release", "status", "refresh", "hold", "keep"];
+    private static readonly string[] Actions = ["acquire", "release", "status", "refresh", "hold", "keep", "forget"];
 
     /// <summary>The answer of a usage error: only the action (when argv names one) is known, every other key null.</summary>
     public static LandResult Usage(IReadOnlyList<string> argv, string detail) =>

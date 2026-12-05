@@ -950,7 +950,7 @@ def land_cases() -> list[tuple[str, dict]]:
                   [commit_lookup(A, release), default, commit_lookup(B, theirs), closing(9, ISSUE), now_reply()], noted,
                   [{"ref": LOCK, "after": 3, "value": None}]),
     ]
-    helps = [("land", ["-h"]), *((action, [action, "-h"]) for action in ("acquire", "release", "status", "refresh", "hold"))]
+    helps = [("land", ["-h"]), *((action, [action, "-h"]) for action in ("acquire", "release", "status", "refresh", "hold", "forget"))]
     return cases + [land_case(f"help/{name}", argv) for name, argv in helps]
 
 

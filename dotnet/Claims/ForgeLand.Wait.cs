@@ -60,6 +60,9 @@ public sealed partial class ForgeLand
         private bool leasesRead;
         private IReadOnlyList<Waiter> taken = []; // the leases of the holder whose lapsed or bound lock was taken
 
+        // The hidden `--bound` replaces the bound of the wait.
+        private double Bound => request.Bound is { } seconds ? (double)seconds : ForgeLand.Bound;
+
         public LandWait(ForgeLand land, Forge forge, ILandClock clock, LandRequest request)
         {
             (this.land, this.forge, this.clock, this.request) = (land, forge, clock, request);
