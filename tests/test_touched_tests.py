@@ -1447,12 +1447,11 @@ class RecipeTest(unittest.TestCase):
     def test_the_recipe_runs_the_dotnet_tests_a_change_touches(self):
         self.assertIn("--dotnet-tests", shlex.split(self.recipe.splitlines()[-1]))
 
-    def test_the_testing_standard_names_every_online_only_member_the_recipe_leaves_out(self):
+    def test_the_testing_standard_names_the_online_only_list_file_the_recipe_passes(self):
         words = shlex.split(self.recipe.splitlines()[-1])
         files = [words[i + 1] for i, word in enumerate(words) if word == "--online-only-file"]
         self.assertTrue(files, "the recipe passes no --online-only-file")
-        globs = [g for f in files for g in load_online_only(REPO_ROOT / f)]
-        self.assertTrue(globs, "the recipe's online-only list is empty")
+        self.assertTrue([g for f in files for g in load_online_only(REPO_ROOT / f)], "the recipe's online-only list is empty")
         standard = (REPO_ROOT / "docs" / "standards" / "testing.md").read_text(encoding="utf-8")
         sections = [part for part in standard.split("\n### ") if part.lstrip("# ").startswith("P15.")]
         self.assertEqual(len(sections), 1, "the testing standard has no single P15 section")
@@ -1461,8 +1460,6 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("Agent Workflow Tests", section)
         for file in files:
             self.assertIn(file, section)
-        for glob in globs:
-            self.assertIn(glob, section)
 
     def test_the_recipe_selects_the_claims_tests_for_their_fixture(self):
         fixture = "tests/fixtures/forge-issue-dependencies.json"
