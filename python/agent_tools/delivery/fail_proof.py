@@ -25,8 +25,21 @@ step reported is model text, which never rides this command's line.
    remote-tracking ref exists, else the local branch) and `--head` are listed without rename
    detection and split by the `paths` globs, matched as the resolver matches every contract glob.
    A deleted path is never a test to run.
+   A `--branch` call whose change holds a changed test first syncs the branch: with an `origin` remote it fetches the
+   integration branch into `refs/remotes/origin/<name>`, and when the integration tip is not an ancestor of the branch
+   tip it runs `git merge --no-ff -m 'Merge <ref> into <branch>' <tip>` in the worktree the branch is checked out in
+   (`<ref>` is `origin/<name>` when that ref exists, else `<name>`). The merge base, the changed paths and the head are
+   then read again from the merged tip, so the proof selects with the integration branch's code and measures only the
+   branch's own tests. A branch that already holds the tip, a `--head` call, a change with no changed test and a stacked
+   run (its `--run-dir` holds a `stack.json`: it takes in only its blocker's head until the blocker lands,
+   ADR-delivery-040) are never merged; a stack record that cannot be read is an `error`. A merge that leaves unmerged
+   paths is aborted and is the `error` verdict, before any checkout, with the conflicting `files`, `named` findings that
+   restate each as a file that conflicts with `<ref>`, and a reason naming them; a branch checked out in no worktree, a
+   merge already in progress there, a failed fetch and a merge that fails with no unmerged path (its merge state
+   aborted) are each an `error` (issue 2262).
 3. The work is in one detached throwaway checkout of the head, `<run-dir>/fail-proof/checkout-<head>`,
-   made with `git worktree add`, so the project's own worktree is never touched. The checkout and its
+   made with `git worktree add`, so the proof's runs never touch the project's own worktree: only item 2's sync writes
+   there, one merge commit (issue 2262). The checkout and its
    results file are removed on every exit of the call. A call that was killed cannot remove them, so every call
    starts by removing what a killed one left under `<run-dir>/fail-proof/`: each checkout directory and each
    registration that names a path there, with `git worktree remove --force --force` and the deletion of only that
@@ -70,7 +83,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from agent_tools.delivery import never_rise, stdin_args
+from agent_tools.delivery import never_rise, stacked_branch, stdin_args
 from agent_tools.project_contract import resolve_project
 from agent_tools.verification import suite_record
 
@@ -118,6 +131,59 @@ def local_tip(root: Path, branch: str) -> str:
     if done.returncode != 0 or not HEAD.fullmatch(done.stdout.strip()):
         raise ProofError(f"the branch {branch!r} names no commit")
     return done.stdout.strip()
+
+
+class SyncConflict(ProofError):
+    """The merge of the integration branch into a behind branch left unmerged paths; it is aborted."""
+
+    def __init__(self, reason: str, files: list[str], ref: str):
+        super().__init__(reason)
+        self.files = files
+        self.ref = ref
+
+
+def worktree_of(root: Path, branch: str) -> Path | None:
+    """The worktree the repository has `branch` checked out in, None when it is checked out in none."""
+    here = None
+    for line in git(root, "worktree", "list", "--porcelain").stdout.splitlines():
+        if line.startswith("worktree "):
+            here = Path(line[len("worktree "):])
+        elif line == f"branch refs/heads/{branch}":
+            return here
+    return None
+
+
+def sync_branch(root: Path, branch: str, integration_branch: str) -> str | None:
+    """Merge the integration branch into `branch` where it is checked out when its tip is not already in `branch`: the
+    new head, or None when nothing was merged. A merge that leaves unmerged paths is aborted and is a `SyncConflict`."""
+    if "origin" in git(root, "remote").stdout.split():
+        git(root, "fetch", "--quiet", "origin",
+            f"+refs/heads/{integration_branch}:refs/remotes/origin/{integration_branch}")
+    tip = tip_of(root, integration_branch)
+    contained = git(root, "merge-base", "--is-ancestor", tip, f"refs/heads/{branch}", check=False)
+    if contained.returncode == 0:
+        return None
+    if contained.returncode != 1:
+        raise ProofError(f"git merge-base: {contained.stderr.strip() or contained.returncode}")
+    remote = git(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{integration_branch}",
+                 check=False).returncode == 0
+    ref = f"origin/{integration_branch}" if remote else integration_branch
+    worktree = worktree_of(root, branch)
+    if worktree is None:
+        raise ProofError(f"the branch {branch} is behind {ref} and is checked out in no worktree to merge it in")
+    if git(worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+        raise ProofError(f"a merge is already in progress in {worktree}: conclude or abort it first")
+    merged = git(worktree, "merge", "--no-ff", "-m", f"Merge {ref} into {branch}", tip, check=False)
+    if merged.returncode == 0:
+        return local_tip(root, branch)
+    unmerged = git(worktree, "diff", "--name-only", "-z", "--diff-filter=U", check=False).stdout
+    files = [name for name in unmerged.split("\0") if name]
+    if git(worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+        git(worktree, "merge", "--abort", check=False)
+    if files:
+        raise SyncConflict(f"the branch {branch} conflicts with {ref} in {', '.join(files)}: merge {ref} into it in "
+                           f"{worktree}, resolve those files, commit and continue", files, ref)
+    raise ProofError(f"git merge: {merged.stderr.strip() or merged.stdout.strip() or merged.returncode}")
 
 
 def changed_paths(root: Path, base: str, head: str) -> list[tuple[str, str]]:
@@ -298,6 +364,21 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     test_paths = sorted(path for status, path in changed if is_test[path] and status != "D")
     if not test_paths:
         return unmeasured(NO_CHANGED_TEST)
+    if keep_for is not None:
+        try:
+            stacked = stacked_branch.read(Path(run_dir))
+        except stacked_branch.StackError as error:
+            raise ProofError(str(error)) from None
+        synced = None if stacked is not None else sync_branch(root, keep_for, integration_branch)
+        if synced is not None:
+            head = synced
+            base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
+            changed = changed_paths(root, base, head)
+            is_test = {path: resolve_project.any_path_matches([path], declared["paths"])
+                       for _status, path in changed}
+            test_paths = sorted(path for status, path in changed if is_test[path] and status != "D")
+            if not test_paths:
+                return unmeasured(NO_CHANGED_TEST)
     non_test = [(status, path) for status, path in changed if not is_test[path]]
     documented = read_documents([] if documents is None else documents)
     entry = snapshot["bindings"]["commands"][declared["run"]]
@@ -383,6 +464,12 @@ def main(argv: list[str] | None = None) -> int:
     except resolve_project.ContractError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "error": {
             "code": error.code, "repair_id": error.repair_id, "violations": error.violations}})
+        return 1
+    except SyncConflict as error:
+        resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
+                                   "tests": [], "passing": [], "files": error.files,
+                                   "named": [{"finding": name, "restates": f"a file that conflicts with {error.ref}"}
+                                             for name in error.files]})
         return 1
     except ProofError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),

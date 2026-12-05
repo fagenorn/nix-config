@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import fail_proof
+from agent_tools.delivery import stacked_branch
 from agent_tools.verification import suite_record
 
 TIER = "integration"  # every case builds a git repository and runs a shell adapter as a child
@@ -95,11 +96,21 @@ class ProveTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    def move_main(self, name, text):
+        """Commit `name` on `main` alone, leaving `issue` behind it; the new tip of `main`."""
+        git(self.root, "checkout", "-q", "main")
+        self.write(name, text)
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-q", "-m", "main")
+        tip = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "checkout", "-q", "issue")
+        return tip
+
     def prove(self, tests, expect=0, documents=None, which=None):
         out = io.StringIO()
         with mock.patch.object(fail_proof.resolve_project, "resolve",
                                return_value=snapshot(self.root, tests)), \
-                mock.patch.dict(os.environ, {"PROOF_LOG": str(self.log)}), \
+                mock.patch.dict(os.environ, {"PROOF_LOG": str(self.log), **GIT_ENV}), \
                 contextlib.redirect_stdout(out):
             code = fail_proof.main(["prove", "--repo-root", str(self.root),
                                     "--integration-branch", "main",
@@ -227,6 +238,109 @@ class ProveTest(unittest.TestCase):
     def test_a_results_command_is_read_in_the_checkout(self):
         result = self.prove(self.declared(results={"command": "form"}))
         self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
+
+    def test_a_branch_behind_its_integration_branch_is_merged_with_it_and_proved_at_the_merge(self):
+        main_tip = self.move_main("tests/main.sh", "main\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"])
+        new_head = git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(git(self.root, "rev-list", "--parents", "-n", "1", "HEAD"),
+                         f"{new_head} {self.head} {main_tip}")
+        self.assertEqual(git(self.root, "log", "-1", "--format=%s"), "Merge main into issue")
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        self.assertEqual(sorted(row["name"] for row in result["tests"]), ["tests/dep.sh", "tests/indep.sh"])
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(calls, [f"{main_tip} tests/dep.sh tests/indep.sh"] * 2)
+        kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
+            / "agent-fail-proof" / "issue.json"
+        self.assertEqual(suite_record.read_proof(kept)["head"], new_head)
+
+    def test_a_merge_with_the_integration_branch_that_conflicts_is_an_error_naming_the_files_before_any_proof(self):
+        self.move_main("src/lib.txt", "main\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual((result["verdict"], result["measured"], result["tests"], result["files"]),
+                         ("error", False, [], ["src/lib.txt"]))
+        self.assertEqual(result["named"],
+                         [{"finding": "src/lib.txt", "restates": "a file that conflicts with main"}])
+        self.assertIn("src/lib.txt", result["reason"])
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+        self.assertFalse(self.log.exists())
+        self.assertEqual(list(self.run_dir.rglob("checkout-*")), [])
+        kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
+            / "agent-fail-proof" / "issue.json"
+        self.assertFalse(kept.exists())
+
+    def test_a_branch_already_up_to_date_is_proved_with_no_merge_commit(self):
+        count = git(self.root, "rev-list", "--count", "HEAD")
+        self.prove(self.declared(), which=["--branch", "issue"])
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertEqual(git(self.root, "rev-list", "--count", "HEAD"), count)
+
+    def test_a_head_call_is_never_synced(self):
+        self.move_main("tests/main.sh", "main\n")
+        self.prove(self.declared())
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        for line in self.log.read_text(encoding="utf-8").splitlines():
+            self.assertTrue(line.startswith(self.tip), line)
+
+    def test_a_behind_branch_whose_change_holds_no_test_is_not_merged(self):
+        self.move_main("tests/main.sh", "main\n")
+        git(self.root, "checkout", "-q", "-b", "plain", self.tip)
+        self.write("src/lib.txt", "plain\n")
+        git(self.root, "commit", "-q", "-am", "plain")
+        plain_head = git(self.root, "rev-parse", "HEAD")
+        result = self.prove(self.declared(), which=["--branch", "plain"])
+        self.assertEqual((result["verdict"], result["reason"]), ("unmeasured", "no changed test"))
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), plain_head)
+
+    def test_a_behind_branch_checked_out_in_no_worktree_is_an_error(self):
+        git(self.root, "branch", "loose", "issue")
+        self.move_main("tests/main.sh", "main\n")
+        result = self.prove(self.declared(), which=["--branch", "loose"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("checked out in no worktree", result["reason"])
+        self.assertEqual(git(self.root, "rev-parse", "loose"), self.head)
+
+    def test_a_merge_that_fails_with_no_conflict_is_an_error_and_leaves_no_merge(self):
+        self.move_main("src/other.txt", "main\n")
+        self.write("src/other.txt", "local\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertNotIn("files", result)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual((self.root / "src" / "other.txt").read_text(encoding="utf-8"), "local\n")
+
+    def test_a_merge_already_in_progress_is_an_error_and_is_left_as_it_is(self):
+        self.move_main("src/other.txt", "main\n")
+        git(self.root, "merge", "-q", "--no-ff", "--no-commit", "main")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("in progress", result["reason"])
+        self.assertTrue((self.root / ".git" / "MERGE_HEAD").exists())
+
+    def test_a_stacked_run_s_branch_behind_its_integration_branch_is_not_merged(self):
+        self.move_main("tests/main.sh", "main\n")
+        count = git(self.root, "rev-list", "--count", "HEAD")
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        stacked_branch.write(self.run_dir, stacked_branch.Stack(7, "7-20261205T000000Z-0001", "issue-7", self.tip))
+        result = self.prove(self.declared(), which=["--branch", "issue"])
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertEqual(git(self.root, "rev-list", "--count", "HEAD"), count)
+        self.assertEqual(sorted(row["name"] for row in result["tests"]), ["tests/dep.sh", "tests/indep.sh"])
+        for line in self.log.read_text(encoding="utf-8").splitlines():
+            self.assertTrue(line.startswith(self.tip), line)
+
+    def test_an_unreadable_stack_record_is_an_error_before_any_merge(self):
+        self.move_main("tests/main.sh", "main\n")
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / "stack.json").write_text("{}", encoding="utf-8")
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("stack.json", result["reason"])
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        self.assertFalse(self.log.exists())
 
 
 if __name__ == "__main__":
