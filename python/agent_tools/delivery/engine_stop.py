@@ -47,7 +47,8 @@ signals and the grace are those described above. A failure inside the poller SIG
 hand and wakes every waiter. `end_tree(root)` is `end_trees([root])[root]`, so every caller shares the poller. The
 poller holds at most `MAX_ROOTS` roots; a root offered past that gets `killpg` SIGKILL to its group and SIGKILL to
 itself at once and returns just itself, with no walk, no wait and no thread, so a pile-up is bounded and a descendant
-of that root in a session of its own is missed. A root already in hand is shared, not added twice.
+of that root in a session of its own is missed. A root already in hand is shared, not added twice. A root that is not a positive `int` (0, a negative pid and a bool
+mean a group or a broadcast to `kill`) is never signalled and returns no pid.
 
 The group is always signalled by its id as well, whether or not the table was read: `killpg(root)` with SIGTERM and
 SIGCONT beside the first per-pid signals and with SIGKILL beside the last (and when the first walk finds nothing), a
@@ -369,6 +370,9 @@ def end_trees(roots: Iterable[int]) -> dict[int, tuple[int, ...]]:
     held: dict[int, _Root] = {}
     ended: dict[int, tuple[int, ...]] = {}
     for root in dict.fromkeys(roots):
+        if type(root) is not int or root <= 0:  # 0 and a negative pid are a group or a broadcast to `kill`
+            ended[root] = ()
+            continue
         with _poll_lock:
             job = next((one for one in _roots if one.root == root), None)  # a root already in hand is shared
             if job is None and len(_roots) >= MAX_ROOTS:

@@ -444,6 +444,18 @@ class EndTreeTest(unittest.TestCase):
             gone(self, child_pid)
 
 
+class NoPositivePidTest(unittest.TestCase):
+    def test_a_root_that_is_not_a_positive_pid_is_signalled_by_no_call(self):
+        """0, a negative pid and a bool reach `os.kill` as a group or a broadcast, so they are never signalled."""
+        with mock.patch.object(engine_stop.os, "kill") as kill, mock.patch.object(engine_stop.os, "killpg") as killpg:
+            ended = engine_stop.end_trees([0, -1, -4242, True])
+            self.assertEqual(engine_stop.end_tree(0), ())
+        self.assertEqual(ended, {0: (), -1: (), -4242: (), True: ()})
+        kill.assert_not_called()
+        killpg.assert_not_called()
+        self.assertEqual(engine_stop._roots, [])
+
+
 GROUP_ROOT = (
     "import os,signal,subprocess,sys,time\n"
     "member = subprocess.Popen([sys.executable, '-c',\n"
