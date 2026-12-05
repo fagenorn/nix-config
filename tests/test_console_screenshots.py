@@ -3547,12 +3547,16 @@ class ScreenshotStyleTest(unittest.TestCase):
         self.assertEqual(self.styled(faint, [row("4.5", selector=".f", pseudo="::placeholder")]),
                          ("c: .f::placeholder contrast is 1.94",))
 
+    def page_style(self):
+        """The text of the console page's own style block."""
+        text = (Path(shots.__file__).resolve().parents[1]
+                / "python/agent_tools/console/page.html").read_text(encoding="utf-8")
+        return re.search(r"(?s)<style>(.*?)</style>", text).group(1)
+
     def on_the_page(self, body, names, *, width=1440, change=(), extra="", mutation=None):
         """The misses of the table's rows `names` on `body` under the page's own style block, with
         each `(old, new)` of `change` replaced in it and `extra` rules after it."""
-        text = (Path(shots.__file__).resolve().parents[1]
-                / "python/agent_tools/console/page.html").read_text(encoding="utf-8")
-        style = re.search(r"(?s)<style>(.*?)</style>", text).group(1)
+        style = self.page_style()
         for old, new in change:
             self.assertIn(old, style)
             style = style.replace(old, new)
@@ -3560,6 +3564,21 @@ class ScreenshotStyleTest(unittest.TestCase):
         self.assertEqual([row.name for row in rows], list(names))
         return self.styled(f"<style>{style}\n{extra}</style>{body}", rows, width=width,
                            mutation=mutation)
+
+    def test_the_checks_list_keeps_its_inset_inside_the_sprint_fold(self) -> None:
+        body = ('<div id="projects"><ul class="sprint-blocks"><li class="sprint">'
+                '<details class="sprint-detail" open><summary>s</summary>'
+                '<ul class="sprint-checks"><li><button class="sprint-check">c</button></li></ul>'
+                '<ul class="other"><li>o</li></ul></details></li></ul></div>')
+        rows = [style_row(name, selector=selector, prop=prop, value=value,
+                          broken=f"{selector} {{ {prop}: 9px !important }}")
+                for name, selector, prop, value in (
+                    ("checks-margin-top", ".sprint-checks", "margin-top", "0px"),
+                    ("checks-padding-left", ".sprint-checks", "padding-left", "28px"),
+                    ("other-margin-top", ".sprint-detail ul.other", "margin-top", "2px"),
+                    ("other-padding-left", ".sprint-detail ul.other", "padding-left", "16px"))]
+        self.assertEqual(self.styled(f"<style>{self.page_style()}</style>{body}", rows), ())
+        self.assertEqual(self.on_the_page(body, ["check-line-list-padding"]), ())
 
     def test_the_gallery_pair_is_read_at_both_widths_between_the_two_it_is_shot_at(self) -> None:
         body = ('<div class="pics"><div class="pic-pair"><div class="pic">a</div>'
