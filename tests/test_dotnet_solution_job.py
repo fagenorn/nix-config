@@ -4,20 +4,28 @@ Pins the job's steps as written (the package build, the tests check and the plan
 formatter proof that expects exit 1 and the verdict line), its attribute lines (hard
 timeout, runner, the condition that runs it on every event but the schedule), that
 only a push saves the Nix store, that Nix Eval restores the same key and prefix and
-never saves, and that the job is the fourth required context.
+never saves, and that the job is the fourth required context. It also pins that the
+tools-path integration test, which `just test-touched` leaves out, runs in a required job
+and that its own limits fit that job's timeout.
 """
 
+import fnmatch
 import os
+import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from agent_tools.delivery.suite_runner import suite_members
+from tests.test_dotnet_tools_path import BUILD_TIMEOUT, TEST_TIMEOUT
 from tests.test_branch_protection import (
+    REPO_ROOT,
     REQUIRED_CONTEXTS,
     CONFORMANCE_WORKFLOW,
     WORKFLOW,
     job_blocks,
+    job_body,
     job_if_expression,
     required_contexts,
     required_jobs,
@@ -266,6 +274,44 @@ class DotnetSolutionJobTest(unittest.TestCase):
             ["    branches:", "      - main"],
             [line for line in trigger_block("push", WORKFLOW) if line.strip()],
         )
+
+
+TOOLS_PATH_TEST = "tests/test_dotnet_tools_path.py"
+SUITE_RUN_RE = re.compile(r"just agent-workflow-tests((?: '[^']*')*)\s*$")
+
+
+def suite_jobs_running(member):
+    """The jobs of `ci.yaml` whose `just agent-workflow-tests` run selects `member`, by job key."""
+    justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+    suite = suite_members(justfile, REPO_ROOT)
+    jobs = []
+    for key in job_blocks(WORKFLOW):
+        for line in job_body(key, WORKFLOW).splitlines():
+            run = SUITE_RUN_RE.search(line)
+            if run is None:
+                continue
+            left_out = [a.strip("'")[1:] for a in re.findall(r"'[^']*'", run.group(1)) if a.startswith("'!")]
+            if member in suite and not any(fnmatch.fnmatchcase(member, g) for g in left_out):
+                jobs.append(key)
+    return jobs
+
+
+class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
+    def test_a_required_job_runs_the_tools_path_test_on_every_pull_request(self):
+        jobs = suite_jobs_running(TOOLS_PATH_TEST)
+        self.assertEqual(["agent-workflow-tests-shard"], jobs)
+        self.assertEqual("github.event_name != 'schedule'", job_if_expression(jobs[0], WORKFLOW))
+        gate = job_blocks(WORKFLOW)[required_jobs()["Agent Workflow Tests"][1]]
+        self.assertIn(f"    needs: {jobs[0]}", gate)
+        self.assertIn("Agent Workflow Tests", required_contexts())
+
+    def test_the_tools_path_tests_own_limits_fit_the_timeout_of_the_job_that_runs_it(self):
+        source = (REPO_ROOT / TOOLS_PATH_TEST).read_text(encoding="utf-8")
+        builds, tests = source.count("timeout=BUILD_TIMEOUT"), source.count("timeout=TEST_TIMEOUT")
+        self.assertGreater(builds + tests, 0)
+        job = job_body(suite_jobs_running(TOOLS_PATH_TEST)[0], WORKFLOW)
+        minutes = int(re.search(r"^    timeout-minutes: (\d+)$", job, re.MULTILINE).group(1))
+        self.assertLess(builds * BUILD_TIMEOUT + tests * TEST_TIMEOUT, minutes * 60)
 
 
 if __name__ == "__main__":

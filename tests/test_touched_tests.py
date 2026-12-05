@@ -277,6 +277,24 @@ class FixtureRepoCase(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
 
+class OnlineOnlyTest(FixtureRepoCase):
+    def test_an_online_only_member_is_left_out_of_a_selection_and_a_full_run_but_not_of_the_suite(self):
+        members = ["tests/test_alpha.py", "tests/test_beta.py"]
+        read = reader({})
+        for changed, build in ((["tests/test_beta.py"], []), (["hosts/m.nix"], ["*.nix"])):
+            with self.subTest(changed=changed):
+                chosen = selection(changed, members, read, build_globs=build, online_only=["tests/test_b*.py"])
+                self.assertEqual(chosen["selected"], ["tests/test_alpha.py"] if build else [])
+                self.assertEqual(selection(changed, members, read, build_globs=build)["selected"],
+                                 members if build else ["tests/test_beta.py"])
+
+    def test_main_runs_no_online_only_member_a_change_selects(self):
+        code, out, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
+                                     "--online-only", "tests/test_alpha.py")
+        self.assertEqual((code, self.calls), (0, []))
+        self.assertIn("no suite member is touched", out)
+
+
 class TouchedTestsTest(FixtureRepoCase):
     def test_the_cli_runs_the_selected_members_through_the_suite_runner(self):
         code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
@@ -1450,7 +1468,8 @@ class RecipeTest(unittest.TestCase):
             changed, suite_members(self.justfile, REPO_ROOT),
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
-            cover_table=cover_table, build_globs=self.recipe_values("--build-when"))["selected"]
+            cover_table=cover_table, build_globs=self.recipe_values("--build-when"),
+            online_only=self.recipe_values("--online-only"))["selected"]
 
     def engine_tests(self) -> set[str]:
         return {m for m in suite_members(self.justfile, REPO_ROOT)
@@ -1552,6 +1571,16 @@ class RecipeTest(unittest.TestCase):
     def test_a_change_to_the_shared_scenario_selects_the_test_of_the_run_helper_guard(self):
         self.assertIn("tests/test_stubbed_run_guard.py",
                       self.selected_by_the_recipe(["tests/engine_stubbed_scenario.py"]))
+
+    def test_a_change_under_the_dotnet_solution_leaves_out_the_online_only_tools_path_test(self):
+        member = "tests/test_dotnet_tools_path.py"
+        changed = [f"{SOLUTION_ROOT}/AgentTools.slnx"]
+        members = suite_members(self.justfile, REPO_ROOT)
+        read = lambda path: (REPO_ROOT / path).read_text(encoding="utf-8")
+        self.assertIn(member, members)
+        self.assertIn(member, selection(changed, members, read, source_roots=["python"])["selected"])
+        self.assertNotIn(member, self.selected_by_the_recipe(changed))
+        self.assertNotIn(member, self.selected_by_the_recipe(["flake.lock"]))
 
     def test_this_test_is_a_suite_member(self):
         self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile, REPO_ROOT))

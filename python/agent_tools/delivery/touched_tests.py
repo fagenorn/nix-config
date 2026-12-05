@@ -2,7 +2,7 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
+[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--online-only GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
 [--env-after-build NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
@@ -61,6 +61,11 @@ stderr (a non-zero build exit is the result with no suite run), then runs every 
 the pair tests of changed pair sources that are not members. With no match no build runs and
 the selection is the rules above. `--build-when` without `--build-command` is a usage error
 (exit 2), as is a `--pair` or `--cover` value with no `=` or an empty side.
+
+Online-only members: `--online-only GLOB` (`fnmatch`, repeatable) names suite members that only CI's
+`Agent Workflow Tests` runs: a member it matches is dropped from every selection, a full one and a member
+changed under its own name included, and `rules` gains `online_only`, the globs, only when the flag is
+given, which `compare` replays.
 
 Environment member: `--env-from MEMBER=CMD` names a test file that needs variables only a
 build gives it. When MEMBER is selected, the build command runs first (unless a full
@@ -419,6 +424,7 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
               cover_table: Mapping | None = None,
               exact: Sequence[str] = (),
               build_globs: Sequence[str] = (),
+              online_only: Sequence[str] = (),
               judges: Sequence[str] = ()) -> dict:
     full_because = [p for p in changed if any(fnmatch.fnmatchcase(p, g) for g in build_globs)]
     if full_because:
@@ -431,7 +437,12 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
                           pairs=pairs, covers=covers, cover_table=cover_table, exact=exact,
                           judges=judges)
     return {"changed": list(changed), "full": bool(full_because),
-            "full_because": full_because, "selected": selected}
+            "full_because": full_because, "selected": without_online_only(selected, online_only)}
+
+
+def without_online_only(selected: Sequence[str], online_only: Sequence[str]) -> list[str]:
+    """`selected` without the members an `--online-only` glob (`fnmatch`) names: they run in CI alone."""
+    return [m for m in selected if not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
 
 
 def dotnet_target_list(root: Path, exact: Sequence[str],
@@ -624,11 +635,13 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
         chosen = selection(changed, members, merged, source_roots=roots,
                            pairs=rules["pairs"], covers=rules["covers"],
                            cover_table=rules.get("cover_table"), build_globs=rules["build_when"],
+                           online_only=rules.get("online_only", ()),
                            judges=judges(new_files, members, listed, nightly))
         tip_chosen = selection(changed, own_members, lambda path: own.get(path, ""),
                                source_roots=roots, pairs=rules["pairs"],
                                covers=rules["covers"], cover_table=rules.get("cover_table"),
                                build_globs=rules["build_when"],
+                               online_only=rules.get("online_only", ()),
                                judges=judges(new_files, own_members, listed, nightly))
         chosen = {**chosen, "selected": [*chosen["selected"],
                                          *(m for m in tip_chosen["selected"] if m not in chosen["selected"])]}
@@ -788,6 +801,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--new-test-judges", default=None)
     parser.add_argument("--suite-file", default="justfile")
     parser.add_argument("--build-when", action="append", default=[])
+    parser.add_argument("--online-only", action="append", default=[])
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
     parser.add_argument("--env-after-build", action="append", default=[])
@@ -842,11 +856,13 @@ def main(argv: Sequence[str] | None = None, *,
     members = suite_members(read(args.suite_file), root)
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when,
+                       online_only=args.online_only,
                        judges=judges(new_files, members, listed_judges or [], nightly_files(read(args.suite_file))))
     exact_members = (set(exact) & set(members)) - set(chosen["selected"])
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
         chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [
             t for t in chosen["selected"] if t not in members]
+        chosen["selected"] = without_online_only(chosen["selected"], args.online_only)
     chosen["unmatched"] = unmatched_globs(cover_table, tree_files(root)) if cover_table else []
     if chosen["unmatched"]:
         _say(sys.stderr, "test-touched: no file matches the cover-table glob(s): "
@@ -878,6 +894,8 @@ def main(argv: Sequence[str] | None = None, *,
             rules["cover_table"] = cover_table
         if listed_judges is not None:
             rules["new_test_judges"] = listed_judges
+        if args.online_only:
+            rules["online_only"] = args.online_only
         held = {} if added is None else {"members": added}
         document = json.dumps({"base": base, **chosen, **held, "rules": rules}, sort_keys=True,
                               separators=(",", ":")) + "\n"

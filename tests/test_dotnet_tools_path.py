@@ -5,7 +5,7 @@ environment holds nothing but the tools directory on `PATH`, so the directory it
 provide the shell and the few basic commands those steps call. This test builds the
 directory for the host's system, runs `dotnet test` of the solution that way in a clean copy
 of the solution (no earlier `bin` or `obj`), and expects it to pass.
-Run: just agent-workflow-tests
+Run: just agent-workflow-tests (`just test-touched` leaves this file out: only CI's `Agent Workflow Tests` runs it)
 """
 
 import re
@@ -31,8 +31,9 @@ FIXTURES = (Path("tests/fixtures/forge-issue-dependencies.json"),
             Path("tests/fixtures/forge-markers-grammar.json"),
             Path("tests/fixtures/claims-parity/forge-claim.json"),
             Path("tests/fixtures/fleet-registry-cases.json"))
-BUILD_TIMEOUT = 1200
-TEST_TIMEOUT = 1800
+# Two Nix calls and one `dotnet test` run: 2 * 600 + 900 s stays under the 45 minutes of the CI shard job that runs this file.
+BUILD_TIMEOUT = 600
+TEST_TIMEOUT = 900
 
 
 def copy_solution(source_root, destination):
