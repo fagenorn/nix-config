@@ -70,13 +70,18 @@ def rfc(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# An orphan sleeper lives until a test ends it (its cleanup reaps it): longer than any wait of a test, so a
+# `gone` that passes proves the engine ended it, never that its own sleep ran out.
+ORPHAN_SLEEP_SECONDS = 3600
+
+
 def orphan_sleeper(test: unittest.TestCase, ignore_term: bool = False) -> int:
     """Start a sleeper in its own session whose parent has exited, so init reaps it; return its pid.
 
     The pid is returned once the sleeper has installed its signal disposition.
     """
     ignore = "signal.signal(signal.SIGTERM, signal.SIG_IGN); " if ignore_term else ""
-    sleeper = f"import signal,time; {ignore}print('ready',flush=True); time.sleep(60)"
+    sleeper = f"import signal,time; {ignore}print('ready',flush=True); time.sleep({ORPHAN_SLEEP_SECONDS})"
     starter = ("import subprocess,sys; "
                f"p=subprocess.Popen([sys.executable,'-c',{sleeper!r}],start_new_session=True,"
                "stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL); "
@@ -256,10 +261,7 @@ class StartTimeTest(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 2 * engine_stop.END_SECONDS + 2)
         # The leader may linger as a zombie until init reaps it, and killpg then raises
         # PermissionError on macOS, so poll the zombie-aware liveness rather than the group.
-        deadline = time.monotonic() + 5
-        while process_alive(pid):
-            self.assertLess(time.monotonic(), deadline, f"process {pid} is still alive")
-            time.sleep(0.05)
+        wait_until(self, lambda: not process_alive(pid))
 
 
 class ResumeTest(unittest.TestCase):

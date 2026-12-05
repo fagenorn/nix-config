@@ -8,6 +8,6 @@ in-process `end_tree` cases read `ps` under the product's 1 s `WALK_SECONDS`, wh
 
 # Sizing. A wait that comes true ends in under a second on an idle host, so a larger allowance slows only a case that
 # fails. 60 s is the bound the wake proof already held for its launcher and fakes, and twice the 30 s the `until` and
-# `wait_until` helpers held; it is above the slowest wait seen in a suite run at 16 jobs (`eleven-m5`'s `suite_jobs`),
-# which is the figure the pull request of #2288 records. The wake proof's `run` timeout is derived above it.
+# `wait_until` helpers held. It was chosen as that margin over what those waits held, not measured: no whole-suite run
+# at 16 jobs (`eleven-m5`'s `suite_jobs`) has recorded the slowest wait. The wake proof's `run` timeout is derived above it.
 PROCESS_WAIT_SECONDS = 60

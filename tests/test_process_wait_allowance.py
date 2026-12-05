@@ -33,13 +33,24 @@ def is_number(node: ast.AST) -> bool:
             and not isinstance(node.value, bool))
 
 
+def is_clock_read(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"monotonic", "time"})
+
+
 def literal_waits(source: str, name: str) -> list[str]:
     """Each call in `source` that passes a numeric literal as the seconds of a wait: a helper's third positional or
     `seconds=`, and, outside `test_engine_stop.py` (whose `Popen` reaps are no polled wait), a child's `wait` or
-    `communicate` positional and the `timeout=` of a `run`, `wait` or `communicate`."""
+    `communicate` positional and the `timeout=` of a `run`, `wait` or `communicate`; and each deadline written by
+    hand, a clock read plus a numeric literal."""
     children = name != "test_engine_stop.py"
     found = []
     for node in ast.walk(ast.parse(source, filename=name)):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            literal = node.right if is_clock_read(node.left) else node.left if is_clock_read(node.right) else None
+            if literal is not None and is_number(literal):
+                found.append(f"{name}:{literal.lineno} deadline({ast.unparse(node)})")
+            continue
         if not isinstance(node, ast.Call):
             continue
         function = node.func
@@ -71,6 +82,9 @@ class ProcessWaitAllowanceTest(unittest.TestCase):
         # A hung run must end in the launcher's diagnostic, not in `TimeoutExpired`.
         self.assertGreater(wake_proof_world.RUN_TIMEOUT, wake_proof_world.SAFETY)
         self.assertGreater(wake_proof_world.RUN_TIMEOUT, wake_proof_world.HANG_BOUND)
+        # A fixture a test waits to be ended by the engine outlives the allowance, or `gone` could pass on its own.
+        self.assertGreater(test_engine_resume.ORPHAN_SLEEP_SECONDS, PROCESS_WAIT_SECONDS)
+        self.assertIn("time.sleep({ORPHAN_SLEEP_SECONDS})", inspect.getsource(test_engine_resume.orphan_sleeper))
         for name in ALLOWANCE_FILES:
             with self.subTest(file=name):
                 self.assertEqual(literal_waits((TESTS / name).read_text(encoding="utf-8"), name), [])
@@ -79,8 +93,10 @@ class ProcessWaitAllowanceTest(unittest.TestCase):
         # The scan is only as good as what it can see: one planted source with each shape of literal.
         planted = ("until(self, ready, 10)\nwait_until(t, ready, seconds=3)\ngone(t, 1, seconds=2.5)\n"
                    "proc.wait(7)\nsubprocess.run(a, timeout=60)\nproc.communicate(timeout=5)\n"
-                   "until(self, ready)\ngone(t, 1)\nproc.wait(PROCESS_WAIT_SECONDS)\n")
-        self.assertEqual(len(literal_waits(planted, "test_planted.py")), 6)
+                   "until(self, ready)\ngone(t, 1)\nproc.wait(PROCESS_WAIT_SECONDS)\n"
+                   "deadline = time.monotonic() + 5\nlate = 2 + time.time()\n"
+                   "fine = time.monotonic() + PROCESS_WAIT_SECONDS\n")
+        self.assertEqual(len(literal_waits(planted, "test_planted.py")), 8)
 
 
 if __name__ == "__main__":
