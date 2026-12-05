@@ -20,6 +20,7 @@ TASKS = (
     ("held", "Waiting for proof it works", ((105, "Warn about a stale link"),)),
 )
 FAULT_TEXT = "Fault users meet now in production on #104: uploads restart from zero, seen this morning, proven by a replay"
+HIT_TEXT = "Users hit: uploads restart from zero"
 FIXTURE = {
     **REPORTED, "sprint_id": ID, "turn_until": None, "faults_text": None, "status_at": utc(60000),
     "progress": {"landed": 1, "in_delivery": 2, "queued": 1, "held": 1, "total": 5},
@@ -38,7 +39,8 @@ FIXTURE = {
         {"issue": n, "title": t, "url": URL.format(n)} for n, t in tasks]} for g, label, tasks in TASKS],
     "next": "start the resume slice",
     "live_faults": [{"id": 1, "issue": 104, "observed": "uploads restart from zero", "when": "this morning",
-                     "proven": "a replay", "at": utc(0), "text": FAULT_TEXT}],
+                     "proven": "a replay", "at": utc(0), "text": FAULT_TEXT,
+                     "hit_text": HIT_TEXT, "evidence_text": "Seen this morning on #104, proven by a replay"}],
     "messages": [{"kind": "note", "text": "keep going", "state_text": "delivered", "new": False}],
     "checks": [], "waits": [], "steer": False,
 }
@@ -78,7 +80,7 @@ class PageOpenedRowTest(unittest.TestCase):
         self.assertEqual(sorted(order, key=first), order)
         self.assertEqual(first("sp-prog") - first("sp-done"), 1, "the pip grid follows the done line")
         self.assertEqual(len([n for n in shown if has_class(n, "legend-item")]), 4)
-        self.assertEqual(full(shown[first("live-fault-text")]), FAULT_TEXT)
+        self.assertEqual(full(shown[first("live-fault-text")]), HIT_TEXT)
         self.assertEqual(full(shown[first("next")]), "Next: start the resume slice")
         self.assertEqual([n for n in shown if "lane" in n["cls"]], [])
         (closed,) = render([START, {"frame": with_sprints([FIXTURE])}, {"snapshot": True}])

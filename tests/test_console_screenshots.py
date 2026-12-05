@@ -3010,7 +3010,10 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         "proven": shots.LIVE_FAULT_PROVEN, "at": faults[0]["at"],
                         "text": "Fault users meet now in production on #12: saving the settings form "
                                 "drops the billing address, seen 12:10 UTC today, proven by a "
-                                "saved form read back from the production database"}])
+                                "saved form read back from the production database",
+                        "hit_text": "Users hit: saving the settings form drops the billing address",
+                        "evidence_text": "Seen 12:10 UTC today on #12, proven by a saved form read "
+                                         "back from the production database"}])
                     self.assertEqual(view["statement"]["inbox_items"], 0)
                 elif state in ("ask-box", "ask-goal"):
                     web = next(p for p in entries_of(view) if p["project_id"] == "owner/web")

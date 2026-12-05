@@ -500,7 +500,7 @@ class GuestPageTest(unittest.TestCase):
             for e in OWNER_FRAME["entries"]]}
         snap = page_of(GUEST, [START, {"frame": frame}])
         owner = page_of(PAGE.read_bytes(), [START, {"frame": frame}])
-        self.assertIn(FAULT_ENTRY["text"], sprint_text(snap))
+        self.assertIn(FAULT_ENTRY["hit_text"], sprint_text(snap))
         self.assertEqual(named(snap["projects"], "live-fault-withdraw"), [])
         self.assertEqual(len(named(owner["projects"], "live-fault-withdraw")), 1)
 

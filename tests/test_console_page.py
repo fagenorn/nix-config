@@ -11938,6 +11938,8 @@ FAULT_ENTRY = {
     "at": "2026-11-12T10:00:00+00:00",
     "text": "Fault users meet now in production on #12: saving the settings form drops the billing address, "
             "seen 12:10 UTC today, proven by a saved form read back from the production database",
+    "hit_text": "Users hit: saving the settings form drops the billing address",
+    "evidence_text": "Seen 12:10 UTC today on #12, proven by a saved form read back from the production database",
 }
 
 
@@ -11953,10 +11955,36 @@ class PageLiveFaultTest(unittest.TestCase):
         line = checks["children"][0]
         self.assertTrue(has_class(line, "live-fault"))
         (text,) = of_class(line, "span", "live-fault-text")
-        self.assertEqual(full(text), FAULT_ENTRY["text"])
+        self.assertEqual(full(text), FAULT_ENTRY["hit_text"])
         buttons = [n for n in nodes(line) if n["tag"] == "button"]
         self.assertEqual([(has_class(b, "live-fault-withdraw"), full(b)) for b in buttons],
                          [(True, "Withdraw")])
+
+    def test_a_live_fault_reads_users_hit_with_its_evidence_folded_and_withdraw_apart(self) -> None:
+        key = "evidence:" + "a" * 16 + "#41"
+        closed, opened = render([
+            START, {"frame": fault_frame([FAULT_ENTRY])}, {"open": "sprint:" + "a" * 16}, {"snapshot": True},
+            {"open": key}, {"snapshot": True},
+        ])
+        (line,) = of_class(detail(sprint_lines(closed)[0]), "li", "live-fault")
+        (text,) = [n for n in visible(line) if n["tag"] == "span" and has_class(n, "live-fault-text")]
+        self.assertEqual(full(text), "Users hit: saving the settings form drops the billing address")
+        self.assertNotIn("12:10 UTC", visible_text(line))
+        self.assertNotIn("production database", visible_text(line))
+        (line,) = of_class(detail(sprint_lines(opened)[0]), "li", "live-fault")
+        shown = visible_text(line)
+        self.assertIn("12:10 UTC", shown)
+        self.assertIn("a saved form read back from the production database", shown)
+        (fold,) = [c for c in line["children"] if c["tag"] == "details"]
+        self.assertTrue(has_class(fold, "live-fault-evidence"))
+        self.assertEqual(fold["key"], key)
+        self.assertEqual([full(c) for c in fold["children"] if c["tag"] == "summary"], ["Evidence"])
+        self.assertEqual(full([c for c in fold["children"] if c["tag"] != "summary"][0]), FAULT_ENTRY["evidence_text"])
+        self.assertEqual([n for n in nodes(text) if n["tag"] == "button"], [])
+        (withdraw,) = [n for n in nodes(line) if n["tag"] == "button" and has_class(n, "live-fault-withdraw")]
+        self.assertNotIn(withdraw, nodes(text))
+        names = [c["cls"].split()[0] if c["cls"] else c["tag"] for c in line["children"]]
+        self.assertLess(names.index("live-fault-evidence"), names.index("live-fault-withdraw"))
 
     def test_no_line_without_live_faults_or_once_the_view_drops_it(self) -> None:
         bare = view([{**project(0, []), "sprints": [running_sprint("a")]}])
@@ -12010,7 +12038,7 @@ class PageLiveFaultTest(unittest.TestCase):
         (line,) = of_class(snap["projects"], "li", "finished-line")
         (fault,) = of_class(line, "li", "live-fault")
         (text,) = of_class(fault, "span", "live-fault-text")
-        self.assertEqual(full(text), FAULT_ENTRY["text"])
+        self.assertEqual(full(text), FAULT_ENTRY["hit_text"])
         (fold,) = [c for c in line["children"] if c["tag"] == "details"]
         self.assertEqual(of_class(fold, "li", "live-fault"), [])
         (checks,) = [c for c in line["children"] if c["tag"] == "ul" and has_class(c, "sprint-checks")]

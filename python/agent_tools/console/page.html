@@ -308,6 +308,10 @@ summary { min-height: 24px; }
 .sprint-checks .wait { margin: 0; padding: 2px 0; font-size: .8125rem; max-width: none; }
 .sprint-checks .live-fault { margin: 0; padding: 2px 0; font-size: .8125rem; max-width: none; }
 .live-fault-text { color: var(--red); overflow-wrap: anywhere; }
+.live-fault-evidence { font-size: .8125rem; }
+.live-fault-evidence > summary { cursor: pointer; color: var(--ov2); }
+.live-fault-evidence > p { margin: 0; color: var(--sub0); overflow-wrap: anywhere; }
+.sprint-checks .live-fault-withdraw { display: block; }
 .notice code { font: 500 .8125rem/1.4 ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; padding: 0 4px; background: var(--mantle); border-radius: 4px; white-space: nowrap; }
 .tell-hint { color: var(--ov2); font-size: .8125rem; }
 .finished-messages { padding: 0 0 8px 16px; }
@@ -895,6 +899,7 @@ const withdrawals = new Map();
 const stops = new Map();
 const retries = new Map();
 const faultWithdrawals = new Map();
+const evidenceOpen = new Set();
 const latestSprints = new Map();
 const latestFinished = new Map();
 const tellDrafts = new Map();
@@ -1416,13 +1421,23 @@ function redrawSprint(id) {
     if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
   }
 }
-// A sprint's declared live faults as the first lines of a sprint-checks list: the sentence, and for the owner a Withdraw. redraw runs when a withdraw starts and when it ends.
+// A sprint's declared live faults as the first lines of a sprint-checks list: one sentence (`Users hit: ...`) with its closed evidence fold, and for the owner a Withdraw. redraw runs when a withdraw starts and when it ends.
 function liveFaultLines(list, sprint, projectId, redraw) {
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
   for (const fault of faults) {
     const state = faultWithdrawals.get(sprint.sprint_id + "#" + fault.id);
     const line = el("li", "live-fault");
-    line.appendChild(el("span", "live-fault-text", fault.text));
+    line.appendChild(el("span", "live-fault-text", fault.hit_text));
+    const evidence = el("details", "live-fault-evidence");
+    evidence.dataset.key = "evidence:" + sprint.sprint_id + "#" + fault.id;
+    if (evidenceOpen.has(evidence.dataset.key)) evidence.open = true;
+    evidence.addEventListener("toggle", () => {
+      if (evidence.open) evidenceOpen.add(evidence.dataset.key);
+      else evidenceOpen.delete(evidence.dataset.key);
+    });
+    evidence.appendChild(el("summary", "", "Evidence"));
+    evidence.appendChild(el("p", "", fault.evidence_text));
+    line.appendChild(evidence);
     if (!guestDoor) {
       const sending = state !== undefined && state.phase === "sending";
       const withdraw = actionButton("live-fault-withdraw btn-quiet", "Withdraw", () => withdrawLiveFault(sprint, projectId, fault, redraw));
