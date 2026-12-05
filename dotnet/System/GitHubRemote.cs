@@ -48,10 +48,10 @@ public static class GitHubRemote
 
             foreach (var entry in GitConfig.Entries(ReadText(ConfigPath(gitDir))))
             {
-                if (entry is { Section: "remote", Subsection: "origin", Key: "url", Value: { } value }
-                    && Slug(value) is { } slug && SlugPattern.IsMatch(slug))
+                // The first url of origin decides, as Python's _origin_url does: a later GitHub url never rescues a first that is not.
+                if (entry is { Section: "remote", Subsection: "origin", Key: "url", Value: { } value })
                 {
-                    return slug;
+                    return Slug(value) is { } slug && SlugPattern.IsMatch(slug) ? slug : null;
                 }
             }
 

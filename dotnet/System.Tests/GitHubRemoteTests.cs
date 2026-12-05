@@ -35,6 +35,9 @@ public sealed class GitHubRemoteTests
     [InlineData("[remote \"origin\"]\n\turl = git@github.com:octo/\\qwidgets.git\n", null)]
     [InlineData("[remote \"origin\"\n\turl = git@github.com:octo/widgets.git\n", null)]
     [InlineData("[remote \"origin\"]\n#\turl = git@github.com:octo/widgets.git\n", null)]
+    [InlineData("[remote \"origin\"]\n\turl = https://gitlab.com/octo/widgets\n\turl = git@github.com:octo/widgets.git\n", null)]
+    [InlineData("[remote \"origin\"]\n\turl\n\turl = git@github.com:octo/widgets.git\n", "octo/widgets")]
+    [InlineData("[remote \"origin\"]\n\turl = git@github.com:octo/first.git\n\turl = git@github.com:octo/second.git\n", "octo/first")]
     public void GitConfigSyntaxForms(string config, string? expected)
     {
         var root = Directory.CreateTempSubdirectory("github-remote-").FullName;
