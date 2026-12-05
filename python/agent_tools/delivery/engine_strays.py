@@ -1,21 +1,27 @@
 """The processes a stopped run left behind in its worktree (#2224).
 
 A step that names a worktree records it as the `cwd` of its `process_started` (`engine_ledger`). A process that escaped
-the step's tree (`engine_stop.end_tree`) can still be found by that directory: `cwds()` reads the working directory of
-every process of the engine's uid, with `lsof -a -d cwd -Fpn -u <uid>` on darwin (on PATH, else `SYSTEM_LSOF`; bounded by `LSOF_SECONDS`;
-a listing that failed or timed out is read as none) and `/proc/<pid>/cwd` elsewhere.
+the step's tree (`engine_stop.end_tree`) can still be found by that directory.
 
-`in_worktree(path)` lists, as `{pid, cwd}` sorted by pid, the live processes with no controlling tty whose cwd is `path`'s
-real path or below it. The engine's own pid, its ancestors and its live descendants are never listed, and when the process
-table cannot be read nothing is, since what to keep out cannot be known. Processes with a controlling tty (a person's shell,
-a terminal Claude session) are kept out.
+One reading serves every worktree. `reading()` reads the process table once (`ps -A -o pid=,ppid=,uid=,tty=,stat=`, as
+`Process` rows, zombies left out; none when it cannot be read, and then nothing is listed, since what to keep out cannot
+be known) and takes from it the candidates: the live processes of the engine's uid with no controlling tty (a person's
+shell, a terminal Claude session, has one) that are not the engine's own pid, its ancestors or its live descendants. It
+then reads the working directory of those candidates only, once, with `cwds(pids)`: on darwin `lsof -a -d cwd -Fpn -p
+<pids>` (on PATH, else `SYSTEM_LSOF`), the pids chunked to `LSOF_CHUNK` a call to keep argv short and the whole listing
+bounded by `LSOF_SECONDS`, not the uid-wide `-u <uid>` listing, and elsewhere `/proc/<pid>/cwd`. A listing that failed or
+timed out is read as none.
 
-`end_in_worktree(path)` ends each of them through `engine_stop.end_tree` (a process an earlier tree took is not signalled
-again) and returns the sorted pids signalled.
+`in_worktrees(paths)` matches every worktree of `paths` against that one reading and returns `{path: [{pid, cwd}, ...]}`,
+each list sorted by pid, of the processes whose cwd is the path's real path or below it; `in_worktree(path)` is that for
+one path. `end_in_worktree(path)` ends each of them through `engine_stop.end_tree` (a process an earlier tree took is not
+signalled again) and returns the sorted pids signalled.
 
-`strays(run_dir)` is `in_worktree` over every worktree the run's ledger recorded, each process once, answered only when the
-run's lock has no live holder (a held lock, even a shared probe that would block, answers none) and a ledger that cannot be
-read answers none. A run recorded without any `cwd` has no worktree to scan.
+`strays(run_dir)` is `in_worktrees` over every worktree the run's ledger recorded, each process once, answered only when
+the run's lock has no live holder (a held lock, even a shared probe that would block, answers none) and a ledger that
+cannot be read answers none. A run recorded without any `cwd` has no worktree to scan, and a run with none costs no
+reading. `sweep(runs_root)` reads once for all the runs that have a worktree, and each run's `_sweep_run` takes that
+reading, so a pid one run's tree ended is not ended again for another.
 """
 
 from __future__ import annotations
@@ -25,88 +31,99 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from agent_tools.delivery import engine_ledger, engine_stop
 
 LSOF_SECONDS = 20
+LSOF_CHUNK = 200
 SYSTEM_LSOF = "/usr/sbin/lsof"  # where macOS keeps it, for a PATH that omits it
 PS_SECONDS = 10
 
 
-def cwds() -> dict[int, str]:
-    """The working directory of each process of the engine's uid, by pid; none when it cannot be read."""
+class Process(NamedTuple):
+    """A row of the process table: the parent, whether it has a controlling tty and whether it is of the engine's uid."""
+
+    ppid: int
+    tty: bool
+    own: bool
+
+
+def cwds(pids: Iterable[int]) -> dict[int, str]:
+    """The working directory of each of `pids`, by pid; none for one that cannot be read."""
     if sys.platform == "darwin":
-        return _lsof()
-    return _proc()
+        return _lsof(sorted(set(pids)))
+    return _proc(pids)
 
 
-def _lsof() -> dict[int, str]:
-    try:
-        done = subprocess.run([shutil.which("lsof") or SYSTEM_LSOF, "-a", "-d", "cwd", "-Fpn", "-u", str(os.getuid())],
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              timeout=LSOF_SECONDS, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return {}
+def _lsof(pids: list[int]) -> dict[int, str]:
     found: dict[int, str] = {}
-    pid = None
-    for line in done.stdout.splitlines():  # `p<pid>` opens a process, `n<name>` names its cwd
-        if line.startswith("p") and line[1:].isdigit():
-            pid = int(line[1:])
-        elif line.startswith("n") and pid is not None:
-            found[pid] = line[1:]
-            pid = None
+    command = shutil.which("lsof") or SYSTEM_LSOF
+    deadline = time.monotonic() + LSOF_SECONDS
+    for start in range(0, len(pids), LSOF_CHUNK):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        chunk = ",".join(str(pid) for pid in pids[start:start + LSOF_CHUNK])
+        try:
+            done = subprocess.run([command, "-a", "-d", "cwd", "-Fpn", "-p", chunk],
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  timeout=remaining, check=False)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        pid = None
+        for line in done.stdout.splitlines():  # `p<pid>` opens a process, `n<name>` names its cwd
+            if line.startswith("p") and line[1:].isdigit():
+                pid = int(line[1:])
+            elif line.startswith("n") and pid is not None:
+                found[pid] = line[1:]
+                pid = None
     return found
 
 
-def _proc() -> dict[int, str]:
+def _proc(pids: Iterable[int]) -> dict[int, str]:
     found: dict[int, str] = {}
-    uid = os.getuid()
-    try:
-        names = os.listdir("/proc")
-    except OSError:
-        return found
-    for name in names:
-        if not name.isdigit():
-            continue
+    for pid in pids:
         try:
-            if os.stat(f"/proc/{name}").st_uid == uid:
-                found[int(name)] = os.readlink(f"/proc/{name}/cwd")
+            found[pid] = os.readlink(f"/proc/{pid}/cwd")
         except OSError:
             continue
     return found
 
 
-def _table() -> dict[int, tuple[int, bool]] | None:
-    """The live processes as {pid: (ppid, has a controlling tty)}, or None when `ps` timed out or failed."""
+def _table() -> dict[int, Process] | None:
+    """The live processes as {pid: Process}, or None when `ps` timed out or failed."""
     try:
-        done = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,tty=,stat="], stdin=subprocess.DEVNULL,
+        done = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,uid=,tty=,stat="], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=PS_SECONDS, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode != 0:
         return None
-    table: dict[int, tuple[int, bool]] = {}
+    table: dict[int, Process] = {}
+    uid = os.getuid()
     for line in done.stdout.splitlines():
         words = line.split()
-        if len(words) == 4 and words[0].isdigit() and words[1].isdigit() and not words[3].startswith("Z"):
-            table[int(words[0])] = (int(words[1]), words[2].strip("?-") != "")
+        if len(words) == 5 and all(word.isdigit() for word in words[:3]) and not words[4].startswith("Z"):
+            table[int(words[0])] = Process(int(words[1]), words[3].strip("?-") != "", int(words[2]) == uid)
     return table
 
 
-def _engine_side(table: dict[int, tuple[int, bool]]) -> set[int]:
+def _engine_side(table: dict[int, Process]) -> set[int]:
     """The engine's own pid, its ancestors and its live descendants."""
     own = os.getpid()
     kept = {own}
     pid = own
-    while pid in table and table[pid][0] not in kept and table[pid][0] > 0:
-        pid = table[pid][0]
+    while pid in table and table[pid].ppid not in kept and table[pid].ppid > 0:
+        pid = table[pid].ppid
         kept.add(pid)
     children: dict[int, list[int]] = {}
-    for child, (parent, _) in table.items():
-        children.setdefault(parent, []).append(child)
+    for child, row in table.items():
+        children.setdefault(row.ppid, []).append(child)
     pending = [own]
     while pending:
         for child in children.get(pending.pop(), []):
@@ -116,19 +133,36 @@ def _engine_side(table: dict[int, tuple[int, bool]]) -> set[int]:
     return kept
 
 
-def in_worktree(path: str | Path) -> list[dict]:
-    """The live processes with no controlling tty whose cwd is at or under `path`, as `{pid, cwd}` by pid."""
-    base = os.path.realpath(path)
+def reading() -> dict[int, str]:
+    """The one reading: {pid: cwd} of the candidates (own uid, no tty, not engine side); none when `ps` cannot be read."""
     table = _table()
     if table is None:
-        return []
+        return {}
     kept = _engine_side(table)
-    found = []
-    for pid, cwd in sorted(cwds().items()):
-        if (pid in table and pid not in kept and not table[pid][1]
-                and (cwd == base or cwd.startswith(base.rstrip(os.sep) + os.sep))):
-            found.append({"pid": pid, "cwd": cwd})
-    return found
+    candidates = [pid for pid, row in table.items() if row.own and not row.tty and pid not in kept]
+    return cwds(candidates) if candidates else {}
+
+
+def _within(read: dict[int, str], path: str | Path) -> list[dict]:
+    base = os.path.realpath(path)
+    return [{"pid": pid, "cwd": cwd} for pid, cwd in sorted(read.items())
+            if cwd == base or cwd.startswith(base.rstrip(os.sep) + os.sep)]
+
+
+def in_worktrees(paths: Iterable[str | Path], read: dict[int, str] | None = None) -> dict[str | Path, list[dict]]:
+    """For each path, the candidate processes whose cwd is at or under it, as `{pid, cwd}` by pid.
+
+    Every path is matched against one `reading()` (`read`, when the caller already holds it)."""
+    paths = list(paths)
+    if not paths:
+        return {}
+    read = reading() if read is None else read
+    return {path: _within(read, path) for path in paths}
+
+
+def in_worktree(path: str | Path) -> list[dict]:
+    """The live processes with no controlling tty whose cwd is at or under `path`, as `{pid, cwd}` by pid."""
+    return in_worktrees([path])[path]
 
 
 def end_in_worktree(path: str | Path) -> tuple[int, ...]:
@@ -171,11 +205,17 @@ def strays(run_dir: Path) -> list[dict]:
     listed = worktrees(run_dir)
     if not listed or _held(run_dir):
         return []
-    found: dict[int, dict] = {}
-    for worktree in listed:
-        for stray in in_worktree(worktree):
-            found.setdefault(stray["pid"], stray)
+    found = _found(listed, reading())
     return [found[pid] for pid in sorted(found)]
+
+
+def _found(listed: list[str], read: dict[int, str]) -> dict[int, dict]:
+    """The strays of `listed` worktrees in one reading, each pid once."""
+    found: dict[int, dict] = {}
+    for strays_of in in_worktrees(listed, read).values():
+        for stray in strays_of:
+            found.setdefault(stray["pid"], stray)
+    return found
 
 
 def _now() -> str:
@@ -196,23 +236,21 @@ def _lock(run_dir: Path) -> int | None:
     return descriptor
 
 
-def _sweep_run(run_dir: Path, now: Callable[[], str]) -> tuple[int, ...]:
-    if not worktrees(run_dir):
-        return ()
+def _sweep_run(run_dir: Path, listed: list[str], now: Callable[[], str], read: dict[int, str],
+               taken: set[int]) -> tuple[int, ...]:
+    """End and record the strays of `listed` worktrees of one run in the shared reading `read`, bar those `taken`."""
     descriptor = _lock(run_dir)
     if descriptor is None:
         return ()
     try:
-        found: dict[int, dict] = {}
-        for worktree in worktrees(run_dir):
-            for stray in in_worktree(worktree):
-                found.setdefault(stray["pid"], stray)
+        found = {pid: stray for pid, stray in _found(listed, read).items() if pid not in taken}
         if not found:
             return ()
         ended: set[int] = set()
         for pid in sorted(found):
             if pid not in ended:  # an earlier tree may have taken it
                 ended.update(engine_stop.end_tree(pid))
+        taken.update(ended)
         last = [e for e in engine_ledger.replay(Path(run_dir) / "events.jsonl")
                 if e["event"] == "process_started" and "cwd" in e][-1]
         engine_ledger.append_event(Path(run_dir), {
@@ -229,11 +267,17 @@ def sweep(runs_root: Path, now: Callable[[], str] = _now) -> tuple[int, ...]:
         entries = sorted(Path(runs_root).iterdir())
     except OSError:
         return ()
+    runs = {entry: worktrees(entry) for entry in entries
+            if engine_ledger.RUN_ID_RE.match(entry.name) and entry.is_dir()}
+    runs = {entry: listed for entry, listed in runs.items() if listed}
+    if not runs:  # no run has a worktree: nothing to read
+        return ()
+    read = reading()
+    taken: set[int] = set()
     ended: set[int] = set()
-    for entry in entries:
-        if engine_ledger.RUN_ID_RE.match(entry.name) and entry.is_dir():
-            try:
-                ended.update(_sweep_run(entry, now))
-            except (engine_ledger.LedgerError, OSError):  # a run that cannot be read or written is left as it is
-                continue
+    for entry, listed in runs.items():
+        try:
+            ended.update(_sweep_run(entry, listed, now, read, taken))
+        except (engine_ledger.LedgerError, OSError):  # a run that cannot be read or written is left as it is
+            continue
     return tuple(sorted(ended))

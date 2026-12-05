@@ -18,8 +18,9 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
-from agent_tools.delivery import engine_ledger
+from agent_tools.delivery import engine_ledger, engine_strays
 from tests.test_engine_deliver import STANDIN, EngineProject, step
 from tests.test_engine_session import (
     RESULT_NORMAL, agent_step, copy_roles, install_stub, write_procedures,
@@ -188,6 +189,44 @@ class SessionEndedFromOutsideTest(WorktreeRunTest):
             self.agent_step_leader_ended()
         with self.subTest(step="command"):
             self.command_step_leader_ended()
+
+
+RUNS = 5
+ENGINE_PID = os.getpid()
+CANDIDATES = (910001, 910002)  # own uid, no controlling tty, not on the engine side
+KEPT_OUT = {910003: engine_strays.Process(1, True, True),  # a controlling tty
+            910004: engine_strays.Process(1, False, False),  # another uid
+            910005: engine_strays.Process(ENGINE_PID, False, True)}  # the engine's own child
+
+
+class OneReadingTest(unittest.TestCase):
+    def test_a_sweep_of_many_runs_reads_the_process_table_and_the_cwds_once(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            for number in range(RUNS):
+                run = root / f"{2200 + number}-20260101T000000Z-abc{number}"
+                run.mkdir()
+                lines = []
+                for visit, side in enumerate(("a", "b"), start=1):
+                    worktree = root / f"worktree-{number}-{side}"
+                    worktree.mkdir()
+                    lines.append(json.dumps({"event": "process_started", "at": "2026-01-01T00:00:00Z", "step": "draft",
+                                             "visit": visit, "pid": 1000 + visit, "started": "2026-01-01T00:00:00Z",
+                                             "cwd": str(worktree.resolve())}))
+                (run / "events.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            table = {ENGINE_PID: engine_strays.Process(1, False, True), 1: engine_strays.Process(0, False, True),
+                     **{pid: engine_strays.Process(1, False, True) for pid in CANDIDATES}, **KEPT_OUT}
+            asked: list = []
+
+            def listing(pids=None):
+                asked.append(pids)
+                return {pid: "/nowhere" for pid in (pids or ())}  # none is in a worktree: nothing is ended
+
+            with mock.patch.object(engine_strays, "_table", return_value=table) as reads, \
+                    mock.patch.object(engine_strays, "cwds", side_effect=listing):
+                self.assertEqual(engine_strays.sweep(root), ())
+        self.assertEqual(reads.call_count, 1)
+        self.assertEqual([sorted(pids) for pids in asked], [list(CANDIDATES)])
 
 
 if __name__ == "__main__":
