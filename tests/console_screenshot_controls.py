@@ -8,7 +8,7 @@ every `a[href]` and `summary`, the whole of `TARGET_SELECTOR`):
 - A control under 24 by 24 px fails at every width (`SMALL_TARGETS`), except a link in running
   text (an `a` whose computed display is `inline` and whose parent holds text of its own beside it).
 - While `PHONE_MEDIA` matches, a card answer or Tell the manager (`PHONE_TALL`) under 44 px tall
-  fails (`SMALL_TARGETS`).
+  fails (`SMALL_TARGETS`); Tell sits in the sprint's fold, so it is read in the shots that open it.
 
 `control_report` turns the shots' readings into the command's failure lines.
 """

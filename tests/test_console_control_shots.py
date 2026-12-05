@@ -136,8 +136,28 @@ class SprintFoldShotTest(unittest.TestCase):
                     self.assertEqual(folds, [targets.SPRINT_FOLD, targets.END_FOLD])
                     self.assertIn(targets.END_OPEN, page.waits)
                 else:
-                    self.assertEqual(folds, [])
+                    self.assertEqual(folds, [targets.SPRINT_FOLD] if state == "tell-box-open" else [])
                     self.assertNotIn(targets.END_OPEN, page.waits)
+
+    def test_the_shots_that_reach_a_sprints_moved_parts_open_its_fold_first(self) -> None:
+        door = {"#console-door", "#pool", ".pool-add"}
+        cases = (("tell-box-open", set(), "button.tell-open"), ("owner-actors", set(), ".started-by"),
+                 ("guest-steer", door, ".started-by"), ("guest-steer", door, ".sprint-account"),
+                 ("guest-page", door, ".sprint-account"), ("live-fault", set(), ".sprint-checks .live-fault"))
+        for state, present, part in cases:
+            with self.subTest(state=state, part=part), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(shots, "declares_live_faults", return_value=True):
+                browser, page = screenshot_tests.fake_browser(present)
+                read = page.evaluate
+                page.evaluate = lambda e, arg=None, read=read: [] if e == shots.TELL_READING else read(e, arg)
+                seen = []
+                click, wait = page.click, page.wait_for_selector
+                page.click = lambda s, click=click, seen=seen: (click(s), seen.append(("click", s)))
+                page.wait_for_selector = lambda s, wait=wait, seen=seen: (wait(s), seen.append(("wait", s)))
+                shots._shoot(browser, "http://console.test/", state, 480, Path(tmp))
+                reached = ("click" if part == "button.tell-open" else "wait", part)
+                self.assertEqual([c for c in seen if c[1] == targets.SPRINT_FOLD], [("click", targets.SPRINT_FOLD)])
+                self.assertLess(seen.index(("click", targets.SPRINT_FOLD)), seen.index(reached))
 
     def test_the_sprint_fold_state_follows_the_tell_box_state(self) -> None:
         self.assertEqual(shots.STATES.index("sprint-fold-open"),
