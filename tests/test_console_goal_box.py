@@ -1,14 +1,23 @@
 """The goal box's count, its over-the-limit Send and its refusal that survives closing the box (#1214)."""
 
+import base64
 import json
+import os
 import re
 import unittest
+from unittest import mock
 
+from agent_tools.console import manager, pictures, sprints
+from agent_tools.console.event_log import GOAL_STATED
+
+from . import console_test_support as support
+from . import test_console_pictures as pics
+from .test_console_questions import JSON
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .test_console_controls import CONSOLE_URL, PAGE, PAGE_STUBS, SETTLE, served
 from .test_console_page import (
-    F3, FILLED, GOAL_ASK_FRAME, GOAL_FRAME, NOW_MS, START, box_open, full, goal_fail, goal_named,
-    goals, has_class, nodes, render)
+    A, ANSWERABLE, B, BRIEF, F3, FILLED, GOAL_ASK_FRAME, GOAL_FRAME, NOW_MS, SPRINT, START, box_open, full,
+    goal_fail, goal_named, goals, has_class, nodes, render, with_class, with_sprints)
 
 MANY_FRAME = {**GOAL_FRAME, "recent_projects": [f"owner/project-{i:02d}" for i in range(25)]}
 
@@ -87,7 +96,7 @@ class GoalCountTest(unittest.TestCase):
         self.assertIn("goal-count", [c["cls"].split()[0] for c in field["children"]])
         (box,) = goal_named(snap, "goal-box")
         self.assertEqual([c.split()[0] for c in box_children(snap)],
-                         ["goal-status", "goal-filter", "goal-projects", "goal-act"])
+                         ["goal-status", "goal-pictures", "goal-filter", "goal-projects", "goal-act"])
         self.assertEqual([n for n in nodes(box) if has_class(n, "goal-count")], [])
 
     def test_the_count_stays_silent_until_near_the_limit_then_changes_tone_over_it(self):
@@ -509,6 +518,381 @@ class GoalPlaceChromiumTest(unittest.TestCase):
                     self.assertAlmostEqual(seen["barLeft"], 16, delta=1)
                 self.assertEqual(seen["scroll"], seen["inner"])
                 self.assertEqual(errors, [])
+
+
+class GoalPictureRefusalTest(pics.PictureCase):
+    def post_goal(self, svc, goal_pictures, goal="make the importer resumable"):
+        body = {"project_id": "owner/p01", "goal": goal,
+                "pictures": [base64.b64encode(data).decode() for data in goal_pictures]}
+        return support.post_page(svc.address, "/api/goal", self.own(svc, **JSON), json.dumps(body).encode())
+
+    def test_a_goal_with_a_bad_picture_is_refused_with_its_reason_and_stores_nothing(self):
+        svc = self.open()
+        refusals = [
+            ("a JPEG", [pics.PIXEL, support.JPEG], f"picture 2: {pictures.SIGNATURE_WRONG}"),
+            ("a PNG cut after its header", [pics.PIXEL, pics.PIXEL[:33]],
+             f"picture 2: {pictures.INCOMPLETE}"),
+            ("a PNG cut before its end", [pics.PIXEL[:-12]], f"picture 1: {pictures.INCOMPLETE}"),
+            ("over 2 MiB", [pics.padded(pictures.MAX_BYTES + 1)], "picture 1 is over 2 MiB"),
+            ("nine pictures", [pics.PIXEL] * 9, "a goal has at most 8 pictures"),
+        ]
+        for name, goal_pictures, reason in refusals:
+            with self.subTest(name):
+                status, _, body = self.post_goal(svc, goal_pictures)
+                self.assertEqual((status, body), (409, f"{reason}\n".encode()))
+                self.assertEqual(self.entries(), [])
+                self.assertEqual(self.rows("goal.stated"), [])
+                self.assertFalse((self.store.parent / "sprint-secrets").exists()
+                                 and os.listdir(self.store.parent / "sprint-secrets"))
+        status, _, _ = self.post_goal(svc, [pics.WIDE, pics.PIXEL])
+        self.assertEqual(status, 204)
+        self.assertEqual(len(self.entries()), 2)
+        self.assertEqual(len(self.rows("goal.stated")), 1)
+
+    def test_a_goal_whose_row_fails_to_append_removes_the_pictures_it_wrote_and_keeps_older_ones(self):
+        svc = self.open()
+        status, _, _ = self.post_goal(svc, [pics.PIXEL])
+        self.assertEqual(status, 204)
+        kept = self.entries()
+        self.assertEqual(len(kept), 1)
+        real = svc.log.append
+
+        def failing(events, *args, **kwargs):
+            if any(event[0] == GOAL_STATED for event in events):
+                raise OSError("the event log is full")
+            return real(events, *args, **kwargs)
+
+        with mock.patch.object(svc.log, "append", side_effect=failing):
+            status, _, _ = self.post_goal(svc, [pics.PIXEL, pics.WIDE, pics.padded(4096)])
+        self.assertEqual(status, 500)
+        self.assertEqual(self.entries(), kept)
+        self.assertEqual(len(self.rows("goal.stated")), 1)
+        self.assertEqual(os.listdir(self.store.parent / "sprint-secrets"),
+                         [self.rows("goal.stated")[0][0]["sprint_id"]])
+
+    def test_a_goal_with_two_faults_is_refused_for_the_first_in_order(self):
+        svc = self.open()
+        default = "make the importer resumable"
+        header_goal = "make it resumable\n" + manager.GOAL_PICTURES_HEADER
+        refusals = [
+            ("header and nine pictures", header_goal, [pics.PIXEL] * 9,
+             sprints.GOAL_HOLDS_PICTURES_HEADER),
+            ("header and a JPEG", header_goal, [support.JPEG], sprints.GOAL_HOLDS_PICTURES_HEADER),
+            ("too long and header", "x" * (sprints.MAX_GOAL_CHARS + 1) + "\n" + manager.GOAL_PICTURES_HEADER,
+             [], sprints.TOO_LONG),
+            ("nine pictures, one over 2 MiB", default,
+             [pics.padded(pictures.MAX_BYTES + 1)] + [pics.PIXEL] * 8, "a goal has at most 8 pictures"),
+            ("a JPEG, then one over 2 MiB", default,
+             [support.JPEG, pics.padded(pictures.MAX_BYTES + 1)], "picture 2 is over 2 MiB"),
+        ]
+        for name, goal, goal_pictures, reason in refusals:
+            with self.subTest(name):
+                status, _, body = self.post_goal(svc, goal_pictures, goal)
+                self.assertEqual((status, body), (409, f"{reason}\n".encode()))
+                self.assertEqual(self.entries(), [])
+                self.assertEqual(self.rows("goal.stated"), [])
+                self.assertFalse((self.store.parent / "sprint-secrets").exists()
+                                 and os.listdir(self.store.parent / "sprint-secrets"))
+
+
+class GoalPictureCardTest(unittest.TestCase):
+    PICTURES = [{"id": A, "line": "Picture 1 of the goal", "pair": None},
+                {"id": B, "line": "Picture 2 of the goal", "pair": None}]
+    FRAME = {**with_sprints([{**SPRINT, "goal_pictures": PICTURES}]),
+             "inbox": {"open": [BRIEF, ANSWERABLE], "answered": []}}
+
+    def test_the_goals_pictures_show_as_thumbnails_on_the_sprint_and_brief_cards_and_open_the_viewer(self):
+        (snap,) = render([START, {"frame": self.FRAME}, {"snapshot": True}])
+        (fold,) = [n for n in nodes(snap["projects"]) if has_class(n, "sprint-detail")]
+        (brief,) = [n for n in nodes(snap["inbox"]) if n["tag"] == "article" and has_class(n, "brief")]
+        (goal_fold,) = [n for n in nodes(brief) if n["tag"] == "details" and has_class(n, "brief-goal")]
+        for name, card in (("the sprint fold", fold), ("the brief card's goal fold", goal_fold)):
+            with self.subTest(name):
+                thumbs = with_class(card, "pic-thumb")
+                self.assertEqual([t["key"] for t in thumbs][0][-2:], "/0")
+                self.assertEqual([n["alt"] for n in with_class(card, "pic-img")],
+                                 [p["line"] for p in self.PICTURES])
+                srcs = [n["src"] for n in nodes(card) if n["tag"] == "img"]
+                self.assertEqual(len(srcs), 2)
+                for src in srcs:
+                    self.assertTrue(src.startswith("blob:"), src)
+        made = {m["picture"]: m["url"] for m in snap["object_urls"]["made"]}
+        for nth in (1, 3):
+            with self.subTest(click=nth):
+                (opened,) = render([START, {"frame": self.FRAME}, {"click": "pic-thumb", "nth": nth},
+                                    {"snapshot": True}])
+                self.assertFalse(opened["viewer"]["hidden"])
+                (img,) = with_class(opened["viewer"], "viewer-img")
+                self.assertEqual(img["src"], made[B])
+                (count,) = with_class(opened["viewer"], "viewer-count")
+                self.assertEqual(full(count), "2 of 2")
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+class GoalPictureBoxTest(unittest.TestCase):
+    PNG = {"type": "image/png", "data": b64(pics.PIXEL)}
+    JPEG = {"type": "image/jpeg", "data": b64(support.JPEG), "png": b64(pics.WIDE)}
+    BIG = {"type": "image/jpeg", "data": b64(support.JPEG), "png": b64(pics.PIXEL),
+           "png_size": pictures.MAX_BYTES + 1}
+    BIG_LINE = "That picture is still over 2 MiB as a PNG"
+
+    def test_a_pasted_or_dropped_image_adds_a_removable_preview_and_send_carries_it(self):
+        opened = [START, {"frame": GOAL_FRAME}, {"key": "g"},
+                  {"input": {"cls": "goal-text", "value": "make it resumable"}}]
+        (pasted, dropped, removed, refused, sent) = render([
+            *opened,
+            {"paste": {"cls": "goal-text", "files": [self.PNG]}}, {"snapshot": True},
+            {"drop": {"cls": "goal-box", "files": [self.JPEG]}}, {"snapshot": True},
+            {"click": "goal-picture-remove"}, {"snapshot": True},
+            {"drop": {"cls": "goal-box", "files": [self.BIG]}}, {"snapshot": True},
+            {"click": "goal-send"}, {"snapshot": True},
+        ])
+
+        def previews(snap):
+            return goal_named(snap, "goal-picture")
+
+        def srcs(snap):
+            return [n["src"] for n in goal_named(snap, "goal-picture-img")]
+
+        self.assertEqual(len(previews(pasted)), 1)
+        self.assertEqual(len(previews(dropped)), 2)
+        self.assertEqual(srcs(dropped), ["blob:console/1", "blob:console/2"])
+        (text,) = goal_named(dropped, "goal-text")
+        box = goal_named(dropped, "goal-box")[0]
+        order = [c["cls"].split()[0] for c in box["children"]]
+        self.assertLess(order.index("goal-pictures"), order.index("goal-filter"))
+        self.assertEqual(text["value"], "make it resumable")
+
+        self.assertEqual(srcs(removed), ["blob:console/2"])
+        self.assertEqual(removed["object_urls"]["revoked"], ["blob:console/1"])
+
+        self.assertEqual(goal_fail(refused), [self.BIG_LINE])
+        self.assertEqual(srcs(refused), ["blob:console/2"])
+        self.assertEqual(goal_named(refused, "goal-status")[0]["children"][0]["text"], self.BIG_LINE)
+        (text,) = goal_named(refused, "goal-text")
+        self.assertEqual(text["value"], "make it resumable")
+
+        (post,) = goals(sent)
+        body = json.loads(post["body"])
+        self.assertEqual(body["pictures"], [b64(pics.WIDE)])
+        self.assertEqual(previews(sent), [])
+        self.assertIn("blob:console/2", sent["object_urls"]["revoked"])
+
+    HELD = {**JPEG, "held": True}
+    OPENED = [START, {"frame": GOAL_FRAME}, {"key": "g"}, {"input": {"cls": "goal-text", "value": "make it resumable"}}]
+
+    def test_send_waits_for_a_picture_still_converting_and_pictures_keep_the_order_added(self):
+        (waiting, sent) = render([
+            *self.OPENED,
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"paste": {"cls": "goal-text", "files": [self.PNG]}},
+            {"click": "goal-send"}, {"snapshot": True},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual(goals(waiting), [])
+        (post,) = goals(sent)
+        self.assertEqual(json.loads(post["body"])["pictures"], [b64(pics.WIDE), b64(pics.PIXEL)])
+        self.assertEqual(goal_named(sent, "goal-picture"), [])
+        (text,) = goal_named(sent, "goal-text")
+        self.assertEqual(text["value"], "")
+
+    def test_a_picture_refused_while_send_waits_stops_send_with_its_reason(self):
+        unreadable = {"type": "image/jpeg", "data": b64(support.JPEG), "unreadable": True}
+        cases = {
+            "over 2 MiB": ([{"drop": {"cls": "goal-box", "files": [{**self.BIG, "held": True}]}}],
+                           self.BIG_LINE, 0),
+            "unreadable": ([{"drop": {"cls": "goal-box", "files": [self.HELD, unreadable]}}],
+                           "That picture could not be read", 1),
+            "a ninth": ([{"drop": {"cls": "goal-box", "files": [self.HELD]}},
+                         {"drop": {"cls": "goal-box", "files": [self.PNG] * 8}}],
+                        "A goal has at most 8 pictures", 8),
+        }
+        for name, (arrange, reason, previews) in cases.items():
+            with self.subTest(name):
+                (snap,) = render([
+                    *self.OPENED, *arrange, {"click": "goal-send"},
+                    {"release_pictures": True}, {"snapshot": True},
+                ])
+                self.assertEqual(goals(snap), [])
+                self.assertEqual(goal_fail(snap), [reason])
+                self.assertIs(send_of(snap)["disabled"], False)
+                (text,) = goal_named(snap, "goal-text")
+                self.assertEqual(text["value"], "make it resumable")
+                self.assertEqual(len(goal_named(snap, "goal-picture")), previews)
+
+    def test_a_refusal_typed_over_while_send_waits_still_stops_send_with_its_reason(self):
+        (snap,) = render([
+            *self.OPENED,
+            {"drop": {"cls": "goal-box", "files": [{**self.BIG, "held": True}]}},
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"click": "goal-send"},
+            {"release_pictures": True},
+            {"input": {"cls": "goal-text", "value": "something else"}},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual(goals(snap), [])
+        self.assertEqual(goal_fail(snap), [self.BIG_LINE])
+        (text,) = goal_named(snap, "goal-text")
+        self.assertEqual(text["value"], "something else")
+        self.assertIs(send_of(snap)["disabled"], False)
+        self.assertEqual(len(goal_named(snap, "goal-picture")), 1)
+
+    def test_send_sends_the_project_and_text_of_the_press_while_a_picture_converts(self):
+        (snap,) = render([
+            *self.OPENED,
+            {"click": "goal-project", "nth": 1},
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"click": "goal-send"},
+            {"click": "goal-project", "nth": 2},
+            {"input": {"cls": "goal-text", "value": "something else"}},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        (post,) = goals(snap)
+        body = json.loads(post["body"])
+        self.assertEqual(body["project_id"], "owner/alpha")
+        self.assertEqual(body["goal"], "make it resumable")
+        self.assertEqual(body["pictures"], [b64(pics.WIDE)])
+        (text,) = goal_named(snap, "goal-text")
+        self.assertEqual(text["value"], "something else")
+
+    def test_removing_a_preview_after_send_still_sends_the_pictures_of_the_press(self):
+        (snap,) = render([
+            *self.OPENED,
+            {"paste": {"cls": "goal-text", "files": [self.PNG]}},
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"click": "goal-send"},
+            {"click": "goal-picture-remove", "nth": 0},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        (post,) = goals(snap)
+        self.assertEqual(json.loads(post["body"])["pictures"], [b64(pics.PIXEL), b64(pics.WIDE)])
+        (text,) = goal_named(snap, "goal-text")
+        self.assertEqual(text["value"], "make it resumable")
+        self.assertEqual([n["src"] for n in goal_named(snap, "goal-picture-img")], ["blob:console/2"])
+
+    def test_a_draft_replaced_while_send_waits_sends_nothing(self):
+        (snap,) = render([
+            START, {"frame": GOAL_ASK_FRAME}, {"key": "g"},
+            {"input": {"cls": "goal-text", "value": "make it resumable"}},
+            {"paste": {"cls": "goal-text", "files": [{**self.PNG, "held_read": True}]}},
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"click": "goal-send"},
+            {"click": "thread-open"}, {"click": "ask-goal"},
+            # No read is released: Send is free again only if it stopped before reading the pictures' bytes.
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual(goals(snap), [])
+        self.assertIs(send_of(snap)["disabled"], False)
+
+    def test_a_draft_replaced_while_send_reads_its_pictures_sends_nothing(self):
+        (snap,) = render([
+            START, {"frame": GOAL_ASK_FRAME}, {"key": "g"},
+            {"input": {"cls": "goal-text", "value": "make it resumable"}},
+            {"paste": {"cls": "goal-text", "files": [{**self.PNG, "held_read": True}]}},
+            {"click": "goal-send"},
+            {"click": "thread-open"}, {"click": "ask-goal"},
+            {"release_reads": True}, {"snapshot": True},
+        ])
+        self.assertEqual(goals(snap), [])
+        self.assertIs(send_of(snap)["disabled"], False)
+
+    def test_previews_removed_after_send_never_let_the_send_carry_more_than_eight(self):
+        (snap,) = render([
+            *self.OPENED,
+            {"paste": {"cls": "goal-text", "files": [self.PNG] * 7}},
+            {"drop": {"cls": "goal-box", "files": [self.HELD, self.PNG, self.PNG, self.PNG]}},
+            {"click": "goal-send"},
+            {"click": "goal-picture-remove", "nth": 0},
+            {"click": "goal-picture-remove", "nth": 0},
+            {"click": "goal-picture-remove", "nth": 0},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual(goals(snap), [])
+        self.assertIs(send_of(snap)["disabled"], False)
+        self.assertEqual(len(goal_named(snap, "goal-picture")), 8)
+        (line,) = goal_fail(snap)
+        self.assertTrue(line.startswith("Could not send: a goal has at most 8 pictures"), line)
+
+    def test_pictures_dropped_while_one_converts_never_pass_eight(self):
+        (snap,) = render([
+            *self.OPENED,
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"drop": {"cls": "goal-box", "files": [self.PNG] * 8}},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual([n["src"] for n in goal_named(snap, "goal-picture-img")],
+                         [f"blob:console/{i}" for i in range(1, 9)])
+        self.assertEqual(goal_fail(snap), ["A goal has at most 8 pictures"])
+
+    def test_make_it_a_goal_drops_the_draft_pictures_even_those_still_converting(self):
+        (snap,) = render([
+            START, {"frame": GOAL_ASK_FRAME}, {"key": "g"},
+            {"paste": {"cls": "goal-text", "files": [self.PNG]}},
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"click": "thread-open"}, {"click": "ask-goal"},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual(goal_named(snap, "goal-picture"), [])
+        self.assertEqual(snap["object_urls"]["revoked"], ["blob:console/1"])
+        self.assertEqual(len(snap["object_urls"]["made"]), 1)
+
+    def test_a_dropped_file_with_no_mime_type_is_decoded_and_becomes_a_preview(self):
+        untyped = {"type": "", "data": b64(pics.PIXEL), "png": b64(pics.WIDE)}
+        (dropped, sent) = render([
+            *self.OPENED,
+            {"drop": {"cls": "goal-box", "files": [untyped]}}, {"snapshot": True},
+            {"click": "goal-send"}, {"snapshot": True},
+        ])
+        self.assertEqual(len(goal_named(dropped, "goal-picture")), 1)
+        (post,) = goals(sent)
+        self.assertEqual(json.loads(post["body"])["pictures"], [b64(pics.WIDE)])
+
+    def test_a_dropped_file_with_no_mime_type_that_does_not_decode_says_so(self):
+        (snap,) = render([
+            *self.OPENED,
+            {"drop": {"cls": "goal-box", "files": [{"type": "", "data": b64(support.JPEG), "unreadable": True}]}},
+            {"snapshot": True},
+        ])
+        self.assertEqual(goal_named(snap, "goal-picture"), [])
+        self.assertEqual(goal_fail(snap), ["That picture could not be read"])
+
+    def test_removed_previews_are_not_retained_by_the_draft(self):
+        (three, one, none) = render([
+            *self.OPENED,
+            {"paste": {"cls": "goal-text", "files": [self.PNG] * 3}}, {"snapshot": True},
+            {"click": "goal-picture-remove", "nth": 0}, {"click": "goal-picture-remove", "nth": 0},
+            {"snapshot": True},
+            {"click": "goal-picture-remove", "nth": 0}, {"snapshot": True},
+        ])
+        self.assertEqual((three["goal_landed"], one["goal_landed"], none["goal_landed"]), (3, 1, 0))
+
+    def test_a_preview_removed_while_send_waits_is_released_once_a_failed_send_ends(self):
+        (waiting, failed) = render([
+            *self.OPENED,
+            {"paste": {"cls": "goal-text", "files": [self.PNG] * 2}},
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"respond": {"status": 409, "text": "refused"}},
+            {"click": "goal-send"},
+            {"click": "goal-picture-remove", "nth": 0},
+            {"snapshot": True},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual(waiting["goal_landed"], 2)
+        (line,) = goal_fail(failed)
+        self.assertEqual(line, "Could not send: refused")
+        self.assertEqual(failed["goal_landed"], len(goal_named(failed, "goal-picture")))
+        self.assertEqual(failed["goal_landed"], 2)
+
+    def test_an_image_dropped_on_the_closed_goal_field_opens_the_box_with_its_preview(self):
+        (snap,) = render([
+            START, {"frame": GOAL_FRAME},
+            {"drop": {"cls": "goal-in", "files": [self.PNG]}}, {"snapshot": True},
+        ])
+        self.assertIs(box_open(snap), True)
+        self.assertEqual(len(goal_named(snap, "goal-picture")), 1)
 
 
 if __name__ == "__main__":

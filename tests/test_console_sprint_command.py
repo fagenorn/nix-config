@@ -1126,6 +1126,18 @@ class ManagerContractTest(unittest.TestCase):
         self.assertEqual((got.returncode, got.stdout, got.stderr),
                          (0, CONTRACT.read_text(encoding="utf-8"), ""))
 
+    def test_the_contract_says_the_goal_ends_before_the_consoles_pictures_block(self):
+        text = " ".join(CONTRACT.read_text().split())
+        step = text.partition("1. Read the goal:")[2].partition(" 2. Ground yourself")[0]
+        self.assertNotEqual(step, "")
+        for needle in ("`" + manager.GOAL_PICTURES_HEADER + "`", "the last line",
+                       "refuses a goal that holds that line", "in the console's picture store",
+                       "named by its SHA-256", "no other path",
+                       "the text after the first `The goal: ` in your first prompt "
+                       "that is not on a line beginning with `- `"):
+            with self.subTest(needle):
+                self.assertIn(needle, step)
+
     def test_the_contract_says_to_mark_a_look_change_when_cutting_issues(self):
         text = run_sprint("contract").stdout
         after = text.partition("## After approval\n")[2].partition("\n## ")[0]

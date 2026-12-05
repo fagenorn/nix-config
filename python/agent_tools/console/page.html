@@ -211,6 +211,10 @@ summary { min-height: 24px; }
 .goal-projects li { min-width: 0; max-width: 100%; }
 .goal-project { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .goal-status:empty { display: none; }
+.goal-pictures { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.goal-pictures:empty { display: none; }
+.goal-picture { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.goal-picture-img { display: block; max-width: 96px; max-height: 96px; object-fit: contain; border: 1px solid var(--hair); border-radius: 6px; }
 .goal-count { display: none; position: absolute; right: 12px; bottom: 4px; font-size: .75rem; line-height: 14px; color: var(--ov2); font-variant-numeric: tabular-nums; pointer-events: none; }
 .goal-bar.open .goal-count { display: block; }
 .goal-count.over { color: var(--red); font-weight: 600; }
@@ -794,6 +798,8 @@ function sprintDetail(sprint) {
   fold.appendChild(el("summary", "", reported || closed ? "Show the report" : "Show the goal"));
   if (reported) fold.appendChild(el("p", "report-status", sprint.status));
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
+  const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
+  if (goalPictures !== null) fold.appendChild(goalPictures);
   const mode = permissionNote(sprint);
   if (mode !== null) fold.appendChild(mode);
   if (reported) {
@@ -4708,14 +4714,14 @@ async function sendReply(rec) {
   }
   redraw();
 }
-function sprintGoal(sprintId) {
+function sprintOf(sprintId) {
   if (lastView === null || !Array.isArray(lastView.entries)) return null;
   for (const entry of lastView.entries) {
     for (const project of entry.type === "quiet_group" ? entry.projects : [entry]) {
       const finished = project.finished_sprints;
       const shown = (project.sprints || []).concat(
         finished !== null && finished !== undefined && Array.isArray(finished.sprints) ? finished.sprints : []);
-      for (const sprint of shown) if (sprint.sprint_id === sprintId && typeof sprint.goal === "string") return sprint.goal;
+      for (const sprint of shown) if (sprint.sprint_id === sprintId && typeof sprint.goal === "string") return sprint;
     }
   }
   return null;
@@ -4733,6 +4739,8 @@ function briefRecord(sprintId) {
     goalFold.appendChild(el("summary", "", "The goal"));
     const goalText = el("p");
     goalFold.appendChild(goalText);
+    const goalPictures = el("div", "brief-goal-pictures");
+    goalFold.appendChild(goalPictures);
     const parts = el("div", "parts");
     const act = el("div", "act");
     const field = el("textarea", "reply-text field-area");
@@ -4744,7 +4752,7 @@ function briefRecord(sprintId) {
     const rowHead = el("summary", "row-head");
     row.appendChild(rowHead);
     rec = {
-      card, top, head, title, goalSlot, goalFold, goalText, parts, act, field, status: el("p", "act"), item: null,
+      card, top, head, title, goalSlot, goalFold, goalText, goalPictures, parts, act, field, status: el("p", "act"), item: null,
       row, rowHead, seen: null,
     };
     rec.send = actionButton("reply-send btn-quiet", "Ask for changes", () => sendReply(rec));
@@ -4787,8 +4795,11 @@ function drawBrief(rec, item, lead) {
   }
   rec.head.textContent = item.project_id + " brief, version " + item.version;
   rec.title.textContent = item.title;
-  const goal = sprintGoal(item.sprint_id);
+  const sprint = sprintOf(item.sprint_id);
+  const goal = sprint === null ? null : sprint.goal;
   rec.goalText.textContent = goal === null ? "" : goal;
+  const goalGallery = sprint === null ? null : pictureGallery("brief-goal/" + item.sprint_id, sprint.goal_pictures);
+  rec.goalPictures.replaceChildren(...(goalGallery === null ? [] : [goalGallery]));
   rec.goalSlot.replaceChildren(...(goal === null ? [] : [rec.goalFold]));
   const gallery = pictureGallery(briefId(item), item.pictures);
   rec.parts.replaceChildren(
@@ -5972,7 +5983,11 @@ const GOAL_SPACE = /^[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029
 function goalChars(text) {
   return Array.from(text.replace(GOAL_SPACE, "")).length;
 }
-const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0 };
+// `pictures` are the goal's pictures as PNG blobs with their object URLs, kept across closing the box; `note` is the reason a picture was refused.
+// `landed` is every picture that landed in this draft, in landing order, and Remove takes one out only while no Send is in flight (`releaseLanded`); `batch` counts the batches the owner added.
+const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0, pictures: [], landed: [], batch: 0, note: "", refusals: [], queue: Promise.resolve(), gen: 0 };
+const MAX_GOAL_PICTURES = 8;
+const MAX_GOAL_PICTURE_BYTES = 2 * 1024 * 1024;
 let goalUi = null;
 const goalCount = el("span", "goal-count");
 function showGoalLimit() {
@@ -6016,14 +6031,123 @@ function refreshGoalList() {
 function showGoalReason() {
   if (goalUi === null) return;
   goalUi.status.replaceChildren(
+    ...(draft.note === "" ? [] : [el("p", "fail", draft.note)]),
     ...(draft.reason === "" ? [] : [el("p", "fail", "Could not send: " + draft.reason)]),
   );
 }
 function goalEdited() {
   draft.rev += 1;
-  if (draft.reason === "") return;
+  if (draft.reason === "" && draft.note === "") return;
   draft.reason = "";
+  draft.note = "";
   showGoalReason();
+}
+// A removed picture stays in draft.landed only while a Send that began before the removal may still count by its index;
+// once no Send is in flight, landed keeps just the pictures the draft still holds, so removed blobs are not retained.
+function releaseLanded() {
+  if (draft.phase === "sending") return;
+  draft.landed = draft.landed.filter((picture) => draft.pictures.includes(picture));
+}
+// The previews under the text, one per picture of the draft, each with a Remove that revokes its URL.
+function showGoalPictures() {
+  if (goalUi === null) return;
+  goalUi.pictures.replaceChildren(...draft.pictures.map((picture, index) => {
+    const image = el("img", "goal-picture-img");
+    image.src = picture.url;
+    image.setAttribute("alt", "Picture " + (index + 1) + " of the goal");
+    const row = el("div", "goal-picture");
+    row.appendChild(image);
+    row.appendChild(actionButton("goal-picture-remove btn-quiet", "Remove", () => {
+      const at = draft.pictures.indexOf(picture);
+      if (at < 0) return;
+      draft.pictures.splice(at, 1);
+      URL.revokeObjectURL(picture.url);
+      releaseLanded();
+      goalEdited();
+      showGoalPictures();
+    }));
+    return row;
+  }));
+}
+function dropGoalPictures() {
+  for (const picture of draft.pictures) URL.revokeObjectURL(picture.url);
+  draft.pictures = [];
+  draft.landed = [];
+  draft.refusals = [];
+  showGoalPictures();
+}
+// A picture that is not a PNG is converted in the page; it is the PNG the console stores, so the size limit is checked on the result.
+async function pngOf(file) {
+  if (file.type === "image/png") return file;
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  canvas.getContext("2d").drawImage(bitmap, 0, 0);
+  if (typeof bitmap.close === "function") bitmap.close();
+  return await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+}
+// Pictures are converted one batch after another in the order they were added, so overlapping drops keep their order
+// and the limit of eight is checked as each picture lands; Send waits for draft.queue. A batch begun before the draft
+// was replaced (draft.gen) adds nothing.
+async function convertGoalPictures(images, gen, batch) {
+  let note = "";
+  for (const file of images) {
+    if (gen !== draft.gen) return;
+    if (draft.pictures.length >= MAX_GOAL_PICTURES) {
+      note = "A goal has at most " + MAX_GOAL_PICTURES + " pictures";
+      break;
+    }
+    let png = null;
+    try {
+      png = await pngOf(file);
+    } catch (error) {
+      console.error(error);
+    }
+    if (gen !== draft.gen) return;
+    if (png === null || png === undefined) {
+      note = "That picture could not be read";
+      continue;
+    }
+    if (png.size > MAX_GOAL_PICTURE_BYTES) {
+      note = "That picture is still over 2 MiB as a PNG";
+      continue;
+    }
+    const landed = { blob: png, url: URL.createObjectURL(png), batch };
+    draft.pictures.push(landed);
+    draft.landed.push(landed);
+    showGoalPictures();
+  }
+  if (note !== "") {
+    draft.note = note;
+    draft.refusals.push(note);
+    showGoalReason();
+  }
+}
+function addGoalPictures(files) {
+  const images = imageFiles(files);
+  if (images.length === 0) return draft.queue;
+  if (!draft.open) openGoal();
+  // Adding is the owner's edit; a picture landing later is not, so a Send pressed before it keeps the draft clear.
+  goalEdited();
+  draft.batch += 1;
+  const gen = draft.gen;
+  const batch = draft.batch;
+  draft.queue = draft.queue.then(() => convertGoalPictures(images, gen, batch)).catch((error) => {
+    console.error(error);
+    if (gen !== draft.gen) return;
+    draft.note = "That picture could not be read";
+    draft.refusals.push(draft.note);
+    showGoalReason();
+  });
+  return draft.queue;
+}
+// The base64 of a blob's bytes, as a goal's `pictures` member carries it.
+async function base64Of(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(text);
 }
 function closeGoal() {
   draft.open = false;
@@ -6033,24 +6157,57 @@ function closeGoal() {
 async function sendGoal() {
   if (draft.phase === "sending") return;
   if (goalChars(draft.text) > MAX_GOAL) return;
-  const project = chosenProject();
   draft.reason = "";
-  if (project === null) draft.reason = "choose a project";
+  if (chosenProject() === null) draft.reason = "choose a project";
   if (draft.reason !== "") {
     showGoalReason();
     return;
   }
-  draft.phase = "sending";
+  // What is sent is what the owner pressed Send on, read before any wait; a picture still converting from an earlier batch joins it.
+  const project = chosenProject();
+  const goal = draft.text;
   const sentRev = draft.rev;
+  const gen = draft.gen;
+  const queued = draft.queue;
+  const pressed = draft.pictures.slice();
+  const lastBatch = draft.batch;
+  const landedAt = draft.landed.length;
+  const refusedAt = draft.refusals.length;
+  draft.phase = "sending";
   showGoalReason();
   if (goalUi !== null) goalUi.send.disabled = true;
   if (goalUi !== null) markBusy(goalUi.send, true);
+  await queued;
+  const stopped = (why) => {
+    draft.phase = "idle";
+    releaseLanded();
+    if (goalUi !== null) goalUi.send.disabled = false;
+    if (goalUi !== null) markBusy(goalUi.send, false);
+    draft.reason = why;
+    showGoalReason();
+    return true;
+  };
+  const replaced = () => gen !== draft.gen && stopped("");
+  if (replaced()) return;
+  // A picture refused since the press would leave the goal without it, so Send stops. Typing clears draft.note,
+  // so the reason is restored from draft.refusals, which typing never clears.
+  if (draft.refusals.length > refusedAt && stopped("")) {
+    draft.note = draft.refusals[refusedAt];
+    showGoalReason();
+    return;
+  }
+  const sent = pressed.concat(draft.landed.slice(landedAt).filter((picture) => picture.batch <= lastBatch));
+  // Removing a preview after the press frees a slot for a later landing, so the Send can carry more than the box ever showed.
+  if (sent.length > MAX_GOAL_PICTURES && stopped("a goal has at most " + MAX_GOAL_PICTURES + " pictures; previews removed while Send waited still counted, press Send again")) return;
   let reason = null;
   try {
+    const sending = { project_id: project, goal };
+    if (sent.length > 0) sending.pictures = await Promise.all(sent.map((picture) => base64Of(picture.blob)));
+    if (replaced()) return;
     const response = await fetch("/api/goal", {
       method: "POST",
       headers: { "X-Console-Token": token, "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: project, goal: draft.text }),
+      body: JSON.stringify(sending),
     });
     if (response.status !== 204) {
       reason = (await response.text()).trim() || "HTTP " + response.status;
@@ -6060,6 +6217,7 @@ async function sendGoal() {
     reason = "the console did not answer";
   }
   draft.phase = "idle";
+  releaseLanded();
   if (goalUi !== null) goalUi.send.disabled = false;
   if (goalUi !== null) markBusy(goalUi.send, false);
   if (reason === null) {
@@ -6071,6 +6229,7 @@ async function sendGoal() {
       growGoal();
       showGoalLimit();
       draft.project = null;
+      dropGoalPictures();
       if (draft.open) closeGoal();
     } else showGoalReason();
   } else {
@@ -6106,7 +6265,29 @@ goalText.addEventListener("input", (event) => {
 goalText.addEventListener("focus", () => {
   if (!draft.open) openGoal();
 });
+// Image files pasted into the field or dropped on the box or the field become the goal's pictures.
+function imageFiles(list) {
+  // A file with no MIME type (a PNG without an extension) is tried as an image; one that does not decode is reported as unreadable.
+  return Array.from(list || []).filter((file) => typeof file.type === "string" && (file.type === "" || file.type.startsWith("image/")));
+}
+goalText.addEventListener("paste", (event) => {
+  const images = imageFiles(event.clipboardData && event.clipboardData.files);
+  if (images.length === 0) return;
+  event.preventDefault();
+  addGoalPictures(images);
+});
+function takeDrop(event) {
+  const files = event.dataTransfer && event.dataTransfer.files;
+  if (!files || files.length === 0) return;
+  event.preventDefault();
+  addGoalPictures(imageFiles(files));
+}
+function allowDrop(event) {
+  if (event.dataTransfer && Array.from(event.dataTransfer.types || []).includes("Files")) event.preventDefault();
+}
 const goalIn = el("div", "goal-in");
+goalIn.addEventListener("dragover", allowDrop);
+goalIn.addEventListener("drop", takeDrop);
 goalIn.appendChild(goalText);
 goalIn.appendChild(goalCount);
 goalIn.appendChild(el("kbd", "goal-key", "g"));
@@ -6632,6 +6813,9 @@ function buildGoalBox() {
   });
   const list = el("ul", "goal-projects");
   const status = el("div", "goal-status");
+  const pictures = el("div", "goal-pictures");
+  box.addEventListener("dragover", allowDrop);
+  box.addEventListener("drop", takeDrop);
   const send = actionButton("goal-send btn-quiet", "Send", sendGoal);
   const act = el("div", "goal-act");
   const hint = el("span", "goal-hint");
@@ -6641,13 +6825,14 @@ function buildGoalBox() {
   act.appendChild(send);
   act.appendChild(actionButton("goal-cancel btn-quiet", "Cancel", closeGoal));
   act.appendChild(hint);
-  for (const part of [status, filter, list, act]) box.appendChild(part);
+  for (const part of [status, pictures, filter, list, act]) box.appendChild(part);
   goalPanel = box;
-  goalUi = { filter, list, status, send, hint };
+  goalUi = { filter, list, status, pictures, send, hint };
   send.disabled = draft.phase === "sending";
   markBusy(send, draft.phase === "sending");
   refreshGoalList();
   showGoalReason();
+  showGoalPictures();
   showGoalLimit();
   return box;
 }
@@ -6674,6 +6859,8 @@ function openGoalFor(projectId) {
 }
 function goalFromAnswer(projectId, question) {
   const text = question.question + "\n\n" + question.answer;
+  draft.gen += 1;
+  dropGoalPictures();
   draft.text = text;
   goalText.value = text;
   growGoal();
