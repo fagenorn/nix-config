@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.delivery.local_suite import load_online_only
 from agent_tools.delivery.suite_patterns import directory_listing, expand
 from agent_tools.delivery.suite_runner import SUITE_RECIPE
 from tests import test_dotnet_tools_path
@@ -297,6 +298,7 @@ class DotnetSolutionJobTest(unittest.TestCase):
 
 
 TOOLS_PATH_TEST = "tests/test_dotnet_tools_path.py"
+ONLINE_ONLY_LIST = REPO_ROOT / "python" / "agent_tools" / "delivery" / "online_only.json"
 RUN_RE = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*)$")
 VALUE_OPTIONS = ("--jobs", "--changed-since", "--proof-base", "--results")
 
@@ -427,9 +429,13 @@ def runs_in_the_required_shard(member, path=WORKFLOW):
 
 
 class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
-    def test_a_required_job_runs_the_tools_path_test_on_every_pull_request(self):
-        """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
-        self.assertTrue(runs_in_the_required_shard(TOOLS_PATH_TEST))
+    def test_a_required_job_runs_every_online_only_member_on_every_pull_request(self):
+        """Reads the committed online_only.json and checks that each entry is a member the required shard job's `just agent-workflow-tests` call selects, so a member that leaves the local run still runs in a required CI check."""
+        entries = load_online_only(ONLINE_ONLY_LIST)
+        self.assertTrue(entries, "online_only.json lists no member")
+        for entry in entries:
+            with self.subTest(entry):
+                self.assertTrue(runs_in_the_required_shard(entry), f"{entry} is not selected by the required shard job")
         self.assertEqual([], shard_job_problems())  # the shard job runs the whole suite on every event but the schedule
         gate = job_blocks(WORKFLOW)[required_jobs()["Agent Workflow Tests"][1]]
         self.assertIn(f"    needs: {SHARD_JOB}", gate)
