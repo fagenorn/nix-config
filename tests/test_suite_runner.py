@@ -1387,6 +1387,25 @@ OWN_TMPDIR_MEMBER = textwrap.dedent('''\
 ''')
 
 
+class FakeClock:
+    """A clock that advances 0.01 per reading and counts the readings."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        self.calls += 1
+        self.now = 0.01 * self.calls
+        return self.now
+
+
+def writable(root: str) -> None:
+    """Make every directory under `root` writable again, so a failed case can clean up."""
+    for directory, _, _ in os.walk(root, topdown=True):
+        os.chmod(directory, 0o755)
+
+
 class ParallelMemberTmpdirTest(RunnerCase):
     def run_pair(self, env: dict) -> tuple[subprocess.CompletedProcess, dict[str, dict]]:
         seen = self.barrier / f"own-tmpdir-{len(list(self.barrier.iterdir()))}"
@@ -1431,6 +1450,42 @@ class ParallelMemberTmpdirTest(RunnerCase):
         self.assertEqual(code, 1, text)
         self.assertRegex(text, r"member0-\S+ was not removed: .*Permission denied")
         self.assertRegex(text, r"suite-runner: end test_ok\.py failed exit=1 ")
+
+    def test_a_run_start_stops_sweeping_at_the_bound_and_its_member_runs_while_work_is_pending(self):
+        root = self.barrier / "root-bounded"
+        root.mkdir()
+        old = time.time() - 90000
+        for index in range(40):
+            stale = root / f"suite-runner-tmp-old-{index}"
+            stale.mkdir()
+            for number in range(50):
+                (stale / f"file-{number}").write_text("x")
+            os.utime(stale, (old, old))
+        name = self.member("test_pending.py", textwrap.dedent('''\
+            import os
+            import unittest
+
+
+            class PendingTest(unittest.TestCase):
+                def test_sweep_work_is_left(self):
+                    names = os.listdir(os.environ["PENDING_ROOT"])
+                    self.assertTrue(any(entry.startswith(("suite-runner-tmp-old-", "suite-runner-swept-"))
+                                        for entry in names), names)
+            '''))
+        fake = FakeClock()
+        out = io.BytesIO()
+        cwd = os.getcwd()
+        os.chdir(self.work)
+        try:
+            with mock.patch.dict(os.environ, {"SUITE_RUNNER_SCRATCH": str(root),
+                                              "PENDING_ROOT": str(root)}), \
+                    mock.patch.object(suite_runner, "sweep_clock", fake), \
+                    mock.patch.object(suite_runner, "SCRATCH_SWEEP_SECONDS", 0.5):
+                code = suite_runner.run_suite([name], jobs=2, out=out)
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(code, 0, out.getvalue().decode())
+        self.assertLessEqual(fake.now, 0.51)
 
     def test_each_parallel_member_gets_its_own_empty_tmpdir_removed_after_it_ends(self):
         for name, extra, code in (("passing", {}, 0), ("failing", {"SUITE_RUNNER_TEST_FAIL": "1"}, 1)):
@@ -1504,6 +1559,71 @@ class ScratchRootTest(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(root)),
                              ["other-old", "suite-runner-tmp-file", "suite-runner-tmp-new"])
             suite_runner.sweep_stale_scratch(os.path.join(root, "absent"), now)
+
+    def test_a_sweep_stops_at_its_budget_on_a_fake_clock_and_the_next_sweep_finishes(self):
+        with tempfile.TemporaryDirectory() as root:
+            now = time.time()
+            old = Path(root, "suite-runner-tmp-old")
+            for directory in range(10):
+                (old / f"d{directory}").mkdir(parents=True)
+                for number in range(100):
+                    (old / f"d{directory}" / f"f{number}").write_text("x")
+            os.utime(old, (now - 90000, now - 90000))
+            fake = FakeClock()
+            suite_runner.sweep_stale_scratch(root, now, budget=2.0, clock=fake)
+            names = os.listdir(root)
+            self.assertNotIn("suite-runner-tmp-old", names)
+            swept = [name for name in names if name.startswith("suite-runner-swept-")]
+            self.assertEqual(len(swept), 1, names)
+            left = sum(len(files) for _, _, files in os.walk(os.path.join(root, swept[0])))
+            self.assertGreaterEqual(left, 800)
+            self.assertLessEqual(fake.calls, 201)
+            suite_runner.sweep_stale_scratch(root, now, budget=3600.0, clock=fake)
+            self.assertEqual(os.listdir(root), [])
+
+    def test_the_walk_and_the_renames_also_stop_at_the_budget(self):
+        with tempfile.TemporaryDirectory() as root:
+            now = time.time()
+            for index in range(300):
+                directory = Path(root, f"suite-runner-tmp-old-{index}")
+                directory.mkdir()
+                (directory / "file").write_text("x")
+                os.utime(directory, (now - 90000, now - 90000))
+            fake = FakeClock()
+            suite_runner.sweep_stale_scratch(root, now, budget=1.0, clock=fake)
+            self.assertLessEqual(fake.calls, 101)
+            untouched = [name for name in os.listdir(root)
+                         if name.startswith("suite-runner-tmp-old-")]
+            self.assertGreaterEqual(len(untouched), 200)
+
+    def test_a_read_only_tree_copied_from_the_nix_store_is_removed(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.addCleanup(writable, root)
+            tree = Path(root, "suite-runner-tmp-ro")
+            (tree / "sub" / "deeper").mkdir(parents=True)
+            (tree / "sub" / "deeper" / "g").write_text("x")
+            (tree / "sub" / "f").write_text("x")
+            os.utime(tree, (time.time() - 90000, time.time() - 90000))
+            for directory in (tree / "sub" / "deeper", tree / "sub", tree):
+                os.chmod(directory, 0o555)
+            suite_runner.sweep_stale_scratch(root, time.time())
+            self.assertEqual(os.listdir(root), [])
+
+    def test_a_swept_folder_is_removed_whatever_its_age_and_no_link_is_followed(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = Path(parent, "root")
+            outside = Path(parent, "outside")
+            root.mkdir()
+            outside.mkdir()
+            (outside / "keep.txt").write_text("x")
+            swept = root / "suite-runner-swept-abc"
+            swept.mkdir()
+            (swept / "file").write_text("x")
+            (swept / "link").symlink_to(outside)
+            (root / "suite-runner-tmp-new").mkdir()
+            suite_runner.sweep_stale_scratch(str(root), time.time())
+            self.assertEqual(sorted(os.listdir(root)), ["suite-runner-tmp-new"])
+            self.assertTrue((outside / "keep.txt").exists())
 
 
 class ScratchDirectoryTest(RunnerCase):
