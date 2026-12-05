@@ -18,10 +18,13 @@ one path. `end_in_worktree(path)` ends each of them through `engine_stop.end_tre
 signalled again) and returns the sorted pids signalled.
 
 `strays(run_dir)` is `in_worktrees` over every worktree the run's ledger recorded, each process once, answered only when
-the run's lock has no live holder (a held lock, even a shared probe that would block, answers none) and a ledger that
-cannot be read answers none. A run recorded without any `cwd` has no worktree to scan, and a run with none costs no
-reading. `sweep(runs_root)` reads once for all the runs that have a worktree, and each run's `_sweep_run` takes that
-reading, so a pid one run's tree ended is not ended again for another.
+the run's issue has no live run (`_live`: a run whose lock is held, with the children its `call` events name) and a
+ledger that cannot be read answers none. A run recorded without any `cwd` has no worktree to scan, and a run with none
+costs no reading. `sweep(runs_root)` reads once for all the runs that have a worktree, and each run's `_sweep_run` takes that
+reading, so a pid one run's tree ended is not ended again for another. Neither lists or ends a process that, or whose
+descendant, has its cwd in a worktree a live run recorded (`_spared`); `_sweep_run` holds the lock of each neighbour
+(every other run of its issue, every run covering a process it ends) from before its first signal until its ends are
+recorded.
 """
 
 from __future__ import annotations
@@ -133,14 +136,19 @@ def _engine_side(table: dict[int, Process]) -> set[int]:
     return kept
 
 
-def reading() -> dict[int, str]:
-    """The one reading: {pid: cwd} of the candidates (own uid, no tty, not engine side); none when `ps` cannot be read."""
+def _reading() -> tuple[dict[int, str], dict[int, int]]:
+    """One table and one cwd listing: {pid: cwd} of the candidates, {pid: ppid} of every row; empty when unreadable."""
     table = _table()
     if table is None:
-        return {}
+        return {}, {}
     kept = _engine_side(table)
     candidates = [pid for pid, row in table.items() if row.own and not row.tty and pid not in kept]
-    return cwds(candidates) if candidates else {}
+    return (cwds(candidates) if candidates else {}), {pid: row.ppid for pid, row in table.items()}
+
+
+def reading() -> dict[int, str]:
+    """The one reading: {pid: cwd} of the candidates (own uid, no tty, not engine side); none when `ps` cannot be read."""
+    return _reading()[0]
 
 
 def _within(read: dict[int, str], path: str | Path) -> list[dict]:
@@ -200,13 +208,75 @@ def worktrees(run_dir: Path) -> list[str]:
     return list(dict.fromkeys(e["cwd"] for e in events if e["event"] == "process_started" and "cwd" in e))
 
 
+def _issue(run_dir: Path) -> str | None:
+    match = engine_ledger.RUN_ID_RE.match(Path(run_dir).name)
+    return match.group(1) if match else None
+
+
+def _live(runs_root: Path) -> tuple[set[Path], set[str]]:
+    """The live run dirs (each whose lock is held, with the children its `call` events name) and their issues."""
+    runs_root = Path(runs_root)
+    try:
+        entries = sorted(runs_root.iterdir())
+    except OSError:
+        return set(), set()
+    live: set[Path] = set()
+    pending = [entry for entry in entries if engine_ledger.RUN_ID_RE.match(entry.name) and entry.is_dir()
+               and _held(entry)]
+    while pending:
+        run = pending.pop()
+        if run in live:
+            continue
+        live.add(run)
+        try:
+            events = engine_ledger.replay(run / "events.jsonl")
+        except (engine_ledger.LedgerError, OSError):  # a held run that cannot be read counts as live alone
+            continue
+        pending.extend(runs_root / e["child"] for e in events
+                       if e["event"] == "call" and engine_ledger.RUN_ID_RE.fullmatch(str(e["child"])))
+    return live, {issue for issue in map(_issue, live) if issue is not None}
+
+
+def _protected(live: set[Path]) -> list[str]:
+    """Every worktree any live run recorded."""
+    return list(dict.fromkeys(tree for run in sorted(live) for tree in worktrees(run)))
+
+
+def _family(pid: int, parents: dict[int, int]) -> set[int]:
+    """`pid` and every descendant of it in the process table `parents` ({pid: ppid})."""
+    children: dict[int, list[int]] = {}
+    for child, parent in parents.items():
+        children.setdefault(parent, []).append(child)
+    family = {pid}
+    pending = [pid]
+    while pending:
+        for child in children.get(pending.pop(), []):
+            if child not in family:
+                family.add(child)
+                pending.append(child)
+    return family
+
+
+def _spared(pid: int, read: dict[int, str], parents: dict[int, int], protected: list[str]) -> bool:
+    """Whether `pid` or a descendant has a cwd at or under a `protected` worktree (ending `pid` would reach it)."""
+    if not protected:
+        return False
+    return any(_within({member: read[member]}, tree)
+               for member in _family(pid, parents) if member in read for tree in protected)
+
+
 def strays(run_dir: Path) -> list[dict]:
-    """The `{pid, cwd}` of every stray in the run's recorded worktrees; none while the run's lock has a live holder."""
+    """The `{pid, cwd}` of every stray in the run's recorded worktrees; none while the run or its issue is live."""
     listed = worktrees(run_dir)
     if not listed or _held(run_dir):
         return []
-    found = _found(listed, reading())
-    return [found[pid] for pid in sorted(found)]
+    live, issues = _live(Path(run_dir).parent)
+    if _issue(run_dir) in issues:
+        return []
+    read, parents = _reading()
+    protected = _protected(live)
+    found = _found(listed, read)
+    return [found[pid] for pid in sorted(found) if not _spared(pid, read, parents, protected)]
 
 
 def _found(listed: list[str], read: dict[int, str]) -> dict[int, dict]:
@@ -237,13 +307,47 @@ def _lock(run_dir: Path) -> int | None:
 
 
 def _sweep_run(run_dir: Path, listed: list[str], now: Callable[[], str], read: dict[int, str],
+               parents: dict[int, int], protected: list[str], runs: dict[Path, list[str]],
                taken: set[int]) -> tuple[int, ...]:
-    """End and record the strays of `listed` worktrees of one run in the shared reading `read`, bar those `taken`."""
+    """End and record the strays of `listed` worktrees of one run in the shared reading `read`, bar those `taken`.
+
+    `protected` is the worktrees of the live runs and `runs` every run's recorded worktrees. Before any signal the run's
+    lock and the lock of each neighbour (every other run of its issue, every run whose worktrees cover a process about
+    to be ended or one of its descendants) are held, until the ends are recorded; a neighbour whose lock cannot be
+    taken is live: a same-issue one ends the sweep of this run, a covering one protects its worktrees."""
     descriptor = _lock(run_dir)
     if descriptor is None:
         return ()
+    held = [descriptor]
     try:
-        found = {pid: stray for pid, stray in _found(listed, read).items() if pid not in taken}
+        protected = list(protected)
+
+        def remaining() -> dict[int, dict]:
+            return {pid: stray for pid, stray in _found(listed, read).items()
+                    if pid not in taken and not _spared(pid, read, parents, protected)}
+
+        found = remaining()
+        if not found:
+            return ()
+        issue = _issue(run_dir)
+        for neighbour in sorted(runs):
+            if neighbour != run_dir and _issue(neighbour) == issue:
+                neighbour_lock = _lock(neighbour)
+                if neighbour_lock is None:
+                    return ()
+                held.append(neighbour_lock)
+        reached = {member for pid in found for member in _family(pid, parents) if member in read}
+        for neighbour in sorted(runs):
+            trees = runs[neighbour]
+            if neighbour == run_dir or _issue(neighbour) == issue or not any(
+                    _within({member: read[member]}, tree) for member in reached for tree in trees):
+                continue
+            neighbour_lock = _lock(neighbour)
+            if neighbour_lock is None:
+                protected.extend(trees)
+            else:
+                held.append(neighbour_lock)
+        found = remaining()
         if not found:
             return ()
         ended: set[int] = set()
@@ -258,26 +362,29 @@ def _sweep_run(run_dir: Path, listed: list[str], now: Callable[[], str], read: d
             "cause": "stray", "ended": sorted(ended)})
         return tuple(sorted(ended))
     finally:
-        os.close(descriptor)
+        for each in held:
+            os.close(each)
 
 
 def sweep(runs_root: Path, now: Callable[[], str] = _now) -> tuple[int, ...]:
-    """End the strays of every run under `runs_root` whose lock is free and record each end; the sorted pids ended."""
+    """End the strays of every run under `runs_root` of no live issue and record each end; the sorted pids ended."""
+    live, issues = _live(runs_root)
     try:
         entries = sorted(Path(runs_root).iterdir())
     except OSError:
         return ()
-    runs = {entry: worktrees(entry) for entry in entries
-            if engine_ledger.RUN_ID_RE.match(entry.name) and entry.is_dir()}
-    runs = {entry: listed for entry, listed in runs.items() if listed}
-    if not runs:  # no run has a worktree: nothing to read
+    every = {entry: worktrees(entry) for entry in entries
+             if engine_ledger.RUN_ID_RE.match(entry.name) and entry.is_dir()}
+    runs = {entry: listed for entry, listed in every.items() if listed and _issue(entry) not in issues}
+    if not runs:  # no run has a worktree to sweep: nothing to read
         return ()
-    read = reading()
+    read, parents = _reading()
+    protected = _protected(live)
     taken: set[int] = set()
     ended: set[int] = set()
     for entry, listed in runs.items():
         try:
-            ended.update(_sweep_run(entry, listed, now, read, taken))
+            ended.update(_sweep_run(entry, listed, now, read, parents, protected, every, taken))
         except (engine_ledger.LedgerError, OSError):  # a run that cannot be read or written is left as it is
             continue
     return tuple(sorted(ended))

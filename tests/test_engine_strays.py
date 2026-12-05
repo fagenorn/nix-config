@@ -229,5 +229,123 @@ class OneReadingTest(unittest.TestCase):
         self.assertEqual([sorted(pids) for pids in asked], [list(CANDIDATES)])
 
 
+AT = "2026-01-01T00:00:00Z"
+
+
+class ActiveRunTest(unittest.TestCase):
+    """A run that is live, or whose lock a neighbour holds, keeps its worktrees out of the sweep and of status."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "runs"
+        self.root.mkdir()
+        self.worktree = Path(self.tmp.name) / "worktree"
+        self.worktree.mkdir()
+        self.other = Path(self.tmp.name) / "other-worktree"
+        self.other.mkdir()
+        self.ended = mock.patch.object(engine_strays.engine_stop, "end_tree", side_effect=lambda pid: (pid,)).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def run_dir(self, name: str, *worktrees: Path, child: str | None = None, events: bool = True) -> Path:
+        run = self.root / name
+        run.mkdir()
+        lines = [json.dumps({"event": "process_started", "at": AT, "step": "draft", "visit": visit, "pid": 1000 + visit,
+                             "started": AT, "cwd": str(tree.resolve())})
+                 for visit, tree in enumerate(worktrees, start=1)]
+        if child:
+            lines.append(json.dumps({"event": "call", "at": AT, "step": "fan", "visit": 1, "child": child,
+                                     "index": 0, "items": 1}))
+        (run / "events.jsonl").write_text("".join(line + "\n" for line in lines) if events else "", encoding="utf-8")
+        return run
+
+    def hold(self, run: Path) -> None:
+        descriptor = engine_ledger.take_run_lock(run, AT)
+        self.addCleanup(os.close, descriptor)
+
+    def reading(self, read: dict[int, str], parents: dict[int, int] | None = None):
+        parents = {pid: 1 for pid in read} if parents is None else parents
+        return mock.patch.object(engine_strays, "_reading", return_value=(read, parents), create=True)
+
+    def stopped(self, run: Path) -> list[dict]:
+        return [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "process_stopped"]
+
+    def test_a_stopped_runs_worktree_shared_with_a_run_whose_lock_is_held_is_neither_reported_nor_ended(self):
+        a = self.run_dir("2224-20260101T000000Z-aaaa", self.worktree)
+        b = self.run_dir("2230-20260101T000001Z-bbbb", self.worktree)
+        self.hold(b)
+        with self.reading({910001: str(self.worktree.resolve())}):
+            self.assertEqual(engine_strays.sweep(self.root), ())
+            self.assertEqual(engine_strays.strays(a), [])
+        self.ended.assert_not_called()
+        self.assertEqual(self.stopped(a), [])
+
+    def test_a_finished_child_runs_worktree_is_kept_while_its_parent_holds_its_lock(self):
+        child = "2224-20260101T000002Z-cccc"
+        parent = self.run_dir("2224-20260101T000000Z-pppp", child=child)
+        c = self.run_dir(child, self.worktree)
+        x = self.run_dir("2230-20260101T000003Z-xxxx", self.worktree)
+        self.hold(parent)
+        with self.reading({910001: str(self.worktree.resolve())}):
+            self.assertEqual(engine_strays.sweep(self.root), ())
+            self.assertEqual(engine_strays.strays(c), [])
+            self.assertEqual(engine_strays.strays(x), [])
+        self.ended.assert_not_called()
+        self.assertEqual(self.stopped(c), [])
+        self.assertEqual(self.stopped(x), [])
+
+    def test_a_newer_run_of_the_same_issue_that_holds_its_lock_keeps_every_older_runs_worktree(self):
+        old = self.run_dir("2224-20260101T000000Z-oooo", self.worktree)
+        newer = self.run_dir("2224-20260102T000000Z-nnnn", events=False)
+        self.hold(newer)
+        with self.reading({910001: str(self.worktree.resolve())}):
+            self.assertEqual(engine_strays.sweep(self.root), ())
+            self.assertEqual(engine_strays.strays(old), [])
+        self.ended.assert_not_called()
+        self.assertEqual(self.stopped(old), [])
+
+    def test_a_run_whose_lock_is_taken_while_the_table_is_read_keeps_its_worktree(self):
+        for label, other_name, empty in (("other issue", "2230-20260101T000001Z-bbbb", False),
+                                         ("same issue", "2224-20260102T000000Z-nnnn", True)):
+            with self.subTest(label), tempfile.TemporaryDirectory() as name:
+                self.root = Path(name)
+                self.ended.reset_mock()
+                a =self.run_dir("2224-20260101T000000Z-aaaa", self.worktree)
+                other = self.run_dir(other_name, *(() if empty else (self.worktree,)), events=not empty)
+
+                def taking(other=other):
+                    self.hold(other)
+                    return {910001: str(self.worktree.resolve())}, {910001: 1}
+
+                with mock.patch.object(engine_strays, "_reading", side_effect=taking, create=True):
+                    self.assertEqual(engine_strays.sweep(self.root), ())
+                self.ended.assert_not_called()
+                for run in (a, other):
+                    self.assertEqual(self.stopped(run), [])
+
+    def test_a_stray_whose_child_works_in_a_live_runs_worktree_is_left_whole(self):
+        a = self.run_dir("2224-20260101T000000Z-aaaa", self.worktree)
+        b = self.run_dir("2230-20260101T000001Z-bbbb", self.other)
+        self.hold(b)
+        read = {910001: str(self.worktree.resolve()), 910002: str(self.other.resolve())}
+        with self.reading(read, {910001: 1, 910002: 910001}):
+            self.assertEqual(engine_strays.sweep(self.root), ())
+            self.assertEqual(engine_strays.strays(a), [])
+        self.ended.assert_not_called()
+
+    def test_with_every_lock_free_the_shared_worktrees_stray_is_ended_once_and_every_lock_is_released(self):
+        a = self.run_dir("2224-20260101T000000Z-aaaa", self.worktree)
+        b = self.run_dir("2230-20260101T000001Z-bbbb", self.worktree)
+        with self.reading({910001: str(self.worktree.resolve())}):
+            self.assertEqual(engine_strays.sweep(self.root), (910001,))
+        self.ended.assert_called_once_with(910001)
+        stopped = self.stopped(a)
+        self.assertEqual(len(stopped), 1)
+        self.assertEqual((stopped[0]["cause"], stopped[0]["ended"]), ("stray", [910001]))
+        self.assertEqual(self.stopped(b), [])
+        for run in (b, a):
+            os.close(engine_ledger.take_run_lock(run, AT))
+
+
 if __name__ == "__main__":
     unittest.main()
