@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -143,6 +144,32 @@ class VerifiedTreeTest(ProjectCase):
                   "suite-runner: failed part tests/test_a.py::AlphaTest\n")
         self.assertEqual(self.failed_result(output)["failed"], ["tests/test_a.py"])
         self.assertEqual(self.failed_result("suite-runner: failed part tests/test_b.py::BetaTest\n")["failed"], [])
+
+    def slot_ended_result(self, code, report):
+        """The result of a declared id whose `verify-slot` run exits `code` after writing `report` (a mapping)."""
+        command = {"argv": ["unused"], "cwd": str(self.repo), "env": []}
+
+        def slotted(argv, cwd, report_path, selection, base=None, members=None):
+            report_path.write_text(json.dumps(report))
+            return code, "building\nstill building\n"
+
+        with mock.patch.object(verified_tree, "_slotted", slotted), mock.patch("sys.stderr", StringIO()):
+            return verified_tree._run_command("lint", command, [], self.repo)
+
+    def test_a_short_command_verify_slot_ended_at_its_bound_is_a_timeout_with_the_bound_and_its_hold(self):
+        result = self.slot_ended_result(
+            124, {"waited_seconds": 0.0, "held_seconds": 31.4, "bound_seconds": 30})
+        self.assertEqual((result["status"], result["bound_seconds"], result["elapsed_seconds"]),
+                         ("fail", 30, 31.4))
+        self.assertEqual(result["summary"].splitlines(),
+                         ["timed out after 31.4 s (bound 30 s)", "building", "still building"])
+        self.assertNotIn("exit", result)
+
+    def test_a_commands_own_exit_124_is_an_ordinary_failure_without_a_bound(self):
+        result = self.slot_ended_result(124, {"waited_seconds": 0.0, "held_seconds": 2.0})
+        self.assertEqual((result["status"], result["exit"]), ("fail", 124))
+        self.assertNotIn("bound_seconds", result)
+        self.assertEqual(result["summary"].splitlines(), ["building", "still building"])
 
     # Issue 437 AC1: a change outside every listed path.
 
@@ -891,8 +918,9 @@ class RunTest(RunCase):
         return self.answer(subprocess.CompletedProcess([], status, out.getvalue(), "")), seconds
 
     def test_a_timed_out_command_that_ignores_sigterm_is_still_failed_as_timed_out(self):
-        ignore = ("print('marker one',flush=True);print('marker two',flush=True);"
-                  "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(30)")
+        ignore = ("import signal,time;[print(f'marker {n}') if n != 12 else print() for n in range(1,26)];"
+                  "signal.signal(signal.SIGTERM,signal.SIG_IGN);print('',flush=True);time.sleep(30)")
+        emitted = [f"marker {n}" for n in range(1, 26) if n != 12]
         self.declare({"lint": ignore, "test": ""})
         real = os.killpg
 
@@ -913,9 +941,35 @@ class RunTest(RunCase):
             self.assertIn("timed out", first)
             self.assertIn(f"{result['elapsed_seconds']} s", first)
             self.assertIn("1 s", first)
-            self.assertEqual(tail, ["marker one", "marker two"])
+            self.assertEqual(tail, emitted[-verified_tree.SUMMARY_LINES:])
         self.assertEqual(test["status"], "pass")
         self.assertLess(seconds, 20)
+
+    def test_a_timed_out_command_whose_group_refuses_both_signals_does_not_hang_the_run(self):
+        ignore = "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(30)"
+        self.declare({"lint": ignore, "test": ""})
+        survivors = []
+        real_popen = subprocess.Popen
+
+        def tracked(*args, **kwargs):
+            survivors.append(real_popen(*args, **kwargs))
+            return survivors[-1]
+
+        def cleanup():
+            for child in survivors:  # the stub left the group running; end it for real
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                child.wait()
+
+        self.addCleanup(cleanup)
+        with mock.patch.object(verified_tree.os, "killpg", side_effect=PermissionError(1, "refused")), \
+                mock.patch.object(verified_tree.subprocess, "Popen", tracked):
+            answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+        lint, _ = answer["results"]
+        self.assertEqual((answer["verdict"], lint["status"], lint["bound_seconds"]), ("failed", "fail", 1))
+        self.assertLess(seconds, 15)
 
     def test_a_descendant_holding_the_output_does_not_turn_a_passing_command_into_a_timeout(self):
         leave = "import subprocess;subprocess.Popen(['sleep','30']);sys.exit(0)"

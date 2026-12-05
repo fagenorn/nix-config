@@ -98,7 +98,10 @@ non-blank output lines, so the reader sees what was running
 then SIGKILL to it after `TERMINATE_GRACE_SECONDS`, so a command that ignores SIGTERM or leaves
 descendants cannot outlive it; output is captured in a file, never a pipe, so a descendant
 that outlives the command and keeps its stdout open delays nothing; a group that refuses the signal,
-as macOS does one holding only zombies, is gone and not an error);
+as macOS does one holding only zombies, is gone and not an error, and one that refuses both signals is
+followed by a kill of the leader and a wait of at most `TERMINATE_GRACE_SECONDS` each, never a wait without end);
+a short command `verify-slot` ended at its own bound (its exit 124 with `bound_seconds` in its report, which
+a command's own exit 124 does not carry) is the same `fail` with that bound and the slot's hold as `elapsed_seconds`;
 any other exit is the command's own (0 `pass`, else `fail` whose summary is the last
 `SUMMARY_LINES` non-blank output lines). Every id runs even after an earlier one failed.
 
@@ -312,6 +315,7 @@ SLOT_ATTEMPTS = 12
 COMMAND_TIMEOUT_SECONDS = 3600
 SUMMARY_LINES = 20
 NO_SLOT_EXIT = 75
+SLOT_BOUND_EXIT = 124  # `verify-slot`'s exit for a short command it ended at its bound
 TIMINGS_SUBJECT = "Record the suite timings of the checks run"
 REPORT_SECONDS = 600
 SELECTION_ENV = "VERIFIED_TREE_SELECTION"  # the selector's name for it, which this package may not import
@@ -737,7 +741,14 @@ def _slotted(argv: Sequence[str], cwd: str, report: Path, selection: Path,
             except subprocess.TimeoutExpired:
                 pass
             _signal_group(child, signal.SIGKILL)  # whatever still holds the group, verify-slot included
-            child.wait()
+            try:
+                child.wait(timeout=TERMINATE_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:  # the group refused both signals; end the leader itself
+                child.kill()
+                try:
+                    child.wait(timeout=TERMINATE_GRACE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    pass  # nothing more can be signalled; the timeout is still the verdict
             code = None
         captured.seek(0)
         return code, os.fsdecode(captured.read())
@@ -803,10 +814,14 @@ def _run_command(verification_id: str, command: Mapping, changed: Sequence[str] 
         if code != NO_SLOT_EXIT:
             break
     waited, held = _slot_seconds(reports)
-    if code is None:
-        elapsed = round(elapsed, 1)
-        headline = f"timed out after {elapsed} s (bound {COMMAND_TIMEOUT_SECONDS} s)"
-        result = {"id": verification_id, "status": "fail", "bound_seconds": COMMAND_TIMEOUT_SECONDS,
+    ended = reports[-1].get("bound_seconds") if reports and reports[-1] is not None else None
+    slot_bound = ended if code == SLOT_BOUND_EXIT and _number(ended) and ended > 0 else None
+    if code is None or slot_bound is not None:
+        # this attempt's wall time, or the slot's own hold when `verify-slot` ended the command at its bound
+        bound = COMMAND_TIMEOUT_SECONDS if slot_bound is None else slot_bound
+        elapsed = round(elapsed if slot_bound is None or held is None else held, 1)
+        headline = f"timed out after {elapsed} s (bound {bound} s)"
+        result = {"id": verification_id, "status": "fail", "bound_seconds": bound,
                   "elapsed_seconds": elapsed, "summary": "\n".join(filter(None, [headline, _output_summary(output)]))}
     elif code == NO_SLOT_EXIT:
         result = {"id": verification_id, "status": "fail", "exit": code, "no_slot": True,

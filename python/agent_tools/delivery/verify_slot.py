@@ -117,7 +117,9 @@ while the command ran by `agent_tools.delivery.verify_tree` (both null when noth
 when the command never started or the host has no `footprint`); `VERIFY_SLOT_FOOTPRINT` names
 another footprint program beside `VERIFY_SLOT_DIR`, a test seam. A setup or usage error records nothing.
 A failed append prints `HISTORY_FAILED_LINE` once and leaves the exit code alone. `--report PATH`
-writes the run's history entry, the same JSON object as its `history.jsonl` line, to PATH. A caller
+writes the run's history entry, the same JSON object as its `history.jsonl` line, to PATH, plus
+`"bound_seconds"` (the bound it was ended at) when a short command reached its bound and was ended, so a
+caller tells that end from a command that exited 124 itself. A caller
 reads it to learn the run's wait and hold, and a path that cannot be written is reported and changes nothing.
 
 Report. `verify-slot report [--hours N]` reads `history.jsonl` and prints one stdout line per
@@ -323,6 +325,7 @@ class _Run:
         self.child: subprocess.Popen | None = None
         self.grouped = False
         self.tree: tuple[int | None, str | None] = (None, None)
+        self.bound_ended: int | None = None  # the bound a short command reached and was ended at
 
     def handle(self, signum: int, _frame: object) -> None:
         self.received = signum
@@ -702,8 +705,9 @@ def _reap_group(child: subprocess.Popen) -> None:
         time.sleep(0.05)
 
 
-def _end_group(child: subprocess.Popen, bound: int) -> int:
+def _end_group(child: subprocess.Popen, bound: int, run: _Run) -> int:
     """End a short child's whole group past its bound; the group is told first, the report is best effort."""
+    run.bound_ended = bound
     _kill_group(child.pid, signal.SIGTERM)
     try:
         _say(SHORT_BOUND_LINE.format(bound=bound))
@@ -713,7 +717,7 @@ def _end_group(child: subprocess.Popen, bound: int) -> int:
     return BOUND_EXIT
 
 
-def _wait_bounded(child: subprocess.Popen, bound: int) -> int:
+def _wait_bounded(child: subprocess.Popen, bound: int, run: _Run) -> int:
     """The child's code, or `BOUND_EXIT` once it ran `bound` seconds and its group was ended."""
     end = time.monotonic() + bound
     while (remaining := end - time.monotonic()) > 0:
@@ -721,7 +725,7 @@ def _wait_bounded(child: subprocess.Popen, bound: int) -> int:
             return child.wait(timeout=remaining)
         except subprocess.TimeoutExpired:
             pass
-    return _end_group(child, bound)
+    return _end_group(child, bound, run)
 
 
 def _run_child(argv: list[str], run: _Run, bound: int | None = None) -> int:
@@ -748,7 +752,7 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None) -> int:
     sampler = verify_tree.TreePeak(child.pid, verify_tree.footprint_path())
     sampler.start()
     try:
-        code = child.wait() if bound is None else _wait_bounded(child, bound)
+        code = child.wait() if bound is None else _wait_bounded(child, bound, run)
         if bound is not None and (interactive or run.received is not None):
             # A forwarded signal ends the leader, not a member that ignores it; and the terminal's own
             # interrupt goes to the child's foreground group alone, so the wrapper never learns of it.
@@ -848,7 +852,8 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
                                          tree_peak_bytes=run.tree[0], tree_peak_at=run.tree[1])
             _record(directory, entry)
             if report is not None:
-                _report(Path(report), entry)
+                _report(Path(report), entry if run.bound_ended is None
+                        else {**entry, "bound_seconds": run.bound_ended})
 
 
 def report_command(hours: int) -> int:
