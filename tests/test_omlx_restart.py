@@ -712,9 +712,11 @@ class ReactiveGateTest(unittest.TestCase):
         self.base = f"http://127.0.0.1:{self.port}"
         self.listen(f"p4242\ncPython\nu{os.getuid()}\nf4\n{self.at()}", {4242: f"  {os.getuid()} omlx-server\n"})
 
-    def at(self, address="127.0.0.1"):
-        """The `f`/`n` lines lsof prints for one listener bound to `address` on the status port."""
-        return f"n{address}:{self.port}\n"
+    def at(self, address="127.0.0.1", family=None):
+        """The `f`/`t`/`n` lines lsof prints for one listener bound to `address` on the status port;
+        the wildcard is IPv4 unless `family` says otherwise."""
+        family = family or ("IPv6" if address.startswith("[") else "IPv4")
+        return f"f4\nt{family}\nn{address}:{self.port}\n"
 
     def answer(self, path, status, body, headers=None):
         self.server.answers[path] = (status, body, headers or {})
@@ -768,7 +770,7 @@ class ReactiveGateTest(unittest.TestCase):
         self.assertIn(("/api/status", f"Bearer {self.KEY}"), self.server.seen)
         port = self.server.server_address[1]
         asked = (self.root / "listener-args").read_text()
-        for needle in (f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpcun"):
+        for needle in (f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpcunt"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, asked)
 
@@ -809,8 +811,12 @@ class ReactiveGateTest(unittest.TestCase):
                 f"p77\ncPython\nu{mine}\n{self.at('192.0.2.7')}", {77: server}, ()),
             "the server on the other loopback family only": (
                 f"p77\ncPython\nu{mine}\n{self.at('[::1]')}", {77: server}, ()),
-            "the server on another port": (f"p77\ncPython\nu{mine}\nn127.0.0.1:{self.port + 1}\n", {77: server}, ()),
-            "a listener with no address": (f"p77\ncPython\nu{mine}\nf4\n", {77: server}, ()),
+            "the server on the IPv6 wildcard only": (
+                f"p77\ncPython\nu{mine}\n{self.at('*', 'IPv6')}", {77: server}, ()),
+            "the server on another port": (
+                f"p77\ncPython\nu{mine}\nf4\ntIPv4\nn127.0.0.1:{self.port + 1}\n", {77: server}, ()),
+            "a listener with no address": (f"p77\ncPython\nu{mine}\nf4\ntIPv4\n", {77: server}, ()),
+            "a listener with no family": (f"p77\ncPython\nu{mine}\nf4\nn*:{self.port}\n", {77: server}, ()),
             "a listener tool that cannot run": (None, None, ("--listener-bin", str(self.root / "absent"))),
             "a ps that cannot run": (f"p77\ncPython\nu{mine}\n{here}", {77: server}, ("--ps-bin", str(self.root / "absent"))),
         }
