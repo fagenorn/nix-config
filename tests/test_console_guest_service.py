@@ -547,6 +547,19 @@ class ScopedReadTest(GuestCase):
         status, _, body = self.guest(svc, "GET", "/api/picture/" + p0, headers=headers)
         self.assertEqual((status, body), (404, b"this picture is not known\n"))
 
+    def test_a_guest_reads_the_pictures_of_their_projects_goals_and_no_other_projects(self):
+        self.seed()
+        svc = self.start()
+        other = svc.state_goal("owner/p00", "other-goal-zq9", [PIXEL])
+        own = svc.state_goal("owner/p01", "own-goal-zqa", [WIDE])
+        self.assertNotEqual(other, own)
+        ids = {sid: svc._sprints[sid].goal_pictures[0] for sid in (other, own)}
+        headers = {"X-Console-Token": self.guest_token(), "Origin": "https://" + TAILNET}
+        status, _, body = self.guest(svc, "GET", "/api/picture/" + ids[own], headers=headers)
+        self.assertEqual((status, body), (200, WIDE))
+        status, _, body = self.guest(svc, "GET", "/api/picture/" + ids[other], headers=headers)
+        self.assertEqual((status, body), (404, b"this picture is not known\n"))
+
     def test_a_guest_reads_the_pictures_of_a_card_they_may_not_answer(self):
         self.seed()
         svc = self.start()
