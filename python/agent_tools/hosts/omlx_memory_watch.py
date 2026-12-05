@@ -128,8 +128,11 @@ alert, in `seq` order, and puts its `kill_line` in `floor_log`; an entry with re
 `pressure_line_bytes`, not as under the floor, and its `floor_kill` event carries `pressure_gib`; `sample` prints `floor_log` to
 stdout, the watch log, and empties it before the state is written. The first sight of the record
 only sets `floor_kills_seen` to its `kills`. When the record's `omlx_pid` is launchctl's pid, its
-`omlx_kernel_priority` is an integer and `omlx_priority_resets` is 0, the kernel priority replaces
-launchctl's in `omlx_jetsam_priority`. `omlx_priority_error` or `omlx_priority_resets` above 0
+`omlx_kernel_priority` is an integer and `omlx_priority_resets` is 0, that kernel priority is the
+sample's `omlx_jetsam_priority`, the only source (launchctl's own `jetsam priority` field is never read,
+so a missing or foreign record reads as null). A reading different from `--omlx-jetsam-priority` queues
+`jetsam_priority_mismatch` (both values in the text) once per episode (`priority_mismatch_open`); a
+matching reading closes the episode, a null one judges nothing. `omlx_priority_error` or `omlx_priority_resets` above 0
 queues `jetsam_priority_unset` once per episode. Each `floor_unmet_recent` entry whose `seq` is above
 `floor_unmet_seen` queues one `floor_unmet` alert, in `seq` order (the first sight only sets
 `floor_unmet_seen` to `floor_unmets`, which a record without it counts as 0, so the first episode after
@@ -191,7 +194,8 @@ CENSUS_DEFAULTS = {
 VERIFY_DEFAULTS = {"verify_runs": 0, "verify_records_since": None}
 TOP_OWNERS = 5
 FLOOR_RECORD = "/var/db/memory-watch/floor.json"
-FLOOR_DEFAULTS = {"floor_kills_seen": None, "floor_unmet_seen": None, "priority_unset_open": False, "floor_log": []}
+FLOOR_DEFAULTS = {"floor_kills_seen": None, "floor_unmet_seen": None, "priority_unset_open": False, "priority_mismatch_open": False,
+                  "floor_log": []}
 ALERT_DEFAULTS = {"alerts_unconfigured_day": None}
 COLIMA_PID_FILE = ".colima/_lima/colima/vz.pid"
 PID_FILE_BYTES = 64
@@ -206,7 +210,7 @@ VM_FIELDS = {
     "Pages wired down": "wired",
     "Pages occupied by compressor": "compressor",
 }
-LAUNCHCTL_FIELDS = {"runs": "runs", "pid": "pid", "jetsam priority": "jetsam_priority"}
+LAUNCHCTL_FIELDS = {"runs": "runs", "pid": "pid"}
 FOOTPRINT_LINE = re.compile(r"^\s*phys_footprint:\s*(\d+) B\s*$", re.MULTILINE)
 SEE = "See hosts/darwin/eleven-m5/README.md, Memory budget."
 ALERT_WORD = 60
@@ -248,7 +252,7 @@ def used_bytes(vm: dict) -> int:
 
 
 def parse_launchctl(text: str) -> dict:
-    found = {"runs": None, "pid": None, "jetsam_priority": None, "last_exit_reason": None}
+    found = {"runs": None, "pid": None, "last_exit_reason": None}
     for line in text.splitlines():
         match = re.fullmatch(r"\t([^\t=][^=]*?) = (.*)", line)
         if not match:
@@ -606,6 +610,21 @@ def _fold_floor(state: dict, found: dict | None, reading: dict, events: list) ->
         state["priority_unset_open"] = False
 
 
+def _fold_priority(state: dict, reading: dict) -> None:
+    """Queue jetsam_priority_mismatch once per episode when the kernel reading differs from the declared one."""
+    priority, declared = reading["jetsam_priority"], reading["declared_jetsam_priority"]
+    if priority is None:
+        return
+    if priority == declared:
+        state["priority_mismatch_open"] = False
+    elif not state["priority_mismatch_open"]:
+        state["priority_mismatch_open"] = True
+        state["pending"].append({
+            "kind": "jetsam_priority_mismatch", "logged": False,
+            "text": f"{reading['host']}: oMLX's kernel jetsam priority is {priority}, not the declared {declared}. {SEE}",
+        })
+
+
 def _fold_unowned(state: dict, census: dict | None, reading: dict, alert_bytes: int) -> None:
     if census is None:
         return
@@ -642,8 +661,8 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
             carried = fresh_day(state["since"], day)
             for key in ("omlx_runs", "omlx_jetsam_priority", "low_memory_open", "pending",
                         "fseventsd_restarts_seen", "fseventsd_held_open", "fseventsd_failed_open",
-                        "floor_kills_seen", "floor_unmet_seen", "priority_unset_open", "floor_log",
-                        "records_since", "records_since_at", "unowned_open", "last_sample",
+                        "floor_kills_seen", "floor_unmet_seen", "priority_unset_open", "priority_mismatch_open",
+                        "floor_log", "records_since", "records_since_at", "unowned_open", "last_sample",
                         "verify_records_since", *omlx_memory_events.EVENT_DEFAULTS):
                 carried[key] = state[key]
             state = carried
@@ -671,8 +690,8 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
     state["peak_used_bytes"] = max(state["peak_used_bytes"], used)
     state["min_available_bytes"] = _lower(state["min_available_bytes"], available)
     state["peak_ci_jobs"] = max(state["peak_ci_jobs"], reading["ci_jobs"])
-    if reading["jetsam_priority"] is not None:
-        state["omlx_jetsam_priority"] = reading["jetsam_priority"]
+    state["omlx_jetsam_priority"] = reading["jetsam_priority"]
+    _fold_priority(state, reading)
     if loaded:
         state["loaded_samples"] += 1
         state["min_loaded_available_bytes"] = _lower(state["min_loaded_available_bytes"], available)
@@ -792,13 +811,15 @@ def kill_line(entry: dict) -> str:
 
 
 def kernel_priority(service: dict, found: dict | None) -> int | None:
-    """launchctl's jetsam priority, or the floor daemon's kernel reading when it is oMLX's own and not put back."""
+    """The floor daemon's kernel reading when it is oMLX's own and not put back, else None.
+
+    launchctl's `jetsam priority` field is never read: it showed 40 while the kernel held 190."""
     found = found or {}
     kernel = _int(found.get("omlx_kernel_priority"))
     if kernel is not None and service["pid"] is not None and found.get("omlx_pid") == service["pid"] \
             and found.get("omlx_priority_resets") == 0:
         return kernel
-    return service["jetsam_priority"]
+    return None
 
 
 def fseventsd(args) -> int:
