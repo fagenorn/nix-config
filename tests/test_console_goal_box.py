@@ -518,10 +518,6 @@ class GoalPlaceChromiumTest(unittest.TestCase):
                 self.assertEqual(errors, [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class GoalPictureRefusalTest(pics.PictureCase):
     def post_goal(self, svc, goal_pictures, goal="make the importer resumable"):
         body = {"project_id": "owner/p01", "goal": goal,
@@ -824,3 +820,7 @@ class GoalPictureBoxTest(unittest.TestCase):
         ])
         self.assertIs(box_open(snap), True)
         self.assertEqual(len(goal_named(snap, "goal-picture")), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
