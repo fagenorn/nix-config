@@ -64,8 +64,19 @@ SMALL_TARGETS = r"""(() => {
     "__TALL__", json.dumps(PHONE_TALL)).replace("__TARGETS__", json.dumps(TARGET_SELECTOR))
 
 SPRINT_FOLD = "#projects li.sprint details.sprint-detail > summary"
+# Click the summary of every closed sprint fold, so a picture of a desk with several running sprints shows each one's parts.
+OPEN_SPRINT_FOLDS = """(() => {
+  const closed = [...document.querySelectorAll('#projects li.sprint details.sprint-detail:not([open])')];
+  closed.forEach((detail) => detail.querySelector('summary').click());
+  return closed.length;
+})()"""
 END_FOLD = "#projects li.sprint summary.more-open"
 END_OPEN = "#projects li.sprint details.sprint-more[open] button.withdraw"
+
+
+def open_sprint_folds(page) -> int:
+    """Open every closed sprint fold on the desk and return how many it opened."""
+    return page.evaluate(OPEN_SPRINT_FOLDS)
 
 
 def open_end_fold(page) -> None:

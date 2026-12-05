@@ -148,7 +148,7 @@ Contract:
   every manager runs on `work-main`, so the guest page shows `yours`, `Account 2` and `Account 3` and
   the sprint's account, `Account 2`, and the owner's strip names no account since the one-word top bar
   (the panel's `colleague-1` row carries COLLEAGUE). On a page with `#pool` the
-  guest shots wait for the pool, a session reset and the sprint's account (`.sprint-account`, after opening the sprint's fold, where the account sits); on a
+  guest shots wait for the pool, a session reset and the sprint's account (`.sprint-account`, after opening every running sprint's fold, where the account sits); on a
   page without it they wait for none of them. On a page with `.pool-add` the `guest-page` and
   `guest-steer` shots click it at each width and wait for `.guest-consent` and a disabled
   `.guest-signin` (the consent open, nothing ticked, nothing posted); on a page without it they click
@@ -169,7 +169,7 @@ Contract:
   390; the style rows are read only at the widths they name, so a width outside `STYLE_WIDTHS` reads none. Each
   width waits for what the owner judges to be visible, which fails the run when it is not:
   `guest-steer` the door check of `guest-page`, then `.started-by`, `Answered by`, `.guest-wait` and
-  `#inbox button.approve`; `owner-actors` `.started-by` and `Answered by`; both open the sprint's fold first (`.started-by` sits in it), as `live-fault` does before its `.live-fault` line. The rows are seeded
+  `#inbox button.approve`; `owner-actors` `.started-by` and `Answered by`; both open every running sprint's fold first (`open_sprint_folds`, since `.started-by` sits in a fold and the actors are on different sprints), as do the pooled guest shots and the four `message-*` shots; `live-fault` and `tell-box-open` click the one fold (`SPRINT_FOLD`) before their `.live-fault` line and Tell. The rows are seeded
   straight into the event log, so the base commit's service, which ignores `by`, serves a page
   without those parts. On a page whose service does not read the actor (`reads_actors()` is False,
   `SprintState` having no `started_by`) those waits are skipped, so a base run still writes every
@@ -296,7 +296,7 @@ from .console_screenshot_actions import ACTION_STATE, seed_action_questions
 from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_ROW, COMING_UP_STATE, coming_up_style_checks, seed_coming_up
 from .console_land_queue import land_queue_reader
 from .console_screenshot_desk_rows import DESK_MILESTONES, DESK_ROWS_STATE, seed_desk_rows
-from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, SPRINT_FOLD, control_report, open_end_fold
+from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, SPRINT_FOLD, control_report, open_end_fold, open_sprint_folds
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
 from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnection, door_connection as _door_connection
 from .console_test_support import hook_body, write_registry
@@ -3321,10 +3321,14 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             page.wait_for_selector("#top-who:not([hidden])")
             if page.query_selector("#capacity") is not None:
                 raise RuntimeError("the guest shot is not the guest page")
-        # The account, the starter, the live faults and Tell sit in the sprint's fold now: open it once, before the first wait for one.
+        # The account, the starter, the answerer, the messages, the live faults and Tell sit in a sprint's fold now: open it once,
+        # before the first wait for one. A state of several running sprints opens every fold (the first one's click opens
+        # only the first), and a state of one sprint's single moved part clicks that one fold.
         pooled = state in ("guest-page", "guest-steer") and page.query_selector("#pool") is not None
         if (pooled or (state in ("guest-steer", "owner-actors") and reads_actors())
-                or (state == "live-fault" and declares_live_faults()) or state == "tell-box-open"):
+                or state.startswith("message-")):
+            open_sprint_folds(page)
+        elif (state == "live-fault" and declares_live_faults()) or state == "tell-box-open":
             page.click(SPRINT_FOLD)
         if pooled:
             for selector in ("#pool:not([hidden])", "#pool .pool-session time", ".sprint-account"):
