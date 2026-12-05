@@ -673,11 +673,11 @@ DOTNET_PARITY_REPLAY = "\n".join([
     "exe=\"$(nix build --no-link --print-out-paths "
     "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
     "code=0",
-    'python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/ '
+    'python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/ '
     '--forge-claim "$exe forge-claim" > "$RUNNER_TEMP/parity.txt" || code=$?',
     'cat "$RUNNER_TEMP/parity.txt"',
     'test "$code" = 0',
-    'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 102 cases, 0 differ"',
+    'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 107 cases, 0 differ"',
 ])
 SETUP = ("not-lint", "runner setup")
 

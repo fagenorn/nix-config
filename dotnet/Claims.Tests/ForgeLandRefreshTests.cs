@@ -55,17 +55,14 @@ public sealed class ForgeLandRefreshTests
             ["api", $"repos/{Slug}/git/commits/{sha}"],
             stdout: new JsonObject { ["sha"] = sha, ["parents"] = new JsonArray([.. parents.Select(parent => (JsonNode)new JsonObject { ["sha"] = parent })]) }.ToJsonString());
 
-    private static async Task<(int Exit, JsonObject Out)> Run(IGh gh, string action, string sha, List<TimeSpan>? slept = null)
+    private static async Task<(int Exit, JsonObject Out)> Run(IGh gh, string action, string sha, FakeLandClock? clock = null)
     {
         var forge = new Forge(gh, NullLogger<Forge>.Instance);
         var command = new ForgeClaimCommand(
             new ForgeClaim(forge, new ClaimHost(_ => null)),
             NullLogger<ForgeClaimCommand>.Instance,
-            (span, _) =>
-            {
-                slept?.Add(span);
-                return Task.CompletedTask;
-            });
+            (_, _) => Task.CompletedTask, // the command's transient-retry backoff, none taken
+            land: new ForgeLand(forge, clock ?? new FakeLandClock()));
         var output = new StringWriter();
         var exit = await command.RunAsync(["land", action, "--repo", Slug, "--branch", Branch, "--sha", sha], output, Token);
         var lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);

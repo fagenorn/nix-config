@@ -84,7 +84,7 @@ public sealed class ForgeLandReturnTests
             new ForgeClaim(forge, new ClaimHost(_ => null)),
             NullLogger<ForgeClaimCommand>.Instance,
             (_, _) => Task.CompletedTask,
-            new ForgeLand(forge, (_, _) => Task.CompletedTask, keepers));
+            new ForgeLand(forge, new FakeLandClock(), keepers));
         var output = new StringWriter();
         var exit = await command.RunAsync(["land", "release", "--repo", Slug, "--branch", Branch, "--sha", A, "--keep-place", "--since", Epoch.ToString(global::System.Globalization.CultureInfo.InvariantCulture)], output, cancellationToken);
         return (exit, (JsonObject)JsonNode.Parse(output.ToString())!);
