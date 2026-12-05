@@ -99,6 +99,17 @@
 // both are checked in a browser.
 // window has scrollY (default 0) and scrollTo(x, y), which sets scrollY to y; a {scroll: y}
 // step sets scrollY as the owner scrolling would, and a snapshot adds scroll_y.
+// {paste: {cls, files}} fires the input "paste" listeners of the first attached element with that class with
+// {type: "paste", clipboardData: {files}, preventDefault()}, and {drop: {cls, files}} fires its "drop"
+// listeners with {type: "drop", dataTransfer: {files}, preventDefault()}; none throws. Each of
+// files is {type, data?, size?, png?, png_size?, unreadable?}: a fake File of that MIME type whose bytes are the
+// base64 data (default none), size its size (default the byte length) and arrayBuffer() resolves them as an
+// ArrayBuffer (the Blob.arrayBuffer stub). createImageBitmap(file) resolves {width: 1, height: 1, close()}
+// remembering the file, or rejects when file.unreadable is true; document.createElement("canvas") has
+// getContext("2d") (drawImage(bitmap) records the bitmap) and toBlob(callback, type), which calls back with a
+// fake Blob of that type whose bytes are the file's png (base64, default its data) and whose size is png_size
+// (default the byte length). A blob URL made for such a blob records picture: undefined in made. btoa is the
+// page's global.
 // Prints a JSON list of snapshots on stdout; any failure exits 1 with the
 // error on stderr. A selector the fake DOM does not support throws, so a
 // test cannot pass on a stub.
@@ -384,6 +395,26 @@ function answer(reply) {
   };
 }
 
+// A fake Blob/File: a type, a size and the bytes arrayBuffer() resolves (the Blob.arrayBuffer stub).
+function fakeBlob(type, base64, size) {
+  const bytes = Buffer.from(base64 || "", "base64");
+  return {
+    type, size: size === undefined ? bytes.length : size, bytes,
+    arrayBuffer: () => Promise.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)),
+  };
+}
+function fakeFile(spec) {
+  const file = fakeBlob(spec.type, spec.data, spec.size);
+  file.png = spec.png === undefined ? spec.data : spec.png;
+  file.png_size = spec.png_size;
+  file.unreadable = spec.unreadable === true;
+  return file;
+}
+function createImageBitmap(file) {
+  if (file.unreadable) return Promise.reject(new Error("the image could not be decoded"));
+  return Promise.resolve({ width: 1, height: 1, close() {}, file });
+}
+
 const timers = new Map();
 let nextTimer = 1;
 function setTimeout(fn, ms) {
@@ -420,7 +451,17 @@ const document = {
   get visibilityState() {
     return state.visibility;
   },
-  createElement: (tag) => new Elem(tag),
+  createElement: (tag) => {
+    const made = new Elem(tag);
+    if (made.tagName === "CANVAS") {
+      made.getContext = () => ({ drawImage(bitmap) { made.bitmap = bitmap; } });
+      made.toBlob = (callback, type) => {
+        const file = made.bitmap.file;
+        callback(fakeBlob(type, file.png, file.png_size));
+      };
+    }
+    return made;
+  },
   getElementById(id) {
     if (templates.has(id)) return templates.get(id);
     return attached(root).find((n) => n.id === id) || null;
@@ -448,7 +489,7 @@ class EventSource {
 
 vm.runInNewContext(script, {
   document, window, fetch, EventSource, Date: HarnessDate, JSON, String, Math, Number, Array, Object, console,
-  setTimeout, clearTimeout, URL,
+  setTimeout, clearTimeout, URL, createImageBitmap, btoa,
 });
 
 function node(n) {
@@ -573,6 +614,15 @@ async function run() {
       for (const fn of target.listeners.input || []) fn({ type: "input", target });
     } else if ("select" in step) {
       byClass(step.select.cls, scopeOf(step)).setSelectionRange(step.select.start, step.select.end);
+    } else if ("paste" in step || "drop" in step) {
+      const paste = "paste" in step;
+      const spec = paste ? step.paste : step.drop;
+      const target = byClass(spec.cls, root);
+      const files = spec.files.map(fakeFile);
+      const event = paste
+        ? { type: "paste", target, clipboardData: { files }, preventDefault() {} }
+        : { type: "drop", target, dataTransfer: { files }, preventDefault() {} };
+      for (const fn of target.listeners[paste ? "paste" : "drop"] || []) fn(event);
     } else if ("scroll" in step) {
       window.scrollY = step.scroll;
     } else if ("focus_on" in step) {

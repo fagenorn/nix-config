@@ -94,7 +94,7 @@ class GoalCountTest(unittest.TestCase):
         self.assertIn("goal-count", [c["cls"].split()[0] for c in field["children"]])
         (box,) = goal_named(snap, "goal-box")
         self.assertEqual([c.split()[0] for c in box_children(snap)],
-                         ["goal-status", "goal-filter", "goal-projects", "goal-act"])
+                         ["goal-status", "goal-pictures", "goal-filter", "goal-projects", "goal-act"])
         self.assertEqual([n for n in nodes(box) if has_class(n, "goal-count")], [])
 
     def test_the_count_stays_silent_until_near_the_limit_then_changes_tone_over_it(self):
@@ -580,3 +580,57 @@ class GoalPictureCardTest(unittest.TestCase):
                 self.assertEqual(img["src"], made[B])
                 (count,) = with_class(opened["viewer"], "viewer-count")
                 self.assertEqual(full(count), "2 of 2")
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+class GoalPictureBoxTest(unittest.TestCase):
+    PNG = {"type": "image/png", "data": b64(pics.PIXEL)}
+    JPEG = {"type": "image/jpeg", "data": b64(support.JPEG), "png": b64(pics.WIDE)}
+    BIG = {"type": "image/jpeg", "data": b64(support.JPEG), "png": b64(pics.PIXEL),
+           "png_size": pictures.MAX_BYTES + 1}
+    BIG_LINE = "That picture is still over 2 MiB as a PNG"
+
+    def test_a_pasted_or_dropped_image_adds_a_removable_preview_and_send_carries_it(self):
+        opened = [START, {"frame": GOAL_FRAME}, {"key": "g"},
+                  {"input": {"cls": "goal-text", "value": "make it resumable"}}]
+        (pasted, dropped, removed, refused, sent) = render([
+            *opened,
+            {"paste": {"cls": "goal-text", "files": [self.PNG]}}, {"snapshot": True},
+            {"drop": {"cls": "goal-box", "files": [self.JPEG]}}, {"snapshot": True},
+            {"click": "goal-picture-remove"}, {"snapshot": True},
+            {"drop": {"cls": "goal-box", "files": [self.BIG]}}, {"snapshot": True},
+            {"click": "goal-send"}, {"snapshot": True},
+        ])
+
+        def previews(snap):
+            return goal_named(snap, "goal-picture")
+
+        def srcs(snap):
+            return [n["src"] for n in goal_named(snap, "goal-picture-img")]
+
+        self.assertEqual(len(previews(pasted)), 1)
+        self.assertEqual(len(previews(dropped)), 2)
+        self.assertEqual(srcs(dropped), ["blob:console/1", "blob:console/2"])
+        (text,) = goal_named(dropped, "goal-text")
+        box = goal_named(dropped, "goal-box")[0]
+        order = [c["cls"].split()[0] for c in box["children"]]
+        self.assertLess(order.index("goal-pictures"), order.index("goal-filter"))
+        self.assertEqual(text["value"], "make it resumable")
+
+        self.assertEqual(srcs(removed), ["blob:console/2"])
+        self.assertEqual(removed["object_urls"]["revoked"], ["blob:console/1"])
+
+        self.assertEqual(goal_fail(refused), [self.BIG_LINE])
+        self.assertEqual(srcs(refused), ["blob:console/2"])
+        self.assertEqual(goal_named(refused, "goal-status")[0]["children"][0]["text"], self.BIG_LINE)
+        (text,) = goal_named(refused, "goal-text")
+        self.assertEqual(text["value"], "make it resumable")
+
+        (post,) = goals(sent)
+        body = json.loads(post["body"])
+        self.assertEqual(body["pictures"], [b64(pics.WIDE)])
+        self.assertEqual(previews(sent), [])
+        self.assertIn("blob:console/2", sent["object_urls"]["revoked"])

@@ -211,6 +211,10 @@ summary { min-height: 24px; }
 .goal-projects li { min-width: 0; max-width: 100%; }
 .goal-project { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .goal-status:empty { display: none; }
+.goal-pictures { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.goal-pictures:empty { display: none; }
+.goal-picture { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.goal-picture-img { display: block; max-width: 96px; max-height: 96px; object-fit: contain; border: 1px solid var(--hair); border-radius: 6px; }
 .goal-count { display: none; position: absolute; right: 12px; bottom: 4px; font-size: .75rem; line-height: 14px; color: var(--ov2); font-variant-numeric: tabular-nums; pointer-events: none; }
 .goal-bar.open .goal-count { display: block; }
 .goal-count.over { color: var(--red); font-weight: 600; }
@@ -5987,7 +5991,10 @@ const GOAL_SPACE = /^[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029
 function goalChars(text) {
   return Array.from(text.replace(GOAL_SPACE, "")).length;
 }
-const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0 };
+// `pictures` are the goal's pictures as PNG blobs with their object URLs, kept across closing the box (#2245); `note` is the reason a picture was refused.
+const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0, pictures: [], note: "" };
+const MAX_GOAL_PICTURES = 8;
+const MAX_GOAL_PICTURE_BYTES = 2 * 1024 * 1024;
 let goalUi = null;
 const goalCount = el("span", "goal-count");
 function showGoalLimit() {
@@ -6031,14 +6038,90 @@ function refreshGoalList() {
 function showGoalReason() {
   if (goalUi === null) return;
   goalUi.status.replaceChildren(
+    ...(draft.note === "" ? [] : [el("p", "fail", draft.note)]),
     ...(draft.reason === "" ? [] : [el("p", "fail", "Could not send: " + draft.reason)]),
   );
 }
 function goalEdited() {
   draft.rev += 1;
-  if (draft.reason === "") return;
+  if (draft.reason === "" && draft.note === "") return;
   draft.reason = "";
+  draft.note = "";
   showGoalReason();
+}
+// The previews under the text, one per picture of the draft, each with a Remove that revokes its URL.
+function showGoalPictures() {
+  if (goalUi === null) return;
+  goalUi.pictures.replaceChildren(...draft.pictures.map((picture, index) => {
+    const image = el("img", "goal-picture-img");
+    image.src = picture.url;
+    image.setAttribute("alt", "Picture " + (index + 1) + " of the goal");
+    const row = el("div", "goal-picture");
+    row.appendChild(image);
+    row.appendChild(actionButton("goal-picture-remove btn-quiet", "Remove", () => {
+      const at = draft.pictures.indexOf(picture);
+      if (at < 0) return;
+      draft.pictures.splice(at, 1);
+      URL.revokeObjectURL(picture.url);
+      goalEdited();
+      showGoalPictures();
+    }));
+    return row;
+  }));
+}
+function dropGoalPictures() {
+  for (const picture of draft.pictures) URL.revokeObjectURL(picture.url);
+  draft.pictures = [];
+  showGoalPictures();
+}
+// A picture that is not a PNG is converted in the page; it is the PNG the console stores, so the size limit is checked on the result.
+async function pngOf(file) {
+  if (file.type === "image/png") return file;
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  canvas.getContext("2d").drawImage(bitmap, 0, 0);
+  if (typeof bitmap.close === "function") bitmap.close();
+  return await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+}
+async function addGoalPictures(files) {
+  const images = Array.from(files).filter((file) => typeof file.type === "string" && file.type.startsWith("image/"));
+  let note = "";
+  for (const file of images) {
+    if (draft.pictures.length >= MAX_GOAL_PICTURES) {
+      note = "A goal has at most " + MAX_GOAL_PICTURES + " pictures";
+      break;
+    }
+    let png = null;
+    try {
+      png = await pngOf(file);
+    } catch (error) {
+      console.error(error);
+    }
+    if (png === null || png === undefined) {
+      note = "That picture could not be read";
+      continue;
+    }
+    if (png.size > MAX_GOAL_PICTURE_BYTES) {
+      note = "That picture is still over 2 MiB as a PNG";
+      continue;
+    }
+    draft.pictures.push({ blob: png, url: URL.createObjectURL(png) });
+    goalEdited();
+    showGoalPictures();
+  }
+  if (note !== "") {
+    draft.note = note;
+    showGoalReason();
+  }
+}
+// The base64 of a blob's bytes, as a goal's `pictures` member carries it.
+async function base64Of(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(text);
 }
 function closeGoal() {
   draft.open = false;
@@ -6062,10 +6145,12 @@ async function sendGoal() {
   if (goalUi !== null) markBusy(goalUi.send, true);
   let reason = null;
   try {
+    const sending = { project_id: project, goal: draft.text };
+    if (draft.pictures.length > 0) sending.pictures = await Promise.all(draft.pictures.map((picture) => base64Of(picture.blob)));
     const response = await fetch("/api/goal", {
       method: "POST",
       headers: { "X-Console-Token": token, "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: project, goal: draft.text }),
+      body: JSON.stringify(sending),
     });
     if (response.status !== 204) {
       reason = (await response.text()).trim() || "HTTP " + response.status;
@@ -6086,6 +6171,7 @@ async function sendGoal() {
       growGoal();
       showGoalLimit();
       draft.project = null;
+      dropGoalPictures();
       if (draft.open) closeGoal();
     } else showGoalReason();
   } else {
@@ -6121,7 +6207,28 @@ goalText.addEventListener("input", (event) => {
 goalText.addEventListener("focus", () => {
   if (!draft.open) openGoal();
 });
+// Image files pasted into the field or dropped on the box or the field become the goal's pictures (#2245).
+function imageFiles(list) {
+  return Array.from(list || []).filter((file) => typeof file.type === "string" && file.type.startsWith("image/"));
+}
+goalText.addEventListener("paste", (event) => {
+  const images = imageFiles(event.clipboardData && event.clipboardData.files);
+  if (images.length === 0) return;
+  event.preventDefault();
+  addGoalPictures(images);
+});
+function takeDrop(event) {
+  const files = event.dataTransfer && event.dataTransfer.files;
+  if (!files || files.length === 0) return;
+  event.preventDefault();
+  addGoalPictures(imageFiles(files));
+}
+function allowDrop(event) {
+  if (event.dataTransfer && Array.from(event.dataTransfer.types || []).includes("Files")) event.preventDefault();
+}
 const goalIn = el("div", "goal-in");
+goalIn.addEventListener("dragover", allowDrop);
+goalIn.addEventListener("drop", takeDrop);
 goalIn.appendChild(goalText);
 goalIn.appendChild(goalCount);
 goalIn.appendChild(el("kbd", "goal-key", "g"));
@@ -6647,6 +6754,9 @@ function buildGoalBox() {
   });
   const list = el("ul", "goal-projects");
   const status = el("div", "goal-status");
+  const pictures = el("div", "goal-pictures");
+  box.addEventListener("dragover", allowDrop);
+  box.addEventListener("drop", takeDrop);
   const send = actionButton("goal-send btn-quiet", "Send", sendGoal);
   const act = el("div", "goal-act");
   const hint = el("span", "goal-hint");
@@ -6656,13 +6766,14 @@ function buildGoalBox() {
   act.appendChild(send);
   act.appendChild(actionButton("goal-cancel btn-quiet", "Cancel", closeGoal));
   act.appendChild(hint);
-  for (const part of [status, filter, list, act]) box.appendChild(part);
+  for (const part of [status, pictures, filter, list, act]) box.appendChild(part);
   goalPanel = box;
-  goalUi = { filter, list, status, send, hint };
+  goalUi = { filter, list, status, pictures, send, hint };
   send.disabled = draft.phase === "sending";
   markBusy(send, draft.phase === "sending");
   refreshGoalList();
   showGoalReason();
+  showGoalPictures();
   showGoalLimit();
   return box;
 }
