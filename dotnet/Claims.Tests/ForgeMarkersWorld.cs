@@ -44,6 +44,10 @@ public sealed class ForgeMarkersWorld : IGh
     /// <summary>The <c>updated_at</c> an edit stamps: the server's now unless a test says another.</summary>
     public string EditedAt { get; set; } = T0;
 
+    /// <summary>The <c>author_association</c> a posted comment carries (null: none), as ForgeWorld stamps OWNER once it
+    /// holds the issue's labels; a trusted listing keeps only the comments that carry one it admits.</summary>
+    public string? PostedAssociation { get; set; }
+
     /// <summary>How long a scheduled operation waits for its turn before it fails.</summary>
     public static TimeSpan Wait { get; } = TimeSpan.FromSeconds(10);
 
@@ -153,7 +157,7 @@ public sealed class ForgeMarkersWorld : IGh
 
         if (argv is ["api", "-X", "POST", var path, "-f", var field] && path == comments_ && field.StartsWith("body=", StringComparison.Ordinal))
         {
-            var posted = Comment((int)nextId, field["body=".Length..]);
+            var posted = Comment((int)nextId, field["body=".Length..], association: PostedAssociation);
             nextId++;
             comments.Add(posted);
             return Ok(posted.ToJsonString());

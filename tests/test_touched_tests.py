@@ -23,6 +23,7 @@ from unittest import mock
 
 from agent_tools.delivery import comment_lint
 from agent_tools.delivery import touched_tests as touched_tests_module
+from agent_tools.delivery.local_suite import load_online_only, local_members
 from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
@@ -346,6 +347,29 @@ class TouchedTestsTest(FixtureRepoCase):
                          [["just", "build"], [*RUNNER, "tests/test_alpha.py", "tests/test_beta.py"]])
         self.assertIn("hosts/m.nix", err)
         self.assertEqual(code, 0)
+
+    def test_main_runs_no_member_an_online_only_file_lists(self):
+        self.write("online.json", json.dumps(["tests/test_alpha.py"]))
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
+                                       "--build-command", "just build", "--build-when", "*.nix",
+                                       "--online-only-file", "online.json")
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls],
+                         [["just", "build"], [*RUNNER, "tests/test_beta.py"]])
+        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_beta.py"])
+
+    def test_a_missing_or_malformed_online_only_file_is_a_usage_error(self):
+        self.write("list.json", "{")
+        self.write("object.json", "{}")
+        for name in ("absent.json", "list.json", "object.json"):
+            with self.subTest(file=name), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as raised:
+                main(["--base", "HEAD~1", "--root", str(self.root), "--online-only-file", name])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("--online-only-file", err.getvalue())
+            self.assertIn(name, err.getvalue())
 
     def test_main_writes_the_selection_to_the_file_the_variable_names(self):
         out = self.root / "selection.json"
@@ -1423,18 +1447,19 @@ class RecipeTest(unittest.TestCase):
     def test_the_recipe_runs_the_dotnet_tests_a_change_touches(self):
         self.assertIn("--dotnet-tests", shlex.split(self.recipe.splitlines()[-1]))
 
-    def test_the_testing_standard_names_every_online_only_member_the_recipe_leaves_out(self):
+    def test_the_testing_standard_names_the_online_only_list_file_the_recipe_passes(self):
         words = shlex.split(self.recipe.splitlines()[-1])
-        globs = [words[i + 1] for i, word in enumerate(words) if word == "--online-only"]
-        self.assertTrue(globs, "the recipe passes no --online-only glob")
+        files = [words[i + 1] for i, word in enumerate(words) if word == "--online-only-file"]
+        self.assertTrue(files, "the recipe passes no --online-only-file")
+        self.assertTrue([g for f in files for g in load_online_only(REPO_ROOT / f)], "the recipe's online-only list is empty")
         standard = (REPO_ROOT / "docs" / "standards" / "testing.md").read_text(encoding="utf-8")
         sections = [part for part in standard.split("\n### ") if part.lstrip("# ").startswith("P15.")]
         self.assertEqual(len(sections), 1, "the testing standard has no single P15 section")
         section = sections[0]
-        self.assertIn("--online-only", section)
+        self.assertIn("--online-only-file", section)
         self.assertIn("Agent Workflow Tests", section)
-        for glob in globs:
-            self.assertIn(glob, section)
+        for file in files:
+            self.assertIn(file, section)
 
     def test_the_recipe_selects_the_claims_tests_for_their_fixture(self):
         fixture = "tests/fixtures/forge-issue-dependencies.json"
@@ -1528,10 +1553,17 @@ class RecipeTest(unittest.TestCase):
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
             cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
-        return without_online_only(chosen["selected"], self.recipe_values("--online-only"), members)
+        return without_online_only(chosen["selected"], self.recipe_online_only(), members)
+
+    def recipe_online_only(self) -> list[str]:
+        return [*self.recipe_values("--online-only"),
+                *(g for f in self.recipe_values("--online-only-file")
+                  for g in load_online_only(REPO_ROOT / f))]
 
     def engine_tests(self) -> set[str]:
-        return {m for m in suite_members(self.justfile, REPO_ROOT)
+        """The engine test members the recipe runs: the ones its online-only list does not leave out."""
+        members = suite_members(self.justfile, REPO_ROOT)
+        return {m for m in local_members(members, self.recipe_online_only())
                 if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")}
 
     def step_members(self, *steps: str) -> set[str]:

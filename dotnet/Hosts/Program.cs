@@ -4,6 +4,16 @@ using AgentTools.System;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
+try
+{
+    Session.DetachWhenMarked();
+}
+catch (IOException failure)
+{
+    await Console.Error.WriteLineAsync($"agent-tools: detach failed: {failure.Message}");
+    return 1;
+}
+
 ILoggerFactory loggers = NullLoggerFactory.Instance;
 using var source = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
