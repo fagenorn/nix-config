@@ -418,6 +418,14 @@ class ProofCases(unittest.TestCase):
               "class Opaque(Foreign):\n    def test_x(self):\n        pass\n\n\n"
               "class Other(Foreign):\n    def test_y(self):\n        pass\n")
 
+    HOOKED = ("import unittest\n\n\nclass Checks(unittest.TestCase):\n    def setUp(self):\n        self.k = 1\n\n"
+              "    def _helper(self):\n        return 1\n\n"
+              "    def test_one(self):\n        self.assertEqual(self._helper(), 1)\n\n"
+              "    def test_two(self):\n        self.assertEqual(self._helper() * self.k, 1)\n")
+    DECORATED = ("import unittest\n\n\ndef configure(level):\n    return lambda cls: cls\n\n\n"
+                 "@configure(1)\nclass Checks(unittest.TestCase):\n    def test_one(self):\n        pass\n\n\n"
+                 "class Other(unittest.TestCase):\n    def test_two(self):\n        pass\n")
+
     def test_proof_selection_marks_untouched_every_case_but_an_added_or_edited_test(self):
         path = "tests/test_old.py"
         edit = "def test_{0}(self):\n        self.assertTrue(1)"
@@ -435,7 +443,15 @@ class ProofCases(unittest.TestCase):
                          "class TestOld(BackendChecks, unittest.TestCase):\n    pass\n")
         imported_work = imported_base + "\n\nclass TestNew(BackendChecks, unittest.TestCase):\n    pass\n"
         reconfigured = in_file_base.replace("backend = 1", "backend = 3")
+        checks = [f"{path}::Checks.test_one", f"{path}::Checks.test_two"]
+        decorated = self.DECORATED.replace("configure(1)", "configure(2)")
         rows = [
+            ("an edited helper method of a test class", self.HOOKED, self.HOOKED.replace("return 1", "return 2 - 1"),
+             checks, set(checks)),
+            ("an edited setUp of a test class", self.HOOKED, self.HOOKED.replace("self.k = 1", "self.k = 2 - 1"),
+             checks, set(checks)),
+            ("an edited class decorator", self.DECORATED, decorated,
+             [f"{path}::Checks.test_one", f"{path}::Other.test_two"], {f"{path}::Other.test_two"}),
             ("added class that only inherits its tests, in file", in_file_base, in_file_work,
              [f"{path}::TestNew.test_roundtrip"], set()),
             ("added class that only inherits its tests, imported", imported_base, imported_work,

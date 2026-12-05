@@ -32,7 +32,8 @@ When the cases cannot be named the file is given whole, as one `{"target": <file
 classes by name, with `added_names` (issue 2232, ADR-delivery-039). `proof_selection` also marks each target that the
 change neither adds nor edits (issue 2251, ADR-delivery-039): a test method whose own lines the change touches, or
 an added one, is touched; so is the copy of an inherited test that the method resolution order reaches first, and
-every case of a test class that is added or whose own lines (outside a test method) the change touches.
+every case of a test class that is added or whose own lines outside every method (a class attribute, its header or
+decorator) the change touches. An edit of a non-test method (`setUp`, a helper) edits no case.
 
 Only the text of a test file is read: any other path, an untracked binary or a directory symlink included,
 is used by its name alone. A changed path that is not a test file maps to the suite members that the `steps` entries of
@@ -100,6 +101,7 @@ class Touch(NamedTuple):
     owner: str | None
     reason: str | None
     narrowable: bool = False
+    edited: str | None = None  # the test method or class whose own lines this line edits; a helper or fixture edits none
 
 
 class Mapped(NamedTuple):
@@ -263,12 +265,14 @@ def line_touch(side: Side, number: int) -> Touch | None:
             return Touch(None, None, f"{module_item(node)} changed outside every class", True)
         return None if blank else Touch(None, None, f"module-level text at line {number} changed", True)
     if number in owner.decorators:
-        return Touch(None, owner.name, f"decorator of class `{owner.name}` changed")
+        return Touch(None, owner.name, f"decorator of class `{owner.name}` changed", edited=owner.name)
     if not owner.is_test and not blank:
         return Touch(None, owner.name, f"helper class `{owner.name}` changed, it holds no test", True)
     if method is not None:
-        return Touch(method.name if method.is_test else owner.name, owner.name, None)
-    return None if blank else Touch(owner.name, owner.name, None)
+        # a non-test method (`setUp`, a helper) names the class's cases but edits none of them
+        return Touch(method.name if method.is_test else owner.name, owner.name, None,
+                     edited=method.name if method.is_test else None)
+    return None if blank else Touch(owner.name, owner.name, None, edited=owner.name)
 
 
 def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> Mapped:
@@ -291,10 +295,10 @@ def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> Mappe
     for touch in [*touches(work, ranges.work), *touches(base, ranges.base)]:
         reason = touch.reason
         narrow = touch.narrowable
-        if reason is None:
-            # a test method's own lines (`Class.method`) or a case class's own lines (`Class`, an added class included),
-            # kept when the next check makes the file whole
-            edited.add(touch.name)
+        if touch.edited is not None:
+            # a test method's own lines (`Class.method`) or a case class's own lines outside its methods (`Class`: a class
+            # attribute, its header or decorator, an added class), kept when the next check makes the file whole
+            edited.add(touch.edited)
         if (reason is None or reason.startswith("helper class")) and touch.owner in subclassed:
             reason = f"class `{touch.owner}` is subclassed by `{subclassed[touch.owner]}` in the same file"
             narrow = False
