@@ -323,7 +323,7 @@ public sealed class OwnerActionsRefreshTests : IDisposable
     {
         OwnerActions.WriteEntry(Slug, 3, "2026-10-01T00:00:00Z");
         var before = File.ReadAllBytes(OwnerActions.CachePath(Slug));
-        foreach (var at in new[] { "yesterday", "2026-13-45T00:00:00Z", "2026-11-01T00:00:00", "" })
+        foreach (var at in new[] { "yesterday", "2026-13-45T00:00:00Z", "2026-11-01T00:00:00", "", "9999-W52-6T00:00Z" })
         {
             world.Respond(Search(), Answer([Node(["owner-action"], [("owner-action", at)])], labelExists: false));
 

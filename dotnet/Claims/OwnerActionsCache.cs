@@ -411,7 +411,13 @@ public static partial class OwnerActions
 
             var january4 = new DateTime(year, 1, 4);
             var monday = january4.AddDays(-(((int)january4.DayOfWeek + 6) % 7));
-            var date = monday.AddDays(((week - 1) * 7) + weekday - 1);
+            var days = ((week - 1) * 7) + weekday - 1;
+            if (days > (DateTime.MaxValue - monday).Days)
+            {
+                throw new Refused(); // a date past year 9999, which Python's datetime refuses too
+            }
+
+            var date = monday.AddDays(days);
             return (date.Year, date.Month, date.Day);
         }
 
