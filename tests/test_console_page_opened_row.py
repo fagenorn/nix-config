@@ -6,7 +6,8 @@ Run: just agent-workflow-tests
 import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_page import REPORTED, START, detail, full, has_class, render, sprint_lines, utc, visible, with_sprints
+from .test_console_page import (
+    REPORTED, START, detail, full, has_class, nodes, render, sprint_lines, utc, visible, visible_text, with_sprints)
 from . import test_console_page_desk_rows as desk_rows
 
 TIER = "fast"
@@ -113,3 +114,42 @@ class PageOpenedRowTest(unittest.TestCase):
         (closed_line,) = sprint_lines(back)
         head = {**FIXTURE, "now_text": FIXTURE["now_text"].split("\n")[0]}
         desk_rows.PageDeskRowsTest.closed_row(self, closed_line, head)
+
+    def folds(self, line: dict) -> tuple[dict, dict, dict]:
+        """The row's sprint, Messages and Evidence folds, found by key."""
+        found = {}
+        for key in ("sprint:" + ID, "thread:" + ID, "evidence:" + ID + "#1"):
+            (found[key],) = [n for n in nodes(line) if n["tag"] == "details" and n["key"] == key]
+        return found["sprint:" + ID], found["thread:" + ID], found["evidence:" + ID + "#1"]
+
+    def test_the_messages_and_evidence_folds_stay_as_left_when_only_the_row_redraws(self) -> None:
+        frame = {"frame": with_sprints([FIXTURE])}
+        opened_row = [START, frame, {"open": "sprint:" + ID}]
+        both = [{"open": "thread:" + ID}, {"open": "evidence:" + ID + "#1"}]
+        redraw = [{"click": "tell-open"}, {"snapshot": True}]
+        (kept,) = render([*opened_row, *both, *redraw])
+        (shut,) = render([*opened_row, *both, {"close": "thread:" + ID}, {"close": "evidence:" + ID + "#1"}, *redraw])
+        for snap, want in ((kept, True), (shut, False)):
+            (line,) = sprint_lines(snap)
+            self.assertEqual([n for n in nodes(line) if has_class(n, "tell-open")], [], "the row did redraw")
+            self.assertEqual(len([n for n in nodes(line) if has_class(n, "tell")]), 1, "the row did redraw")
+            sprint, thread, evidence = self.folds(line)
+            self.assertIs(sprint["open"], True)
+            self.assertIs(thread["open"], want)
+            self.assertIs(evidence["open"], want)
+            for fold, words in ((thread, "keep going"), (evidence, "Seen this morning on #104, proven by a replay")):
+                if want:
+                    self.assertIn(words, visible_text(fold))
+                else:
+                    self.assertNotIn(words, visible_text(fold))
+
+    def test_the_messages_and_evidence_folds_stay_open_across_a_new_frame(self) -> None:
+        frame = {"frame": with_sprints([FIXTURE])}
+        (kept,) = render([START, frame, {"open": "sprint:" + ID}, {"open": "thread:" + ID},
+                          {"open": "evidence:" + ID + "#1"}, frame, {"snapshot": True}])
+        (line,) = sprint_lines(kept)
+        _, thread, evidence = self.folds(line)
+        self.assertIs(thread["open"], True)
+        self.assertIs(evidence["open"], True)
+        self.assertIn("keep going", visible_text(thread))
+        self.assertIn("Seen this morning on #104, proven by a replay", visible_text(evidence))
