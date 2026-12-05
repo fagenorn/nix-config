@@ -64,7 +64,7 @@ from pathlib import Path
 from agent_tools.console import manager
 
 from .guard_policy_world import MANIFEST, REPO_ROOT
-from .process_allowance import PROCESS_WAIT_SECONDS
+from .test_process_wait_allowance import PROCESS_WAIT_SECONDS
 from .process_liveness import process_alive
 
 PROFILE = "work"

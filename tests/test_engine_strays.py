@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_ledger, engine_process_events, engine_session, engine_strays
-from tests.process_allowance import PROCESS_WAIT_SECONDS
+from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 from tests.test_engine_deliver import STANDIN, EngineProject, step
 from tests.test_engine_session import (
     RESULT_NORMAL, agent_step, copy_roles, install_stub, write_procedures,
@@ -52,7 +52,8 @@ def sleeper(test: unittest.TestCase, cwd: Path) -> int:
                 "print(p.pid)\n")
     # the launcher exits at once: the sleeper is left to init, as a stray of an ended tree is (a child of the test
     # process would be under whatever terminal runs the suite, which is a person's side)
-    launched = subprocess.run([sys.executable, "-c", launcher, str(cwd)], capture_output=True, text=True, check=True)
+    launched = subprocess.run([sys.executable, "-c", launcher, str(cwd)], capture_output=True, text=True, check=True,
+                              timeout=PROCESS_WAIT_SECONDS)
     pid = int(launched.stdout)
     test.addCleanup(reap, pid)
     return pid

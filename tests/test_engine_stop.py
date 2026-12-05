@@ -32,7 +32,7 @@ from agent_tools.delivery import (
     engine_shell, engine_stop,
 )
 from tests.engine_guards import standin_guard
-from tests.process_allowance import PROCESS_WAIT_SECONDS
+from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 from tests.test_engine_commands import project, table
 from tests.test_engine_deliver import ANY_SENTENCE, EngineProject, step
 from tests.test_engine_keep_alive import KEEP_ALIVE
@@ -263,7 +263,7 @@ class StopPollTest(unittest.TestCase):
     def test_a_stopped_session_does_not_wait_for_a_descendant_outside_its_group(self):
         code = ("import subprocess,sys,time; subprocess.Popen([sys.executable, '-c', "
                 "\"import os,sys,time; open(sys.argv[1], 'w').write(str(os.getpid())); "
-                "time.sleep(60)\", sys.argv[1]], start_new_session=True); time.sleep(60)")
+                "time.sleep(3600)\", sys.argv[1]], start_new_session=True); time.sleep(3600)")
         timer = threading.Timer(10, reap_from, args=(self.pidfile,))  # frees the pipe if it hangs
         self.addCleanup(timer.cancel)
         timer.start()
@@ -423,10 +423,10 @@ def pid_in(path: Path) -> bool:
 TRAPPING_ROOT = (
     "import os,signal,subprocess,sys,time\n"
     "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3600)'],\n"
     "                         start_new_session=True)\n"
     "open(sys.argv[1], 'w').write(f'{os.getpid()} {child.pid}')\n"
-    "time.sleep(60)\n")
+    "time.sleep(3600)\n")
 
 
 class EndTreeTest(unittest.TestCase):
@@ -467,20 +467,20 @@ class NoPositivePidTest(unittest.TestCase):
 GROUP_ROOT = (
     "import os,signal,subprocess,sys,time\n"
     "member = subprocess.Popen([sys.executable, '-c',\n"
-    "    'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
+    "    'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(3600)'])\n"
     "open(sys.argv[1], 'w').write(f'{os.getpid()} {member.pid}')\n"
     "if sys.argv[2] == 'stay':\n"
     "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-    "    time.sleep(60)\n")
+    "    time.sleep(3600)\n")
 
 
 class FailedFirstReadTest(unittest.TestCase):
     ROOT = (
         "import os,subprocess,sys,time\n"
-        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3600)'],\n"
         "                         start_new_session=True)\n"
         "open(sys.argv[1], 'w').write(f'{os.getpid()} {child.pid}')\n"
-        "time.sleep(60)\n")
+        "time.sleep(3600)\n")
 
     def test_a_first_read_that_fails_keeps_the_root_frozen_until_a_read_finds_its_detached_child(self):
         """A root that dies on SIGTERM leaves a child in a session of its own that only the table, read before, names."""
@@ -510,7 +510,7 @@ class FailedFirstReadTest(unittest.TestCase):
             gone(self, child_pid)
 
     def test_a_root_whose_every_read_fails_is_still_ended_after_the_retries(self):
-        root = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+        root = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"],
                                 start_new_session=True, stdin=subprocess.DEVNULL)
         self.addCleanup(root.wait)
         self.addCleanup(reap, root.pid)
@@ -559,7 +559,7 @@ class OverflowTest(unittest.TestCase):
         """With the poller full, the root offered last is ended at once: its tree is read, not only its group."""
         with tempfile.TemporaryDirectory() as name:
             pidfile = Path(name) / "pids"
-            held = [subprocess.Popen(["sleep", "60"], start_new_session=True, stdin=subprocess.DEVNULL)
+            held = [subprocess.Popen(["sleep", "3600"], start_new_session=True, stdin=subprocess.DEVNULL)
                     for _ in range(2)]
             last = subprocess.Popen([sys.executable, "-c", FailedFirstReadTest.ROOT, str(pidfile)],
                                     start_new_session=True, stdin=subprocess.DEVNULL)
@@ -583,12 +583,12 @@ class TermHandlerForkTest(unittest.TestCase):
     ROOT = (
         "import os,signal,subprocess,sys,time\n"
         "def handler(signum, frame):\n"
-        "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
+        "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3600)'], start_new_session=True)\n"
         "    open(sys.argv[1], 'w').write(str(child.pid))\n"
         "    os._exit(0)\n"
         "signal.signal(signal.SIGTERM, handler)\n"
         "open(sys.argv[2], 'w').write('ready')\n"
-        "time.sleep(60)\n")
+        "time.sleep(3600)\n")
 
     def test_a_child_a_term_handler_starts_in_a_new_session_before_it_exits_is_ended_too(self):
         with tempfile.TemporaryDirectory() as name:
@@ -1116,7 +1116,7 @@ class EngineStopTest(unittest.TestCase):
             project="example/engine", issue=1512, procedure="deliver", procedures_dir=procedures,
             platform_revision="source", host="test", inputs={"issue": 1512},
             now=datetime.now(timezone.utc), root=project_.world.home / ".agents/state/engine/runs")
-        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
         self.addCleanup(sleeper.wait)
         self.addCleanup(sleeper.kill)
         holder = {"pid": sleeper.pid, "started": "2026-11-22T00:00:00Z"}

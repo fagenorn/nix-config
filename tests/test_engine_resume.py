@@ -23,7 +23,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine_core, engine_ledger, engine_resume, engine_session, engine_stop
 from tests.outline_runs import RunTree
-from tests.process_allowance import PROCESS_WAIT_SECONDS
+from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 from tests.process_liveness import process_alive
 from tests.test_engine_continue import gated
 from tests.test_engine_deliver import EngineProject, run_continued, shape, start_deliver, step
@@ -87,7 +87,7 @@ def orphan_sleeper(test: unittest.TestCase, ignore_term: bool = False) -> int:
                "stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL); "
                "p.stdout.readline(); print(p.pid)")
     out = subprocess.run([sys.executable, "-c", starter], capture_output=True, text=True,
-                         check=True).stdout
+                         check=True, timeout=PROCESS_WAIT_SECONDS).stdout
     pid = int(out)
     test.addCleanup(reap, pid)
     return pid

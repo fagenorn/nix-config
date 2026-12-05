@@ -2,7 +2,12 @@
 
 `tests/test_engine_stop.py` runs alone (`python/agent_tools/delivery/suite_alone.json`): its in-process `end_tree` cases read
 `ps` under the product's 1 s `WALK_SECONDS`, which no test allowance can widen. The wake proof, resume and strays read
-`tests/process_allowance.py` `PROCESS_WAIT_SECONDS`.
+`PROCESS_WAIT_SECONDS` below.
+
+The allowance lives in this test file, not in a helper module: the fail proof's run without the change removes every file
+outside the declared test-file patterns, and the stop, resume and strays tests that import the allowance must still be
+collected then, so that their verdicts name the behaviour the change fixes. The imports of the modules this file checks
+are inside the test for the same reason: a helper the proof reverts is read only by the case that tests the change.
 
 Run: just agent-workflow-tests
 """
@@ -11,21 +16,28 @@ from __future__ import annotations
 
 import ast
 import inspect
+import re
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import suite_runner
-
-from . import test_engine_resume, test_engine_stop, wake_proof_world
-from .process_allowance import PROCESS_WAIT_SECONDS
-
 TIER = "fast"  # in process: reads signatures and source trees, starts nothing
+
+# The one allowance of real seconds a test's process wait tolerates under the suite's load.
+# `tests/wake_proof_world.py` (`SAFETY`, `HANG_BOUND`), `tests/test_engine_stop.py` (`until`, `gone`),
+# `tests/test_engine_resume.py` (`wait_until`) and `tests/test_engine_strays.py` read it; none holds a literal of seconds
+# at a call site.
+# Sizing. A wait that comes true ends in under a second on an idle host, so a larger allowance slows only a case that
+# fails. 60 s is the bound the wake proof already held for its launcher and fakes, and twice the 30 s the `until` and
+# `wait_until` helpers held. It was chosen as that margin over what those waits held, not measured: no whole-suite run
+# at 16 jobs (`eleven-m5`'s `suite_jobs`) has recorded the slowest wait. The wake proof's `run` timeout is derived above it.
+PROCESS_WAIT_SECONDS = 60
 
 TESTS = Path(__file__).resolve().parent
 ALLOWANCE_FILES = ("wake_proof_world.py", "test_engine_stop.py", "test_engine_resume.py", "test_engine_strays.py")
 WAIT_HELPERS = {"until", "gone", "wait_until"}
 CALL_WAITS = {"run", "communicate", "wait"}  # a child's wait: a positional or `timeout=` seconds
 SECONDS_KEYWORDS = {"seconds", "timeout"}
+ALLOWANCE_NAMES = {"PROCESS_WAIT_SECONDS", "RUN_TIMEOUT", "SAFETY", "HANG_BOUND"}  # the allowance and what derives from it
 
 
 def is_number(node: ast.AST) -> bool:
@@ -67,8 +79,33 @@ def literal_waits(source: str, name: str) -> list[str]:
     return found
 
 
+def unbounded_waits(source: str, name: str) -> list[str]:
+    """Each `subprocess.run`, and outside `test_engine_stop.py` each child's `wait` or `communicate`, whose timeout is
+    missing or reads none of the allowance's names: a wait with no bound hangs a faulted run instead of failing it."""
+    children = name != "test_engine_stop.py"
+    found = []
+    for node in ast.walk(ast.parse(source, filename=name)):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        called, owner = node.func.attr, node.func.value
+        if called == "run" and isinstance(owner, ast.Name) and owner.id == "subprocess":
+            passed = [k.value for k in node.keywords if k.arg == "timeout"]
+        elif children and called in {"wait", "communicate"}:
+            passed = [k.value for k in node.keywords if k.arg == "timeout"] + node.args[:1]
+        else:
+            continue
+        names = {n.id for value in passed for n in ast.walk(value) if isinstance(n, ast.Name)}
+        if not names & ALLOWANCE_NAMES:
+            found.append(f"{name}:{node.lineno} {called}({', '.join(ast.unparse(v) for v in passed)})")
+    return found
+
+
 class ProcessWaitAllowanceTest(unittest.TestCase):
     def test_each_load_faulted_file_reads_the_allowance_or_runs_alone(self):
+        from agent_tools.delivery import suite_runner
+
+        from . import test_engine_resume, test_engine_stop, wake_proof_world
+
         self.assertIn("tests/test_engine_stop.py", suite_runner.load_alone())
         for helper in (test_engine_stop.until, test_engine_stop.gone, test_engine_resume.wait_until):
             with self.subTest(helper=helper.__qualname__):
@@ -87,7 +124,21 @@ class ProcessWaitAllowanceTest(unittest.TestCase):
         self.assertIn("time.sleep({ORPHAN_SLEEP_SECONDS})", inspect.getsource(test_engine_resume.orphan_sleeper))
         for name in ALLOWANCE_FILES:
             with self.subTest(file=name):
-                self.assertEqual(literal_waits((TESTS / name).read_text(encoding="utf-8"), name), [])
+                source = (TESTS / name).read_text(encoding="utf-8")
+                self.assertEqual(literal_waits(source, name), [])
+                self.assertEqual(unbounded_waits(source, name), [])
+
+    def test_a_fixture_a_test_waits_to_see_ended_outlives_the_allowance(self):
+        # `gone` polls for the allowance: a fixture that sleeps no longer could end by itself and pass. A pause under
+        # 10 s is a test's own delay, not a fixture.
+        for name in ("test_engine_stop.py", "test_engine_strays.py"):
+            source = (TESTS / name).read_text(encoding="utf-8")
+            sleeps = [int(a or b) for a, b in re.findall(r"""sleep\((\d+)\)|["']sleep["'], ["'](\d+)["']""", source)]
+            for seconds in (n for n in sleeps if n >= 10):
+                with self.subTest(file=name, seconds=seconds):
+                    self.assertGreater(seconds, PROCESS_WAIT_SECONDS)
+            with self.subTest(file=name):
+                self.assertTrue(any(n >= 10 for n in sleeps), "the scan found no fixture")
 
     def test_the_scan_finds_a_literal_wait(self):
         # The scan is only as good as what it can see: one planted source with each shape of literal.
@@ -97,6 +148,13 @@ class ProcessWaitAllowanceTest(unittest.TestCase):
                    "deadline = time.monotonic() + 5\nlate = 2 + time.time()\n"
                    "fine = time.monotonic() + PROCESS_WAIT_SECONDS\n")
         self.assertEqual(len(literal_waits(planted, "test_planted.py")), 8)
+
+    def test_the_scan_finds_a_wait_with_no_allowance(self):
+        planted = ("subprocess.run(argv)\nsubprocess.run(argv, timeout=60)\nproc.communicate()\n"
+                   "proc.wait(timeout=5)\nproc.communicate(timeout=OTHER)\n"
+                   "subprocess.run(argv, timeout=PROCESS_WAIT_SECONDS)\nproc.wait(PROCESS_WAIT_SECONDS)\n"
+                   "proc.communicate(timeout=2 * SAFETY)\nsubprocess.run(argv, timeout=RUN_TIMEOUT)\n")
+        self.assertEqual(len(unbounded_waits(planted, "test_planted.py")), 5)
 
 
 if __name__ == "__main__":
