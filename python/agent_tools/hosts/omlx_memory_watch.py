@@ -139,7 +139,9 @@ With `--restart-command` (and the four `--restart-*` numbers) `sample` also runs
 after `decide`: it restarts oMLX through that command once unowned plus compressor memory stays over the
 trigger while the server serves no request. Its state is `omlx-restart.json` and its records are
 `omlx-restarts.jsonl` in the state directory; the module docstring has the rules. Without the option
-nothing of it is read or written.
+nothing of it is read or written. With `--card-repo OWNER/NAME` the card a restart deferred for 24 hours queues
+is raised on that repository's forge by `omlx_restart_card` (one marked issue and one decision prompt, through `gh`);
+without it no card is raised and the entry is dropped with one stderr line.
 
 Exit 0: recorded, every alert delivered, recorded or held for want of a settings file. 3: recorded, at least
 one alert refused (stderr `host alert not sent: <reason>`) or the restart state unreadable. 1: `vm_stat`, `sysctl`, `launchctl` or `ps` failed
@@ -165,7 +167,7 @@ from functools import partial
 from pathlib import Path
 
 from agent_tools.delivery import verify_history, verify_slot
-from agent_tools.hosts import host_alerts, omlx_alert_queue, omlx_memory_events, omlx_reactive_restart
+from agent_tools.hosts import host_alerts, omlx_alert_queue, omlx_memory_events, omlx_reactive_restart, omlx_restart_card
 
 GIB = 1024**3
 PROG = "omlx-memory-watch"
@@ -1116,7 +1118,7 @@ def _restart_step(
         directory, fresh_census(reading["census"], now), reading, now, limits,
         elapsed=lambda: timedelta(seconds=time.monotonic() - started),
         gate=partial(omlx_reactive_restart.run_gate, timeout=omlx_reactive_restart.GATE_TIMEOUT_SECONDS),
-        deliver=send, persist=persist)
+        deliver=send, persist=persist, raise_card=omlx_restart_card.card_raiser(args.card_repo))
 
 
 def sample(args) -> int:
@@ -1198,6 +1200,7 @@ def build_parser() -> argparse.ArgumentParser:
     one.add_argument("--restart-command", type=Path, default=None)
     for name in ("trigger-gib", "samples", "room-gib", "min-minutes"):
         one.add_argument(f"--restart-{name}", type=int, default=None)
+    one.add_argument("--card-repo", default=None)
     one.add_argument("--now", type=datetime.fromisoformat, default=None)
     trim = commands.add_parser("fseventsd", help="restart fseventsd above its limit and record its size")
     trim.add_argument("--record", type=Path, required=True)
