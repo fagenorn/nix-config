@@ -1751,6 +1751,28 @@ class AcceptancePlanningRulesTest(unittest.TestCase):
                 self.assertIn(ACCEPTANCE_RULES_POINTER, normalized(path.read_text(encoding="utf-8")))
 
 
+class HeldCriterionRuleTest(unittest.TestCase):
+    """#2272: to-issues and writing-plans each state the after-merge hold rule in one sentence and link R10."""
+
+    SKILLS = {"to-issues": REPO_ROOT / "home/common/agent-skills/skills/to-issues/SKILL.md",
+              "writing-plans": WRITING_PLANS}
+
+    def test_both_skills_carry_the_rule_and_name_the_standard(self):
+        for name, path in self.SKILLS.items():
+            with self.subTest(skill=name):
+                sentences = re.split(r"(?<=\.)\s+", normalized(path.read_text(encoding="utf-8")))
+                rule = [sentence for sentence in sentences
+                        if all(word in sentence for word in ("production", "money", "customer", "threshold"))]
+                self.assertEqual(len(rule), 1)
+                self.assertIn(ACCEPTANCE_RULES_POINTER, rule[0])
+                self.assertIn("R10", rule[0])
+                self.assertIn("after merge", rule[0])
+        text = self.SKILLS["to-issues"].read_text(encoding="utf-8")
+        template = text[text.index("<issue-template>"):text.index("</issue-template>")]
+        line = next(row for row in template.splitlines() if row.startswith("- [ ] [evidence]"))
+        self.assertIn("command: <id>", line)
+
+
 class AcceptanceMapEvalGradingTest(unittest.TestCase):
     """#274 AC3: fixture 001 is tagged and both evals grade its map (D6, D7, D10)."""
 
