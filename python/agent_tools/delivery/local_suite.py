@@ -8,12 +8,19 @@ member, so a listed member runs on every pull request. The list changes only thr
 `local_members(members, online_only)` is the members no entry matches (`fnmatch.fnmatchcase`).
 `over_ceiling(timings, members, ceiling)` is the `(member, seconds)` pairs of `members` whose recorded time is strictly
 above `ceiling`, slowest first; a member with no row is skipped. `CEILING_SECONDS` is the per-file ceiling, 60 s.
+`recipe_option_values(justfile_text, option)` is the values of every `option` (`--opt V` or `--opt=V`) on the command lines
+of the justfile's `test-touched` recipe; `online_only_entries(justfile_text, root)` is the globs that recipe leaves out,
+its `--online-only` values and the entries of each `--online-only-file` (resolved against `root`); and
+`local_run_members(members, justfile_text, root)` is what `just test-touched` can run locally: `members` less those
+entries, plus the target of each `--pair SOURCE=TARGET` that is not a member (the lifecycle guard's table), so the
+ceiling and the total cover every file a local check runs.
 `recorded_total(timings, members)` is the sum of the recorded times of `members` (a member with no row adds nothing);
 `TOTAL_SECONDS` is the ceiling of that sum, 3,000 s.
 """
 
 import fnmatch
 import json
+import shlex
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -46,3 +53,36 @@ def over_ceiling(timings: Mapping[str, float], members: Sequence[str], ceiling: 
 def recorded_total(timings: Mapping[str, float], members: Sequence[str]) -> float:
     """The sum of the recorded seconds of `members`; a member with no row adds nothing."""
     return sum(timings[m] for m in members if m in timings)
+
+
+TOUCHED_RECIPE = "test-touched:"
+
+
+def recipe_option_values(justfile_text: str, option: str) -> list[str]:
+    """The values of `option` (`--opt V` or `--opt=V`) on the `test-touched` recipe's command lines; `ValueError` without the recipe."""
+    lines = justfile_text.splitlines()
+    if TOUCHED_RECIPE not in lines:
+        raise ValueError(f"justfile has no {TOUCHED_RECIPE!r} recipe")
+    body: list[str] = []
+    for line in lines[lines.index(TOUCHED_RECIPE) + 1:]:
+        if not line.startswith("  "):
+            break
+        body.append(line.strip().removesuffix(" \\"))
+    words = shlex.split(" ".join(body))
+    values = [words[i + 1] for i, word in enumerate(words[:-1]) if word == option]
+    return values + [word.partition("=")[2] for word in words if word.startswith(option + "=")]
+
+
+def online_only_entries(justfile_text: str, root: Path) -> list[str]:
+    """The globs the `test-touched` recipe leaves out: its `--online-only` values and each `--online-only-file`'s entries."""
+    entries = recipe_option_values(justfile_text, "--online-only")
+    for file in recipe_option_values(justfile_text, "--online-only-file"):
+        entries += load_online_only(Path(root) / file)
+    return entries
+
+
+def local_run_members(members: Sequence[str], justfile_text: str, root: Path) -> list[str]:
+    """What `just test-touched` can run locally: `members` less the recipe's online-only entries, plus each `--pair` target that is no member."""
+    local = local_members(members, online_only_entries(justfile_text, root))
+    targets = [pair.partition("=")[2] for pair in recipe_option_values(justfile_text, "--pair")]
+    return local + [t for t in dict.fromkeys(targets) if t and t not in members]
