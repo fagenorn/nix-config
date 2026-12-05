@@ -325,6 +325,20 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
     }
 
     [Fact]
+    public void TheRecordedAttemptTimeIsNeverLaterThanTheClockThatTookIt()
+    {
+        // Rounded to the millisecond, 0.0006 would be written as .001, a time later than the call itself, which a call
+        // arriving within that millisecond reads as an attempt from the future that has expired.
+        Age(OwnerActions.CachePath(Slug), 16 * 60);
+        var taken = Math.Floor(Now()) + 0.0006;
+
+        OwnerActions.Statusline(JsonSerializer.Serialize(new { cwd = widgets }), starter, TextWriter.Null, () => taken);
+
+        var recorded = double.Parse(File.ReadAllText(OwnerActions.ClaimPath(Slug)), CultureInfo.InvariantCulture);
+        Assert.True(recorded <= taken, $"{recorded} is later than {taken}");
+    }
+
+    [Fact]
     public void AMissingEntryOfAFleetRepoStartsAndPrintsNothing()
     {
         File.Delete(OwnerActions.CachePath(Other));

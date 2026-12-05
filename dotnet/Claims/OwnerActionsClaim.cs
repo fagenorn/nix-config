@@ -42,7 +42,8 @@ internal sealed class OwnerActionsClaim : IDisposable
 
             stream.SetLength(0);
             stream.Position = 0;
-            stream.Write(Encoding.ASCII.GetBytes(now.ToString("F3", CultureInfo.InvariantCulture) + "\n"));
+            // Truncated to the millisecond, not rounded: a time later than the clock that took it would read as the future.
+            stream.Write(Encoding.ASCII.GetBytes((Math.Floor(now * 1000) / 1000).ToString("F3", CultureInfo.InvariantCulture) + "\n"));
             stream.Flush();
             return new OwnerActionsClaim(stream);
         }
