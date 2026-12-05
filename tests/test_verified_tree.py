@@ -918,9 +918,13 @@ class RunTest(RunCase):
         return self.answer(subprocess.CompletedProcess([], status, out.getvalue(), "")), seconds
 
     def test_a_timed_out_command_that_ignores_sigterm_is_still_failed_as_timed_out(self):
-        ignore = ("import signal,time;[print(f'marker {n}') if n != 12 else print() for n in range(1,26)];"
+        lines = [f"marker {n}" if n != 12 else "" for n in range(1, 26)]
+        ignore = ("import signal,time;"
+                  f"[print(line) for line in {lines!r}];"
                   "signal.signal(signal.SIGTERM,signal.SIG_IGN);print('',flush=True);time.sleep(30)")
-        emitted = [f"marker {n}" for n in range(1, 26) if n != 12]
+        emitted = [line for line in lines if line]
+        self.assertIn("", lines[1:-1])
+        self.assertGreater(len(emitted), verified_tree.SUMMARY_LINES)
         self.declare({"lint": ignore, "test": ""})
         real = os.killpg
 
@@ -942,6 +946,8 @@ class RunTest(RunCase):
             self.assertIn(f"{result['elapsed_seconds']} s", first)
             self.assertIn("1 s", first)
             self.assertEqual(tail, emitted[-verified_tree.SUMMARY_LINES:])
+            self.assertEqual(len(tail), verified_tree.SUMMARY_LINES)
+            self.assertEqual(tail[0], "marker 5")
         self.assertEqual(test["status"], "pass")
         self.assertLess(seconds, 20)
 
