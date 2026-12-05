@@ -23,7 +23,9 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
+import tomllib
 import unittest
 from unittest import mock
 from collections.abc import Mapping
@@ -31,6 +33,7 @@ from pathlib import Path
 
 from agent_tools.delivery import engine_stop, suite_runner
 from agent_tools.delivery.suite_runner import MemberResult
+from tests.process_liveness import process_alive
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EVAL_TREE_SCRIPT = "home/common/agent-skills/evals/tests/test-run-eval-tree.sh"
@@ -541,14 +544,22 @@ class ScheduleOrderTest(RunnerCase):
 
 class AloneMemberTest(RunnerCase):
     def test_an_alone_member_runs_after_the_parallel_members_with_no_other_member_running(self):
-        # Each member logs its start and end instants (`time.time()`, one file per member), and
-        # holds for a moment between them so overlapping members are visible. No member is
+        # Each member logs its start and end instants (`time.time()`, one file per member). The four
+        # ordinary members each leave a token and hold until all four are live, so they overlap by
+        # construction, not by a sleep; the alone member leaves none and holds nothing. No member is
         # recorded, so without the hold-back the first listed, the alone one, starts first.
-        script = (f'"{sys.executable}" -c "import time; print(repr(time.time()))"')
+        stamp = f'"{sys.executable}" -c "import time; print(repr(time.time()))"'
         source = (f'name="$(basename "$0")"\n'
-                  f'{script} > "$SUITE_RUNNER_TEST_BARRIER/live/$name.start"\n'
-                  'sleep 0.5\n'
-                  f'{script} > "$SUITE_RUNNER_TEST_BARRIER/live/$name.end"\n')
+                  f'{stamp} > "$SUITE_RUNNER_TEST_BARRIER/seen/$name.start"\n'
+                  'if [ "$name" != alone.sh ]; then\n'
+                  '  touch "$SUITE_RUNNER_TEST_BARRIER/live/$name"\n'
+                  '  waited=0\n'
+                  '  while [ "$(ls "$SUITE_RUNNER_TEST_BARRIER/live" | wc -l)" -lt 4 ]; do\n'
+                  '    sleep 0.01; waited=$((waited + 1))\n'
+                  '    [ "$waited" -gt 6000 ] && { echo "$name: the barrier was not met" >&2; exit 1; }\n'
+                  '  done\n'
+                  'fi\n'
+                  f'{stamp} > "$SUITE_RUNNER_TEST_BARRIER/seen/$name.end"\n')
         names = ["alone.sh", "a.sh", "b.sh", "c.sh", "d.sh"]
         for name in names:
             self.member(name, source)
@@ -569,11 +580,11 @@ class AloneMemberTest(RunnerCase):
         self.assertEqual(code, 0, text)
 
         def instant(name: str, edge: str) -> float:
-            return float((self.barrier / "live" / f"{name}.{edge}").read_text())
+            return float((self.barrier / "seen" / f"{name}.{edge}").read_text())
 
         others = [name for name in names if name != "alone.sh"]
         self.assertGreater(instant("alone.sh", "start"), max(instant(n, "end") for n in others))
-        self.assertTrue(all(instant(n, "start") < instant(n, "end") for n in names))
+        self.assertTrue(all(instant(n, "start") <= instant(n, "end") for n in names))
         # The others still ran side by side: the hold-back takes nothing from the pool.
         self.assertLess(max(instant(n, "start") for n in others),
                         min(instant(n, "end") for n in others))
@@ -583,6 +594,26 @@ class AloneMemberTest(RunnerCase):
         results = json.loads(results_path.read_text(encoding="utf-8"))
         self.assertEqual([row["name"] for row in results["tests"]], names)
         self.assertTrue(all(row["passed"] for row in results["tests"]))
+
+    def test_a_member_is_alone_by_the_file_it_runs_however_the_path_is_spelled(self):
+        cwd = self.work
+        alone = ["tests/test_x.py"]
+        for member in ("tests/test_x.py", "./tests/test_x.py", "tests/../tests/test_x.py",
+                       "tests/test_x.py::Class", "./tests/test_x.py::Class.method"):
+            with self.subTest(member=member):
+                self.assertTrue(suite_runner.is_alone(member, alone, cwd))
+        for member in ("tests/test_y.py", "./tests/test_y.py::Class", "test_x.py", "tests/test_x.sh"):
+            with self.subTest(member=member):
+                self.assertFalse(suite_runner.is_alone(member, alone, cwd))
+        self.assertTrue(suite_runner.is_alone("tests/test_x.py", ["./tests/test_x.py"], cwd))
+
+
+class AloneListPackagedTest(unittest.TestCase):
+    def test_the_run_alone_list_ships_with_the_module_that_reads_it(self):
+        pyproject = tomllib.loads((REPO_ROOT / "python" / "pyproject.toml").read_text(encoding="utf-8"))
+        shipped = pyproject["tool"]["setuptools"]["package-data"]["agent_tools.delivery"]
+        self.assertIn(suite_runner.ALONE_FILE.name, shipped)
+        self.assertTrue(suite_runner.ALONE_FILE.is_file())
 
 
 class CommittedTimingsTest(unittest.TestCase):
@@ -1241,22 +1272,40 @@ class MemberEnvironmentTest(unittest.TestCase):
         self.assertEqual({key: value for key, value in environment.items() if key not in changed},
                          {key: value for key, value in before.items() if key not in changed})
 
-    def test_an_orphan_another_member_starts_is_never_owned_by_this_members_end_tree(self):
-        # This process imported `engine_stop`, so it holds a token a member would inherit.
+
+class ForeignOrphanSweepTest(RunnerCase):
+    def test_an_orphan_a_launched_member_leaves_survives_this_process_end_tree_sweep(self):
+        # This process imported `engine_stop`, so its environment holds the token a member would inherit
+        # if the runner launched members with the parent environment; `end_tree` here sweeps the
+        # init-parented orphans that carry it. The member is launched by the runner itself, during the
+        # second walk of the poller, so the orphan it leaves is new to that walk and its group leader.
         self.assertIn(engine_stop.OWNER_ENV, os.environ)
-        environment = suite_runner.member_environment(os.environ, self.cache)
-        self.assertNotIn(engine_stop.OWNER_ENV, environment)
-        # A detached sleeper in its own session whose launcher exits, leaving it to init: what a
-        # member's fake daemon is. Its pid is read from the launcher's output.
-        launcher = ("import subprocess, sys; "
-                    "p = subprocess.Popen(['sleep', '60'], start_new_session=True, "
-                    "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
-                    "print(p.pid)")
-        result = subprocess.run([sys.executable, "-c", launcher], env=environment,
-                                capture_output=True, text=True, timeout=60, check=True)
-        pid = int(result.stdout.strip())
-        self.addCleanup(os.kill, pid, signal.SIGKILL)
-        self.assertEqual(engine_stop._owned({pid}), set())
+        pidfile = self.work / "orphan.pid"
+        starter = ("import subprocess, sys; "
+                   "p = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, "
+                   "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+                   "open(sys.argv[1], 'w').write(str(p.pid))")
+        self.member("daemon.sh", f'"{sys.executable}" -c "{starter}" "{pidfile}"\n')
+        root = subprocess.Popen(["sleep", "60"], start_new_session=True, stdin=subprocess.DEVNULL)
+        self.addCleanup(lambda: subprocess.run(["kill", "-9", str(root.pid)], capture_output=True, check=False))
+        threading.Thread(target=root.wait, daemon=True).start()  # the root leaves the table once it ends
+        launched: list[subprocess.CompletedProcess] = []
+        real_walk = engine_stop._walk
+        walks: list[int] = []
+
+        def walk():
+            walks.append(1)
+            if len(walks) == 2:
+                launched.append(self.run_suite("daemon.sh"))
+            return real_walk()
+
+        with mock.patch.object(engine_stop, "_walk", walk):
+            engine_stop.end_tree(root.pid)
+        self.assertEqual([run.returncode for run in launched], [0], launched[0].stdout if launched else "")
+        orphan = int(pidfile.read_text())
+        self.addCleanup(lambda: subprocess.run(["kill", "-9", str(orphan)], capture_output=True, check=False))
+        self.assertEqual(engine_stop._owned({orphan}), set())
+        self.assertTrue(process_alive(orphan))
 
 
 class GitMaintenanceTest(RunnerCase):

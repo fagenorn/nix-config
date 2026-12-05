@@ -108,7 +108,8 @@ Alone. `python/agent_tools/delivery/suite_alone.json` is a committed, strict JSO
 paths (`load_alone`; a file that is missing or is not such a list is a usage error), edited by hand and
 read on every run, like the timings, so every invocation honours it: the whole suite,
 `test-touched`, `test-files`, `test-proof` and each CI shard. In parallel mode the units of a listed
-member (every part of a split member, every case `<file>::...` of a listed file) are held out of
+member (every part of a split member, every case `<file>::...` of a listed file, matched by resolved
+file path, so `./tests/x.py` is `tests/x.py`) are held out of
 the pool; once every other unit has ended they
 run one at a time, in schedule order, with no other unit running. Their blocks, rows, report and
 results are those of any member. `--jobs 1` is unchanged, a sharded run applies the rule within its
@@ -406,6 +407,14 @@ def load_alone(path: Path = ALONE_FILE) -> list[str]:
     if not isinstance(data, list) or not all(isinstance(entry, str) for entry in data):
         raise UsageError(f"{path}: the run-alone list must be a JSON list of member paths")
     return data
+
+
+def is_alone(member: str, alone: Collection[str], cwd: Path) -> bool:
+    """True when the file `member` runs (a case `<file>::...` runs its file) is the file of an entry of
+    `alone`, both resolved against `cwd`, so `./tests/x.py` and `tests/x.py` are one member."""
+    file = member.partition(PART_SEPARATOR)[0]
+    held = {(cwd / entry).resolve() for entry in alone}
+    return (cwd / file).resolve() in held
 
 
 def schedule_order(members: Sequence[str], timings: Mapping[str, float]) -> list[int]:
@@ -1251,7 +1260,7 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
             cwd = Path.cwd()
             units = plan_units(members, timings or {},
                                lambda member: test_classes(member, environment, cwd))
-            held = set(load_alone() if alone is None else alone)
+            held = list(load_alone() if alone is None else alone)
             parts_root = Path(stack.enter_context(
                 tempfile.TemporaryDirectory(prefix="suite-runner-parts-")))
             for unit in units:
@@ -1261,8 +1270,7 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
                             for unit in units]
             unit_results, failures = _run_parallel(
                 units, unit_order(units), jobs, environments, output, scratch,
-                {i for i, unit in enumerate(units)
-                 if unit.member.partition(PART_SEPARATOR)[0] in held})
+                {i for i, unit in enumerate(units) if is_alone(unit.member, held, cwd)})
             labels = [unit.label for unit in units]
             for unit, failure in zip(units, failures):
                 if failure is not None:
