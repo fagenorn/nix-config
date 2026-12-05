@@ -23,6 +23,13 @@ returns with the run. `Ran.timed_out` says the timeout fired; `Ran.ended` holds 
 the process starts, polls it while the process runs (`engine_stop.communicate`) and raises `Stopped` once it is true,
 also when the process has already ended. `Ran.stdout`/`stderr` are what it printed (stderr is empty untimed).
 
+Every running command is registered (`_live`) from its spawn, both under `_registry`. `claim_all` closes the registry and
+takes every running command for the engine's reap (`engine_session`), which ends them with its sessions in one
+`engine_stop.end_trees` call. A run that starts after the close raises `SystemExit(143)` with no `ended` and spawns
+nothing. A run whose entry was taken waits for the reap's ending, for at most `engine_stop.END_SECONDS +
+DRAIN_SECONDS`, and then raises `SystemExit(143)` carrying `ended` (its own pids and the reap's) and returns no `Ran`,
+so the ended command is never graded.
+
 Six lifecycle ids (`LIFECYCLE_ARGV`) are rows of fixed words with numbered slots: a procedure supplies only slot
 values, each one argv word, so the spelling is always the one the guard accepts; the guard judges them like any command.
 `pr-create-draft` is `pr-create` with `--draft` right after `--repo <slug>`, the form the guard accepts for a draft. `run-rerun` is `gh run rerun {0} --failed
@@ -65,7 +72,7 @@ import signal
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Callable, Mapping, Sequence
 
@@ -311,6 +318,46 @@ class Watchdog:
         return self.fired
 
 
+_registry = threading.Lock()
+
+
+@dataclass
+class _Claimed:
+    """A running command: what `claim_all`'s caller ended of it once `done` is set (`claimed` says it took it)."""
+    claimed: bool = False
+    ended: tuple[int, ...] = ()
+    done: threading.Event = field(default_factory=threading.Event)
+
+
+_live: dict[int, _Claimed] = {}
+_closed = False
+
+
+def claim_all() -> list[tuple[int, _Claimed]]:
+    """Close the registry and take every running command not yet taken; a second call takes none.
+
+    The caller ends each taken pid's tree, sets its `ended`, then sets its `done`."""
+    global _closed
+    with _registry:
+        _closed = True
+        taken = [(pid, entry) for pid, entry in _live.items() if not entry.claimed]
+        for _, entry in taken:
+            entry.claimed = True
+    return taken
+
+
+def _leave(pid: int, entry: _Claimed, own: Sequence[int]) -> None:
+    """Drop a finished run from the registry; when `claim_all` took it, wait for its ending and raise SIGTERM's exit."""
+    with _registry:
+        _live.pop(pid, None)
+        claimed = entry.claimed
+    if claimed:
+        entry.done.wait(engine_stop.END_SECONDS + DRAIN_SECONDS)
+        stopped = SystemExit(128 + signal.SIGTERM)
+        stopped.ended = tuple(sorted({*own, *entry.ended}))
+        raise stopped
+
+
 def _refused(reason: str, started: float, ended: tuple[int, ...] = ()) -> Ran:
     return Ran("refused", {"reason": reason, "verdict": "refused"}, None,
                time.monotonic() - started, ended=ended)
@@ -355,18 +402,29 @@ def run(table: CommandTable, command: str, subcommand: str | None,
     except ValueError:  # not the main thread: no handler can be installed
         pass
     try:
+        entry = _Claimed()
         try:
-            process = subprocess.Popen(
-                shlex.split(text), cwd=invocation.cwd,
-                stdin=subprocess.DEVNULL if invocation.stdin is None else subprocess.PIPE,
-                env={**os.environ, SESSION_MARKER: os.environ.get(SESSION_MARKER) or "1"},
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE if timeout is not None else None,
-                start_new_session=True)
+            with _registry:  # the spawn and the registration are one step against `claim_all`
+                if _closed:
+                    raise SystemExit(128 + signal.SIGTERM)
+                process = subprocess.Popen(
+                    shlex.split(text), cwd=invocation.cwd,
+                    stdin=subprocess.DEVNULL if invocation.stdin is None else subprocess.PIPE,
+                    env={**os.environ, SESSION_MARKER: os.environ.get(SESSION_MARKER) or "1"},
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE if timeout is not None else None,
+                    start_new_session=True)
+                _live[process.pid] = entry
         except OSError:
             if deferred:  # no group to end, but the engine was told to stop
                 raise SystemExit(128 + deferred[0])
             return Ran("failed", {}, NOT_STARTED, time.monotonic() - started)
-        return _wait(process, on_start, started, timeout, deferred, stop, invocation.stdin)
+        try:
+            ran = _wait(process, on_start, started, timeout, deferred, stop, invocation.stdin)
+        except BaseException as error:
+            _leave(process.pid, entry, getattr(error, "ended", ()))
+            raise
+        _leave(process.pid, entry, ran.ended)
+        return ran
     finally:
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)

@@ -29,6 +29,7 @@ from agent_tools.delivery.engine_commands import (
 from agent_tools.delivery.engine_guard import Hook, Unavailable, locate
 from agent_tools.delivery.procedure_terms import load_commands
 from agent_tools.system.siblings import sibling_argv
+from tests.engine_fixture import narrowed_subprocess
 from tests.engine_guards import (
     GUARD_NAME, STANDIN_GUARD, interrupt_main_when, payloads, script, standin_guard,
     write_settings)
@@ -727,8 +728,6 @@ class GradeTest(unittest.TestCase):
 
         def spawn_then_term(*args, **kwargs):
             child = real(*args, **kwargs)
-            if kwargs.get("env") is None:  # the lifecycle guard's spawn, not the command's
-                return child
             pids.append(child.pid)
             os.kill(os.getpid(), signal.SIGTERM)
             return child
@@ -743,7 +742,7 @@ class GradeTest(unittest.TestCase):
         self.addCleanup(kill_group)
         outer = signal.signal(signal.SIGTERM, lambda signum, frame: None)
         self.addCleanup(signal.signal, signal.SIGTERM, outer)
-        with mock.patch.object(engine_commands.subprocess, "Popen", spawn_then_term):
+        with mock.patch.object(engine_commands, "subprocess", narrowed_subprocess(spawn_then_term)):
             with self.assertRaises(SystemExit) as raised:
                 run(table(sleepy=entry), "sleepy", None, (), guard=self.allow,
                     on_start=lambda pid: None, timeout=3)

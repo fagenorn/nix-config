@@ -101,7 +101,7 @@ from typing import Callable, Mapping, Sequence
 from agent_tools.canonical import (
     parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal,
 )
-from agent_tools.delivery import engine_ledger, engine_reply, engine_stop
+from agent_tools.delivery import engine_commands, engine_ledger, engine_reply, engine_stop
 from agent_tools.delivery.engine_commands import Watchdog, argument
 from agent_tools.delivery.engine_ledger import TOKEN_COUNTS
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, ROLES, TOOL_DENIED
@@ -630,19 +630,21 @@ def ending() -> bool:
 
 
 def _reap() -> None:
-    """Close the registry and end every session it took, with one `end_trees` call on this thread."""
+    """Close the registries and end every session and running command, with one `end_trees` call on this thread."""
     global _closed
     with _registry:
         _closed = True
         live = [(pid, entry) for pid, entry in _live.items() if not entry.claimed]  # a second call ends nothing twice
         for _, entry in live:
             entry.claimed = True
+    taken: list = []
     try:
-        ended = engine_stop.end_trees([pid for pid, _ in live])
-        for pid, entry in live:
+        taken = [*live, *engine_commands.claim_all()]
+        ended = engine_stop.end_trees([pid for pid, _ in taken])
+        for pid, entry in taken:
             entry.ended = ended.get(pid, ())
     finally:
-        for _, entry in live:
+        for _, entry in (taken or live):
             entry.done.set()
 
 
@@ -651,7 +653,8 @@ def reaping():
     """Turn SIGTERM into `SystemExit` while the main thread waits, and reap every live session.
 
     A stop that is not an `Exception` leaving the block in the main thread closes the registry and
-    kills every session's process group before it propagates; the replaced handler is restored."""
+    kills every session's process group before it propagates, and ends every running command
+    (`engine_commands.claim_all`) in the same call; the replaced handler is restored."""
     global _wakeup_read
     try:
         previous = signal.signal(signal.SIGTERM, _terminate)

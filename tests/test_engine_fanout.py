@@ -1226,7 +1226,11 @@ class SigtermTest(unittest.TestCase):
         self.assertEqual(engine.returncode, 143)
         self.assertFalse(project.stamps.exists())
         events = project.events(kid)
-        self.assertEqual(len(graded(events, "work")), 1)
+        self.assertEqual(graded(events, "work"), [])
+        (begun,) = [e for e in events if e["event"] == "process_started" and e["step"] == "work"]
+        (stopped,) = [e for e in events if e["event"] == "process_stopped" and e["step"] == "work"]
+        self.assertEqual(stopped["cause"], "signal")
+        self.assertIn(begun["pid"], stopped["ended"])
         self.assertEqual([e for e in events if e.get("step") == "after"
                           and e["event"] in ("step_entered", "process_started")], [])
         self.assertEqual(len(children_of(project)), 1)
@@ -1253,6 +1257,7 @@ class ShutdownTest(unittest.TestCase):
         began = time.monotonic()
         try:
             with project.inside(), mock.patch.object(engine_session, "_closed", False), \
+                    mock.patch.object(engine_commands, "_closed", False), \
                     mock.patch.object(ThreadPoolExecutor, "submit", submit):
                 with self.assertRaises(SystemExit) as stopped:
                     engine_shell.deliver(1517, directory)
@@ -1298,6 +1303,7 @@ class ShutdownTest(unittest.TestCase):
             [step("work", "standin-stamp", "done", mutates=True)],
             keep_alive={"command": "standin-keep-alive", "in": ["run.issue"]})
         with project.inside(), mock.patch.object(engine_session, "_closed", False), \
+                mock.patch.object(engine_commands, "_closed", False), \
                 mock.patch.object(engine_commands, "run", run):
             with self.assertRaises(engine_shell.Fault):
                 engine_shell.deliver(1517, procedures)
@@ -1319,6 +1325,7 @@ class ShutdownTest(unittest.TestCase):
 
         procedures = project.procedures(FAN("standin-items", 1), children=fan_children())
         with project.inside(), mock.patch.object(engine_session, "_closed", False), \
+                mock.patch.object(engine_commands, "_closed", False), \
                 mock.patch.object(engine_shell, "_walk", walk):
             with self.assertRaises(engine_shell.Fault):
                 engine_shell.deliver(1517, procedures)

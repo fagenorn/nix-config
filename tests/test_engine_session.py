@@ -30,6 +30,7 @@ from agent_tools.delivery.engine_session import (
     NOT_STARTED, ROLE_BOUNDS, Answer, Bounds, Reading, Role, RoleError, diagnostic, launch,
     launch_argv, read_answer, read_result, read_role, render_prompt,
 )
+from tests.engine_fixture import narrowed_subprocess
 from tests.test_engine_deliver import EngineProject, shape
 
 TIER = "integration"
@@ -444,8 +445,6 @@ class LaunchTest(unittest.TestCase):
 
         def spawn_then_term(*args, **kwargs):
             child = real(*args, **kwargs)
-            if pids:  # the process table read of the group's end is a spawn too, and gets no signal
-                return child
             pids.append(child.pid)
             os.kill(os.getpid(), signal.SIGTERM)
             return child
@@ -461,7 +460,7 @@ class LaunchTest(unittest.TestCase):
         before = lambda signum, frame: None  # noqa: E731
         outer = signal.signal(signal.SIGTERM, before)
         self.addCleanup(signal.signal, signal.SIGTERM, outer)
-        with mock.patch.object(engine_session.subprocess, "Popen", spawn_then_term):
+        with mock.patch.object(engine_session, "subprocess", narrowed_subprocess(spawn_then_term)):
             with self.assertRaises(SystemExit) as raised:
                 launch([sys.executable, "-c", "import time; time.sleep(60)"],
                        tempfile.gettempdir(), "p", on_start=started.append, timeout=30)
