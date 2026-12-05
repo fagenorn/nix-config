@@ -20,9 +20,11 @@ message naming the server's user, before any kill.
 first line of stdin and asks the authenticated `/api/status` for the requests in flight. It restarts only
 when no request is active or waiting and no model but a `--pinned-model` is loaded or loading, and it
 sends the key to a loopback `http` URL only, through a read that follows no redirect, and only after
-`lsof` (`-Fpcu`) shows the pid and uid of each listener on the status port and `ps -o uid=,comm= -p <pid>`
-(`--ps-bin`, default /bin/ps) shows that every one is this account's `omlx-server`, the name `pkill -x`
-matches (a health answer cannot tell whose server answered). lsof's own name for the process, the kernel's
+`lsof` (`-Fpcun`) shows the pid, uid and bound addresses of each listener on the status port and
+`ps -o uid=,comm= -p <pid>` (`--ps-bin`, default /bin/ps) shows that every one is this account's
+`omlx-server`, the name `pkill -x` matches (a health answer cannot tell whose server answered), and
+those listeners bind each address the status url resolves to (or the wildcard); a failing or incomplete
+lsof answer defers. lsof's own name for the process, the kernel's
 short `Python` for the running server, never decides. A ps that fails or a pid that has left defers. Every
 state it cannot read defers. Exit 0 is restarted, 75 deferred (one stderr line), 1 the kill failed.
 """
@@ -33,6 +35,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import socket
 import subprocess
 import sys
 import urllib.error
@@ -191,35 +194,60 @@ def program_of(ps_bin, pid):
     return (uid, name.strip()) if uid and name.strip() else None
 
 
-def own_server_listens(listener_bin, status_url, ps_bin=PS_BIN):
-    """True when every listener `listener_bin` (lsof) shows on the status port is this account's oMLX server.
+def listening_names(host, port):
+    """The names lsof prints for the addresses `host` resolves to on `port` (`127.0.0.1`, `[::1]`), or None."""
+    try:
+        found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return None
+    names = {f"[{info[4][0]}]" if info[0] == socket.AF_INET6 else info[4][0] for info in found}
+    return names or None
 
-    lsof gives each listener's pid and uid; the program name is `ps -o comm=`, the name `pkill -x` matches,
-    because lsof's own name is the kernel's short one (`Python` for the running server). lsof lists only
-    this account's sockets, so a listener of another account shows as none. A ps that fails or a pid that
-    has left is not the server."""
-    port = urllib.parse.urlsplit(status_url).port or 80
+
+def own_server_listens(listener_bin, status_url, ps_bin=PS_BIN):
+    """True when every listener `listener_bin` (lsof) shows on the status port is this account's oMLX server
+    and those listeners cover each address the status url resolves to.
+
+    lsof gives each listener's pid, uid and bound addresses; the program name is `ps -o comm=`, the name
+    `pkill -x` matches, because lsof's own name is the kernel's short one (`Python` for the running server).
+    The request goes to one address and port, so an oMLX listener on another address proves nothing about
+    who answers there: each resolved address must be bound by a listener (or by a wildcard one). lsof lists
+    only this account's sockets, so a listener of another account shows as none. An lsof that fails or
+    prints an incomplete listener, a ps that fails and a pid that has left are not the server."""
+    parts = urllib.parse.urlsplit(status_url)
+    port = parts.port or 80
+    wanted = listening_names(parts.hostname, port)
     uid = str(os.getuid())
-    argv = [listener_bin, "+c", "0", "-nP", "-a", "-u", uid, f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpcu"]
+    argv = [listener_bin, "+c", "0", "-nP", "-a", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpcun"]
     try:
         found = subprocess.run(
             argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=HEALTH_TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError):
         return False
+    if wanted is None or found.returncode != 0:
+        return False
     owners: list[dict] = []
     for line in found.stdout.splitlines():
         if line.startswith("p"):
-            owners.append({"p": line[1:]})
+            owners.append({"p": line[1:], "n": []})
         elif owners and line[:1] == "u":
             owners[-1]["u"] = line[1:]
+        elif owners and line[:1] == "n":
+            owners[-1]["n"].append(line[1:])
     if not owners:
         return False
+    bound: set[str] = set()
     for owner in owners:
-        if not owner["p"].isdigit() or owner.get("u") != uid:
+        if not owner["p"].isdigit() or owner.get("u") != uid or not owner["n"]:
             return False
         if program_of(ps_bin, owner["p"]) != (uid, SERVER_NAME):
             return False
-    return True
+        for name in owner["n"]:
+            address, _, listening = name.rpartition(":")
+            if listening != str(port):
+                return False
+            bound.add(address)
+    return "*" in bound or wanted <= bound
 
 
 def classify_reactive(health_url, status_url, key, pinned, listener_bin=LISTENER_BIN, ps_bin=PS_BIN):

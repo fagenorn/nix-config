@@ -690,7 +690,8 @@ class ReactiveGateTest(unittest.TestCase):
         self.listener = self.root / "listener"
         self.listener.write_text(
             '#!/bin/sh\nhere="$(dirname "$0")"\necho "$@" >> "$here/listener-args"\n'
-            'cat "$here/listener-out"\n[ -s "$here/listener-out" ]\n'
+            'cat "$here/listener-out"\n[ -e "$here/listener-rc" ] && exit "$(cat "$here/listener-rc")"\n'
+            '[ -s "$here/listener-out" ]\n'
         )
         self.listener.chmod(0o755)
         # Reads like `ps -o uid=,comm= -p <pid>`: the answer kept for that pid, exit 1 for a pid that has left.
@@ -701,14 +702,19 @@ class ReactiveGateTest(unittest.TestCase):
             'cat "$here/ps-$4"\n'
         )
         self.ps_stub.chmod(0o755)
-        self.listen(f"p4242\ncPython\nu{os.getuid()}\nf4\n", {4242: f"  {os.getuid()} omlx-server\n"})
         self.server = self.status_server(
             {
                 "/health": (200, serving(1)),
                 "/api/status": (200, self.status_body()),
             }
         )
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.port = self.server.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.listen(f"p4242\ncPython\nu{os.getuid()}\nf4\n{self.at()}", {4242: f"  {os.getuid()} omlx-server\n"})
+
+    def at(self, address="127.0.0.1"):
+        """The `f`/`n` lines lsof prints for one listener bound to `address` on the status port."""
+        return f"n{address}:{self.port}\n"
 
     def answer(self, path, status, body, headers=None):
         self.server.answers[path] = (status, body, headers or {})
@@ -762,7 +768,7 @@ class ReactiveGateTest(unittest.TestCase):
         self.assertIn(("/api/status", f"Bearer {self.KEY}"), self.server.seen)
         port = self.server.server_address[1]
         asked = (self.root / "listener-args").read_text()
-        for needle in (f"-iTCP:{port}", "-sTCP:LISTEN", str(os.getuid())):
+        for needle in (f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpcun"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, asked)
 
@@ -770,7 +776,7 @@ class ReactiveGateTest(unittest.TestCase):
         # Measured on eleven-m5 on 5 Dec: lsof names pid 404 `Python` (the kernel name) while ps and
         # `pkill -x omlx-server` name it omlx-server.
         mine = os.getuid()
-        self.listen(f"p404\ncPython\nu{mine}\nf4\n", {404: f"  {mine} omlx-server\n"})
+        self.listen(f"p404\ncPython\nu{mine}\nf4\n{self.at()}", {404: f"  {mine} omlx-server\n"})
         result = self.run_reactive()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr.splitlines(), ["oMLX: restarted (reactive)"])
@@ -783,20 +789,30 @@ class ReactiveGateTest(unittest.TestCase):
     def test_the_key_goes_only_to_the_oMLX_server_of_this_account(self):
         mine = os.getuid()
         server = f"  {mine} omlx-server\n"
+        here = self.at()
         cases = {
-            "another account in lsof": (f"p77\ncPython\nu{mine + 1}\n", {77: f"  {mine + 1} omlx-server\n"}, ()),
-            "another account in ps": (f"p77\ncPython\nu{mine}\n", {77: f"  {mine + 1} omlx-server\n"}, ()),
-            "another program": (f"p77\ncomlx-server\nu{mine}\n", {77: f"  {mine} python3\n"}, ()),
-            "a name that only ends like the server": (f"p77\ncPython\nu{mine}\n", {77: f"  {mine} not-omlx-server\n"}, ()),
+            "another account in lsof": (f"p77\ncPython\nu{mine + 1}\n{here}", {77: f"  {mine + 1} omlx-server\n"}, ()),
+            "another account in ps": (f"p77\ncPython\nu{mine}\n{here}", {77: f"  {mine + 1} omlx-server\n"}, ()),
+            "another program": (f"p77\ncomlx-server\nu{mine}\n{here}", {77: f"  {mine} python3\n"}, ()),
+            "a name that only ends like the server": (
+                f"p77\ncPython\nu{mine}\n{here}", {77: f"  {mine} not-omlx-server\n"}, ()),
             "no visible listener": ("", {}, ()),
-            "a pid that has left": (f"p77\ncPython\nu{mine}\n", {}, ()),
-            "an unreadable ps answer": (f"p77\ncPython\nu{mine}\n", {77: "garbage\n"}, ()),
+            "a pid that has left": (f"p77\ncPython\nu{mine}\n{here}", {}, ()),
+            "an unreadable ps answer": (f"p77\ncPython\nu{mine}\n{here}", {77: "garbage\n"}, ()),
             "one listener of another account among ours": (
-                f"p77\ncPython\nu{mine}\np78\ncPython\nu{mine + 1}\n", {77: server, 78: f"  {mine + 1} omlx-server\n"}, ()),
+                f"p77\ncPython\nu{mine}\n{here}p78\ncPython\nu{mine + 1}\n{here}",
+                {77: server, 78: f"  {mine + 1} omlx-server\n"}, ()),
             "one listener of another program among ours": (
-                f"p77\ncPython\nu{mine}\np78\ncPython\nu{mine}\n", {77: server, 78: f"  {mine} python3\n"}, ()),
+                f"p77\ncPython\nu{mine}\n{here}p78\ncPython\nu{mine}\n{here}",
+                {77: server, 78: f"  {mine} python3\n"}, ()),
+            "the server on another address only": (
+                f"p77\ncPython\nu{mine}\n{self.at('192.0.2.7')}", {77: server}, ()),
+            "the server on the other loopback family only": (
+                f"p77\ncPython\nu{mine}\n{self.at('[::1]')}", {77: server}, ()),
+            "the server on another port": (f"p77\ncPython\nu{mine}\nn127.0.0.1:{self.port + 1}\n", {77: server}, ()),
+            "a listener with no address": (f"p77\ncPython\nu{mine}\nf4\n", {77: server}, ()),
             "a listener tool that cannot run": (None, None, ("--listener-bin", str(self.root / "absent"))),
-            "a ps that cannot run": (f"p77\ncPython\nu{mine}\n", {77: server}, ("--ps-bin", str(self.root / "absent"))),
+            "a ps that cannot run": (f"p77\ncPython\nu{mine}\n{here}", {77: server}, ("--ps-bin", str(self.root / "absent"))),
         }
         for name, (text, ps, extra) in cases.items():
             with self.subTest(name):
@@ -806,6 +822,24 @@ class ReactiveGateTest(unittest.TestCase):
                 self.assert_deferred(self.run_reactive(*extra), "listener is not the oMLX server")
                 self.assertEqual([auth for _, auth in self.server.seen], [None] * len(self.server.seen))
                 self.assertNotIn("/api/status", [path for path, _ in self.server.seen])
+
+    def test_a_failing_lsof_defers_even_with_a_server_in_its_output(self):
+        mine = os.getuid()
+        self.listen(f"p77\ncPython\nu{mine}\n{self.at()}", {77: f"  {mine} omlx-server\n"})
+        (self.root / "listener-rc").write_text("1\n")
+        self.assert_deferred(self.run_reactive(), "listener is not the oMLX server")
+        self.assertNotIn("/api/status", [path for path, _ in self.server.seen])
+
+    def test_a_server_on_the_wildcard_or_on_several_addresses_covers_the_loopback(self):
+        mine = os.getuid()
+        server = {77: f"  {mine} omlx-server\n"}
+        for name, names in (("wildcard", self.at("*")), ("several", self.at("192.0.2.7") + self.at("[::1]") + self.at())):
+            with self.subTest(name):
+                self.calls.unlink(missing_ok=True)
+                self.listen(f"p77\ncPython\nu{mine}\n{names}", server)
+                result = self.run_reactive()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.stub_calls(), 1)
 
     def test_reactive_defers_while_requests_are_active_or_waiting(self):
         for active, waiting in ((1, 0), (0, 2)):
