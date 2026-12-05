@@ -1235,6 +1235,7 @@ class MemberEnvironmentTest(unittest.TestCase):
         before = dict(parent)
         environment = suite_runner.member_environment(parent, self.cache)
         self.assertEqual(parent, before)
+        self.assertNotIn(engine_stop.OWNER_ENV, environment)
         changed = ("GIT_CONFIG_PARAMETERS", "PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE",
                    "AGENT_PLATFORM_ROOT", engine_stop.OWNER_ENV)
         self.assertEqual({key: value for key, value in environment.items() if key not in changed},
