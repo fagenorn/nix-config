@@ -86,7 +86,6 @@ class SprintWorkPageTest(unittest.TestCase):
         self.assertEqual([n for n in top(row) if has_class(n, "sp-work")], [])
         (work,) = [n for n in nodes(detail(row)) if has_class(n, "sp-work")]
         self.assertEqual([full(line) for line in work["children"]], [
-            "Working on: \u201cResume a broken upload\u201d",
             "Just finished: \u201cSave a checkpoint per part\u201d",
             "Next: \u201cShow the retry button\u201d"])
         self.assertIsNone(re.search(r"#\d|\b10[123]\b", face))
@@ -99,9 +98,8 @@ class SprintWorkPageTest(unittest.TestCase):
         row_top = fold_of(sprint)
         (work,) = [n for n in row_top if has_class(n, "sp-work")]
         lines = work["children"]
-        self.assertEqual([c["cls"] for c in lines], ["work-line"] * 3)
+        self.assertEqual([c["cls"] for c in lines], ["work-line"] * 2)
         self.assertEqual([[full(p) for p in c["children"]] for c in lines], [
-            ["Working on: ", "\u201cResume a broken upload\u201d"],
             ["Just finished: ", "\u201cSave a checkpoint per part\u201d"],
             ["Next: ", "\u201cShow the retry button\u201d"]])
         for line in lines:
@@ -110,19 +108,23 @@ class SprintWorkPageTest(unittest.TestCase):
         weight = re.search(r"^\.work-title\s*\{([^}]*)\}", PAGE.read_text(encoding="utf-8"), re.M)
         self.assertRegex(weight.group(1), r"font-weight:\s*[5-9]00")
         wait = {**REPORTED, "now_text": "waiting for CI on its pull request", "now_titled": False,
-                "work_text": sprint["now_text"]}
+                "work_text": sprint["now_text"], "finished_text": sprint["finished_text"],
+                "next_text": sprint["next_text"]}
         (work,) = [n for n in fold_of(wait) if has_class(n, "sp-work")]
-        self.assertEqual([c["cls"] for c in work["children"]], ["work-line"] * 3)
+        self.assertEqual([c["cls"] for c in work["children"]], ["work-line"] * 2)
 
     def test_a_wait_shows_its_sentence_on_the_row_and_the_work_line_in_the_fold_and_none_without_it(self) -> None:
         wait = {**REPORTED, "now_text": "waiting for CI on its pull request",
-                "work_text": "Working on: \u201cResume a broken upload\u201d", "now_titled": False}
+                "work_text": "Working on: \u201cResume a broken upload\u201d", "now_titled": False,
+                "finished_text": "Just finished: \u201cSave a checkpoint per part\u201d",
+                "next_text": "Next: \u201cShow the retry button\u201d"}
         row = row_of(wait)
         self.assertEqual([(n["cls"].split()[0], full(n)) for n in top(row)
                           if has_class(n, "sp-work") or has_class(n, "sp-now")],
                          [("sp-now", "waiting for CI on its pull request")])
-        self.assertEqual([(n["cls"].split()[0], full(n)) for n in nodes(detail(row)) if has_class(n, "sp-work")],
-                         [("sp-work", "Working on: \u201cResume a broken upload\u201d")])
+        (work,) = [n for n in nodes(detail(row)) if has_class(n, "sp-work")]
+        self.assertEqual([full(c) for c in work["children"]], [
+            "Just finished: \u201cSave a checkpoint per part\u201d", "Next: \u201cShow the retry button\u201d"])
         empty = {**REPORTED, "work_text": None,
                  "progress": {"landed": 0, "in_delivery": 0, "queued": 0, "held": 0, "total": 0},
                  "progress_text": "0 done", "issues": [], "legend": []}
@@ -151,11 +153,11 @@ class SprintWorkPageTest(unittest.TestCase):
         titled = {**REPORTED, "now_text": "Working on: \u201cExport your settings\u201d", "now_titled": True,
                   "work_text": None}
         waiting = {**REPORTED, "now_text": "waiting for CI on its pull request", "now_titled": False,
-                   "work_text": "Working on: \u201cExport your settings\u201d"}
+                   "work_text": None, "finished_text": "Just finished: \u201cExport your settings\u201d"}
         for sprint in (titled, waiting):
             snap = page_of(GUEST, [START, {"frame": with_sprints([sprint])}])
             face = sprint_text(snap)
-            self.assertRegex(face, r"Working on:\s+\u201cExport your settings\u201d")
+            self.assertRegex(face, r"(Working on|Just finished):\s+\u201cExport your settings\u201d")
             self.assertNotIn("the owner's settings", face)
 
 

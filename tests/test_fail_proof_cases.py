@@ -136,6 +136,41 @@ class Probe:
         self.assertEqual(self.feature_value(), EXPECTED)
 '''
 
+H_BASE = '''import unittest
+
+import feature
+
+
+def current():
+    return feature.old()
+
+
+class Helped(unittest.TestCase):
+''' + "".join(f"    def test_{name}(self):\n        self.assertEqual(current() + {number}, {number})\n\n"
+               for number, name in enumerate(("one", "two", "three", "four", "five"), 1)).rstrip() + "\n"
+H_WORK = H_BASE.replace("return feature.old()", "return int(feature.old())")
+
+P_BASE = '''import unittest
+
+import feature
+
+
+class Planted(unittest.TestCase):
+    def test_kept(self):
+        self.assertEqual(feature.old(), 0)
+
+    def test_edited(self):
+        self.assertEqual(feature.old(), 0)
+'''
+P_WORK = P_BASE.replace("""    def test_edited(self):
+        self.assertEqual(feature.old(), 0)
+""", """    def test_edited(self):
+        self.assertEqual(feature.old() * 1, 0)
+
+    def test_added(self):
+        self.assertEqual(feature.old() + 0, 0)
+""")
+
 CHECKS_BASE = "class Checks:\n    pass\n"
 CHECKS_WORK = "class Checks:\n    def test_feature(self):\n        self.assertEqual(1, 1)\n"
 LONE = "import unittest\n\nfrom feature import Checks\n\n\nclass Lone(Checks, unittest.TestCase):\n    pass\n"
@@ -239,6 +274,38 @@ class FailProofCasesTests(unittest.TestCase):
             "tests/test_e.py::Alpha", "tests/test_e.py::Beta"]), result)
         self.assertEqual((result["verdict"], result["passing"]), ("proved", []), result)
         self.assertTrue(all(row["fails_without_change"] for row in result["tests"]), result)
+
+    def test_only_a_test_the_change_adds_or_edits_stops_the_proof_and_an_untouched_one_is_a_warning(self):
+        self.write("justfile", RECIPE)
+        self.write("src/feature.py", FEATURE_BASE)
+        self.write("tests/test_h.py", H_BASE)
+        self.write("tests/test_p.py", P_BASE)
+        self.commit("tip")
+        git(self.root, "checkout", "-q", "-b", "issue")
+        helped = sorted(f"tests/test_h.py::Helped.test_{name}" for name in ("one", "two", "three", "four", "five"))
+
+        self.write("src/feature.py", FEATURE_WORK)
+        self.write("tests/test_h.py", H_WORK)
+        self.head = self.commit("helper")
+        first = self.prove()
+
+        self.assertEqual((first["verdict"], first["measured"], first["passing"]), ("proved", True, []), first)
+        self.assertEqual(sorted(first["warnings"]), helped, first)
+        self.assertEqual([row.get("untouched") for row in first["tests"]], [True] * 5, first)
+
+        self.write("tests/test_p.py", P_WORK)
+        self.head = self.commit("planted")
+        second = self.prove()
+
+        planted = ["tests/test_p.py::Planted.test_added", "tests/test_p.py::Planted.test_edited"]
+        self.assertEqual(second["verdict"], "passing", second)
+        self.assertEqual(sorted(second["passing"]), planted, second)
+        self.assertEqual(sorted(named["finding"] for named in second["named"]), planted, second)
+        self.assertEqual(sorted(second["warnings"]), helped, second)
+        rows = {row["name"]: row for row in second["tests"]}
+        self.assertEqual(sorted(rows), sorted([*helped, *planted]), second)
+        self.assertTrue(all("untouched" not in rows[name] for name in planted), second)
+        self.assertTrue(all(rows[name]["untouched"] is True for name in helped), second)
 
     def test_a_changed_test_file_whose_change_selects_no_test_case_is_not_measured_never_an_error(self):
         self.write("justfile", RECIPE)
