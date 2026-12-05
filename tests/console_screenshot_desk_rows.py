@@ -1,0 +1,59 @@
+"""The picture run's `desk-rows` state: one project with seven running sprints, one for each turn the desk tells apart (#1806).
+
+`owner/web` has a manager that failed to start (the owner's turn, in a card of 160 px: a question card is 516 px at 390, so tall
+that no row would fit under it), a refused merge, a working manager, a delivery waiting its turn to merge, a quiet
+sprint, a stated pause and a stated wait two hours ahead. Every row is one a base console also understands, so a base
+console draws the same seven sprints as tall blocks: the before picture, where the branch draws one closed row each.
+Its sprints started ten hours ago, and the stated pause and wait were reported nine hours ago, so the digest above the rows
+stays short. Its issue 12 is the one `fixture.holding` puts in the merge lock, so the other sprints own other issues.
+
+`FIT_READING` is the page's layout reading the fit test takes at each width.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .console_screenshots import _Seed
+
+MINUTE = 60.0  # console_screenshots' own constant: importing it at run time would be a cycle
+DESK_ROWS_STATE = "desk-rows"
+SPRINT_COUNT = 7
+WAIT_AHEAD = 2 * 3600.0
+DESK_MILESTONES = {"Speed up the nightly build": "the cached build",
+                   "Tidy the release notes": "the notes page"}
+_REFUSED = "merge refused: the checks failed on the pull request"
+_QUIET = 45 * MINUTE
+LONG_AGO = 10 * 3600.0  # past the digest's eight hours
+
+# Each running row's top and bottom in the page, how many folds are open and where the last owner card ends.
+FIT_READING = """() => {
+  const rect = (node) => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; };
+  const cards = [...document.querySelectorAll('#inbox article.card, #inbox li.row')].filter((n) => n.getClientRects().length > 0);
+  return {
+    scroll: window.scrollY,
+    open_folds: document.querySelectorAll('li.sprint details[open]').length,
+    owner_bottom: Math.max(0, ...cards.map((n) => n.getBoundingClientRect().bottom)),
+    rows: [...document.querySelectorAll('li.sprint')].map(rect),
+  };
+}"""
+
+
+def seed_desk_rows(seed: _Seed, web: str) -> None:
+    """The seven sprints, each reporting its own issues; the one waiting for the merge lock owns issue 12."""
+    seed.failed_start(web, "Add resumable uploads", 3 * MINUTE)
+    seed.sprint(web, "Fix the settings page", started=LONG_AGO, report=6 * MINUTE,
+                report_extra={"status": _REFUSED}, issues=[{"issue": 21, "stage": "building"}])
+    seed.sprint(web, "Keep the importer fast", started=LONG_AGO, report=4 * MINUTE,
+                issues=[{"issue": 31, "stage": "building"}, {"issue": 32, "stage": "queued"}])
+    seed.sprint(web, "Retire the old exporter", started=LONG_AGO, report=_QUIET,
+                issues=[{"issue": 12, "stage": "building"}, {"issue": 13, "stage": "queued"}])
+    seed.sprint(web, "Try a new cache", started=LONG_AGO, report=_QUIET, issues=[{"issue": 51, "stage": "building"}])
+    seed.sprint(web, "Speed up the nightly build", started=LONG_AGO, report=LONG_AGO - 3600,
+                report_extra={"paused": "the lead freed its account for a release"},
+                issues=[{"issue": 61, "stage": "building"}])
+    seed.sprint(web, "Tidy the release notes", started=LONG_AGO, report=LONG_AGO - 3600,
+                report_extra={"wait_until": datetime.fromtimestamp(seed.now_s + WAIT_AHEAD, timezone.utc).isoformat(
+                    timespec="microseconds"), "wait_reason": "the daily verification workflow"},
+                issues=[{"issue": 71, "stage": "building"}])
