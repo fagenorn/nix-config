@@ -699,7 +699,17 @@ def _reap_group(child: subprocess.Popen) -> None:
     while (child.poll() is None or _group_alive(pid)) and time.monotonic() < grace_end:
         time.sleep(0.05)
     _kill_group(pid, signal.SIGKILL)  # a member that outlived the leader and the grace
-    child.wait()
+    try:
+        child.wait(timeout=SHORT_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:  # the group refused both signals; end the leader itself, once
+        try:
+            child.kill()
+        except OSError:
+            pass
+        try:
+            child.wait(timeout=SHORT_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass  # nothing more can be signalled; the bound is still reported
     settled = time.monotonic() + 1.0
     while _group_alive(pid) and time.monotonic() < settled:
         time.sleep(0.05)

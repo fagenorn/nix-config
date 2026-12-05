@@ -5,7 +5,8 @@ macOS answers EPERM to a signal sent to a process group that holds only zombies.
 `os.killpg` call handles the refusal (`refusal_outcomes`) and compares the result with `SITES`, which pins every site's
 outcome: `gone` (the group is treated as ended), `alive` (a probe that answers the group is still there),
 `conditional` (the refusal is re-raised only in some cases), `raises`, `escapes` (no handler names the refusal) or
-`unrecognized` (a handler shape the classifier does not read; no site may be one). `tree_alive` is the one documented
+`unrecognized` (a handler shape the classifier does not read; no site may be one). A handler (or a `suppress`) that only
+passes falls through to the statement after it: a `return True` there makes the site `alive`. `tree_alive` is the one documented
 `alive` site. The cases after the walk stub `killpg` to refuse and call each engine or verification kill site that no
 other file already covers.
 """
@@ -13,13 +14,18 @@ other file already covers.
 from __future__ import annotations
 
 import ast
+import os
 import signal
 import subprocess
+import sys
+import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_stop, verify_slot
+from agent_tools.system import forge_api
 from agent_tools.verification import verify_exec
 
 TIER = "fast"
@@ -81,15 +87,42 @@ def _suppresses_refusal(item: ast.withitem) -> bool:
     return name == "suppress" and any(_names(argument) & REFUSAL_NAMES for argument in call.args)
 
 
-def _handler_outcome(handler: ast.ExceptHandler) -> str:
-    """What the refusal handler does with the refusal: raise it, raise it sometimes, end it, or answer a probe."""
+def _next_statement(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.stmt | None:
+    """The statement that runs after `node` when it completes, within its function: the next one in its block, else
+    the next after the block's owner. None when the function (or module) ends first."""
+    while (parent := parents.get(node)) is not None:
+        for field in ("body", "orelse", "finalbody"):
+            block = getattr(parent, field, None)
+            if isinstance(block, list) and node in block and block.index(node) + 1 < len(block):
+                return block[block.index(node) + 1]
+        if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+            return None
+        node = parent
+    return None
+
+
+def _fallthrough(after: ast.stmt | None) -> str:
+    """The outcome when a pass-through refusal runs on into `after`: a probe's `return True`/`return False`, a
+    `return` of anything else is `unrecognized`, and any other statement or none is the end of a kill."""
+    if isinstance(after, ast.Return):
+        if isinstance(after.value, ast.Constant) and after.value.value is True:
+            return "alive"
+        if isinstance(after.value, ast.Constant) and after.value.value is False:
+            return "gone"
+        return "unrecognized"
+    return "gone"
+
+
+def _handler_outcome(handler: ast.ExceptHandler, after: ast.stmt | None) -> str:
+    """What the refusal handler does with the refusal: raise it, raise it sometimes, end it, or answer a probe.
+    A handler that only passes falls through to `after`, the statement that follows the `try`."""
     body = handler.body
     if any(isinstance(statement, ast.Raise) for statement in body):
         return "raises"
     if any(isinstance(node, ast.Raise) for statement in body for node in ast.walk(statement)):
         return "conditional"
     if all(isinstance(statement, ast.Pass) for statement in body):
-        return "gone"
+        return _fallthrough(after)
     first = body[0]
     if isinstance(first, ast.Return) and isinstance(first.value, ast.Constant):
         if first.value.value is False:
@@ -105,14 +138,15 @@ def _call_outcome(call: ast.AST, parents: dict[ast.AST, ast.AST]) -> str:
     while node is not None:
         chain.append((child, node))
         child, node = node, parents.get(node)
-    if any(isinstance(node, ast.With) and child in node.body and any(_suppresses_refusal(item) for item in node.items)
-           for child, node in chain):
-        return "gone"
+    for child, node in chain:
+        if (isinstance(node, ast.With) and child in node.body
+                and any(_suppresses_refusal(item) for item in node.items)):
+            return _fallthrough(_next_statement(node, parents))
     for child, node in chain:
         if isinstance(node, ast.Try) and child in node.body:
             for handler in node.handlers:
                 if _names(handler.type) & REFUSAL_NAMES:
-                    return _handler_outcome(handler)
+                    return _handler_outcome(handler, _next_statement(node, parents))
     return "escapes"
 
 
@@ -160,6 +194,24 @@ CHECKER_CASES = (
     ("_group_alive with its refusal flipped",
      "def probe(g):\n    try:\n        os.killpg(g, 0)\n    except (ProcessLookupError, PermissionError):\n"
      "        return True\n    return True", {"probe": "alive"}),
+    ("_group_alive with its handler body replaced by pass",
+     "def probe(g):\n    try:\n        os.killpg(g, 0)\n    except (ProcessLookupError, PermissionError):\n"
+     "        pass\n    return True", {"probe": "alive"}),
+    ("a pass handler whose try ends an if body that falls through to a True",
+     "def probe(g, ok):\n    if ok:\n        try:\n            os.killpg(g, 0)\n"
+     "        except PermissionError:\n            pass\n    return True", {"probe": "alive"}),
+    ("a suppress of the refusal that falls through to a True",
+     "def probe(g):\n    with contextlib.suppress(ProcessLookupError, PermissionError):\n        os.killpg(g, 0)\n"
+     "    return True", {"probe": "alive"}),
+    ("a pass handler that falls through to a False",
+     "def probe(g):\n    try:\n        os.killpg(g, 0)\n    except PermissionError:\n        pass\n"
+     "    return False", {"probe": "gone"}),
+    ("a pass handler followed by more work",
+     "def end(child, g):\n    try:\n        os.killpg(g, 9)\n    except PermissionError:\n        pass\n"
+     "    child.wait()\n    return True", {"end": "gone"}),
+    ("a pass handler that falls through to a computed answer",
+     "def probe(g):\n    try:\n        os.killpg(g, 0)\n    except PermissionError:\n        pass\n"
+     "    return g > 0", {"probe": "unrecognized"}),
     ("a handler that only logs",
      "def end(g):\n    try:\n        os.killpg(g, 9)\n    except PermissionError:\n        print(g)",
      {"end": "unrecognized"}),
@@ -199,6 +251,59 @@ class KillpgSitesTest(unittest.TestCase):
             run.child, run.grouped = mock.Mock(pid=4242), True
             run.handle(signal.SIGTERM, None)
         self.assertEqual(run.received, signal.SIGTERM)
+
+    def test_a_short_bound_whose_group_refuses_both_signals_ends_the_leader_and_returns(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        refused = mock.Mock(side_effect=REFUSED)
+        run, result = verify_slot._Run(), []
+        worker = threading.Thread(target=lambda: result.append(verify_slot._wait_bounded(child, 1, run)),
+                                  daemon=True)
+        try:
+            with mock.patch.object(verify_slot.os, "killpg", refused), \
+                    mock.patch.object(verify_slot, "SHORT_GRACE_SECONDS", 0.5), \
+                    mock.patch.object(verify_slot, "_say"):
+                worker.start()
+                worker.join(15)
+            stuck, left_running = worker.is_alive(), child.poll() is None
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+            worker.join(5)
+        self.assertFalse(stuck)
+        self.assertFalse(left_running)
+        self.assertEqual((result, run.bound_ended), ([verify_slot.BOUND_EXIT], 1))
+        self.assertIn(signal.SIGTERM, [call.args[1] for call in refused.call_args_list])
+        self.assertIn(signal.SIGKILL, [call.args[1] for call in refused.call_args_list])
+
+    def test_a_cancelled_forge_call_whose_group_refuses_the_kill_lets_go_of_a_pipe_a_survivor_holds(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            release, ready = Path(scratch, "release"), Path(scratch, "ready")
+            hold = (f"import os,time\nend=time.monotonic()+30\n"
+                    f"while not os.path.exists({str(release)!r}) and time.monotonic()<end: time.sleep(0.05)\n")
+            leader = (f"import subprocess,sys\nHOLD={hold!r}\nsubprocess.Popen([sys.executable,'-c',HOLD])\n"
+                      f"open({str(ready)!r},'w').close()\nexec(HOLD)\n")
+            outcome: list[BaseException | None] = []
+
+            def call() -> None:
+                try:
+                    forge_api._run_cancellable([sys.executable, "-c", leader], 60, dict(os.environ), ready.exists)
+                    outcome.append(None)
+                except BaseException as error:  # noqa: BLE001 - the thread hands the error to the test
+                    outcome.append(error)
+
+            worker = threading.Thread(target=call, daemon=True)
+            try:
+                with mock.patch.object(forge_api.os, "killpg", side_effect=REFUSED), \
+                        mock.patch.object(forge_api, "REAP_SECONDS", 0.5):
+                    worker.start()
+                    worker.join(15)
+                stuck = worker.is_alive()
+            finally:
+                release.touch()
+                worker.join(15)
+        self.assertFalse(stuck)
+        self.assertEqual([getattr(error, "code", error) for error in outcome], ["cancelled"])
 
     def test_a_verify_exec_timeout_whose_group_refuses_the_kill_still_reports_the_timeout(self):
         process = mock.Mock(pid=4242)

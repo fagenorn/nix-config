@@ -15,7 +15,8 @@ passed: ...")` without starting `gh`. The innermost block wins and leaving it re
 Cancellation (issue 1110): `run_gh` and `gh_json` take an optional `cancelled` test. With one, the
 call runs `gh` in its own process group and asks the test every `CANCEL_POLL_SECONDS`; once it is true
 the group is killed and the call raises `ForgeError("cancelled")`, so a caller closing does not wait
-out the transport timeout. Without one a call is a plain `subprocess.run`.
+out the transport timeout; the wait for the killed process and its output is bounded by `REAP_SECONDS`
+a step, so a group that refused the kill cannot hold the call. Without one a call is a plain `subprocess.run`.
 
 The module reads no host clock: "now" is the server's `Date` header (D5). The one exception is the
 `clock` a caller hands to `deadline`, which is the only clock the module ever reads.
@@ -47,6 +48,7 @@ ADDRESS_EXHAUSTION = re.compile(
     r"\bconnect:?\s+(?:(?:can'?t|cannot|unable to) assign requested address|EADDRNOTAVAIL)\b", re.IGNORECASE)
 TIMEOUT = 30
 CANCEL_POLL_SECONDS = 0.2
+REAP_SECONDS = 2.0  # the most a cancelled call waits, per step, for its killed process and its pipes
 DETAIL_LIMIT = 240
 _DEADLINE: contextvars.ContextVar[tuple[float, Callable[[], float]] | None] = contextvars.ContextVar(
     "forge_api_deadline", default=None)
@@ -91,6 +93,21 @@ class ForgeError(Exception):
         self.exhausted = bool(exhausted)
 
 
+def _drain(process: subprocess.Popen) -> None:
+    """Collect the output of `process` once its group was signalled, waiting at most `REAP_SECONDS` a step.
+    A group that refused the kill may still hold the leader, so the leader is killed itself; a survivor that
+    keeps a pipe open is let go of rather than waited for."""
+    try:
+        process.communicate(timeout=REAP_SECONDS)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    with contextlib.suppress(OSError):
+        process.kill()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.communicate(timeout=REAP_SECONDS)
+
+
 def _run_cancellable(command: list[str], timeout: float, env: dict[str, str],
                      cancelled: Callable[[], bool]) -> subprocess.CompletedProcess:
     """`subprocess.run` for `command` in its own group, ended whole by `cancelled()` or `timeout`."""
@@ -103,7 +120,7 @@ def _run_cancellable(command: list[str], timeout: float, env: dict[str, str],
             if cancelled() or left <= 0:
                 with contextlib.suppress(ProcessLookupError, PermissionError):  # gone, or only zombies left (macOS)
                     os.killpg(process.pid, signal.SIGKILL)
-                process.communicate()
+                _drain(process)
                 if cancelled():
                     raise ForgeError("cancelled")
                 raise subprocess.TimeoutExpired(command, timeout)

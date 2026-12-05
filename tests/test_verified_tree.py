@@ -23,6 +23,7 @@ from unittest import mock
 
 from agent_tools.delivery import touched_tests
 from agent_tools.verification import suite_record, verified_tree
+from .process_liveness import process_alive
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = REPO_ROOT / "home/common/agent-skills/platform-manifest.json"
@@ -972,6 +973,49 @@ class RunTest(RunCase):
         self.assertGreaterEqual(len(calls), 2)
         for attempt in range(0, len(calls), 2):
             self.assertEqual(calls[attempt].args[0], calls[attempt + 1].args[0])
+
+    def test_a_timed_out_command_whose_group_and_leader_both_refuse_every_signal_still_returns_the_timeout(self):
+        release = self.scratch / "release"
+        hold = ("import os,signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);end=time.monotonic()+30\n"
+                f"while not os.path.exists({str(release)!r}) and time.monotonic()<end: time.sleep(0.05)")
+        self.declare({"lint": hold, "test": ""})
+
+        class Refusing(subprocess.Popen):
+            def kill(self):
+                raise PermissionError(1, "Operation not permitted")
+
+        refused = mock.Mock(side_effect=PermissionError(1, "Operation not permitted"))
+        with mock.patch.object(verified_tree.os, "killpg", refused), \
+                mock.patch.object(verified_tree.subprocess, "Popen", Refusing):
+            try:
+                answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+            finally:
+                release.touch()
+        lint, _ = answer["results"]
+        self.assertEqual((answer["verdict"], lint["status"], lint["bound_seconds"]), ("failed", "fail", 1))
+        self.assertTrue(lint["summary"].splitlines()[0].startswith("timed out after "))
+        self.assertLess(seconds, 20)
+
+    def test_a_timed_out_command_whose_group_refuses_both_signals_is_ended_before_another_check_starts(self):
+        pids, overlap, release = self.scratch / "pids", self.scratch / "overlap", self.scratch / "release"
+        watch = (f"import time\npids,overlap,release={str(pids)!r},{str(overlap)!r},{str(release)!r}\n"
+                 "for line in (open(pids).read().split() if os.path.exists(pids) else []):\n"
+                 "    try:\n        os.kill(int(line),0)\n        open(overlap,'w').close()\n"
+                 "    except ProcessLookupError:\n        pass\n"
+                 "open(pids,'a').write(str(os.getpid())+chr(10))\n"
+                 "end=time.monotonic()+30\n"
+                 "while not os.path.exists(release) and time.monotonic()<end: time.sleep(0.05)")
+        self.declare({"lint": watch, "test": ""})
+        refused = mock.Mock(side_effect=PermissionError(1, "Operation not permitted"))
+        with mock.patch.object(verified_tree.os, "killpg", refused):
+            try:
+                answer, _ = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+                survivors = [pid for pid in pids.read_text().split() if process_alive(int(pid))]
+            finally:
+                release.touch()
+        self.assertEqual(answer["results"][0]["status"], "fail")
+        self.assertEqual(survivors, [])
+        self.assertFalse(overlap.exists())
 
     def test_a_descendant_holding_the_output_does_not_turn_a_passing_command_into_a_timeout(self):
         leave = "import subprocess;subprocess.Popen(['sleep','30']);sys.exit(0)"

@@ -99,7 +99,8 @@ then SIGKILL to it after `TERMINATE_GRACE_SECONDS`, so a command that ignores SI
 descendants cannot outlive it; output is captured in a file, never a pipe, so a descendant
 that outlives the command and keeps its stdout open delays nothing; a group that refuses the signal,
 as macOS does one holding only zombies, is gone and not an error, and one that refuses both signals is
-followed by a kill of the leader and a wait of at most `TERMINATE_GRACE_SECONDS` each, never a wait without end);
+followed by a SIGTERM and then a SIGKILL of `verify-slot` itself (so it ends its command first), each with a wait of
+at most `TERMINATE_GRACE_SECONDS` and a refusal of either as well not an error, never a wait without end);
 a short command `verify-slot` ended at its own bound (its exit 124 with `bound_seconds` in its report, which
 a command's own exit 124 does not carry) is the same `fail` with that bound and the slot's hold as `elapsed_seconds`;
 any other exit is the command's own (0 `pass`, else `fail` whose summary is the last
@@ -674,6 +675,15 @@ def _signal_group(child: subprocess.Popen, number: int) -> None:
         pass
 
 
+def _ended(child: subprocess.Popen) -> bool:
+    """Whether `child` has exited, waiting at most `TERMINATE_GRACE_SECONDS` for it."""
+    try:
+        child.wait(timeout=TERMINATE_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
 def _number(value: object) -> bool:
     """A finite non-negative number, not a bool."""
     return (isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -741,14 +751,16 @@ def _slotted(argv: Sequence[str], cwd: str, report: Path, selection: Path,
             except subprocess.TimeoutExpired:
                 pass
             _signal_group(child, signal.SIGKILL)  # whatever still holds the group, verify-slot included
-            try:
-                child.wait(timeout=TERMINATE_GRACE_SECONDS)
-            except subprocess.TimeoutExpired:  # the group refused both signals; end the leader itself
-                child.kill()
-                try:
-                    child.wait(timeout=TERMINATE_GRACE_SECONDS)
-                except subprocess.TimeoutExpired:
-                    pass  # nothing more can be signalled; the timeout is still the verdict
+            if not _ended(child):
+                # The group refused both signals. The leader is asked first, so verify-slot ends its command
+                # and gives the slot back after it; only then is the leader itself killed.
+                for send in (child.terminate, child.kill):
+                    try:
+                        send()
+                    except OSError:
+                        pass  # refused as well; nothing more can be signalled
+                    if _ended(child):
+                        break
             code = None
         captured.seek(0)
         return code, os.fsdecode(captured.read())
