@@ -634,3 +634,52 @@ class GoalPictureBoxTest(unittest.TestCase):
         self.assertEqual(body["pictures"], [b64(pics.WIDE)])
         self.assertEqual(previews(sent), [])
         self.assertIn("blob:console/2", sent["object_urls"]["revoked"])
+
+    HELD = {**JPEG, "held": True}
+    OPENED = [START, {"frame": GOAL_FRAME}, {"key": "g"}, {"input": {"cls": "goal-text", "value": "make it resumable"}}]
+
+    def test_send_waits_for_a_picture_still_converting_and_pictures_keep_the_order_added(self):
+        (waiting, sent) = render([
+            *self.OPENED,
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"paste": {"cls": "goal-text", "files": [self.PNG]}},
+            {"click": "goal-send"}, {"snapshot": True},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual(goals(waiting), [])
+        (post,) = goals(sent)
+        self.assertEqual(json.loads(post["body"])["pictures"], [b64(pics.WIDE), b64(pics.PIXEL)])
+        self.assertEqual(goal_named(sent, "goal-picture"), [])
+        (text,) = goal_named(sent, "goal-text")
+        self.assertEqual(text["value"], "")
+
+    def test_pictures_dropped_while_one_converts_never_pass_eight(self):
+        (snap,) = render([
+            *self.OPENED,
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"drop": {"cls": "goal-box", "files": [self.PNG] * 8}},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual([n["src"] for n in goal_named(snap, "goal-picture-img")],
+                         [f"blob:console/{i}" for i in range(1, 9)])
+        self.assertEqual(goal_fail(snap), ["A goal has at most 8 pictures"])
+
+    def test_make_it_a_goal_drops_the_draft_pictures_even_those_still_converting(self):
+        (snap,) = render([
+            START, {"frame": GOAL_ASK_FRAME}, {"key": "g"},
+            {"paste": {"cls": "goal-text", "files": [self.PNG]}},
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"click": "thread-open"}, {"click": "ask-goal"},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual(goal_named(snap, "goal-picture"), [])
+        self.assertEqual(snap["object_urls"]["revoked"], ["blob:console/1"])
+        self.assertEqual(len(snap["object_urls"]["made"]), 1)
+
+    def test_an_image_dropped_on_the_closed_goal_field_opens_the_box_with_its_preview(self):
+        (snap,) = render([
+            START, {"frame": GOAL_FRAME},
+            {"drop": {"cls": "goal-in", "files": [self.PNG]}}, {"snapshot": True},
+        ])
+        self.assertIs(box_open(snap), True)
+        self.assertEqual(len(goal_named(snap, "goal-picture")), 1)

@@ -5992,7 +5992,7 @@ function goalChars(text) {
   return Array.from(text.replace(GOAL_SPACE, "")).length;
 }
 // `pictures` are the goal's pictures as PNG blobs with their object URLs, kept across closing the box (#2245); `note` is the reason a picture was refused.
-const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0, pictures: [], note: "" };
+const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0, pictures: [], note: "", queue: Promise.resolve(), gen: 0 };
 const MAX_GOAL_PICTURES = 8;
 const MAX_GOAL_PICTURE_BYTES = 2 * 1024 * 1024;
 let goalUi = null;
@@ -6085,10 +6085,13 @@ async function pngOf(file) {
   if (typeof bitmap.close === "function") bitmap.close();
   return await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
 }
-async function addGoalPictures(files) {
-  const images = Array.from(files).filter((file) => typeof file.type === "string" && file.type.startsWith("image/"));
+// Pictures are converted one batch after another in the order they were added, so overlapping drops keep their order
+// and the limit of eight is checked as each picture lands; Send waits for draft.queue. A batch begun before the draft
+// was replaced (draft.gen) adds nothing.
+async function convertGoalPictures(images, gen) {
   let note = "";
   for (const file of images) {
+    if (gen !== draft.gen) return;
     if (draft.pictures.length >= MAX_GOAL_PICTURES) {
       note = "A goal has at most " + MAX_GOAL_PICTURES + " pictures";
       break;
@@ -6099,6 +6102,7 @@ async function addGoalPictures(files) {
     } catch (error) {
       console.error(error);
     }
+    if (gen !== draft.gen) return;
     if (png === null || png === undefined) {
       note = "That picture could not be read";
       continue;
@@ -6116,6 +6120,14 @@ async function addGoalPictures(files) {
     showGoalReason();
   }
 }
+function addGoalPictures(files) {
+  const images = imageFiles(files);
+  if (images.length === 0) return draft.queue;
+  if (!draft.open) openGoal();
+  const gen = draft.gen;
+  draft.queue = draft.queue.then(() => convertGoalPictures(images, gen)).catch((error) => console.error(error));
+  return draft.queue;
+}
 // The base64 of a blob's bytes, as a goal's `pictures` member carries it.
 async function base64Of(blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -6131,20 +6143,23 @@ function closeGoal() {
 async function sendGoal() {
   if (draft.phase === "sending") return;
   if (goalChars(draft.text) > MAX_GOAL) return;
-  const project = chosenProject();
   draft.reason = "";
-  if (project === null) draft.reason = "choose a project";
+  if (chosenProject() === null) draft.reason = "choose a project";
   if (draft.reason !== "") {
     showGoalReason();
     return;
   }
   draft.phase = "sending";
-  const sentRev = draft.rev;
   showGoalReason();
   if (goalUi !== null) goalUi.send.disabled = true;
   if (goalUi !== null) markBusy(goalUi.send, true);
+  // A picture still converting is part of what the owner sent, so what is sent is read once it has landed.
+  await draft.queue;
+  const project = chosenProject();
+  const sentRev = draft.rev;
   let reason = null;
   try {
+    if (project === null) throw new Error("choose a project");
     const sending = { project_id: project, goal: draft.text };
     if (draft.pictures.length > 0) sending.pictures = await Promise.all(draft.pictures.map((picture) => base64Of(picture.blob)));
     const response = await fetch("/api/goal", {
@@ -6157,7 +6172,7 @@ async function sendGoal() {
     }
   } catch (error) {
     console.error(error);
-    reason = "the console did not answer";
+    reason = project === null ? "choose a project" : "the console did not answer";
   }
   draft.phase = "idle";
   if (goalUi !== null) goalUi.send.disabled = false;
@@ -6800,6 +6815,8 @@ function openGoalFor(projectId) {
 }
 function goalFromAnswer(projectId, question) {
   const text = question.question + "\n\n" + question.answer;
+  draft.gen += 1;
+  dropGoalPictures();
   draft.text = text;
   goalText.value = text;
   growGoal();
