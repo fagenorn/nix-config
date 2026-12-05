@@ -48,8 +48,8 @@ a run recorded without it has no worktree to scan for strays, `engine_strays`). 
 appended just before the root run's next `stop_reached` or `run_done`. `process_stopped` (`engine_shell`) records that the
 tree of a step's process was ended (`engine_stop.end_tree`): the `step` and `visit`, the `cause` (`request`, `bound`,
 `signal`, `exit` or `stray`, one of `STOP_CAUSES`) and `ended`, the list of pids ended. It is appended once the tree is
-ended and before the visit's `stop_reached` or stored result, is append-only and nothing folds from it; a ledger
-written before it has none. `procedure_migrated`
+ended and before the visit's `stop_reached` or stored result, is append-only and nothing folds from it, and a
+resume decision reads past it (`last_decisive`); a ledger written before it has none. `procedure_migrated`
 (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no
 longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run
 re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at
@@ -117,6 +117,13 @@ OPTIONAL_RUN_MEMBERS = ("tracker", PARENT_MEMBER, STARTER_MEMBER)
 TOKEN_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 TOKEN_COUNTS = frozenset(("input", "cache_write", "cache_read", "output"))
 STOP_CAUSES = ("request", "bound", "signal", "exit", "stray")
+# Events that record housekeeping, never a step's progress: a resume decision reads past them (`last_decisive`).
+NOT_DECISIVE = frozenset(("procedure_migrated", "procedure_reentered", "process_stopped"))
+
+
+def last_decisive(events: Sequence[Mapping]) -> Mapping | None:
+    """The last of `events` that is not in `NOT_DECISIVE`, or None."""
+    return next((e for e in reversed(events) if e["event"] not in NOT_DECISIVE), None)
 
 # The members of each event type besides `event` and `at`.
 EVENT_MEMBERS: Mapping[str, frozenset[str]] = {

@@ -711,7 +711,7 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     action = engine_core.replay(procedure, inputs, events).action
     if isinstance(action, engine_core.Done):
         return
-    if isinstance(action, engine_core.Stop) and [e["event"] for e in ledger if e["event"] not in ("procedure_migrated", "procedure_reentered")][-1:] != ["stop_reached"]:
+    if isinstance(action, engine_core.Stop) and (engine_ledger.last_decisive(ledger) or {}).get("event") != "stop_reached":
         return  # the owner never saw this stop: the walk reports it before anything is re-entered
     point = engine_core.reentry(procedure, inputs, events, read_head(table.root))
 
@@ -1023,7 +1023,7 @@ def request_stop(run_dir: Path) -> dict | None:
         if holder is None:
             return None
         events = engine_ledger.replay(run_dir / "events.jsonl")
-        last = events[-1] if events else {}
+        last = engine_ledger.last_decisive(events) or {}
         if last.get("event") == "run_done" or (
                 last.get("event") == "stop_reached" and last["stop"] != procedure_terms.ENGINE_UPDATED):
             return None

@@ -530,6 +530,24 @@ class ResumeTest(unittest.TestCase):
         self.assertIn(repr("git log | head"), retry)
         self.assertEqual(self.entered(run), [1])
 
+    def test_a_run_killed_after_the_reask_process_started_whose_tree_end_was_recorded_sends_the_saved_reask(self):
+        log = install_answers(self.project, [self.denying("git log | head"), self.normal(), self.normal()])
+        procedures = one_step(self.project)
+        first = self.project.deliver(procedures)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        (run,) = self.project.runs()
+        retry = (run / "sessions/draft.1.denied.prompt.md").read_text()
+        self.cut(run, "process_started", nth=2,
+                 drop=("results/draft.1.json", "sessions/draft.1.denied.json"))
+        pid = self.project.events(run)[-1]["pid"]
+        engine_ledger.append_event(run, {"event": "process_stopped", "at": "2026-11-29T00:00:00Z", "step": "draft",
+                                         "visit": 1, "cause": "signal", "ended": [pid]})
+        done = self.project.deliver(procedures)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        records = self.records(log)
+        self.assertEqual(len(records), 3)
+        self.assertEqual(records[2]["stdin"], retry)
+
     def test_a_run_killed_after_the_second_denial_was_saved_and_before_its_stop_was_recorded_stops_naming_both(self):
         log = install_answers(self.project, [
             self.denying("git log | head"), self.denying("rm x", "toolu_02"), self.normal()])

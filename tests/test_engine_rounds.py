@@ -126,6 +126,39 @@ class RoundTest(unittest.TestCase):
         self.assertEqual((events[once[0] + 1]["event"], events[once[0] + 1]["step"]), ("run_continued", "fix"))
         self.assertEqual(len(of_kind(events, "review_round")), 2)
 
+    def test_a_round_recorded_before_a_kill_and_a_stray_sweep_is_recorded_once(self):
+        project = EngineProject(self)
+        procedures = arrange(project, fix=[OK, {**OK, "sleep": 120}, OK])
+        self.assertEqual(check(project, procedures).returncode, 0)
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        process = subprocess.Popen(argv, start_new_session=True, **options)
+        try:
+            deadline = time.monotonic() + 60
+            while len(project.argvs("fix-seq")) < 2:
+                self.assertLess(time.monotonic(), deadline, "the second fix never started")
+                time.sleep(0.05)
+        finally:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+        (run,) = project.runs()
+        lines = (run / "events.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
+        first = next(i for i, line in enumerate(lines) if json.loads(line)["event"] == "review_round")
+        (run / "events.jsonl").write_text("".join(lines[:first + 1]), encoding="utf-8")
+        launched = [e for e in project.events(run) if e["event"] == "process_started"][-1]
+        engine_ledger.append_event(run, {"event": "process_stopped", "at": "2026-11-29T00:00:00Z",
+                                         "step": launched["step"], "visit": launched["visit"], "cause": "stray",
+                                         "ended": [4242]})
+        done = project.deliver(procedures)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        events = project.events(run)
+        once = [i for i, e in enumerate(events) if e["event"] == "review_round" and e["findings"] == [F1]]
+        self.assertEqual(len(once), 1)
+        after = [e for e in events[once[0] + 1:] if e["event"] != "process_stopped"][0]
+        self.assertEqual((after["event"], after["step"]), ("run_continued", "fix"))
+        self.assertEqual(len(of_kind(events, "review_round")), 2)
+
     def test_a_round_member_holding_non_objects_records_only_its_objects_and_never_faults(self):
         project = EngineProject(self)
         loose = {"stdout": json.dumps({"verdict": "ok", "decision": "revise", "findings": ["a gap", 3, F1]}),
@@ -199,6 +232,17 @@ def answer_steps(reads: bool = True, stop: str = "direct-review", fix: str = "fi
 
 def answer_stops(*names: str, need: str = "owner-decision") -> dict:
     return {name: {"need": need, "reenter": "review"} for name in names or ("direct-review",)}
+
+
+class LastDecisiveTest(unittest.TestCase):
+    def test_last_decisive_skips_migrations_and_process_stopped(self):
+        stop = {"event": "stop_reached"}
+        self.assertIs(engine_ledger.last_decisive(
+            [stop, {"event": "process_stopped"}, {"event": "procedure_migrated"}]), stop)
+        self.assertIs(engine_ledger.last_decisive(
+            [{"event": "procedure_reentered"}, stop, {"event": "procedure_reentered"}]), stop)
+        self.assertIsNone(engine_ledger.last_decisive([{"event": "process_stopped"}]))
+        self.assertIsNone(engine_ledger.last_decisive([]))
 
 
 class AnswerTest(unittest.TestCase):
@@ -318,6 +362,21 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(json.loads(done.stdout)["end"], "done")
         self.assertEqual(self.fix_answers(project), [[{"stop": "direct-review", "text": "A", "named": []}]])
+
+    def test_an_answer_to_a_stop_a_stray_sweep_followed_is_recorded_and_given_to_the_next_step(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project)
+        run = self.stopped(project, procedures)
+        last = [e for e in project.events(run) if e["event"] == "process_started"][-1]
+        engine_ledger.append_event(run, {"event": "process_stopped", "at": "2026-11-29T00:00:00Z",
+                                         "step": last["step"], "visit": last["visit"], "cause": "stray",
+                                         "ended": [4242]})
+
+        done = self.answered(project, procedures, self.write(project, ANSWER))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        self.assertEqual(self.fix_answers(project), [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
 
     def test_an_answer_to_a_stop_a_migration_followed_is_recorded_and_given_to_the_next_step(self):
         project = EngineProject(self)
