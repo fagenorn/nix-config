@@ -102,19 +102,109 @@ public sealed class ClaimHostTests
 
         Assert.Equal("/w/topic", report.Worktree);
         Assert.Equal(["a.txt", "new.txt", "b.txt"], report.Uncommitted);
-        Assert.Equal(3, calls.Count);
+        Assert.Equal(
+            [
+                "git --no-optional-locks remote get-url origin",
+                "git --no-optional-locks worktree list --porcelain -z",
+                "git --no-optional-locks -C /w/topic status --porcelain -z --untracked-files=all",
+            ],
+            calls);
     }
 
     [Theory]
+    [InlineData(null)]
     [InlineData("https://gitlab.com/octo/widgets.git")]
     [InlineData("https://github.com.evil.example/octo/widgets")]
     [InlineData("git@github.com:other/repo.git")]
-    public void AnotherRepositoryOrHostNamesNoWorktree(string origin)
+    [InlineData("git@example.com:octo/widgets.git")]
+    public void AnotherRepositoryOrHostNamesNoWorktree(string? origin)
     {
-        var report = Host((_, arguments) => arguments.Contains("get-url") ? origin : throw new InvalidOperationException("no further git command")).WorktreeReport("octo/widgets", "topic");
+        var calls = new List<string>();
+        string? Run(string program, IReadOnlyList<string> arguments)
+        {
+            calls.Add(string.Join(" ", arguments));
+            return arguments.Contains("get-url") ? origin : throw new InvalidOperationException("no further git command");
+        }
+
+        var report = Host(Run).WorktreeReport("octo/widgets", "topic");
 
         Assert.Equal(new WorktreeReport(null, null).Worktree, report.Worktree);
         Assert.Null(report.Uncommitted);
+        Assert.Equal(["--no-optional-locks remote get-url origin"], calls);
+    }
+
+    [Theory]
+    [InlineData("prunable")]
+    [InlineData("prunable gitdir file points to non-existent location")]
+    public void APrunableRegistrationIsNeverRead(string prunable)
+    {
+        var calls = new List<string>();
+        string? Run(string program, IReadOnlyList<string> arguments)
+        {
+            calls.Add(string.Join(" ", arguments));
+            return arguments switch
+            {
+                [_, "remote", ..] => "https://github.com/octo/widgets\n",
+                [_, "worktree", ..] => $"worktree /w/topic\0branch refs/heads/topic\0{prunable}\0\0",
+                _ => throw new InvalidOperationException("a prunable registration is never read"),
+            };
+        }
+
+        var report = Host(Run).WorktreeReport("octo/widgets", "topic");
+
+        Assert.Equal(new WorktreeReport(null, null), report);
+        Assert.Equal(["--no-optional-locks remote get-url origin", "--no-optional-locks worktree list --porcelain -z"], calls);
+    }
+
+    [Theory]
+    [InlineData(null, null, null, false)] // no listing
+    [InlineData("worktree /w/main\0branch refs/heads/main\0\0", null, null, false)] // the branch is unlisted
+    [InlineData("worktree /w/topic\0branch refs/heads/topic\0\0", "X\0", "/w/topic", false)] // a malformed status entry
+    [InlineData("worktree /w/topic\0branch refs/heads/topic\0\0", "", "/w/topic", true)] // a clean status
+    public void AReportItCannotReadIsNull(string? listing, string? status, string? worktree, bool hasPaths)
+    {
+        string? Run(string program, IReadOnlyList<string> arguments) => arguments switch
+        {
+            [_, "remote", ..] => "https://github.com/octo/widgets\n",
+            [_, "worktree", ..] => listing,
+            [_, "-C", "/w/topic", "status", ..] => status,
+            _ => null,
+        };
+
+        var report = Host(Run).WorktreeReport("octo/widgets", "topic");
+
+        Assert.Equal(worktree, report.Worktree);
+        if (hasPaths)
+        {
+            Assert.Equal([], report.Uncommitted);
+        }
+        else
+        {
+            Assert.Null(report.Uncommitted);
+        }
+    }
+
+    [Fact]
+    public void PathsHoldingANewlineSurvive()
+    {
+        var calls = new List<string>();
+        string? Run(string program, IReadOnlyList<string> arguments)
+        {
+            calls.Add(string.Join(" ", arguments));
+            return arguments switch
+            {
+                [_, "remote", ..] => "https://github.com/octo/widgets\n",
+                [_, "worktree", ..] => "worktree /srv/re\npo\0branch refs/heads/topic\0\0",
+                [_, "-C", ..] => "?? caf\\xe9.txt\0 M a\nb.txt\0",
+                _ => null,
+            };
+        }
+
+        var report = Host(Run).WorktreeReport("octo/widgets", "topic");
+
+        Assert.Equal("/srv/re\npo", report.Worktree);
+        Assert.Equal(["caf\\xe9.txt", "a\nb.txt"], report.Uncommitted);
+        Assert.Equal("--no-optional-locks -C /srv/re\npo status --porcelain -z --untracked-files=all", calls[^1]);
     }
 
     [Fact]
