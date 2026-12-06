@@ -236,10 +236,12 @@ def graphql(query: str, variables: Mapping[str, str]) -> Any:
                   *(arg for key, value in variables.items() for arg in ("-f", f"{key}={value}"))])
 
 
-def create_issue(slug: str, title: str, body: str, labels: Sequence[str] = ()) -> int:
-    """Create an issue; its number."""
+def create_issue(slug: str, title: str, body: str, labels: Sequence[str] = (), milestone: int | None = None) -> int:
+    """Create an issue, under the milestone numbered `milestone` when given (its argv then ends `-F milestone=<n>`);
+    its number."""
     created = gh_json(["api", "-X", "POST", f"repos/{slug}/issues", "-f", f"title={title}",
-                     "-f", f"body={body}", *(arg for name in labels for arg in ("-f", f"labels[]={name}"))])
+                     "-f", f"body={body}", *(arg for name in labels for arg in ("-f", f"labels[]={name}")),
+                     *(() if milestone is None else ("-F", f"milestone={milestone}"))])
     number = created.get("number") if isinstance(created, dict) else None
     if isinstance(number, bool) or not isinstance(number, int):
         raise ForgeError("payload_invalid", "created issue has no number")
