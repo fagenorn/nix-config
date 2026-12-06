@@ -21,6 +21,7 @@ from agent_tools.system.forge_api import ForgeError
 from agent_tools.verification import verify_answer, verify_issues
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .console_test_support import JPEG, PIXEL, WIDE
+from .test_forge_owner_action import SENTENCES
 
 SLUG, PROJECT = "octo/widgets", "widgets"
 HOLDER = "h1/b1"
@@ -39,11 +40,11 @@ def decision_body(questions=QUESTIONS, ticks=(), reason="decision", rec=None):
     for qi, q in enumerate(questions):
         lines += ["", f"**Q{qi + 1}.** {q['question']}"]
         lines += [f"- [{'x' if (qi, oi) in ticks else ' '}] {o}" for oi, o in enumerate(q["options"])]
-    return fm.render(foa.KIND, fields, foa.SENTENCES["decision"], "\n".join(lines))
+    return fm.render(foa.KIND, fields, SENTENCES["decision"], "\n".join(lines))
 
 
 def bullet_body(reason, items):
-    return fm.render(foa.KIND, {"issue": "7", "reason": reason, "holder": HOLDER}, foa.SENTENCES[reason],
+    return fm.render(foa.KIND, {"issue": "7", "reason": reason, "holder": HOLDER}, SENTENCES[reason],
                      "\n".join(f"- {i}" for i in items))
 
 
@@ -130,7 +131,7 @@ def graphql_read(*pages, **kwargs):
 def expected(issue, comment_id, reason, **fields):
     return {"key": f"{SLUG}#{issue}/{comment_id}", "project_id": PROJECT, "repo": SLUG, "issue": issue,
             "comment_id": comment_id, "url": f"https://github.com/{SLUG}/issues/{issue}#issuecomment-{comment_id}",
-            "reason": reason, "kind": reason, "question": foa.SENTENCES.get(reason), "detail": "",
+            "reason": reason, "kind": reason, "question": SENTENCES.get(reason), "detail": "",
             "questions": [], "items": [], "answers": [], "paid": False, "confirm": "",
             "answered": False, "blocking": [], "blocked_by": [], "blocked_elsewhere": [], **fields}
 

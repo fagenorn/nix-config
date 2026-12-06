@@ -12,7 +12,6 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_markers as fm
-from agent_tools.claims import forge_owner_action
 from agent_tools.console import inbox
 from agent_tools.hosts import omlx_restart_card
 from agent_tools.system import forge_api, siblings
@@ -90,8 +89,7 @@ class RestartCardWorld:
 class RestartCardInboxTest(unittest.TestCase):
     def test_a_day_of_deferrals_shows_one_inbox_item(self):
         forge = RestartCardWorld(self)
-        with mock.patch.object(forge_api, "run_gh", forge.forge.run_gh), \
-                mock.patch.object(forge_owner_action, "run", side_effect=AssertionError("posted in process")):
+        with mock.patch.object(forge_api, "run_gh", forge.forge.run_gh):
             self.assertTrue(omlx_restart_card.raise_card(SLUG, CARD))
             self.assertTrue(omlx_restart_card.raise_card(SLUG, CARD))
             items = inbox.read_items(PROJECT, SLUG, call=forge.graphql)

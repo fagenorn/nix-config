@@ -1,6 +1,7 @@
-"""The owner-action marker format (issue 636): sentences, tick bodies, recommendations, decision boxes and the label
+"""The owner-action marker format (issue 636): tick bodies, recommendations, decision boxes and the label
 reconcile, against the fake gh. The commands that write the markers are the .NET `forge-claim owner-action` (its
 xUnit tests and the recorded parity corpus)."""
+import ast
 import json
 import tempfile
 import unittest
@@ -24,6 +25,9 @@ OK_ENSURE = ["api", "-X", "POST", f"repos/{SLUG}/labels", "-f", "name=owner-answ
 OK_ADD = ["api", "-X", "POST", f"repos/{SLUG}/issues/{ISSUE}/labels", "-f", "labels[]=owner-answered"]
 OK_REMOVE = ["api", "-X", "DELETE", f"repos/{SLUG}/issues/{ISSUE}/labels/owner-answered"]
 REPO_ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "owner-action-prompts.json"
+# The sentence of each reason, from the fixture the .NET OwnerActionPrompt also reads: not from the module under test.
+SENTENCES = json.loads(FIXTURE.read_text("utf-8"))["sentences"]
 QUESTIONS = [{"question": "Which host runs the paid smoke test?", "options": ["Run it on host one.", "Run it on host two."]},
              {"question": "May the delivery push the scratch branch?", "options": ["Approve: push the scratch branch."]}]
 
@@ -38,7 +42,7 @@ def comment(cid, body, association="OWNER", login="octo", updated_at=T0):
 
 def marker_body(reason="decision", items=("Which flag?",), holder=ME):
     return fm.render("owner-action", {"issue": str(ISSUE), "reason": reason, "holder": holder},
-                     foa.SENTENCES[reason], "\n".join(f"- {item}" for item in items))
+                     SENTENCES[reason], "\n".join(f"- {item}" for item in items))
 
 
 def box_body(questions=QUESTIONS, ticks=(), clears=None, round_no=1, rec=None):
@@ -50,7 +54,37 @@ def box_body(questions=QUESTIONS, ticks=(), clears=None, round_no=1, rec=None):
     for qi, q in enumerate(questions):
         lines += ["", f"**Q{qi + 1}.** {q['question']}"]
         lines += [f"- [{'x' if (qi, oi) in ticks else ' '}] {o}" for oi, o in enumerate(q["options"])]
-    return fm.render("owner-action", fields, foa.SENTENCES["decision"], "\n".join(lines))
+    return fm.render("owner-action", fields, SENTENCES["decision"], "\n".join(lines))
+
+
+CALLERS = ("python/agent_tools/console/answer.py", "python/agent_tools/console/inbox.py",
+           "python/agent_tools/claims/owner_actions.py", "python/agent_tools/verification/verify_checks.py",
+           "python/agent_tools/verification/verify_owner.py", "python/agent_tools/verification/verify_run.py")
+
+
+def names_read_from_the_module(source):
+    """Every name a caller reads off `forge_owner_action`, under whichever alias it imports it as."""
+    tree = ast.parse(source)
+    aliases = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+               and n.module == "agent_tools.claims" for a in n.names if a.name == "forge_owner_action"}
+    names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+             and isinstance(n.value, ast.Name) and n.value.id in aliases}
+    names |= {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+              and n.module == "agent_tools.claims.forge_owner_action" for a in n.names}
+    return names
+
+
+class FormatHalfTest(unittest.TestCase):
+    def test_the_module_is_the_format_half_its_in_process_callers_read(self):
+        for gone in ("add_actions", "_post", "_end", "_status"):
+            with self.subTest(gone=gone):
+                self.assertFalse(hasattr(foa, gone), f"{gone} is the command half; the .NET tool owns it")
+        for path in CALLERS:
+            read = names_read_from_the_module((REPO_ROOT / path).read_text(encoding="utf-8"))
+            self.assertTrue(read, f"{path} reads nothing from forge_owner_action: the caller list is stale")
+            for name in sorted(read):
+                with self.subTest(caller=path, name=name):
+                    self.assertTrue(hasattr(foa, name), f"{path} reads forge_owner_action.{name}")
 
 
 class Base(unittest.TestCase):
@@ -82,7 +116,7 @@ class StatusTest(Base):
 
     def test_marker_sentence_is_the_second_line(self):
         marker = fm.parse(comment(30, marker_body("conflict", items=("Merge conflict in flake.lock", "second"))))
-        self.assertEqual(foa.marker_sentence(marker), foa.SENTENCES["conflict"])
+        self.assertEqual(foa.marker_sentence(marker), SENTENCES["conflict"])
         spaced = fm.parse(comment(31, fm.render("owner-action", {"issue": str(ISSUE), "reason": "conflict",
                                                                  "holder": ME}, "  Two   spaces  ")))
         self.assertEqual(foa.marker_sentence(spaced), "Two spaces")
@@ -141,7 +175,7 @@ class DecisionBoxTest(Base):
 
     def test_box_lines_before_any_question_header_are_ignored(self):
         body = fm.render("owner-action", {"issue": str(ISSUE), "reason": "decision", "holder": ME},
-                         foa.SENTENCES["decision"], "- [x] stray\n- [ ] other")
+                         SENTENCES["decision"], "- [x] stray\n- [ ] other")
         self.assertEqual(foa.read_questions(body), [])
 
 
@@ -153,7 +187,7 @@ class DecisionBoxTest(Base):
                     and p.suffix in (".py", ".js", ".md") and phrase in p.read_text(encoding="utf-8").lower()]
         self.assertEqual(hits("reply on this issue", roots), [])
         self.assertEqual(hits("say how", roots[:1]), [])
-        self.assertNotIn("say how", " ".join(foa.SENTENCES.values()))
+        self.assertNotIn("say how", " ".join(SENTENCES.values()))
 
 
 HR_REMOVE = ["api", "-X", "DELETE", f"repos/{SLUG}/issues/{ISSUE}/labels/agent%3Ahuman-required"]
@@ -244,9 +278,6 @@ class ReconcileTest(Base):
         self.assertEqual(self.world.issue()["labels"], ["owner-action"])
 
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "owner-action-prompts.json"
-
-
 def marker_of(fields, body, kind="owner-action"):
     return fm.Marker(1, kind, dict(fields), body, datetime(2026, 11, 6, tzinfo=timezone.utc))
 
@@ -260,13 +291,11 @@ class PromptFixtureTest(unittest.TestCase):
         cls.cases = json.loads(FIXTURE.read_text("utf-8"))
 
     def test_every_fixture_case_holds(self):
-        self.assertEqual(foa.SENTENCES, self.cases["sentences"])
         self.assertEqual(list(foa.TRUSTED), self.cases["trusted"])
         ids = []
         for section, check in (("render", self.check_render), ("digest", self.check_digest),
                                ("read", self.check_read), ("verify", self.check_verify),
-                               ("recommended", self.check_recommended), ("tick", self.check_tick),
-                               ("round", self.check_round)):
+                               ("recommended", self.check_recommended), ("tick", self.check_tick)):
             self.assertTrue(self.cases[section], section)
             for case in self.cases[section]:
                 ids.append(case["id"])
@@ -297,8 +326,3 @@ class PromptFixtureTest(unittest.TestCase):
                 foa.tick_body(case["body"], case["choices"])
         else:
             self.assertEqual(foa.tick_body(case["body"], case["choices"]), case["ticked"])
-
-    def check_round(self, case):
-        # the fixture lists the fields of decision markers; next_round is what `_post_decision` posts under
-        markers = [marker_of({**fields, "reason": "decision"}, "") for fields in case["markers"]]
-        self.assertEqual(foa.next_round(markers), case["next"])
