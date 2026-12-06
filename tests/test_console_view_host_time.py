@@ -139,6 +139,14 @@ class ViewHostTimeTest(unittest.TestCase):
         self.assertEqual(today["buckets"]["working-checks"], 0.5)
         self.assertEqual(today["text"], "Most waiting today: CI, 1 min outside a sprint")
 
+    def test_a_wait_crossing_utc_midnight_or_the_week_start_counts_only_the_part_inside_each_span(self):
+        # NOW is 14:00 UTC on 12 Nov: today starts 14 h back and the week 158 h back (midnight of 6 Nov), not 24 h and 168 h.
+        day, week = run_of(32), run_of(33)
+        events = {day.run: (entered(17, "building"), *checks(16, 12)), week.run: (entered(161, "building"), *checks(160, 156))}
+        host = view_of(sprints={}, runs=[day, week], events=events, records={})["host_time"]
+        self.assertEqual((host["today"]["buckets"]["working-checks"], host["week"]["buckets"]["working-checks"]),
+                         (120.0, 120.0 + 240.0), "the first wait is half inside today, the second is outside it; the second is half inside the week")
+
     def test_there_is_no_host_time_without_a_clock_or_ledgers_and_a_guests_view_has_none(self):
         self.assertIsNone(view_of(events={})["host_time"])
         self.assertIsNone(derive_view([state("p00", 1)], RECORDS, sprints=SPRINTS, engine_runs=RUNS,
