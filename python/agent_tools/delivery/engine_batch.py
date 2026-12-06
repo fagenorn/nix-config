@@ -86,7 +86,7 @@ the project admitted (its need is one the start missed, so its card carries no `
 the `intake` event (`needs`, only when any). Before the first `admitted` event it sends the one start round `engine_needs.start_round` builds through the
 `ask` seam. The default seam runs `sprint ask --round-file <tmp>` (`sibling_argv`) in the inherited environment and
 returns `(round id, None)` or `(None, why no round was sent)`: no `CONSOLE_SPRINT_ID`, or the console's refusal text,
-such as `question 1 repeats round 3 question 0, which is still open: leave it open or re-ask it with replaces`. The `needs` event records `entries` (`issue`, `text`, `credential`,
+such as `question 1 repeats round 3 question 0, which is still open: leave it open, or replace it with replaces only if the new question changes it`. The `needs` event records `entries` (`issue`, `text`, `credential`,
 `source`), the `round` id and the `error`, once; an `ask` that raises is the batch's fault. No issue waits on a need:
 admission is as before. Each entry no card was asked for (the whole list when the ask failed, the entries past the
 round's ten-question cap otherwise) is named with its `reason` as soon as the `needs` event is written, before any

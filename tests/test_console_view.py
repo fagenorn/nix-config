@@ -66,8 +66,11 @@ from agent_tools.console.sprints import (
 )
 from .test_console_sprints import (
     PARTS as PARTS_ROW,
+    QUESTION as QUESTION_ROW,
     REPORT as REPORT_ROW,
+    SECOND as SECOND_ROW,
     approved as approved_row,
+    asked as asked_row,
     at as at_row,
     ms as ms_row,
     reported as reported_row,
@@ -1942,6 +1945,19 @@ class QuestionViewTest(unittest.TestCase):
         self.assertEqual(shown["statement"]["sentence"], QUESTION_SENTENCE)
         self.assertEqual(QUESTION_SENTENCE,
                          "Choose an option with its number and press Enter, or answer in your own words.")
+
+    def test_a_replacing_question_keeps_the_first_waiting_time_through_two_replacements(self):
+        rows = [stated_row(1, "p00", A, "make the importer resumable"),
+                sent_row(2, A, 1, PARTS_ROW), approved_row(3, A, 1),
+                asked_row(4, A, [QUESTION_ROW]),
+                asked_row(5, A, [SECOND_ROW]),
+                asked_row(6, A, [{**QUESTION_ROW, "context": "now with a reason",
+                                  "replaces": {"round": 4, "index": 0}}]),
+                asked_row(7, A, [{**QUESTION_ROW, "context": "now with two reasons",
+                                  "replaces": {"round": 6, "index": 0}}])]
+        shown = derive_view([state("p00", 1)], sprints=sprint_states(rows))["inbox"]["open"]
+        self.assertEqual([(i["round"], i["waiting_since"]) for i in shown],
+                         [(7, at_row(4)), (5, at_row(5))])
 
     def test_a_question_names_the_options_that_need_words_by_index(self):
         state_ = asked(started(A))

@@ -1311,7 +1311,10 @@ class DocsTreeTest(unittest.TestCase):
         context = self.doc("docs/areas/console/CONTEXT.md")
         entry = context.split("**Question round**:", 1)[1].split("_Avoid_:", 1)[0]
         self.assertIn("A manager takes back its own open question with `sprint withdraw-question`, "
-                      "or replaces it by naming it in a new round, and the owner then sees only "
+                      "or replaces it by naming it in a new round, only when the question "
+                      "changes (its words, an option or its pictures): the replacing question "
+                      "keeps the waiting time of the question it replaces, a replacement that "
+                      "changes nothing is refused with the reason, and the owner then sees only "
                       "the new card; an answer to a question taken back is refused "
                       "(ADR-console-019).", entry)
     def test_the_notice_decision_is_recorded(self):
