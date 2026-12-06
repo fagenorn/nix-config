@@ -141,6 +141,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
@@ -313,10 +314,19 @@ def _git(root: Path, args: Sequence[str], timeout: float | None,
     """Run one read-only git child; its stdout, or None when it did not succeed."""
     env = {k: v for k, v in os.environ.items() if k not in SELECTION_VARIABLES}
     env["GIT_NO_LAZY_FETCH"] = "1"
+    argv = ["git", "-C", str(root), *args]
     try:
-        done = subprocess.run(
-            ["git", "-C", str(root), *args], capture_output=True, timeout=timeout, env=env,
-            input=stdin)
+        if stdin is None:
+            done = subprocess.run(
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, timeout=timeout, env=env)
+        else:
+            with tempfile.TemporaryFile() as source:
+                source.write(stdin)
+                source.seek(0)
+                done = subprocess.run(
+                    argv, stdin=source, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, timeout=timeout, env=env)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     return done.stdout if done.returncode == 0 else None

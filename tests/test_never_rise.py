@@ -19,6 +19,8 @@ import random
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -647,6 +649,69 @@ class SnapshotFilesTest(unittest.TestCase):
                         with self.assertRaises(never_rise.HistoryUnavailable):
                             never_rise.read_files(snap, ["a.py"])
             self.assertEqual(never_rise.read_files(snap, ["a.py"]), {"a.py": b"one\n"})
+
+
+def finish_within(seconds, call):
+    outcome = {}
+
+    def run():
+        try:
+            outcome["result"] = call()
+        except BaseException as error:
+            outcome["error"] = error
+
+    worker = threading.Thread(target=run, daemon=True)
+    started = time.monotonic()
+    worker.start()
+    worker.join(seconds)
+    elapsed = time.monotonic() - started
+    finished = not worker.is_alive()
+    if finished and "error" in outcome:
+        raise outcome["error"]
+    return finished, outcome.get("result"), elapsed
+
+
+class BlobReadBoundTest(unittest.TestCase):
+    def test_a_snapshot_of_six_hundred_blobs_is_read_within_ten_seconds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            for i in range(600):
+                write(root, f"blob-{i:03}.txt", f"{i}\n" + ("x" * 63 + "\n") * 64)
+            commit_all(root)
+            head = git(root, "rev-parse", "HEAD").strip()
+            finished, snapshot, elapsed = finish_within(
+                10, lambda: never_rise.read_snapshot(root, head, timeout=60))
+            self.assertTrue(finished, "read_snapshot did not finish within 10 s")
+            self.assertLess(elapsed, 10)
+            self.assertIsNotNone(snapshot)
+            self.assertEqual(len(snapshot.blobs), 600)
+            self.assertEqual(
+                snapshot.blobs["blob-000.txt"], b"0\n" + (b"x" * 63 + b"\n") * 64)
+            self.assertEqual(snapshot.blobs["blob-599.txt"][:4], b"599\n")
+
+    def test_git_reads_the_object_ids_from_a_file_and_only_stdout_is_a_pipe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "a.py", "one\n")
+            commit_all(root)
+            snap = committed_snapshot(root)
+            real = subprocess.Popen
+            calls = []
+
+            def recording(*args, **kwargs):
+                calls.append((args[0], kwargs))
+                return real(*args, **kwargs)
+
+            with mock.patch.object(never_rise.subprocess, "Popen", recording):
+                contents = never_rise.read_files(snap, ["a.py"])
+            self.assertEqual(contents, {"a.py": b"one\n"})
+            batch = [kwargs for argv, kwargs in calls if "cat-file" in argv]
+            self.assertEqual(len(batch), 1)
+            kwargs = batch[0]
+            self.assertIsNot(kwargs["stdin"], subprocess.PIPE)
+            self.assertTrue(hasattr(kwargs["stdin"], "fileno"))
+            self.assertIs(kwargs["stderr"], subprocess.DEVNULL)
+            self.assertIs(kwargs["stdout"], subprocess.PIPE)
 
 
 def numbered(count):
