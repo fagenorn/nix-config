@@ -1599,6 +1599,7 @@ class ManagerContractTest(unittest.TestCase):
         text = CONTRACT.read_text(encoding="utf-8")
         questions = " ".join(text.partition("## Questions")[2].partition("\n## ")[0].split())
         (item,) = [part for part in questions.split(" - ") if part.startswith("`what`, `why_you`, `steps` and `after`")]
+        self.assertRegex(item, r"^`what`, `why_you`, `steps` and `after`: four optional parts")
         for member, limit in (("what", sprints.MAX_WHAT_CHARS), ("why_you", sprints.MAX_WHY_YOU_CHARS),
                               ("steps", sprints.MAX_STEPS_CHARS), ("after", sprints.MAX_AFTER_CHARS)):
             with self.subTest(member=member):
