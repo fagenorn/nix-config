@@ -975,7 +975,7 @@ CREDENTIAL_ANSWER = "this card only asks whether the key is in place: pick its o
 OWNER_ONLY_SHAPE = "question {n}'s owner_only must be true when given"
 CONSEQUENTIAL_SHAPE = "question {n}'s consequential must be true when given"
 WORDS_NEEDED = "say what to change"
-REPEATS_OPEN = "question {n} repeats round {round} question {index}, which is still open: leave it open or re-ask it with replaces"
+REPEATS_OPEN = "question {n} repeats round {round} question {index}, which is still open: leave it open, or replace it with replaces only if the new question changes it"
 REPLACES_UNCHANGED = ("question {n} replaces round {round} question {index} and changes nothing: "
                       "leave that question open as it is and send only the new questions")
 UNKNOWN_QUESTION = "this question is not known"

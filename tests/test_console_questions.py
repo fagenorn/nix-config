@@ -179,6 +179,7 @@ class QuestionRouteTest(QuestionRoutes):
         got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, secret, {"questions": [Q0]}))
         self.assertEqual((got[0], got[2]), (
             409, sprints.REPEATS_OPEN.format(n=1, round=first, index=0).encode() + b"\n"))
+        self.assertIn(b"only if the new question changes it", got[2])
         status, _, body = self.ask(svc, sid, secret, {"questions": [QW]})
         self.assertEqual(status, 200, body)
         plain = json.loads(body)["round"]
@@ -465,6 +466,7 @@ class QuestionWithdrawTest(QuestionRouteTest):
                 got = self.assert_unchanged(
                     svc, lambda: post({"questions": [{**Q0, "replaces": mark}]}, **extra))
                 self.assertEqual((got[0], got[2]), (409, unchanged))
+                self.assertIn(b"leave that question open as it is", got[2])
         self.assertEqual(card(), waiting)
         picture = "a" * 64
         added = {"questions": [{**Q0, "replaces": mark,
