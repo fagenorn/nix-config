@@ -605,7 +605,8 @@ def target_text(tree: ast.Module | None, source: bytes, name: str) -> str:
     `tree` (None when it did not parse). A `Class.method` is the source of every class of `in_file_mro(tree, Class)` in
     order, each without its own test methods, then the copy of `method` that order reaches first, decorators included:
     a sibling test leaves it unchanged, while the method, an in-file parent's copy it inherits or a line of a class of the
-    order outside its test methods changes it. A `Class` is the whole source of every class of that order. A name with no
+    order outside its test methods changes it; the blank lines between a class's members are left out of its piece, so
+    adding, moving or removing a sibling test leaves it unchanged. A `Class` is the whole source of every class of that order. A name with no
     class (`""` for a whole file), a file that does not parse and a class or method the order cannot resolve give the
     digest of the whole file."""
     whole = hashlib.sha256(source).hexdigest()
@@ -622,9 +623,15 @@ def target_text(tree: ast.Module | None, source: bytes, name: str) -> str:
     lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+", text)
     classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
 
-    def segment(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, cut: Collection[ast.AST] = ()) -> str:
-        """The lines of `node` from its first decorator, without the lines of each node of `cut`."""
+    def segment(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, cut: Collection[ast.AST] = (),
+                gaps: bool = False) -> str:
+        """The lines of `node` from its first decorator, without the lines of each node of `cut` and, with `gaps`, without the
+        blank lines between its members, which a sibling test added or removed would otherwise move into or out of it."""
         skipped = {number for gone in cut for number in range(_first_line(gone), gone.end_lineno + 1)}
+        if gaps:
+            held = {number for member in node.body for number in _span(member)}
+            skipped |= {number for number, line in enumerate(lines, 1)
+                        if not line.strip() and number not in held}
         return "".join(line for number, line in enumerate(lines, 1)
                        if _first_line(node) <= number <= node.end_lineno and number not in skipped)
 
@@ -637,7 +644,7 @@ def target_text(tree: ast.Module | None, source: bytes, name: str) -> str:
                      if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef) and member.name == method), None)
         if copy is None:
             return whole
-        pieces = [segment(classes[found], own_tests(classes[found])) for found in order] + [segment(copy)]
+        pieces = [segment(classes[found], own_tests(classes[found]), True) for found in order] + [segment(copy)]
     else:
         pieces = [segment(classes[found]) for found in order]
     digest = hashlib.sha256()

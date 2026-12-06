@@ -532,6 +532,23 @@ class TargetText(unittest.TestCase):
         self.assertNotEqual(self.digest(self.PAIR, "PairTest.test_two"), self.digest(edited, "PairTest.test_two"))
         self.assertRegex(self.digest(self.PAIR, "PairTest.test_one"), r"^[0-9a-f]{64}$")
 
+    def test_a_cases_digest_ignores_a_sibling_test_added_between_or_removed_or_appended(self):
+        appended = self.PAIR + "\n    def test_three(self):\n        self.assertTrue(1 == 1)\n"
+        between = self.PAIR.replace("    def test_two", "    def test_new(self):\n        pass\n\n    def test_two")
+        removed = self.PAIR.replace("\n    def test_two(self):\n        self.assertEqual(1, 1)\n", "")
+
+        for edited in (appended, between, removed):
+            self.assertEqual(self.digest(self.PAIR, "PairTest.test_one"), self.digest(edited, "PairTest.test_one"))
+        for edited in (appended, between):
+            self.assertEqual(self.digest(self.PAIR, "PairTest.test_two"), self.digest(edited, "PairTest.test_two"))
+
+    def test_a_blank_line_inside_a_helper_method_still_changes_the_digest(self):
+        base = ("import unittest\n\n\nclass A(unittest.TestCase):\n    def helper(self):\n        x = 1\n        return x\n\n"
+                "    def test_a(self):\n        self.assertTrue(self.helper())\n")
+        edited = base.replace("x = 1\n", "x = 1\n\n")
+
+        self.assertNotEqual(self.digest(base, "A.test_a"), self.digest(edited, "A.test_a"))
+
     def test_a_case_inherited_from_an_in_file_parent_changes_digest_with_the_parent(self):
         edited = self.INHERITED.replace("self.assertEqual(1, 1)", "self.assertEqual(2, 2)")
 
