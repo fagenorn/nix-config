@@ -131,6 +131,7 @@ from agent_tools.delivery import (
     engine_batch_intake, engine_commands, engine_guard, engine_housekeeping, engine_ledger, engine_needs, engine_runs,
     engine_shell, engine_stop, issue_reads, stacked_branch)
 from agent_tools.delivery.engine_batch_intake import Blocker, IssueFacts
+from agent_tools.delivery.engine_ledger import now as _now
 from agent_tools.delivery.engine_needs import Entry
 from agent_tools.delivery.engine_runs import Refused
 from agent_tools.system import forge_api
@@ -162,10 +163,6 @@ REFUSED = re.compile(r"sprint: (?:refused \d+: )?")
 
 def batches_root() -> Path:
     return engine_housekeeping.engine_root() / BATCHES
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _compact(value: object) -> str:
