@@ -85,6 +85,31 @@ class PageComingUpTest(unittest.TestCase):
         self.assertEqual(role(chosen["active"]), "opt", "the chosen option keeps the focus through the redraw")
         self.assertEqual(answers(later), [], "Enter sent no answer: the ready card is not the one the owner chose in")
 
+    def test_an_opened_coming_up_decision_shows_no_number_key_badges(self) -> None:
+        blocked = item("owner/p00#C", questions=[{"question": "Which port?", "options": ["80", "8080"],
+                                                  "chosen": None, "recommended": None}],
+                       headline="Which port?", not_ready={"text": NOT_READY, "issues": [40]})
+        view = {**frame([ANSWERABLE]), "inbox": {"open": [ANSWERABLE], "answered": [], "coming_up": [blocked]}}
+        key = "coming:owner/p00#owner/p00#C"
+        (opened, pressed) = render([START, {"frame": view}, {"open": key}, {"snapshot": True},
+                                    {"key": "1"}, {"snapshot": True}])
+
+        def options(snap: dict, within: list) -> list:
+            return [n for root in within for n in nodes(root) if n["tag"] == "button" and has_class(n, "opt")]
+
+        def badges(buttons: list) -> list:
+            return [[c["text"] for c in b["children"] if c["tag"] == "kbd"] for b in buttons]
+
+        (fold,) = lines(opened)
+        buttons = options(opened, [fold])
+        self.assertEqual(len(buttons), 2)
+        self.assertEqual(badges(buttons), [[], []])
+        self.assertTrue(all(has_class(b, "keyless") for b in buttons))
+        ready = options(opened, [n for n in nodes(opened["inbox"]) if n["tag"] == "article" and has_class(n, "lead")])
+        self.assertEqual(badges(ready), [["1"], ["2"]])
+        (fold,) = lines(pressed)
+        self.assertEqual([b["pressed"] for b in options(pressed, [fold])], ["false", "false"])
+
     def test_a_row_that_also_waits_shows_its_dated_wait_line_and_offers_no_answer(self) -> None:
         (opened,) = render([START, {"frame": WAITS_VIEW}, {"open": KEY}, {"snapshot": True}])
         (shown,) = lines(opened)

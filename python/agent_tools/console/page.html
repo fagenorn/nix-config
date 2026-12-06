@@ -5360,7 +5360,8 @@ function readOnlyOptions(item, lead) {
   }
   return box;
 }
-function answerBox(item, state, lead) {
+// `keyless` draws the options with no number badge: a guest has no keys, and a Coming up decision is never the one the number keys answer (#1798).
+function answerBox(item, state, lead, keyless = guestDoor) {
   if (check(item)) return checkBox(item, state, lead);
   if (readOnly(item)) return readOnlyOptions(item, lead);
   const live = choosable(state);
@@ -5378,11 +5379,11 @@ function answerBox(item, state, lead) {
     if (soleOption(item)) return;
     const list = el("ul", "opts");
     q.options.forEach((option, oi) => {
-      const button = el("button", guestDoor ? "opt btn-option keyless" : "opt btn-option");
+      const button = el("button", keyless ? "opt btn-option keyless" : "opt btn-option");
       button.type = "button";
       if (!live) button.setAttribute("disabled", "");
       markBusy(button, state.phase === "sending");
-      if (!guestDoor) button.appendChild(el("kbd", "", String(oi + 1)));
+      if (!keyless) button.appendChild(el("kbd", "", String(oi + 1)));
       button.setAttribute("aria-pressed", String(state.picks[qi] === oi));
       button.appendChild(pathWords(el("span", "ot"), option === q.chosen ? "chosen: " + option : option));
       if (oi === badgeIndex(q)) button.appendChild(el("span", "rec", "Recommended"));
@@ -5526,7 +5527,7 @@ function comingLines(into, items, guest) {
     if (isOwnerCheck(item)) checkHead(fold, item);
     if (state === null) appendDetail(fold, item);
     else if (item.detail) fold.appendChild(el("pre", "detail", item.detail));
-    if (state !== null) fold.appendChild(answerBox(check(item) ? { ...item, detail: "" } : item, state, false));
+    if (state !== null) fold.appendChild(answerBox(check(item) ? { ...item, detail: "" } : item, state, false, true));
     if (!guest && item.not_ready.wait === undefined) fold.appendChild(answerLink(item));
     list.appendChild(el("li")).appendChild(fold);
   }
