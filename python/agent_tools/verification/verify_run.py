@@ -1177,8 +1177,9 @@ class _Pass:
             outcome, sentence = "expired", f"Not verified: {', '.join(rejected)} rejected."
         elif "accepted" in states:  # an issue-level disposition: the other checks keep their actual results
             accepted = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state == "accepted"))
-            passed = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state in ("pass", "hit")))
             unchecked = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state not in FINAL))
+            passed = [ac for ac in dict.fromkeys(acs) if ac not in accepted and ac not in unchecked
+                      and all(state in ("pass", "hit") for a, state in zip(acs, states) if a == ac)]
             outcome = "accepted"
             sentence = f"Accepted as it is: {', '.join(accepted)}." + (
                 f" Verified: {', '.join(passed)}." if passed else "") + (

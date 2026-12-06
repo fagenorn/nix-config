@@ -79,6 +79,19 @@ class AcceptTest(OwnerBase):
         self.assertEqual([(m.fields["check"], m.fields["state"]) for m in self.markers("verify-result")],
                          [("0", "fail"), ("0", "accepted")])
 
+    def test_a_criterion_with_an_accepted_check_is_not_listed_as_verified_beside_its_passing_check(self):
+        card = self.counting_card(check(run={"command": "check-bad"}), check(run={"command": "check-ok"}))
+        self.accept(card)
+        self.run_pass()
+        self.assertEqual(self.closed().body.split("\n")[1], "Accepted as it is: AC1.")
+
+    def test_a_criterion_with_a_check_not_run_is_not_listed_as_verified(self):
+        card = self.counting_card(check(run={"command": "check-bad"}), check(run={"command": "check-later"}),
+                                  check(ac="AC2", run={"command": "check-ok"}))
+        self.accept(card)
+        self.run_pass()
+        self.assertEqual(self.closed().body.split("\n")[1], "Accepted as it is: AC1. Verified: AC2. Not checked: AC1.")
+
     def test_the_words_reach_every_carded_check_before_the_issue_closes(self):
         first, second = check(run={"command": "check-bad"}), check(ac="AC2", run={"command": "check-bad"})
         card = self.counting_card(first, second)
