@@ -3,7 +3,7 @@
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
 [--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--online-only GLOB]... [--online-only-file PATH]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
-[--env-after-build NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
+[--env-after-build NAME=CMD]... [--dotnet-build-command CMD] [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
 `agent_tools.delivery.verification_command`). It reads no project policy: the base, the
@@ -96,6 +96,15 @@ Variable after the build: `--env-after-build NAME=CMD` gives every run NAME, set
 just before the first run; a non-zero exit is the result with no suite run, and nothing printed sets no
 variable. A NAME already in the environment is kept and its CMD does not run. The same NAME twice is a
 usage error (exit 2).
+
+.NET executable (issue 2360): `--dotnet-build-command CMD` names a build that prints the Nix store path of the
+`agent-tools-dotnet` package (`nix build --no-link --print-out-paths`, which Nix serves from the store when `dotnet/` is
+unchanged). When the selection holds a `tests/test_*_on_dotnet.py` member (`DOTNET_MEMBERS`) and `AGENT_TOOLS_DOTNET` is not
+in the environment, CMD runs from the root once the build step is over, before the first run, whether or not a build input
+changed, and every run gets `AGENT_TOOLS_DOTNET` set to `<printed path>/bin/agent-tools`, which also takes the place of an
+`--env-after-build AGENT_TOOLS_DOTNET` lookup. A value already in the environment is kept and CMD does not run, nor does it
+for a selection with no such member. A CMD that exits non-zero or prints no path is the result with no suite run, after
+`test-touched: the .NET executable build failed: <CMD> (exit <n>)` on stderr (`1` for no path).
 
 Selection file: when the environment variable `VERIFIED_TREE_SELECTION` (`SELECTION_ENV`)
 names a path, the selection is written there before anything runs, as one line of JSON with
@@ -196,6 +205,8 @@ from agent_tools.delivery.suite_runner import (
 
 
 PROJECT_REFERENCE = re.compile(r'<ProjectReference\b[^>]*?\bInclude\s*=\s*"([^"]+)"', re.IGNORECASE)
+DOTNET_MEMBERS = "tests/test_*_on_dotnet.py"
+DOTNET_VARIABLE = "AGENT_TOOLS_DOTNET"
 SELECTION_ENV = "VERIFIED_TREE_SELECTION"
 BASE_ENV = "VERIFIED_TREE_BASE"
 MEMBERS_ENV = "VERIFIED_TREE_MEMBERS"
@@ -812,6 +823,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
     parser.add_argument("--env-after-build", action="append", default=[])
+    parser.add_argument("--dotnet-build-command", default=None)
     parser.add_argument("--results", default=None)
     parser.add_argument("--dotnet-tests", action="store_true")
     parser.add_argument("--dotnet-input", action="append", default=[])
@@ -947,10 +959,20 @@ def main(argv: Sequence[str] | None = None, *,
             _say(sys.stderr, f"test-touched: {env_commands[member][0]}: {error}")
             return 2
     shared: dict[str, str] = {}
+    if (args.dotnet_build_command and DOTNET_VARIABLE not in os.environ
+            and any(fnmatch.fnmatchcase(m, DOTNET_MEMBERS) for m in selected)):
+        code, output = capture_output(shlex.split(args.dotnet_build_command), root)
+        paths = output.split()
+        if code != 0 or not paths:
+            code = code or 1
+            _say(sys.stderr, f"test-touched: the .NET executable build failed: "
+                             f"{args.dotnet_build_command} (exit {code})")
+            return code
+        shared[DOTNET_VARIABLE] = f"{paths[-1]}/bin/agent-tools"
     if selected:
         # After the build, which can create or replace what these commands read; a variable already set is kept.
         for name, commands in after_build.items():
-            if name in os.environ:
+            if name in os.environ or name in shared:
                 continue
             code, output = capture_output(shlex.split(commands[0]), root)
             if code != 0:

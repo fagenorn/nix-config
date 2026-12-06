@@ -742,6 +742,76 @@ class TouchedTestsTest(FixtureRepoCase):
         self.assertEqual((code, out), (0, "A=1\n"))
 
 
+class DotnetExecutableTest(FixtureRepoCase):
+    """The step builds the .NET executable for a selected `_on_dotnet` member that has none (issue 2360)."""
+
+    BUILD = ("--dotnet-build-command", "nix build --no-link --print-out-paths .#agent-tools-dotnet")
+    MEMBER = "tests/test_gamma_on_dotnet.py"
+
+    def setUp(self):
+        super().setUp()
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                               "    tests/test_alpha.py \\\n    tests/test_beta.py \\\n"
+                               f"    {self.MEMBER}\n")
+        self.write(self.MEMBER,
+                   "import os\nimport pathlib\n"
+                   "pathlib.Path('seen.txt').write_text(os.environ.get('AGENT_TOOLS_DOTNET', 'UNSET'))\n")
+        self.commit("third")
+        self.builds = 0
+        without = {k: v for k, v in os.environ.items() if k != "AGENT_TOOLS_DOTNET"}
+        patcher = mock.patch.dict(os.environ, without, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def running_the_member(self, argv, cwd, env=None):
+        """The runner's stand-in: run each member as a script, with the environment the step gave the run."""
+        self.calls.append((argv, cwd))
+        code = 0
+        for member in argv[len(RUNNER):]:
+            code = subprocess.run([sys.executable, member], cwd=cwd, env={**os.environ, **(env or {})}).returncode or code
+        return code
+
+    def building(self, store="/nix/store/x-agent-tools-dotnet\n", code=0):
+        def capture(argv, cwd):
+            if argv[:2] == ["nix", "build"]:
+                self.builds += 1
+                return code, store
+            return 0, ""
+        return capture
+
+    def test_the_member_runs_with_the_executable_the_step_built(self):
+        code, _, _ = self.run_main("--base", "HEAD~1", *self.BUILD, capture=self.building(),
+                                   execute=self.running_the_member)
+        self.assertEqual(code, 0)
+        self.assertEqual((self.root / "seen.txt").read_text(encoding="utf-8"),
+                         "/nix/store/x-agent-tools-dotnet/bin/agent-tools")
+        self.assertEqual(self.builds, 1)
+
+    def test_a_value_already_in_the_environment_is_kept_and_nothing_is_built(self):
+        with mock.patch.dict(os.environ, {"AGENT_TOOLS_DOTNET": "/given/agent-tools"}):
+            self.run_main("--base", "HEAD~1", *self.BUILD, capture=self.building(),
+                          execute=self.running_the_member)
+        self.assertEqual((self.root / "seen.txt").read_text(encoding="utf-8"), "/given/agent-tools")
+        self.assertEqual(self.builds, 0)
+
+    def test_a_selection_with_no_dotnet_member_builds_nothing(self):
+        self.write("python/pkg/alpha.py", "VALUE = 3\n")
+        self.commit("fourth")
+        self.run_main("--base", "HEAD~1", "--source-root", "python", *self.BUILD, capture=self.building(),
+                      execute=self.stub())
+        self.assertEqual([argv[3:] for argv, _ in self.calls if argv[:3] == RUNNER],
+                         [["tests/test_alpha.py"]])
+        self.assertEqual(self.builds, 0)
+
+    def test_a_failed_build_names_itself_as_the_reason_and_runs_no_member(self):
+        code, _, err = self.run_main("--base", "HEAD~1", *self.BUILD, capture=self.building("", 1),
+                                     execute=self.stub())
+        self.assertEqual(code, 1)
+        self.assertIn("nix build --no-link --print-out-paths .#agent-tools-dotnet", err)
+        self.assertNotIn("AGENT_TOOLS_DOTNET", err)
+        self.assertEqual([argv for argv, _ in self.calls if argv[:3] == RUNNER], [])
+
+
 class ResultsTest(FixtureRepoCase):
     ENV_FLAGS = ("--source-root", "python", "--build-command", "just build",
                  "--env-from", "tests/test_alpha.py=just env", "--build-when", "*.nix")
@@ -1491,6 +1561,12 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(value, "AGENT_TOOLS_DOTNET={{dotnet_lookup}}")
         self.assertRegex(self.justfile, r"\ndotnet_lookup := .* ' agent-tools-dotnet-path'\n")
         self.assertNotIn("{{dotnet_env}}", self.recipe)
+
+    def test_the_recipe_builds_the_dotnet_package_without_a_result_link_for_its_dotnet_members(self):
+        words = shlex.split(self.recipe.splitlines()[-1])
+        command = words[words.index("--dotnet-build-command") + 1]
+        self.assertTrue(command.startswith("nix build --no-link --print-out-paths "), command)
+        self.assertTrue(command.endswith("#agent-tools-dotnet"), command)
 
     def test_the_recipe_runs_the_guard_test_with_the_variables_a_fresh_build_gives(self):
         guard_test = "tests/test_claude_permission_guard.py"
