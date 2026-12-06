@@ -1,5 +1,6 @@
 """The Spend page's Time section renders the stream's `host_time` (#1796)."""
 import unittest
+from html.parser import HTMLParser
 from unittest import mock
 
 from . import test_console_spend_page as spend_page
@@ -22,6 +23,31 @@ def time_section(frame: dict) -> dict:
     return snap["time"]
 
 
+def ids_inside(markup: str) -> dict[str, set[str]]:
+    """Each id the page's markup declares, mapped to the ids of the elements inside it."""
+    inside: dict[str, set[str]] = {}
+
+    class Reader(HTMLParser):
+        stack: list[str | None] = []
+
+        def handle_starttag(self, tag, attrs):
+            ident = dict(attrs).get("id")
+            if ident:
+                for open_id in self.stack:
+                    if open_id:
+                        inside[open_id].add(ident)
+                inside[ident] = set()
+            if tag not in ("meta", "link", "br", "input", "img"):
+                self.stack.append(ident)
+
+        def handle_endtag(self, tag):
+            if self.stack:
+                self.stack.pop()
+
+    Reader().feed(markup)
+    return inside
+
+
 def cells(row: dict) -> list[str]:
     return [c["text"] for c in row["children"]]
 
@@ -31,7 +57,10 @@ class SpendTimeRenderTest(unittest.TestCase):
         frame = {**spend_view_fixture(), "host_time": view_of()["host_time"]}
         section = time_section(frame)
         self.assertFalse(section["hidden"])
-        lead = section["children"][1]
+        first = section["children"][1]
+        self.assertEqual((first["tag"], first["cls"], first["text"]), (
+            "p", "time-note", "Time always covers today and the last 7 days, whatever span Spend shows."))
+        lead = section["children"][2]
         self.assertEqual((lead["tag"], lead["cls"]), ("p", "time-lead"))
         self.assertEqual(lead["text"], "Most waiting today: checking, 6 h across 2 sprints")
 
@@ -56,6 +85,26 @@ class SpendTimeRenderTest(unittest.TestCase):
             self.assertEqual(find(section, "li", "time-sprint"), [])
             self.assertEqual(find(section, "p", "time-lead")[0]["text"],
                              "Time shows once the console has read the engine's runs.")
+
+    def test_the_span_buttons_govern_only_spend_and_time_sits_outside_them(self):
+        frame = {**spend_view_fixture(), "host_time": view_of()["host_time"]}
+        with mock.patch.object(spend_page, "DRIVER", TIME_DRIVER):
+            done = render_spend([{"frame": frame}, {"snapshot": True},
+                                 {"click": "30 days"}, {"snapshot": True}])
+        week, month = done["snapshots"]
+        controls = {b["attrs"].get("aria-controls") for b in month["spans"]["children"]}
+        self.assertEqual(len(month["spans"]["children"]), 3)
+        self.assertEqual(len(controls), 1, controls)
+        (governed,) = controls
+        self.assertIsNotNone(governed, "the span buttons name what they control")
+        markup = spend_page.SPEND.read_text(encoding="utf-8").split("<script>", 1)[0]
+        inside = ids_inside(markup)
+        self.assertIn(governed, inside)
+        self.assertTrue({"spend-heading", "spans", "note", "item", "summary", "trend", "breakdowns"}
+                        <= inside[governed], inside[governed])
+        self.assertNotIn("time", inside[governed])
+        self.assertNotEqual(governed, "time")
+        self.assertEqual(month["time"], week["time"], "pressing 30 days leaves Time as it was")
 
 
 if __name__ == "__main__":
