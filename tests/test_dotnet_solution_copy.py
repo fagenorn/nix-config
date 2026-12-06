@@ -54,6 +54,7 @@ class CopySolutionTest(unittest.TestCase):
                          "tests/fixtures/owner-action-prompts.json",
                          "tests/fixtures/claims-parity/forge-claim.json",
                          "tests/fixtures/fleet-registry-cases.json",
+                         "python/agent_tools/delivery/command_verdicts.json",
                          "dotnet/Hosts/bin/stale.dll", "dotnet/Hosts/obj/stale.cache",
                          "dotnet/obj/project.assets.json"):
                 (source / name).parent.mkdir(parents=True, exist_ok=True)
@@ -65,6 +66,7 @@ class CopySolutionTest(unittest.TestCase):
             )
             self.assertEqual(
                 ["docs/guides/architecture.md", "dotnet/AgentTools.slnx", "dotnet/Hosts/Hosts.cs",
+                 "python/agent_tools/delivery/command_verdicts.json",
                  "tests/fixtures/claims-parity/forge-claim.json",
                  "tests/fixtures/fleet-registry-cases.json",
                  "tests/fixtures/forge-issue-dependencies.json",
@@ -127,13 +129,14 @@ class CopySolutionTest(unittest.TestCase):
                 copy_solution(source, copy)
             self.assertEqual([], list(copy.rglob("*")))
 
-    def test_every_fixture_a_dotnet_test_reads_is_copied_and_in_the_nix_test_source(self):
-        """A fixture read at test discovery that the Nix test source leaves out fails `.NET Solution`."""
+    def test_every_repository_file_a_dotnet_test_reads_is_copied_and_in_the_nix_test_source(self):
+        """A `tests/` or `python/` file read by a .NET test that the copy or the Nix test source leaves out fails `.NET Solution`."""
         read = set()
         for source in (ROOT / "dotnet").glob("*.Tests/*.cs"):
-            for call in re.findall(r'Path\.Combine\([^;]*"tests"[^;]*\)', source.read_text()):
+            for call in re.findall(r'Path\.Combine\([^;]*"(?:tests|python)"[^;]*\)', source.read_text()):
                 names = re.findall(r'"([^"]+)"', call)
-                read.add(Path(*names[names.index("tests"):]))
+                start = min(names.index(top) for top in ("tests", "python") if top in names)
+                read.add(Path(*names[start:]))
         self.assertTrue(read, "no fixture read found in the .NET tests")
         nix = (ROOT / "lib" / "agent-tools-dotnet.nix").read_text()
         for fixture in sorted(read):
