@@ -998,18 +998,20 @@ class RunTest(RunCase):
 
     def test_a_timed_out_command_whose_group_refuses_both_signals_is_ended_before_another_check_starts(self):
         pids, overlap, release = self.scratch / "pids", self.scratch / "overlap", self.scratch / "release"
-        watch = (f"import time\npids,overlap,release={str(pids)!r},{str(overlap)!r},{str(release)!r}\n"
+        watch = (f"import signal,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n"
+                 f"pids,overlap,release={str(pids)!r},{str(overlap)!r},{str(release)!r}\n"
                  "for line in (open(pids).read().split() if os.path.exists(pids) else []):\n"
                  "    try:\n        os.kill(int(line),0)\n        open(overlap,'w').close()\n"
                  "    except ProcessLookupError:\n        pass\n"
                  "open(pids,'a').write(str(os.getpid())+chr(10))\n"
-                 "end=time.monotonic()+30\n"
+                 "end=time.monotonic()+90\n"
                  "while not os.path.exists(release) and time.monotonic()<end: time.sleep(0.05)")
         self.declare({"lint": watch, "test": ""})
         refused = mock.Mock(side_effect=PermissionError(1, "Operation not permitted"))
         with mock.patch.object(verified_tree.os, "killpg", refused):
             try:
-                answer, _ = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+                # verify-slot's own grace (5 s) for a command that ignores the forwarded signal is shorter than this
+                answer, _ = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=7)
                 survivors = [pid for pid in pids.read_text().split() if process_alive(int(pid))]
             finally:
                 release.touch()

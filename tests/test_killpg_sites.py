@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -275,6 +276,32 @@ class KillpgSitesTest(unittest.TestCase):
         self.assertEqual((result, run.bound_ended), ([verify_slot.BOUND_EXIT], 1))
         self.assertIn(signal.SIGTERM, [call.args[1] for call in refused.call_args_list])
         self.assertIn(signal.SIGKILL, [call.args[1] for call in refused.call_args_list])
+
+    def test_a_long_command_that_ignores_the_forwarded_signal_is_killed_by_pid_after_the_grace(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            ready = Path(scratch, "ready")
+            ignore = ("import os,signal,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n"
+                      f"open({str(ready)!r},'w').close()\ntime.sleep(30)\n")
+            run, result = verify_slot._Run(), []
+            worker = threading.Thread(
+                target=lambda: result.append(verify_slot._run_child([sys.executable, "-c", ignore], run)),
+                daemon=True)
+            try:
+                with mock.patch.object(verify_slot, "SHORT_GRACE_SECONDS", 0.5):
+                    worker.start()
+                    deadline = time.monotonic() + 15
+                    while not ready.exists() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    run.handle(signal.SIGTERM, None)  # what the handler does, on the worker's thread's behalf
+                    worker.join(10)
+                stuck = worker.is_alive()
+            finally:
+                if run.child is not None and run.child.poll() is None:
+                    run.child.kill()
+                    run.child.wait()
+                worker.join(5)
+        self.assertFalse(stuck)
+        self.assertEqual(result, [128 + signal.SIGTERM])
 
     def test_a_cancelled_forge_call_whose_group_refuses_the_kill_lets_go_of_a_pipe_a_survivor_holds(self):
         with tempfile.TemporaryDirectory() as scratch:

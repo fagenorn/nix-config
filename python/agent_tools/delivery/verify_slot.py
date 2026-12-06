@@ -172,7 +172,8 @@ declaration carries one, else the lane's) has its group sent SIGTERM and, once
 `SHORT_GRACE_SECONDS` have passed with a member left, SIGKILL; the slot is given back only
 after the group is gone, and a signal received meanwhile still gives `128 + signal`. The group
 is told before the bound line is written, and a stderr that cannot be written changes neither.
-A forwarded signal gets the same wait and KILL for a member that ignores it. When stdin is a
+A forwarded signal gets the same wait and KILL for a member that ignores it; a long command
+that ignores it for `SHORT_GRACE_SECONDS` is sent SIGKILL by pid (its descendants are out of reach). When stdin is a
 terminal this run holds in the foreground, the short command's group takes the foreground and
 this run takes it back when the command ends. A `bound_seconds` above `threading.TIMEOUT_MAX`
 is an invalid declaration.
@@ -738,6 +739,28 @@ def _wait_bounded(child: subprocess.Popen, bound: int, run: _Run) -> int:
     return _end_group(child, bound, run)
 
 
+def _wait_forwarded(child: subprocess.Popen, run: _Run) -> int:
+    """The long child's code; one that ignores a forwarded signal for `SHORT_GRACE_SECONDS` is killed by pid.
+    The grace is shorter than a caller's own, so the command ends before the slot is given back even when
+    the caller's signal to the whole group was refused."""
+    deadline: float | None = None
+    while True:
+        try:
+            return child.wait(timeout=0.1)
+        except subprocess.TimeoutExpired:
+            pass
+        if run.received is None:
+            continue
+        if deadline is None:
+            deadline = time.monotonic() + SHORT_GRACE_SECONDS
+        elif time.monotonic() >= deadline:
+            try:
+                child.kill()
+            except OSError:
+                pass  # refused; nothing more can be signalled
+            deadline = time.monotonic() + SHORT_GRACE_SECONDS
+
+
 def _run_child(argv: list[str], run: _Run, bound: int | None = None) -> int:
     if run.received is not None:
         return 128 + run.received
@@ -762,7 +785,7 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None) -> int:
     sampler = verify_tree.TreePeak(child.pid, verify_tree.footprint_path())
     sampler.start()
     try:
-        code = child.wait() if bound is None else _wait_bounded(child, bound, run)
+        code = _wait_forwarded(child, run) if bound is None else _wait_bounded(child, bound, run)
         if bound is not None and (interactive or run.received is not None):
             # A forwarded signal ends the leader, not a member that ignores it; and the terminal's own
             # interrupt goes to the child's foreground group alone, so the wrapper never learns of it.
