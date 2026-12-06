@@ -1,0 +1,106 @@
+"""The runner's failure-card steps (issue 2290), as functions over the pass.
+
+Each function takes the `_Pass` of `verify_run` as `run`; this module never imports `verify_run`, which calls it.
+
+A held issue gets one failure card at a time: a runner `owner-action` prompt of reason `verify-failure` that lists
+every check whose latest result is `fail` or `expired`, with its output or its numbers, and offers three answers.
+`raise_card` posts it at the end of a pass: a check needs a card when its latest result is open (`fail` or
+`expired`), some host can take it and no card of the block that covers it was posted after that result. With no live
+card the pass posts one covering every check that needs one; with a live card that carries no run-again or accept
+tick it posts the next round covering the live card's still-open checks plus the new ones and ends the old card
+`revised`, so the inbox shows one card holding every output; a live card that carries an answer is never revised,
+because its answer is honoured first. A card is posted once per (`block`, `round`): a racing pass loses the contest
+and deletes its own.
+
+The runner never edits a card: the console's one write is the only edit of a card's answer section, and an edit is a
+whole-body PATCH with no condition, so two writers of one comment would lose each other's update.
+
+A live unticked legacy `verify-decision` of a carded check is ended `carded` when the card is posted, so the inbox
+never shows both; a ticked one is still honoured by the pass's `answer`, and its check stays off the card that pass.
+"""
+from collections.abc import Sequence
+
+from agent_tools.claims import forge_markers
+from agent_tools.claims.forge_markers import Marker
+from agent_tools.verification import verify_card, verify_issues, verify_owner
+
+
+def covers(card: Marker, index: int) -> bool:
+    """Whether the failure `card` covers the check `index`."""
+    return index in verify_owner.card_checks(card)
+
+
+def accounted(markers: Sequence[Marker], block_key: str, card: Marker, index: int) -> bool:
+    """Whether the check `index` needs no more of `card`: a live result of it names the card as its answer, or its
+    latest result is no longer one a card is about."""
+    named = any(m.kind == verify_issues.RESULT and m.fields.get("block") == block_key
+                and m.fields.get("check") == str(index) and m.fields.get("owner") == str(card.comment_id)
+                and forge_markers.is_live(m, markers) for m in markers)
+    latest = verify_issues.latest_result(list(markers), block_key, index)
+    return named or latest is None or latest.fields.get("state") not in verify_card.OPEN_STATES
+
+
+def _decided(run, markers: Sequence[Marker], index: int) -> bool:
+    """Whether a live legacy decision of the check carries a ticked box: `answer` honours it this pass."""
+    return any(verify_owner.ticked(p, label) for p in verify_owner.live_prompts(
+        markers, (verify_owner.DECISION,), run.block_key, index)
+        for label in (verify_owner.PASSED, verify_owner.NOT_VERIFIED))
+
+
+def raise_card(run) -> None:
+    """Post the failure card of the held issue when a check needs one; no report line."""
+    checks = run.block["checks"]
+    if not any(state in verify_card.OPEN_STATES and run.bound(checks[i]) is not None
+               for i, state in enumerate(run.states)):
+        return
+    markers = run.markers = verify_issues.visible(
+        forge_markers.list_markers(run.slug, run.number, verify_issues.TRUSTED), run.block_id)
+    key = run.block_key
+    cards = verify_owner.same_identity(markers, {"reason": verify_owner.FAILURE, "block": key})
+    live = [card for card in cards if forge_markers.is_live(card, markers)]
+    for stray in live[:-1]:  # a run that stopped between posting a card and ending the one it replaced
+        forge_markers.end(run.slug, run.number, stray.comment_id, "revised")
+    current = live[-1] if live else None
+    opened = [i for i, state in enumerate(run.states)
+              if state in verify_card.OPEN_STATES and run.bound(checks[i]) is not None
+              and verify_issues.latest_result(markers, key, i) is not None and not _decided(run, markers, i)]
+    needing = [i for i in opened if not any(
+        covers(card, i) and card.comment_id > verify_issues.latest_result(markers, key, i).comment_id
+        for card in cards)]
+    if not needing:
+        return
+    if current is not None and any(verify_card.ticked(current.body, label)
+                                   for label in (verify_owner.RERUN, verify_owner.ACCEPT_AS_IS)):
+        return  # its answer is honoured first
+    covered = sorted(set(needing) | ({i for i in verify_owner.card_checks(current) if i in opened}
+                                     if current is not None else set()))
+    filed = verify_issues.live_one(markers, verify_issues.FIX_FILED, {"block": key})
+    labels = (verify_owner.RERUN, verify_owner.ACCEPT_AS_IS) if filed is not None else verify_card.BOXES
+    ticked = (verify_owner.FIX,) if filed is None and any(
+        verify_card.ticked(card.body, verify_owner.FIX) for card in cards) else ()
+    parts = [_part(run, markers, i, checks[i]) for i in covered]
+    fields = {"reason": verify_owner.FAILURE, "block": key, "check": str(covered[0]),
+              "checks": "+".join(map(str, covered)), "round": str(len(cards) + 1)}
+    sentence, extra = verify_card.card_text(fields, parts, labels, ticked)
+    won = run.prompt(verify_owner.FAILURE, covered[0], {"checks": fields["checks"], "round": fields["round"]},
+                     sentence, extra, identity=("reason", "block", "round"))
+    if not won:
+        return
+    if current is not None:
+        forge_markers.end(run.slug, run.number, current.comment_id, "revised")
+    for index in covered:
+        for decision in verify_owner.live_prompts(markers, (verify_owner.DECISION,), key, index):
+            forge_markers.end(run.slug, run.number, decision.comment_id, "carded")
+
+
+def _part(run, markers: Sequence[Marker], index: int, check) -> verify_card.Part:
+    """What the card says of the check `index`, from its latest result."""
+    latest = verify_issues.latest_result(markers, run.block_key, index)
+    command, output = verify_card.unfenced(latest.body)
+    due = run.live(verify_issues.DUE, {"block": run.block_key, "check": str(index)})
+    lines = due.body.split("\n") if due is not None else []
+    return verify_card.Part(
+        ac=check["ac"], state=latest.fields["state"], host=latest.fields.get("host", "a host"),
+        url=f"https://github.com/{run.slug}/issues/{run.number}#issuecomment-{latest.comment_id}",
+        command=command, output=output, days=check.get("expires_after_days") or verify_card.DEFAULT_EXPIRY_DAYS,
+        due=lines[1] if len(lines) > 1 else None)

@@ -41,14 +41,16 @@ The markers a pass writes are `verify-result` (`block`, `check`, `ac`, `state`, 
 `verify-followup`, `verify-followup-of` and `verify-closed` (`block`, `outcome`); the `block` field
 carries the block version of `verify_issues`. One result is posted per state change (P4): `assert`
 checks end `pass` or `fail`, `observe` checks `hit` or `miss`, and an `expires_after_days` window
-(default 21) from the `verify-due` marker ends `expired` when `on_expire` is `close`. A `fail` adds
-the `verification-failed` label (P16) unless `on_fail` is `ask`. A `miss` files one
+(default 21) from the `verify-due` marker ends `expired`, whatever `on_expire` says. A `fail` adds
+the `verification-failed` label (P16) unless `on_fail` is `ask`, which only chooses the label. A `miss` files one
 `verification-follow-up` issue under a `verify-followup` claim and records its number on the
 result (P10): the claim names a host, so after filing a run lists the tagged issues again and
 closes its own when a lower number exists, which leaves one open follow-up when two runs of one
 host overlap, and closes every other tagged follow-up it finds, a duplicate an earlier run left
 open included, before it records the number on the result. The issue closes once through a
-contested `verify-closed` marker when every check has ended (P9), after re-reading that the block
+contested `verify-closed` marker when every check has ended (P9), none of them `fail` or `expired` (those stay for
+the failure card, so nothing closes as not verified in silence; a `rejected` check alone still closes it), after
+re-reading that the block
 the pass ran is still the issue's held block; otherwise the issue stays open with a
 `block_changed` line and the next pass runs the replacement. `verified` removes the delivery labels
 `in-progress` and `agent:ready` (an absent one is a no-op) and `verification-failed`, closes the
@@ -64,9 +66,15 @@ next pass skip work, comes after the step it would strand; a `ForgeError` ends t
 A check only the owner can answer reaches the owner through an `owner-action` prompt (issue 631),
 one comment with check boxes, posted once per identity ever: `verify-ask` (a question for the
 owner), `verify-approve` (a live or paid command awaiting a tick), `verify-act` (something the owner
-must do), `verify-decision` (what to do with a failed or expired check) and `verify-stale-check` (a
+must do), `verify-decision` (an answer to a legacy decision is still honoured, but none is posted any more),
+`verify-failure` (the failure card) and `verify-stale-check` (a
 host-bound check whose host has been silent). Contesting a prompt is once-only, so an ended prompt
-is never posted again. A pass records that a host looked at the issue in a `verify-seen` report
+is never posted again. The failure card (issue 2290, `verify_card_flow`) is the one prompt for a check that counts
+as failed or ran out of time, whatever `on_fail` and `on_expire` say: it is posted at the end of a pass, one per
+held issue at a time, covers every such check with its output or its numbers and is settled only once every check
+it covers is accounted (`verify_owner.settle_reason`). The runner never edits a card: a card that must show more
+becomes the next round and the old one ends `revised`, and a live unticked legacy decision of a carded check ends
+`carded`. A check whose latest result is `fail` or `expired` gets no new approval round (`pending on_card`). A pass records that a host looked at the issue in a `verify-seen` report
 marker, which is what stale-check reads, and sweeps the prompts the freshly read held block no
 longer needs, keeping the `owner-action` label on the issue exactly while one `owner-action` marker
 stands. Every writing pass also keeps `owner-answered` in step with the live decision prompts
@@ -104,8 +112,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from agent_tools.verification import (verify_answer, verify_block, verify_exec, verify_facts, verify_interrupt,
-                                      verify_issues, verify_owner)
+from agent_tools.verification import (verify_answer, verify_block, verify_card, verify_card_flow, verify_exec,
+                                      verify_facts, verify_interrupt, verify_issues, verify_owner)
 from agent_tools.claims import forge_markers, forge_owner_action
 from agent_tools.claims.forge_markers import Marker
 from agent_tools.system import forge_api
@@ -146,7 +154,7 @@ OWNER_GATES = ("owner_check", "effects_live", "effects_paid")
 # The gate reasons this runner asks the owner about: `OWNER_GATES` plus a command no host runs unattended.
 # `verify_wait` reuses `OWNER_GATES` alone, so the console never mistakes a command check for an owner wait.
 ASKED_GATES = (*OWNER_GATES, "command_not_verification")
-DEFAULT_EXPIRY_DAYS = 21
+DEFAULT_EXPIRY_DAYS = verify_card.DEFAULT_EXPIRY_DAYS
 LEASE = timedelta(minutes=30)
 TRUSTED = verify_issues.TRUSTED
 
@@ -350,13 +358,6 @@ def pass_issue(project: Project, host: str, node: dict, refs: verify_block.Refer
     return run.lines
 
 
-def _fence(text: str) -> str:
-    """`text` inside a fence of backticks one longer than its longest backtick run (at least three)."""
-    longest = max((len(found) for found in re.findall(r"`+", text)), default=0)
-    ticks = "`" * max(3, longest + 1)
-    return f"{ticks}\n{text}\n{ticks}"
-
-
 def _fenced_of(body: str) -> str:
     """The fenced output a result marker carries, or an empty string."""
     lines = body.split("\n")
@@ -443,6 +444,7 @@ class _Pass:
             self.report_seen(checks)
             for index, check in enumerate(checks):
                 self.stale(index, check)
+            verify_card_flow.raise_card(self)
             self.owner_sweep()
             self.close()
 
@@ -465,9 +467,6 @@ class _Pass:
             return self.line(index, ac, "pending", "host_retired")
         if not self.report and self.answer(index, check, ac, key, previous):
             return
-        if (not self.report and check.get("on_fail", "label") == "ask" and prev == "fail"
-                and "owner" not in previous.fields):
-            self.decide_fail(index, ac, previous)
         if not (bound == self.host or bound == "any" or (isinstance(bound, list) and self.host in bound)):
             return self.line(index, ac, "pending", "not_this_host")
         gate = verify_exec.gate(check, self.project.bindings["workflow"]["verification"])
@@ -529,6 +528,9 @@ class _Pass:
                 and any(name in self.retired for name in marker.fields.get("host", "").split("+")):
             return True
         try:
+            if marker.fields.get("reason") == verify_owner.FAILURE:
+                covered = [self.block["checks"][i] for i in verify_owner.card_checks(marker)]
+                return bool(covered) and all(self.bound(c) is None and not self.unreadable(c) for c in covered)
             check = self.block["checks"][int(marker.fields["check"])]
         except (ValueError, IndexError):
             return False
@@ -615,15 +617,9 @@ class _Pass:
         so its failure counts at once."""
         waiting = self.live(verify_issues.DUE, key)
         lapsed = waiting is not None and self.lapsed(check, waiting.updated_at)
-        on_expire = check.get("on_expire", "close")
-        if lapsed and on_expire == "close":
+        if lapsed:  # whatever `on_expire` says: the failure card, not a close, is what an expiry raises
             self.record(index, ac, "expired", None, {}, "", "")
             return self.line(index, ac, "expired", "changed")
-        if lapsed and on_expire == "ask" and not any(
-                p.fields.get("on") == "expire"
-                for p in verify_owner.prompts(self.markers, verify_owner.DECISION, self.block_key, index)):
-            self.prompt(verify_owner.DECISION, index, {"on": "expire"}, f"{ac} expired: the owner decides.",
-                        self.decision_boxes(), ("on",))
         outcome, code, output, command, facts = self.run_interruptible(index, check, ac)
         if outcome in PENDING_OUTCOMES or outcome in COULD_NOT_RUN:
             could_not = outcome in COULD_NOT_RUN
@@ -648,9 +644,8 @@ class _Pass:
                 self.write_fail_run(index, ac, key, seen)
                 return self.line(index, ac, "pending", f"fail_{seen}_of_{verify_issues.FAIL_RUNS}")
         facts = {**due.facts, **facts}
-        if state == "fail" and check.get("on_fail", "label") == "ask":
-            posted = self.record(index, ac, state, code, facts, command, output)
-            self.decide_fail(index, ac, posted)
+        if state == "fail" and check.get("on_fail", "label") == "ask":  # `ask` only leaves the label off
+            self.record(index, ac, state, code, facts, command, output)
             return self.line(index, ac, state, "fail_ask")
         if state == "fail":
             forge_api.ensure_label(self.slug, *FAILED)
@@ -744,7 +739,7 @@ class _Pass:
             value = facts.get(name)
             if isinstance(value, str) and re.fullmatch(forge_markers.VALUE, value):
                 fields[name] = value
-        extra = f"Command: {command}\n\n{_fence(output)}" if command else ""
+        extra = f"Command: {command}\n\n{verify_card.fence(output)}" if command else ""
         body = forge_markers.render(verify_issues.RESULT, fields, f"{ac} {state} on {self.host}.", extra)
         comment_id = forge_markers.post(self.slug, self.number, body)
         self.states[index] = state
@@ -803,15 +798,17 @@ class _Pass:
     # --- owner prompts (issue 631) ---------------------------------------------
 
     def prompt(self, reason: str, index: int, fields: Mapping[str, str], sentence: str, extra: str,
-               match_keys: Sequence[str] = ()) -> bool:
+               match_keys: Sequence[str] = (), *, identity: Sequence[str] | None = None) -> bool:
         """Post one prompt unless one of its identity was ever posted, ended ones included.
+
+        The identity is `reason`, `block` and `check` plus `match_keys`, or exactly the keys of `identity` when given.
 
         The prompt is posted first and the comments re-read after; the smallest comment of the
         identity wins and a loser deletes its own, so racing runners and a pass holding an old
         listing leave exactly one prompt. `forge_markers.write` would not do: its contest ignores
         ended markers, so it would post again once the first prompt was answered and ended."""
         all_fields = {"reason": reason, "block": self.block_key, "check": str(index), **fields}
-        match = {k: all_fields[k] for k in ("reason", "block", "check", *match_keys)}
+        match = {k: all_fields[k] for k in (identity if identity is not None else ("reason", "block", "check", *match_keys))}
         body = forge_markers.render(verify_owner.KIND, all_fields, sentence, extra)
         own = forge_markers.post(self.slug, self.number, body)
         reread = forge_markers.list_markers(self.slug, self.number, TRUSTED)
@@ -912,18 +909,6 @@ class _Pass:
                 "No host runs this command unattended, so perform it by hand and answer below.")
         self.ask(index, check, ac, key, previous, text)
 
-    def decision_boxes(self) -> str:
-        return f"{verify_owner.box(verify_owner.PASSED)}\n{verify_owner.box(verify_owner.NOT_VERIFIED)}"
-
-    def decide_fail(self, index: int, ac: str, result: Marker) -> None:
-        """Post the owner's decision on the fail `result` unless one for that result was ever posted."""
-        mark = str(result.comment_id)
-        if any(p.fields.get("on") == "fail" and p.fields.get("result") == mark
-               for p in verify_owner.prompts(self.markers, verify_owner.DECISION, self.block_key, index)):
-            return
-        self.prompt(verify_owner.DECISION, index, {"on": "fail", "result": mark}, f"{ac} failed: the owner decides.",
-                    self.decision_boxes(), ("on", "result"))
-
     def act(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
             prev: str | None, due: verify_facts.Due) -> None:
         """A due act check: ask the owner once to act, and only on a later pass run its `then`."""
@@ -931,7 +916,7 @@ class _Pass:
         if not verify_owner.prompts(self.markers, verify_owner.ACT, self.block_key, index):
             won = self.prompt(verify_owner.ACT, index, {"host": self.host},
                               f"{ac} needs the owner to act on {self.host}; the runner then checks it.",
-                              f"{_fence(run['act'])}\n\nThen: {self.command_text(run['then'])}")
+                              f"{verify_card.fence(run['act'])}\n\nThen: {self.command_text(run['then'])}")
             return self.line(index, ac, "pending", "owner_asked" if won else "owner_waiting")
         then_check = {**check, "kind": "evidence", "run": run["then"]}
         gate = verify_exec.gate(then_check, self.project.bindings["workflow"]["verification"])
@@ -994,6 +979,8 @@ class _Pass:
             return
         if waiting:
             return self.line(index, ac, "pending", "owner_waiting")
+        if prev in verify_card.OPEN_STATES:  # the failure card is the one prompt of a failed check
+            return self.line(index, ac, "pending", "on_card")
         host = check["host"]
         host_text = "+".join(host) if isinstance(host, list) else host
         round_no = len(verify_owner.prompts(self.markers, verify_owner.APPROVE, self.block_key, index)) + 1
@@ -1009,17 +996,10 @@ class _Pass:
         """Apply `expires_after_days` to a check that waits for a tick; True when it added the check's line.
 
         The check has waited since the earliest of its `verify-due` marker and its unticked
-        approve prompts. A lapsed check never runs: `on_expire: close` records `expired`, and
-        `ask` posts the decision once and keeps waiting for the answer."""
+        approve prompts. A lapsed check never runs: it records `expired` whatever `on_expire` says, and the failure
+        card is what asks the owner."""
         since = [m.updated_at for m in (self.live(verify_issues.DUE, key), *waiting) if m is not None]
         if not since or not self.lapsed(check, min(since)):
-            return False
-        if check.get("on_expire", "close") != "close":
-            if check.get("on_expire") == "ask" and not any(
-                    p.fields.get("on") == "expire"
-                    for p in verify_owner.prompts(self.markers, verify_owner.DECISION, self.block_key, index)):
-                self.prompt(verify_owner.DECISION, index, {"on": "expire"}, f"{ac} expired: the owner decides.",
-                            self.decision_boxes(), ("on",))
             return False
         lease = self.take_lease(ac, key)
         if lease is None:
@@ -1159,12 +1139,11 @@ class _Pass:
     def close(self) -> None:
         checks, states = self.block["checks"], self.states
         acs = [check["ac"] for check in checks]
-        expired = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state == "expired"))
+        if any(state in verify_card.OPEN_STATES for state in states):
+            return  # the issue stays open for the failure card
         rejected = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state == "rejected"))
-        if expired or rejected:
-            parts = [f"{', '.join(names)} {word}" for names, word in ((expired, "expired"), (rejected, "rejected"))
-                     if names]
-            outcome, sentence = "expired", f"Not verified: {'; '.join(parts)}."
+        if rejected:
+            outcome, sentence = "expired", f"Not verified: {', '.join(rejected)} rejected."
         elif all(state in ("pass", "hit", "miss") for state in states) and all(
                 index in self.followups for index, state in enumerate(states) if state == "miss"):
             verified = [ac for ac in dict.fromkeys(acs)

@@ -13,7 +13,10 @@ approve prompt is bound to its command by the `run` digest and consumed once, by
 only, through a `verify-run consumed=<id>` marker, and how a changed command is ended `changed` and
 asked again are plan D2 and D3; approval lifts only the effects gate (D4). The outcomes, `rejected`
 included, and the rule that only the owner's recorded answer or a final state settles a prompt are
-D6; `act` is D10. A pass writes a `verify-seen` report marker for its host, and stale-check reads
+D6; `act` is D10. A failure card is settled differently from every other prompt (issue 2290): only once every check
+it covers is accounted, that is, a live result of the check names the card (`owner=<card id>`) or the check's
+latest result is no longer `fail` or `expired`; it is then `answered` when some result names it, else `resolved`.
+A pass writes a `verify-seen` report marker for its host, and stale-check reads
 it: a concrete host only, after 7 days, with the `unresolved` and `silent` causes and the `last`
 report date (D7).
 
@@ -51,6 +54,8 @@ ACCEPT, REJECT = "Accept", "Reject"
 RUN_IT = "Run it"
 PASSED, NOT_VERIFIED = "Accept as passed", "Close as not verified"
 FIX, RERUN, ACCEPT_AS_IS = "File a fix", "Run it again", "Accept as it is"
+# The states of a result a failure card is about: a check in one of them is still waiting for its owner.
+OPEN_STATES = ("fail", "expired")
 STALE_AGE = timedelta(days=7)
 SEEN = "verify-seen"
 REPORTS = (verify_issues.RESULT, verify_issues.DUE, verify_issues.WINDOW, SEEN)
@@ -204,6 +209,18 @@ def settle_reason(prompt: Marker, markers: Iterable[Marker], held_key: str | Non
     markers = list(markers)
     if held_key is not None and prompt.fields.get("block") != held_key:
         return "superseded"
+    if prompt.fields.get("reason") == FAILURE:
+        # A card is settled only once every check it covers is accounted: a live result of the check names the
+        # card as its answer, or the check's latest result is no longer one the card is about.
+        checks = card_checks(prompt)
+        named = [any(m.kind == verify_issues.RESULT and m.fields.get("block") == prompt.fields.get("block")
+                     and m.fields.get("check") == str(i) and m.fields.get("owner") == str(prompt.comment_id)
+                     and forge_markers.is_live(m, markers) for m in markers) for i in checks]
+        latest = [verify_issues.latest_result(markers, prompt.fields["block"], i) for i in checks]
+        if not checks or not all(was_named or (r is None or r.fields.get("state") not in OPEN_STATES)
+                                 for was_named, r in zip(named, latest)):
+            return None
+        return "answered" if any(named) else "resolved"
     if prompt.fields.get("reason") in (ASK, DECISION, STALE):
         if answered(markers, prompt):
             return "answered"

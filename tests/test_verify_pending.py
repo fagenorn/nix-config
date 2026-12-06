@@ -1266,7 +1266,8 @@ class PassTransitionsTest(PassBase):
         self.assertEqual([m.fields["state"] for m in self.markers("verify-result")], ["fail"])
         self.assertNotIn("verification-failed", self.world.issue()["labels"])
         self.assertEqual([a for a in self.mutations() if "verification-failed" in " ".join(a)], [])
-        self.assertEqual(len([m for m in self.markers("owner-action") if m.fields["reason"] == "verify-decision"]), 1)
+        reasons = [m.fields["reason"] for m in self.markers("owner-action")]
+        self.assertEqual((reasons.count("verify-failure"), reasons.count("verify-decision")), (1, 0))
         self.second_pass_is_silent()
 
     def test_fail_then_pass_changes_state_and_clears_the_label(self):
@@ -1303,7 +1304,7 @@ class PassTransitionsTest(PassBase):
         self.assertEqual(self.markers("verify-result")[0].fields["state"], "hit")
         self.assertEqual(self.markers("verify-closed")[0].body.split("\n")[1], "Verified: AC1.")
 
-    def test_expiry_closes_as_not_verified(self):
+    def test_an_expiry_records_expired_and_keeps_the_issue_open(self):
         due = marker("verify-due", {"block": bkey(check(run={"command": "check-later"})), "check": "0",
                                     "host": "mbp"})
         self.hold(check(run={"command": "check-later"}),
@@ -1312,9 +1313,10 @@ class PassTransitionsTest(PassBase):
             self.run_pass()
         self.assertEqual(self.spawned("verify-later"), 0)
         self.assertEqual(self.markers("verify-result")[0].fields["state"], "expired")
-        self.assertEqual(self.markers("verify-closed")[0].body.split("\n")[1], "Not verified: AC1 expired.")
-        self.assertEqual(self.world.issue()["state_reason"], "not_planned")
+        self.assertEqual(self.markers("verify-closed"), [])
+        self.assertEqual(self.world.issue()["state"], "open")
         self.assertIn("needs-verification", self.world.issue()["labels"])
+        self.assertEqual(len([m for m in self.markers("owner-action") if m.fields["reason"] == "verify-failure"]), 1)
         self.second_pass_is_silent()
 
     def test_not_yet_posts_one_due_marker(self):

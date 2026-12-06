@@ -24,14 +24,16 @@ starts with `>`, so no words can tick or untick a box and none can start a secti
 The module is pure: it calls no forge, runs no process and reads no clock.
 """
 import re
+from collections.abc import Mapping, Sequence
+from typing import NamedTuple
 
+from agent_tools.claims import forge_markers
 from agent_tools.verification import verify_owner
-from agent_tools.verification.verify_owner import ACCEPT_AS_IS, FIX, RERUN
+from agent_tools.verification.verify_owner import ACCEPT_AS_IS, FIX, OPEN_STATES, RERUN
 
 BOXES = (FIX, RERUN, ACCEPT_AS_IS)
 REASON_HEAD = "Reason given when accepting:"
 MAX_WORDS = 600
-OPEN_STATES = ("fail", "expired")
 
 _LABELS = "|".join(re.escape(label) for label in BOXES)
 _BOX = re.compile(rf"\s*[-*] \[[ xX]\] (?P<label>{_LABELS})\s*")
@@ -150,3 +152,118 @@ def evidence(body: str) -> str:
 def boxes(labels: tuple[str, ...] = BOXES, ticked: tuple[str, ...] = ()) -> str:
     """One box line per label, ticked for those in `ticked`."""
     return "\n".join(verify_owner.box(label, label in ticked) for label in labels)
+
+
+# --- the runner's evidence text (issue 2290) ----------------------------------------------------------------
+
+# What the forge takes of one comment is 65,536 characters; the runner's text keeps `REASON_ROOM` of it free for the
+# console's one write, the owner's reason block (at most `MAX_WORDS` characters, each at most three on the card).
+MAX_CARD = 60000
+REASON_ROOM = len(REASON_HEAD) + 3 * MAX_WORDS + 4
+CUT = "[earlier output left out]"
+DEFAULT_EXPIRY_DAYS = 21
+_TAIL = ": file a fix, run it again, or accept it as it is with a reason."
+
+
+class Part(NamedTuple):
+    """One carded check: what the card says of it."""
+    ac: str
+    state: str
+    host: str
+    url: str
+    command: str
+    output: str
+    days: int
+    due: str | None
+
+
+def fence(text: str) -> str:
+    """`text` inside a fence of backticks one longer than its longest backtick run (at least three)."""
+    longest = max((len(found) for found in re.findall(r"`+", text)), default=0)
+    ticks = "`" * max(3, longest + 1)
+    return f"{ticks}\n{text}\n{ticks}"
+
+
+def unfenced(body: str) -> tuple[str, str]:
+    """The `Command: ` text and the output between the first fence line and its matching closing fence of a result body.
+
+    Either is empty when the body has none; an unclosed fence has no output."""
+    lines = [line.removesuffix("\r") for line in body.split("\n")][2:]
+    command = next((line.removeprefix("Command: ") for line in lines if line.startswith("Command: ")), "")
+    for index, line in enumerate(lines):
+        if re.fullmatch(r"`{3,}", line):
+            for end in range(index + 1, len(lines)):
+                if lines[end] == line:
+                    return command, "\n".join(lines[index + 1:end])
+            return command, ""
+    return command, ""
+
+
+def card_sentence(states: Sequence[str]) -> str:
+    """The card's one sentence for the states of the checks it covers, in plain words."""
+    count = len(states)
+    if all(state == "expired" for state in states):
+        head = "A check ran out of time" if count == 1 else f"{count} checks ran out of time"
+    elif all(state == "fail" for state in states):
+        head = "A check failed" if count == 1 else f"{count} checks failed"
+    else:
+        head = f"{count} checks failed or ran out of time"
+    return head + _TAIL
+
+
+def _part_text(part: Part, excerpt: str | None) -> str:
+    """The lines of one carded check; `excerpt` is the output to show, None for none."""
+    if part.state == "fail":
+        lines = [f"{part.ac} failed on {part.host}."]
+    else:
+        lines = [f"{part.ac} ran out of time: no result in {part.days} days."]
+        if part.due:
+            lines.append(part.due)
+    lines.append(f"Full result: {part.url}")
+    if part.state == "fail" and part.command:
+        lines.append(f"Command: {part.command}")
+        if excerpt is not None:
+            lines += ["", fence(excerpt)]
+    return "\n".join(lines)
+
+
+def _excerpt(output: str, share: int) -> str | None:
+    """The output, or its last lines after `CUT`, whose fence and the lines around it take at most `share`
+    characters; None when not even `CUT` and one line fit."""
+    if 2 + len(fence(output)) <= share:
+        return output
+    lines = output.split("\n")
+    best = None
+    low, high = 1, len(lines)
+    while low <= high:
+        middle = (low + high) // 2
+        candidate = "\n".join([CUT, *lines[-middle:]])
+        if 2 + len(fence(candidate)) <= share:
+            best, low = candidate, middle + 1
+        else:
+            high = middle - 1
+    return best
+
+
+def card_text(fields: Mapping[str, str], parts: Sequence[Part], labels: tuple[str, ...] = BOXES,
+              ticked: tuple[str, ...] = (), limit: int = MAX_CARD) -> tuple[str, str]:
+    """The sentence and the extra text of a card for `parts`, within `limit` once `REASON_ROOM` is added.
+
+    A part's head and `Full result` line are always kept; the outputs share what is left equally, each keeping
+    its last lines that fit, and one whose share holds no line loses its fence, the command line staying."""
+    sentence = card_sentence([part.state for part in parts])
+    tail = "\n\n" + boxes(labels, ticked)
+
+    def build(excerpts: Sequence[str | None]) -> str:
+        return "\n\n".join(_part_text(part, shown) for part, shown in zip(parts, excerpts)) + tail
+
+    def size(extra: str) -> int:
+        return len(forge_markers.render(verify_owner.KIND, fields, sentence, extra))
+
+    showing = [index for index, part in enumerate(parts) if part.state == "fail" and part.command]
+    excerpts: list[str | None] = [None] * len(parts)
+    if showing:
+        share = max(0, limit - REASON_ROOM - size(build(excerpts))) // len(showing)
+        for index in showing:
+            excerpts[index] = _excerpt(parts[index].output, share)
+    return sentence, build(excerpts)
