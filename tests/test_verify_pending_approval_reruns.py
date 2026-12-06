@@ -99,6 +99,37 @@ class ApprovalCoversRerunsTest(OwnerBase):
         self.assertNotEqual(rounds[0].fields["run"], rounds[1].fields["run"])
         self.assertEqual(self.spawned("verify-ok"), 0)
 
+    def test_restoring_a_command_after_a_fresh_prompt_for_another_asks_again(self):
+        self.approved_then_not_yet()
+        original = self.project
+        self.swap_command_to_ok()
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+        self.project = original  # the old command comes back: its old approval was spent when the change was seen
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+        self.assertEqual([p.fields["round"] for p in self.prompts("verify-approve")], ["1", "2", "3"])
+        self.assertEqual(self.spawned("verify-later"), 1)
+
+    def test_restoring_an_edited_block_after_a_fresh_prompt_for_the_edit_asks_again(self):
+        self.approved_then_not_yet()
+        fm.edit(SLUG, 10, hold(block(paid_later(expires_after_days=30))))
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+        fm.edit(SLUG, 10, hold(block(paid_later())))  # the first version comes back
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+        self.assertEqual(self.prompts("verify-approve")[-1].fields["round"], "2")
+        self.assertEqual(self.spawned("verify-later"), 1)
+
+    def test_a_tick_of_a_prompt_that_promised_one_run_covers_that_run_only(self):
+        self.hold(paid_later())
+        self.run_pass()
+        prompt, = self.prompts("verify-approve")
+        body = next(c["body"] for c in self.world.stored() if c["id"] == prompt.comment_id)
+        fm.edit(SLUG, prompt.comment_id, body.replace(" covers=reruns", ""))  # the shape an earlier runner posted
+        self.tick(prompt.comment_id, "Run it")
+        self.assertEqual(self.run_pass()[0], line(0, "AC1", "could_not_run", "not_yet"))
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+        self.assertEqual(self.spawned("verify-later"), 1)
+        self.assertEqual(self.prompts("verify-approve")[-1].fields["covers"], "reruns")
+
     def test_a_prompt_edited_to_the_new_digest_after_its_consumption_approves_nothing(self):
         self.approved_then_not_yet()
         self.swap_command_to_ok()
@@ -196,7 +227,8 @@ class ApprovalWaitTest(unittest.TestCase):
         key = vi.block_key(10, blk)
         nodes = [gnode(10, hold(blk)),
                  gnode(20, marker("owner-action", {"reason": "verify-approve", "block": key, "check": "0",
-                                                   "host": "mbp", "effects": "paid", "round": "1", "run": "d1"})),
+                                                   "host": "mbp", "effects": "paid", "round": "1", "run": "d1",
+                                                   "covers": "reruns"})),
                  gnode(21, marker("verify-run", {"consumed": "20", "host": "mbp", "run": run,
                                                  "of_block": key, "of_check": "0"})),
                  gnode(22, fm.end_body(20, "consumed"))]

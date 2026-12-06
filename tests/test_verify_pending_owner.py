@@ -118,7 +118,8 @@ class PromptOnceTest(OwnerBase):
         prompt = self.three_passes("verify-approve", lambda p: self.tick(p.comment_id, "Run it"))
         digest = vo.run_digest({"command": "check-ok"}, {"argv": ["verify-ok"], "cwd": ".", "env": []})
         self.assertEqual(prompt.fields, {"reason": "verify-approve", "block": bkey(ok_check(effects="live")),
-                                         "check": "0", "host": "mbp", "effects": "live", "round": "1", "run": digest})
+                                         "check": "0", "host": "mbp", "effects": "live", "round": "1", "run": digest,
+                                         "covers": "reruns"})
         self.assertIn('Command: ["verify-ok"]', prompt.body)
         self.assertEqual((self.spawned("verify-ok"), self.results()), (1, ["pass"]))
 

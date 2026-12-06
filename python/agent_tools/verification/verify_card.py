@@ -275,7 +275,7 @@ def _part_text(part: Part, excerpt: str | None, command: str | None) -> str:
         if part.due:
             lines.append(part.due)
     lines.append(f"Full result: {part.url}")
-    if part.state == "fail" and part.command:
+    if part.command:  # an expired check shows it only when its result recorded one (a count of runs, #2277)
         if command is not None:
             lines.append(f"Command: {command}")
         if excerpt is not None:
@@ -330,7 +330,7 @@ def card_text(fields: Mapping[str, str], parts: Sequence[Part], labels: tuple[st
     def size(extra: str) -> int:
         return len(forge_markers.render(verify_owner.KIND, fields, sentence, extra))
 
-    showing = [index for index, part in enumerate(parts) if part.state == "fail" and part.command]
+    showing = [index for index, part in enumerate(parts) if part.command]
     excerpts: list[str | None] = [None] * len(parts)
     commands: list[str | None] = [None] * len(parts)
     if showing:

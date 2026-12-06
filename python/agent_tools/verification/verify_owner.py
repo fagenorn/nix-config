@@ -57,6 +57,7 @@ FAILURE = "verify-failure"
 REASONS = (ASK, APPROVE, ACT, DECISION, STALE, FAILURE)
 ACCEPT, REJECT = "Accept", "Reject"
 RUN_IT = "Run it"
+COVERS_RERUNS = "reruns"  # the `covers` field of an approve prompt whose tick stands for the check's reruns
 PASSED, NOT_VERIFIED = "Accept as passed", "Close as not verified"
 FIX, RERUN, ACCEPT_AS_IS = "File a fix", "Run it again", "Accept as it is"
 # The states of a result a failure card is about: a check in one of them is still waiting for its owner.
@@ -223,11 +224,21 @@ def standing(markers: Iterable[Marker], block: str, check: int, digest: str | No
     `run` field, and the block version and check index the approval was for (`of_block`, `of_check`, which are not
     the lease's `block` and `check`, so the record is never read as a lease): the record names what ran, so a prompt
     whose `run`, `block` or `check` field is edited afterwards approves nothing new. With `digest`, the prompt's
-    `run` must also equal it. Only the markers the caller trusts are read."""
+    `run` must also equal it. Only the markers the caller trusts are read.
+
+    Two more things end a standing approval. A prompt without `covers=reruns` was posted by a runner that promised
+    one run (`run it once`), so its tick runs once and covers nothing after. A later approve prompt of the same
+    check index that names another block version or another `run` is the runner having seen the command change
+    and asked afresh, so every earlier approval is spent: restoring the old command asks again."""
     markers = list(markers)
+    asked = [p for p in markers if p.kind == KIND and p.fields.get("reason") == APPROVE
+             and p.fields.get("check") == str(check)]
     for prompt in prompts(markers, APPROVE, block, check):
         run = prompt.fields.get("run")
-        if not run or (digest is not None and run != digest):
+        if not run or (digest is not None and run != digest) or prompt.fields.get("covers") != COVERS_RERUNS:
+            continue
+        if any(later.comment_id > prompt.comment_id
+               and (later.fields.get("block") != block or later.fields.get("run") != run) for later in asked):
             continue
         if any(m.kind == verify_issues.RUN and m.fields.get("consumed") == str(prompt.comment_id)
                and m.fields.get("run") == run and m.fields.get("of_block") == block

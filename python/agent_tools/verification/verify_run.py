@@ -72,7 +72,9 @@ host-bound check whose host has been silent). Contesting a prompt is once-only, 
 is never posted again. The tick of an approve prompt covers the check's reruns in that block version while the
 run digest is unchanged (the consumption record names the digest that ran): each rerun re-reads the held block
 under the lease first, a changed command asks afresh, and an unticked round of the same command beside it ends
-`covered`. The failure card (issue 2290, `verify_card_flow`) is the one prompt for a check that counts
+`covered`. Only a prompt carrying `covers=reruns` stands: one an earlier runner posted promised a single run and
+is honoured once. A later prompt for another command or block version spends every earlier approval, so
+restoring the old command asks again. An `expired` check over the next runs records its count of the window. The failure card (issue 2290, `verify_card_flow`) is the one prompt for a check that counts
 as failed or ran out of time, whatever `on_fail` and `on_expire` say: it is posted at the end of a pass, one per
 held issue at a time, covers every such check with its output or its numbers and is settled only once every check
 it covers is accounted (`verify_owner.settle_reason`). The runner never edits a card: a card that must show more
@@ -713,7 +715,7 @@ class _Pass:
         lapsed = waiting is not None and prev not in verify_card.OPEN_STATES and self.lapsed(
             check, self.due_start(waiting))
         if lapsed:  # whatever `on_expire` says: the failure card, not a close, is what an expiry raises
-            self.record(index, ac, "expired", None, {}, "", "")
+            self.record_expired(index, check, ac)
             return self.line(index, ac, "expired", "changed")
         outcome, code, output, command, facts = self.run_interruptible(index, check, ac, self.rerun_anchor(index))
         if outcome in PENDING_OUTCOMES or outcome in COULD_NOT_RUN:
@@ -791,6 +793,21 @@ class _Pass:
         except ValueError:
             return None
         return anchor
+
+    def record_expired(self, index: int, check: Mapping, ac: str) -> Marker:
+        """Record the `expired` result of a check; one over the next runs of a workflow carries the count of its
+        window as of now, so the failure card tells the owner how far the wait got (`2 of 3`). A listing that cannot
+        be read now only leaves the count out: an expiry is never held back by it."""
+        if check.get("over"):
+            try:
+                counted = self.window(check, self.rerun_anchor(index))
+            except ForgeError as error:
+                if error.code == "cancelled":
+                    raise
+                counted = None
+            if isinstance(counted, verify_over.Count):
+                return self.record(index, ac, "expired", None, {}, f"count {check['over']['workflow']}", counted.line)
+        return self.record(index, ac, "expired", None, {}, "", "")
 
     def window(self, check: Mapping, anchor: str | None) -> verify_over.Count | str:
         """The runs a check over the next runs of a workflow is judged on, counted once per pass for its anchor.
@@ -1175,7 +1192,8 @@ class _Pass:
         round_no = len(verify_owner.prompts(self.markers, verify_owner.APPROVE, self.block_key, index)) + 1
         won = self.prompt(
             verify_owner.APPROVE, index,
-            {"host": host_text, "effects": check["effects"], "round": str(round_no), "run": digest},
+            {"host": host_text, "effects": check["effects"], "round": str(round_no), "run": digest,
+             "covers": verify_owner.COVERS_RERUNS},
             f"{ac} has {check['effects']} effects: tick the box to run it on {host_text}. "
             "One tick covers its reruns until the check or its command changes.",
             f"Command: {self.command_text(run)}\n\n{verify_owner.box(verify_owner.RUN_IT)}", ("round",))
@@ -1200,7 +1218,7 @@ class _Pass:
             if not self.unchanged_since(index, previous):
                 self.line(index, ac, "pending", "lost_contest")
             else:
-                self.record(index, ac, "expired", None, {}, "", "")
+                self.record_expired(index, check, ac)
                 self.line(index, ac, "expired", "changed")
         finally:
             forge_markers.delete(self.slug, lease)

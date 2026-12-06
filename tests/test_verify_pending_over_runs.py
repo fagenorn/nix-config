@@ -117,6 +117,47 @@ class OverRunsTest(OwnerBase):
                       "3 succeeded, 0 did not, longest 300 s.", card.body)
         self.assertIn('"longest": 300', card.body)
 
+    def test_failing_runs_raise_the_failure_card_with_the_numbers(self):
+        self.hold(OVER)
+        self.answer(*(run(i, f"2026-11-06T10:{i - 96:02d}:00Z", conclusion="failure") for i in (101, 102, 103)))
+        self.earlier_fails()
+        self.assertEqual(self.run_pass()[0], line(0, "AC1", "fail", "changed"))
+        self.assertEqual(self.results(), ["fail"])
+        card, = self.prompts("verify-failure")
+        self.assertIn("Counted 3 runs of ci.yaml on main after 2026-11-06T10:00:00+00:00: "
+                      "0 succeeded, 3 did not, longest 60 s.", card.body)
+        self.assertIn('"failed": 3', card.body)
+
+    def test_a_run_listed_on_two_pages_counts_once(self):
+        self.hold(OVER)
+        self.answer(run(101, "2026-11-06T10:05:00Z"), run(101, "2026-11-06T10:05:00Z"),
+                    run(102, "2026-11-06T10:10:00Z"), total=3)
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
+        self.assertEqual(self.results(), [])
+        self.answer(*AFTER_HOLD, run(103, "2026-11-06T10:15:00Z"), total=4)
+        self.assertEqual(self.run_pass()[0], line(0, "AC1", "pass", "changed"))
+        passed = [m for m in self.markers("verify-result") if m.fields["state"] == "pass"][-1]
+        self.assertIn('"ids": [101, 102, 103]', passed.body)
+
+    def test_a_run_listed_twice_with_different_content_refuses_the_listing(self):
+        self.hold(OVER)
+        self.answer(run(101, "2026-11-06T10:05:00Z", status="in_progress"), run(101, "2026-11-06T10:05:00Z"),
+                    run(102, "2026-11-06T10:10:00Z"), run(103, "2026-11-06T10:15:00Z"))
+        self.assertIn(line(None, None, "skipped", "forge_error"), self.run_pass())
+        self.assertEqual(self.results(), [])
+
+    def test_an_expired_window_keeps_its_count_in_the_result_and_the_card(self):
+        self.hold(OVER)
+        self.answer(run(101, "2026-11-06T10:05:00Z"), run(102, "2026-11-06T10:10:00Z"),
+                    run(103, "2026-11-06T10:15:00Z", status="in_progress"))
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
+        self.advance("2026-12-07T10:00:00Z")
+        self.assertEqual(self.run_pass()[0], line(0, "AC1", "expired", "changed"))
+        counted = "Counted 2 of 3 runs of ci.yaml on main after 2026-11-06T10:00:00+00:00; waiting for the rest."
+        self.assertEqual(self.output("expired"), counted)
+        card, = self.prompts("verify-failure")
+        self.assertIn(counted, card.body)
+
     def test_run_again_counts_the_runs_after_the_answer(self):
         self.hold(OVER)
         self.answer(*REJECTED)

@@ -13,6 +13,9 @@ S: K succeeded, M did not, longest L s.` (`on B` only when a branch is declared,
 or `unknown`), an incomplete one `Counted D of N runs of W on B after S; waiting for the rest.` with `D` the finished
 runs among the first N created. A summary holds exactly `id`, `created_at`, `conclusion`, `head_sha` and `seconds`.
 
+A run the listing repeats (pages of a listing that moved while it was read) counts once, so a window never closes on
+fewer than N distinct runs; a run listed twice with different content, or with no integer id, refuses the listing.
+
 This module reads only the forge's run listing, through `verify_facts.workflow_runs`: no sprint, session or engine
 state, and a truncated listing is refused there, never counted low.
 """
@@ -22,6 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
+from agent_tools.system.forge_api import ForgeError
 from agent_tools.verification import verify_block, verify_facts
 
 
@@ -47,16 +51,31 @@ def summary(item: Mapping) -> dict:
             "head_sha": item.get("head_sha"), "seconds": seconds}
 
 
+def distinct(items: list[dict]) -> list[dict]:
+    """`items` with each run once. Pages of a listing that moved while it was read can repeat a run, and a run
+    counted twice would close a window early: a repeat that is the same item is dropped, while an item with no
+    integer id, or one id with two different contents (a run seen running on one page and finished on another),
+    refuses the listing, so the pass ends `forge_error` and the next one reads it afresh."""
+    seen: dict[int, dict] = {}
+    for item in items:
+        ident = item.get("id")
+        if not isinstance(ident, int) or isinstance(ident, bool):
+            raise ForgeError("payload_invalid", "run listing holds a run with no integer id")
+        if ident in seen and seen[ident] != item:
+            raise ForgeError("payload_invalid", f"run listing repeats run {ident} with different content")
+        seen[ident] = item
+    return list(seen.values())
+
+
 def count(ctx: verify_facts.Context, over: Mapping, since: str) -> Count:
     """The first `over["runs"]` runs of the workflow created strictly after `since`, and whether they have finished."""
     needed, workflow, branch = over["runs"], over["workflow"], over.get("branch")
     floor = verify_block.parse_time(since)
     dated = []
-    for item in verify_facts.workflow_runs(ctx, workflow, branch, since):
+    for item in distinct(verify_facts.workflow_runs(ctx, workflow, branch, since)):
         created = _time(item.get("created_at"))
         if created is not None and created > floor:
-            ident = item.get("id")
-            dated.append((created, ident if isinstance(ident, int) and not isinstance(ident, bool) else 0, item))
+            dated.append((created, item["id"], item))
     dated.sort(key=lambda entry: entry[:2])
     first = [item for _, _, item in dated[:needed]]
     where = f"{workflow}{' on ' + branch if branch else ''} after {since}"
