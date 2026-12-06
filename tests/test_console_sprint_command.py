@@ -850,6 +850,27 @@ class SprintCommandTest(Case):
         got = run_sprint("ask", *common, "--round-file", whole)
         self.assertEqual((got.returncode, got.stderr), (0, ""))
 
+    def test_ask_follows_the_printed_repair_of_a_question_whose_ask_another_open_question_shares(self):
+        svc = self.open()
+        sid = self.goal(svc)
+        twin0 = {**Q0, "context": "The resume job reads it first"}
+        twin1 = {**Q0, "context": "The report job reads it later"}
+        secret, r = self.sent_round(svc, sid, {"questions": [twin0, twin1]})
+        common = ("--sprint", sid, "--secret-file", secret, "--port", self.port(svc))
+        open_keys = lambda: {i["key"]: i["waiting_since"] for i in view_of(svc)["inbox"]["open"]  # noqa: E731
+                             if i["reason"] == "question"}
+        key = lambda index: f"question/{sid}/{r}/{index}"  # noqa: E731
+        before = open_keys()
+        self.assertEqual(set(before), {key(0), key(1)})
+        repair = self.store.parent / "repair.json"
+        repair.write_text(json.dumps({"questions": [{**twin0, "steps": "1. Read both options\n2. Pick one",
+                                                    "replaces": {"round": r, "index": 0}}]}))
+        got = run_sprint("ask", *common, "--round-file", repair)
+        self.assertEqual((got.returncode, got.stderr), (0, ""))
+        after = open_keys()
+        self.assertEqual(set(after), {key(1), f"question/{sid}/{self.asked_rows()[-1][0]}/0"})
+        self.assertEqual(after[key(1)], before[key(1)])
+
     def test_ask_sends_the_four_card_parts_and_a_round_without_them_as_today(self):
         svc = self.open()
         sid = self.goal(svc)
@@ -1637,7 +1658,7 @@ class ManagerContractTest(unittest.TestCase):
                 self.assertRegex(item, rf"`{member}` is [^.]*at most {limit} characters")
         self.assertIn("No steps given: ask the manager", questions)
         self.assertIn("fills", questions)
-        for needle in ("Every question carries its `steps`", "`has no steps` warning",
+        for needle in ("Every question carries its `steps`", "A question sent without them is taken, but `sprint ask` prints a `has no steps` warning",
                        "send the question again with its steps and `replaces`"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, item)

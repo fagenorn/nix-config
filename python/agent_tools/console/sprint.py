@@ -767,13 +767,15 @@ def warn(texts: Iterable[str]) -> None:
 
 NO_STEPS_WARNING = ('sprint: warning: question {n} {ask} has no steps; send it again with {lacks} '
                     'and "replaces": {{"round": {round}, "index": {index}}}')
+LINE_BREAKS = {0x85: "\\u0085", 0x2028: "\\u2028", 0x2029: "\\u2029"}
 NO_STEPS_LACKS = (["steps"], ["steps", "what"], ["steps", "why_you"], ["steps", "what", "why_you"])
 
 
 def warn_no_steps(round_id: int, no_steps: object, round_: dict) -> None:
     """One stderr line per question the console's final answer says lacks steps (#2343); a bad member is ignored.
 
-    The ask is printed JSON-quoted, so a newline in it stays inside the one line; an entry whose `lacks` is not one
+    The ask is printed JSON-quoted, with the line breaks JSON leaves literal (`LINE_BREAKS`) escaped too, so no line
+    break in it splits the one line; an entry whose `lacks` is not one
     of `NO_STEPS_LACKS` (the names `card_parts.lacking` gives, `steps` always first) is a bad member."""
     if not isinstance(no_steps, list):
         return
@@ -787,7 +789,7 @@ def warn_no_steps(round_id: int, no_steps: object, round_: dict) -> None:
         ask_text = question.get("question") if isinstance(question, dict) else None
         if not isinstance(ask_text, str):
             continue
-        print(NO_STEPS_WARNING.format(n=index + 1, ask=json.dumps(ask_text, ensure_ascii=False),
+        print(NO_STEPS_WARNING.format(n=index + 1, ask=json.dumps(ask_text, ensure_ascii=False).translate(LINE_BREAKS),
                                       lacks=", ".join(entry["lacks"]), round=round_id, index=index), file=sys.stderr)
 
 

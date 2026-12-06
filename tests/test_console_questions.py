@@ -103,8 +103,9 @@ class QuestionRouteTest(QuestionRoutes):
         status, _, answer = dry(mixed)
         self.assertEqual((status, json.loads(answer)), (200, {"questions": 3, "no_steps": named}))
         status, _, answer = self.ask(svc, sid, secret, mixed)
+        (stored,) = self.rows("questions.asked")
         self.assertEqual((status, json.loads(answer)), (
-            200, {"questions": 3, "round": json.loads(answer)["round"], "no_steps": named}))
+            200, {"questions": 3, "round": stored["seq"], "no_steps": named}))
         # A round whose questions all have steps gets exactly the answer it gets today.
         whole = {"questions": [{**stepped, "question": "Which disk?"},
                                {**look, "question": "Does the page look right?"}]}

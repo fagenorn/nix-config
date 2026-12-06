@@ -120,6 +120,17 @@ class SprintWarningTest(Case):
             'sprint: warning: question 2 "Which café?" has no steps; send it again with '
             'steps and "replaces": {"round": 7, "index": 1}'])
 
+    def test_the_no_steps_warning_stays_one_line_for_every_unicode_line_separator(self):
+        ask = "Which disk\u2028or the net\u2029or the cloud\x85or the tape\x0bor the \x1cdrum?"
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            sprint.warn_no_steps(7, [{"index": 0, "lacks": ["steps"]}], {"questions": [{"question": ask}]})
+        (line,) = err.getvalue().splitlines()
+        self.assertEqual(line, (
+            'sprint: warning: question 1 "Which disk\\u2028or the net\\u2029or the cloud\\u0085or the tape'
+            '\\u000bor the \\u001cdrum?" has no steps; send it again with steps and "replaces": '
+            '{"round": 7, "index": 0}'))
+
     def test_a_notice_with_a_listed_word_is_posted_and_warns(self):
         svc = self.open()
         sid = self.goal(svc)
