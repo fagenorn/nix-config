@@ -211,6 +211,24 @@ def card_sentence(states: Sequence[str]) -> str:
     return head + _TAIL
 
 
+def fix_title(issue: int, title: str, states: Sequence[str]) -> str:
+    """The title of the fix filed for the held issue `issue` (titled `title`) whose carded checks are in `states`,
+    in plain words."""
+    count = len(states)
+    if all(state == "fail" for state in states):
+        phrase = "a failed check" if count == 1 else f"{count} failed checks"
+    elif all(state == "expired" for state in states):
+        phrase = "a check that ran out of time" if count == 1 else f"{count} checks that ran out of time"
+    else:
+        phrase = f"{count} checks that failed or ran out of time"
+    return f"Fix {phrase} of #{issue}: {title}"
+
+
+def fix_line(number: int, title: str) -> str:
+    """The card's line naming the fix issue `number` filed under `title`."""
+    return f"Fix filed as #{number}: {title}."
+
+
 def _part_text(part: Part, excerpt: str | None) -> str:
     """The lines of one carded check; `excerpt` is the output to show, None for none."""
     if part.state == "fail":

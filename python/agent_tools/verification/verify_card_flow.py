@@ -23,12 +23,22 @@ checks (`verify_run`).
 
 A live unticked legacy `verify-decision` of a carded check is ended `carded` when the card is posted, so the inbox
 never shows both; a ticked one is still honoured by the pass's `answer`, and its check stays off the card that pass.
+
+`File a fix` files one fix issue per held block version, whatever the number of passes, hosts or overlapping runs
+(`file_fix`): under a per-block lease (a `verify-run` of `block` and `fix=file`), found again by its `verify-fix-of`
+tag after a create whose reply was lost, the lowest number standing, under the held issue's milestone only when that
+sprint is open. The held issue is then blocked by the fix exactly once (`link_fix`, matched by database id across
+every page of its blockers), and only then does a `verify-fix-filed` marker name the fix: the inbox shows its
+sentence as the card's last line and offers no second fix. The card stays open for run again and accept.
 """
 from collections.abc import Sequence
 
 from agent_tools.claims import forge_markers
 from agent_tools.claims.forge_markers import Marker
+from agent_tools.system import forge_api
 from agent_tools.verification import verify_card, verify_issues, verify_owner
+
+FIX_LABEL = ("verification-fix", "1D76DB")
 
 
 def covers(card: Marker, index: int) -> bool:
@@ -60,6 +70,11 @@ def answer_card(run) -> None:
     """Honour the answer ticked on a card of the block, once per carded check; no report line of its own for a
     check it recorded (the check loop writes that line)."""
     checks = run.block["checks"]
+    cards = candidates(run.markers, run.block_key)
+    asked = [card for card in cards if verify_card.ticked(card.body, verify_owner.FIX)]
+    if asked and verify_issues.live_one(run.markers, verify_issues.FIX_FILED, {"block": run.block_key}) is None:
+        live = [card for card in cards if forge_markers.is_live(card, run.markers)]
+        file_fix(run, max(live or asked, key=lambda card: card.comment_id))
     for card in candidates(run.markers, run.block_key):
         covered = verify_owner.card_checks(card)
         if not covered or covered[0] >= len(checks):
@@ -109,6 +124,67 @@ def settle_card(run, card: Marker, state: str, words: str = "") -> bool:
         run.markers = verify_issues.visible(
             forge_markers.list_markers(run.slug, run.number, verify_issues.TRUSTED), run.block_id)
     return all(accounted(run.markers, key, card, i) for i in verify_owner.card_checks(card) if i < len(checks))
+
+
+def held_facts(run) -> tuple[str, int | None]:
+    """The held issue's title and the number of its milestone when that milestone is open, else None."""
+    issue = forge_api.api_get(f"repos/{run.slug}/issues/{run.number}")
+    title = issue.get("title") if isinstance(issue, dict) else None
+    if not isinstance(title, str):
+        raise forge_api.ForgeError("payload_invalid", "the held issue has no title")
+    milestone = issue.get("milestone")
+    number = milestone.get("number") if isinstance(milestone, dict) and milestone.get("state") == "open" else None
+    return title, number if isinstance(number, int) and not isinstance(number, bool) else None
+
+
+def link_fix(run, fix: int) -> None:
+    """Block the held issue by the issue `fix` unless a blocker of it already has the fix's database id, which is
+    read on every page: a blocker of another repository with the same number is not the fix."""
+    fix_id = forge_api.api_get(f"repos/{run.slug}/issues/{fix}")
+    fix_id = fix_id.get("id") if isinstance(fix_id, dict) else None
+    if not isinstance(fix_id, int) or isinstance(fix_id, bool):
+        raise forge_api.ForgeError("payload_invalid", "the fix has no database id")
+    pages = forge_api.api_pages(f"repos/{run.slug}/issues/{run.number}/dependencies/blocked_by?per_page=100")
+    if not all(isinstance(page, list) and all(isinstance(entry, dict) for entry in page) for page in pages):
+        raise forge_api.ForgeError("payload_invalid", "blockers are not an array of objects")
+    if any(entry.get("id") == fix_id and not isinstance(entry.get("id"), bool) for page in pages for entry in page):
+        return
+    forge_api.add_blocked_by(run.slug, run.number, fix_id)
+
+
+def file_fix(run, card: Marker) -> None:
+    """File the one fix of this held block version for `card`'s checks, link it and record it; never edits a card.
+
+    Everything runs under the block's fix lease, so another run of any host is filing when it is not won."""
+    key = run.block_key
+    lease = run.take_lease("the fix", {"block": key, "fix": "file"})
+    if lease is None:
+        return
+    try:
+        run.markers = verify_issues.visible(
+            forge_markers.list_markers(run.slug, run.number, verify_issues.TRUSTED), run.block_id)
+        if verify_issues.live_one(run.markers, verify_issues.FIX_FILED, {"block": key}) is not None:
+            return
+        title, milestone = held_facts(run)
+        latest = [verify_issues.latest_result(run.markers, key, i) for i in verify_owner.card_checks(card)
+                  if i < len(run.block["checks"])]
+        text = verify_card.fix_title(run.number, title, [m.fields["state"] for m in latest if m is not None])
+        tag = {"issue": str(run.number), "block": key}
+        found = run.filed(run.block_at, tag, FIX_LABEL[0], verify_issues.FIX_OF)
+        if not found:
+            forge_api.ensure_label(run.slug, *FIX_LABEL)
+            body = forge_markers.render(verify_issues.FIX_OF, tag, f"Fix of #{run.number}.",
+                                        verify_card.evidence(card.body))
+            created = forge_api.create_issue(run.slug, text, body, (FIX_LABEL[0],), milestone=milestone)
+            found = [*run.filed(run.block_at, tag, FIX_LABEL[0], verify_issues.FIX_OF), created]
+        fix = min(found)
+        for extra in sorted(set(found) - {fix}):
+            forge_api.close_issue(run.slug, extra, "not_planned")
+        link_fix(run, fix)
+        run.write(verify_issues.FIX_FILED, {"block": key, "fix": str(fix), "host": run.host},
+                  verify_card.fix_line(fix, text), {"block": key})
+    finally:
+        forge_markers.delete(run.slug, lease)
 
 
 def _round(card: Marker) -> int:

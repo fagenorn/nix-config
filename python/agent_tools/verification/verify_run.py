@@ -85,7 +85,11 @@ its reason: each carded check gets one `accepted` result naming the card, whose 
 tick without words records nothing (`pending reason_missing`). Accept is an issue-level disposition: once no check is
 `fail` or `expired` and some check is `accepted`, the issue closes `completed` with `verify-closed` outcome `accepted`
 (`Accepted as it is: <acs>.`, then `Verified: <acs>.` and `Not checked: <acs>.` when there are such criteria), whatever
-the state of its other checks, which keep their actual results. A pass records that a host looked at the issue in a `verify-seen` report
+the state of its other checks, which keep their actual results. `File a fix` (`verify_card_flow.file_fix`, also first in
+`answer_card`) files one fix issue per held block version under a per-block lease (`verify-run` with `fix=file`),
+tagged `verify-fix-of` (found again by `filed` after a lost reply, the lowest number standing), under the held
+issue's milestone only when it is open, blocks the held issue by it once and only then records `verify-fix-filed`,
+whose sentence the card shows; the card stays open for run again and accept. A pass records that a host looked at the issue in a `verify-seen` report
 marker, which is what stale-check reads, and sweeps the prompts the freshly read held block no
 longer needs, keeping the `owner-action` label on the issue exactly while one `owner-action` marker
 stands. Every writing pass also keeps `owner-answered` in step with the live decision prompts
@@ -778,7 +782,7 @@ class _Pass:
                 return
             claim = won.winner
         tag_fields = {"issue": str(n), "block": self.block_key, "check": str(index)}
-        found = self.filed(claim, tag_fields)
+        found = self.filed(claim.updated_at, tag_fields)
         if not found:
             forge_api.ensure_label(self.slug, *FOLLOW_UP)
             body = forge_markers.render(
@@ -788,7 +792,7 @@ class _Pass:
                 self.slug, f"Follow-up: {ac} of #{n} observed below target", body, (FOLLOW_UP[0],))
             # The claim names a host, not a run, so another run on this host may have listed none
             # too and filed its own: the lowest number stands (CR-2).
-            found = [*self.filed(claim, tag_fields), created]
+            found = [*self.filed(claim.updated_at, tag_fields), created]
         number = min(found)
         # Every other follow-up is closed here, not only the one this run created: a run that
         # stopped before closing its own duplicate leaves it for the next run to close (COR-003).
@@ -799,16 +803,19 @@ class _Pass:
         forge_markers.edit(self.slug, result.comment_id, forge_markers.with_fields(result, followup=str(number)))
         self.followups[index] = str(number)
 
-    def filed(self, claim: Marker, tag_fields: Mapping[str, str]) -> list[int]:
-        """The numbers of the trusted follow-up issues tagged with `tag_fields`, closed ones included."""
+    def filed(self, since: datetime, tag_fields: Mapping[str, str], label: str = FOLLOW_UP[0],
+              kind: str = verify_issues.FOLLOWUP_OF) -> list[int]:
+        """The numbers of the trusted issues of `label` updated since `since` whose first line is a `kind` marker
+        with exactly `tag_fields`, closed ones included: the follow-ups, or with `label` and `kind` of the fix
+        (`verify_card_flow.file_fix`), the fixes."""
         found = []
-        for issue in forge_api.list_issues(self.slug, FOLLOW_UP[0], claim.updated_at):
+        for issue in forge_api.list_issues(self.slug, label, since):
             if issue.get("author_association") not in TRUSTED or isinstance(issue.get("number"), bool) \
                     or not isinstance(issue.get("number"), int):
                 continue
             tag = forge_markers.parse({"id": issue["number"], "body": issue.get("body"),
                                        "updated_at": issue.get("updated_at")})
-            if tag is not None and tag.kind == verify_issues.FOLLOWUP_OF and tag.fields == tag_fields:
+            if tag is not None and tag.kind == kind and tag.fields == tag_fields:
                 found.append(issue["number"])
         return found
 
