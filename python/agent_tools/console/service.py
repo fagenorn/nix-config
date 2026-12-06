@@ -916,7 +916,7 @@ exception is `console: ask_failed <Type>: <message>` and 500 `ask failed`; succe
 secret, round_)`, under the ingest lock, is `_manager_sprint` (`NOT_OPEN`, then `SecretRefused`),
 `Refused(NOT_STARTED)` unless the sprint's brief is approved, `Refused(ENDED)` unless
 `sprints.takes_questions` (a stopped, closed or ended sprint asks no more), `sprints.checked_round`
-(each ask, context and option within its limit, else `Refused` names the limit and nothing is
+(each ask, context, option and optional card part (`what`, `why_you`, `steps` and `after`, #1798) within its limit, else `Refused` names the limit and nothing is
 logged), then for each question `n` and picture `m` (from 1) `Refused(PICTURE_FOREIGN)` when the
 picture is not among the sprint's own stored pictures but another sprint has stored it, else
 `Refused(PICTURE_UNKNOWN)` when no sprint has, then `Refused(PICTURE_UNKNOWN)` when
