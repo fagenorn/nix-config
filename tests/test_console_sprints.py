@@ -2264,6 +2264,7 @@ class RoundParseTest(unittest.TestCase):
                      ask(dry_run=True, uploading={"a" * 64: 1}), ask(dry_run=True, uploading=[5]),
                      ask(dry_run=True, uploading=["A" * 64]), ask(dry_run=True, uploading=["a" * 63]),
                      ask(dry_run=True, uploading=[ids[0], ids[0]]),
+                     ask(dry_run=True, uploading=[[ids[0]]]), ask(dry_run=True, uploading=[{"a": 1}]),
                      ask(dry_run=False), ask(dry_run=1), ask(dry_run="true"), ask(dry_run=None),
                      b'{"sprint_id": "' + SID.encode() + b'", "secret": "a", "secret": "b", '
                      b'"round": {}}'):

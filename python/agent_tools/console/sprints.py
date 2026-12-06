@@ -1424,8 +1424,9 @@ def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool, frozenset[str]
     if not isinstance(round_, dict) or not set(round_) <= set(ROUND_KEYS):
         raise ValueError(f"round must be an object of {', '.join(ROUND_KEYS)}")
     uploading = value.get("uploading", [])
-    if (not isinstance(uploading, list) or len(set(uploading)) != len(uploading)
-            or not all(isinstance(one, str) and PICTURE_ID.fullmatch(one) for one in uploading)):
+    if (not isinstance(uploading, list)
+            or not all(isinstance(one, str) and PICTURE_ID.fullmatch(one) for one in uploading)
+            or len(set(uploading)) != len(uploading)):
         raise ValueError("uploading must be a list of unique picture ids")
     return sprint_id, value["secret"], round_, dry_run, frozenset(uploading)
 
