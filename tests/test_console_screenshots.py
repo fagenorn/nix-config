@@ -1322,6 +1322,27 @@ class ScreenshotFixtureTest(unittest.TestCase):
             shots._shoot(browser, "http://console.test/", "desk-lanes", 1440, Path(tmp))
         self.assertEqual(page.clicks, [shots.SPRINT_FOLD])
 
+    def test_the_spend_page_state_seeds_two_sprints_ledgers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), "spend-page", now_s)
+            ledgers = sorted(fixture.engine_runs.glob("*/run.json"))
+            issues = sorted(json.loads(path.read_text())["issue"] for path in ledgers)
+            self.assertEqual(len(ledgers), 2)
+            self.assertEqual(len(sorted(fixture.engine_runs.glob("*/events.jsonl"))), 2)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        sprints = {s["title"]: s for s in all_sprints(view) if s["ended_at"] is None}
+        self.assertEqual(sorted(sprints), ["Add resumable uploads", "Keep the importer fast"])
+        # Each sprint reports one of the ledgers' issues, so the Time section has a row for each.
+        self.assertEqual(sorted(next(i["issue"] for i in s["issues"] if i["issue"] in issues) for s in sprints.values()), issues)
+        week = view["host_time"]["week"]
+        self.assertEqual(sorted(r["sprint_id"] for r in week["rows"]), sorted(s["sprint_id"] for s in sprints.values()))
+        self.assertRegex(week["text"], r"^Most waiting in the last 7 days: .* across 2 sprints$")
+
     def test_a_fault_confined_to_390_px_fails_the_desk_row_open_shot_at_every_shot_width(self) -> None:
         for width in (1440, 480):
             with self.subTest(width=width), tempfile.TemporaryDirectory() as tmp:
