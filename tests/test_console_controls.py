@@ -18,7 +18,7 @@ from .test_console_page import (
     OPEN_A, OWNER_W, PICTURED, PROGRESS, Q0, Q1, R0, R2, REGISTER_TYPED, REPORTED, SIGNED_IN_STEPS,
     SIGNIN, SPRINT, ACTIVATION, START, STALL, T0, V, WORK_CAP, ANSWER, ASK_ANSWERED, cards,
     FAILED_LINE, asking, check_item, frame, nodes, panel, postable, project, real_capacity, render,
-    FAULT_ENTRY, fault_frame, look_answered, thread, view, with_check, with_notices, with_run, with_sprints)
+    FAULT_ENTRY, fault_frame, item, look_answered, thread, view, with_check, with_notices, with_run, with_sprints)
 from .test_console_guest_page import (
     CHANGE_FRAME, GUEST, MANUAL, OPEN_OWN, SHARED_FRAME, TICK, UNSHARED_OPEN, attempt_reply, harness)
 
@@ -40,7 +40,7 @@ OPTION_ONLY = frozenset({"btn-option"})
 LINE_ONLY = frozenset({"field-line"})
 AREA_ONLY = frozenset({"field-area"})
 CODE_ONLY = frozenset({"field-code"})
-ANS_PLAIN = ("ans-note", "ans-draft")
+ANS_PLAIN = ("ans-note", "ans-draft", "ans-accept")
 ANS_ROLE = "ans-*"
 
 
@@ -70,7 +70,7 @@ DESK_CONTROLS: dict = {
         "share-open", "share-close", "share-on", "share-edit", "share-project",
         "share-add", "adoption-failed-dismiss", "release-decline", "permission-refuse",
         "alerts-open", "alerts-close", "alerts-find", "alerts-chat", "alerts-save", "alerts-test", "alerts-on"),
-    **_roles(AREA_ONLY, "tell", "reply-text", "note-text", "words-text", "kept-words-text", "ask-text",
+    **_roles(AREA_ONLY, "tell", "reply-text", "note-text", "accept-text", "words-text", "kept-words-text", "ask-text",
              "follow-text"),
     **_roles(LINE_ONLY, "draft-text", "confirm-text", "account-name", "acct-remove-name",
              "notice-text", "register-path", "goal-filter", "goal-text", "share-login", "alerts-token",
@@ -219,6 +219,10 @@ def desk_scenarios() -> list:
         [START, {"frame": frame([DECISION_ITEM])}, snapshot],
         [START, brief_open, {"input": {"cls": "reply-text", "value": "redo"}}, snapshot],
         [START, {"frame": frame([BRIEF])}, {"click": "approve"}, snapshot],
+        # a failed check's card with its three answers and the words that accept it
+        [START, {"frame": frame([item("F", reason="verify-failure", kind="failed-check",
+                                      answers=["fix", "rerun", "accept"], detail="AC1 failed on mbp.",
+                                      paid=False, confirm="", version="v1-F")])}, snapshot],
         # a manual check with a note, and an approval with its confirmation
         [START, {"frame": frame([manual])}, {"type": {"class": "note-text", "text": "slow"}}, snapshot],
         [START, {"frame": frame([approval])},

@@ -12,9 +12,9 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
 - `direct-escalated-tally`: the same without `no-review` and `escalate`
   (`escalated` is no group member, so its no reply never reaches the tally).
 - `direct-full-tally`: the full review and its independent one, no `escalate`.
-- `direct-fixed`: a fix reply -> done or not-done (keys on the suffixes).
-- `slice-built`: an outline slice's build reply -> done or not-done. `direct-fixed`, and `holds` must be non-blank
-  too: the commit that holds the slice's change, which may be the start head when the change already existed.
+- `direct-fixed`: a fix reply -> done when its status is done (the brief check names a blank head or commit).
+- `slice-built`: a slice's build reply -> done when it is a done one with a non-blank start head, commit and `holds`
+  (the commit holding the slice's change, the start head when the change already existed), else not-done.
 - `direct-settled`: a re-review reply -> unusable, findings or clean (keys on
   the suffixes).
 - `direct-round-settled`: a re-review reply of a review round -> unusable (an absent reply is unusable too), restated,
@@ -351,15 +351,15 @@ def _direct_full_tally(results: Mapping[str, object]) -> str:
 
 
 def _direct_fixed(results: Mapping[str, object]) -> str:
-    done = (_suffixed(results, ".status") == "done" and not _blank(_suffixed(results, ".start_head"))
-            and not _blank(_suffixed(results, ".commit")))
-    return "done" if done else "not-done"
+    return "done" if _suffixed(results, ".status") == "done" else "not-done"
 
 
 def _slice_built(results: Mapping[str, object]) -> str:
     """`done` when the build is a done one with a start head and a commit (equal when the change already existed)
     and names the commit that `holds` the change."""
-    return "done" if _direct_fixed(results) == "done" and not _blank(_suffixed(results, ".holds")) else "not-done"
+    done = (_direct_fixed(results) == "done" and not _blank(_suffixed(results, ".start_head"))
+            and not _blank(_suffixed(results, ".commit")) and not _blank(_suffixed(results, ".holds")))
+    return "done" if done else "not-done"
 
 
 def _direct_settled(results: Mapping[str, object]) -> str:

@@ -82,17 +82,20 @@ class ReviewStopsTest(DirectWalk):
                          [("lite-tally", "unusable"), ("lite-tally", "unusable")])
         self.assertNotIn("lite-fix", {step for step, _ in edges_of(replay)})
 
-    def test_a_fix_that_reports_no_commit_stops_direct_fix(self):
-        unfixed = fixed(commit="", start_head=SHA)
+    def test_a_blocked_fix_stops_direct_fix_and_a_completed_one_with_no_commit_goes_on_to_the_brief_check(self):
+        blocked = fixed(commit="", start_head=SHA, status="blocked")
         findings = dict(LITE_CLEAN, verdict="findings", findings=[FINDING])
 
-        replay = self.direct(self.built(), self.lite_group(findings), reported("lite-fix", "done", unfixed))
+        replay = self.direct(self.built(), self.lite_group(findings), self.marked("lite"),
+                             reported("lite-fix", "blocked", blocked))
 
         self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "implemented"))
         self.assertIn(("lite-fixed", "not-done"), edges_of(replay))
         self.assertNotIn("lite-rereview", {step for step, _ in edges_of(replay)})
-        landed = self.direct(self.built(), self.lite_group(findings), reported("lite-fix", "done", fixed()))
-        self.assertIn(("lite-fixed", "done"), edges_of(landed))
+        unfixed = self.direct(self.built(), self.lite_group(findings), self.marked("lite"),
+                              reported("lite-fix", "done", fixed(commit="", start_head=SHA)))
+        self.assertIn(("lite-fixed", "done"), edges_of(unfixed))
+        self.assertEqual((type(unfixed.action), unfixed.action.step), (engine_core.RunCall, "lite-repush"))
 
 
 if __name__ == "__main__":

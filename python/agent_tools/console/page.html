@@ -221,6 +221,31 @@ summary { min-height: 24px; }
 .goal-act { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .goal-hint { font-size: .8125rem; color: var(--sub0); }
 .turn-count { margin: 12px 0 0; color: var(--sub0); }
+.lane-top { margin-top: 12px; }
+.lane-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; list-style: none; margin: 0; padding: 0; font-size: .75rem; color: var(--sub0); }
+.lane-key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.lane-swatch { display: block; width: 12px; height: 8px; border-radius: 2px; flex: none; }
+.lane-axis { position: relative; height: 16px; margin-top: 8px; font-size: .75rem; color: var(--ov2); font-variant-numeric: tabular-nums; }
+.lane-tick { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.lane-tick.lane-now { transform: translateX(-100%); }
+.lane-sentence { margin: 6px 0 0; color: var(--text); }
+.sp-lane { grid-column: 1 / -1; margin-top: 6px; }
+.lane-track { position: relative; height: 16px; border-radius: 4px; background: var(--mantle); overflow: hidden; }
+.lane-stretch { position: absolute; top: 0; bottom: 0; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; padding: 0 4px; overflow: hidden; white-space: nowrap; font-size: .6875rem; line-height: 1; color: var(--crust); cursor: pointer; }
+.lane-big .lane-track { height: 28px; }
+.lane-big .lane-stretch { font-size: .75rem; }
+/* A word in a stretch shows whole or not at all: the empty first item holds line one, so a word wider than the stretch wraps onto a second line the stretch clips; the hover title and the legend still carry it. */
+.lane-stretch::before { content: ""; flex: none; width: 0; height: 100%; }
+.lane-label, .lane-end { flex: none; white-space: nowrap; }
+.lane-note { margin: 4px 0 0; font-size: .75rem; color: var(--sub1); }
+.lane-work.lane-build { background: var(--green); }
+.lane-work.lane-review { background: #6fb85e; }
+.lane-work.lane-checks { background: #3f8d4a; }
+.lane-merge { background: #8aadf4; }
+.lane-lead { background: #c6a0f6; }
+.lane-idle { background: var(--s2); }
+.lane-owner { background: var(--peach); }
+.lane-stretch.lane-pause, .lane-swatch.lane-pause { background: repeating-linear-gradient(135deg, var(--ov2) 0 3px, var(--s0) 3px 6px); color: var(--text); }
 .sprint-blocks { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .sprint { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; padding: 12px 16px; border: 1px solid var(--hair); border-radius: 12px; overflow-wrap: anywhere; font-size: .8125rem; color: var(--sub0); }
 .overlap { padding: 0 16px; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; min-width: 0; }
@@ -565,6 +590,8 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .statement .sub { font-size: 1rem; }
 }
 @media (max-width: 480px) {
+  .lane-tick:not(.lane-mark-first):not(.lane-mark-middle):not(.lane-mark-last) { display: none; }
+  .sp-head .sp-lane { min-width: 0; }
   .pic-pair { flex-direction: column; align-items: stretch; }
   .viewer-pair { flex-direction: column; }
   .viewer-bar { padding: 8px 12px; }
@@ -1110,6 +1137,96 @@ const YOURS_NOW = ["waiting for your approval of the brief", "waiting for your a
 function nowWords(text, acts) {
   return acts && typeof text === "string" && YOURS_NOW.some((lead) => text.startsWith(lead)) ? text : ownerWords(text);
 }
+// The sprint lanes (#1795): drawn only while the view carries `time`, from `lane` of each running sprint. One shared axis runs over the same 24 hours the server places (`LANE_HOURS` in view.py) up to now, its marks on local multiples of six hours; a stretch is placed on it by its from and to, and time no stretch covers stays empty.
+const LANE_FAMILY = {
+  "working-build": "lane-work lane-build", "working-review": "lane-work lane-review", "working-checks": "lane-work lane-checks",
+  "merge-line": "lane-merge", owner: "lane-owner", lead: "lane-lead", idle: "lane-idle", pause: "lane-pause",
+};
+const LANE_HOURS = 24;
+const LANE_TICK_HOURS = 6;
+let laneFigures = null;
+function laneAxisStart(now) {
+  return now - LANE_HOURS * 3600000;
+}
+function laneClock(stamp) {
+  const at = new Date(stamp);
+  return pad(at.getHours()) + ":" + pad(at.getMinutes());
+}
+function lanePercent(part) {
+  return String(+(part * 100).toFixed(2)) + "%";
+}
+// The legend, the shared axis and the biggest-wait sentence, which sit above the rows.
+function drawLaneTop(time, now) {
+  const top = el("div", "lane-top");
+  const legend = el("ul", "lane-legend");
+  for (const entry of Array.isArray(time.legend) ? time.legend : []) {
+    if (LANE_FAMILY[entry.bucket] === undefined) continue;
+    const key = el("li", "lane-key");
+    key.appendChild(el("i", "lane-swatch " + LANE_FAMILY[entry.bucket]));
+    key.appendChild(el("span", "", String(entry.words)));
+    legend.appendChild(key);
+  }
+  top.appendChild(legend);
+  const start = laneAxisStart(now);
+  const axis = el("div", "lane-axis");
+  const marks = [];
+  const tick = new Date(start);
+  tick.setMinutes(0, 0, 0);
+  while (tick.getTime() <= start || tick.getHours() % LANE_TICK_HOURS !== 0) tick.setHours(tick.getHours() + 1);
+  for (; tick.getTime() < now - (now - start) * 0.06; tick.setHours(tick.getHours() + LANE_TICK_HOURS)) {
+    if (tick.getTime() < start + (now - start) * 0.06) continue;
+    const mark = el("span", "lane-tick", laneClock(tick.getTime()));
+    mark.style.left = lanePercent((tick.getTime() - start) / (now - start));
+    marks.push(mark);
+  }
+  const end = el("span", "lane-tick lane-now", "now");
+  end.style.left = "100%";
+  marks.push(end);
+  // A phone keeps three marks: the first, the middle one and now (CSS hides the rest).
+  for (const [i, cls] of [[0, "lane-mark-first"], [Math.floor((marks.length - 1) / 2), "lane-mark-middle"], [marks.length - 1, "lane-mark-last"]]) marks[i].className += " " + cls;
+  for (const mark of marks) axis.appendChild(mark);
+  top.appendChild(axis);
+  top.appendChild(el("p", "lane-sentence", String(time.text)));
+  return top;
+}
+// One sprint's lane: a stretch per placed stretch, hatched with its end for a pause; a tap shows the stretch's words and times where a hover cannot. An opened row's lane is the enlarged one (`big`), each long stretch labelled with its words and local start time.
+function drawLane(lane, now, big = false) {
+  const start = laneAxisStart(now);
+  const box = el("div", big ? "sp-lane lane-big" : "sp-lane");
+  const track = el("div", "lane-track");
+  const note = el("p", "lane-note");
+  for (const part of Array.isArray(lane.stretches) ? lane.stretches : []) {
+    const from = Date.parse(part.from);
+    const to = Date.parse(part.to);
+    const low = Math.max(from, start);
+    const high = Math.min(to, now);
+    if (LANE_FAMILY[part.bucket] === undefined || !Number.isFinite(from) || !Number.isFinite(to) || high <= low) continue;
+    const node = el("span", "lane-stretch " + LANE_FAMILY[part.bucket]);
+    node.style.left = lanePercent((low - start) / (now - start));
+    node.style.width = lanePercent((high - low) / (now - start));
+    const words = String(part.words) + ", " + laneClock(from) + " to " + laneClock(to);
+    node.setAttribute("title", words);
+    node.setAttribute("tabindex", "0");
+    if (big && typeof part.label === "string") node.appendChild(el("span", "lane-label", part.label + ", since " + laneClock(from)));
+    else if (part.bucket === "pause") {
+      // A pause still running names its stated deadline, one that has ended its own end.
+      const stated = Date.parse(part.until);
+      if (Number.isFinite(stated) && stated > to) node.appendChild(el("span", "lane-end", "until " + laneClock(stated)));
+      else if (to < now - 60000) node.appendChild(el("span", "lane-end", "until " + laneClock(to)));
+    }
+    node.addEventListener("click", (event) => {
+      if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+      if (note.parentNode === box && note.textContent === words) box.removeChild(note);
+      else {
+        note.textContent = words;
+        if (note.parentNode !== box) box.appendChild(note);
+      }
+    });
+    track.appendChild(node);
+  }
+  box.appendChild(track);
+  return box;
+}
 function drawSprint(item, entry, sprint) {
   const state = withdrawals.get(sprint.sprint_id);
   const yours = steersHere(sprint, entry.project_id);
@@ -1147,6 +1264,8 @@ function drawSprint(item, entry, sprint) {
   now.setAttribute("title", typeof sprint.now_until === "string" ? nowText + " " + timeWords("weekday", sprint.now_until) + (nowWhy || "") : nowText);
   head.appendChild(now);
   if (typeof sprint.faults_text === "string") head.appendChild(el("p", "sp-faults", sprint.faults_text));
+  const laned = laneFigures !== null && sprint.lane !== null && typeof sprint.lane === "object";
+  if (laned) head.appendChild(drawLane(sprint.lane, Date.now(), wasOpen));
   item.appendChild(head);
   const moved = [];
   // The opened row reads: just finished, next, the tasks done with its grid, the status, Tell, the problems, then the report.
@@ -1236,11 +1355,20 @@ function drawSprint(item, entry, sprint) {
   const fold = sprintDetail(sprint, moved, thread);
   if (wasOpen) fold.open = true;
   item.appendChild(fold);
+  // Opening the row swaps its lane for the enlarged one, and closing it swaps the closed lane back: the row never holds both.
+  const sizeLane = () => {
+    const shown = Array.from(head.children).find((c) => c.className.split(" ").includes("sp-lane"));
+    if (!laned || shown === undefined || shown.className.split(" ").includes("lane-big") === fold.open) return;
+    shown.remove();
+    head.appendChild(drawLane(sprint.lane, Date.now(), fold.open));
+  };
+  fold.addEventListener("toggle", sizeLane);
   // A tap on the row's head (its title, status or problem count) opens or closes the fold like its summary; a tap on a control or link inside the head keeps its own meaning.
   head.addEventListener("click", (event) => {
     const hit = event !== undefined && event !== null ? event.target : null;
     if (hit && typeof hit.closest === "function" && hit.closest("a, button, summary, input, textarea, select")) return;
     fold.open = !fold.open;
+    sizeLane();
   });
   if (state !== undefined && state.phase === "failed") {
     item.appendChild(el("span", "fail", "Could not drop: " + state.reason));
@@ -4690,8 +4818,11 @@ async function sendAnswer(id, state, item) {
     dropDrafts(id, ["note"]);
     state.phase = "choosing";
     state.notice = "Note sent.";
+  } else if (reason === null && state.pending.body.answer === "fix") {
+    state.phase = "choosing";
+    state.notice = "A fix will be filed and named here.";
   } else if (reason === null) {
-    dropDrafts(id, ["note", "confirm", "words", "draft"]);
+    dropDrafts(id, ["note", "accept", "confirm", "words", "draft"]);
     state.phase = "sent";
     delete state.kept;
   } else {
@@ -5037,6 +5168,7 @@ const ANSWER_LABELS = {
   "paid-approval": { approve: "Approve" },
   "stale-check": { keep: "Keep waiting", drop: "Accept without the host" },
   "owner-review": { passed: "Approve" },
+  "failed-check": { fix: "File a fix", rerun: "Run it again", accept: "Accept as it is" },
 };
 function draftOf(key) {
   return drafts.get(key) || { value: "", start: 0, end: 0 };
@@ -5068,6 +5200,17 @@ function noteBox(item, state, box) {
     if (startCheck(item, state, "note", { note: text })) redraw();
   });
   box.appendChild(draftField(area, itemId(item) + "\nnote", (value) => { send.disabled = value.trim() === ""; }));
+  send.disabled = area.value.trim() === "";
+  return send;
+}
+function acceptBox(item, state, box) {
+  const area = typedArea("accept-text field-area", "Why it can stay as it is", "Why it can stay as it is");
+  const send = actionButton("ans-accept btn-quiet", "Accept as it is", () => {
+    const text = area.value;
+    if (text.trim() === "") return;
+    if (startCheck(item, state, "accept", { note: text })) redraw();
+  });
+  box.appendChild(draftField(area, itemId(item) + "\naccept", (value) => { send.disabled = value.trim() === ""; }));
   send.disabled = area.value.trim() === "";
   return send;
 }
@@ -5161,6 +5304,10 @@ function checkBox(item, state, lead) {
   for (const answer of item.answers) {
     if (answer === "note") {
       buttons.push(noteBox(item, state, box));
+      continue;
+    }
+    if (answer === "accept" && item.kind === "failed-check") {
+      buttons.push(acceptBox(item, state, box));
       continue;
     }
     const approve = answer === "approve";
@@ -5926,6 +6073,7 @@ function drawProjects(view) {
     return;
   }
   const { running, ended, endedProjects } = collectSprints(view);
+  laneFigures = view.time !== null && typeof view.time === "object" ? view.time : null;
   const list = el("ul");
   list.id = "list";
   const live = new Set();
@@ -5969,6 +6117,7 @@ function drawProjects(view) {
     const rank = new Map(((view.turns || {}).order || []).map((id, i) => [id, i]));
     running.sort((x, y) => (rank.has(x.sprint.sprint_id) ? rank.get(x.sprint.sprint_id) : rank.size) - (rank.has(y.sprint.sprint_id) ? rank.get(y.sprint.sprint_id) : rank.size));
     if (view.turns) section.appendChild(phrase("p", "turn-count", turnCountText(view.turns.text, running) + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
+    if (laneFigures !== null) section.appendChild(drawLaneTop(laneFigures, Date.now()));
     const blocks = el("ul", "sprint-blocks");
     const position = new Map(running.map(({ sprint }, i) => [sprint.sprint_id, i]));
     const after = new Map();

@@ -300,8 +300,8 @@ from .console_screenshot_actions import ACTION_STATE, seed_action_questions
 from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_ROW, COMING_UP_STATE, coming_up_style_checks, seed_coming_up
 from .console_land_queue import land_queue_reader
 from .console_screenshot_desk_rows import (
-    DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, REPORT_TASKS, ROW_HEAD, ROW_OPEN_CANCEL, ROW_OPEN_FOLD, ROW_OPEN_LINKS, ROW_OPEN_PARTS, ROW_OPEN_STOP, read_row_open, row_open_misses,
-    seed_desk_row_open, seed_desk_rows)
+    DESK_LANES_STATE, DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, REPORT_TASKS, ROW_HEAD, ROW_OPEN_CANCEL, ROW_OPEN_FOLD, ROW_OPEN_LINKS, ROW_OPEN_PARTS, ROW_OPEN_STOP, read_row_open, row_open_misses,
+    seed_desk_lanes, seed_desk_row_open, seed_desk_rows, write_lane_runs)
 from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, SPRINT_FOLD, control_report, open_end_fold, open_sprint_folds
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
 from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnection, door_connection as _door_connection
@@ -311,7 +311,7 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
-          "owner-check", "owner-check-steps", "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, "spend-page", "notices-fold",
+          "owner-check", "owner-check-steps", "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, "spend-page", "notices-fold",
           "notice-post-open", "live-fault", "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
@@ -670,6 +670,7 @@ class Fixture:
     refusing: bool = False
     prompting: str = ""
     titled: bool = False
+    engine_runs: Path | None = None  # the engine runs root the service reads, where a state writes run ledgers
 
 
 @dataclass(frozen=True)
@@ -2557,6 +2558,8 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
         seed_desk_rows(seed, web)
     elif state == DESK_ROW_OPEN_STATE:
         seed_desk_row_open(seed, web)
+    elif state == DESK_LANES_STATE:
+        seed_desk_lanes(seed, web)
     elif state == "inbox-card":
         seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE, asks=True)
         seed.check(web, 11, 3 * MINUTE)
@@ -2816,7 +2819,8 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         accounts=accounts, config=config, state=state_dir, projects=projects,
         holding=(12,) if state in ("waiting-its-turn", DESK_ROWS_STATE) else (), deaf=state == "manager-cannot-hear",
         activating=ACTIVATION_PATHS.get(state, ()), registering=state in REGISTER_STATES,
-        adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE))
+        adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE, DESK_LANES_STATE),
+        engine_runs=root / "engine-runs" if state == DESK_LANES_STATE else None)
     write_registry(fixture.registry, [
         {"project_id": name, "root": str(path)} for name, path in zip(PROJECTS, projects)])
     at = [_iso(now_s)]
@@ -2835,6 +2839,8 @@ def build_fixture(root: Path, state: str, now_s: float, *,
                                  colleague_identity=colleague_identity)
     finally:
         log.close()
+    if state == DESK_LANES_STATE:
+        write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s)
     if state == "manager-cannot-hear":
         _write_held_manager(fixture, now_s)
     if state == "permission-stale":
@@ -3007,6 +3013,8 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         **({} if guest_dir is None else guest_door_kwargs(ConsoleService, guest_dir)),
         **_tailnet_kwargs(guest_dir, tailnet_readable, bound), **(stand_ins.title_kwargs(ConsoleService) if fixture.titled else {}), **stand_ins.host_kwargs(ConsoleService),
         **({} if telegram is None else alert_shot.service_kwargs(ConsoleService, fixture.root, telegram)),
+        **({"engine_runs_root": fixture.engine_runs} if fixture.engine_runs is not None
+           and "engine_runs_root" in inspect.signature(ConsoleService).parameters else {}),
         **forge, **shot_clock.service_clocks(now_s))
     bound.append(service)
     service.start()
@@ -3015,6 +3023,8 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
     service.poll_spend()
     if fixture.titled:
         stand_ins.poll_titles(service)
+    if fixture.engine_runs is not None:
+        service.poll_engine_runs()
     if fixture.activating:
         service.poll_activation()
     if fixture.holding:
@@ -3369,7 +3379,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             open_sprint_folds(page)
             if state != "desk-spend":
                 page.evaluate(OPEN_THREAD_FOLDS)
-        elif (state == "live-fault" and declares_live_faults()) or state in ("tell-box-open", DESK_ROW_OPEN_STATE):
+        elif (state == "live-fault" and declares_live_faults()) or state in ("tell-box-open", DESK_ROW_OPEN_STATE, DESK_LANES_STATE):
             page.click(SPRINT_FOLD)
         if pooled:
             for selector in ("#pool:not([hidden])", "#pool .pool-session time", ".sprint-account"):

@@ -18,7 +18,10 @@ that `verify_answer.is_runner_prompt` accepts (a `verify-*` reason carrying `blo
 only from comments whose `authorAssociation` is in `verify_answer.TRUSTED` (OWNER and MEMBER, narrower
 than the forge set): its liveness and `answered` are judged over the markers of those comments only
 (`runner_markers`), so a collaborator's `end` never hides it and a collaborator's prompt is never one.
-Its `kind` is `verify_answer.kind_of`, its `answers` are `verify_answer.ANSWERS[reason]`, `paid` is
+Its `kind` is `verify_answer.kind_of`, its `answers` are `verify_answer.answers_of` (`ANSWERS[reason]`, and for
+a failure card of reason `verify-failure` (issue 2290) its boxes less `fix` once a live `verify-fix-filed` marker of
+its block stands; its `detail` is `verify_card.evidence` and, when a fix is filed, a blank line and that
+marker's sentence), `paid` is
 `verify_answer.is_paid`, and `confirm` is `<slug>#<issue>` for every approval, live or paid, else
 `""`. Its `detail` is the body after the sentence with the runner's own trailing answer boxes
 (`verify_answer.labels`) and the empty lines around them dropped; a checkbox-shaped line inside the
@@ -250,7 +253,7 @@ from agent_tools.console import pictures, sprints
 from agent_tools.console.sprints import (
     MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, NOW_WAIT_TEXT, SprintState, cut, ended_at, sprint_title)
 from agent_tools.system import forge_api, github_remote
-from agent_tools.verification import verify_answer, verify_wait
+from agent_tools.verification import verify_answer, verify_card, verify_issues, verify_owner, verify_wait
 
 MAX_CALLS = 4
 PAGE_SIZE = 25
@@ -694,11 +697,21 @@ def _reading(detail: str) -> tuple[str, str]:
     return "", detail
 
 
+def _card_detail(card: fm.Marker, runner_markers: Sequence[fm.Marker]) -> str:
+    """A failure card's evidence, less its answer section, then the sentence of the fix filed for its block."""
+    evidence = verify_card.evidence(card.body)
+    filed = verify_issues.live_one(list(runner_markers), verify_issues.FIX_FILED, {"block": card.fields.get("block", "")})
+    lines = filed.body.split("\n") if filed is not None else []
+    return evidence + "\n\n" + lines[1].removesuffix("\r") if len(lines) > 1 else evidence
+
+
 def _verify_item(project_id: str, slug: str, issue: int, held: int, marker: fm.Marker,
                  runner_markers: Sequence[fm.Marker], blocking: list[int],
                  ask_card: Callable[[fm.Marker, str], dict] | None = None) -> dict:
     reason = marker.fields["reason"]
     question, check_id, detail = _ask_heading(marker)
+    if reason == verify_owner.FAILURE:
+        detail = _card_detail(marker, runner_markers)
     reading, detail = _reading(detail) if reason == verify_answer.ASK else ("", detail)
     return {**(ask_card(marker, reading) if ask_card is not None and reason == verify_answer.ASK else {}),
         "key": item_key(slug, issue, marker.comment_id), "project_id": project_id, "repo": slug,
@@ -706,7 +719,7 @@ def _verify_item(project_id: str, slug: str, issue: int, held: int, marker: fm.M
         "url": f"https://github.com/{slug}/issues/{issue}#issuecomment-{marker.comment_id}",
         "reason": reason, "kind": verify_answer.kind_of(marker), "question": question,
         "detail": detail, "check_id": check_id, "reading": reading, "questions": [], "items": [],
-        "answers": list(verify_answer.ANSWERS[reason]),
+        "answers": list(verify_answer.answers_of(marker, runner_markers)),
         "paid": verify_answer.is_paid(marker), "confirm": f"{slug}#{issue}" if reason == "verify-approve" else "",
         "answered": verify_answer.answered(marker, runner_markers), "held_work": held,
         "blocking": list(blocking), "version": verify_answer.content_version(marker),

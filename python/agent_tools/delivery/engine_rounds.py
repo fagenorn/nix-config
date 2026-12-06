@@ -77,11 +77,11 @@ and result line and ends its detail with `repeated_sentence`; `refuse_repeated` 
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping, Sequence
 
 from agent_tools.delivery import engine_core, engine_ledger, engine_runs
+from agent_tools.delivery.engine_ledger import now as _now
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE
 
 LEDGER_INPUTS = ("answers", "documents", "root_dir", "rounds", "stopped")
@@ -89,10 +89,6 @@ ANSWER_STEP = "prove-answer"
 PROVE_STEP = "prove"
 BUILD_PROCEDURES = ("direct", "outline-build")
 ENGINE_UPDATED = "engine-updated"
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:

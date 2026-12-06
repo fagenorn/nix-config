@@ -238,6 +238,10 @@ is then replaced (`at` is the event's `at`, `issues` a tuple of `(issue, stage)`
 members or None; the fold checks without a clock, so a stored wait whose time has passed folds; `finished` is the issues the new report lists as `landed` that the previous report listed with another stage, in issue order, else the previous `finished` issues the new report still lists as landed: a first report or an issue first listed already landed adds none, and a run movement never changes it) and the sprint's observations are
 cleared; its movement (`moved_ms`) is kept (#1109). Every other report row changes nothing.
 
+An accepted report also keeps the sprint's hold history in `holds` (#1795), a tuple of `sprint_time.Hold(kind, at, until)`: a stated `paused` (`PAUSED`, `until` None while it shows), a stated `wait_until` (`PAUSED`, `until` its time) and a shown merge refusal
+(`REFUSED`, `until` None while it shows) each start at the report that first stated them, one a later report no longer states ends at that report's time (a timed one at its time when that comes first), and one it states again keeps its start. A closing ends an open refusal at its time, and a
+new brief that supersedes a `done` report ends every open hold at its time. The lanes read the history, never the latest report alone.
+
 Movement and observations (#1109): a `delivery.seen` row carries no sprint id and is read as the
 delivery fold reads it (`deliveries.delivery_states` on that one row; a row that parses to nothing
 changes nothing). A run belongs to a sprint of the row's project, open or ended, when its
@@ -730,7 +734,7 @@ from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from pathlib import Path
 
-from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
+from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console import action_card, deliveries
 from agent_tools.console.action_card import ActionPermitRequest, QuestionAction
 from agent_tools.console.deliveries import DELIVERY_SEEN
@@ -751,6 +755,7 @@ from agent_tools.console.manager import FAILED_TEXT, MISSING_TEXT, UNAVAILABLE_T
 from agent_tools.console.manager import WAITING_TEXT as MANAGER_WAITING_TEXT, is_manager_session, launched_short_id
 from agent_tools.console.permission import Permission, from_payload
 from agent_tools.console.pictures import PICTURE_ID
+from agent_tools.console.sprint_time import PAUSED, REFUSED, Hold
 from agent_tools.console.sessions import SEEN
 
 MAX_GOAL_CHARS = 2000
@@ -883,7 +888,6 @@ REPORT_MEMBER = "the report has no valid {member}"
 STATUS_NUMBER = "the status line names an issue number"
 WAIT_PAST = "the report's wait_until is not in the future"
 WAIT_TOO_FAR = f"the report's wait_until is more than {MAX_WAIT_HOURS} hours ahead"
-PAUSED = "paused"
 WAIT_UNTIL = "wait_until"
 PAUSED_NUMBER = "the pause reason names an issue number"
 WAIT_AND_PAUSE = "a report states a wait_until or a paused reason, not both"
@@ -1285,6 +1289,7 @@ class SprintState:
     delivered: frozenset[int] = frozenset()
     faults: tuple[LiveFault, ...] = ()
     manager_short_id: str | None = None
+    holds: tuple[Hold, ...] = ()
 
     @property
     def state(self) -> str:
@@ -2622,7 +2627,8 @@ def _folded_brief(state: SprintState, event: Event) -> SprintState:
             return replace(state,
                            brief=Brief(version, parts, event.at, NONE, None, None,
                                        _read_back_pictures("brief", logged)),
-                           report=None if superseded else state.report)
+                           report=None if superseded else state.report,
+                           holds=_closed_holds(state.holds, event.at) if superseded else state.holds)
         return state
     if brief is None or version != brief.version or brief.decision != NONE:
         return state
@@ -3039,6 +3045,28 @@ def _folded_idle(state: SprintState, event: Event) -> SprintState:
     return state
 
 
+def _closed_holds(holds: tuple[Hold, ...], at: str, kind: str | None = None, keep: frozenset = frozenset()) -> tuple[Hold, ...]:
+    """`holds` with each one that still runs at `at` ended there, of `kind` only when given, except the ones whose (kind, until)
+    is in `keep`: an untimed hold has no `until`, a timed one runs while its `until` has not passed."""
+    now = parse_rfc3339_utc(at)
+    return tuple(h if (kind is not None and h.kind != kind) or (h.kind, h.until) in keep
+                 or (h.until is not None and parse_rfc3339_utc(h.until) <= now) else h._replace(until=at) for h in holds)
+
+
+def _stated_holds(state: SprintState, report: "Report", at: str) -> tuple[Hold, ...]:
+    """The sprint's hold history after `report` (#1795): the holds the report states (a pause, a timed wait, a merge refusal)
+    run from the report that first stated them, one the report no longer states ends at its time, and one it states again
+    keeps its start, so a repeated report never moves it."""
+    stated = [*([(PAUSED, None)] if report.paused is not None else []),
+              *([(PAUSED, report.wait_until)] if report.wait_until is not None else []),
+              *([(REFUSED, None)] if refused_reason(report.status) is not None else [])]
+    kept = _closed_holds(state.holds, at, keep=frozenset(stated))
+    running = {(h.kind, h.until) for h in kept if h.until is None
+               or parse_rfc3339_utc(h.until) > parse_rfc3339_utc(at)}
+    return (*kept, *(Hold(kind, at, until) for kind, until in stated if (kind, until) not in running
+                     and (until is None or parse_rfc3339_utc(until) > parse_rfc3339_utc(at))))
+
+
 def _folded_report(state: SprintState, event: Event) -> SprintState:
     report = event.payload.get("report")
     if state.state != STARTING or not isinstance(report, dict):
@@ -3054,13 +3082,14 @@ def _folded_report(state: SprintState, event: Event) -> SprintState:
     finished = tuple(sorted(issue for issue in landed if issue in before and before[issue] != LANDED))
     if not finished and state.report is not None:
         finished = tuple(issue for issue in state.report.finished if issue in landed)
-    return replace(state, observed=(), idle_nudges=0, no_progress_at=None,
-                   report=Report(event.at, checked["status"], checked["phase"],
-                                 checked["milestone"], checked["tracker_url"], rows,
-                                 tuple(checked["inbox"]), checked["next"],
-                                 _read_back_pictures("report", report),
-                                 checked.get("wait_until"), checked.get("paused"), finished,
-                                 checked.get("wait_reason")))
+    folded = Report(event.at, checked["status"], checked["phase"],
+                    checked["milestone"], checked["tracker_url"], rows,
+                    tuple(checked["inbox"]), checked["next"],
+                    _read_back_pictures("report", report),
+                    checked.get("wait_until"), checked.get("paused"), finished,
+                    checked.get("wait_reason"))
+    return replace(state, observed=(), idle_nudges=0, no_progress_at=None, report=folded,
+                   holds=_stated_holds(state, folded, event.at))
 
 
 def _folded_stop_request(state: SprintState, event: Event) -> SprintState:
@@ -3083,7 +3112,8 @@ def _folded_closing(state: SprintState, event: Event) -> SprintState:
         return state
     return replace(state, closing=Closing(
         event.at, checked["summary"], first_line(checked["summary"]),
-        tuple((row["issue"], row["stage"]) for row in checked["issues"]), checked["differently"]))
+        tuple((row["issue"], row["stage"]) for row in checked["issues"]), checked["differently"]),
+        holds=_closed_holds(state.holds, event.at, REFUSED))
 
 
 def _folded_stop(state: SprintState, event: Event) -> SprintState:

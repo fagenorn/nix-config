@@ -48,7 +48,8 @@ DESK_READINGS: dict[str, tuple[str, str, str]] = {
 def fixture_paths(fixture):
     paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled")
              for value in ([getattr(fixture, field.name)] if field.name != "projects"
-                           else list(fixture.projects))]
+                           else list(fixture.projects))
+             if getattr(fixture, field.name) is not None]  # engine_runs is None outside the lanes state
     return paths
 
 
@@ -1100,8 +1101,8 @@ def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_sixty_nine_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 69)
+    def test_the_set_is_seventy_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 70)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1296,6 +1297,30 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(page.row_open_reads, 2)
         self.assertEqual([size["width"] for size in page.viewports], [390])
         self.assertEqual(shot.row_open, ())
+
+    def test_the_desk_lanes_state_seeds_three_sprints_ledgers_and_opens_one_row(self) -> None:
+        self.assertIn("desk-lanes", shots.STATES)
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), "desk-lanes", now_s)
+            self.assertEqual(len(sorted(fixture.engine_runs.glob("*/events.jsonl"))), 3)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        sprints = {s["title"]: s for s in all_sprints(view) if s["ended_at"] is None}
+        self.assertEqual(sorted(sprints), ["Fix the settings page", "Keep the importer fast", "Try a new cache"])
+        # Each lane ends where its row's turn stands: the owner's stop, a refused merge, a usage-limit pause.
+        ends = {title: s["lane"]["stretches"][-1]["bucket"] for title, s in sprints.items()}
+        self.assertEqual(ends, {"Fix the settings page": "owner", "Keep the importer fast": "lead",
+                                "Try a new cache": "pause"})
+        self.assertIn("merge-line", [p["bucket"] for p in sprints["Keep the importer fast"]["lane"]["stretches"]])
+        self.assertRegex(view["time"]["text"], r"^7 hours went on waiting for you, mostly .*Fix the settings page$")
+        with tempfile.TemporaryDirectory() as tmp:
+            browser, page = fake_browser(set())
+            shots._shoot(browser, "http://console.test/", "desk-lanes", 1440, Path(tmp))
+        self.assertEqual(page.clicks, [shots.SPRINT_FOLD])
 
     def test_a_fault_confined_to_390_px_fails_the_desk_row_open_shot_at_every_shot_width(self) -> None:
         for width in (1440, 480):
