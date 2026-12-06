@@ -333,6 +333,27 @@ class FailureCardAnswerTest(Base):
         self.assertEqual(len(writes(self.world)), 1)
         self.assertEqual(stored_body(self.world), vcard.tick(ticked, vcard.RERUN))
 
+    def test_run_it_again_and_accept_take_the_version_read_before_a_fix_was_ticked(self):
+        # A fix edits the card's own comment, and the card stays open: what the owner read before it must still do.
+        seen = ver(card())
+        for answer, note in (("rerun", None), ("accept", "Slow host.")):
+            with self.subTest(answer=answer):
+                self.world.reset()
+                self.world.respond_json("gh", STATE, {"number": ISSUE, "state": "open"})
+                ticked = vcard.tick(card(), vcard.FIX)
+                self.store(ticked)
+                va.answer_prompt(SLUG, ISSUE, C, answer, version=seen, note=note)
+                self.assertEqual(len(writes(self.world)), 1)
+                self.assertTrue(vcard.ticked(stored_body(self.world), va.CARD_LABEL[answer]))
+
+    def test_the_fix_box_alone_does_not_change_a_cards_version_but_any_other_edit_does(self):
+        body = card()
+        self.assertEqual(ver(vcard.tick(body, vcard.FIX)), ver(body))
+        for edited in (vcard.tick(body, vcard.RERUN), body.replace("AC1 failed on mbp.", "AC1 failed on eleven-m5."),
+                       vcard.tick(vcard.tick(body, vcard.FIX), vcard.ACCEPT_AS_IS)):
+            with self.subTest(edited=edited[-40:]):
+                self.assertNotEqual(ver(edited), ver(body))
+
     def test_accept_with_other_words_on_an_accepted_card_is_already(self):
         accepted = vcard.tick(vcard.with_reason(card(), "Slow host."), vcard.ACCEPT_AS_IS)
         self.store(accepted)

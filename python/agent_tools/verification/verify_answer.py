@@ -126,8 +126,14 @@ def kind_of(marker: Marker) -> str:
 
 
 def content_version(marker: Marker) -> str:
-    """A digest of what the owner reads in the prompt: its marker fields and its whole body."""
-    return telemetry_digest({"fields": marker.fields, "body": marker.body})
+    """A digest of what the owner reads in the prompt: its marker fields and its whole body.
+
+    A failure card stays open after `fix` ticks its own box, so that box does not count: what the owner read before
+    the fix still answers the card after it."""
+    body = marker.body
+    if marker.fields.get("reason") == FAILURE:
+        body = verify_card.untick(body, verify_owner.FIX)
+    return telemetry_digest({"fields": marker.fields, "body": body})
 
 
 def labels(marker: Marker) -> tuple[str, ...]:

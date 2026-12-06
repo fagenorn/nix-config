@@ -100,6 +100,20 @@ def tick(body: str, label: str) -> str | None:
     return None
 
 
+def untick(body: str, label: str) -> str:
+    """`body` with the first ticked box `label` of the answer section unticked; `body` itself when there is none."""
+    start = answer_start(body)
+    if start is None:
+        return body
+    pattern = re.compile(rf"\s*[-*] \[[xX]\] {re.escape(label)}\s*")
+    lines = body.split("\n")
+    for index in range(start, len(lines)):
+        if pattern.fullmatch(lines[index]):
+            lines[index] = re.sub(r"\[[xX]\]", "[ ]", lines[index], count=1)
+            return "\n".join(lines)
+    return body
+
+
 def words_of(text: str) -> str:
     """`text` with its line ends made `\\n` and its edges stripped."""
     return text.replace("\r\n", "\n").replace("\r", "\n").strip()
