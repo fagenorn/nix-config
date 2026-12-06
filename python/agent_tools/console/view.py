@@ -2782,6 +2782,9 @@ def derive_view(
             lines[project_id] = kept
         else:
             lines.pop(project_id, None)
+    # A stopped run of a closed issue is also no stop of its sprint, so it does not hold back the sprint's held card.
+    sprint_states = [s for s in engine_states if not (engine_runs_module.reading(s) == "stopped"
+                                                      and s.issue in (closed_issues or {}).get(s.project, ()))]
     drafted: dict[str, list[SprintState]] = {}
     finished: dict[str, list[SprintState]] = {}
     for sprint in sorted((sprints or {}).values(), key=lambda s: (-s.stated_seq, s.sprint_id)):
@@ -2901,7 +2904,7 @@ def derive_view(
                               notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
                               sprint_waits=sprint_waits, waits=project_waits.get(s.project_id, ()),
                               read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
-                              engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves,
+                              engine_runs=lines.get(s.project_id, ()), engine_states=sprint_states, moves=moves,
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
                               repo=(issue_repos or {}).get(s.project_id),
                               associated=associated, permission_held=permission_held,

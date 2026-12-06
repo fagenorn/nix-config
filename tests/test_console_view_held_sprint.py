@@ -130,6 +130,13 @@ class HeldSprintViewTest(unittest.TestCase):
         statement = shown["statement"]
         self.assertEqual((statement["inbox_items"], statement["headline"]), (0, "You're done for now"))
 
+    def test_a_stopped_engine_run_of_a_closed_issue_does_not_hold_back_the_card(self):
+        stopped = [engine_state("stopped.jsonl", LIVE, issue=12)]
+        for name, closed, cards in (("closed", {"p00": {12}}, 1), ("open", {"p00": set()}, 0)):
+            with self.subTest(name):
+                shown = line(self.held, R + 61 * MIN, engine_runs=stopped, closed_issues=closed)
+                self.assertEqual(len(self.cards(shown)), cards)
+
     def test_an_owner_check_card_leaves_only_that_card_to_count(self):
         shown = line(self.held, R + 61 * MIN, {("p00", "k1"): check_item("p00", "k1", 13, [])})
         self.assertEqual(self.cards(shown), [])
