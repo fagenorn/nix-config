@@ -450,7 +450,7 @@ class PictureWriteTest(PictureCase):
 
 class PictureRoundTest(PictureCase):
     Q = {"question": "Which layout reads better?", "blocks": "the card slice",
-         "options": ["the old", "the new"], "recommended": "the new"}
+         "options": ["the old", "the new"], "recommended": "the new", "steps": "1. Compare both layouts"}
 
     def stored(self, svc, sid, data):
         status, _, answer = self.send(svc, sid, self.secret(sid), data)
@@ -522,7 +522,7 @@ class PictureRoundTest(PictureCase):
                            "round": {"questions": [{**self.Q, "question": "Judge the screenshots"}]}}
                           ).encode()
         status, _, answer = support.post_page(svc.address, "/api/ask", JSON, body)
-        self.assertEqual((status, json.loads(answer)), (200, {"questions": 1, "no_steps": [{"index": 0, "lacks": ["steps", "what", "why_you"]}]}))
+        self.assertEqual((status, json.loads(answer)), (200, {"questions": 1}))
 
     def test_a_dry_run_checks_a_round_and_writes_nothing(self):
         svc = self.open()
@@ -535,7 +535,7 @@ class PictureRoundTest(PictureCase):
                                "dry_run": True, **changes}).encode()
             return support.post_page(svc.address, "/api/ask", JSON, body)
         status, _, answer = dry(self.round_with({"picture": a, "line": "the header"}))
-        self.assertEqual((status, json.loads(answer)), (200, {"questions": 1, "no_steps": [{"index": 0, "lacks": ["steps", "what", "why_you"]}]}))
+        self.assertEqual((status, json.loads(answer)), (200, {"questions": 1}))
         status, _, answer = dry(self.round_with({"picture": "f" * 64, "line": "the header"}))
         self.assertEqual((status, answer.strip()),
                          (409, sprints.PICTURE_UNKNOWN.format(n=1, m=1).encode()))
@@ -1356,7 +1356,7 @@ class PictureAskTest(PictureCase):
             return {"questions": [
                 {**self.Q, "question": f"Which layout reads better, {n}?",
                  **({"context": "x" * left} if (left := min(400, max(0, spare - 400 * n))) else {}),
-                 "pictures": [{**m, "line": "\u00e9" * 117} for m in members]}
+                 "pictures": [{**m, "line": "\u00e9" * 116} for m in members]}
                 for n in range(10)]}
 
         def sent(spare):

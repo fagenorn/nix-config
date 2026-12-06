@@ -33,17 +33,20 @@ def names(entry):
 class CardPartsTest(unittest.TestCase):
     def test_lacking_names_the_parts_a_checked_question_row_leaves_unwritten_and_the_console_does_not_fill(self):
         row = {"question": "Q?", "blocks": "b", "options": ["a", "b"], "recommended": "a"}
-        look = {"issue": 7, "pr": 9, "head": "a" * 40, "approve": "a"}
+        look = {**row, "look": {"issue": 7, "pr": 9, "head": "a" * 40, "approve": "a"},
+                "pictures": [{"picture": "1" * 64, "line": "before", "pair": "before"},
+                             {"picture": "2" * 64, "line": "after", "pair": "after"}]}
+        action = {**row, "owner_only": True, "action": {"command": "just x", "approve": "a"}}
         for name, given, want in (
                 ("nothing written", row, ("steps", "what", "why_you")),
                 ("owner only", {**row, "owner_only": True}, ("steps", "what")),
-                ("an action", {**row, "action": {"command": "just x", "approve": "a"}},
-                 ("steps", "what", "why_you")),
-                ("a look card, whose parts the console fills", {**row, "look": look}, ()),
+                ("an action, owner only by rule", action, ("steps", "what")),
+                ("a look card, whose parts the console fills", look, ()),
                 ("steps written", {**row, "steps": "1. Pick one"}, ("what", "why_you")),
                 ("every part written", {**row, **PARTS}, ())):
             with self.subTest(name):
-                self.assertEqual(card_parts.lacking(given), want)
+                (checked,) = sprints.checked_round({"questions": [given]})["questions"]
+                self.assertEqual(card_parts.lacking(checked), want)
 
     def test_every_card_kind_carries_what_why_steps_and_after_in_order(self):
         given = entry_of({**QUESTION, **PARTS})
