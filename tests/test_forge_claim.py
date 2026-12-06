@@ -111,6 +111,7 @@ class Base(unittest.TestCase):
         self.world = ForgeWorld(self)
         for argv in (ENSURE, ADD, REMOVE, OA_ENSURE, OA_ADD, OA_REMOVE):
             self.world.respond("gh", argv)
+        self.world.respond("gh", NOW, stdout="HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}")
 
     def store(self, *comments, next_id=40, schedule=(), lose_reply=()):
         self.world.comment_store(SLUG, ISSUE, list(comments), next_id=next_id, schedule=schedule,
@@ -149,6 +150,29 @@ class AcquireTest(Base):
         code, out = run(*common("acquire"))
         self.assertEqual((code, out["verdict"], out["by"]), (3, "held_by", OTHER))
         self.assertEqual(self.mutations(), [])
+
+    def test_acquire_releases_an_abandoned_claim_and_takes_the_issue(self):
+        self.store(comment(5, claim_body(OTHER), OLD), next_id=30)
+        code, out = run(*common("acquire"))
+        self.assertEqual((code, out["verdict"], out["comment_id"], out["released_abandoned"]),
+                         (0, "acquired", 31, [5]))
+        self.assertEqual(self.mutations(), [post(fm.end_body(5, "abandoned")), REMOVE,
+                                            patch(5, claim_body(OTHER, released="abandoned")),
+                                            post(claim_body(ME)), ENSURE, ADD])
+        self.assertEqual([m.fields["holder"] for m in self.live()], [ME])
+
+    def test_acquire_against_a_stale_but_not_abandoned_claim_is_held_by(self):
+        self.store(comment(5, claim_body(OTHER), STALE_ONLY))
+        code, out = run(*common("acquire"))
+        self.assertEqual((code, out["verdict"], out["by"], out["released_abandoned"]), (3, "held_by", OTHER, []))
+        self.assertEqual(self.mutations(), [])
+
+    def test_an_own_idle_claim_is_resumed_not_released(self):
+        self.store(comment(5, claim_body(ME), OLD))
+        code, out = run(*common("acquire"))
+        self.assertEqual((code, out["verdict"], out["comment_id"], out["released_abandoned"]),
+                         (0, "already_held", 5, []))
+        self.assertEqual(self.mutations(), [ENSURE, ADD])
 
     def test_forge_error_is_exit_1(self):
         self.world.respond("gh", LIST, exit=1, stderr="gh: Server Error (HTTP 500)")
@@ -366,13 +390,10 @@ PUSH = ["api", f"repos/{SLUG}/activity?ref=refs/heads/topic&activity_type=push&p
 PRS = ["api", f"repos/{SLUG}/pulls?state=all&head=octo:topic&per_page=100"]
 WRONG_CLOCKS = (datetime(1970, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc))
 OLD = "2026-11-01T00:00:00Z"  # server now is 2026-11-06T10:00:00Z
+STALE_ONLY = "2026-11-04T10:00:00Z"  # 48 hours before the server now: stale, not abandoned
 
 
 class StatusTest(Base):
-    def fresh_world(self):
-        super().fresh_world()
-        self.world.respond("gh", NOW, stdout="HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}")
-
     def under_wrong_clocks(self, *argv):
         results = []
         for instant in WRONG_CLOCKS:
@@ -389,7 +410,7 @@ class StatusTest(Base):
         "AC1: the owner's answer is needed.", "Is the dock icon bright?\n\n- [ ] Accept\n- [ ] Reject")
 
     def test_a_stale_status_leaves_a_verify_pending_prompt_and_its_label(self):
-        self.store(comment(5, claim_body(OTHER), OLD), comment(31, self.VERIFY_PROMPT), next_id=40)
+        self.store(comment(5, claim_body(OTHER), STALE_ONLY), comment(31, self.VERIFY_PROMPT), next_id=40)
         code, out = run(*common("status"))
         self.assertEqual((code, out["verdict"]), (0, "stale"))
         ended = [a for a in self.mutations() if a[:4] == post("")[:4] and "agent:end v1 of=31 " in a[5]]
@@ -434,29 +455,87 @@ class StatusTest(Base):
                     self.assertEqual((code, out["verdict"], out["activity_at"]),
                                      (0, "held_by", "2026-11-06T09:00:00Z"))
 
-    def test_stale_posts_one_owner_action_across_repeat_calls(self):
-        self.store(comment(5, claim_body(OTHER), "2026-11-05T10:00:00Z"), next_id=30)
-        results = self.under_wrong_clocks(*common("status"))
-        self.assertEqual([(c, o["verdict"], o["by"], o["owner_action_comment_id"], o["owner_action_posted"])
-                          for c, o in results],
-                         [(0, "stale", OTHER, 30, True), (0, "stale", OTHER, 30, False)])
-        self.assertEqual(self.comment_posts(), [post(oa_body(5, OTHER))])
-        self.assertEqual(self.mutations().count(OA_ADD), 2)  # reconciled on every stale call (D6)
-        self.assertFalse(any("PATCH" in a or "DELETE" in a for a in self.mutations()))
+    def test_a_stale_claim_posts_no_owner_action_and_adds_no_label(self):
+        self.store(comment(5, claim_body(OTHER), STALE_ONLY), next_id=30)
+        for code, out in self.under_wrong_clocks(*common("status")):
+            self.assertEqual((code, out["verdict"], out["by"], out["released_abandoned"]), (0, "stale", OTHER, []))
+            self.assertNotIn("owner_action_comment_id", out)
+            self.assertNotIn("owner_action_posted", out)
+        self.assertEqual(self.comment_posts(), [])
+        self.assertNotIn(OA_ENSURE, self.mutations())
+        self.assertNotIn(OA_ADD, self.mutations())
         self.assertEqual([m.fields["holder"] for m in self.live()], [OTHER])
 
-    def test_a_failed_label_call_is_repaired_without_a_second_marker(self):
-        self.store(comment(5, claim_body(OTHER), OLD), next_id=30)
-        self.world.respond("gh", OA_ADD, exit=1, stderr="gh: Server Error (HTTP 500)")
+    def test_a_stale_status_withdraws_a_prompt_posted_before(self):
+        self.store(comment(5, claim_body(OTHER), STALE_ONLY), comment(30, oa_body(5, OTHER)), next_id=40)
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"], out["by"]), (0, "stale", OTHER))
+        self.assertEqual(self.mutations(), [post(fm.end_body(30, "withdrawn")), OA_REMOVE])
+        self.assertEqual(self.live("owner-action"), [])
+        self.assertEqual([m.fields["holder"] for m in self.live()], [OTHER])
+
+    def test_status_releases_a_claim_idle_for_72_hours(self):
+        self.store(comment(5, claim_body(OTHER), "2026-11-03T10:00:00Z"), next_id=30)
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"], out["released_abandoned"]), (0, "free", [5]))
+        self.assertEqual(self.mutations(), [post(fm.end_body(5, "abandoned")), REMOVE,
+                                            patch(5, claim_body(OTHER, released="abandoned"))])
+        self.assertEqual(self.live(), [])
+
+    def test_status_keeps_a_claim_one_second_short_of_72_hours(self):
+        self.store(comment(5, claim_body(OTHER), "2026-11-03T10:00:01Z"), next_id=30)
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"], out["released_abandoned"]), (0, "stale", []))
+        self.assertEqual(self.mutations(), [])
+
+    def test_a_push_inside_72_hours_keeps_a_stale_claim(self):
+        self.store(comment(5, claim_body(OTHER, branch="topic"), OLD))
+        self.world.respond_json("gh", PUSH, [{"timestamp": STALE_ONLY}])
+        self.world.respond_json("gh", PRS, [])
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"], out["released_abandoned"], out["activity_at"]),
+                         (0, "stale", [], STALE_ONLY))
+        self.assertEqual(self.mutations(), [])
+
+    def test_a_claim_renewed_before_the_fresh_listing_is_not_released(self):
+        self.store(comment(5, claim_body(OTHER), "2026-11-03T10:00:00Z"))
+        # listings: status, the release's fresh one (the renewal lands between them), the one after
+        interleave(self, 1, lambda: fm.edit(SLUG, 5, claim_body(OTHER, renewed="1")))
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"], out["by"], out["released_abandoned"]), (0, "held_by", OTHER, []))
+        self.assertNotIn(post(fm.end_body(5, "abandoned")), self.mutations())
+        self.assertEqual([m.fields["holder"] for m in self.live()], [OTHER])
+
+    def test_a_release_whose_end_lost_its_reply_is_finished_on_the_retry(self):
+        self.store(comment(5, claim_body(OTHER), OLD), lose_reply=["post"])
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"], out["released_abandoned"]), (0, "free", [5]))
+        self.assertEqual(self.slept, [20])
+        self.assertEqual(self.mutations().count(post(fm.end_body(5, "abandoned"))), 1)
+        self.assertEqual(next(c["body"] for c in self.world.stored() if c["id"] == 5),
+                         claim_body(OTHER, released="abandoned"))
+        self.assertIn(REMOVE, self.mutations())
+        self.assertEqual(self.live(), [])
+
+    def test_a_failed_label_removal_is_finished_by_the_next_verb_and_keeps_a_new_claims_label(self):
+        self.store(comment(5, claim_body(OTHER), OLD), comment(30, oa_body(5, OTHER)), next_id=40)
+        self.world.respond("gh", REMOVE, exit=1, stderr="gh: Forbidden (HTTP 403)")
         code, out = run(*common("status"))
         self.assertEqual((code, out["verdict"], out["error"]), (1, "error", "gh_failed"))
-        self.assertEqual(self.slept, [20, 40])
-        self.world.respond("gh", OA_ADD)
+        self.assertEqual(next(c["body"] for c in self.world.stored() if c["id"] == 5), claim_body(OTHER))
+        self.assertIn(post(fm.end_body(5, "abandoned")), self.mutations())
+        self.assertIn(post(fm.end_body(30, "released")), self.mutations())
+        self.world.respond("gh", REMOVE)
+        newer = "kyoto/session-c"
+        self.store(*self.world.stored(), comment(7, claim_body(newer), T0), next_id=50)
+        before = len(self.world.argvs("gh"))
         code, out = run(*common("status"))
-        self.assertEqual((code, out["verdict"], out["owner_action_comment_id"], out["owner_action_posted"]),
-                         (0, "stale", 30, False))
-        self.assertEqual(self.comment_posts(), [post(oa_body(5, OTHER))])
-        self.assertEqual(self.mutations().count(OA_ADD), 4)
+        self.assertEqual((code, out["verdict"], out["by"], out["released_abandoned"]), (0, "held_by", newer, [5]))
+        later = self.world.argvs("gh")[before:]
+        self.assertNotIn(REMOVE, later)  # the new claim is live: its label stays
+        self.assertEqual(next(c["body"] for c in self.world.stored() if c["id"] == 5),
+                         claim_body(OTHER, released="abandoned"))
+        self.assertEqual([m.fields["holder"] for m in self.live()], [newer])
 
     def test_a_fresh_claim_retires_an_obsolete_owner_action(self):
         self.store(comment(5, claim_body(OTHER, renewed="1")), comment(30, oa_body(5, OTHER)))
@@ -465,8 +544,7 @@ class StatusTest(Base):
         self.assertEqual(self.mutations(), [post(fm.end_body(30, "renewed")), OA_REMOVE])
 
     def test_a_tick_after_the_holder_renewed_releases_nothing(self):
-        self.store(comment(5, claim_body(OTHER), OLD), next_id=30)
-        self.assertEqual(run(*common("status"))[1]["verdict"], "stale")
+        self.store(comment(5, claim_body(OTHER), STALE_ONLY), comment(30, oa_body(5, OTHER)), next_id=40)
         self.assertEqual(run(*common("renew", holder=OTHER))[1]["verdict"], "renewed")  # ends marker 30
         fm.edit(SLUG, 30, oa_body(5, OTHER, ticked=True))  # the owner ticks the old box afterwards
         code, out = run(*common("acquire"))
@@ -486,7 +564,7 @@ class StatusTest(Base):
         self.assertEqual([m.fields["holder"] for m in self.live()], [OTHER])
 
     def test_acquire_against_an_unticked_stale_claim_is_held_by(self):
-        self.store(comment(5, claim_body(OTHER), "2026-10-01T00:00:00Z"), comment(30, oa_body(5, OTHER)))
+        self.store(comment(5, claim_body(OTHER), STALE_ONLY), comment(30, oa_body(5, OTHER)))
         for code, out in self.under_wrong_clocks(*common("acquire")):
             self.assertEqual((code, out["verdict"], out["by"]), (3, "held_by", OTHER))
         self.assertEqual(self.mutations(), [])
@@ -556,7 +634,7 @@ class StatusTest(Base):
     def test_the_fresh_listing_is_judged_when_the_box_stays_ticked(self):
         # The claim moves between the first listing and the fresh one while its box stays ticked:
         # a renewal (updated_at moves) or a branch change (judged a renewal even at an old clock).
-        for clock, fields in ((T0, {"renewed": "1"}), (OLD, {"branch": "other"})):
+        for clock, fields in ((T0, {"renewed": "1"}), (STALE_ONLY, {"branch": "other"})):
             with self.subTest(fields=fields):
                 self.fresh_world()
                 self.world.comment_store(SLUG, ISSUE, [comment(5, claim_body(OTHER, branch="topic"), OLD),
@@ -666,16 +744,6 @@ class TransientRetryTest(Base):
         self.assertEqual(self.slept, [20])
         self.assertEqual(self.mutations().count(post(fm.end_body(5, "done"))), 1)
         self.assertEqual(self.live(), [])
-
-    def test_status_retried_after_its_owner_action_post_lost_its_reply_posts_once(self):
-        self.world.respond("gh", NOW, stdout="HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}")
-        self.store(comment(5, claim_body(OTHER), OLD), next_id=30, lose_reply=["post"])
-        code, out = run(*common("status"))
-        self.assertEqual((code, out["verdict"], out["owner_action_comment_id"], out["owner_action_posted"]),
-                         (0, "stale", 30, False))
-        self.assertEqual(self.slept, [20])
-        self.assertEqual([m.comment_id for m in self.live("owner-action")], [30])
-
 
 class NoHostClockTest(unittest.TestCase):
     def test_cli_reads_no_host_clock(self):

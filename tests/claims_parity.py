@@ -88,7 +88,8 @@ QUERY_MARK = "<QUERY>"
 SLUG, ISSUE = "octo/widgets", 7
 SERVER_DATE = "Fri, 06 Nov 2026 10:00:00 GMT"
 CLOCK = "2026-11-06T10:00:00Z"  # the same instant, for a comment the fake forge writes
-OLD = "2026-11-01T00:00:00Z"  # five days before the server's now: past the 24 hour staleness
+OLD = "2026-11-01T00:00:00Z"  # five days before the server's now: past the 72 hour abandonment
+STALE_ONLY = "2026-11-04T10:00:00Z"  # 48 hours before the server's now: stale, not abandoned
 RECENT = "2026-11-06T09:00:00Z"
 ME, OTHER, BATCH = "host-a/session-a", "host-b/session-b", "host-a/b-1e2d"
 SESSION, SPRINT = "0a1b2c3d-1111-2222-3333-444455556666", "0123456789abcdef"
@@ -428,9 +429,10 @@ def forge_cases() -> list[tuple[str, dict]]:
         case("acquire/after-a-release", verb("acquire"), [claim(5, OTHER), ended(6, 5)]),
         case("acquire/own-claim-resumes", verb("acquire"), [held]),
         case("acquire/own-claim-resumes-with-branch", verb("acquire", ME, "--branch", "issue-7-x"), [held]),
-        case("acquire/held-by-another", verb("acquire"), [claim(5, OTHER)]),
+        case("acquire/held-by-another", verb("acquire"), [claim(5, OTHER)], gh=clock),
         case("acquire/stale-claim-is-not-stolen", verb("acquire", ME, "--branch", "issue-7-x"),
-             [claim(5, OTHER, OLD)]),
+             [claim(5, OTHER, STALE_ONLY)], gh=clock),
+        case("acquire/abandoned-claim-is-released", verb("acquire"), [claim(5, OTHER, OLD)], gh=clock),
         case("acquire/forge-error", verb("acquire"), gh=down, store=False),
         case("renew/held", verb("renew"), [held]),
         case("renew/held-with-branch", verb("renew", ME, "--branch", "issue-7-x"), [held]),
@@ -467,11 +469,12 @@ def forge_cases() -> list[tuple[str, dict]]:
         case("status/free-after-a-release", verb("status"), [claim(5, ME, released="done"), ended(6, 5)]),
         case("status/held-by-another", verb("status"), [claim(5, OTHER)], gh=clock),
         case("status/held-by-this-holder", verb("status"), [held], gh=clock),
-        case("status/stale-posts-the-owner-action-prompt", verb("status"), [claim(5, OTHER, OLD)], gh=clock),
-        case("status/stale-prompt-already-posted", verb("status"), [claim(5, OTHER, OLD), prompt(6, 5, OTHER)],
+        case("status/stale-posts-no-prompt", verb("status"), [claim(5, OTHER, STALE_ONLY)], gh=clock),
+        case("status/stale-withdraws-a-posted-prompt", verb("status"),
+             [claim(5, OTHER, STALE_ONLY), prompt(6, 5, OTHER)], gh=clock),
+        case("status/stale-keeps-a-verify-prompt", verb("status"), [claim(5, OTHER, STALE_ONLY), verify_prompt(31)],
              gh=clock),
-        case("status/stale-keeps-a-verify-prompt", verb("status"), [claim(5, OTHER, OLD), verify_prompt(31)],
-             gh=clock),
+        case("status/abandoned-claim-is-released", verb("status"), [claim(5, OTHER, OLD)], gh=clock),
         case("status/a-push-keeps-the-claim-fresh", verb("status"), [claim(5, OTHER, OLD, branch="topic")],
              gh=[now_reply(), {"argv": PUSH, "stdout": json.dumps([{"timestamp": RECENT}])},
                  {"argv": PRS, "stdout": "[]"}]),

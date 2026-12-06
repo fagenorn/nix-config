@@ -34,6 +34,7 @@ QUESTIONS = [{"question": "Which host runs the paid smoke test?", "options": ["R
 
 
 OLD = "2026-11-01T00:00:00Z"  # the store's server clock is T0, more than 24 hours later
+STALE_ONLY = "2026-11-04T10:00:00Z"  # 48 hours before the server now: stale, not abandoned
 NOW = ["api", "--include", "rate_limit"]
 
 
@@ -522,12 +523,14 @@ class ClaimInteractionTest(Base):
 
     def test_status_of_a_stale_claim_keeps_a_decision_marker_and_its_label(self):
         # The batch keeps its claim while the owner thinks; 24 h later the claim is stale and the
-        # relaunch's facts agent runs `forge-claim status` before `owner-action status`.
-        self.store(comment(5, claim_body(), updated_at=OLD), comment(30, marker_body(), updated_at=OLD),
-                   next_id=40)
+        # relaunch's facts agent runs `forge-claim status` before `owner-action status`; a stale
+        # claim asks nobody, so it adds no marker of its own.
+        self.store(comment(5, claim_body(), updated_at=STALE_ONLY),
+                   comment(30, marker_body(), updated_at=STALE_ONLY), next_id=40)
         code, out = run(*self.common("status"))
-        self.assertEqual((code, out["verdict"], out["owner_action_comment_id"]), (0, "stale", 40))
-        self.assertEqual(self.live(), [30, 40])  # the decision marker and the new stale-claim marker
+        self.assertEqual((code, out["verdict"]), (0, "stale"))
+        self.assertNotIn("owner_action_comment_id", out)
+        self.assertEqual(self.live(), [30])  # the decision marker only
         self.assertNotIn(OA_REMOVE, self.mutations())
         self.assertNotIn(post(fm.end_body(30, "released")), self.mutations())
         self.assertEqual(run(*action("status"))[1]["verdict"], "open")
@@ -535,7 +538,8 @@ class ClaimInteractionTest(Base):
     def test_status_of_a_stale_claim_still_retires_an_obsolete_stale_claim_marker(self):
         # Unchanged behaviour for markers that name a claim: one naming an older, ended claim goes.
         self.store(comment(3, claim_body("h2/b9"), updated_at=OLD), comment(4, fm.end_body(3, "done"), updated_at=OLD),
-                   comment(5, claim_body(), updated_at=OLD), comment(20, stale_body(3, "h2/b9"), updated_at=OLD),
+                   comment(5, claim_body(), updated_at=STALE_ONLY),
+                   comment(20, stale_body(3, "h2/b9"), updated_at=OLD),
                    comment(30, marker_body(), updated_at=OLD), next_id=40)
         self.assertEqual(run(*self.common("status"))[1]["verdict"], "stale")
         self.assertIn(post(fm.end_body(20, "released")), self.mutations())

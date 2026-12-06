@@ -38,8 +38,9 @@ the `ForgeError` code, `detail`, and `transient`, true when the error is a trans
 `gh` timeout, an HTTP 5xx or a connection failure); exit 2 is usage (`verdict: "error"`,
 `error: "usage"`, `detail` the parser's message), and `-h`/`--help` alone prints argparse help
 and exits 0. Verdict-specific keys: `acquire` and `status` add `released_by_owner` (the claim
-ids ended by a ticked owner-action box), `release` adds `label_removed`, and `status` adds
-`activity_at` (UTC, null when free), `owner_action_comment_id` and `owner_action_posted`. Every
+ids ended by a ticked owner-action box) and `released_abandoned` (the claim ids released as
+abandoned, D6, `[]` when none), `release` adds `label_removed`, and `status` adds
+`activity_at` (UTC, null when free). Every
 `acquire` answer, an error included, also carries `takeover`: null, or after an early takeover (D6)
 an object with `claim` (the taken claim's id), `holder` (its holder), `branch` (its branch, or null),
 `worktree` (the claimed worktree's path, null when it cannot be found in this repository) and
@@ -58,8 +59,9 @@ claim untouched. A repeat `release` of the newest claim after a complete one lik
 
 D10, owner-action retirement: `renew` and `release` end every live `owner-action` marker that
 names their claim, a `status` whose verdict is `free`, `held_by`, `stale` or `takeover-eligible`
-ends every live stale-claim `owner-action` naming a claim other than the holder's
-(`takeover-eligible` keeps the prompt of the claim it names, for the takeover to retire), and the `owner-action` label
+ends every live stale-claim `owner-action` naming a claim other than the winner's (`renewed`, or `released`
+when that claim is gone), a `stale` or `takeover-eligible` one also ends the winner's own (`withdrawn`: a
+stale claim asks nobody, so a prompt posted before is withdrawn and none is posted), and the `owner-action` label
 goes when none of any reason remains live on the issue. Retirement ends only markers that carry a
 `claim` field: a claim-less marker, or a prompt of another reason such as a verify-pending
 prompt, is never ended here and counts as live, so it keeps the label.
@@ -71,21 +73,27 @@ its own `updated_at`.
 
 D5, server now: "now" is the server's `Date` header of `gh api --include rate_limit`
 (`forge_api.server_now`), never the host clock, so a skewed host clock changes no verdict. A
-claim is stale when `now - activity >= 24 hours`, where activity is the latest of the claim's own
-`updated_at` (moved by each renewal, D3) and the branch activity of D4.
+claim is stale when `now - activity >= 24 hours` and abandoned when `now - activity >= 72 hours`, where
+activity is the latest of the claim's own `updated_at` (moved by each renewal, D3) and the branch activity of D4.
 
-D6, owner-action: a stale claim is never stolen, except by the early takeover below. Taking it over would end the block sooner, but a
-holder that is merely slow, or whose renewal was delayed, would lose work it is still doing and two
-sessions would deliver the issue, so an abandoned issue waits for the owner's tick instead.
-`status` reports one by posting one `owner-action` marker (`reason=stale-claim`, `claim=<id>`,
-extra line `- [ ] Release this claim`) when no live one exists for that claim, and on every stale
-call ensures and adds the `owner-action` label, so a label call that failed after the post is
-repaired by the next call. The next `status` or `acquire` honours a ticked box
-(`- [x] Release this claim`, either case) only while the claim it names is live and still stale at
-that moment: the claim is ended (reason `owner-action`), edited to `released=owner-action`, and the
-marker ended (reason `released`). An honour that ends a claim removes `in-progress` the same
-restoring way. A box ticked on a claim that is no longer stale is ended (reason `renewed`) and
-releases nothing. `acquire` against a stale claim without a ticked box is `held_by`.
+D6, stale and abandoned: a stale claim (24 hours) is never stolen, except by the early takeover below, and
+asks nobody: `status` answers `stale`, posts no `owner-action` marker, adds no label and withdraws any
+stale-claim prompt posted before (D10); `acquire` against it is `held_by`. A claim idle for 72 hours is
+abandoned and is released by the next `status` or `acquire` of another holder (never of its own holder, whose
+`acquire` resumes it). `status` judges it for another holder's winner before the early-takeover verdict (which
+keeps working below 72 hours); `acquire` judges it where it would answer `held_by`, reading the server clock
+there, so every contended `acquire` reads it. The release reads the activity and the server time first, takes a
+fresh listing and ends only a claim still live with the body and `updated_at` it judged: the `end` marker
+(reason `abandoned`) is the commit point, then the claim's `owner-action` prompts are ended (`released`),
+`in-progress` is removed the restoring way (a claim acquired meanwhile keeps it) and `released=abandoned` is
+written last, as the completion mark. The verb then runs once more from a new listing and never judges
+abandonment again in that invocation. Every `status` and `acquire` first finishes any claim ended `abandoned`
+that lacks `released` (a retry after a lost reply or a failed label call), and answers it in
+`released_abandoned` with the claims it released itself. A box ticked on a prompt posted before is still
+honoured by the next `status` or `acquire`, only while the claim it names is live and still stale at that
+moment: the claim is ended (reason `owner-action`), edited to `released=owner-action`, and the marker ended
+(reason `released`). An honour that ends a claim removes `in-progress` the same restoring way. A box ticked on
+a claim that is no longer stale is ended (reason `renewed`) and releases nothing.
 
 An honour reads the server time and the branch activity first, then takes a fresh listing and ends
 the claim right after judging that listing's `updated_at`, so a renewal that landed before that
@@ -116,7 +124,7 @@ acquires as if the issue were free. The takeover never resets, cleans, stashes o
 worktree: it reports it, reading git with no repository-selecting variable and no optional lock.
 A takeover survives a retry and a re-call: when no claim is live and the issue's newest claim was first ended, in comment order, `holder-gone` by an `end` marker whose `successor` and `sprint` are the caller's, `acquire` finishes the steps left (the `released` edit only when absent, the prompt retirement) and claims as the takeover would (a replacement claim that loses to a claim of the same holder reports the takeover only when the winner records the caller's session, sprint and `took`); any other first `end`, such as one of `release --reason holder-gone` or another successor's, grants nothing. A caller whose own live claim records its session, its sprint and `took` gets the report again with `already_held`. Within one invocation the tries share the worktree report read before the claim changed hands, so a retry reports what was read then and runs no git command. A claim of the caller's own holder that records another session, gone under the same rule (a batch relaunched under the same holder), is taken over in place: after the same fresh-listing and registry checks it is edited to the caller's `session`, `sprint` and process and `took=<its own id>` with `tookbranch` (the branch it
 had, `-` for none, so a later renewal's `--branch` cannot change the replayed report); only when a new listing's winner is that claim and still records them are the owner-action prompts that were live before the edit retired (`renewed`), (a prompt posted and labelled meanwhile keeps the label, restored after the removal when a new listing shows it live) and `already_held` carries the report; a retry of that invocation retires those prompts only, and a later call none. When a listing shows the claim released, another winner or another session's identity, `acquire` goes on as it would for that winner. A claim that records the caller's session and no `took`, or another sprint, stays `already_held` with no edit.
-`status` answers `takeover-eligible` (exit 0, `by` the holder, `activity_at` null) for a claim of another holder that qualifies, judged before any activity or server-time read; it posts no owner-action prompt and adds no label, so its caller goes on to `acquire`, which decides alone and checks everything again.
+`status` answers `takeover-eligible` (exit 0, `by` the holder) for a claim of another holder that qualifies and is not abandoned; it posts no owner-action prompt, withdraws the winner's own and adds no label, so its caller goes on to `acquire`, which decides alone and checks everything again.
 
 D12, handover: `park --repo --issue --holder --stop <name>` edits the holder's live claim to record
 `stopped=<name>`, the stop a run ended at for the owner's decision (`not_held` when the holder holds no live
@@ -186,6 +194,9 @@ from agent_tools.system.forge_api import ForgeError
 CLAIM_KIND = "claim"
 IN_PROGRESS = ("in-progress", "FBCA04")
 STALE_AFTER = timedelta(hours=24)
+ABANDONED_AFTER = timedelta(hours=72)
+ABANDONED_REASON = "abandoned"
+WITHDRAWN_REASON = "withdrawn"
 RELEASE_BOX = "Release this claim"
 TAKEOVER_REASON = "holder-gone"
 HANDOVER_REASON = claim_takeover.HANDOVER_REASON
@@ -362,6 +373,50 @@ def is_stale(activity: datetime, now: datetime) -> bool:
     return now - activity >= STALE_AFTER
 
 
+def is_abandoned(activity: datetime, now: datetime) -> bool:
+    return now - activity >= ABANDONED_AFTER
+
+
+def release_abandoned(slug: str, issue: int, claim: Marker) -> bool:
+    """End `claim`, judged abandoned, when a fresh listing still shows it live with the body and
+    `updated_at` it was judged at; the `end` (reason `abandoned`) is the commit point and
+    `finish_abandoned` does the rest. True when this call ended the claim."""
+    markers = fm.list_markers(slug, issue)
+    fresh = next((m for m in markers if m.comment_id == claim.comment_id), None)
+    if fresh is None or not fm.is_live(fresh, markers) or not _unchanged(fresh, claim):
+        return False
+    fm.end(slug, issue, claim.comment_id, ABANDONED_REASON)
+    finish_abandoned(slug, issue, fm.list_markers(slug, issue))
+    return True
+
+
+def finish_abandoned(slug: str, issue: int, markers: list[Marker]) -> tuple[list[int], list[Marker]]:
+    """Finish the release of every claim of the issue an `end` marker ended as abandoned and that
+    carries no `released` field (an earlier try stopped after the `end`): its prompts are ended,
+    `in-progress` is settled (a claim acquired since keeps it) and `released=abandoned` is written
+    last, as the completion mark. Returns the claim ids finished, ascending, and a fresh listing
+    when it finished any (else `markers`)."""
+    abandoned = {int(m.fields["of"]) for m in markers if m.kind == fm.END_KIND
+                 and m.fields.get("reason") == ABANDONED_REASON and m.fields.get("of", "").isdigit()}
+    pending = [m for m in markers if m.kind == CLAIM_KIND and m.fields.get("issue") == str(issue)
+               and m.comment_id in abandoned and "released" not in m.fields]
+    for claim in sorted(pending, key=lambda m: m.comment_id):
+        retire_owner_actions(slug, issue, markers, claim.comment_id, "released")
+        _settle_in_progress(slug, issue)
+        fm.edit(slug, claim.comment_id, fm.with_fields(claim, released=ABANDONED_REASON))
+    if not pending:
+        return [], markers
+    return sorted(m.comment_id for m in pending), fm.list_markers(slug, issue)
+
+
+def _withdraw_prompts(slug: str, issue: int, markers: list[Marker], winner_id: int) -> None:
+    """A stale claim asks nobody: end every live stale-claim prompt posted before (D6, D10), the
+    winner's `withdrawn`, another claim's as `retire_obsolete` words it."""
+    gone = retire_obsolete(slug, issue, markers, winner_id)
+    retire_owner_actions(slug, issue, [m for m in markers if m.comment_id not in gone], winner_id,
+                         WITHDRAWN_REASON)
+
+
 def _ticked(marker: Marker) -> bool:
     return any(TICKED.fullmatch(line) for line in marker.body.splitlines()[1:])
 
@@ -467,6 +522,15 @@ def retire_obsolete(slug: str, issue: int, markers: list[Marker], keep: int | No
 
 def acquire(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     markers, freed = honour_ticks(args.repo, args.issue, fm.list_markers(args.repo, args.issue))
+    finished, markers = finish_abandoned(args.repo, args.issue, markers)
+    return _acquire(args, markers, freed, finished, True)
+
+
+def _acquire(args: argparse.Namespace, markers: list[Marker], freed: list[int], abandoned: list[int],
+             may_release: bool) -> tuple[int, dict[str, Any]]:
+    """`acquire` from `markers`. Where it would answer `held_by` it reads the server clock and, when
+    the winner's own `updated_at` is 72 hours old, its activity: an abandoned winner is released and the
+    verb runs once more from a new listing, which judges abandonment no more (`may_release`)."""
     match = {"issue": str(args.issue)}
     held = fm.contest(markers, CLAIM_KIND, match)
     winner = held[0] if held else None
@@ -485,20 +549,29 @@ def acquire(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                            f"Claimed by {args.holder}.", match)
         if written.won:
             _mark_in_progress(args)
-            return 0, _result(args, "acquired", written.own_id, released_by_owner=freed, takeover=takeover)
+            return 0, _result(args, "acquired", written.own_id, released_by_owner=freed,
+                              released_abandoned=abandoned, takeover=takeover)
         winner = written.winner
         comment_id = winner.comment_id if winner is not None else None
         if _holder_of(winner) == args.holder:
             if takeover is not None and not _records_takeover(winner, takeover):
                 takeover = None
-            return 0, _result(args, "already_held", comment_id, released_by_owner=freed, takeover=takeover)
+            return 0, _result(args, "already_held", comment_id, released_by_owner=freed,
+                              released_abandoned=abandoned, takeover=takeover)
         return CONTENDED, _result(args, "lost_to", comment_id, _holder_of(winner), released_by_owner=freed,
-                                  takeover=None)
+                                  released_abandoned=abandoned, takeover=None)
     if _holder_of(winner) == args.holder:
         _mark_in_progress(args)
-        return 0, _result(args, "already_held", winner.comment_id, released_by_owner=freed, takeover=takeover)
+        return 0, _result(args, "already_held", winner.comment_id, released_by_owner=freed,
+                          released_abandoned=abandoned, takeover=takeover)
+    if may_release:
+        now = forge_api.server_now()
+        if now - winner.updated_at >= ABANDONED_AFTER and is_abandoned(activity_at(args.repo, winner), now):
+            released = release_abandoned(args.repo, args.issue, winner)
+            return _acquire(args, fm.list_markers(args.repo, args.issue), freed,
+                            [*abandoned, winner.comment_id] if released else abandoned, False)
     return CONTENDED, _result(args, "held_by", winner.comment_id, _holder_of(winner),
-                              released_by_owner=freed, takeover=None)
+                              released_by_owner=freed, released_abandoned=abandoned, takeover=None)
 
 
 def _records_takeover(claim: Marker, takeover: dict[str, Any]) -> bool:
@@ -840,38 +913,33 @@ def release(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
 def status(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     markers, freed = honour_ticks(args.repo, args.issue, fm.list_markers(args.repo, args.issue))
-    held = fm.contest(markers, CLAIM_KIND, {"issue": str(args.issue)})
-    report = {"released_by_owner": freed, "activity_at": None, "owner_action_comment_id": None,
-              "owner_action_posted": False}
-    if not held:
-        retire_obsolete(args.repo, args.issue, markers, None)
-        return 0, _result(args, "free", **report)
-    winner = held[0]
-    if _holder_of(winner) != args.holder and _qualifies(args, winner):
-        retire_obsolete(args.repo, args.issue, markers, winner.comment_id)
-        return 0, _result(args, "takeover-eligible", winner.comment_id, _holder_of(winner), **report)
-    activity = activity_at(args.repo, winner)
-    report["activity_at"] = activity.strftime("%Y-%m-%dT%H:%M:%SZ")
-    base = (winner.comment_id, _holder_of(winner))
-    if not is_stale(activity, forge_api.server_now()):
-        retire_obsolete(args.repo, args.issue, markers, None)
-        return 0, _result(args, "held_by", *base, **report)
-    retire_obsolete(args.repo, args.issue, markers, winner.comment_id)
-    match = {"issue": str(args.issue), "reason": "stale-claim", "claim": str(winner.comment_id)}
-    existing = fm.contest(markers, forge_owner_action.KIND, match)
-    if existing:
-        report["owner_action_comment_id"] = existing[0].comment_id
-    else:
-        written = fm.write(
-            args.repo, args.issue, forge_owner_action.KIND, match,
-            f"The claim of {_holder_of(winner)} has had no renewal, push or pull request activity "
-            "for 24 hours.", match, f"- [ ] {RELEASE_BOX}")
-        report["owner_action_posted"] = written.won
-        report["owner_action_comment_id"] = (written.own_id if written.won else
-                                             written.winner.comment_id if written.winner else None)
-    forge_api.ensure_label(args.repo, *forge_owner_action.LABEL)
-    forge_api.add_label(args.repo, args.issue, forge_owner_action.LABEL[0])
-    return 0, _result(args, "stale", *base, **report)
+    abandoned, markers = finish_abandoned(args.repo, args.issue, markers)
+    may_release = True
+    while True:
+        held = fm.contest(markers, CLAIM_KIND, {"issue": str(args.issue)})
+        report = {"released_by_owner": freed, "released_abandoned": abandoned, "activity_at": None}
+        if not held:
+            retire_obsolete(args.repo, args.issue, markers, None)
+            return 0, _result(args, "free", **report)
+        winner = held[0]
+        activity = activity_at(args.repo, winner)
+        now = forge_api.server_now()
+        mine = _holder_of(winner) == args.holder
+        if may_release and not mine and is_abandoned(activity, now):
+            if release_abandoned(args.repo, args.issue, winner):
+                abandoned = [*abandoned, winner.comment_id]
+            markers, may_release = fm.list_markers(args.repo, args.issue), False
+            continue
+        report["activity_at"] = activity.strftime("%Y-%m-%dT%H:%M:%SZ")
+        base = (winner.comment_id, _holder_of(winner))
+        if not mine and _qualifies(args, winner):
+            _withdraw_prompts(args.repo, args.issue, markers, winner.comment_id)
+            return 0, _result(args, "takeover-eligible", *base, **report)
+        if not is_stale(activity, now):
+            retire_obsolete(args.repo, args.issue, markers, None)
+            return 0, _result(args, "held_by", *base, **report)
+        _withdraw_prompts(args.repo, args.issue, markers, winner.comment_id)
+        return 0, _result(args, "stale", *base, **report)
 
 
 COMMANDS = {"acquire": acquire, "renew": renew, "release": release, "park": park, "status": status}

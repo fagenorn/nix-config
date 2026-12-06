@@ -34,7 +34,8 @@ OA_ADD = ["api", "-X", "POST", f"repos/{SLUG}/issues/{ISSUE}/labels", "-f", "lab
 OA_REMOVE = ["api", "-X", "DELETE", f"repos/{SLUG}/issues/{ISSUE}/labels/owner-action"]
 T0 = "2026-11-06T10:00:00Z"
 OLD = "2026-11-01T00:00:00Z"
-NOW = ["api", "--include", "rate_limit"]
+STALE_ONLY = "2026-11-04T10:00:00Z"  # 48 hours before the server now: stale, not abandoned
+NOW =["api", "--include", "rate_limit"]
 NOW_REPLY = "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
 PUSH = ["api", f"repos/{SLUG}/activity?ref=refs/heads/{BRANCH}&activity_type=push&per_page=1"]
 PRS = ["api", f"repos/{SLUG}/pulls?state=all&head=octo:{BRANCH}&per_page=100"]
@@ -502,6 +503,7 @@ class TakeoverWorld(unittest.TestCase):
         self.world = ForgeWorld(self)
         for argv in (ENSURE, ADD, REMOVE, OA_ENSURE, OA_ADD, OA_REMOVE):
             self.world.respond("gh", argv)
+        self.world.respond("gh", NOW, stdout=NOW_REPLY)  # every contended acquire reads the server clock
 
     def record(self, session, pid):
         return {"pid": pid, "sessionId": session, "cwd": "/x", "procStart": "976", "pidDomain": PROC_PID_DOMAIN}
@@ -563,6 +565,10 @@ class TakeoverWorld(unittest.TestCase):
 
     def mutations(self):
         return [argv for argv in self.world.argvs("gh") if "-X" in argv]
+
+    def comment_posts(self):
+        return [a for a in self.world.argvs("gh")
+                if a[:4] == ["api", "-X", "POST", f"repos/{SLUG}/issues/{ISSUE}/comments"]]
 
     def live(self, kind="claim"):
         markers = [m for m in (fm.parse(c) for c in self.world.stored()) if m]
@@ -663,15 +669,16 @@ class TakeoverAcquireTest(TakeoverWorld):
                 shutil.rmtree(self.accounts, ignore_errors=True)
                 shutil.rmtree(self.home / ".claude-accounts", ignore_errors=True)
                 prepare()
-                self.store(comment(5, body, OLD), comment(30, oa_body(5, holder)))
+                self.store(comment(5, body, STALE_ONLY), comment(30, oa_body(5, holder)))
                 with self.deny_scandir(deny) if deny is not None else contextlib.nullcontext():
                     code, out = run(*common("acquire", TAKER), "--branch", BRANCH)
                     self.assertEqual((code, out["verdict"], out["by"], out["takeover"]),
                                      (3, "held_by", holder, None))
                     self.assertEqual(self.mutations(), [])
                     code, out = run(*common("status", TAKER))
-                    self.assertEqual((code, out["verdict"], out["comment_id"], out["owner_action_comment_id"],
-                                      out["owner_action_posted"]), (0, "stale", 5, 30, False))
+                    self.assertEqual((code, out["verdict"], out["comment_id"], out["released_abandoned"]),
+                                     (0, "stale", 5, []))
+                    self.assertNotIn(OA_ADD, self.mutations())
                 self.assertEqual(self.world.argvs("git"), [])
 
     def test_a_registry_entry_that_cannot_be_read_whole_keeps_the_day_and_the_owner_box(self):
@@ -1336,17 +1343,18 @@ class TakeoverStatusTest(TakeoverWorld):
 
         self.assertEqual((code, out["verdict"], out["comment_id"], out["by"]),
                          (0, "takeover-eligible", 5, DEAD_HOLDER))
-        self.assertEqual((out["activity_at"], out["owner_action_comment_id"], out["owner_action_posted"]),
-                         (None, None, False))
+        self.assertEqual((out["activity_at"], out["released_abandoned"]), (T0, []))
         self.assertEqual(self.mutations(), [])
-        self.assertEqual(self.world.argvs("gh"), [LIST])
+        self.assertEqual(self.world.argvs("gh"), [LIST, PUSH, PRS, NOW])
         self.assertNotIn("takeover", out)
+        self.assertNotIn("owner_action_comment_id", out)
 
     def test_a_stale_takeover_eligible_claim_posts_no_owner_prompt(self):
         obsolete = (comment(3, claim_body("x/y", released="done")), comment(29, oa_body(3, "x/y")),
-                    comment(5, DEAD_CLAIM, OLD))
-        cases = (("no prompt yet", (comment(5, DEAD_CLAIM, OLD),), []),
-                 ("its own prompt", (comment(5, DEAD_CLAIM, OLD), comment(30, oa_body(5, DEAD_HOLDER))), []),
+                    comment(5, DEAD_CLAIM, STALE_ONLY))
+        cases = (("no prompt yet", (comment(5, DEAD_CLAIM, STALE_ONLY),), []),
+                 ("its own prompt", (comment(5, DEAD_CLAIM, STALE_ONLY), comment(30, oa_body(5, DEAD_HOLDER))),
+                  [post(fm.end_body(30, "withdrawn")), OA_REMOVE]),
                  ("an obsolete prompt of an older claim", obsolete,
                   [post(fm.end_body(29, "released")), OA_REMOVE]))
         for name, comments, mutations in cases:
@@ -1360,21 +1368,45 @@ class TakeoverStatusTest(TakeoverWorld):
                 self.assertEqual((code, out["verdict"]), (0, "takeover-eligible"))
                 self.assertEqual(self.mutations(), mutations)
 
+    def test_a_takeover_eligible_claim_with_a_posted_prompt_at_48_and_72_hours(self):
+        with self.subTest("48 hours: the early takeover stays and the prompt is withdrawn"):
+            self.fresh_world()
+            self.status_ready()
+            self.store(comment(5, DEAD_CLAIM, STALE_ONLY), comment(30, oa_body(5, DEAD_HOLDER)))
+
+            code, out = self.status()
+
+            self.assertEqual((code, out["verdict"], out["released_abandoned"]), (0, "takeover-eligible", []))
+            self.assertEqual(self.mutations(), [post(fm.end_body(30, "withdrawn")), OA_REMOVE])
+            self.assertEqual([m.comment_id for m in self.live()], [5])
+        with self.subTest("72 hours: the claim is abandoned and released"):
+            self.fresh_world()
+            self.status_ready()
+            self.store(comment(5, DEAD_CLAIM, "2026-11-03T10:00:00Z"), comment(30, oa_body(5, DEAD_HOLDER)))
+
+            code, out = self.status()
+
+            self.assertEqual((code, out["verdict"], out["released_abandoned"]), (0, "free", [5]))
+            self.assertIn(post(fm.end_body(5, "abandoned")), self.mutations())
+            self.assertIn(post(fm.end_body(30, "released")), self.mutations())
+            self.assertEqual(self.live(), [])
+            self.assertEqual(self.live("owner-action"), [])
+
     def test_status_keeps_its_verdicts_when_the_claim_does_not_qualify(self):
         other_host = claim_body(f"not-{HOST}/session-dead", branch=BRANCH, session=DEAD, sprint=SPRINT)
         cases = (
-            ("other host", (comment(5, other_host, OLD), comment(30, oa_body(5, "x/y"))), None, {},
-             "stale", 30),
+            ("other host", (comment(5, other_host, STALE_ONLY), comment(30, oa_body(5, "x/y"))), None, {},
+             "stale"),
             ("taker of another sprint", (comment(5, DEAD_CLAIM, T0),), None,
-             {"CONSOLE_SPRINT_ID": "fedcba9876543210"}, "held_by", None),
+             {"CONSOLE_SPRINT_ID": "fedcba9876543210"}, "held_by"),
             ("holder still runs", (comment(5, DEAD_CLAIM, T0),),
-             (self.taker_record(), self.running_record()), {}, "held_by", None),
-            ("caller not in the registry", (comment(5, DEAD_CLAIM, T0),), (), {}, "held_by", None),
+             (self.taker_record(), self.running_record()), {}, "held_by"),
+            ("caller not in the registry", (comment(5, DEAD_CLAIM, T0),), (), {}, "held_by"),
             ("holder's session id changed in place",
              (comment(5, claim_body(DEAD_HOLDER, branch=BRANCH, session=DEAD, sprint=SPRINT, pid="2166",
                                     pstart="976"), T0),),
-             (self.taker_record(), self.running_record("0b0b0b0b-renamed")), {}, "held_by", None))
-        for name, comments, records, env, verdict, prompt in cases:
+             (self.taker_record(), self.running_record("0b0b0b0b-renamed")), {}, "held_by"))
+        for name, comments, records, env, verdict in cases:
             with self.subTest(name), mock.patch.dict(os.environ, env):
                 self.fresh_world()
                 self.status_ready()
@@ -1384,7 +1416,9 @@ class TakeoverStatusTest(TakeoverWorld):
 
                 code, out = self.status()
 
-                self.assertEqual((code, out["verdict"], out["owner_action_comment_id"]), (0, verdict, prompt))
+                self.assertEqual((code, out["verdict"]), (0, verdict))
+                self.assertEqual([a for a in self.comment_posts() if "agent:owner-action" in a[5]], [])
+                self.assertNotIn(OA_ADD, self.mutations())  # a stale verdict posts no prompt
 
     def test_a_takeover_eligible_status_is_followed_by_the_takeover(self):
         self.git_ready()

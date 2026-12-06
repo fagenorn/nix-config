@@ -9,6 +9,10 @@ Claims keeps concurrent deliveries from colliding. It holds the race-safe state 
 
 ## Language
 
+**Abandoned claim**:
+A claim idle for 72 hours (no renewal, push or pull request activity). The next status or acquire of another holder releases it (an `abandoned` end, then `released=abandoned`); a holder's own claim is never released this way.
+_Avoid_: expired claim
+
 **Blocking edge**:
 A recorded dependency between two issues, stored through the forge's native dependency endpoints instead of prose. An issue with an open blocker is not grabbable.
 _Avoid_: dependency note
@@ -21,7 +25,7 @@ _Avoid_: lock, reservation
 An owner-action marker that carries questions a batch needs the owner to answer, each with tick boxes. A fully ticked prompt waits for a run to read it.
 
 **Early takeover**:
-Taking a live claim over at once, without the day's wait or the owner's tick, because its holder is a session of this host that provably no longer runs (this host's session registry, read whole, holds no running record of it) and the taker is a manager of the same sprint. A batch claim records its runner's process and is read the same way, and a stale claim that records no process is read gone when no running session of this host holds it. Anything that cannot be proved keeps the wait. The takeover reports the claimed worktree's uncommitted edits and never discards them.
+Taking a live claim over at once, without the 72 hours' wait, because its holder is a session of this host that provably no longer runs (this host's session registry, read whole, holds no running record of it) and the taker is a manager of the same sprint. A batch claim records its runner's process and is read the same way, and a stale claim that records no process is read gone when no running session of this host holds it. Anything that cannot be proved keeps the wait. The takeover reports the claimed worktree's uncommitted edits and never discards them.
 _Avoid_: steal, forced release
 
 **Handover**:
@@ -41,5 +45,5 @@ A marker that asks the owner to do something and carries a reason and tick boxes
 _Avoid_: owner ask
 
 **Stale claim**:
-A claim whose holder stopped renewing it. Waiting alone never takes it over: the status call posts an owner-action marker asking the owner to release it, and only an early takeover ends it sooner.
+A claim whose holder stopped renewing it for 24 hours. It asks nobody: the status call answers `stale`, posts no owner-action marker and withdraws one posted before, and only an early takeover ends it before it is abandoned.
 _Avoid_: dead claim

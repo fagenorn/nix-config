@@ -11,7 +11,8 @@ from agent_tools.claims import forge_markers as fm
 from agent_tools.claims import forge_claim
 
 from .claim_takeover_support import BRANCH, DEAD, SPRINT, TAKER_SESSION, WT, claim_takeover, running
-from .test_forge_claims_takeover import (ADD, ENSURE, HOST, LIST, OLD, PD, T0, TAKER, TakeoverWorld, claim_body,
+from .test_forge_claims_takeover import (ADD, ENSURE, HOST, LIST, PD, STALE_ONLY, T0, TAKER, TakeoverWorld,
+                                         claim_body,
                                          comment, common, patch, post, run)
 
 TIER = "fast"
@@ -29,7 +30,7 @@ def batch_claim(holder=BATCH, **extra):
 
 
 class OldShapeWorld(TakeoverWorld):
-    def ready(self, claim, updated_at=OLD):
+    def ready(self, claim, updated_at=STALE_ONLY):
         self.git_ready()
         self.status_ready()
         self.store(comment(5, claim, updated_at))
@@ -57,7 +58,7 @@ class OldShapeTakeoverTest(OldShapeWorld):
     def test_a_claim_with_no_process_keeps_the_day_unless_it_is_stale_and_unheld(self):
         for label, updated_at, record in (
             ("not stale", T0, None),
-            ("a live session holds it", OLD, self.running_record),
+            ("a live session holds it", STALE_ONLY, self.running_record),
         ):
             with self.subTest(label):
                 self.fresh_world()
@@ -196,7 +197,7 @@ class BatchClaimTest(OldShapeWorld):
         self.assertEqual(self.world.argvs("gh")[0], LIST)
 
     def test_a_batch_claim_whose_runner_lives_is_not_taken_over(self):
-        self.ready(claim_body(BATCH, branch=BRANCH, sprint=SPRINT, **LIVE_RUNNER), OLD)
+        self.ready(claim_body(BATCH, branch=BRANCH, sprint=SPRINT, **LIVE_RUNNER), STALE_ONLY)
 
         code, out = self.acquire(BATCH_TAKER)
 

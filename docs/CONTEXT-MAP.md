@@ -13,6 +13,7 @@
 ## Terms
 | Term | Area |
 |---|---|
+| Abandoned claim | Claims |
 | Account binding | Hosts |
 | Account label | Console |
 | Account profile | Hosts |

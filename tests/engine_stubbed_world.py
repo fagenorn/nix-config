@@ -60,7 +60,9 @@ as its `origin`, its `gh` front answers over that run's pull requests and `main`
 go to that run's tracker fake, so the two runs contend for one lock; its issue, comments and claim stay its own.
 `meet(other)` has each run's front answer a call about the other's issue from the other's tracker fake (a landing that
 is refused the lock reads the claim of the pull request that holds it). `forge_clock` (default False) makes the front answer the forge's clock (`rate_limit`'s `date` header, the host's time),
-which the land lock's queue reads; without it the queue is never read. `holds` is a set of numbers n: the push of the
+which the land lock's queue reads; without it the queue is never read. `forge_clock_at` (an ISO instant, with `forge_clock`)
+makes that header the instant instead: the comment store stamps every comment with its own clock (`2026-11-06T10:00:00Z`),
+so a contended `forge-claim acquire` needs a clock that agrees with those stamps. `holds` is a set of numbers n: the push of the
 (n + 1)th distinct head of this run's branch to the bare origin waits in the bare's `pre-receive` hook
 (`tests/fixtures/engine-stubbed-run/push_hold.py`) until `release_hold(n)`, so a test holds a run just before its gate
 (0 holds its first push, 1 the push after a sync); no forge call waits, so none meets its timeout.
@@ -194,7 +196,7 @@ class StubbedRun:
                  forge_required: Sequence[dict] = (), draft_pull: bool = False,
                  fixtures: AdoptedFixtures | None = None,
                  extra_files: Mapping[str, str] | None = None, shared: StubbedRun | None = None,
-                 forge_clock: bool = False, holds: Sequence[int] = (),
+                 forge_clock: bool = False, forge_clock_at: str | None = None, holds: Sequence[int] = (),
                  main_runs: Sequence[Sequence[dict]] | None = None, screenshot: str | None = None,
                  tests: str | None = None, blocker: int | None = None) -> None:
         self.test = test_case
@@ -264,6 +266,7 @@ class StubbedRun:
             {"rollups": rollups, "advance": advance_main, "main_change": main_change,
              "merge_behind": merge_behind, "merge_policy": merge_policy, "strict": strict,
              "forge_required": [dict(entry) for entry in forge_required], "clock": forge_clock,
+             "clock_at": forge_clock_at,
              "main_runs": None if main_runs is None else [[dict(run) for run in read] for read in main_runs]}, draft_pull, shared)
         if shared is not None:
             self.env["FORGE_REFS_WORLD"] = str(shared.forge.state)
