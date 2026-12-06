@@ -733,7 +733,9 @@ card (`prompted`, #1424; a listed session waiting for an answer or a permission 
 hear the console (below); `manager` ("manager working") while the movement reading moves; else `nobody` ("nothing running, may
 be stuck"), except that a stated pause (`paused`, "paused") or a stated wait whose time is ahead (`waiting`, "waiting";
 `sprints.stated_hold`, #1380) holds it, after the owner's rules and before the movement reading, until the stated time has
-passed. `ball_text` is `BALL_TEXT[ball]`. `now_text` (`sprint_now`) is the first that holds: a stop requested,
+passed. `ball_text` is `sprints.ball_words(ball, manager_working, wait)` (#1799): `BALL_TEXT[ball]`, except that the manager's
+reads "manager working" only when a listed session of the sprint's managers is working, else the wait sentence
+(`sprint_wait`), else `BALL_MOVING_TEXT`. `now_text` (`sprint_now`) is the first that holds: a stop requested,
 `NOW_STOPPING_TEXT`; a manager that cannot hear the console (#1229: the sprint's manager session has `SessionMovement.held`, its
 transcript's last peer message being one the client held and did not deliver), `NOW_DEAF_TEXT`; an open permission card of the
 sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START_TEXT` (`state` stays `drafting`); no brief while its first manager waits for an account with room (a recorded `manager.waiting`), `NOW_QUOTA_TEXT` (the turn is paused until the wait's `until`); no brief or
@@ -972,7 +974,7 @@ from agent_tools.console.sprints import (
     BALL_OWNER,
     BALL_PAUSED,
     BALL_WAITING,
-    BALL_TEXT,
+    ball_words,
     CHECK_LINE_TEXT,
     CLOSED_OUT,
     CLOSING,
@@ -2252,6 +2254,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     deaf = any(m.held and m.session_id in manager_ids for m in own)
     ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
                        prompted=prompted)
+    wait = sprint_wait(state, now_ms, listed, waits)
+    manager_working = any(s.state == WORKING and s.session_id in manager_ids for s in sessions)
     quiet = sprint_quiet_for(state, now_ms, [*listed, *associated], waits)
     closed = _closed_ms(state)
     if quiet is not None and closed is not None:
@@ -2270,7 +2274,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                 if engine.moving_issues else None)
     rule, now_text = ((RULE_QUOTA, with_refusal(state, building) if building and shows_moving(state) else move.text)
                       if move is not None else sprint_reading(
-        state, quota, listed, waiting, stages, ball, sprint_wait(state, now_ms, listed, waits),
+        state, quota, listed, waiting, stages, ball, wait,
         failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building, idle=idle))
     limit = rule == RULE_OTHER and "usage-limit" in engine.waits and now_text == engine.later
     first_wait = state.brief is None and state.manager is not None and state.manager.state == WAITING
@@ -2294,7 +2298,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "state": name,
         "state_text": text,
         "ball": ball,
-        "ball_text": None if ball is None else BALL_TEXT[ball],
+        "ball_text": None if ball is None else ball_words(ball, manager_working, wait),
         "held_since": None if held is None else _utc(held),
         "now_text": now_text,
         "now_until": hold[1] if stated else (engine.later_until if now_text == engine.later else None),
