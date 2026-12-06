@@ -77,7 +77,7 @@ FIRST_READ = {"text": "FIRST", "digest": "d1"}
 REREAD = {"text": "REVISED", "digest": "d2"}
 SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_root": "/r"}
 BUILD_PROCEDURE = load(PROCEDURES, "outline-build")
-BUILD_INPUTS = {**INPUTS, "root_dir": "/runs/r", "documents": [], "stopped": None, "rounds": [], "answers": []}
+BUILD_INPUTS = {**INPUTS, "root_dir": "/runs/r", "documents": [], "stopped": None, "answered": None, "rounds": [], "answers": []}
 SHA = "a" * 40
 BUILD_PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "base": "origin/main",
                    "issue_text": BODY, "plan": "", "slices": [1]}

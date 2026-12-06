@@ -59,6 +59,10 @@ needs a reading of the process table that a console poll does not take. The rule
   tails already kept; a run no longer shown has none, and a child that cannot be read adds none. `EnginePoll.roots` carries the shown root's own
   events apart: a child's `run_done` ends the child, never the run. They are the time of the sprint lanes.
 
+- P15. A poll carries, on `EnginePoll.earlier`, the issue's older root runs (every root run of a project and issue but its newest) as
+  `RunState`s, ordered by project, issue and run id (#1796); their family events and own events are on `events` and `roots` by run id.
+  They are the time of the host's earlier weeks; no line, entry, count or ended-run log reads them.
+
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
 
@@ -305,6 +309,7 @@ class EnginePoll:
     unreadable: tuple[tuple[str, str], ...]
     events: Mapping[str, tuple[dict, ...]] = field(default_factory=dict)  # by shown run id: its family's events in `at` order (P14)
     roots: Mapping[str, tuple[dict, ...]] = field(default_factory=dict)  # by shown run id: the root run's own events (P14)
+    earlier: tuple[RunState, ...] = ()  # the issue's older root runs; their events are in `events` and `roots` (P15)
 
 
 @dataclass(frozen=True)
@@ -376,11 +381,14 @@ class EngineRuns:
                 newest[key] = (order, name)
         chosen = {name for _, name in newest.values()}
         descendants = {name: root for name in parents if (root := _root_of(name, parents)) in issue_of}
+        older = set(issue_of) - chosen
         for cache in (self._tails, self._states):
-            for name in [name for name in cache if name not in chosen and name not in descendants]:
+            for name in [name for name in cache if name not in chosen and name not in descendants and name not in older]:
                 del cache[name]
         for name in sorted(chosen):
             self._fold(name, unreadable)
+        for name in sorted(older):
+            self._fold(name, [])  # an older run that cannot be read is skipped, never reported
         child_sessions: dict[str, list[str]] = {}
         family: dict[str, list[tuple[dict, ...]]] = {}
         delivered: dict[str, list[DeliveryRerun]] = {}
@@ -391,8 +399,9 @@ class EngineRuns:
                 proofs[name] = found
         for name, root in sorted(descendants.items()):
             events = self._child_events(name, unreadable)
-            if root in chosen:
+            if root in chosen or root in older:
                 family.setdefault(root, []).append(events)
+            if root in chosen:
                 child_sessions.setdefault(root, []).extend(
                     event["session"] for event in events
                     if event["event"] in ("session_starting", "session_resuming", "session_answered"))
@@ -415,11 +424,13 @@ class EngineRuns:
                         session for session in child_sessions.get(name, ()) if session not in known)))
         states = sorted((self._states[name] for name in chosen if name in self._states),
                         key=lambda state: (state.project, state.issue))
+        earlier = sorted((self._states[name] for name in older if name in self._states),
+                         key=lambda state: (state.project, state.issue, state.run))
         shown = {state.run: tuple(sorted((event for part in (self._tails[state.run].events, *family.get(state.run, ()))
                                           for event in part), key=lambda event: parse_rfc3339_utc(event["at"])))
-                 for state in states if state.run in self._tails}
-        roots = {state.run: tuple(self._tails[state.run].events) for state in states if state.run in self._tails}
-        return EnginePoll(tuple(states), tuple(sorted(unreadable)), shown, roots)
+                 for state in (*states, *earlier) if state.run in self._tails}
+        roots = {state.run: tuple(self._tails[state.run].events) for state in (*states, *earlier) if state.run in self._tails}
+        return EnginePoll(tuple(states), tuple(sorted(unreadable)), shown, roots, tuple(earlier))
 
     def _names(self) -> list[str]:
         try:

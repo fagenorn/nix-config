@@ -10,7 +10,7 @@ Contract:
   sprint opens beside Tell the manager, the before picture; `owner-check` is the sprint block with a held
   issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `coming-up` is a ready check beside one not ready (`console_screenshot_coming_up`); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault; after its picture the run reads the report links (`ROW_OPEN_LINKS`) and fails the shot when one of the five is missing or under 24 by 24 px, an untitled task's included, then opens End the sprint, asks a stop, taps the report fold twice and the row's head twice, and fails it when a stopping control sits above the row's last part before the End fold or beside or under Tell, the fold's rule has under 12 px of clear space, or the second tap on either does not close the row and hide Tell; the links and stopping controls are read again at 390 px whatever width the shot is, so a phone-only fault fails the run (#1794); `spend-page` is the `/spend` page over seeded transcripts: a
   running sprint's manager session, an outside-sprint session and one workflow run, with spend on
-  at least four of the last seven days; `notices-fold` is `owner/web`'s open Notices fold
+  at least four of the last seven days, and a second sprint, each sprint's one engine run with a ledger under `fixture.engine_runs` (`SPEND_RUNS`, #1796), so the page's Time section has a sentence and two rows (a base console draws the page without the section: the before picture); `notices-fold` is `owner/web`'s open Notices fold
   over two sprints whose live-fault claims name one file: on the branch's console the sprint blocks
   show the overlap line and no card asks about it; on the base commit's console (`overlap_card()`)
   the seed also records the owner-only card the base contract had the later-started sprint send,
@@ -300,8 +300,8 @@ from .console_screenshot_actions import ACTION_STATE, seed_action_questions
 from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_ROW, COMING_UP_STATE, coming_up_style_checks, seed_coming_up
 from .console_land_queue import land_queue_reader
 from .console_screenshot_desk_rows import (
-    DESK_LANES_STATE, DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, REPORT_TASKS, ROW_HEAD, ROW_OPEN_CANCEL, ROW_OPEN_FOLD, ROW_OPEN_LINKS, ROW_OPEN_PARTS, ROW_OPEN_STOP, read_row_open, row_open_misses,
-    seed_desk_lanes, seed_desk_row_open, seed_desk_rows, write_lane_runs)
+    DESK_LANES_STATE, DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, REPORT_TASKS, SPEND_PAGE_STATE, SPEND_RUNS, ROW_HEAD, ROW_OPEN_CANCEL, ROW_OPEN_FOLD, ROW_OPEN_LINKS, ROW_OPEN_PARTS, ROW_OPEN_STOP, read_row_open, row_open_misses,
+    seed_desk_lanes, seed_desk_row_open, seed_desk_rows, seed_spend_page_sprint, write_lane_runs)
 from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, SPRINT_FOLD, control_report, open_end_fold, open_sprint_folds
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
 from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnection, door_connection as _door_connection
@@ -2666,9 +2666,9 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
             "profile": "work-main", "session_id": DEEPER_OFFER_SESSION})
         seed.put(8 * MINUTE, event_log.PROJECT_QUESTION_ANSWERED, web, {
             "question_id": "1435b1", "outcome": "answered", "answer": DEEPER_OFFER_ANSWER})
-    elif state == "spend-page":
-        return (seed.sprint(web, "Add resumable uploads", started=20 * MINUTE,
-                            report=2 * MINUTE)[0],)
+    elif state == SPEND_PAGE_STATE:
+        return (seed.sprint(web, "Add resumable uploads", started=20 * MINUTE, report=2 * MINUTE)[0],
+                *seed_spend_page_sprint(seed, web))
     elif state == "desk-spend":
         running = seed.sprint(web, "Add resumable uploads", started=20 * MINUTE,
                               report=2 * MINUTE)[0]
@@ -2820,7 +2820,7 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         holding=(12,) if state in ("waiting-its-turn", DESK_ROWS_STATE) else (), deaf=state == "manager-cannot-hear",
         activating=ACTIVATION_PATHS.get(state, ()), registering=state in REGISTER_STATES,
         adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE, DESK_LANES_STATE),
-        engine_runs=root / "engine-runs" if state == DESK_LANES_STATE else None)
+        engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, SPEND_PAGE_STATE) else None)
     write_registry(fixture.registry, [
         {"project_id": name, "root": str(path)} for name, path in zip(PROJECTS, projects)])
     at = [_iso(now_s)]
@@ -2841,6 +2841,8 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         log.close()
     if state == DESK_LANES_STATE:
         write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s)
+    elif state == SPEND_PAGE_STATE:
+        write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s, SPEND_RUNS, MINUTE)
     if state == "manager-cannot-hear":
         _write_held_manager(fixture, now_s)
     if state == "permission-stale":
@@ -2848,7 +2850,7 @@ def build_fixture(root: Path, state: str, now_s: float, *,
     if state in HELD_PROMPTS:
         create_secret(fixture.secrets, sprint_ids[0])
         fixture = replace(fixture, prompting=sprint_ids[0])
-    if state == "spend-page":
+    if state == SPEND_PAGE_STATE:
         _write_spend(fixture, now_s, sprint_ids[0])
     elif state == "desk-spend":
         _write_desk_spend(fixture, now_s, *sprint_ids)
