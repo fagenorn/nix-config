@@ -7,7 +7,7 @@ import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_page import (
-    REPORTED, START, detail, full, has_class, nodes, render, sprint_lines, utc, visible, visible_text, with_sprints)
+    PAGE, REPORTED, START, detail, full, has_class, nodes, render, sprint_lines, utc, visible, visible_text, with_sprints)
 from . import test_console_page_desk_rows as desk_rows
 
 TIER = "fast"
@@ -89,6 +89,42 @@ class PageOpenedRowTest(unittest.TestCase):
         # A titled row's head carries the first line of its reading only.
         head = {**FIXTURE, "now_text": FIXTURE["now_text"].split("\n")[0]}
         desk_rows.PageDeskRowsTest.closed_row(self, closed_line, head)
+
+    def test_an_opened_row_with_figures_shows_only_the_enlarged_lane_with_its_long_stretches_labelled(self) -> None:
+        lane = {"stretches": desk_rows.LANES["a"]}
+        frame = {"frame": {**with_sprints([{**FIXTURE, "lane": lane}]), "time": desk_rows.TIME}}
+        shut, wide, again = render([desk_rows.LANE_START, frame, {"snapshot": True}, {"open": "sprint:" + ID},
+                                    {"snapshot": True}, {"close": "sprint:" + ID}, {"snapshot": True}])
+
+        def lanes_of(snap: dict) -> list:
+            (line,) = sprint_lines(snap)
+            return [n for n in nodes(line) if has_class(n, "sp-lane")]
+
+        (small,) = lanes_of(shut)
+        self.assertFalse(has_class(small, "lane-big"))
+        self.assertEqual([full(n) for n in nodes(small) if has_class(n, "lane-stretch")], [""] * 4,
+                         "the closed row's lane carries no labels")
+        (big,) = lanes_of(wide)
+        self.assertTrue(has_class(big, "lane-big"), "opening the row leaves the enlarged lane alone")
+        stretches = [n for n in nodes(big) if has_class(n, "lane-stretch")]
+        self.assertEqual([full(n) for n in stretches],
+                         ["building 2 h 00, since 02:00", "", "", "waiting on you 6 h 30, since 06:30"],
+                         "the long stretches are labelled with their words and local start time")
+        self.assertEqual([n["width"] for n in stretches], ["10%", "10%", "5%", "65%"])
+        self.assertEqual([n["title"] for n in stretches][3], "waiting on you, 06:30 to 13:00")
+        (line,) = sprint_lines(wide)
+        self.assertEqual(len([n for n in nodes(line) if "lane" in n["cls"] and has_class(n, "sp-lane")]), 1)
+        (back,) = lanes_of(again)
+        self.assertFalse(has_class(back, "lane-big"), "closing the row returns the closed lane")
+        axis = [n for n in nodes(wide["projects"]) if has_class(n, "lane-axis")]
+        self.assertEqual(len(axis), 1)
+        marks = {cls: [full(n) for n in axis[0]["children"] if has_class(n, cls)]
+                 for cls in ("lane-mark-first", "lane-mark-middle", "lane-mark-last")}
+        self.assertEqual(marks, {"lane-mark-first": ["03:00"], "lane-mark-middle": ["09:00"], "lane-mark-last": ["now"]},
+                         "the axis keeps three marks on a phone")
+        self.assertEqual(len(axis[0]["children"]), 5)
+        css = PAGE.read_text(encoding="utf-8")
+        self.assertRegex(css, r"(?s)@media \(max-width: 480px\) \{[^@]*\.lane-tick:not\(\.lane-mark-first\)[^{]*\{[^}]*display: none")
 
     def test_the_messages_sit_in_a_closed_fold_after_the_report_and_a_second_tap_closes_the_row(self) -> None:
         frame = {"frame": with_sprints([FIXTURE])}

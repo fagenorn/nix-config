@@ -232,6 +232,9 @@ summary { min-height: 24px; }
 .sp-lane { grid-column: 1 / -1; margin-top: 6px; }
 .lane-track { position: relative; height: 16px; border-radius: 4px; background: var(--mantle); overflow: hidden; }
 .lane-stretch { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; padding: 0 4px; overflow: hidden; white-space: nowrap; font-size: .6875rem; line-height: 1; color: var(--crust); cursor: pointer; }
+.lane-big .lane-track { height: 28px; }
+.lane-big .lane-stretch { font-size: .75rem; }
+.lane-label { overflow: hidden; text-overflow: ellipsis; }
 .lane-note { margin: 4px 0 0; font-size: .75rem; color: var(--sub1); }
 .lane-work.lane-build { background: var(--green); }
 .lane-work.lane-review { background: #6fb85e; }
@@ -585,6 +588,9 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .statement .sub { font-size: 1rem; }
 }
 @media (max-width: 480px) {
+  .lane-tick:not(.lane-mark-first):not(.lane-mark-middle):not(.lane-mark-last) { display: none; }
+  .sp-head .sp-lane { min-width: 0; }
+  .sp-head .sp-now, .sp-head .sp-faults { order: 1; }
   .pic-pair { flex-direction: column; align-items: stretch; }
   .viewer-pair { flex-direction: column; }
   .viewer-bar { padding: 8px 12px; }
@@ -1164,22 +1170,26 @@ function drawLaneTop(time, now) {
   top.appendChild(legend);
   const start = laneAxisStart(now);
   const axis = el("div", "lane-axis");
+  const marks = [];
   for (let tick = start; tick < now - (now - start) * 0.06; tick += LANE_TICK_HOURS * 3600000) {
     const mark = el("span", "lane-tick", laneClock(tick));
     mark.style.left = lanePercent((tick - start) / (now - start));
-    axis.appendChild(mark);
+    marks.push(mark);
   }
   const end = el("span", "lane-tick lane-now", "now");
   end.style.left = "100%";
-  axis.appendChild(end);
+  marks.push(end);
+  // A phone keeps three marks: the first, the middle one and now (CSS hides the rest).
+  for (const [i, cls] of [[0, "lane-mark-first"], [Math.floor((marks.length - 1) / 2), "lane-mark-middle"], [marks.length - 1, "lane-mark-last"]]) marks[i].className += " " + cls;
+  for (const mark of marks) axis.appendChild(mark);
   top.appendChild(axis);
   top.appendChild(el("p", "lane-sentence", String(time.text)));
   return top;
 }
-// One sprint's lane: a stretch per placed stretch, hatched with its end for a pause; a tap shows the stretch's words and times where a hover cannot.
-function drawLane(lane, now) {
+// One sprint's lane: a stretch per placed stretch, hatched with its end for a pause; a tap shows the stretch's words and times where a hover cannot. An opened row's lane is the enlarged one (`big`), each long stretch labelled with its words and local start time.
+function drawLane(lane, now, big = false) {
   const start = laneAxisStart(now);
-  const box = el("div", "sp-lane");
+  const box = el("div", big ? "sp-lane lane-big" : "sp-lane");
   const track = el("div", "lane-track");
   const note = el("p", "lane-note");
   for (const part of Array.isArray(lane.stretches) ? lane.stretches : []) {
@@ -1194,7 +1204,8 @@ function drawLane(lane, now) {
     const words = String(part.words) + ", " + laneClock(from) + " to " + laneClock(to);
     node.setAttribute("title", words);
     node.setAttribute("tabindex", "0");
-    if (part.bucket === "pause" && to < now - 60000) node.appendChild(el("span", "lane-end", "until " + laneClock(to)));
+    if (big && typeof part.label === "string") node.appendChild(el("span", "lane-label", part.label + ", since " + laneClock(from)));
+    else if (part.bucket === "pause" && to < now - 60000) node.appendChild(el("span", "lane-end", "until " + laneClock(to)));
     node.addEventListener("click", (event) => {
       if (event && typeof event.stopPropagation === "function") event.stopPropagation();
       if (note.parentNode === box && note.textContent === words) box.removeChild(note);
@@ -1245,7 +1256,8 @@ function drawSprint(item, entry, sprint) {
   now.setAttribute("title", typeof sprint.now_until === "string" ? nowText + " " + timeWords("weekday", sprint.now_until) + (nowWhy || "") : nowText);
   head.appendChild(now);
   if (typeof sprint.faults_text === "string") head.appendChild(el("p", "sp-faults", sprint.faults_text));
-  if (laneFigures !== null && sprint.lane !== null && typeof sprint.lane === "object") head.appendChild(drawLane(sprint.lane, Date.now()));
+  const laned = laneFigures !== null && sprint.lane !== null && typeof sprint.lane === "object";
+  if (laned) head.appendChild(drawLane(sprint.lane, Date.now(), wasOpen));
   item.appendChild(head);
   const moved = [];
   // The opened row reads: just finished, next, the tasks done with its grid, the status, Tell, the problems, then the report.
@@ -1335,11 +1347,20 @@ function drawSprint(item, entry, sprint) {
   const fold = sprintDetail(sprint, moved, thread);
   if (wasOpen) fold.open = true;
   item.appendChild(fold);
+  // Opening the row swaps its lane for the enlarged one, and closing it swaps the closed lane back: the row never holds both.
+  const sizeLane = () => {
+    const shown = Array.from(head.children).find((c) => c.className.split(" ").includes("sp-lane"));
+    if (!laned || shown === undefined || shown.className.split(" ").includes("lane-big") === fold.open) return;
+    shown.remove();
+    head.appendChild(drawLane(sprint.lane, Date.now(), fold.open));
+  };
+  fold.addEventListener("toggle", sizeLane);
   // A tap on the row's head (its title, status or problem count) opens or closes the fold like its summary; a tap on a control or link inside the head keeps its own meaning.
   head.addEventListener("click", (event) => {
     const hit = event !== undefined && event !== null ? event.target : null;
     if (hit && typeof hit.closest === "function" && hit.closest("a, button, summary, input, textarea, select")) return;
     fold.open = !fold.open;
+    sizeLane();
   });
   if (state !== undefined && state.phase === "failed") {
     item.appendChild(el("span", "fail", "Could not drop: " + state.reason));
