@@ -139,7 +139,7 @@ round. `titles_plan` applies that to the report issues of each project's sprints
 
 Issue states. `read_issue_states` asks the tracker whether issues are closed, so the console can drop the stopped run of a closed issue. It is the titles read with another query (`states_query`, `states_argv`, `states_from_answer`):
 `issueOrPullRequest(number: n) { ... on Issue { number state } }` per number, and the same halving of a batch that fails with an unresolved number (`_read_halving`, shared with `read_titles`) and the same 
-`MAX_TITLES_PER_CALL`, ascending, one call. It returns number to True when the issue is CLOSED and False when OPEN; a pull request (its node is empty), a null node and a number that does not resolve are left out, which means unknown, and a
+`MAX_TITLES_PER_CALL`, ascending, one call, so a caller with more numbers asks them in turns (`states_batch`, a cursor over the numbers). It returns number to True when the issue is CLOSED and False when OPEN; a pull request (its node is empty), a null node and a number that does not resolve are left out, which means unknown, and a
 state other than OPEN or CLOSED or a node of another number is `ForgeError("payload_invalid")`. Nothing here is logged or written.
 """
 
@@ -576,6 +576,15 @@ def read_issue_states(slug: str, numbers: Iterable[int], *,
     request, or a number that names nothing, is left out (unknown); raises `ForgeError`."""
     return _read_halving(askable(numbers)[:MAX_TITLES_PER_CALL], lambda batch: states_argv(slug, batch),
                          states_from_answer, call, cancelled)
+
+
+def states_batch(asked: Sequence[int], after: int) -> tuple[list[int], int]:
+    """The numbers of `asked` (askable, ascending) to read states of next, and the cursor to pass the next time: the
+    first `MAX_TITLES_PER_CALL` numbers above `after`, wrapping to the smallest, so every number is asked in turn;
+    the cursor is 0 when one batch covers them all."""
+    ordered = [n for n in asked if n > after] + [n for n in asked if n <= after]
+    batch = ordered[:MAX_TITLES_PER_CALL]
+    return sorted(batch), (batch[-1] if len(ordered) > len(batch) else 0)
 
 
 def titles_batch(issues: Iterable[int], known: Collection[int],

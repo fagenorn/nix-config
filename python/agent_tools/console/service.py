@@ -1416,9 +1416,9 @@ Issue titles: with a `title_reader` (`movement.read_titles`) the thread then cal
 forge call per project per `MOVEMENT_SECONDS`, none once its titles are known, `console: titles_read_failed <project_id> <Type>: <message>` on a failure (`movement.py`). The slug it reads from is kept per project (`issue_repos`) so the report's issue links name the repository, which the project id may not.
 Issue states (#2357): with a `state_reader` (`movement.read_issue_states`) the thread then calls `poll_issue_states()` after `poll_titles()`. Under the ingest lock it takes,
 per registered project, the issues of the shown stopped runs in the engine states and drops the kept reading of every project with none; outside the lock, per project, it reads those issues through
-`_forge_read` (`console: issue_states_read_failed <project_id> <Type>: <message>`). A good read replaces the project's reading, a failed read keeps the last one, and a read finished after the stop changes
-nothing. `derive_view` gets the closed numbers per project as `closed_issues`, so a stopped run whose issue reads closed shows nowhere. The cost is at most one forge call per project with a shown stopped run per
-`MOVEMENT_SECONDS`; the reading is kept in memory only and never logged, so a restart reads again and the run shows until the first good read.
+`_forge_read` (`console: issue_states_read_failed <project_id> <Type>: <message>`), at most `MAX_TITLES_PER_CALL` issues a poll, the others in the next polls in turn (`movement.states_batch`). A good read replaces the reading of its batch and keeps the rest of the project's, a failed read keeps the last one, and a read finished after the stop changes
+nothing. `derive_view` gets the closed numbers per project as `closed_issues`, so a stopped run whose issue reads closed shows nowhere. The cost is one forge call per project with a shown stopped run per
+`MOVEMENT_SECONDS`, and while a number of the batch does not resolve up to `2 * MAX_TITLES_PER_CALL - 1` calls (the halving of `movement._read_halving`), repeated each poll; the reading is kept in memory only and never logged, so a restart reads again and the run shows until the first good read.
 The sessions half (#1185): under the same lock the poll computes, per running project,
 `view.sprint_sessions_of` (the live sessions that carry a running sprint's manager name, are its
 `manager_session` or run a delivery of one of its issues); only for a project with at least one
@@ -4812,6 +4812,7 @@ class ConsoleService(ActionPermit):
         self._titles: dict[str, dict[int, str]] = {}
         self._state_reader = state_reader
         self._closed_issues: dict[str, dict[int, bool]] = {}  # project id to the issue states last read (True: closed)
+        self._states_cursor: dict[str, int] = {}  # project id to the last issue its states were asked of (`movement.states_batch`)
         self._titles_asked: dict[str, frozenset[int]] = {}
         self._issue_repos: dict[str, str] = {}  # project id to the repository slug its titles are read from
         self._local_reader = local_reader
@@ -11414,6 +11415,7 @@ class ConsoleService(ActionPermit):
             dropped = [project_id for project_id in self._closed_issues if project_id not in wanted]
             for project_id in dropped:
                 del self._closed_issues[project_id]
+                self._states_cursor.pop(project_id, None)
             roots = {project_id: self._states[project_id].root for project_id in wanted}
             if dropped and not self._closed:
                 self._publish()
@@ -11423,17 +11425,23 @@ class ConsoleService(ActionPermit):
             slug = self._slug_of(roots[project_id])
             if slug is None:
                 continue
+            asked = movement.askable(numbers)
+            batch, cursor = movement.states_batch(asked, self._states_cursor.get(project_id, 0))
             ended, found = self._forge_read(
                 project_id, "issue_states_read_failed",
-                lambda: self._state_reader(slug, numbers, cancelled=self._stop.is_set))
+                lambda: self._state_reader(slug, batch, cancelled=self._stop.is_set))
             if ended:
                 return
             if found is None:
                 continue
             with self._ingest:
                 if project_id in self._states and not self._closed and not self._stop.is_set():
-                    if self._closed_issues.get(project_id) != found:
-                        self._closed_issues[project_id] = dict(found)  # type: ignore[call-overload]
+                    kept = {n: closed for n, closed in self._closed_issues.get(project_id, {}).items()
+                            if n in asked and n not in batch}
+                    kept.update(found)
+                    self._states_cursor[project_id] = cursor
+                    if self._closed_issues.get(project_id) != kept:
+                        self._closed_issues[project_id] = kept  # type: ignore[assignment]
                         self._publish()
 
     def _live_issues(self, project_id: str) -> tuple[frozenset[int], frozenset[int]]:

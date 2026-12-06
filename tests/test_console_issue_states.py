@@ -105,6 +105,46 @@ class IssueStatesServiceTest(unittest.TestCase):
         self.assertEqual(drawn(), line, "an open reading brings it back")
         self.assertEqual({call[1][0] for call in states.calls}, {41})
 
+    def test_a_project_with_more_stopped_issues_than_one_read_holds_is_read_in_turns(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        registry = root / "state/fleet/registry.json"
+        items = support.entries(1)
+        project = items[0]["project_id"]
+        support.write_registry(registry, items)
+        runs = root / "runs"
+        issues = range(1, movement.MAX_TITLES_PER_CALL + 2)
+        for issue in issues:
+            make_run(runs, f"{issue}-20261121T160000Z-ab12", "stopped.jsonl", issue=issue, project=project, holder=None)
+        last = max(issues)
+        asked = []
+
+        def reader(slug, numbers, *, cancelled):
+            asked.append(list(numbers))
+            # What `movement.read_issue_states` does: the smallest `MAX_TITLES_PER_CALL` numbers, one call.
+            return {n: n == last for n in sorted(numbers)[:movement.MAX_TITLES_PER_CALL]}
+
+        svc = service.ConsoleService(
+            root / "state/console/events.sqlite3", registry, port=0, session_dirs=lambda: [],
+            profile_dirs=lambda: [], repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
+            dispatch=lambda job: job(), engine_runs_root=runs, slug_of=lambda path: "owner/p00",
+            state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0)
+        self.addCleanup(svc.close)
+        svc.poll_engine_runs()
+
+        def shown():
+            entry = next(e for e in project_entries(json.loads(svc.view_bytes)) if e["project_id"] == project)
+            return {run["issue"] for run in entry["engine_runs"]}
+
+        svc.poll_issue_states()
+        self.assertEqual(shown(), set(issues), "the first batch holds the smallest numbers only")
+        svc.poll_issue_states()
+        self.assertEqual(shown(), set(issues) - {last}, "the next poll reads the number the first left out")
+        svc.poll_issue_states()
+        self.assertEqual(shown(), set(issues) - {last}, "a later batch keeps the readings of the others")
+        self.assertTrue(all(len(batch) <= movement.MAX_TITLES_PER_CALL for batch in asked))
+
 
 if __name__ == "__main__":
     unittest.main()
