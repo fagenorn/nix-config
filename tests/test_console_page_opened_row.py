@@ -158,6 +158,25 @@ class PageOpenedRowTest(unittest.TestCase):
         head = {**FIXTURE, "now_text": FIXTURE["now_text"].split("\n")[0]}
         desk_rows.PageDeskRowsTest.closed_row(self, closed_line, head)
 
+    def test_the_managers_note_lines_sit_under_their_own_label_after_the_last_report_group(self) -> None:
+        fold = detail(opened())
+        shown = visible(fold)
+        (report,) = [n for n in shown if has_class(n, "sprint-report")]
+        after = shown[shown.index(report) + len(visible(report)):]
+        self.assertTrue(has_class(after[0], "report-notes"), [n["cls"] for n in after[:3]])
+        self.assertEqual(full(after[0]), "The manager's notes")
+        notes = [n for n in after if has_class(n, "report-status") or has_class(n, "next") or has_class(n, "milestone")]
+        self.assertEqual([full(n) for n in notes],
+                         [FIXTURE["status"], "Next: " + FIXTURE["next"], "Task list: " + FIXTURE["milestone"]])
+        self.assertEqual([n["tag"] for n in after if has_class(n, "report-notes")], ["p"], "one label, and a paragraph")
+        for note in notes:
+            self.assertIn(note, fold["children"], "a note line stays a direct child of the fold")
+        # An ungrouped report draws no label.
+        ungrouped = {k: v for k, v in FIXTURE.items() if k != "report_groups"}
+        (snap,) = render([START, {"frame": with_sprints([ungrouped])}, {"open": "sprint:" + ID}, {"snapshot": True}])
+        (line,) = sprint_lines(snap)
+        self.assertEqual([n for n in nodes(line) if has_class(n, "report-notes")], [])
+
     def test_a_tap_on_the_rows_head_opens_the_row_and_a_second_tap_on_it_closes_it(self) -> None:
         frame = {"frame": with_sprints([FIXTURE])}
         shut, opened_row, closed_again = render([
