@@ -93,7 +93,7 @@ class ProveTest(unittest.TestCase):
         git(self.root, "init", "-q", "-b", "main")
         self.write("adapter.sh", ADAPTER)
         self.write("src/lib.txt", "old\n")
-        self.write("tests/old.sh", "old\n")
+        self.write("tests/old.sh", "one\ntwo\nthree\nfour\n")
         git(self.root, "add", ".")
         git(self.root, "commit", "-q", "-m", "tip")
         self.tip = git(self.root, "rev-parse", "HEAD")
@@ -183,12 +183,33 @@ class ProveTest(unittest.TestCase):
         self.assertEqual(result["tests"], [{"name": "tests/dep.sh", "passes_with_change": True,
                                             "fails_without_change": True, "seconds": 2.5}])
 
-    def test_a_synced_branch_reselects_without_its_pure_renames(self):
+    def test_a_pure_rename_does_not_hide_a_rename_with_edits_whose_path_differs_only_by_a_carriage_return(self):
+        self.move_main("tests/s1.sh", "a\nb\nc\nd\n")
+        tip = self.move_main("tests/s2.sh", "e\nf\ng\nh\n")
+        pure, edited = "tests/x\ry.sh", "tests/x\ny.sh"
+
+        def move():
+            git(self.root, "mv", "tests/s1.sh", pure)
+            git(self.root, "mv", "tests/s2.sh", edited)
+            with (self.root / edited).open("a", encoding="utf-8") as handle:
+                handle.write("i\n")
+
+        head = self.branch_from_main("crlf", move)
+        _changed, _is_test, selected = fail_proof.select_tests(self.root, tip, head, ["tests/*"])
+        self.assertEqual(selected, [edited])
+
+    def test_a_synced_branch_reselects_without_the_renames_the_new_base_makes_pure(self):
         git(self.root, "mv", "tests/old.sh", "tests/old_moved.sh")
-        git(self.root, "commit", "-q", "-m", "move")
-        self.move_main("src/other.txt", "other\n")
+        self.write("tests/old_moved.sh", "one\ntwo\nthree\nfour\nfive\n")
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-q", "-m", "move with an edit")
+        before = fail_proof.select_tests(self.root, self.tip, git(self.root, "rev-parse", "HEAD"), ["tests/*"])[2]
+        self.assertEqual(before, ["tests/dep.sh", "tests/indep.sh", "tests/old_moved.sh"])
+        main_tip = self.move_main("tests/old.sh", "one\ntwo\nthree\nfour\nfive\n")
         result = self.prove(self.declared(), which=["--branch", "issue"])
         self.assertEqual(sorted(row["name"] for row in result["tests"]), ["tests/dep.sh", "tests/indep.sh"])
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(),
+                         [f"{main_tip} tests/dep.sh tests/indep.sh"] * 2)
         self.assertTrue(git(self.root, "log", "-1", "--format=%s", "issue").startswith("Merge "))
 
     def test_each_changed_test_gets_its_outcome_without_the_change_and_its_seconds(self):
@@ -776,12 +797,20 @@ class ProveTest(unittest.TestCase):
                           + [f"tests/m{n:02d}_moved.sh" for n in range(6)]
                           + [f"tests/a{n:02d}.sh" for n in range(60)])
         self.assertEqual(len(expected), 76)
-        with mock.patch.object(fail_proof, "run_command", wraps=fail_proof.run_command) as spy:
+        real = subprocess.run
+        timeouts = []
+
+        def recording(argv, **kwargs):
+            if argv[:2] == ["sh", "adapter.sh"]:
+                timeouts.append(kwargs["timeout"])
+            return real(argv, **kwargs)
+
+        with mock.patch.object(fail_proof.subprocess, "run", side_effect=recording):
             result = self.prove(self.declared(), which=["--head", shape_head])
         self.assertEqual(sorted(row["name"] for row in result["tests"]), expected)
         self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(),
                          [f"{tip} {' '.join(expected)}"] * 2)
-        self.assertEqual([call.kwargs["seconds"] for call in spy.call_args_list], [1140, 1140])
+        self.assertEqual(timeouts, [1140, 1140])
 
 
 class RunLimitTest(unittest.TestCase):

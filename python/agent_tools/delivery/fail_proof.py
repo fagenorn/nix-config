@@ -143,13 +143,17 @@ def run_limit(count: int) -> int:
 
 
 def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    """Run git; its output is read as bytes and decoded with `os.fsdecode`, never in text mode: text mode turns a
+    carriage return into a line feed even in NUL-delimited output, so two paths that differ only by one of them would
+    read as one, and `os.fsdecode` round-trips every path git can name."""
     env = {key: value for key, value in os.environ.items()
            if key not in never_rise.SELECTION_VARIABLES}
     try:
-        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                              timeout=GIT_SECONDS, env=env, check=False)
+        raw = subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                             timeout=GIT_SECONDS, env=env, check=False)
     except (OSError, subprocess.SubprocessError) as error:
         raise ProofError(f"git {args[0]}: {error}") from None
+    done = subprocess.CompletedProcess(raw.args, raw.returncode, os.fsdecode(raw.stdout), os.fsdecode(raw.stderr))
     if check and done.returncode != 0:
         raise ProofError(f"git {args[0]}: {done.stderr.strip() or done.returncode}")
     return done
