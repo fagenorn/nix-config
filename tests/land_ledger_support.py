@@ -31,13 +31,14 @@ class LedgerMaker:
         if outline:
             for name in OUTLINE_PROCEDURES:
                 shutil.copyfile(PROCEDURES / f"{name}.json", self.procedures / f"{name}.json")
-        self.token = iter("abcdefghijklmnopqrstuvwxyz")
+        self.token = iter([f"{letter}111" for letter in "abcdefghijklmnopqrstuvwxyz"]
+                          + [f"{number:04d}" for number in range(10000)])
 
     def run_of(self, procedure: str, *, issue: int = 7, parent: Path | None = None) -> Path:
         return engine_ledger.create_run(
             project="example/project", issue=issue, procedure=procedure, procedures_dir=self.procedures,
             platform_revision="0" * 40, host="host-a", inputs={"holder": "host-a/x"}, now=NOW,
-            token=f"{next(self.token)}111", parent=None if parent is None else parent.name,
+            token=next(self.token), parent=None if parent is None else parent.name,
             root=self.home / ".agents" / "state" / "engine" / "runs")
 
     def call(self, parent: Path, child: Path, visit: int = 1) -> None:

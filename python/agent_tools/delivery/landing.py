@@ -215,7 +215,13 @@ S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` 
 With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEAD` with H as its one parent (a second
 commit, a merge or another tip is `not-done`), so a fix review sees, and a push publishes, exactly one commit on H.
 
-`fixed --holder X --worktree-path W --head H` reads the latest `ci-fix` result of the run's ledger instead of the
+`answer-place --repo-root <path> --issue <n> --holder <h>` places an owner answer's fix: `placed` with `worktree_path`,
+`branch`, `integration_branch`, `head` (the worktree's `HEAD`), `base` (the head the delivery published, else `head`) and
+`read` (whether a step read the standing answer, `land_tally.answer_read`). A worktree with uncommitted tracked edits is
+`error` `dirty_worktree`, and a `base` that is not under `HEAD` is `error` `base_unreachable`. With `--worktree-path`, a
+reply that names `head` as its commit (`unchanged`, `silent`) while the worktree's `HEAD` is another commit is `not-done`.
+
+`fixed --holder X --worktree-path W --head H` reads the latest `ci-fix` or `answer-fix` result of the run's ledger instead of the
 flags (which stay accepted, for a procedure copy saved before issue 2062, and are then all required but
 `--worktree-path`), and prints `start_head`, `commit` and `notes` beside the verdict. With a reply every rule above
 stands, `untested` included. A session cut by its bound stored no reply (its result holds only the fired `bound`):
@@ -590,6 +596,26 @@ def looked(args: argparse.Namespace) -> dict:
     if asked:
         return {"verdict": "open", "pr": pr, "head": head, **where}
     return {"verdict": "first", **where}
+
+
+def answer_place(args: argparse.Namespace) -> dict:
+    """`{verdict: placed, worktree_path, branch, integration_branch, head, base, read}`: where an owner answer's fix
+    works. `head` is the worktree's `HEAD`, `base` the head the delivery published (`head` when it published none) and
+    `read` whether a step read the standing answer. A worktree with uncommitted tracked edits is `dirty_worktree`, a
+    published head that is not under `HEAD` is `base_unreachable`."""
+    place = placement(args.repo_root, args.issue)
+    path = place["worktree_path"]
+    head = _git(path, "rev-parse", "HEAD").strip()
+    if _git(path, "status", "--porcelain", "--untracked-files=no").strip():
+        raise Failure("dirty_worktree", "the worktree has uncommitted edits")
+    published = _tally(land_tally.recorded, args.holder, land_tally.OPENED, None,
+                       lambda result: _int_pr(result) is not None and _head_of(result) is not None)
+    base = _head_of(published) or head
+    if base != head and _git_exit(path, "merge-base", "--is-ancestor", base, "HEAD")[0] != 0:
+        raise Failure("base_unreachable", f"the published head {base} is not under the worktree's head")
+    read = _tally(land_tally.answer_read, args.holder)
+    return {"verdict": "placed", **{key: place[key] for key in ("worktree_path", "branch", "integration_branch")},
+            "head": head, "base": base, "read": read}
 
 
 def merged(args: argparse.Namespace) -> dict:
@@ -1211,6 +1237,14 @@ def _one_commit(worktree: str, commit: str, head: str) -> bool:
     return tip == commit and parents == [commit, head]
 
 
+def _tip_is(worktree: str, head: str) -> bool:
+    """Whether the worktree's `HEAD` is `head`; a worktree git cannot read is not."""
+    try:
+        return _git(worktree, "rev-parse", "HEAD").strip() == head
+    except Failure:
+        return False
+
+
 def _fix_verdict(status: str, start_head: str, commit: str, tests: object, notes: str, head: str,
                  worktree: str | None) -> str:
     """The verdict for a fix reply's members against `head`, by the rules `fixed` documents."""
@@ -1221,6 +1255,8 @@ def _fix_verdict(status: str, start_head: str, commit: str, tests: object, notes
         return "not-done"
     if worktree and commit != head and not _one_commit(worktree, commit, head):
         return "not-done"
+    if worktree and commit == head and not _tip_is(worktree, head):
+        return "not-done"  # an unchanged reply while the worktree's tip moved: a commit the reply does not report
     if commit == head:
         return "unchanged" if notes.strip() else "silent"
     return "committed"
@@ -1231,7 +1267,7 @@ def _text(value: object) -> str:
 
 
 def _cut_fix(worktree: str, head: str) -> dict:
-    """The verdict and members of a `ci-fix` session that stored no reply: `committed` when the worktree's HEAD is
+    """The verdict and members of a `ci-fix` or `answer-fix` session that stored no reply: `committed` when the worktree's HEAD is
     exactly one commit on `head` and the tree is clean, else `not-done`."""
     try:
         tip = _git(worktree, "rev-parse", "HEAD").strip()
@@ -1244,11 +1280,12 @@ def _cut_fix(worktree: str, head: str) -> dict:
 
 
 def _holder_fixed(args: argparse.Namespace) -> dict:
-    """`fixed --holder`: the latest `ci-fix` reply of the run's ledger, or its absence when the session was cut."""
+    """`fixed --holder`: the latest `ci-fix` or `answer-fix` reply of the run's ledger, or its absence when the session
+    was cut."""
     if not args.worktree_path or not args.head:
         raise Failure("usage", "--holder needs --worktree-path and --head")
     attempt = _tally(land_tally.current, args.holder)
-    reply = _tally(land_tally.latest_result, attempt, (land_tally.CI_FIX,))
+    reply = _tally(land_tally.latest_result, attempt, land_tally.FIX_REPLIES)
     if not reply or "bound" in reply:
         return _cut_fix(args.worktree_path, args.head)
     start_head, commit, notes = (_text(reply.get(name)) for name in ("start_head", "commit", "notes"))
@@ -1344,6 +1381,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--repo", required=True)
+    sub.add_argument("--holder", required=True)
+    sub = commands.add_parser("answer-place")
+    sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--holder", required=True)
     sub = commands.add_parser("merged")
     sub.add_argument("--repo", required=True)
@@ -1449,7 +1490,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "merged": merged, "lock": lock,
+COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "answer-place": answer_place, "merged": merged, "lock": lock,
             "checks": checks, "mergeable": mergeable, "required": required, "held": held, "pending": pending, "red": red,
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "unrelated": unrelated, "free": free, "unlock": free, "release": release,
             "main": main_red, "main-wait": main_wait, "move-budget": move_budget,

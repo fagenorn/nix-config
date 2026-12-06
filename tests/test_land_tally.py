@@ -12,9 +12,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import land_tally
+from agent_tools.delivery import engine_ledger, land_tally
 
-from .land_ledger_support import LedgerMaker
+from .land_ledger_support import AT, LedgerMaker
 
 TIER = "fast"
 
@@ -144,6 +144,24 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         self.call(marked, self.run_of("look", parent=marked))
         self.assertIs(land_tally.looked("host-a/" + marked.name), True)
 
+    def test_answer_read_is_false_while_the_standing_answer_is_unread_and_true_once_a_step_read_it(self):
+        root = self.run_of("deliver")
+        holder = "host-a/" + root.name
+        self.assertIs(land_tally.answer_read(holder), True)  # no answered continue
+        engine_ledger.append_event(root, {"event": "stop_reached", "at": AT, "step": "looking", "stop": "look-fix",
+                                          "need": "owner-decision"})
+        engine_ledger.append_event(root, {"event": "run_continued", "at": AT, "step": "looking",
+                                             "answer": "Keep it.\n"})
+        look = self.run_of("look", parent=root)
+        self.call(root, look)
+
+        self.assertIs(land_tally.answer_read(holder), False)
+
+        engine_ledger.append_event(look, {"event": "process_started", "at": AT, "step": "answer-fix", "visit": 1,
+                                          "pid": 1, "started": AT, "answered": True})
+
+        self.assertIs(land_tally.answer_read(holder), True)
+
     def test_a_commit_is_unreviewed_until_a_review_of_its_kind_passes(self):
         cases = (
             ("look", [("ci-fixed", "committed")], True),
@@ -153,6 +171,10 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
             ("land-attempt", [("merge-of", "review"), ("merge-review", "findings"), ("merge-fixed", "committed"),
                               ("merge-rereview", "findings")], True),
             ("look", [("owner-fixed", "committed"), ("owner-graded", "clear")], False),
+            ("look", [("answer-fixed", "committed")], True),
+            ("look", [("answer-fixed", "committed"), ("answer-review", "pass")], True),
+            ("look", [("answer-fixed", "committed"), ("answer-review", "pass"), ("answer-graded", "findings")], True),
+            ("look", [("answer-fixed", "committed"), ("answer-review", "pass"), ("answer-graded", "clear")], False),
             ("look", [("merge-of", "clean")], False),
             ("verify", [("fixed", "done")], True),
             ("verify", [("fixed", "unrelated")], True),
@@ -164,11 +186,13 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         """`untested`, `not-done` and `silent` of a fix step raise the flag a `committed` one does; `unchanged`
         made no commit."""
         cases = [(proc, [(step, outcome)], True)
-                 for proc, step in (("look", "owner-fixed"), ("look", "ci-fixed"), ("land-attempt", "merge-fixed"))
+                 for proc, step in (("look", "owner-fixed"), ("look", "ci-fixed"), ("land-attempt", "merge-fixed"),
+                                    ("look", "answer-fixed"))
                  for outcome in ("untested", "not-done", "silent")]
         cases += [
             ("look", [("owner-fixed", "untested"), ("owner-fixed", "committed"), ("owner-graded", "clear")], False),
             ("look", [("owner-fixed", "unchanged")], False),
+            ("look", [("answer-fixed", "unchanged")], False),
         ]
         self.check_unreviewed(cases)
 

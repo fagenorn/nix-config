@@ -239,6 +239,7 @@
       "pushed": ["pushed", "head-moved", "absent", "error"],
       "pull": ["open", "absent", "closed", "error"],
       "looked": ["first", "open", "closed", "moved", "error"],
+      "answer-place": ["placed", "error"],
       "merged": ["merged", "open", "error"],
       "lock": ["held", "contended", "no-pull", "error"],
       "checks": ["green", "red", "pending", "moved", "conflicted", "error"],

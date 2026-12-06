@@ -64,6 +64,8 @@ Rules, each with the program line it ports:
   the review passed) or a `ci-review` that passed (a check fix the review passed). A fix no review passed is no such
   `expect`'s predecessor. `landing prepare --holder` answers `synced` for a clean worktree on that head when
   `unreviewed(holder)` is false; the gate's required checks on that head are its verification. None when there is none.
+- `answer_read(holder)`: whether the owner answer standing on the delivery's root run was read by a step (true when
+  none stands), as `engine_rounds.unread_standing` reads it.
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
   that has one, which is what a re-entered look reads of the earlier ones (`LOOK_READS`, `OPENED`).
 - `review_fallback(holder)`: the `fallback` member of the newest `INDEPENDENT_STEPS` result across the delivery's
@@ -89,6 +91,8 @@ REQUIRED = "required"
 CHECK_STEPS = (GATE, "retake", "policy", REQUIRED)
 LOCK_WAIT_STEPS = ("lock", "relock")
 CI_FIX = "ci-fix"
+ANSWER_FIX = "answer-fix"
+FIX_REPLIES = (CI_FIX, ANSWER_FIX)
 SYNC_FIX = "merge-fix"
 MERGE_OF = "merge-of"
 EXPECT = "expect"
@@ -109,13 +113,17 @@ INDEPENDENT_STEPS = ("lite-independent", "full-independent")
 # `unreviewed`: the `(procedure, step, outcome)` of a transition that can leave a local commit no review has passed,
 # and of one a review pass settles. A look run and a land attempt share step names. A fix step that stops `untested`,
 # `not-done` or `silent` (a fix agent that returned `blocked` grades as one of them) may have committed before it
-# stopped, so it raises the flag as a `committed` one does; `unchanged` and `refused` made no commit.
+# stopped, so it raises the flag as a `committed` one does; `unchanged` and `refused` made no commit. The look run's
+# answer fix (`answer-fixed`) is one of them; only its `answer-graded` `clear` settles it, as a raw `answer-review`
+# pass is graded again by `answer-graded` before the look run takes the commit.
 FIX_STOPS = ("committed", "untested", "not-done", "silent")
 COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
                     + [(proc, step, outcome) for proc in COUNTING
-                       for step in ("ci-fixed", "owner-fixed", "merge-fixed") for outcome in FIX_STOPS])
+                       for step in ("ci-fixed", "owner-fixed", "merge-fixed", "answer-fixed")
+                       for outcome in FIX_STOPS])
 REVIEWED = frozenset((proc, step, outcome) for proc in COUNTING
                      for step, outcome in (("ci-review", "pass"), ("owner-graded", "clear"),
+                                           ("answer-graded", "clear"),
                                            ("merge-review", "pass"), ("merge-rereview", "pass")))
 # a `moved` merge-of may leave a resolved conflict no review passed (a flag of its own); a `clean` one grades every
 # merge since the published head, so it settles that flag and no other, and a review pass settles the merge it covers
@@ -199,6 +207,13 @@ def current(holder: str, root: Path | None = None) -> Path:
     if not found:
         raise TallyError("no_attempt", f"the delivery has no {LOOK} run and no {ATTEMPT} run")
     return found[-1]
+
+
+def answer_read(holder: str, root: Path | None = None) -> bool:
+    """Whether the delivery's standing owner answer was read by a step: true when none stands or a step entered with
+    `answered` since it, false while it stands unread (`engine_rounds.unread_standing`)."""
+    from agent_tools.delivery import engine_rounds  # local: no import cycle can form
+    return engine_rounds.unread_standing(delivery_runs(holder, root)[0]) is None
 
 
 def transitions(run_dir: Path) -> list[tuple[str, str]]:
