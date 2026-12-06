@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from agent_tools.hosts.omlx_memory_watch import kill_line
@@ -29,8 +29,27 @@ PANIC = "panic-full-2026-11-24-045716.0002.panic"
 LATER_PANIC = "panic-full-2026-11-28-101500.0002.panic"
 
 
+THROUGH_DEC_5 = DAYS + ["2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"]
+THROUGH_DEC_13 = [(date(2026, 11, 25) + timedelta(days=offset)).isoformat() for offset in range(19)]
+ANCHOR_ENV = "VERIFY_PENDING_ANCHOR"
+ANCHOR = "2026-11-29T00:00:00+00:00"
+
+
 def stamp(day):
     return datetime.fromisoformat(f"{day}T12:00:00+00:00").timestamp()
+
+
+def write_week(scratch, jetsam=None, state_jetsam=0, panics=None, days=DAYS, state_day="2026-12-02"):
+    """A record, a peaks file over `days`, a watcher state at `state_day` and panic reports in `scratch`."""
+    scratch.record.write_text(json.dumps({"since": SINCE}))
+    lines = [{"day": day, "jetsam_exits": (jetsam or {}).get(day, 0)} for day in days]
+    (scratch.state / "memory-peaks.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    (scratch.state / "memory-watch.json").write_text(
+        json.dumps({"day": state_day, "jetsam_exits": state_jetsam}))
+    for name, day in {PANIC: "2026-11-24", **(panics or {})}.items():
+        path = scratch.reports / name
+        path.write_text("panic")
+        os.utime(path, (stamp(day), stamp(day)))
 
 
 class Scratch(unittest.TestCase):
@@ -44,8 +63,9 @@ class Scratch(unittest.TestCase):
         self.state.mkdir()
         self.reports.mkdir()
 
-    def child(self, *argv, wrapper=False):
-        env = {**os.environ, "PYTHONPATH": str(ROOT / "python"), "TZ": "UTC"}
+    def child(self, *argv, wrapper=False, env=None):
+        env = {**{key: value for key, value in os.environ.items() if key != ANCHOR_ENV},
+               "PYTHONPATH": str(ROOT / "python"), "TZ": "UTC", **(env or {})}
         command = ([str(ROOT / WRAPPER)] if wrapper
                    else [sys.executable, "-m", "agent_tools.hosts.memory_floor_check"])
         return subprocess.run([*command, *argv], capture_output=True, text=True, env=env, cwd=ROOT if wrapper else self.scratch)
@@ -57,19 +77,102 @@ class Scratch(unittest.TestCase):
 
 
 class WeekTest(Scratch):
-    def arrange(self, jetsam=None, state_jetsam=0, panics=None):
-        self.record.write_text(json.dumps({"since": SINCE}))
-        lines = [{"day": day, "jetsam_exits": (jetsam or {}).get(day, 0)} for day in DAYS]
-        (self.state / "memory-peaks.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
-        (self.state / "memory-watch.json").write_text(json.dumps({"day": "2026-12-02", "jetsam_exits": state_jetsam}))
-        for name, day in {PANIC: "2026-11-24", **(panics or {})}.items():
-            path = self.reports / name
-            path.write_text("panic")
-            os.utime(path, (stamp(day), stamp(day)))
+    def arrange(self, jetsam=None, state_jetsam=0, panics=None, **more):
+        write_week(self, jetsam, state_jetsam, panics, **more)
 
-    def week(self, now="2026-12-02T13:00:00+00:00"):
+    def week(self, now="2026-12-02T13:00:00+00:00", extra=(), wrapper=False, env=None):
         return self.child("week", "--record", str(self.record), "--state-dir", str(self.state),
-                          "--reports-dir", str(self.reports), "--now", now)
+                          "--reports-dir", str(self.reports), "--now", now, *extra,
+                          wrapper=wrapper, env=env)
+
+    def anchored(self, anchor=ANCHOR, now="2026-12-06T13:00:00+00:00", **more):
+        return self.week(now=now, extra=("--anchor", anchor), **more)
+
+    def arrange_to_dec_5(self, **more):
+        self.arrange(jetsam={"2026-11-27": 2}, panics={LATER_PANIC: "2026-11-28"},
+                     days=THROUGH_DEC_5, state_day="2026-12-06", **more)
+
+    def test_an_anchor_counts_the_week_from_it(self):
+        self.arrange_to_dec_5()
+        self.assertEqual(self.week(now="2026-12-06T13:00:00+00:00").returncode, 1)
+        result = self.anchored()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "verdict": "met", "since": ANCHOR, "until": "2026-12-06T00:00:00+00:00",
+            "panics": [], "jetsam_exits": 0})
+
+    def test_an_anchor_week_is_not_yet_before_seven_days_from_it(self):
+        self.arrange_to_dec_5()
+        result = self.anchored(anchor="2026-11-30T00:00:00+00:00")
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "verdict": "not_yet", "since": "2026-11-30T00:00:00+00:00", "until": "2026-12-07T00:00:00+00:00"})
+
+    def test_a_jetsam_exit_on_the_anchor_day_counts(self):
+        self.arrange(jetsam={"2026-11-29": 1}, days=THROUGH_DEC_5, state_day="2026-12-06")
+        result = self.anchored(anchor="2026-11-29T12:00:00+00:00", now="2026-12-07T13:00:00+00:00")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["jetsam_exits"], 1)
+
+    def test_a_late_run_counts_only_the_anchored_week(self):
+        inside = "panic-full-2026-12-02-101500.0002.panic"
+        after = "panic-full-2026-12-07-101500.0002.panic"
+        rows = {
+            "inside_and_after": ({"2026-12-03": 1, "2026-12-09": 4}, {inside: "2026-12-02", after: "2026-12-07"},
+                                 1, [inside], 1),
+            "after_only": ({"2026-12-09": 4}, {after: "2026-12-07"}, 0, [], 0),
+        }
+        for name, (jetsam, panics, code, found, exits) in rows.items():
+            with self.subTest(name):
+                shutil.rmtree(self.reports)
+                self.reports.mkdir()
+                self.arrange(jetsam=jetsam, panics=panics, days=THROUGH_DEC_13, state_day="2026-12-14")
+                result = self.anchored(now="2026-12-14T13:00:00+00:00")
+                self.assertEqual(result.returncode, code, result.stderr)
+                answer = json.loads(result.stdout)
+                self.assertEqual(answer["panics"], found)
+                self.assertEqual(answer["jetsam_exits"], exits)
+
+    def test_a_stale_watcher_never_reads_as_a_quiet_week(self):
+        self.arrange()
+        result = self.anchored(now="2026-12-14T13:00:00+00:00")
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "verdict": "not_yet", "since": ANCHOR, "until": "2026-12-06T00:00:00+00:00",
+            "unwatched": ["2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"]})
+
+    def test_a_day_the_watcher_missed_is_not_a_quiet_one(self):
+        self.arrange(days=[day for day in THROUGH_DEC_5 if day != "2026-12-02"], state_day="2026-12-06")
+        result = self.anchored(now="2026-12-07T13:00:00+00:00")
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["unwatched"], ["2026-12-02"])
+
+    def test_with_an_anchor_the_record_is_not_read(self):
+        self.arrange_to_dec_5()
+        self.record.unlink()
+        result = self.anchored()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["verdict"], "met")
+
+    def test_the_week_reads_the_anchor_from_the_environment(self):
+        self.arrange_to_dec_5()
+        result = self.week(now="2026-12-06T13:00:00+00:00", wrapper=True, env={ANCHOR_ENV: ANCHOR})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertEqual(answer["verdict"], "met")
+        self.assertEqual(answer["since"], ANCHOR)
+
+    def test_the_environment_anchor_beats_the_argument(self):
+        self.arrange_to_dec_5()
+        result = self.anchored(anchor="2026-11-20T00:00:00+00:00", env={ANCHOR_ENV: ANCHOR})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertEqual(answer["verdict"], "met")
+        self.assertEqual(answer["since"], ANCHOR)
+
+    def test_an_anchor_without_an_offset_is_unreadable(self):
+        self.arrange_to_dec_5()
+        self.assert_unreadable(self.anchored(anchor="2026-11-29T00:00:00"))
 
     def test_a_quiet_week_after_the_floor_started_is_met(self):
         self.arrange()

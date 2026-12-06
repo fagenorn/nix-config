@@ -16,6 +16,17 @@ count. Met
 (`{"verdict": "met", "since", "panics": [], "jetsam_exits": 0}`) when both are empty, else not met
 with the same members.
 
+`week --anchor ISO` (or the environment variable `VERIFY_PENDING_ANCHOR`, which wins when it is set
+and not empty) measures the week that starts at the anchor, whose text must carry a UTC offset (`Z`
+counts) else it is exit 2, and does not read the record. The window is `[anchor, anchor + days)`: not
+yet (`{"verdict": "not_yet", "since", "until"}`, `since` the text as given and `until` the window's
+end) while `now` is before its end. Panics count only with an mtime inside the window, and jetsam
+exits only on the local days from the anchor's date through the end's date (the opening day counts
+whole). The watcher must have covered every one of those days, a day being covered when a peaks line
+or the watcher's state carries it: else the answer is not yet with the same members and `unwatched`,
+the sorted uncovered days, so a stopped watcher never reads as a quiet week. A met or not met
+anchored answer carries `since`, `until`, `panics` and `jetsam_exits`.
+
 `priority`: not yet when the record is missing, `omlx_pid` is null or `omlx_priority_reads` is
 under 2 (no read yet after the first sample's set). Met when `omlx_kernel_priority` is at least
 `declared_priority` and `omlx_priority_resets` is 0, so a value launchd or the kernel puts back
@@ -44,13 +55,14 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 RECORD = Path("/var/db/memory-watch/floor.json")
 REPORTS = Path("/Library/Logs/DiagnosticReports")
 STATE_NAME = "memory-watch.json"
 PEAKS_NAME = "memory-peaks.jsonl"
+ANCHOR_ENV = "VERIFY_PENDING_ANCHOR"
 MET = 0
 NOT_MET = 1
 NOT_YET = 75
@@ -78,24 +90,72 @@ def _read_json(path: Path) -> dict | None:
     return value
 
 
-def _jetsam_exits(directory: Path, first_day: str) -> int:
-    total = 0
+def _watched(directory: Path) -> list[tuple[str, int]]:
+    """The `(day, jetsam_exits)` of every peaks line and then of the watcher's state."""
+    days = []
     text = (directory / PEAKS_NAME).read_text(encoding="utf-8")
     for piece in text.splitlines():
         if not piece.strip():
             continue
         line = json.loads(piece)
-        if line["day"] >= first_day:
-            total += line["jetsam_exits"]
+        days.append((line["day"], line["jetsam_exits"]))
     state = _read_json(directory / STATE_NAME)
     if state is None:
         raise FileNotFoundError(f"{directory / STATE_NAME} does not exist")
-    if state["day"] >= first_day:
-        total += state["jetsam_exits"]
-    return total
+    days.append((state["day"], state["jetsam_exits"]))
+    return days
+
+
+def _exits_between(days: list[tuple[str, int]], first_day: str, last_day: str | None = None) -> int:
+    return sum(exits for day, exits in days if day >= first_day and (last_day is None or day <= last_day))
+
+
+def _jetsam_exits(directory: Path, first_day: str, last_day: str | None = None) -> int:
+    return _exits_between(_watched(directory), first_day, last_day)
+
+
+def _anchor(text: str | None) -> datetime | None:
+    """The moment `text` names, None for no text, ValueError when it carries no UTC offset."""
+    if not text:
+        return None
+    moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError(f"anchor {text!r} has no UTC offset")
+    return moment
+
+
+def _anchored_week(args: argparse.Namespace, text: str, start: datetime, now: datetime) -> tuple[int, dict]:
+    end = start + timedelta(days=args.days)
+    first_day, last_day = start.astimezone().date().isoformat(), end.astimezone().date().isoformat()
+    answer = {"since": text, "until": end.isoformat()}
+    if now < end:
+        return NOT_YET, {"verdict": "not_yet", **answer}
+    watched = _watched(args.state_dir)
+    covered = {day for day, _ in watched}
+    window = (date.fromisoformat(first_day) + timedelta(days=offset)
+              for offset in range((date.fromisoformat(last_day) - date.fromisoformat(first_day)).days + 1))
+    unwatched = sorted(day.isoformat() for day in window if day.isoformat() not in covered)
+    if unwatched:
+        return NOT_YET, {"verdict": "not_yet", **answer, "unwatched": unwatched}
+    with os.scandir(args.reports_dir) as listing:
+        panics = sorted(
+            entry.name for entry in listing
+            if fnmatch.fnmatchcase(entry.name, "panic-full-*.panic")
+            and start.timestamp() <= entry.stat().st_mtime < end.timestamp()
+        )
+    exits = _exits_between(watched, first_day, last_day)
+    met = not panics and exits == 0
+    return (MET if met else NOT_MET), {
+        "verdict": "met" if met else "not_met", **answer, "panics": panics, "jetsam_exits": exits,
+    }
 
 
 def week(args: argparse.Namespace) -> tuple[int, dict]:
+    text = os.environ.get(ANCHOR_ENV) or args.anchor
+    anchor = _anchor(text)
+    if anchor is not None:
+        now = datetime.fromisoformat(args.now) if args.now else datetime.now(timezone.utc)
+        return _anchored_week(args, text, anchor, now)
     record = _read_json(args.record)
     if record is None:
         return NOT_YET, {"verdict": "not_yet", "since": None}
@@ -182,6 +242,7 @@ def main(argv=None) -> int:
     weekly.add_argument("--reports-dir", type=Path, default=REPORTS)
     weekly.add_argument("--days", type=int, default=7)
     weekly.add_argument("--now", default=None)
+    weekly.add_argument("--anchor", default=None)
     args = parser.parse_args(argv)
     try:
         code, answer = {
