@@ -548,11 +548,13 @@ class AloneMemberTest(RunnerCase):
         # Each member logs its start and end instants (`time.time()`, one file per member). The four
         # ordinary members each leave a token and hold until all four are live, so they overlap by
         # construction, not by a sleep; the alone member leaves none and holds nothing. No member is
-        # recorded, so without the hold-back the first listed, the alone one, starts first.
+        # recorded, so without the hold-back the first listed, the alone ones, start first. Two members are
+        # marked alone and each holds 0.3 s between its instants: run at the pool's width they would overlap.
         stamp = f'"{sys.executable}" -c "import time; print(repr(time.time()))"'
         source = (f'name="$(basename "$0")"\n'
                   f'{stamp} > "$SUITE_RUNNER_TEST_BARRIER/seen/$name.start"\n'
-                  'if [ "$name" != alone.sh ]; then\n'
+                  'case "$name" in alone*.sh) sleep 0.3 ;; esac\n'
+                  'if [ "${name#alone}" = "$name" ]; then\n'
                   '  touch "$SUITE_RUNNER_TEST_BARRIER/live/$name"\n'
                   '  waited=0\n'
                   '  while [ "$(ls "$SUITE_RUNNER_TEST_BARRIER/live" | wc -l)" -lt 4 ]; do\n'
@@ -561,12 +563,13 @@ class AloneMemberTest(RunnerCase):
                   '  done\n'
                   'fi\n'
                   f'{stamp} > "$SUITE_RUNNER_TEST_BARRIER/seen/$name.end"\n')
-        names = ["alone.sh", "a.sh", "b.sh", "c.sh", "d.sh"]
+        names = ["alone.sh", "alone2.sh", "a.sh", "b.sh", "c.sh", "d.sh"]
+        alone_names = ["alone.sh", "alone2.sh"]
         for name in names:
             self.member(name, source)
         alone_file = self.work / "alone.json"
-        alone_file.write_text(json.dumps(["alone.sh", "absent.sh"]), encoding="utf-8")
-        self.assertEqual(suite_runner.load_alone(alone_file), ["alone.sh", "absent.sh"])
+        alone_file.write_text(json.dumps([*alone_names, "absent.sh"]), encoding="utf-8")
+        self.assertEqual(suite_runner.load_alone(alone_file), [*alone_names, "absent.sh"])
         results_path = self.work / "results.json"
         out = io.BytesIO()
         cwd = os.getcwd()
@@ -584,18 +587,31 @@ class AloneMemberTest(RunnerCase):
         def instant(name: str, edge: str) -> float:
             return float((self.barrier / "seen" / f"{name}.{edge}").read_text())
 
-        others = [name for name in names if name != "alone.sh"]
-        self.assertGreater(instant("alone.sh", "start"), max(instant(n, "end") for n in others))
+        others = [name for name in names if name not in alone_names]
+        first, second = sorted(alone_names, key=lambda name: instant(name, "start"))
+        self.assertGreater(instant(first, "start"), max(instant(n, "end") for n in others))
+        self.assertGreaterEqual(instant(second, "start"), instant(first, "end"))
         self.assertTrue(all(instant(n, "start") <= instant(n, "end") for n in names))
         # The others still ran side by side: the hold-back takes nothing from the pool.
         self.assertLess(max(instant(n, "start") for n in others),
                         min(instant(n, "end") for n in others))
-        self.assertRegex(self.block(text, "alone.sh")[1], r" passed exit=0 ")
-        self.assertTrue(any(ROW.match(line) and line.endswith(" alone.sh")
-                            for line in text.splitlines()))
+        for name in alone_names:
+            self.assertRegex(self.block(text, name)[1], r" passed exit=0 ")
+            self.assertTrue(any(ROW.match(line) and line.endswith(f" {name}")
+                                for line in text.splitlines()))
         results = json.loads(results_path.read_text(encoding="utf-8"))
         self.assertEqual([row["name"] for row in results["tests"]], names)
         self.assertTrue(all(row["passed"] for row in results["tests"]))
+
+    def test_a_damaged_run_alone_list_is_a_usage_error_never_an_empty_list(self):
+        for text in (None, "{", "{}", '["a.sh", 3]', '"a.sh"'):
+            with self.subTest(text=text):
+                path = self.work / "damaged.json"
+                if text is not None:
+                    path.write_text(text, encoding="utf-8")
+                with self.assertRaises(suite_runner.UsageError) as caught:
+                    suite_runner.load_alone(path)
+                self.assertIn(str(path), str(caught.exception))
 
     def test_a_member_is_alone_by_the_file_it_runs_however_the_path_is_spelled(self):
         cwd = self.work

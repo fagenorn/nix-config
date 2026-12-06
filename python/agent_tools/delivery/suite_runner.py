@@ -234,6 +234,7 @@ from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
 
 from agent_tools.delivery import engine_stop, host_admission
+from agent_tools.delivery.local_suite import load_online_only
 from agent_tools.delivery.suite_part import FAILED_CLASSES, MEASURED_ENV
 from agent_tools.delivery.suite_patterns import directory_listing, expand, path_listing
 from agent_tools.system.siblings import sibling_argv
@@ -401,12 +402,9 @@ def load_alone(path: Path = ALONE_FILE) -> list[str]:
     that is missing, is not valid JSON or is not a list of strings is a `UsageError`, never an
     empty list, so a damaged list cannot silently drop the hold-back."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return load_online_only(path)
     except (OSError, ValueError) as error:
         raise UsageError(f"{path}: cannot read the run-alone list: {error}") from error
-    if not isinstance(data, list) or not all(isinstance(entry, str) for entry in data):
-        raise UsageError(f"{path}: the run-alone list must be a JSON list of member paths")
-    return data
 
 
 def is_alone(member: str, alone: Collection[str], cwd: Path) -> bool:
