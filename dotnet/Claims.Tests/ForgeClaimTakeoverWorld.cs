@@ -68,6 +68,9 @@ internal sealed class ForgeClaimTakeoverWorld
 
     public ClaimHost Host { get; }
 
+    /// <summary>The pauses the command took between its tries, in order.</summary>
+    public List<TimeSpan> Slept { get; } = [];
+
     /// <summary>Registers the activity reads a status makes: no push and no pull request.</summary>
     public void StatusReady()
     {
@@ -97,7 +100,11 @@ internal sealed class ForgeClaimTakeoverWorld
     /// <summary>One run of the command line and the one JSON line it printed.</summary>
     public async Task<(int Exit, JsonObject Line)> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
     {
-        var command = new ForgeClaimCommand(new ForgeClaim(Gh.Forge, Host), NullLogger<ForgeClaimCommand>.Instance, (_, _) => Task.CompletedTask);
+        var command = new ForgeClaimCommand(new ForgeClaim(Gh.Forge, Host), NullLogger<ForgeClaimCommand>.Instance, (delay, _) =>
+        {
+            Slept.Add(delay);
+            return Task.CompletedTask;
+        });
         var output = new StringWriter();
         var exit = await command.RunAsync(argv, output, cancellationToken);
         return (exit, (JsonObject)JsonNode.Parse(output.ToString())!);
