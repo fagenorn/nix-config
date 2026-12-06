@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from agent_tools.delivery import comment_lint
+
 TIER = "integration"  # it runs the real justfile recipe through `just`, with `nix` stubbed
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -128,6 +130,17 @@ class TestFilesRecipe(unittest.TestCase):
             self.assertIn(NO_SLOT_LINE, denied.stderr)
             self.assertFalse(marker.exists())
             self.assertNotIn("suite-runner", denied.stdout + denied.stderr)
+
+    def test_the_comment_above_the_files_environment_fits_the_comment_line_limit(self):
+        lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
+        at = next(n for n, line in enumerate(lines) if line.startswith("dotnet_member_env :="))
+        comment = []
+        for line in reversed(lines[:at]):
+            if not line.startswith("#"):
+                break
+            comment.append(line)
+        self.assertTrue(comment)
+        self.assertEqual([line for line in comment if len(line) > comment_lint.MAX_LINE_CHARS], [])
 
     def test_the_suite_never_starts_when_the_pinned_tools_do_not_build(self):
         with tempfile.TemporaryDirectory() as tmp:

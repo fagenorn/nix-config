@@ -30,7 +30,7 @@ needs a reading of the process table that a console poll does not take. The rule
 - P6. The newest root run of each (project, issue) is shown once it entered a step; a done run or one stopped
   with need `nothing` leaves the page a day after its last event.
 - P7. A fan-out reads `building task n of m` from the newest `call` event since the last step entered.
-- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; it shows on its project's run line and is not counted in the heading (#2303, ADR-console-111), except that a stop of need
+- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>` (`a continue` for a stop whose `answerable` is false, issue 2331); it shows on its project's run line and is not counted in the heading (#2303, ADR-console-111), except that a stop of need
   `owner-decision` also raises one `stopped_run` card for a day (`card_entries.stop_cards`).
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
@@ -97,6 +97,8 @@ WAIT_TEXT = {"usage-limit": "waiting out a usage limit",
              "lock": sprints.NOW_LOCK_TEXT, "checks": sprints.NOW_CI_TEXT}
 NEED_TEXT = {"owner-decision": "your decision", "owner-look": "your check of the pictures", "retry": "a retry",
              "nothing": "nothing"}
+# What a stop the procedure declares not answerable needs, whatever its need (issue 2331).
+CONTINUE_TEXT = "a continue"
 # The built-in stops whose name holds a word the owner is not written to in; the others read as their name.
 STOP_TEXT = {"verify": "testing the change", "verify-unrelated": "a test that fails for another reason",
              "verify-fix": "fixing a failed test", "verify-fix-review": "reviewing the fix of a failed test",
@@ -155,7 +157,8 @@ def _line_reading(state: RunState) -> str:
     if kind == "done":
         return "done"
     if kind == "stopped":
-        return f"stopped at {stop_words(state)}, needs {NEED_TEXT[state.stop['need']]}"  # type: ignore[index]
+        need = CONTINUE_TEXT if state.stop.get("answerable") is False else NEED_TEXT[state.stop["need"]]  # type: ignore[union-attr,index]
+        return f"stopped at {stop_words(state)}, needs {need}"
     if kind == "not_running":
         return f"{stage_text(state)}, {NOT_RUNNING_TEXT}"
     if kind == "waiting":

@@ -266,9 +266,9 @@ class DirectProcedureTest(unittest.TestCase):
 
     def test_the_direct_stops_keep_the_programs_names_and_needs(self):
         self.assertEqual(load(PROCEDURES, "direct")["stops"], {
-            "setup": {"need": "owner-decision", "reenter": "preflight"},
-            "claim-lost": {"need": "owner-decision", "reenter": "preflight"},
-            "ineligible": {"need": "owner-decision", "reenter": "preflight"},
+            "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "ineligible": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
             "task": {"need": "owner-decision", "reenter": "implement"},
             "test-passes": {"need": "owner-decision", "reenter": "prove-answer"},
             "prove-unresolved": {"need": "owner-decision", "reenter": "implemented"},
@@ -281,8 +281,8 @@ class DirectProcedureTest(unittest.TestCase):
                                 "round": "escalated-rereview.findings"},
             "full-round": {"need": "nothing", "reenter": "full-mark", "round": "full-rereview.findings"}})
         self.assertEqual(load(PROCEDURES, "verify")["stops"], {
-            "setup": {"need": "owner-decision", "reenter": "preflight"},
-            "claim-lost": {"need": "owner-decision", "reenter": "preflight"},
+            "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
             "verify": {"need": "owner-decision", "reenter": "checks"},
             "verify-unrelated": {"need": "owner-decision", "reenter": "checks"},
             "verify-fix": {"need": "owner-decision", "reenter": "checks"},
