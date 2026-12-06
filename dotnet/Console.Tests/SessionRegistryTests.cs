@@ -4,7 +4,13 @@ using Xunit;
 namespace AgentTools.Console.Tests;
 
 /// <summary>The <see cref="SessionRegistry"/> over a fake machine: a directory tree for home, registry, <c>/proc</c> and the
-/// machine id. A session reads gone only on the proof <c>claim_takeover</c> demands.</summary>
+/// machine id. A session reads gone only on the proof <c>claim_takeover</c> demands. Of the <c>ReadingTest</c> of
+/// tests/test_forge_claims_takeover.py it also ports the running readings of <c>test_a_running_session_reads_running</c>
+/// (AHolderWhoseRecordedProcessStillRunsReadsRunning, ARecordNamingTheHoldersSessionThatStillRunsKeepsTheClaim), the symlink row of
+/// <c>test_a_dangling_symlink_or_a_fifo_in_the_registry_reads_unreadable</c> (ARegistryEntryThatIsASymlinkProvesNothing) and three rows of
+/// <c>test_inconclusive_evidence_reads_unreadable</c> (ARegistryThatCannotBeReadWholeProvesNothing, ARecordOfAnotherPidDomainIsUnreadable);
+/// SessionReadingTests ports the rest of that class, and <c>test_the_runner_is_the_nearest_ancestor_with_a_running_record</c> of
+/// <c>RunnerProcessTest</c> of tests/test_claim_takeover_old_shape.py is ABatchsClaimRecordsTheNearestAncestorARecordShowsRunning and its sibling; SessionRunnerTests ports the other tests of that class.</summary>
 public sealed class SessionRegistryTests : IDisposable
 {
     private const string Caller = "caller-1";
@@ -213,6 +219,17 @@ public sealed class SessionRegistryTests : IDisposable
         Assert.False(host.WorktreeHeld("/w/elsewhere", Caller));
         Assert.False(host.WorktreeHeld(null, Caller));
         Assert.False(host.WorktreeHeld("/w/caller", Caller)); // the caller's own session never holds it
+    }
+
+    [Fact]
+    public void ASessionInASiblingDirectorySharingTheWorktreesPrefixDoesNotHoldIt()
+    {
+        Register("other", "other-1", "/w/topic-other", 4300, "7");
+        Process(4300, 1, 7);
+        var host = Registry();
+
+        Assert.False(host.WorktreeHeld("/w/topic", Caller));
+        Assert.True(host.WorktreeHeld("/w/topic-other", Caller)); // the record is running: only the path boundary excludes it above
     }
 
     [Fact]

@@ -5,7 +5,10 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>The production <see cref="ClaimHost"/>: its identity, its takeover end to end over a liveness that proves the holder gone,
-/// and its worktree report over a script for the programs it runs.</summary>
+/// and its worktree report over a script for the programs it runs. Of the <c>ReadingTest</c> of tests/test_forge_claims_takeover.py it ports
+/// <c>test_this_host_is_the_short_hostname</c> (ThisHostIsTheShortHostname) and <c>test_identity_fields_take_the_session_and_sprint_only</c>
+/// (IdentityTakesTheSessionAndSprintOnly, with its three subtests as the rows of IdentityLeavesOutWhatIsOutsideItsForm and AnEmptyEnvironmentHasNoIdentity);
+/// ClaimTakeoverTests ports <c>test_the_sprint_pattern_is_the_consoles</c> and <c>test_qualifies_needs_every_condition</c>.</summary>
 public sealed class ClaimHostTests
 {
     private const string Sprint = "0123456789abcdef";
@@ -37,6 +40,37 @@ public sealed class ClaimHostTests
 
     private static Marker Recording(string host, string pid = "4242", string start = "99") =>
         Claim(host, KeyValuePair.Create("pid", pid), KeyValuePair.Create("pstart", start));
+
+    [Theory]
+    [InlineData("eleven-m5.local", "eleven-m5")]
+    [InlineData("anis-desktop", "anis-desktop")]
+    public void ThisHostIsTheShortHostname(string name, string expected) =>
+        Assert.Equal(expected, new ClaimHost(_ => null, new StubLiveness(), hostName: () => name).ThisHost);
+
+    [Fact]
+    public void IdentityTakesTheSessionAndSprintOnly()
+    {
+        environment["CONSOLE_SPRINT_SECRET"] = "s3cret";
+        environment["CLAUDE_CODE_SESSION_ID"] = "54d279fd-ab94";
+
+        var identity = Host().Identity();
+
+        Assert.Equal(new KeyValuePair<string, string>[] { new("session", "54d279fd-ab94"), new("sprint", Sprint) }, identity.ToArray());
+        Assert.DoesNotContain("s3cret", identity.Values);
+    }
+
+    [Theory]
+    [InlineData("CLAUDE_CODE_SESSION_ID", "a b", "session")]
+    [InlineData("CONSOLE_SPRINT_ID", "0123456789ABCDEF", "sprint")]
+    public void IdentityLeavesOutWhatIsOutsideItsForm(string variable, string value, string left)
+    {
+        environment[variable] = value;
+
+        Assert.DoesNotContain(left, Host().Identity().Keys);
+    }
+
+    [Fact]
+    public void AnEmptyEnvironmentHasNoIdentity() => Assert.Empty(new ClaimHost(_ => null, new StubLiveness()).Identity());
 
     [Fact]
     public void TheHostAnswersHolderLivenessFromTheLivenessItWasGiven()

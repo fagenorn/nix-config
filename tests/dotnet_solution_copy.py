@@ -15,7 +15,8 @@ FIXTURES = (Path("tests/fixtures/forge-issue-dependencies.json"),
             Path("tests/fixtures/forge-markers-grammar.json"),
             Path("tests/fixtures/owner-action-prompts.json"),
             Path("tests/fixtures/claims-parity/forge-claim.json"),
-            Path("tests/fixtures/fleet-registry-cases.json"))
+            Path("tests/fixtures/fleet-registry-cases.json"),
+            Path("python/agent_tools/delivery/command_verdicts.json"))
 LEFT_OUT = ("bin", "obj", ".devenv", ".direnv")
 
 
