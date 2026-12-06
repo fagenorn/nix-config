@@ -673,10 +673,15 @@ DOTNET_CHECK_DEMO = "\n".join([
 DOTNET_PARITY_REPLAY = "\n".join([
     "exe=\"$(nix build --no-link --print-out-paths "
     "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
+    "previous=90caf164289fa777eb841608b1d41a7fab337386",
+    'git fetch --no-tags --depth 1 origin "$previous"',
+    'mkdir "$RUNNER_TEMP/previous"',
+    'git archive --format=tar "$previous" python tests/claims_parity_clock.py | tar -x -C "$RUNNER_TEMP/previous"',
     "code=0",
     'python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/,rollback/ '
     '--forge-claim "$exe forge-claim" --owner-actions "$exe owner-actions" '
-    '--previous-forge-claim "python3 tests/claims_parity_clock.py" > "$RUNNER_TEMP/parity.txt" || code=$?',
+    '--previous-forge-claim "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python $(command -v python3) '
+    '$RUNNER_TEMP/previous/tests/claims_parity_clock.py" > "$RUNNER_TEMP/parity.txt" || code=$?',
     'cat "$RUNNER_TEMP/parity.txt"',
     'test "$code" = 0',
     'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 187 cases, 0 differ"',

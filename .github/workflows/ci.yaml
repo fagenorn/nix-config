@@ -115,14 +115,23 @@ jobs:
       # count is pinned (187 and 71) so a case removed from the corpus fails it too. The 187 are the 73 claim, usage
       # and help cases, the 29 one-shot land cases, the 5 land/acquire-wait/ cases, the 13 land/forget/ cases, the 5
       # land/hold/ cases, the 59 owner-actions/ cases and the 3 rollback/ cases. A rollback case writes with the
-      # executable and reads back with the in-tree Python (`--previous-forge-claim`, on the fake clock by its
-      # launcher): the previous generation must read what this one wrote. The owner-action prefix ends in a slash,
+      # executable and reads back with the previous generation's Python (`--previous-forge-claim`, on the fake clock
+      # by its launcher): the previous generation must read what this one wrote. That generation is a pinned commit
+      # of `main` (the pull request's base line, the one hosts roll back to), not the tree: the tree's Python
+      # forge-claim is deleted by this change, and a `main` sha survives any rebase of the branch. Its `python/` and
+      # `tests/claims_parity_clock.py` are fetched by sha and extracted by git archive, and the launcher runs with
+      # PYTHONPATH at the archived `python/`. Re-pin it to a newer `main` commit only if `main`'s Python Claims code
+      # or that launcher changes first. The owner-action prefix ends in a slash,
       # or it would also name the 59 `owner-actions/` cases, which the first run already replays.
       - name: Replay the claims parity corpus
         run: |
           exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
+          previous=90caf164289fa777eb841608b1d41a7fab337386
+          git fetch --no-tags --depth 1 origin "$previous"
+          mkdir "$RUNNER_TEMP/previous"
+          git archive --format=tar "$previous" python tests/claims_parity_clock.py | tar -x -C "$RUNNER_TEMP/previous"
           code=0
-          python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/,rollback/ --forge-claim "$exe forge-claim" --owner-actions "$exe owner-actions" --previous-forge-claim "python3 tests/claims_parity_clock.py" > "$RUNNER_TEMP/parity.txt" || code=$?
+          python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/,rollback/ --forge-claim "$exe forge-claim" --owner-actions "$exe owner-actions" --previous-forge-claim "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python $(command -v python3) $RUNNER_TEMP/previous/tests/claims_parity_clock.py" > "$RUNNER_TEMP/parity.txt" || code=$?
           cat "$RUNNER_TEMP/parity.txt"
           test "$code" = 0
           test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 187 cases, 0 differ"

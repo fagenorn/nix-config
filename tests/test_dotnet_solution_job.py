@@ -14,6 +14,7 @@ import importlib
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -68,6 +69,12 @@ DOTNET_ROOT_BUILDS = [
     ("tests", ".#checks.x86_64-linux.agent-tools-dotnet-tests"),
     ("tests-inputs", ".#checks.x86_64-linux.agent-tools-dotnet-tests.inputDerivation"),
 ]
+# A commit of `main` (the pull request's base line, the generation hosts roll back to) that holds the Python
+# forge-claim and its fake-clock launcher: the replay's previous generation is read from it, never from the tree.
+PREVIOUS_GENERATION = "90caf164289fa777eb841608b1d41a7fab337386"
+PREVIOUS_FORGE_CLAIM = (
+    "\"$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python "
+    "$(command -v python3) $RUNNER_TEMP/previous/tests/claims_parity_clock.py\"")
 DOTNET_RUNS = {
     "Checkout": [
         "      - name: Checkout",
@@ -110,11 +117,16 @@ DOTNET_RUNS = {
         "        run: |",
         "          exe=\"$(nix build --no-link --print-out-paths "
         "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
+        f"          previous={PREVIOUS_GENERATION}",
+        '          git fetch --no-tags --depth 1 origin "$previous"',
+        '          mkdir "$RUNNER_TEMP/previous"',
+        '          git archive --format=tar "$previous" python tests/claims_parity_clock.py '
+        '| tar -x -C "$RUNNER_TEMP/previous"',
         "          code=0",
         "          python3 tests/claims_parity.py "
         "--only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/,rollback/ "
         "--forge-claim \"$exe forge-claim\" --owner-actions \"$exe owner-actions\" "
-        "--previous-forge-claim \"python3 tests/claims_parity_clock.py\" > \"$RUNNER_TEMP/parity.txt\" || code=$?",
+        f"--previous-forge-claim {PREVIOUS_FORGE_CLAIM} > \"$RUNNER_TEMP/parity.txt\" || code=$?",
         '          cat "$RUNNER_TEMP/parity.txt"',
         '          test "$code" = 0',
         '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 187 cases, 0 differ"',
@@ -271,6 +283,9 @@ class DotnetSolutionJobTest(unittest.TestCase):
                 bin_dir = Path(scratch, "bin")
                 bin_dir.mkdir()
                 (bin_dir / "nix").write_text("#!/bin/sh\necho /nowhere\n")
+                (bin_dir / "git").write_text(
+                    "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/git.log\"\n"
+                    "case \"$1\" in archive) tar -cf - -T /dev/null;; esac\n")
                 (bin_dir / "python3").write_text(
                     "#!/bin/sh\necho 'a/case: same'\n"
                     f"case \"$*\" in\n  *--only\\ owner-action/\\ *) echo '{owner[0]}'; exit {owner[1]};;\n"
@@ -282,6 +297,47 @@ class DotnetSolutionJobTest(unittest.TestCase):
                     env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": scratch}, timeout=60,
                 )
                 self.assertEqual(passes, done.returncode == 0, done.stdout + done.stderr)
+
+    def test_the_rollback_replay_reads_the_previous_forge_claim_from_a_pinned_main_commit(self):
+        sha = PREVIOUS_GENERATION
+        script = "\n".join(line[10:] for line in owned(
+            step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
+        self.assertIn(f"previous={sha}\n", script)
+        self.assertNotIn("python3 tests/claims_parity_clock.py", script)  # never the tree's launcher
+        self.assertEqual(1, script.count("--previous-forge-claim "))
+        self.assertIn(f"--previous-forge-claim {PREVIOUS_FORGE_CLAIM} ", script)
+        # The step fetches and archives the pinned sha only, then passes the archived launcher and python/.
+        with tempfile.TemporaryDirectory() as scratch:
+            bin_dir = Path(scratch, "bin")
+            bin_dir.mkdir()
+            (bin_dir / "nix").write_text("#!/bin/sh\necho /nowhere\n")
+            (bin_dir / "git").write_text(
+                "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/git.log\"\n"
+                "case \"$1\" in archive) tar -cf - -T /dev/null;; esac\n")
+            (bin_dir / "python3").write_text(
+                "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/python.log\"\necho 'a/case: same'\n"
+                "case \"$*\" in\n  *--only\\ owner-action/\\ *) echo 'parity: 71 cases, 0 differ';;\n"
+                "  *) echo 'parity: 187 cases, 0 differ';;\nesac\n")
+            for tool in bin_dir.iterdir():
+                tool.chmod(0o755)
+            done = subprocess.run(
+                ["bash", "-e", "-o", "pipefail", "-c", script], cwd=scratch, capture_output=True, text=True,
+                env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": scratch}, timeout=60)
+            self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+            self.assertEqual(Path(scratch, "git.log").read_text().splitlines(),
+                             [f"fetch --no-tags --depth 1 origin {sha}",
+                              f"archive --format=tar {sha} python tests/claims_parity_clock.py"])
+            replay = Path(scratch, "python.log").read_text().splitlines()[0]
+            self.assertIn(f"--previous-forge-claim {shutil.which('env') or '/usr/bin/env'} "
+                          f"PYTHONPATH={scratch}/previous/python ", replay)
+            self.assertTrue(replay.split("--previous-forge-claim ")[1].split(" --")[0]
+                            .endswith(f"{scratch}/previous/tests/claims_parity_clock.py"), replay)
+        # The pin is a commit of main, and its tree holds the Python the replay reads and the launcher.
+        git = lambda *args: subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True)
+        self.assertEqual(0, git("merge-base", "--is-ancestor", sha, "origin/main").returncode)
+        self.assertEqual(f"{sha}\n", git("rev-parse", "--verify", f"{sha}^{{commit}}").stdout)
+        for path in ("python/agent_tools/claims/forge_claim.py", "tests/claims_parity_clock.py"):
+            self.assertEqual(0, git("cat-file", "-e", f"{sha}:{path}").returncode, path)
 
     def test_the_job_is_a_required_context(self):
         self.assertIn(DOTNET_CONTEXT, required_contexts())
