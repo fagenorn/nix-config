@@ -918,13 +918,14 @@ class PictureRetentionTest(PictureCase):
         sid = self.approved(svc)
         picture_id = self.stored(svc, sid, PIXEL)
         member = {"picture": picture_id, "line": "the header"}
-        round_ = {"questions": [{**PictureRoundTest.Q, "pictures": [member]}]}
 
-        def ask(blocker):
+        def ask(question):
+            round_ = {"questions": [{**PictureRoundTest.Q, "question": question,
+                                     "pictures": [member]}]}
             body = json.dumps({"sprint_id": sid, "secret": self.secret(sid),
-                               "round": {**round_, "blocker": blocker}}).encode()
+                               "round": round_}).encode()
             return support.post_page(svc.address, "/api/ask", JSON, body)
-        self.assertEqual(ask(False)[0], 200)
+        self.assertEqual(ask(PictureRoundTest.Q["question"])[0], 200)
         now[0] = "2026-04-02T00:00:00.000000+00:00"
         svc.retain()
         self.assertEqual(self.rows(PICTURE_STORED), [])
@@ -932,7 +933,7 @@ class PictureRetentionTest(PictureCase):
         svc.close()
         svc = self.start(log_clock=lambda: now[0])
         self.assertEqual(self.entries(), [picture_id])
-        status, _, answer = ask(True)
+        status, _, answer = ask("Does the header read right after the restart?")
         self.assertEqual(status, 200, answer)
         self.assertEqual(len(self.rows("questions.asked")), 2)
 

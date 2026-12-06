@@ -875,6 +875,32 @@ class SprintCommandTest(Case):
         self.assertEqual((after["key"], after["waiting_since"]),
                          (before["key"], before["waiting_since"]))
 
+    def test_ask_refuses_a_repeat_anywhere_in_the_round_and_a_replace_frees_only_its_own_question(self):
+        svc = self.open()
+        sid = self.goal(svc)
+        secret, r = self.sent_round(svc, sid, {"questions": [Q0, Q1]})
+        port = self.port(svc)
+        common = ("--sprint", sid, "--secret-file", secret, "--port", port)
+        fresh = {**Q1, "question": "Which store keeps the leases?"}
+        mark = {"round": r, "index": 0}
+        cases = (
+            ("second question repeats open index 1", {"questions": [fresh, Q1]}, 2, 1),
+            ("replace does not free another copy of its target",
+             {"questions": [{**Q0, "replaces": mark}, Q0]}, 2, 0),
+            ("replace of index 0 does not free a repeat of index 1",
+             {"questions": [{**Q0, "replaces": mark}, Q1]}, 2, 1),
+        )
+        for name, round_, n, index in cases:
+            with self.subTest(case=name):
+                path = self.store.parent / "case.json"
+                path.write_text(json.dumps(round_))
+                got = self.assert_unchanged(svc, lambda: run_sprint(
+                    "ask", *common, "--round-file", path))
+                reason = sprints.REPEATS_OPEN.format(n=n, round=r, index=index)
+                self.assertEqual((got.returncode, got.stdout, got.stderr),
+                                 (1, "", f"sprint: refused 409: {reason}\n"))
+        self.assertEqual(len(self.asked_rows()), 1)
+
     def test_ask_takes_a_second_round_beside_an_open_question_and_keeps_its_waiting_time(self):
         svc = self.open()
         sid = self.goal(svc)
