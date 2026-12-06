@@ -1,0 +1,126 @@
+"""The view's `host_time` places the host's minutes over today and the last 7 days, per bucket and per sprint (#1796)."""
+import dataclasses
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from agent_tools.console import guest, sprint_time
+from agent_tools.console.view import InboxRecord, derive_view
+from agent_tools.delivery.engine_ledger import RunState
+
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .test_console_view import item, iso, state
+from .test_console_view_turns import running
+
+TIER = "fast"
+
+NOW_AT = datetime(2026, 11, 12, 14, 0, tzinfo=timezone.utc)
+NOW = int(NOW_AT.timestamp() * 1000)
+IDS = {name: name * 16 for name in "abc"}
+WAITS = ("working-checks", "merge-line", "owner", "lead", "idle")
+
+
+def at(hours: float) -> str:
+    """A ledger time `hours` before the view's now."""
+    return (NOW_AT - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ev(kind: str, hours: float, **members) -> dict:
+    return {"event": kind, "at": at(hours), **members}
+
+
+def entered(hours: float, stage: str) -> dict:
+    return ev("step_entered", hours, step=stage.replace(" ", "-"), visit=1, stage=stage)
+
+
+def checks(started: float, ended: float) -> list[dict]:
+    return [ev("wait_started", started, wait="checks", until=None), ev("wait_ended", ended, wait="checks")]
+
+
+def run_of(issue: int, project: str = "p00") -> RunState:
+    return RunState(f"{issue}-20261112T100100Z-ab12", project, issue, "building", "step", None, None, False, at(0), None,
+                    True, engine_alive=True)
+
+
+def owner_card(issue: int, since: float, answered: float) -> InboxRecord:
+    return InboxRecord({**item("p00", f"k{issue}", answered=True), "issue": issue}, at(since), iso(NOW), at(answered))
+
+
+def owning(sprint, *issues: int):
+    return dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, issues=tuple((n, "building") for n in issues)))
+
+
+# Sprint a (issue 10) waited 4 h on checks today. Sprint b (issues 11 and 12) waited 2 h on checks and 1 h on the owner
+# today, and issue 12 ran a 4 h checks wait three days ago, which only the 7-day span holds.
+SPRINTS = {IDS["a"]: running(IDS["a"], 2, 10), IDS["b"]: owning(running(IDS["b"], 1, 11), 11, 12)}
+RUNS = [run_of(10), run_of(11), run_of(12)]
+EVENTS = {
+    RUNS[0].run: (entered(6, "building"), *checks(5, 1)),
+    RUNS[1].run: (entered(6, "building"), *checks(5, 3)),
+    RUNS[2].run: (entered(73, "building"), *checks(72, 68), ev("run_done", 67)),
+}
+RECORDS = {("p00", "k11"): owner_card(11, 3, 2)}
+
+
+def view_of(sprints=SPRINTS, runs=RUNS, events=EVENTS, records=RECORDS, **inputs):
+    return derive_view([state("p00", 1)], records, sprints=sprints, now_ms=NOW, engine_runs=runs, engine_events=events, **inputs)
+
+
+def minutes(**buckets: float) -> dict:
+    return {bucket: float(buckets.get(bucket.replace("-", "_"), 0)) for bucket in sprint_time.BUCKETS}
+
+
+def rows_of(span) -> list[tuple]:
+    return [(r["sprint_id"], r["project_id"], r["title"], r["buckets"], r["unknown"]) for r in span["rows"]]
+
+
+class ViewHostTimeTest(unittest.TestCase):
+    def test_two_sprints_ledgers_give_the_hosts_buckets_each_sprints_row_and_the_largest_wait(self):
+        host = view_of()["host_time"]
+        self.assertEqual([e["bucket"] for e in host["legend"]], list(sprint_time.BUCKETS))
+        self.assertEqual({e["bucket"]: e["words"] for e in host["legend"]}["working-checks"], "checking")
+
+        title = "Ship the importer"
+        today = [(IDS["a"], "p00", title, minutes(working_build=120, working_checks=240), 0.0),
+                 (IDS["b"], "p00", title, minutes(working_build=180, working_checks=120, owner=60), 0.0)]
+        week = [(IDS["b"], "p00", title, minutes(working_build=300, working_checks=360, owner=60), 0.0),
+                (IDS["a"], "p00", title, minutes(working_build=120, working_checks=240), 0.0)]
+        for name, span, rows, text in (
+                ("today", host["today"], today, "Most waiting today: CI, 6 h across 2 sprints"),
+                ("week", host["week"], week, "Most waiting in the last 7 days: CI, 10 h across 2 sprints")):
+            with self.subTest(name):
+                self.assertEqual(rows_of(span), rows)
+                self.assertEqual(span["text"], text)
+                self.assertEqual(span["unknown"], 0.0)
+                self.assertEqual(span["buckets"], {b: sum(row[3][b] for row in rows) for b in sprint_time.BUCKETS})
+        self.assertEqual(host["today"]["buckets"], minutes(working_build=300, working_checks=360, owner=60))
+        self.assertEqual(host["week"]["buckets"], minutes(working_build=420, working_checks=600, owner=60))
+
+    def test_a_run_no_sprint_claims_is_its_own_row_and_a_run_two_sprints_claim_counts_once(self):
+        loose = run_of(30)
+        shared = {IDS["a"]: SPRINTS[IDS["a"]], IDS["b"]: owning(SPRINTS[IDS["b"]], 10, 11, 12)}
+        events = {**EVENTS, loose.run: (entered(4, "building"), ev("wait_started", 3, wait="host-slot", until=None))}
+        host = view_of(sprints=shared, runs=[*RUNS, loose], events=events)["host_time"]
+        today = host["today"]
+        self.assertEqual(len(today["rows"]), 3)
+        outside = [r for r in today["rows"] if r["sprint_id"] is None]
+        self.assertEqual([(r["project_id"], r["title"], r["buckets"]) for r in outside],
+                         [(None, "Outside a sprint", minutes(working_build=60, idle=180))])
+        self.assertEqual(today["buckets"]["working-checks"], 360, "run 10 is counted once, not once for each sprint")
+        self.assertEqual(today["buckets"], {b: sum(r["buckets"][b] for r in today["rows"]) for b in sprint_time.BUCKETS})
+        self.assertEqual(today["text"], "Most waiting today: CI, 6 h across 2 sprints")
+
+    def test_there_is_no_host_time_without_a_clock_or_ledgers_and_a_guests_view_has_none(self):
+        self.assertIsNone(view_of(events={})["host_time"])
+        self.assertIsNone(derive_view([state("p00", 1)], RECORDS, sprints=SPRINTS, engine_runs=RUNS,
+                                      engine_events=EVENTS)["host_time"])
+        quiet = view_of(sprints={}, runs=[], events={"x": (entered(1, "building"),)})["host_time"]
+        self.assertEqual(quiet["today"]["text"], "Nothing waited today.")
+        self.assertEqual(quiet["week"]["text"], "Nothing waited in the last 7 days.")
+        scoped = guest.scoped({"states": [state("p00", 1)], "sprints": SPRINTS, "engine_runs": RUNS, "now_ms": NOW},
+                              frozenset({"p00"}))
+        self.assertIsNone(derive_view(**scoped)["host_time"])
+        self.assertIsNone(guest.scrub({**view_of(), "host_time": view_of()["host_time"]})["host_time"])
+
+
+if __name__ == "__main__":
+    unittest.main()

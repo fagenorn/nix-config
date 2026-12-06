@@ -141,7 +141,7 @@ the `yours` rule to a sprint's label as `pool_view` does to a row's, so every pr
 colleague's account, counted or duplicate, reads `yours` for him. No profile name, address,
 organisation or
 proxy account id reaches a guest, and `spend` stays None: money is the owner's bill, and a spend
-per account or per project would show work on projects the colleague is not listed for.
+per account or per project would show work on projects the colleague is not listed for. `host_time` (#1796) stays None too: the scoped inputs carry no engine ledger events, and `scrub` clears it, since the host's minutes are the spend page's, the owner's (ADR-console-112).
 `picture_ids(view)` is the set of every picture id in the scoped view, found by walking every list
 stored under a key `pictures` or `goal_pictures` (a sprint's goal pictures): a picture read is answered to a guest only for an id this walk
 finds in that guest's scoped view.
@@ -926,7 +926,7 @@ def scrub(view: Mapping, pool: Mapping | None = None,
     shown = EMPTY_POOL if pool is None else pool
     scrubbed.update({"unmanaged": [], "profile_sessions": {}, "signin_runs": {},
                      "accounts_added": [], "pin": None, "pin_launches": [],
-                     "registration": None, "digest": None, "activation": None, "spend": None,
+                     "registration": None, "digest": None, "activation": None, "spend": None, "host_time": None,
                      "host_alerts": None, "capacity": dict(EMPTY),
                      "own_signin": None if own_signin is None else dict(own_signin),
                      "pool": {**shown, "accounts": [dict(row) for row in shown["accounts"]]}})

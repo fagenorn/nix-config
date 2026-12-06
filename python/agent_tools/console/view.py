@@ -69,6 +69,7 @@ Wire format, one object:
      "unstopped": [{"project_id", "sprint_id", "title", "text", "failed_at"}, ...],
      "activation": <activation line> | null,
      "spend": <spend view> | null,
+     "host_time": {"legend": [...], "today": <span>, "week": <span>} | null,
      "host_alerts": {"token_set": <bool>, "chat_id": "<id>" | null, "enabled": <bool>, "problem": "<text>" | null} | null,
      "sharing": {"shared": <bool>, "tailnet": <this host's read name> | null,
                  "colleagues": [{"login", "projects"}, ...],
@@ -774,6 +775,15 @@ order) and `text` is the biggest-wait sentence: the minutes of the last 24 hours
 and idle (the sum of each sprint's tasks, `sprint_time.sprint_minutes`), the largest bucket named with its amount ("12 hours", "1 hour",
 "30 minutes") and the sprint with most of that bucket ("12 hours went on waiting for you, mostly p00's Release"), or `NO_WAIT_TEXT`
 when none went.
+`host_time` (#1796, ADR-console-112) is null with no `now_ms`, no kept engine ledger event or in a guest's view (money and time are the owner's);
+else `legend` is the same as `time`'s and `today` (UTC midnight to now) and `week` (UTC midnight six days ago to now) are each
+`{"buckets": {bucket: minutes}, "unknown", "rows": [{"sprint_id", "project_id", "title", "buckets", "unknown"}, ...], "text"}`.
+Each running or finished sprint's tasks are placed over the span (`sprint_time.place_task`), each engine run once, for the first sprint (by id) that
+shows it; the runs of a registered project no sprint shows are one row with `sprint_id` and `project_id` null and the title `OUTSIDE_TITLE`.
+`rows` hold the rows with a placed minute, most waiting first (the wait set `HOST_WAITS`: checks named "CI", merge line, owner, lead and idle),
+and `buckets` and `unknown` are the sums of the rows. `unknown` is `sprint_time`'s: the minutes inside a task's own span that no signal
+places. `text` is "Most waiting today: CI, 6 h across 2 sprints" (the largest wait bucket by its words, its amount, and the sprints with minutes in
+it; the 7-day sentence reads "in the last 7 days", an outside row is no sprint), or "Nothing waited today." / "Nothing waited in the last 7 days." when no wait reached half a minute.
 `ended_at` is `sprints.ended_at` for every route to done (a stop, a closing, or a latest report of
 phase `done`), so the `done` state and `ended_at` never disagree; `stoppable` is true exactly when
 the sprint has no stop request, is not stopped and has not ended; `stop_text` is `STOP_FAILED_TEXT`
@@ -2055,24 +2065,30 @@ def _stretch_entry(stretch: sprint_time.Stretch) -> dict:
             "until": stretch.until.isoformat() if stretch.until is not None and stretch.until > stretch.end else None}
 
 
-def _sprint_tasks(sprint: SprintState, records: Sequence[InboxRecord], runs: Iterable[engine_runs_module.RunState],
-                  events: Mapping[str, Sequence[Mapping]], now_ms: int,
-                  roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> list[sprint_time.TaskTime]:
-    """The time of each task of a running sprint over the 24 hours before `now_ms`: its shown engine runs with kept events."""
+def _claimed_runs(sprint: SprintState, runs: Iterable[engine_runs_module.RunState],
+                  events: Mapping[str, Sequence[Mapping]]) -> list[engine_runs_module.RunState]:
+    """The engine runs with kept events that the sprint shows: a run of its issues or one its manager session started."""
     named = sprint_issue_numbers(sprint)
-    window_end = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
-    window = (window_end - timedelta(hours=LANE_HOURS), window_end)
+    return [run for run in sorted(runs, key=lambda r: (r.issue, r.run))
+            if run.project == sprint.project_id and run.run in events
+            and (run.issue in named or (run.starter is not None and is_manager_session(sprint, run.starter)))]
+
+
+def _run_task(run: engine_runs_module.RunState, records: Sequence[InboxRecord], holds: Iterable[sprint_time.Hold],
+              events: Mapping[str, Sequence[Mapping]], window: tuple[datetime, datetime],
+              roots: Mapping[str, Sequence[Mapping]], lines: Collection[int] = frozenset()) -> sprint_time.TaskTime:
+    owned = [{"waiting_since": r.waiting_since, "answered_at": r.answered_at} for r in records
+             if r.item.get("issue") == run.issue and id(r) not in lines
+             and (r.answered_at is not None or not r.item["answered"])]
+    return sprint_time.place_task(events[run.run], owned, holds, run.engine_alive, window, roots.get(run.run))
+
+
+def _sprint_tasks(sprint: SprintState, records: Sequence[InboxRecord], runs: Iterable[engine_runs_module.RunState],
+                  events: Mapping[str, Sequence[Mapping]], window: tuple[datetime, datetime],
+                  roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> list[sprint_time.TaskTime]:
+    """The time of each task of a sprint over `window`: its shown engine runs with kept events."""
     lines = {id(r) for r in sprint_checks(sprint, records)}
-    tasks = []
-    for run in sorted(runs, key=lambda r: (r.issue, r.run)):
-        if (run.project != sprint.project_id or run.run not in events
-                or not (run.issue in named or (run.starter is not None and is_manager_session(sprint, run.starter)))):
-            continue
-        owned = [{"waiting_since": r.waiting_since, "answered_at": r.answered_at} for r in records
-                 if r.item.get("issue") == run.issue and id(r) not in lines
-                 and (r.answered_at is not None or not r.item["answered"])]
-        tasks.append(sprint_time.place_task(events[run.run], owned, sprint.holds, run.engine_alive, window, roots.get(run.run)))
-    return tasks
+    return [_run_task(run, records, sprint.holds, events, window, roots, lines) for run in _claimed_runs(sprint, runs, events)]
 
 
 def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: Sequence[engine_runs_module.RunState],
@@ -2087,7 +2103,8 @@ def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: 
         if ended_at(sprint) is not None:
             continue
         named = [r for r in records if r.item.get("project_id") == sprint.project_id and not is_waiting(r.item)]
-        tasks = _sprint_tasks(sprint, named, runs, events, now_ms, roots)
+        window_end = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
+        tasks = _sprint_tasks(sprint, named, runs, events, (window_end - timedelta(hours=LANE_HOURS), window_end), roots)
         stretches = sprint_time.sprint_lane(tasks)
         if stretches:
             found[sprint.sprint_id] = {"stretches": [_stretch_entry(s) for s in stretches]}
@@ -2101,6 +2118,76 @@ def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: 
                                       project=top.project_id, title=sprint_title(top))
             if totals[biggest] >= 0.5 else NO_WAIT_TEXT)
     return found, {"legend": [{"bucket": b, "words": LANE_WORDS[b]} for b in sprint_time.BUCKETS], "text": text}
+
+
+# The buckets a host-time span ranks as waiting, in the order a tie is decided, with the words each is named by (ADR-console-112).
+HOST_WAITS = {sprint_time.WORKING_CHECKS: "CI", sprint_time.MERGE_LINE: "the merge line", sprint_time.OWNER: "you",
+              sprint_time.LEAD: "the lead", sprint_time.IDLE: "idle time"}
+HOST_WEEK_DAYS = 6
+OUTSIDE_TITLE = "Outside a sprint"
+
+
+def _hours(minutes: float) -> str:
+    n = round(minutes)
+    return f"{n} min" if n < 60 else f"{n // 60} h" if n % 60 == 0 else f"{n // 60} h {n % 60:02d}"
+
+
+def _host_span(rows: list[dict], label: str) -> dict:
+    """One span of `host_time`: the host's buckets as the sum of the rows, the rows by waiting minutes, and the sentence."""
+    shown = sorted((r for r in rows if r["unknown"] > 0 or any(r["buckets"].values())),
+                   key=lambda r: (-sum(r["buckets"][b] for b in HOST_WAITS), -sum(r["buckets"].values()),
+                                  r["sprint_id"] or "", r["project_id"] or ""))
+    buckets = {bucket: sum(r["buckets"][bucket] for r in shown) for bucket in sprint_time.BUCKETS}
+    biggest = max(HOST_WAITS, key=lambda bucket: buckets[bucket])
+    if buckets[biggest] < 0.5:
+        text = f"Nothing waited {label}."
+    else:
+        sprints = sum(1 for r in shown if r["sprint_id"] is not None and r["buckets"][biggest] > 0)
+        across = "" if sprints == 0 else f" across {sprints} sprint{'' if sprints == 1 else 's'}"
+        text = f"Most waiting {label}: {HOST_WAITS[biggest]}, {_hours(buckets[biggest])}{across}"
+    return {"buckets": buckets, "unknown": sum(r["unknown"] for r in shown), "rows": shown, "text": text}
+
+
+def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: Sequence[engine_runs_module.RunState],
+              events: Mapping[str, Sequence[Mapping]], now_ms: int | None, registered: Collection[str],
+              roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> dict | None:
+    """The host's minutes over today (UTC midnight to now) and the last 7 days (UTC midnight six days ago to now): None with no clock
+    or no kept ledger. Each engine run is placed once, for the first sprint (by id) that shows it; a run no sprint shows is the
+    outside-a-sprint row."""
+    if now_ms is None or not events:
+        return None
+    records = list(records)
+    end = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
+    midnight = end.replace(hour=0, minute=0, second=0, microsecond=0)
+    windows = {"today": (midnight, end), "week": (midnight - timedelta(days=HOST_WEEK_DAYS), end)}
+    taken: set[str] = set()
+    owners: list[tuple[SprintState | None, list[engine_runs_module.RunState]]] = []
+    for sprint in sorted(sprints, key=lambda s: s.sprint_id):
+        mine = [run for run in _claimed_runs(sprint, runs, events) if run.run not in taken]
+        taken.update(run.run for run in mine)
+        owners.append((sprint, mine))
+    owners.append((None, [run for run in sorted(runs, key=lambda r: (r.issue, r.run))
+                          if run.project in registered and run.run in events and run.run not in taken]))
+    spans = {}
+    for name, window in windows.items():
+        rows = []
+        for sprint, mine in owners:
+            if not mine:
+                continue
+            if sprint is None:
+                tasks = [_run_task(run, [r for r in records if r.item.get("project_id") == run.project], (), events, window, roots)
+                         for run in mine]
+            else:
+                named = [r for r in records if r.item.get("project_id") == sprint.project_id and not is_waiting(r.item)]
+                lines = {id(r) for r in sprint_checks(sprint, named)}
+                tasks = [_run_task(run, named, sprint.holds, events, window, roots, lines) for run in mine]
+            placed, _, unknown = sprint_time.sprint_minutes(tasks)
+            rows.append({"sprint_id": None if sprint is None else sprint.sprint_id,
+                         "project_id": None if sprint is None else sprint.project_id,
+                         "title": OUTSIDE_TITLE if sprint is None else sprint_title(sprint),
+                         "buckets": placed, "unknown": unknown})
+        spans[name] = _host_span(rows, "today" if name == "today" else "in the last 7 days")
+    return {"legend": [{"bucket": b, "words": LANE_WORDS[b]} for b in sprint_time.BUCKETS], **spans}
 
 
 def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessions: Sequence[SessionState],
@@ -2752,6 +2839,8 @@ def derive_view(
     owned_records = [r for r in shown if r.item["answered"] or not inbox.is_not_ready(r.item)]
     sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*owned_records, *gone],
                                      engine_states, engine_events or {}, now_ms, engine_roots or {})
+    host_spans = host_time((s for group in (*drafted.values(), *finished.values()) for s in group),
+                           [*owned_records, *gone], engine_states, engine_events or {}, now_ms, registered, engine_roots or {})
     active = _order(s for s in states if is_active(s))
     quiet = _order(s for s in states if not is_active(s))
     open_by_project: dict[str, list[InboxRecord]] = {}
@@ -2859,7 +2948,7 @@ def derive_view(
                              if len(new_replies) == 1
                              else NEW_REPLIES_TEXT.format(n=len(new_replies))),
         "capacity": capacity,
-        "time": time_entry,
+        "time": time_entry, "host_time": host_spans,
         "inbox": {"open": [_brief_entry(s) for s in briefs] + [_stall_entry(s) for s in stalls]
                           + [_failed_start_entry(s) for s in starts]
                           + [_progress_entry(s) for s in unprogressed]
