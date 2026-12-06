@@ -923,8 +923,8 @@ picture is not among the sprint's own stored pictures but another sprint has sto
 `pictures.present` finds no regular file for it (the check writes nothing and runs under the lock
 every sweep holds; a sprint's own pictures also include those a kept `questions.asked` row names, so
 retention does not end the ownership), then
-`Refused(REPEATS_OPEN)` (#2307) for the first question whose ask equals the ask of an open question of
-the sprint that the round's `replaces` marks do not name, a blocker round included, then
+`Refused(REPEATS_OPEN)` (#2307) for the first question whose ask equals the ask of an open question
+of the sprint that the round's `replaces` marks do not name, a blocker round included, then
 `Refused(ROUND_OPEN)` when a question is open and the round is not a blocker; it appends exactly one
 `questions.asked` row `{"sprint_id", "goal", "blocker", "questions"}` (the checked round) plus a
 top-level `"pictures"`, the round's unique picture ids, only when the round names any (the sweep
