@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from agent_tools.console import account_add, answer, approve, event_log, pictures, register, service, sprints
+from agent_tools.delivery import engine_ledger
 
 from . import accounts_sandbox
 from . import console_screenshots as shots
@@ -1364,6 +1365,8 @@ class ScreenshotFixtureTest(unittest.TestCase):
             issues = sorted(json.loads(path.read_text())["issue"] for path in ledgers)
             self.assertEqual(len(ledgers), 2)
             self.assertEqual(len(sorted(fixture.engine_runs.glob("*/events.jsonl"))), 2)
+            # A live engine is a process holding its run's lock, which a poll probes (#2328): the fixture's runs have one.
+            self.assertEqual([engine_ledger.lock_holder(path.parent)["pid"] for path in ledgers], [os.getpid()] * 2)
             svc = shots.start_service(fixture, now_s)
             try:
                 view = json.loads(svc.view_bytes)
