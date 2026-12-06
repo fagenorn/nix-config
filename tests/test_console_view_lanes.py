@@ -1,0 +1,139 @@
+"""A running sprint's entry carries a lane of where its last day went, and the view a biggest-wait sentence (#1795)."""
+import dataclasses
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from agent_tools.console import sprint_time
+from agent_tools.console.view import InboxRecord, derive_view
+from agent_tools.delivery.engine_ledger import RunState
+
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .test_console_view import MIN, PARTS, R, item, iso, reported, started, state
+from .test_console_view_turns import refused, running
+
+TIER = "fast"
+
+NOW = R + 30 * 60 * MIN
+NOW_AT = datetime.fromtimestamp(NOW / 1000, timezone.utc)
+IDS = {name: name * 16 for name in "abcd"}
+
+
+def ago(hours: float = 0) -> datetime:
+    return NOW_AT - timedelta(hours=hours)
+
+
+def at(hours: float) -> str:
+    """A ledger time `hours` before the view's now."""
+    return ago(hours).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def shown(hours: float) -> str:
+    """The same time as the lane writes it."""
+    return ago(hours).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def ev(kind: str, hours: float, **members) -> dict:
+    return {"event": kind, "at": at(hours), **members}
+
+
+def entered(hours: float, stage: str) -> dict:
+    return ev("step_entered", hours, step=stage.replace(" ", "-"), visit=1, stage=stage)
+
+
+def run_of(issue: int, stage: str, wait: dict | None = None) -> RunState:
+    return RunState(f"{issue}-20261112T100100Z-ab12", "p00", issue, stage, "step", wait, None, False, at(0), None,
+                    True, engine_alive=True)
+
+
+def record(issue: int, key: str, since_hours: float, answered_hours: float | None = None) -> InboxRecord:
+    return InboxRecord({**item("p00", key, answered=answered_hours is not None), "issue": issue}, shown(since_hours),
+                       iso(NOW), None if answered_hours is None else shown(answered_hours))
+
+
+def titled(sprint, title: str):
+    return dataclasses.replace(sprint, brief=dataclasses.replace(sprint.brief, parts={**PARTS, "title": title}))
+
+
+# Four running sprints, each with one task: the owner's open check, a refused merge with an answered check and a lock
+# wait, a free host slot, and a usage limit.
+SPRINTS = {
+    IDS["a"]: titled(running(IDS["a"], 4, 10), "Release"),
+    IDS["b"]: refused(running(IDS["b"], 3, 11)),
+    IDS["c"]: running(IDS["c"], 2, 12),
+    IDS["d"]: running(IDS["d"], 1, 13),
+}
+SPRINTS[IDS["b"]] = dataclasses.replace(SPRINTS[IDS["b"]], report=dataclasses.replace(
+    SPRINTS[IDS["b"]].report, at=shown(3)))
+RUNS = [run_of(10, "final review"), run_of(11, "building"),
+        run_of(12, "building", {"wait": "host-slot", "until": None}),
+        run_of(13, "building", {"wait": "usage-limit", "until": shown(-3)})]
+EVENTS = {
+    RUNS[0].run: (entered(12, "building"), entered(11, "final review")),
+    RUNS[1].run: (entered(9, "building"), ev("wait_started", 4, wait="lock", until=None),
+                  ev("wait_ended", 3.5, wait="lock")),
+    RUNS[2].run: (entered(8, "building"), ev("wait_started", 2, wait="host-slot", until=None)),
+    RUNS[3].run: (entered(3, "building"), ev("wait_started", 2, wait="usage-limit", until=at(-3))),
+}
+RECORDS = {("p00", "k1"): record(10, "k1", 9 + 50 / 60), ("p00", "k2"): record(11, "k2", 8, answered_hours=6)}
+
+
+def desk(events=EVENTS):
+    return derive_view([state("p00", 1)], RECORDS, sprints=SPRINTS, now_ms=NOW, engine_runs=RUNS, engine_events=events)
+
+
+def sprints_of(view) -> dict:
+    return {s["sprint_id"]: s for e in view["entries"] for s in e["sprints"]}
+
+
+def lane_of(sprint) -> list[tuple]:
+    return [(s["bucket"], s["from"], s["to"], s["words"], s["label"]) for s in sprint["lane"]["stretches"]]
+
+
+# The buckets a turn reads as at a lane's right edge.
+EDGE = {"owner": {"owner"}, "lead": {"lead"}, "paused": {"pause"},
+        "moving": {"working-build", "working-review", "working-checks", "merge-line", "idle"}}
+
+
+class ViewLanesTest(unittest.TestCase):
+    def test_rows_carry_lanes_only_with_figures_and_the_sentence_names_the_largest_wait(self):
+        view = desk()
+        got = sprints_of(view)
+        self.assertEqual(lane_of(got[IDS["a"]]), [
+            ("working-build", shown(12), shown(11), "building", "building 1 h 00"),
+            ("working-review", shown(11), shown(9 + 50 / 60), "in review", "in review 1 h 10"),
+            ("owner", shown(9 + 50 / 60), shown(0), "waiting on you", "waiting on you 9 h 50")])
+        self.assertEqual(lane_of(got[IDS["b"]]), [
+            ("working-build", shown(9), shown(8), "building", "building 1 h 00"),
+            ("owner", shown(8), shown(6), "waiting on you", "waiting on you 2 h 00"),
+            ("working-build", shown(6), shown(4), "building", "building 2 h 00"),
+            ("merge-line", shown(4), shown(3.5), "in line to merge", None),
+            ("working-build", shown(3.5), shown(3), "building", None),
+            ("lead", shown(3), shown(0), "waiting on the lead", "waiting on the lead 3 h 00")])
+        self.assertEqual(lane_of(got[IDS["c"]]), [
+            ("working-build", shown(8), shown(2), "building", "building 6 h 00"),
+            ("idle", shown(2), shown(0), "idle or stuck", "idle or stuck 2 h 00")])
+        self.assertEqual(lane_of(got[IDS["d"]]), [
+            ("working-build", shown(3), shown(2), "building", "building 1 h 00"),
+            ("pause", shown(2), shown(0), "paused", "paused 2 h 00")])
+        for sprint in got.values():
+            with self.subTest(sprint["sprint_id"]):
+                self.assertIn(sprint["lane"]["stretches"][-1]["bucket"], EDGE[sprint["turn"]])
+        self.assertEqual({s["turn"] for s in got.values()}, set(EDGE))
+
+        self.assertEqual(view["time"]["text"], "12 hours went on waiting for you, mostly p00's Release")
+        self.assertEqual([(e["bucket"], e["words"]) for e in view["time"]["legend"]], [
+            ("working-build", "building"), ("working-review", "in review"), ("working-checks", "checking"),
+            ("merge-line", "in line to merge"), ("owner", "waiting on you"), ("lead", "waiting on the lead"),
+            ("idle", "idle or stuck"), ("pause", "paused")])
+        self.assertEqual([e["bucket"] for e in view["time"]["legend"]], list(sprint_time.BUCKETS))
+
+        for label, events in (("no ledgers", {}), ("none kept", None)):
+            with self.subTest(label):
+                bare = desk(events) if events is not None else derive_view(
+                    [state("p00", 1)], RECORDS, sprints=SPRINTS, now_ms=NOW, engine_runs=RUNS)
+                self.assertIsNone(bare["time"])
+                self.assertEqual([s["lane"] for s in sprints_of(bare).values()], [None] * 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

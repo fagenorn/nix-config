@@ -55,6 +55,7 @@ Wire format, one object:
                   "no_reading": "<n> with no reading yet" | null,
                   "profiles": [<profile capacity>, ...]},
      "turns": {"text": "<count line>", "until": "<ISO time>" | null, "order": ["<sprint id>", ...]} | null,
+     "time": {"legend": [{"bucket", "words"}, ...], "text": "<biggest-wait sentence>"} | null,
      "inbox": {"open": [<inbox item>, ...], "answered": [<inbox item>, ...]},
      "project_count": <int>,
      "entries": [<project entry> | <group entry>, ...],
@@ -759,6 +760,19 @@ else `moving`. `turn_text` is "waits on you", "waits on the lead", "moving on it
 paused and one has a time, else "<n> paused"), `until` the earliest pause time the line names (the page writes it in weekday form)
 and `order` the running sprints' ids by rank owner, lead, moving, paused, in the view's order within a rank (`turns.order`).
 `faults_text` is "1 problem users are hitting" or "<n> problems users are hitting" for the sprint's open live faults, null with none.
+`lane` (#1795) is `{"stretches": [{"bucket", "from", "to", "words", "label"}, ...]}` for a running sprint with a placed minute in the
+last 24 hours, else null (an ended sprint, no ledger kept for its issues, a guest's view, or no `now_ms`). Its stretches come from
+`sprint_time.sprint_lane` over the sprint's tasks (each shown engine run of its issues, with the events `derive_view`'s `engine_events`
+holds for the run id, the issue's owner inbox records outside the sprint's check lines, and the report's stated pause or wait and shown
+merge refusal), in time order, clipped to the 24 hours before `now_ms`: `bucket` is one of `sprint_time.BUCKETS`, `from` and `to` ISO times,
+`words` the bucket's words for hover (`LANE_WORDS`) and `label` the words with the length ("waiting on you 9 h 50") for a stretch of at
+least `LABEL_MINUTES` minutes, else null. A minute no signal places has no stretch (ADR-console-110). The last stretch's bucket agrees with
+`turn`: `owner` to owner, `lead` to lead, `paused` to pause, `moving` to a working, merge-line or idle bucket.
+`time` (#1795) is null when no sprint has a lane; else `legend` lists every bucket with its words (`LANE_WORDS`, in `sprint_time.BUCKETS`
+order) and `text` is the biggest-wait sentence: the minutes of the last 24 hours that the lanes' sprints spent in owner, lead, merge-line
+and idle (the sum of each sprint's tasks, `sprint_time.sprint_minutes`), the largest bucket named with its amount ("12 hours", "1 hour",
+"30 minutes") and the sprint with most of that bucket ("12 hours went on waiting for you, mostly p00's Release"), or `NO_WAIT_TEXT`
+when none went.
 `ended_at` is `sprints.ended_at` for every route to done (a stop, a closing, or a latest report of
 phase `done`), so the `done` state and `ended_at` never disagree; `stoppable` is true exactly when
 the sprint has no stop request, is not stopped and has not ended; `stop_text` is `STOP_FAILED_TEXT`
@@ -882,7 +896,7 @@ import json
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from types import MappingProxyType
 
@@ -908,6 +922,7 @@ from agent_tools.console.event_log import (
     PROJECT_UNREGISTERED as UNREGISTERED)
 from agent_tools.console.manager import Wait, is_manager_session, plain_reason, quota_wait, session_name
 from agent_tools.console.movement import NUDGE_REPLY_MS, ProjectMovement, SessionMovement
+from agent_tools.console import sprint_time
 from agent_tools.console.suite_time import SuiteTime, wire as suite_time_wire
 from agent_tools.console.turns import (
     RULE_LATER,
@@ -1963,6 +1978,84 @@ def _finished(state: SprintState, now_ms: int | None) -> bool:
             and now_ms - _millis(ended) >= FINISHED_AFTER_MS)
 
 
+LANE_HOURS = 24
+LABEL_MINUTES = 60
+LANE_WORDS = {sprint_time.WORKING_BUILD: "building", sprint_time.WORKING_REVIEW: "in review",
+              sprint_time.WORKING_CHECKS: "checking", sprint_time.MERGE_LINE: "in line to merge",
+              sprint_time.OWNER: "waiting on you", sprint_time.LEAD: "waiting on the lead",
+              sprint_time.IDLE: "idle or stuck", sprint_time.PAUSE: "paused"}
+# The buckets the biggest-wait sentence sums, in the order a tie is decided, with the words each is named by.
+WAIT_PHRASES = {sprint_time.OWNER: "waiting for you", sprint_time.LEAD: "waiting for the lead",
+                sprint_time.MERGE_LINE: "waiting in line to merge", sprint_time.IDLE: "sitting idle"}
+WAIT_TEXT_SENTENCE = "{amount} went on {phrase}, mostly {project}'s {title}"
+NO_WAIT_TEXT = "Nothing waited in the last 24 hours."
+
+
+def _amount(minutes: float) -> str:
+    if minutes < 60:
+        n = round(minutes)
+        return f"{n} minute{'' if n == 1 else 's'}"
+    n = round(minutes / 60)
+    return f"{n} hour{'' if n == 1 else 's'}"
+
+
+def _stretch_entry(stretch: sprint_time.Stretch) -> dict:
+    words = LANE_WORDS[stretch.bucket]
+    minutes = int((stretch.end - stretch.start).total_seconds() // 60)
+    return {"bucket": stretch.bucket, "from": stretch.start.isoformat(), "to": stretch.end.isoformat(), "words": words,
+            "label": f"{words} {minutes // 60} h {minutes % 60:02d}" if minutes >= LABEL_MINUTES else None}
+
+
+def _sprint_tasks(sprint: SprintState, records: Sequence[InboxRecord], runs: Iterable[engine_runs_module.RunState],
+                  events: Mapping[str, Sequence[Mapping]], now_ms: int) -> list[sprint_time.TaskTime]:
+    """The time of each task of a running sprint over the 24 hours before `now_ms`: its shown engine runs with kept events."""
+    named, report = sprint_issue_numbers(sprint), sprint.report
+    window_end = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
+    window = (window_end - timedelta(hours=LANE_HOURS), window_end)
+    holds = [] if report is None else [
+        *([sprint_time.Hold(sprint_time.PAUSED, report.at, None)] if report.paused is not None else []),
+        *([sprint_time.Hold(sprint_time.PAUSED, report.at, report.wait_until)] if report.wait_until is not None else []),
+        *([sprint_time.Hold(sprint_time.REFUSED, report.at, None)] if merge_refused(sprint) is not None else [])]
+    lines = {id(r) for r in sprint_checks(sprint, records)}
+    tasks = []
+    for run in sorted(runs, key=lambda r: (r.issue, r.run)):
+        if (run.project != sprint.project_id or run.run not in events
+                or not (run.issue in named or (run.starter is not None and is_manager_session(sprint, run.starter)))):
+            continue
+        owned = [{"waiting_since": r.waiting_since, "answered_at": r.answered_at} for r in records
+                 if r.item.get("issue") == run.issue and id(r) not in lines
+                 and (r.answered_at is not None or not r.item["answered"])]
+        tasks.append(sprint_time.place_task(events[run.run], owned, holds, run.engine_alive, window))
+    return tasks
+
+
+def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: Sequence[engine_runs_module.RunState],
+          events: Mapping[str, Sequence[Mapping]], now_ms: int | None) -> tuple[dict[str, dict], dict | None]:
+    """The lane of each running sprint with a placed minute, by sprint id, and the view's `time` (None with no lane)."""
+    if now_ms is None or not events:
+        return {}, None
+    found: dict[str, dict] = {}
+    waited: list[tuple[SprintState, dict[str, float]]] = []
+    for sprint in sprints:
+        if ended_at(sprint) is not None:
+            continue
+        named = [r for r in records if r.item.get("project_id") == sprint.project_id and not is_waiting(r.item)]
+        tasks = _sprint_tasks(sprint, named, runs, events, now_ms)
+        stretches = sprint_time.sprint_lane(tasks)
+        if stretches:
+            found[sprint.sprint_id] = {"stretches": [_stretch_entry(s) for s in stretches]}
+            waited.append((sprint, sprint_time.sprint_minutes(tasks)[0]))
+    if not found:
+        return {}, None
+    totals = {bucket: sum(minutes[bucket] for _, minutes in waited) for bucket in WAIT_PHRASES}
+    biggest = max(WAIT_PHRASES, key=lambda bucket: totals[bucket])
+    top = max(waited, key=lambda pair: pair[1][biggest])[0]
+    text = (WAIT_TEXT_SENTENCE.format(amount=_amount(totals[biggest]), phrase=WAIT_PHRASES[biggest],
+                                      project=top.project_id, title=sprint_title(top))
+            if totals[biggest] >= 0.5 else NO_WAIT_TEXT)
+    return found, {"legend": [{"bucket": b, "words": LANE_WORDS[b]} for b in sprint_time.BUCKETS], "text": text}
+
+
 def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessions: Sequence[SessionState],
                   deliveries: Mapping[str, Sequence[DeliveryState]], records: Sequence[InboxRecord] = (),
                   capacity: Mapping = EMPTY, nudges: bool = True, looked: str | None = None,
@@ -1970,7 +2063,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   waits_of: Callable[[DeliveryState], WaitSignals | None] = lambda run: None, prompted: bool = False,
                   engine: engine_runs_module.SprintEngine = engine_runs_module.NO_ENGINE,
                   move: MoveNote | None = None, titles: Mapping[int, str] = EMPTY,
-                  associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None) -> dict:
+                  associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
+                  lane: Mapping | None = None) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
@@ -2049,6 +2143,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "now_reason": report.wait_reason if stated else None,
         "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until,
         "faults_text": None if ended is not None else faults_text(len(open_faults(state))),
+        "lane": lane,
         "stated_at": state.stated_at,
         "started_by": state.started_by,
         "age_text": age_text(elapsed),
@@ -2132,7 +2227,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    engine_runs: Sequence[Mapping] = (), engine_states: Sequence[engine_runs_module.RunState] = (),
                    moves: Mapping[str, MoveNote] | None = None, titles: Mapping[int, str] = EMPTY,
                    repo: str | None = None, associated: Mapping[str, Sequence[str]] | None = None,
-                   permission_held: Collection[str] = (), suite_time: SuiteTime | None = None) -> dict:
+                   permission_held: Collection[str] = (), suite_time: SuiteTime | None = None,
+                   lane_of: Mapping[str, Mapping] | None = None) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2157,7 +2253,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                                   lambda session, sprint=s: is_manager_session(sprint, session)),
                               move=(moves or {}).get(s.sprint_id), titles=titles,
                               associated=(associated or {}).get(s.sprint_id, ()),
-                              permission_held=s.sprint_id in permission_held, repo=repo)
+                              permission_held=s.sprint_id in permission_held, repo=repo,
+                              lane=(lane_of or {}).get(s.sprint_id))
                 for s in group]
 
     return {
@@ -2474,6 +2571,7 @@ def derive_view(
     issue_titles: Mapping[str, Mapping[int, str]] | None = None, issue_repos: Mapping[str, str] | None = None,
     suite_time: Mapping[str, SuiteTime] | None = None,
     prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None, host: str | None = None,
+    engine_events: Mapping[str, Sequence[Mapping]] | None = None,
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -2589,6 +2687,8 @@ def derive_view(
                 or state.project_id in drafted or bool(project_waits.get(state.project_id))
                 or bool(lines.get(state.project_id)))
 
+    sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), shown, engine_states,
+                                     engine_events or {}, now_ms)
     active = _order(s for s in states if is_active(s))
     quiet = _order(s for s in states if not is_active(s))
     open_by_project: dict[str, list[InboxRecord]] = {}
@@ -2604,7 +2704,7 @@ def derive_view(
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
                               repo=(issue_repos or {}).get(s.project_id),
                               associated=associated, permission_held=permission_held,
-                              suite_time=(suite_time or {}).get(s.project_id))
+                              suite_time=(suite_time or {}).get(s.project_id), lane_of=sprint_lanes)
                for s in active]
     quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
                                     finished=finished.get(s.project_id, ()), capacity=capacity,
@@ -2699,6 +2799,7 @@ def derive_view(
                              if len(new_replies) == 1
                              else NEW_REPLIES_TEXT.format(n=len(new_replies))),
         "capacity": capacity,
+        "time": time_entry,
         "inbox": {"open": [_brief_entry(s) for s in briefs] + [_stall_entry(s) for s in stalls]
                           + [_failed_start_entry(s) for s in starts]
                           + [_progress_entry(s) for s in unprogressed]
