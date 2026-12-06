@@ -79,6 +79,18 @@ def addressee(record, sprint_of: Callable[[str, object], SprintState | None],
     return login if now_ms - ready < TO_OWNER_AFTER_MS else None
 
 
+def handoff_ms(record, sprint_of: Callable[[str, object], SprintState | None]) -> int | None:
+    """The time a check a colleague's sprint names came to the owner (`ready_since` plus `TO_OWNER_AFTER_MS`), or None
+    when no sprint names it, its starter is unknown or its `ready_since` is missing or does not parse: such a check
+    was never a colleague's to hand over, so none of its time is clipped."""
+    item = record.item
+    sprint = sprint_of(item.get("project_id"), item.get("issue"))
+    ready = _ready_ms(record)
+    if sprint is None or sprint.started_by is None or ready is None:
+        return None
+    return ready + TO_OWNER_AFTER_MS
+
+
 @dataclass(frozen=True)
 class Member:
     record: object

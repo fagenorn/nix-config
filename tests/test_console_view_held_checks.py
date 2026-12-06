@@ -12,6 +12,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from .test_console_view import (
     A, MIN, R, T0, T0_MS, check_item, derive_view, entry, iso, line, reported, started, state)
 from . import test_console_view_held_sprint as held_sprint
+from . import test_console_view_lanes as lanes
 
 TIER = "fast"
 
@@ -172,6 +173,43 @@ class HeldChecksViewTest(unittest.TestCase):
         for now in (before, at):
             with self.subTest(control=now):
                 self.assertEqual(len(held_sprint.HeldSprintViewTest.cards(line(held, now))), 1)
+
+    def test_a_quiet_sprint_whose_only_check_is_a_colleagues_on_a_building_issue_has_asked_someone(self):
+        held = dataclasses.replace(held_sprint.HeldSprintViewTest.held, started_by=ONE)
+        on_building = check("p00", "k1", 12, iso(R))  # issue 12 is still landing: the check blocks it
+        for now in (R + 61 * MIN, R + 3 * DAY - 1):
+            with self.subTest(now=now):
+                shown = line(held, now, {("p00", "k1"): on_building})
+                self.assertEqual(held_sprint.HeldSprintViewTest.cards(shown), [])
+                self.assertIsNone(entry(shown)["held_since"])
+                self.assertEqual((entry(shown)["waiting"], entry(shown)["checks"]), (0, []))
+        control = line(held, R + 61 * MIN)
+        self.assertEqual(len(held_sprint.HeldSprintViewTest.cards(control)), 1)
+
+    def test_a_colleagues_sole_check_with_no_ready_time_is_a_card_with_the_colleague_and_no_date(self):
+        for label, ready in (("missing", None), ("unparseable", "not a time")):
+            with self.subTest(label):
+                record = dataclasses.replace(check("p00", "p00/k7", 7, T0), ready_since=ready)
+                shown = derive_view([state("p00", 1)], by_key(record), sprints={A: sprint_by(A, ONE, 7)},
+                                    now_ms=self.now)
+                (card,) = cards(shown, "coming_up")
+                self.assertEqual(card["not_ready"], {"text": f"With {ONE}.", "issues": [], "elsewhere": []})
+                self.assertEqual(members(card), [(7, ONE)])
+                self.assertEqual(cards(shown), [])
+
+    def test_a_check_that_comes_to_the_owner_adds_only_the_time_since_the_handoff_to_the_lane(self):
+        sprints = {**lanes.SPRINTS, lanes.IDS["a"]: dataclasses.replace(lanes.SPRINTS[lanes.IDS["a"]], started_by=ONE)}
+        ready, handoff_hours = lanes.shown(73), 1  # three days after it was ready, one hour ago
+        base = check("p00", "k1", 10, ready)
+        waiting = dataclasses.replace(base, waiting_since=lanes.shown(96))
+
+        def owner_stretches(records):
+            view = derive_view([state("p00", 1)], records, sprints=sprints, now_ms=lanes.NOW,
+                               engine_runs=lanes.RUNS, engine_events=lanes.EVENTS)
+            return [(s[1], s[2]) for s in lanes.lane_of(lanes.sprints_of(view)[lanes.IDS["a"]]) if s[0] == "owner"]
+
+        (start, end) = owner_stretches(by_key(waiting))[0]
+        self.assertEqual((start, end), (lanes.shown(handoff_hours), lanes.shown(0)))
 
     def test_owner_starter_and_second_colleague_before_and_after_handoff(self):
         keys = frozenset({("p00", "p00/k7")})

@@ -543,7 +543,7 @@ class TakeoverWorld(unittest.TestCase):
 
     def store(self, *comments, next_id=40, fail_once=(), lose_reply=()):
         self.world.comment_store(SLUG, ISSUE, list(comments), next_id=next_id, fail_once=list(fail_once),
-                                 lose_reply=list(lose_reply))
+                                 lose_reply=list(lose_reply), default_association="OWNER")
 
     def git_ready(self, origin=ORIGIN_URL, listing=LISTING, status=" M a.py\0?? new.txt\0"):
         for argv, out in ((ORIGIN, origin), (LIST_WT, listing), (STATUS, status)):

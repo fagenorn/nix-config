@@ -880,6 +880,12 @@ class _Pass:
                   and m.fields.get("state") == "rerun" and forge_markers.is_live(m, markers)]
         return max(self.block_at, verify_owner.last_seen(markers, host) or self.block_at, *reruns)
 
+    def undecided(self, index: int) -> bool:
+        """Whether the check's newest result in `self.markers` is neither final nor a failure: a waiver's pass or a
+        later runner's verdict ends the silence, whatever the listing the pass began with showed."""
+        latest = verify_issues.latest_result(self.markers, self.block_key, index)
+        return latest is None or latest.fields.get("state") not in (*FINAL, "fail")
+
     def person_waiting(self, index: int, markers: Sequence[Marker]) -> bool:
         """Whether a live, not obsolete prompt of the check other than a stale one waits on a person: an ask or
         act check expires through `expire_waiting`, never because its host is quiet."""
@@ -909,7 +915,10 @@ class _Pass:
         if lease is None:
             return
         try:
+            # `previous` can already hold a result another runner wrote after the pass-start listing (an earlier check's
+            # lease refreshed `self.markers`), so the fresh latest result's own state is judged too.
             if self.unchanged_since(index, previous) and not self.person_waiting(index, self.markers) \
+                    and self.undecided(index) \
                     and now >= self.silence_base(index, host, self.markers) + verify_owner.STALE_AGE:
                 self.record(index, ac, "expired", None, {}, "", "", stale=host)
         finally:

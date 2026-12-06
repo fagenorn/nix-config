@@ -515,8 +515,8 @@ def handle(state: dict, argv: list[str]) -> bool:
             "nodes": [{"number": int(n)} for n in closes]}}}}}))
         return True
     if state.get("clock") and argv == ["api", "--include", "rate_limit"]:
-        at = (datetime.fromisoformat(state["clock_at"].replace("Z", "+00:00")) if state.get("clock_at")
-              else datetime.now(timezone.utc))
+        at = (datetime.fromisoformat(state["clock_at"].replace("Z", "+00:00")).astimezone(timezone.utc)
+              if state.get("clock_at") else datetime.now(timezone.utc))
         print(f"HTTP/2.0 200 OK\ndate: {format_datetime(at, usegmt=True)}\n\n{{}}")
         return True
     paged = argv[:3] == ["api", "--paginate", "--slurp"] and len(argv) == 4

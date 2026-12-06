@@ -173,12 +173,13 @@ record's inbox item (every field of it, evidence included) plus `to` (the collea
 the owner) and `to_owner_at` (the time it comes to the owner, null when `to` is null). `derive_view(owner_view=True)`, the owner's
 view, puts a card with an owner member in `inbox.open` (it counts 1) and Accept all covers the owner's members
 (`held_checks.membership`); a card whose members are all a colleague's is an `inbox.coming_up` entry reading
-`WITH_COLLEAGUE_TEXT`, counts nothing and has no Accept all. A colleague view (`owner_view` False, `guest.scoped`) puts
+`WITH_COLLEAGUE_TEXT` (`WITH_COLLEAGUE_UNDATED` when no member has a ready time to date its handoff by), counts nothing and has no Accept all. A colleague view (`owner_view` False, `guest.scoped`) puts
 every card in `inbox.open` and `guest.mark_steer` adds each colleague's own Accept all. The records stay whole for
 the sprints, except that in the owner view a check a colleague holds is not the owner's turn: it is left out of
 the sprint's `waiting`, `checks` ("Your check" lines) and `ball`, and of the lane's owner time, but it still counts as
-asked (`card_entries.held_since`), so a quiet sprint holding it is not one that has asked nobody. Answered and
-not-ready checks stay single items as before.
+asked (`card_entries.held_since`, whatever its issue's stage), so a quiet sprint holding it is not one that has asked nobody;
+once it comes to the owner its lane time starts at the handoff (`held_checks.handoff_ms`), never at its earlier `waiting_since`.
+Answered and not-ready checks stay single items as before.
 
 A waiting check (#1129) is an open inbox item of a shown project whose `wait` member is a mapping
 (`is_waiting`, which takes no time): an owner check that is not due, or whose wording states a wait its
@@ -1182,6 +1183,7 @@ UNREAD_DECISION = "A decision waits on the tracker, but its questions could not 
 HELD_CHECKS_ONE = "1 check needs a person"
 HELD_CHECKS_MANY = "{n} checks need a person"
 WITH_COLLEAGUE_TEXT = "With {who} until {date}; it comes to you if it is still open then."
+WITH_COLLEAGUE_UNDATED = "With {who}."
 INBOX_HEALTH = "inbox.health"
 ACTIVATE_COMMAND = "just switch"
 ACTIVATION_TEXT = "A console change merged at {commit} is not active on this host."
@@ -2166,8 +2168,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     mine = [r for r in records if (r.item["project_id"], r.item["key"]) not in held_away]
     waiting = sprint_waiting(state, mine)
     checks = sprint_checks(state, mine)
-    asked = bool(sprint_checks(state, records))
-    groups =[(issue, stage if stage in (LANDED, HELD, QUEUED) else "delivery")
+    asked = bool(checks) or len(_sprint_named(state, mine)) < len(_sprint_named(state, records))
+    groups = [(issue, stage if stage in (LANDED, HELD, QUEUED) else "delivery")
               for issue, stage, _ in stages if stage != DROPPED]
     counts = {
         "landed": sum(group == LANDED for _, group in groups),
@@ -2513,9 +2515,10 @@ def _held_card_entry(card: held_checks.HeldCard, health: Mapping[str, ReadState]
 
 
 def _with_colleague_text(card: held_checks.HeldCard) -> str:
-    who = list(dict.fromkeys(m.to for m in card.members if m.to is not None))
-    until = min(m.to_owner_at for m in card.members if m.to_owner_at is not None)
-    return WITH_COLLEAGUE_TEXT.format(who=" and ".join(who), date=until[:10])
+    who = " and ".join(dict.fromkeys(m.to for m in card.members if m.to is not None))
+    dates = [m.to_owner_at for m in card.members if m.to_owner_at is not None]
+    # A member with no ready time never moves to the owner (`held_checks`): with no date among them, none is named.
+    return WITH_COLLEAGUE_TEXT.format(who=who, date=min(dates)[:10]) if dates else WITH_COLLEAGUE_UNDATED.format(who=who)
 
 
 def _picture_entries(pictures: Iterable[QuestionPicture]) -> list[dict]:
@@ -2723,8 +2726,10 @@ def derive_view(
     # The checks that need a person are one card per project (`held_checks`, #2276). Three inputs stay apart:
     # `placed` (the single items of `inbox`), `open_items` (whole: every project's records reach its sprints) and
     # `held_away` (the checks a colleague holds, which the owner's view of a sprint leaves out).
-    check_cards = held_checks.daily_cards(
-        open_items, lambda project, issue: tracker_sprint((sprints or {}).values(), project, issue), now_ms)
+    def check_sprint(project: str, issue: object) -> SprintState | None:
+        return tracker_sprint((sprints or {}).values(), project, issue)
+
+    check_cards = held_checks.daily_cards(open_items, check_sprint, now_ms)
     carded = {id(m.record) for card in check_cards for m in card.members}
     placed = [r for r in open_items if id(r) not in carded]
     held_away = frozenset((m.record.item["project_id"], m.record.item["key"])
@@ -2841,7 +2846,21 @@ def derive_view(
     gone = [r for r in (past_records or {}).values() if r.item.get("project_id") in registered]
     # An open card the tracker blocks is not the owner's yet (`coming_up`), so it draws no owner time in a lane.
     # Nor does a check a colleague holds (`held_away`) draw the owner's time.
-    owned_records = [r for r in shown if (r.item["answered"] or not inbox.is_not_ready(r.item))
+    # A check that came to the owner at its handoff is the owner's from then: its earlier days were a colleague's.
+    handed_over = {id(m.record): at for card in check_cards for m in card.members if m.to is None and owner_view
+                   if (at := held_checks.handoff_ms(m.record, check_sprint)) is not None}
+
+    def owner_time(record: InboxRecord) -> InboxRecord:
+        at = handed_over.get(id(record))
+        if at is None:
+            return record
+        try:
+            since = _millis(record.waiting_since)
+        except ValueError:
+            return record
+        return record if since >= at else replace(record, waiting_since=_utc(at))
+
+    owned_records = [owner_time(r) for r in shown if (r.item["answered"] or not inbox.is_not_ready(r.item))
                      and (r.item["project_id"], r.item["key"]) not in held_away]
     sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*owned_records, *gone],
                                      engine_states, engine_events or {}, now_ms, engine_roots or {})

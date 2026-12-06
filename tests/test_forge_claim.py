@@ -115,7 +115,7 @@ class Base(unittest.TestCase):
 
     def store(self, *comments, next_id=40, schedule=(), lose_reply=()):
         self.world.comment_store(SLUG, ISSUE, list(comments), next_id=next_id, schedule=schedule,
-                                 lose_reply=lose_reply)
+                                 lose_reply=lose_reply, default_association="OWNER")
 
     def mutations(self):
         return [argv for argv in self.world.argvs("gh") if "-X" in argv]
@@ -473,6 +473,44 @@ class StatusTest(Base):
         self.assertEqual(self.mutations(), [post(fm.end_body(30, "withdrawn")), OA_REMOVE])
         self.assertEqual(self.live("owner-action"), [])
         self.assertEqual([m.fields["holder"] for m in self.live()], [OTHER])
+
+    def test_an_abandonment_marker_of_an_untrusted_author_persists_nothing_on_the_claim(self):
+        # C4: the end marker alone is removable; recovery must not turn it into a `released` edit that is not.
+        fresh = "2026-11-05T10:00:01Z"
+        stranger = {**comment(6, fm.end_body(5, "abandoned"), fresh), "author_association": "NONE"}
+        self.store(comment(5, claim_body(OTHER), fresh), stranger, next_id=40)
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["released_abandoned"]), (0, []))
+        self.assertEqual([a for a in self.mutations() if a[2:3] == ["PATCH"]], [])
+        self.assertEqual(next(c["body"] for c in self.world.stored() if c["id"] == 5), claim_body(OTHER))
+        self.store(comment(5, claim_body(OTHER), fresh), next_id=40)  # the stranger deletes the comment
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"], out["by"]), (0, "held_by", OTHER))
+
+    def test_an_abandonment_marker_of_a_trusted_collaborator_is_finished(self):
+        collaborator = {**comment(6, fm.end_body(5, "abandoned"), OLD), "author_association": "COLLABORATOR"}
+        self.store(comment(5, claim_body(OTHER), OLD), collaborator, next_id=40)
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"], out["released_abandoned"]), (0, "free", [5]))
+        self.assertEqual(next(c["body"] for c in self.world.stored() if c["id"] == 5),
+                         claim_body(OTHER, released="abandoned"))
+
+    def test_a_withdrawal_interrupted_at_the_owner_action_label_is_repaired_by_the_next_status(self):
+        # I3: the 48-hour claim's only prompt is ended, then the label removal fails; the next status finds no live
+        # prompt, ends none, and still removes the label, the claim staying live.
+        self.store(comment(5, claim_body(OTHER), STALE_ONLY), comment(30, oa_body(5, OTHER)), next_id=40)
+        self.world.respond("gh", OA_REMOVE, exit=1, stderr="gh: Forbidden (HTTP 403)")
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"]), (1, "error"))
+        self.assertIn(post(fm.end_body(30, "withdrawn")), self.mutations())
+        self.world.respond("gh", OA_REMOVE)
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"], out["by"]), (0, "stale", OTHER))
+        self.assertEqual(self.mutations().count(post(fm.end_body(30, "withdrawn"))), 1)
+        self.assertGreaterEqual(self.mutations().count(OA_REMOVE), 2)
+        self.assertEqual(self.mutations()[-1], OA_REMOVE)
+        self.assertEqual([m.fields["holder"] for m in self.live()], [OTHER])
+        self.assertEqual(self.live("owner-action"), [])
 
     def test_status_releases_a_claim_idle_for_72_hours(self):
         self.store(comment(5, claim_body(OTHER), "2026-11-03T10:00:00Z"), next_id=30)

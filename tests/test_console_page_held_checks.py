@@ -196,6 +196,18 @@ class GuestHeldChecksTest(unittest.TestCase):
         self.assertEqual(balls[0], ["waits on you"])
         self.assertEqual(balls[1], balls[0])
 
+    def test_a_sprint_row_whose_only_check_came_to_the_owner_waits_on_the_owner_though_the_starter_may_steer_it(self) -> None:
+        sprint = {**REPORTED, "steer": True, "turn": "owner", "turn_text": "waits on you"}
+        handed = member("owner/p00#12/1", issue=12, steer=True, to=None)  # three days gone: the owner's now
+        held = guest_card(handed, accept_all=None, waits_on_you=False, waits_on_owner=True)
+        view = with_sprints([sprint])
+        view["inbox"]["open"] = [held]
+        view["statement"]["inbox_items"] = 1
+        snap = harness([START, {"frame": view}, SNAP], GUEST)[-1]
+        balls = [n["text"] for n in nodes(snap["projects"]) if has_class(n, "sprint-ball")]
+        self.assertEqual(len(balls), 1)
+        self.assertNotIn("you", balls[0].split())
+
     def test_a_guest_can_undo_accept_all(self) -> None:
         mine = guest_member("A", True, COLLEAGUE)
         view = frame([guest_card(mine, accept_all={"members": "d1", "count": 1})])

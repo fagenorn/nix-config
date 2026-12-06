@@ -773,6 +773,25 @@ class StaleTest(OwnerBase):
         self.assertEqual(landed, [True])
         self.assertEqual((self.markers("verify-result"), self.prompts("verify-failure"), self.leases()), ([], [], []))
 
+    def test_a_waiver_pass_that_landed_before_a_second_checks_lease_is_not_expired_over(self):
+        first, second = ok_check(**self.HEADLESS), ok_check(ac="AC2", **self.HEADLESS)
+        self.held_since(self.OLD, first, second)
+        original, landed = vr._Pass.take_lease, []
+
+        def landing(run, ac, key):
+            if not landed:  # the first check's lease refresh then reads this pass into the run's markers
+                landed.append(True)
+                passed = result(bkey(first, second), 1, "pass", ac="AC2", host="anis-desktop", waived="eleven-m5")
+                self.land(lambda cid: stored_comment(cid, passed, at="2026-11-06T09:00:00Z"))
+            return original(run, ac, key)
+        with mock.patch.object(vr._Pass, "take_lease", landing):
+            self.run_pass("mbp")
+        self.assertEqual(landed, [True])
+        by_check = {m.fields["check"]: [] for m in self.markers("verify-result")}
+        for m in self.markers("verify-result"):
+            by_check[m.fields["check"]].append(m.fields["state"])
+        self.assertEqual(by_check, {"0": ["expired"], "1": ["pass"]})
+
     def test_a_requested_run_again_gets_a_fresh_seven_days(self):
         self.held_since(self.OLD, ok_check(**self.HEADLESS))
         self.run_pass("mbp")

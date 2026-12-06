@@ -74,6 +74,52 @@ public sealed class ForgeClaimStatusTests
     }
 
     [Fact]
+    public async Task AStaleStatusRetriedAfterItsPromptWasEndedButItsLabelRemovalFailedRemovesTheLabel()
+    {
+        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), StaleOnly), ForgeMarkersWorld.Comment(30, OwnerActionBody(5, Other)));
+        world.FailNext(argv => argv.SequenceEqual(OwnerActionRemove), "gh: Server Error (HTTP 500)");
+
+        var failure = await Assert.ThrowsAsync<ForgeError>(() => Status(world));
+        Assert.Equal("gh_failed", failure.Code);
+        Assert.Contains(world.Mutations(), argv => argv.SequenceEqual(Post(EndBody(30, "withdrawn"))));
+
+        var (result, exit) = await Status(world);
+
+        Assert.Equal((0, "stale", Other), (exit, result.Verdict, result.By));
+        Assert.Equal(1, world.Mutations().Count(argv => argv.SequenceEqual(Post(EndBody(30, "withdrawn")))));
+        Assert.Equal(2, world.Mutations().Count(argv => argv.SequenceEqual(OwnerActionRemove)));
+        Assert.Equal([Other], Holders(world));
+    }
+
+    [Fact]
+    public async Task AnAbandonmentMarkerOfAnUntrustedAuthorPersistsNothingOnTheClaim()
+    {
+        const string Fresh = "2026-11-05T10:00:01Z";
+        var stranger = ForgeMarkersWorld.Comment(6, EndBody(5, "abandoned"), Fresh, association: "NONE");
+        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), Fresh), stranger);
+
+        var (result, exit) = await Status(world);
+
+        Assert.Equal(0, exit);
+        Assert.Empty(result.Status!.ReleasedAbandoned);
+        Assert.DoesNotContain(world.Mutations(), argv => argv.Contains("PATCH"));
+        Assert.Equal(ClaimBody(Other), world.Body(5));
+    }
+
+    [Fact]
+    public async Task AnAbandonmentMarkerOfACollaboratorIsFinished()
+    {
+        var collaborator = ForgeMarkersWorld.Comment(6, EndBody(5, "abandoned"), Old, association: "COLLABORATOR");
+        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), Old), collaborator);
+
+        var (result, exit) = await Status(world);
+
+        Assert.Equal((0, "free"), (exit, result.Verdict));
+        Assert.Equal([(BigInteger)5], result.Status!.ReleasedAbandoned);
+        Assert.Equal(ClaimBody(Other, F("released", "abandoned")), world.Body(5));
+    }
+
+    [Fact]
     public async Task AClaimIdleFor72HoursIsReleasedByStatus()
     {
         var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), "2026-11-03T10:00:00Z"));

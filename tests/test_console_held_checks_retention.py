@@ -89,6 +89,24 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(record.ready_since, stamp(93))
         self.assertEqual(held_checks.addressee(record, sprint_of, millis(94)), LOGIN)
 
+    def test_a_pass_over_many_old_open_checks_costs_what_the_log_holds_not_its_square(self):
+        count = 500
+        self.log.append([("inbox.seen", "owner/p00", self.check(key=f"owner/p00/{n}", issue=n))
+                         for n in range(count)])
+        self.now = stamp(95)
+        steps = [0]
+
+        def tick():
+            steps[0] += 1000
+            return 0
+
+        self.log._connection.set_progress_handler(tick, 1000)
+        self.log.retain()
+        self.log._connection.set_progress_handler(None, 0)
+        # Measured: about 210 SQLite steps a row grouped, about 5,400 a row (and doubling with the log) correlated.
+        self.assertLess(steps[0], 600 * count)
+        self.assertEqual(len([e for e in self.log.events() if e.kind == "inbox.seen"]), count)
+
     def test_the_retained_kinds_are_the_person_kinds(self):
         self.assertEqual(event_log.PERSON_CHECK_KINDS, held_checks.PERSON_KINDS)
 

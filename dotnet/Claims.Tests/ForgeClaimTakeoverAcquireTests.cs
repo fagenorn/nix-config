@@ -143,6 +143,8 @@ public sealed class ForgeClaimTakeoverAcquireTests
         Assert.Equal((0, "stale", 5), (statusExit, (string?)status["verdict"], (int?)status["comment_id"]));
         Assert.Empty(status["released_abandoned"]!.AsArray());
         Assert.DoesNotContain(world.Gh.Mutations(), argv => argv.SequenceEqual(OwnerActionAdd)); // a stale verdict posts no prompt
+        Assert.Empty(world.Gh.Live("owner-action")); // and withdraws the one posted before
+        Assert.Single(world.Gh.Live()); // the claim itself stays live
         Assert.Empty(world.Git.Calls);
     }
 

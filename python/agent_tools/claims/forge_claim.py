@@ -88,8 +88,10 @@ fresh listing and ends only a claim still live with the body and `updated_at` it
 `in-progress` is removed the restoring way (a claim acquired meanwhile keeps it) and `released=abandoned` is
 written last, as the completion mark. The verb then runs once more from a new listing and never judges
 abandonment again in that invocation. Every `status` and `acquire` first finishes any claim ended `abandoned`
-that lacks `released` (a retry after a lost reply or a failed label call), and answers it in
-`released_abandoned` with the claims it released itself. A box ticked on a prompt posted before is still
+that lacks `released` (a retry after a lost reply or a failed label call) and whose `end` marker an author in
+`forge_owner_action.TRUSTED` posted (judged on one trusted listing, taken only when there is such a claim: an `end`
+of any other author alone ends nothing for good, since deleting it restores the claim, and the edit that cannot be
+undone is never made on its word), and answers it in `released_abandoned` with the claims it released itself. A box ticked on a prompt posted before is still
 honoured by the next `status` or `acquire`, only while the claim it names is live and still stale at that
 moment: the claim is ended (reason `owner-action`), edited to `released=owner-action`, and the marker ended
 (reason `released`). An honour that ends a claim removes `in-progress` the same restoring way. A box ticked on
@@ -396,10 +398,17 @@ def finish_abandoned(slug: str, issue: int, markers: list[Marker]) -> tuple[list
     `in-progress` is settled (a claim acquired since keeps it) and `released=abandoned` is written
     last, as the completion mark. Returns the claim ids finished, ascending, and a fresh listing
     when it finished any (else `markers`)."""
-    abandoned = {int(m.fields["of"]) for m in markers if m.kind == fm.END_KIND
-                 and m.fields.get("reason") == ABANDONED_REASON and m.fields.get("of", "").isdigit()}
+    named = {int(m.fields["of"]) for m in markers if m.kind == fm.END_KIND
+             and m.fields.get("reason") == ABANDONED_REASON and m.fields.get("of", "").isdigit()}
     pending = [m for m in markers if m.kind == CLAIM_KIND and m.fields.get("issue") == str(issue)
-               and m.comment_id in abandoned and "released" not in m.fields]
+               and m.comment_id in named and "released" not in m.fields]
+    if pending:
+        # The `end` alone can be deleted, but the edit below cannot be undone: only an `end` of a trusted author
+        # (`forge_owner_action.TRUSTED`) is finished, judged on one trusted listing taken when there is one to judge.
+        trusted = {m.comment_id for m in fm.list_markers(slug, issue, forge_owner_action.TRUSTED)}
+        by_trusted = {int(m.fields["of"]) for m in markers if m.comment_id in trusted and m.kind == fm.END_KIND
+                      and m.fields.get("reason") == ABANDONED_REASON and m.fields.get("of", "").isdigit()}
+        pending = [m for m in pending if m.comment_id in by_trusted]
     for claim in sorted(pending, key=lambda m: m.comment_id):
         if not retire_owner_actions(slug, issue, markers, claim.comment_id, "released"):
             _retired_owner_action_label(slug, issue, markers, claim.comment_id)  # a retried release
@@ -414,8 +423,9 @@ def _withdraw_prompts(slug: str, issue: int, markers: list[Marker], winner_id: i
     """A stale claim asks nobody: end every live stale-claim prompt posted before (D6, D10), the
     winner's `withdrawn`, another claim's as `retire_obsolete` words it."""
     gone = retire_obsolete(slug, issue, markers, winner_id)
-    retire_owner_actions(slug, issue, [m for m in markers if m.comment_id not in gone], winner_id,
-                         WITHDRAWN_REASON)
+    rest = [m for m in markers if m.comment_id not in gone]
+    if not retire_owner_actions(slug, issue, rest, winner_id, WITHDRAWN_REASON):
+        _retired_owner_action_label(slug, issue, rest, winner_id)  # a retried withdrawal: its prompt is ended already
 
 
 def _ticked(marker: Marker) -> bool:

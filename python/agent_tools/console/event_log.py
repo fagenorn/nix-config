@@ -584,8 +584,8 @@ class EventLog:
                     "UPDATE retention SET cutoff = ? WHERE id = 1 AND cutoff < ?",
                     (cutoff, cutoff))
                 marks = ", ".join("?" * len(KEPT_KINDS))
-                person_marks = ", ".join("?" * len(PERSON_CHECK_KINDS))
-                return self._connection.execute(
+                self._open_person_checks()
+                removed = self._connection.execute(
                     f"DELETE FROM events WHERE at < ? AND kind NOT IN ({marks}) "
                     "AND NOT (kind = ? AND seq = (SELECT MAX(newer.seq) FROM events AS newer "
                     "WHERE newer.kind = events.kind AND json_extract(newer.payload, '$.profile') "
@@ -628,20 +628,10 @@ class EventLog:
                     "AND json_extract(newer.payload, '$.key') IS json_extract(events.payload, '$.key')) "
                     "AND NOT EXISTS (SELECT 1 FROM events AS ended WHERE ended.kind = ? "
                     "AND ended.project IS events.project AND ended.seq > events.seq)) "
-                    "AND NOT (kind IN (?, ?) AND EXISTS (SELECT 1 FROM events AS latest "
-                    "WHERE latest.kind IN (?, ?) AND latest.project IS events.project "
-                    "AND json_extract(latest.payload, '$.key') IS json_extract(events.payload, '$.key') "
-                    "AND json_type(latest.payload, '$.answered') IS NOT 'true' "
-                    f"AND json_extract(latest.payload, '$.kind') IN ({person_marks}) "
-                    "AND latest.seq = (SELECT MAX(newer.seq) FROM events AS newer "
-                    "WHERE newer.kind IN (?, ?, ?) AND newer.project IS events.project "
-                    "AND json_extract(newer.payload, '$.key') IS json_extract(events.payload, '$.key'))) "
-                    "AND NOT EXISTS (SELECT 1 FROM events AS ended WHERE ended.kind = ? "
-                    "AND ended.project IS events.project AND ended.seq > events.seq) "
-                    "AND NOT EXISTS (SELECT 1 FROM events AS gone WHERE gone.kind = ? "
-                    "AND gone.project IS events.project "
-                    "AND json_extract(gone.payload, '$.key') IS json_extract(events.payload, '$.key') "
-                    "AND gone.seq > events.seq)) "
+                    "AND NOT (kind IN (?, ?) AND EXISTS (SELECT 1 FROM temp.held_person AS person "
+                    "WHERE person.project = IFNULL(events.project, '') "
+                    "AND person.key = IFNULL(json_extract(events.payload, '$.key'), '') "
+                    "AND events.seq > person.since)) "
                     "AND NOT (kind IN (?, ?) AND seq = (SELECT MAX(owner.seq) FROM events AS owner "
                     "WHERE owner.kind IN (?, ?) AND owner.at < ? AND "
                     "json_extract(owner.payload, '$.session_id') "
@@ -672,16 +662,44 @@ class EventLog:
                     (cutoff, *sorted(KEPT_KINDS), SIGNIN_READING, SIGNIN_READING, PROFILE_EXCLUSION,
                      PROFILE_PIN,
                      INBOX_SEEN, INBOX_CHANGED, INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, PROJECT_UNREGISTERED,
-                     INBOX_SEEN, INBOX_CHANGED, INBOX_SEEN, INBOX_CHANGED, *PERSON_CHECK_KINDS,
-                     INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, PROJECT_UNREGISTERED, INBOX_GONE,
+                     INBOX_SEEN, INBOX_CHANGED,
                      SESSION_SEEN, SESSION_PROFILE, SESSION_SEEN, SESSION_PROFILE, cutoff,
                      SESSION_HOOK, cutoff, ACTIVATION_STARTED, ACTIVATION_FINISHED, SHARING_TAILNET,
                      SHARING_COLLEAGUE, SHARING_COLLEAGUE, SHARING_REMOVED,
                      ACCOUNT_ADDED, ACCOUNT_ADDED, ACCOUNT_REMOVAL, *ACCOUNT_GONE_OUTCOMES,
                      PROJECT_QUESTION_KEYED, PROJECT_REGISTERED, PROJECT_UNREGISTERED,
                      PROJECT_REGISTERED)).rowcount
+                self._connection.execute("DROP TABLE temp.held_person")
+                return removed
 
             return self._transaction(remove)
+
+    def _open_person_checks(self) -> None:
+        """Fill `temp.held_person`, one row per (project, key) whose newest `seen`, `changed` or `gone` row is a `seen` or
+        `changed` row that is not answered and whose `kind` is a person check's: `since` is the newest `gone` row of that
+        key or `project.unregistered` row of its project (0 with none), and a row of the key is kept when it is newer. One
+        grouped pass over the inbox rows, so a pass costs what the log holds, not that squared; the caller drops the table."""
+        person_marks = ", ".join("?" * len(PERSON_CHECK_KINDS))
+        self._connection.execute("DROP TABLE IF EXISTS temp.held_person")
+        self._connection.execute(
+            "CREATE TEMP TABLE held_person (project TEXT NOT NULL, key TEXT NOT NULL, since INTEGER NOT NULL, "
+            "PRIMARY KEY (project, key)) WITHOUT ROWID")
+        self._connection.execute(
+            "WITH inbox AS (SELECT seq, kind, project, json_extract(payload, '$.key') AS item "
+            "FROM events WHERE kind IN (?, ?, ?)), "
+            "newest AS (SELECT project, item, MAX(seq) AS seq, "
+            "MAX(CASE WHEN kind = ? THEN seq END) AS gone FROM inbox GROUP BY project, item), "
+            "ended AS (SELECT project, MAX(seq) AS seq FROM events WHERE kind = ? GROUP BY project) "
+            "INSERT INTO temp.held_person (project, key, since) "
+            "SELECT IFNULL(newest.project, ''), IFNULL(newest.item, ''), "
+            "MAX(IFNULL(newest.gone, 0), IFNULL(ended.seq, 0)) "
+            "FROM newest JOIN events AS latest ON latest.seq = newest.seq "
+            "LEFT JOIN ended ON ended.project IS newest.project "
+            "WHERE latest.kind IN (?, ?) AND json_type(latest.payload, '$.answered') IS NOT 'true' "
+            f"AND json_extract(latest.payload, '$.kind') IN ({person_marks}) "
+            "GROUP BY IFNULL(newest.project, ''), IFNULL(newest.item, '')",
+            (INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, INBOX_GONE, PROJECT_UNREGISTERED,
+             INBOX_SEEN, INBOX_CHANGED, *PERSON_CHECK_KINDS))
 
     def events(self) -> list[Event]:
         with self._lock:

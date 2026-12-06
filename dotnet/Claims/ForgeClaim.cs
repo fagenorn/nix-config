@@ -201,13 +201,15 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
         IReadOnlyList<Marker> markers,
         CancellationToken cancellationToken)
     {
-        var abandoned = markers
+        static HashSet<BigInteger> Abandoned(IEnumerable<Marker> from) => from
             .Where(marker => marker.Kind == ForgeMarkers.EndKind
                 && Field(marker, "reason") == AbandonedReason
                 && Field(marker, "of") is { Length: > 0 } of
                 && of.All(char.IsAsciiDigit))
             .Select(marker => BigInteger.Parse(Field(marker, "of")!, CultureInfo.InvariantCulture))
             .ToHashSet();
+
+        var abandoned = Abandoned(markers);
         var pending = markers
             .Where(marker => marker.Kind == ClaimKind
                 && Field(marker, "issue") == issue.ToString()
@@ -215,6 +217,17 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
                 && Field(marker, "released") is null)
             .OrderBy(marker => marker.CommentId)
             .ToList();
+        if (pending.Count > 0)
+        {
+            // The end alone can be deleted, but the edit below cannot be undone: only an end of a trusted author is finished,
+            // judged on one trusted listing taken when there is a claim to finish.
+            var trusted = (await ForgeMarkers.ListMarkersAsync(forge, slug, issue, OwnerActionPrompt.Trusted, cancellationToken))
+                .Select(marker => marker.CommentId)
+                .ToHashSet();
+            var byTrusted = Abandoned(markers.Where(marker => trusted.Contains(marker.CommentId)));
+            pending = [.. pending.Where(marker => byTrusted.Contains(marker.CommentId))];
+        }
+
         foreach (var claim in pending)
         {
             if ((await RetireOwnerActionsAsync(slug, issue, markers, claim.CommentId, "released", cancellationToken)).Count == 0)
@@ -239,7 +252,11 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
     private async Task WithdrawPromptsAsync(string slug, BigInteger issue, IReadOnlyList<Marker> markers, BigInteger winnerId, CancellationToken cancellationToken)
     {
         var gone = await RetireObsoleteAsync(slug, issue, markers, winnerId, cancellationToken);
-        await RetireOwnerActionsAsync(slug, issue, [.. markers.Where(marker => !gone.Contains(marker.CommentId))], winnerId, WithdrawnReason, cancellationToken);
+        var rest = markers.Where(marker => !gone.Contains(marker.CommentId)).ToList();
+        if ((await RetireOwnerActionsAsync(slug, issue, rest, winnerId, WithdrawnReason, cancellationToken)).Count == 0)
+        {
+            await RetiredOwnerActionLabelAsync(slug, issue, rest, winnerId, cancellationToken); // a retried withdrawal: its prompt is ended already
+        }
     }
 
     private async Task<IReadOnlyList<DateTimeOffset>> BranchActivityAsync(string slug, Marker claim, CancellationToken cancellationToken)

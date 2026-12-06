@@ -184,9 +184,9 @@ from agent_tools.console.deliveries import (
     DELIVERY_GONE, DELIVERY_SEEN, DONE, DeliveryState, apply_delivery, stage_words)
 from agent_tools.console.engine_runs import ENGINE_RUN_ENDED
 from agent_tools.console.event_log import (
-    ADOPTION_REGISTRATION, BRIEF_APPROVED, BRIEF_SENT, GOAL_WITHDRAWN, MANAGER_NUDGED,
-    MANAGER_STARTED, MANAGER_WOKEN, QUESTION_ANSWERED, QUESTION_WITHDRAWN, QUESTIONS_ASKED,
-    SPRINT_CLOSED, SPRINT_NUDGED, SPRINT_REPORTED, Event)
+    ADOPTION_REGISTRATION, BRIEF_APPROVED, BRIEF_SENT, GOAL_WITHDRAWN, INBOX_GONE, MANAGER_NUDGED,
+    MANAGER_STARTED, MANAGER_WOKEN, PROJECT_UNREGISTERED, QUESTION_ANSWERED, QUESTION_WITHDRAWN,
+    QUESTIONS_ASKED, SPRINT_CLOSED, SPRINT_NUDGED, SPRINT_REPORTED, Event)
 from agent_tools.console.sessions import (
     ENDED, GONE, HOOK, LIMIT, SEEN, WORKING, SessionState, session_states)
 from agent_tools.console.sprints import (
@@ -435,13 +435,17 @@ def _report_moment(event: Event, before: Mapping[str, SprintState],
     old, new = before[sprint_id], after[sprint_id]
     if new.report is None:
         return None
-    # A check a colleague holds at this event is not the owner's (`held_checks.addressee`, #2276).
-    open_items = [r for r in records.values()
-                  if r.item.get("project_id") == new.project_id and not r.item.get("answered")
-                  and not is_waiting(r.item) and not is_not_ready(r.item) and not addresses_nobody(r.item)
-                  and _colleague_of(r, after, event.at) is None]
-    waiting = sprint_waiting(new, open_items)
-    was = _shown_words(old, sprint_waiting(old, open_items))
+    # A check a colleague holds is not the owner's (`held_checks.addressee`, #2276): judged on the sprints as they were
+    # for the old state and as they are for the new one, so a report that stops naming the check's issue moves only
+    # the new side.
+    def owned(sprints: Mapping[str, SprintState]) -> list[InboxRecord]:
+        return [r for r in records.values()
+                if r.item.get("project_id") == new.project_id and not r.item.get("answered")
+                and not is_waiting(r.item) and not is_not_ready(r.item) and not addresses_nobody(r.item)
+                and _colleague_of(r, sprints, event.at) is None]
+
+    waiting = sprint_waiting(new, owned(after))
+    was = _shown_words(old, sprint_waiting(old, owned(before)))
     now = _shown_words(new, waiting)
     if was == now:
         return None
@@ -528,6 +532,10 @@ def moments(
             before = held.get((event.project, key))
             held = inbox_records([event], held)
             said = _inbox_moment(event, before, folded, held.get((event.project, key)))
+        elif event.kind in (INBOX_GONE, PROJECT_UNREGISTERED):
+            # A removal is folded before any later event is routed: an item that returns is a new one, with its own
+            # `ready_since` (the view's fold does the same, #2276).
+            held = inbox_records([event], held)
         elif event.kind in (BRIEF_SENT, BRIEF_APPROVED):
             said = _brief_moment(event, folded)
         elif event.kind == QUESTION_ANSWERED:

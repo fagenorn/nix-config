@@ -208,7 +208,7 @@ def _arrange(world: ForgeWorld, arrange: dict) -> None:
                 for c in arrange.get("comments", [])]
     if arrange.get("store", True):
         world.comment_store(slug, issue, comments, next_id=arrange.get("next_id", 40),
-                            clock=arrange.get("clock", CLOCK))
+                            clock=arrange.get("clock", CLOCK), default_association="OWNER")
     if "refs" in arrange:
         world.ref_store(slug, arrange["refs"].get("refs"), changes=arrange["refs"].get("changes", ()))
     for response in arrange.get("gh", []):

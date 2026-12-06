@@ -852,6 +852,16 @@
       "tool": "gh",
       "argv": [
        "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
        "-X",
        "DELETE",
        "repos/octo/widgets/issues/7/labels/in-progress"
@@ -3567,6 +3577,16 @@
        "repos/octo/widgets/issues/7/comments",
        "-f",
        "body=<!-- agent:end v1 of=5 reason=abandoned -->\nEnds marker comment 5 (abandoned)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
       ],
       "stdin": ""
      },

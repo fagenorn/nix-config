@@ -647,12 +647,12 @@ class DigestTest(unittest.TestCase):
             Event(3, at(3), BRIEF_APPROVED, "owner/p00", {**row, "version": 1}),
             self.report_naming(4, "building")]
 
-    def report_naming(self, seq, stage):
+    def report_naming(self, seq, stage, issues=None):
         return Event(seq, at(seq), SPRINT_REPORTED, "owner/p00", {
             "sprint_id": self.sid, "goal": self.goal, "report": {
                 "status": "one slice is building", "phase": "running", "milestone": "Importer resumes",
                 "tracker_url": "https://github.com/owner/p00/milestone/3",
-                "issues": [{"issue": 7, "stage": stage}, {"issue": 8, "stage": "building"}],
+                "issues": issues or [{"issue": 7, "stage": stage}, {"issue": 8, "stage": "building"}],
                 "inbox": [], "next": "start the resume slice"}})
 
     @staticmethod
@@ -683,6 +683,24 @@ class DigestTest(unittest.TestCase):
         self.assertEqual([m.seq for m in found if m.kind == SPRINT_STATE_MOMENT and m.seq > 4], [])
         for m in found:
             self.assertNotIn(BALL_TEXT[BALL_OWNER], m.sentence)
+
+    def test_a_check_that_disappeared_and_returns_days_later_starts_its_three_days_again(self):
+        thursday = "2026-11-18T10:00:00.000000+00:00"
+        rows = [*self.colleague_rows(),
+                Event(5, at(5), "inbox.seen", "owner/p00", self.person_check("k1")),
+                Event(6, at(6), "inbox.gone", "owner/p00", {"key": "k1"}),
+                Event(7, thursday, "inbox.seen", "owner/p00", self.person_check("k1"))]
+        found = moments(rows, {}, {})
+        self.assertEqual([(m.seq, m.sentence) for m in found if m.kind == "inbox_appeared"], [
+            (5, f"owner/p00 waits on {self.colleague}: Read the hourly rows."),
+            (7, f"owner/p00 waits on {self.colleague}: Read the hourly rows.")])
+
+    def test_a_report_that_drops_the_issue_of_a_colleagues_open_check_changes_nothing_for_the_owner(self):
+        rows = [*self.colleague_rows(),
+                Event(5, at(5), "inbox.seen", "owner/p00", self.person_check("k1")),
+                self.report_naming(6, "building", issues=[{"issue": 8, "stage": "building"}])]
+        found = moments(rows, {}, {})
+        self.assertEqual([m.sentence for m in found if m.kind == SPRINT_STATE_MOMENT and m.seq > 4], [])
 
 
 class QuestionDigestTest(unittest.TestCase):
