@@ -1845,7 +1845,7 @@ function commandSummary(summary) {
 }
 function permissionCard(item) {
   const card = el("article", "card permission");
-  card.appendChild(el("p", "q", item.headline)); card.appendChild(el("p", "words", item.words));
+  card.appendChild(el("p", "q", item.headline)); partLines(card, item.card_parts); card.appendChild(el("p", "words", item.words));
   const command = el("pre", "cmd", item.command);
   if (typeof item.summary !== "object" || item.summary === null) card.appendChild(command);
   else {
@@ -4959,6 +4959,7 @@ function briefRecord(sprintId) {
     const top = el("p", "head meta");
     const head = el("h2", "q");
     const title = el("p", "title-line");
+    const cardParts = el("div", "card-parts");
     const goalSlot = el("div", "brief-goal-slot");
     const goalFold = el("details", "brief-goal");
     goalFold.dataset.key = "brief-goal:" + sprintId;
@@ -4978,13 +4979,13 @@ function briefRecord(sprintId) {
     const rowHead = el("summary", "row-head");
     row.appendChild(rowHead);
     rec = {
-      card, top, head, title, goalSlot, goalFold, goalText, goalPictures, parts, act, field, status: el("p", "act"), item: null,
+      card, top, head, title, cardParts, goalSlot, goalFold, goalText, goalPictures, parts, act, field, status: el("p", "act"), item: null,
       row, rowHead, seen: null,
     };
     rec.send = actionButton("reply-send btn-quiet", "Ask for changes", () => sendReply(rec));
     const box = el("div", "reply");
     for (const part of [field, rec.send, rec.status]) box.appendChild(part);
-    for (const part of [top, head, title, goalSlot, parts, act, box]) card.appendChild(part);
+    for (const part of [top, head, title, cardParts, goalSlot, parts, act, box]) card.appendChild(part);
     briefCards.set(sprintId, rec);
   }
   return rec;
@@ -5021,6 +5022,8 @@ function drawBrief(rec, item, lead) {
   }
   rec.head.textContent = item.project_id + " brief, version " + item.version;
   rec.title.textContent = item.title;
+  rec.cardParts.replaceChildren();
+  partLines(rec.cardParts, item.card_parts);
   const sprint = sprintOf(item.sprint_id);
   const goal = sprint === null ? null : sprint.goal;
   rec.goalText.textContent = goal === null ? "" : goal;
