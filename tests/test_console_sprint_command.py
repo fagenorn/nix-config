@@ -883,23 +883,38 @@ class SprintCommandTest(Case):
         common = ("--sprint", sid, "--secret-file", secret, "--port", port)
         fresh = {**Q1, "question": "Which store keeps the leases?"}
         mark = {"round": r, "index": 0}
+        (before,) = [i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"
+                     and i["key"] == f"question/{sid}/{r}/0"]
+        repeats = lambda n, index: sprints.REPEATS_OPEN.format(n=n, round=r, index=index)  # noqa: E731
         cases = (
-            ("second question repeats open index 1", {"questions": [fresh, Q1]}, 2, 1),
+            ("second question repeats open index 1", {"questions": [fresh, Q1]},
+             repeats(2, 1)),
             ("replace does not free another copy of its target",
-             {"questions": [{**Q0, "replaces": mark}, Q0]}, 2, 0),
+             {"questions": [{**Q0, "replaces": mark}, Q0]}, repeats(2, 0)),
             ("replace of index 0 does not free a repeat of index 1",
-             {"questions": [{**Q0, "replaces": mark}, Q1]}, 2, 1),
+             {"questions": [{**Q0, "replaces": mark}, Q1]}, repeats(2, 1)),
+            ("replace that changes nothing", {"questions": [{**Q0, "replaces": mark}]},
+             sprints.REPLACES_UNCHANGED.format(n=1, round=r, index=0)),
         )
-        for name, round_, n, index in cases:
+        for name, round_, reason in cases:
             with self.subTest(case=name):
                 path = self.store.parent / "case.json"
                 path.write_text(json.dumps(round_))
                 got = self.assert_unchanged(svc, lambda: run_sprint(
                     "ask", *common, "--round-file", path))
-                reason = sprints.REPEATS_OPEN.format(n=n, round=r, index=index)
                 self.assertEqual((got.returncode, got.stdout, got.stderr),
                                  (1, "", f"sprint: refused 409: {reason}\n"))
         self.assertEqual(len(self.asked_rows()), 1)
+        (after,) = [i for i in view_of(svc)["inbox"]["open"]
+                    if i["key"] == f"question/{sid}/{r}/0"]
+        self.assertEqual((after["key"], after["waiting_since"]),
+                         (before["key"], before["waiting_since"]))
+        path = self.store.parent / "changed.json"
+        path.write_text(json.dumps({"questions": [{
+            **Q0, "question": "Which store keeps the checkpoints and leases?",
+            "replaces": mark}]}))
+        got = run_sprint("ask", *common, "--round-file", path)
+        self.assertEqual((got.returncode, got.stderr), (0, ""))
 
     def test_ask_takes_a_second_round_beside_an_open_question_and_keeps_its_waiting_time(self):
         svc = self.open()

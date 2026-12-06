@@ -923,7 +923,9 @@ picture is not among the sprint's own stored pictures but another sprint has sto
 `pictures.present` finds no regular file for it (the check writes nothing and runs under the lock
 every sweep holds; a sprint's own pictures also include those a kept `questions.asked` row names, so
 retention does not end the ownership), then `Refused(REPEATS_OPEN)` (#2307) for the first question
-whose ask equals that of an open question its own `replaces` does not name; it appends exactly one
+whose ask equals that of an open question its own `replaces` does not name, then
+`Refused(REPLACES_UNCHANGED)` (#2332) for the first question whose `replaces` names an open question that
+`sprints.unchanged` finds it equals (nothing to change: the open card stays as it is); it appends exactly one
 `questions.asked` row `{"sprint_id", "goal", "blocker", "questions"}` (the checked round) plus a
 top-level `"pictures"`, the round's unique picture ids, only when the round names any (the sweep
 keeps those pictures), folds,
@@ -931,7 +933,11 @@ publishes and returns the row's `seq` (the round's id) and the question count; i
 A body that also carries `"dry_run": true` runs every one of those refusals through `check_round`
 (the same `_checked_ask` under the same lock) and appends and publishes nothing; the 200 answer is
 `{"questions":<n>}` without a round (`sprint ask` sends its round without its `file` members first,
-so a refusal comes before any upload). The round's picture rule (#1092), `Refused(LOOK_WITHOUT_PICTURE)`
+so a refusal comes before any upload). A dry run may also carry `"uploading": [<picture id>, ...]`, unique
+picture ids and only beside `dry_run` (else 400 `bad round`): `check_round(sprint_id, secret, round_,
+uploading)` passes them to `_checked_ask`, which skips the ownership check (`PICTURE_FOREIGN`,
+`PICTURE_UNKNOWN`) for exactly those ids, the ones the command is about to upload; every other picture is
+checked as above. The round's picture rule (#1092), `Refused(LOOK_WITHOUT_PICTURE)`
 for the first question whose ask or context names screenshots, a `.png` file or a screenshots folder
 and carries no picture, is `sprints.checked_round`'s; a dry run passes `files_withheld` and skips it,
 because the round it checks has its `file` members left out and `sprint ask` has already applied the rule to the whole round.
@@ -965,7 +971,8 @@ against every other folded sprint (`QUESTION_FOREIGN` or `UNKNOWN_QUESTION`, `AN
 refusal appends and publishes nothing. A round's question may carry `"replaces": {"round", "index"}`:
 `_checked_ask` (so `check_round`, the dry run, too) runs `sprints.withdrawable` for each mark, a refusal
 being `Refused(REPLACES_REFUSED)` naming the question's number, the pair and the reason, and
-`REPEATS_OPEN` as above; `ask_questions` appends the one `questions.asked` row, which carries the marks and withdraws what they name in the fold, and no other row. `answer_question` answers a
+`REPEATS_OPEN` as above, then (#2332) `Refused(REPLACES_UNCHANGED)` for a replacing question that equals the
+open question it names (`sprints.unchanged`), after `REPEATS_OPEN`; `ask_questions` appends the one `questions.asked` row, which carries the marks and withdraws what they name in the fold, and no other row. `answer_question` answers a
 question the manager took back (withdrawn or replaced) with `Refused(TAKEN_BACK)`, checked after
 `NOT_OPEN` and before `ENDED` (withdrawing a done sprint's last open question ends the sprint, and the
 owner is still told why), appending no row and storing no message; a question not taken back in an ended sprint is still `ENDED`.
@@ -3165,12 +3172,14 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
         self.close_connection = True
         try:
-            sprint_id, secret, round_, dry_run = sprints.parse_ask_request(self.rfile.read(length))
+            sprint_id, secret, round_, dry_run, uploading = sprints.parse_ask_request(
+                self.rfile.read(length))
         except ValueError:
             return self._refuse(400, "bad round")
         try:
             if dry_run:
-                count = self.server.console.check_round(sprint_id, secret, round_)
+                count = self.server.console.check_round(
+                    sprint_id, secret, round_, uploading)
             else:
                 round_id, count = self.server.console.ask_questions(sprint_id, secret, round_)
         except sprints.SecretRefused:
@@ -9548,8 +9557,12 @@ class ConsoleService(ActionPermit):
             raise sprints.Refused(unknown)
 
     def _checked_ask(self, sprint_id: str, secret: str, round_: dict,
-                     files_withheld: bool = False) -> tuple[sprints.SprintState, dict]:
-        """Every refusal of a round, in order, with nothing written (the caller holds the lock)."""
+                     files_withheld: bool = False, uploading: frozenset[str] = frozenset()
+                     ) -> tuple[sprints.SprintState, dict]:
+        """Every refusal of a round, in order, with nothing written (the caller holds the lock).
+
+        `uploading` names the pictures a dry run is about to upload: they are not yet the sprint's own,
+        so only they skip the ownership check."""
         sprint = self._manager_sprint(sprint_id, secret)
         if sprint.state != sprints.STARTING:
             raise sprints.Refused(sprints.NOT_STARTED)
@@ -9558,16 +9571,19 @@ class ConsoleService(ActionPermit):
         checked = sprints.checked_round(round_, files_withheld=files_withheld)
         for n, question in enumerate(checked["questions"], 1):
             for m, member in enumerate(question.get("pictures", ()), 1):
+                if member["picture"] in uploading:
+                    continue
                 self._own_picture(sprint, member["picture"],
                                   sprints.PICTURE_UNKNOWN.format(n=n, m=m),
                                   sprints.PICTURE_FOREIGN.format(n=n, m=m))
         others = [other for key, other in self._sprints.items() if key != sprint_id]
+        replaced = {}
         for n, question in enumerate(checked["questions"], 1):
             mark = question.get("replaces")
             if mark is None:
                 continue
             try:
-                sprints.withdrawable(sprint, mark["round"], mark["index"], others)
+                replaced[n] = sprints.withdrawable(sprint, mark["round"], mark["index"], others)
             except sprints.Refused as error:
                 raise sprints.Refused(sprints.REPLACES_REFUSED.format(
                     n=n, round=mark["round"], index=mark["index"], reason=str(error))) from None
@@ -9578,12 +9594,18 @@ class ConsoleService(ActionPermit):
                         and (open_.round_id, open_.index) != (own.get("round"), own.get("index"))):
                     raise sprints.Refused(sprints.REPEATS_OPEN.format(
                         n=n, round=open_.round_id, index=open_.index))
+        for n, old in replaced.items():
+            if sprints.unchanged(checked["questions"][n - 1], old):
+                raise sprints.Refused(sprints.REPLACES_UNCHANGED.format(
+                    n=n, round=old.round_id, index=old.index))
         return sprint, checked
 
-    def check_round(self, sprint_id: str, secret: str, round_: dict) -> int:
+    def check_round(self, sprint_id: str, secret: str, round_: dict,
+                    uploading: frozenset[str] = frozenset()) -> int:
         """The question count of a round `ask_questions` would take now; nothing is written."""
         with self._ingest:
-            return len(self._checked_ask(sprint_id, secret, round_, True)[1]["questions"])
+            return len(self._checked_ask(
+                sprint_id, secret, round_, True, uploading)[1]["questions"])
 
     def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int]:
         """Append one `questions.asked` event for an approved sprint; the round's id and size."""

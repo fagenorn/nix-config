@@ -417,7 +417,11 @@ in any case, also written "screen shot", a `.png` file or a folder with a `scree
 question's number and ask; a round read back from the log (`limits=False`) and a check with `files_withheld=True`
 (the service's dry run, whose round has its `file` members left out) skip it. After the questions `REPLACES_TWICE`
 names the first question whose `replaces` equals an earlier question's (also with `limits=False`).
-`REPLACES_REFUSED` is the service's refusal of a mark that names no open question of the sprint. `PICTURE_UNKNOWN`
+`REPLACES_REFUSED` is the service's refusal of a mark that names no open question of the sprint, and
+`REPLACES_UNCHANGED` (#2332) its refusal, after `REPEATS_OPEN`, of a replacing question for which
+`unchanged(asked, old)` holds: the checked question equals the open `Question` it names in its question,
+context, blocks, options, recommended, `needs_words`, `need`, the look's issue, pr, head and approve, and
+its pictures' picture, line and pair in order; every other member is left out of the comparison. `PICTURE_UNKNOWN`
 and `PICTURE_FOREIGN` name the service's refusals of a picture it does not hold or another sprint sent. A brief and
 a report check their picture list with the same loop (#1091): `checked_pictures(owner, pictures, *, limits=True)`
 with `owner` `"brief"` or `"report"` takes the same steps in the same order and refuses under `PART_PICTURES_SHAPE`,
@@ -435,8 +439,10 @@ it gave one, `"look"` (`{"issue", "pr", "head", "approve"}`, `approve` stripped)
 (`{"round", "index"}`) only when it gave one and `"need"` (`{"issue"}` plus `credential` and `start` as given) only when it gave one. `replaced(checked)` is the `(round, index)` each question's `replaces`
 names in a checked round, in question order. `round_pictures(checked)` is the unique picture ids of a checked round,
 in question then picture order. `parse_ask_request(body)` reads the manager's `{"sprint_id", "secret", "round"}`
-(exactly those keys, plus an optional `"dry_run"` that must be `true`) and returns `(sprint_id, secret, round,
-dry_run)`, `round` an object whose keys are a subset of `questions, blocker`; `parse_round_answer(body)` reads the
+(exactly those keys, plus an optional `"dry_run"` that must be `true` and, only beside it, an optional
+`"uploading"`, a list of unique strings that fully match `PICTURE_ID`) and returns `(sprint_id, secret, round,
+dry_run, uploading)`, `uploading` a frozenset, empty unless given, `round` an object whose keys are a subset of
+`questions, blocker`; `parse_round_answer(body)` reads the
 page's body, one or both of `choice` and `text`, and returns `(project_id, sprint_id, round_id, index, choice,
 text)` with an absent one None; `parse_look_retry(body)` reads the page's retry of a look card's approval, exactly
 `{"project_id", "sprint_id", "round": <int >= 1>, "question": <int >= 0>}`, and returns `(project_id, sprint_id,
@@ -967,6 +973,8 @@ OWNER_ONLY_SHAPE = "question {n}'s owner_only must be true when given"
 CONSEQUENTIAL_SHAPE = "question {n}'s consequential must be true when given"
 WORDS_NEEDED = "say what to change"
 REPEATS_OPEN = "question {n} repeats round {round} question {index}, which is still open: leave it open or re-ask it with replaces"
+REPLACES_UNCHANGED = ("question {n} replaces round {round} question {index} and changes nothing: "
+                      "leave that question open as it is and send only the new questions")
 UNKNOWN_QUESTION = "this question is not known"
 ANSWERED_ALREADY = "this question is already answered"
 QUESTION_FOREIGN = "this question belongs to another sprint"
@@ -1397,12 +1405,13 @@ def parse_report_request(body: bytes) -> tuple[str, str, dict, bool]:
 ROUND_KEYS = ("questions", "blocker")
 
 
-def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool]:
+def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool, frozenset[str]]:
     value = _decoded(body)
     dry_run = isinstance(value, dict) and "dry_run" in value
     if dry_run and value["dry_run"] is not True:
         raise ValueError("dry_run must be true when given")
-    value = _object(body, {"sprint_id", "secret", "round"} | ({"dry_run"} if dry_run else set()),
+    value = _object(body, {"sprint_id", "secret", "round"}
+                    | ({"dry_run"} | ({"uploading"} & set(value)) if dry_run else set()),
                     project=False)
     sprint_id = _sprint_id(value["sprint_id"])
     if not isinstance(value["secret"], str):
@@ -1410,7 +1419,11 @@ def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool]:
     round_ = value["round"]
     if not isinstance(round_, dict) or not set(round_) <= set(ROUND_KEYS):
         raise ValueError(f"round must be an object of {', '.join(ROUND_KEYS)}")
-    return sprint_id, value["secret"], round_, dry_run
+    uploading = value.get("uploading", [])
+    if (not isinstance(uploading, list) or len(set(uploading)) != len(uploading)
+            or not all(isinstance(one, str) and PICTURE_ID.fullmatch(one) for one in uploading)):
+        raise ValueError("uploading must be a list of unique picture ids")
+    return sprint_id, value["secret"], round_, dry_run, frozenset(uploading)
 
 
 def _count(value: object, least: int) -> int:
@@ -1985,6 +1998,25 @@ def checked_round(round_: dict, *, limits: bool = True, files_withheld: bool = F
         if mark is not None and mark in marks[:n - 1]:
             raise Refused(REPLACES_TWICE.format(n=n))
     return {"blocker": blocker, "questions": checked}
+
+
+def unchanged(asked: dict, old: Question) -> bool:
+    """Whether a checked question says what the open question `old` it replaces already says.
+
+    It compares only the members a manager can change on a card: the ask, context, blocks, options,
+    recommendation, `needs_words`, `need`, the look's issue, pr, head and approve, and the pictures'
+    picture, line and pair in order."""
+    look = asked.get("look")
+    return (asked["question"] == old.question and asked.get("context") == old.context
+            and asked["blocks"] == old.blocks and asked["options"] == list(old.options)
+            and asked["recommended"] == old.recommended
+            and asked.get("needs_words", []) == list(old.needs_words)
+            and asked.get("need") == old.need
+            and (look is None) == (old.look is None)
+            and (look is None or look == {"issue": old.look.issue, "pr": old.look.pr,
+                                          "head": old.look.head, "approve": old.look.approve})
+            and [(p["picture"], p["line"], p.get("pair")) for p in asked.get("pictures", ())]
+            == [(p.picture, p.line, p.pair) for p in old.pictures])
 
 
 def replaced(checked: dict) -> list[tuple[int, int]]:

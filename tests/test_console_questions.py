@@ -451,6 +451,34 @@ class QuestionWithdrawTest(QuestionRouteTest):
         sid, r = self.asked(svc)
         secret = self.secret(sid)
         mark = {"round": r, "index": 0}
+        card = lambda: [(i["key"], i["waiting_since"])  # noqa: E731
+                        for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"]
+        waiting = card()
+        unchanged = sprints.REPLACES_UNCHANGED.format(n=1, round=r, index=0).encode() + b"\n"
+
+        def post(round_, **extra):
+            body = json.dumps({"sprint_id": sid, "secret": secret, "round": round_, **extra})
+            return support.post_page(svc.address, ASK, JSON, body.encode())
+
+        for extra in ({}, {"dry_run": True}):
+            with self.subTest(unchanged=extra):
+                got = self.assert_unchanged(
+                    svc, lambda: post({"questions": [{**Q0, "replaces": mark}]}, **extra))
+                self.assertEqual((got[0], got[2]), (409, unchanged))
+        self.assertEqual(card(), waiting)
+        picture = "a" * 64
+        added = {"questions": [{**Q0, "replaces": mark,
+                                "pictures": [{"picture": picture, "line": "the card"}]}]}
+        for name, round_, extra, want in (
+                ("a changed option", {"questions": [{**Q0, "options": ["sqlite", "files", "both"],
+                                                     "replaces": mark}]}, {}, (200, b'{"questions":1}')),
+                ("a picture being uploaded", added, {"uploading": [picture]},
+                 (200, b'{"questions":1}')),
+                ("a picture nobody stored", added, {},
+                 (409, sprints.PICTURE_UNKNOWN.format(n=1, m=1).encode() + b"\n"))):
+            with self.subTest(dry_run=name):
+                got = self.assert_unchanged(svc, lambda: post(round_, dry_run=True, **extra))
+                self.assertEqual((got[0], got[2]), want)
         rows_before = len(support.log_rows(self.store))
         status, _, body = self.ask(svc, sid, secret, {"questions": [
             {**Q0, "context": "now with the pictures", "replaces": mark}]})
@@ -504,7 +532,7 @@ class QuestionWithdrawTest(QuestionRouteTest):
         sid, r = self.asked(svc)
         self.assertEqual(self.reply(svc, self.answer_body(sid, r, 1, choice=0))[0], 204)
         status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [
-            {**Q0, "replaces": {"round": r, "index": 0}}]})
+            {**Q0, "context": "now with a reason", "replaces": {"round": r, "index": 0}}]})
         self.assertEqual(status, 200, body)
         got = self.assert_unchanged(
             svc, lambda: self.reply(svc, self.answer_body(sid, r, 0, choice=0)))
