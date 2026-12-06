@@ -332,6 +332,22 @@ class EventShapeTest(unittest.TestCase):
             with self.subTest(refused=refused), self.assertRaises(LedgerError):
                 validate(dict(refused))
 
+    def test_a_stop_may_carry_repeated_only_as_the_repeat_count(self):
+        stop = EXAMPLES["stop_reached"]
+        self.assertEqual(engine_ledger.validate_event({**stop, "repeated": 3}), {**stop, "repeated": 3})
+        for refused in (True, "3", 2, 4, None, 3.0):
+            with self.subTest(refused=refused), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**stop, "repeated": refused})
+        with self.assertRaises(LedgerError):
+            engine_ledger.validate_event({**EXAMPLES["outcome_graded"], "repeated": 3})
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            engine_ledger.append_event(run, {**stop, "repeated": 3})
+            (replayed,) = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "stop_reached"]
+            self.assertEqual(replayed["repeated"], 3)
+            with self.assertRaises(LedgerError):
+                engine_ledger.append_event(run, {**stop, "repeated": "3"})
+
     def test_optional_members_round_trip_and_are_checked(self):
         validate = engine_ledger.validate_event
         stored, continued = EXAMPLES["result_stored"], EXAMPLES["run_continued"]

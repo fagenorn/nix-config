@@ -15,7 +15,9 @@ import subprocess
 import tempfile
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Sequence
 from unittest import mock
 
 from agent_tools.delivery import (engine_graders, engine_housekeeping, engine_ledger, engine_rounds, engine_runs,
@@ -612,7 +614,104 @@ class VisibleRoundsTest(unittest.TestCase):
         self.assertEqual(engine_graders.visible_rounds(kept, 2), [{"round": 1, "findings": [F1]}])
 
 
-TRACKER = {"number": 101,"repository_url": "https://api.github.com/repos/example/engine", "state": "open",
+def write_family(runs_root: Path, entries: Sequence[Sequence[tuple[str, dict]]]) -> list[Path]:
+    """A root `deliver` run with one `call` event per entry and one child `direct` run per entry, under `runs_root`.
+
+    Each entry is the `(step, result)` pairs its child run stores in order, each as the next visit of its step.
+    Returns the child run directories; the caller patches `engine_ledger.runs_root` to `runs_root`."""
+    procedures = runs_root.parent / "family-procedures"
+    procedures.mkdir(parents=True, exist_ok=True)
+    for name in ("deliver", "direct"):
+        (procedures / f"{name}.json").write_text(json.dumps({"format": 1, "inputs": ["issue"], "stops": {},
+                                                             "steps": []}), encoding="utf-8")
+
+    def create(procedure: str, token: str, parent: str | None = None) -> Path:
+        return engine_ledger.create_run(
+            project="example/engine", issue=2292, procedure=procedure, procedures_dir=procedures,
+            platform_revision="source", host="test", inputs={"issue": 2292},
+            now=datetime(2026, 12, 5, tzinfo=timezone.utc), token=token, root=runs_root, parent=parent)
+
+    root = create("deliver", "r000")
+    children = []
+    for number, results in enumerate(entries):
+        child = create("direct", f"c{number:03d}", root.name)
+        visits: dict[str, int] = {}
+        for step_id, result in results:
+            visits[step_id] = visits.get(step_id, 0) + 1
+            engine_ledger.store_result(child, step=step_id, visit=visits[step_id], result=result, at=AT,
+                                       wall_seconds=0, turns=0, tokens=dict(engine_shell.NO_TOKENS), spend_usd=0)
+        engine_ledger.append_event(root, {"event": "call", "at": AT, "step": "direct-lane", "visit": 1,
+                                          "child": child.name, "index": number, "items": len(entries)})
+        children.append(child)
+    return children
+
+
+def proof(**texts: str) -> dict:
+    """A `prove` result whose rows are the named tests, each with the given text digest."""
+    return {"tests": [{"name": name, "passed": True, "seconds": 0, "text": text} for name, text in texts.items()]}
+
+
+def answer(*documents: object) -> dict:
+    return {"status": "done", "notes": "n", "tests": [], "documents": list(documents)}
+
+
+class DocumentsFamilyTest(unittest.TestCase):
+    """The `documents` input carries every entry's documentation, each stamped with its test's text."""
+
+    def documents(self, *entries: Sequence[tuple[str, dict]]) -> list[dict]:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        runs_root = Path(directory.name) / "runs"
+        children = write_family(runs_root, entries)
+        with mock.patch.object(engine_ledger, "runs_root", return_value=runs_root):
+            return engine_rounds.run_inputs(children[-1], {"inputs": ["documents"]}, {})["documents"]
+
+    def test_documents_of_every_entry_are_carried_and_a_later_one_wins(self):
+        carried = self.documents(
+            [(engine_rounds.PROVE_STEP, proof(A="a", B="b")),
+             (engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "one"}, {"test": "B", "behaviour": "two"}))],
+            [(engine_rounds.PROVE_STEP, proof(B="b2")),
+             (engine_rounds.ANSWER_STEP, answer({"test": "B", "behaviour": "three"}))])
+
+        self.assertEqual(carried, [{"test": "A", "behaviour": "one", "text": "a"},
+                                   {"test": "B", "behaviour": "three", "text": "b2"}])
+
+    def test_an_answer_that_documents_nothing_clears_nothing(self):
+        carried = self.documents(
+            [(engine_rounds.PROVE_STEP, proof(A="a", B="b")),
+             (engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "one"}, {"test": "B", "behaviour": "two"}))],
+            [(engine_rounds.PROVE_STEP, proof(C="c")), (engine_rounds.ANSWER_STEP, answer())])
+
+        self.assertEqual(carried, [{"test": "A", "behaviour": "one", "text": "a"},
+                                   {"test": "B", "behaviour": "two", "text": "b"}])
+
+    def test_a_document_of_a_row_with_no_text_is_not_carried_to_a_later_entry(self):
+        bare = {"tests": [{"name": "A", "passed": True, "seconds": 0}, {"name": "B", "passed": True, "seconds": 0}]}
+        entries = [[(engine_rounds.PROVE_STEP, bare),
+                    (engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "one"}, {"test": "B", "behaviour": "two"}))],
+                   [(engine_rounds.PROVE_STEP, bare), (engine_rounds.ANSWER_STEP, answer({"test": "B", "behaviour": "three"}))],
+                   [(engine_rounds.PROVE_STEP, bare)]]
+
+        self.assertEqual(self.documents(*entries[:2]), [{"test": "B", "behaviour": "three"}])
+        self.assertEqual(self.documents(*entries), [])
+
+    def test_a_malformed_document_is_dropped_and_the_rest_carried(self):
+        carried = self.documents(
+            [(engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "b"}, {"test": "", "behaviour": "x"},
+                                                {"test": "C", "behaviour": "  "}, "junk"))])
+
+        self.assertEqual(carried, [{"test": "A", "behaviour": "b"}])
+
+    def test_a_document_takes_the_text_of_the_proof_before_its_answer(self):
+        carried = self.documents(
+            [(engine_rounds.PROVE_STEP, proof(A="x")),
+             (engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "one"})),
+             (engine_rounds.PROVE_STEP, proof(A="y"))])
+
+        self.assertEqual(carried, [{"test": "A", "behaviour": "one", "text": "x"}])
+
+
+TRACKER ={"number": 101,"repository_url": "https://api.github.com/repos/example/engine", "state": "open",
            "title": "t", "body": None}
 ZEROS = "0" * 16
 
@@ -717,6 +816,77 @@ class MovedRuleTest(unittest.TestCase):
         self.deliver(project, procedures, None)
         (run,) = project.runs()
         self.assertFalse(engine_runs.moved(run, engine_housekeeping.IssueReading("closed", "1" * 16)))
+
+
+def named_stop(stop: str, *findings: str) -> dict:
+    return {"event": "stop_reached", "at": AT, "step": "direct-lane", "stop": stop, "need": "owner-decision",
+            **({"named": [{"finding": f, "restates": "earlier"} for f in findings]} if findings else {})}
+
+
+CONTINUED = {"event": "run_continued", "at": AT, "step": "direct-lane"}
+
+
+class RepeatedStopTest(unittest.TestCase):
+    """A third same stop in a row that names nothing new is repeated, and only an answer continues it."""
+
+    def test_a_third_same_stop_naming_nothing_new_is_repeated(self):
+        ledger = [named_stop("prove-unresolved"), CONTINUED, named_stop("prove-unresolved"), CONTINUED]
+        self.assertTrue(engine_rounds.repeated_stop(ledger, "prove-unresolved", "owner-decision", [], "direct-lane"))
+        named = [{"finding": "a.py::A.test_a", "restates": "earlier"}]
+        both = [named_stop("prove-unresolved", "a.py::A.test_a", "b.py::B.test_b"), CONTINUED,
+                named_stop("prove-unresolved", "a.py::A.test_a"), CONTINUED]
+        self.assertTrue(engine_rounds.repeated_stop(both, "prove-unresolved", "owner-decision", named, "direct-lane"))
+        self.assertEqual(engine_rounds.repeated_sentence("prove-unresolved"),
+                         " This is the third build entry in a row to reach the stop prove-unresolved naming nothing "
+                         "new: raise one card for the owner; the run continues only with the owner's answer (--answer).")
+
+    def test_a_stop_naming_a_new_finding_or_another_stop_between_is_not_repeated(self):
+        same = [named_stop("prove-unresolved", "x"), CONTINUED, named_stop("prove-unresolved", "x"), CONTINUED]
+        new = [{"finding": "y", "restates": "earlier"}]
+        updated = [named_stop("prove-unresolved"), CONTINUED, named_stop("engine-updated"), CONTINUED,
+                   named_stop("prove-unresolved"), CONTINUED]
+        cases = {
+            "a new finding": (same, "owner-decision", new, False),
+            "another stop between": ([named_stop("prove-unresolved"), CONTINUED, named_stop("test-passes"), CONTINUED],
+                                     "owner-decision", [], False),
+            "a new finding in the second entry, repeated in the third": (
+                [named_stop("prove-unresolved", "a"), CONTINUED, named_stop("prove-unresolved", "b"), CONTINUED],
+                "owner-decision", [{"finding": "b", "restates": "earlier"}], False),
+            "earlier stops of another step": (
+                [{**named_stop("prove-unresolved"), "step": "start"}, CONTINUED,
+                 {**named_stop("prove-unresolved"), "step": "start"}, CONTINUED], "owner-decision", [], False),
+            "a need of retry": (same, "retry", [], False),
+            "only one earlier stop": ([named_stop("prove-unresolved"), CONTINUED], "owner-decision", [], False),
+            "no earlier stop": ([], "owner-decision", [], False),
+            "an engine-updated stop between still counts": (updated, "owner-decision", [], True)}
+        for label, (ledger, need, named, expected) in cases.items():
+            with self.subTest(label):
+                self.assertIs(engine_rounds.repeated_stop(ledger, "prove-unresolved", need, named, "direct-lane"), expected)
+
+    def test_a_continue_without_an_answer_of_a_repeated_stop_is_refused(self):
+        stop = {**named_stop("prove-unresolved"), "repeated": engine_ledger.REPEAT_ENTRIES}
+        with tempfile.TemporaryDirectory() as tmp:
+            repeated = self.run_stopped(tmp, "a", stop)
+            plain = self.run_stopped(tmp, "b", named_stop("prove-unresolved"))
+            with self.assertRaises(engine_runs.Refused) as caught:
+                engine_rounds.refuse_repeated([repeated], None, None)
+            self.assertIn("three build entries in a row", str(caught.exception))
+            self.assertIn("--answer", str(caught.exception))
+            engine_rounds.refuse_repeated([repeated], None, "the owner's text")
+            engine_rounds.refuse_repeated([repeated], Path(tmp) / "elsewhere", None)
+            engine_rounds.refuse_repeated([plain], None, None)
+            engine_rounds.refuse_repeated([], None, None)
+
+    def run_stopped(self, tmp: str, token: str, stop: dict) -> Path:
+        procedures = Path(tmp) / "procedures"
+        procedures.mkdir(exist_ok=True)
+        (procedures / "toy.json").write_text(json.dumps({"steps": [], "inputs": [], "stops": {}}), encoding="utf-8")
+        run = engine_ledger.create_run(
+            project="example/project", issue=1511, procedure="toy", procedures_dir=procedures,
+            platform_revision="0" * 40, host="host-a", inputs={}, now=datetime(2026, 11, 28, tzinfo=timezone.utc),
+            token=token * 4, root=Path(tmp))
+        engine_ledger.append_event(run, stop)
+        return run
 
 
 class StopLookTest(unittest.TestCase):

@@ -90,7 +90,8 @@ verified branch (#2176), when its one unmerged in-batch blocker is still running
 blocker, and a child parked at `blocker-unlanded` is run again once its blockers are done. It prints one compact JSON line,
 `{"batch", "rows": [{"detail", "end", "issue", "need", "pr", "run"}, ...]}`, a row for each issue in the order given:
 A row whose child ended at the `sync` stop (a landing conflict) is handled as `engine_batch` says: `--unattended` posts
-one `forge-claim owner-action post --reason conflict` (never a second), otherwise the row carries `owner_ask`.
+one `forge-claim owner-action post --reason conflict` (never a second), otherwise the row carries `owner_ask`. A row that
+ended at a repeated stop (`engine_rounds`) carries `owner_ask` too; `--unattended` posts one `--reason decision` card.
 - exit 0: every row is `done`;
 - exit 3: some row is not `done`;
 - exit 4: another batch process holds the batch's lock.
@@ -105,8 +106,7 @@ again in the table's `start_needs`, only when there is one (`engine_batch` is th
 
 `--answer <file>` continues a run stopped at any stop whose recorded need is `owner-decision` with the owner's binding answer,
 the file's UTF-8 text: the continue records it with the one `run_continued` it appends, and the steps that list `run.answers`
-among their `in` (a plan-refused run's `open-findings` then revise step, a split-slice run's planner, the fix and re-review steps) read it. An answer no step reads is allowed: a continue whose route from the pending step has no step that reads it stops
-at `unread-answer` before any step, and a plain continue then goes on. An unreadable or blank file, an issue with no open run, a run not at such a stop (a run an answered
+among their `in` (a plan-refused run's `open-findings` then revise step, a split-slice run's planner, the fix and re-review steps) read it. An answer no step reads is allowed: a continue whose route has no reader stops at `unread-answer` first, and a plain continue goes on. An unreadable or blank file, an issue with no open run, a run not at such a stop (a run an answered
 continue already left, and a run at a `retry` or `nothing` stop, included) and a call that replaces the open run
 are exit 2 with nothing written (`engine_shell` is the contract).
 

@@ -327,9 +327,8 @@ def _stops(doc: dict, ids: set[str], found: _Findings) -> None:
         _members(stop, ("need", "reenter"), ("pinned", "round", "again"), found, None, f"stop {name!r}")
         if "pinned" in stop and not isinstance(stop["pinned"], bool):
             found.add("invalid_field", f"stop {name!r} pinned must be a bool.")
-        if "again" in stop and not (isinstance(stop["again"], list) and stop["again"]
-                                    and all(_is_text(item) for item in stop["again"])
-                                    and len(set(stop["again"])) == len(stop["again"])):
+        if "again" in stop and not (_distinct_strings(stop["again"]) and stop["again"]
+                                    and all(_is_text(item) for item in stop["again"])):
             found.add("invalid_field", f"stop {name!r} again must be a non-empty list of distinct step ids.")
         if "round" in stop and not (isinstance(stop["round"], str) and PATH_RE.fullmatch(stop["round"])):
             found.add("invalid_field", f"stop {name!r} round must be a <step>.<member> path.")

@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_ledger, engine_process_events, engine_session, engine_strays
+from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 from tests.test_engine_deliver import STANDIN, EngineProject, step
 from tests.test_engine_session import (
     RESULT_NORMAL, agent_step, copy_roles, install_stub, write_procedures,
@@ -51,10 +52,20 @@ def sleeper(test: unittest.TestCase, cwd: Path) -> int:
                 "print(p.pid)\n")
     # the launcher exits at once: the sleeper is left to init, as a stray of an ended tree is (a child of the test
     # process would be under whatever terminal runs the suite, which is a person's side)
-    launched = subprocess.run([sys.executable, "-c", launcher, str(cwd)], capture_output=True, text=True, check=True)
+    launched = subprocess.run([sys.executable, "-c", launcher, str(cwd)], capture_output=True, text=True, check=True,
+                              timeout=PROCESS_WAIT_SECONDS)
     pid = int(launched.stdout)
     test.addCleanup(reap, pid)
     return pid
+
+
+def reap_run(running: subprocess.Popen) -> None:
+    """End a run's process at teardown inside the allowance: a descendant that holds its pipe must not block it."""
+    try:
+        running.communicate(timeout=PROCESS_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        running.kill()
+        running.wait(timeout=PROCESS_WAIT_SECONDS)
 
 
 class WorktreeRunTest(unittest.TestCase):
@@ -80,7 +91,7 @@ class WorktreeRunTest(unittest.TestCase):
         argv, options = project.command("deliver", "2224", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         running = subprocess.Popen(argv, **options)
-        self.addCleanup(running.communicate)
+        self.addCleanup(reap_run, running)
         self.addCleanup(reap_recorded, project)
         self.addCleanup(running.kill)
         until(self, lambda: any(e["event"] == "process_started" and e["step"] == "draft"
@@ -93,9 +104,9 @@ class StrayStatusTest(WorktreeRunTest):
         """A run of an implementer step in a worktree, stopped by request while its session hangs."""
         project, running, _ = self.started_run()
         argv, options = project.command("stop", "2224")
-        stopped = subprocess.run(argv, capture_output=True, timeout=60, **options)
+        stopped = subprocess.run(argv, capture_output=True, timeout=PROCESS_WAIT_SECONDS, **options)
         self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
-        self.assertEqual(running.wait(60), 3)
+        self.assertEqual(running.wait(PROCESS_WAIT_SECONDS), 3)
         (run,) = project.runs()
         return project, run
 
@@ -152,7 +163,7 @@ class SessionEndedFromOutsideTest(WorktreeRunTest):
         self.assertNotEqual(os.getpgid(in_group), leader)  # neither child is in the leader's group
         self.assertNotEqual(os.getsid(in_session), os.getsid(leader))
         os.kill(leader, signal.SIGTERM)  # as the memory floor does: the leader only
-        out, err = running.communicate(timeout=60)
+        out, err = running.communicate(timeout=PROCESS_WAIT_SECONDS)
         self.assertIn("exit -15", err, out + err)
         for pid in (leader, in_group, in_session):
             gone(self, pid)
@@ -169,7 +180,7 @@ class SessionEndedFromOutsideTest(WorktreeRunTest):
         argv, options = project.command("deliver", "2224", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         running = subprocess.Popen(argv, **options)
-        self.addCleanup(running.communicate)
+        self.addCleanup(reap_run, running)
         self.addCleanup(running.kill)
         until(self, lambda: pid_in(project.trap_hold) and len(project.trap_hold.read_text().split()) == 3)
         leader, in_session, in_group = (int(word) for word in project.trap_hold.read_text().split())
@@ -178,7 +189,7 @@ class SessionEndedFromOutsideTest(WorktreeRunTest):
         os.kill(leader, signal.SIGTERM)  # the trap-mode leader ignores the first one
         time.sleep(1)
         os.kill(leader, signal.SIGTERM)
-        out, err = running.communicate(timeout=60)
+        out, err = running.communicate(timeout=PROCESS_WAIT_SECONDS)
         self.assertEqual(running.returncode, 0, out + err)
         for pid in (leader, in_group):
             gone(self, pid)

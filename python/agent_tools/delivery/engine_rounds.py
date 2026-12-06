@@ -28,16 +28,15 @@ to `run.json` or given to a child run:
   from the run's root run (a child run follows its `run.json` `parent` up): the stop it answered (the last
   `stop_reached` before it), the owner's text and the findings that stop named.
 - `root_dir`: the absolute path of the root run's directory (a child run follows its `run.json` `parent` up).
-- `documents` (issue 2139): the `documents` member of the latest stored result of a `prove-answer` step in the root run's
-  family (the root run, then the child runs its `call` events name, in that order; within a run the highest visit),
-  keeping only its objects, or `[]` when no run of the family stored one or that member is not a list. A continued
-  run starts its child runs again, so the family is where an answer outlives the child that stored it. Only the latest
-  answer counts: a later one that documents nothing clears an earlier one.
+- `documents` (ADR-delivery-041): one `{"test", "behaviour"}` per test from the `documents` of every stored
+  `prove-answer` result in the root run's family (the root run, then the child runs its `call` events name; within a run
+  in ledger order), a later document of a test replacing an earlier one, an entry with a blank `test` or `behaviour`
+  dropped, or `[]`. Each carries `text`, the test's row `text` in the latest `prove` result stored before its answer,
+  so `fail-proof` applies it only while that text is unchanged; one with no `text` lives only in its own run.
 - `stopped`: the `stop` of the root run's last `stop_reached` other than `engine-updated`, or `None` when it has none.
   A run is continued only from a stop, so inside a continued run it names the stop the owner continued from. A child run
-  reads the last such stop before the first `call` event of the root run that names it (or its ancestor child), the stop
-  the root was continued from when the child was started: a continue that carries the child (`engine_carry`) leaves the
-  value its decisions were graded with unchanged, so the replay of the child accepts its recorded transitions.
+  reads the last such stop before the first `call` event of the root that names it (or its ancestor), so a carried child
+  (`engine_carry`) replays its recorded transitions on the value they were graded with.
 
 Answer. `engine deliver --answer` continues a run whose last event is a `stop_reached` whose recorded `need` is
 `owner-decision`, and `refuse_answer` refuses every other case under the creation lock (`Refused`, nothing written):
@@ -50,16 +49,12 @@ Standing answer. The answer of the root run's last answered `run_continued` stan
 `standing_answer` derives it from the root ledger on each launch and never caches it, and `answer_section` is the
 paragraph `engine_shell` appends to the brief of every agent step the run, or a child run of it, launches while it stands.
 When the root run reaches its next `stop_reached` or `run_done` and no step of it, or of a child run its `call` events named,
-entered with `answered` (a command that lists `run.answers` in its `in` records it too; a carried child counts only its
-events after the first `seen` of its `carry`), `record_unread` appends `answer_unread {stop, at}` just before it (so the
-stop stays the last event) and `engine_shell` ends the result line's detail with `unread_sentence`.
-
-Unread route. A root run whose standing answer no step has read (`unread_standing`: a killed engine's retry counts) checks,
-before its first step, and again before an `each` call whose items are empty, whether the route from its pending step has
-a reader (`route_reads`): an `agent` step or one that lists `run.answers` in its `in`, over `on` targets (an automatic
-round stop re-enters its `reenter` step) and into called procedures (a pending `each` call over no item launches none).
-With none the run enters no step and stops at the engine's own stop `unread-answer` (need
-`owner-decision`), after `record_unread` named the answered stop; a plain continue from it walks the route.
+entered with `answered` (a command listing `run.answers` in its `in` records it too; a carried child counts only the events
+after the first `seen` of its `carry`), `record_unread` appends `answer_unread {stop, at}` just before it (so the stop
+stays the last event) and `engine_shell` ends the result line's detail with `unread_sentence`. A run whose answer no step
+has read (`unread_standing`) checks, before its first step and before an `each` call over no item, that the route from
+its pending step has a reader (`route_reads`); with none it stops at the engine's stop `unread-answer` (need
+`owner-decision`) after `record_unread`, and a plain continue walks on.
 
 A procedure that declares no ledger input replays on its `run.json` inputs alone.
 
@@ -72,7 +67,13 @@ round repeats), so the `verify` stop names a repeated failure once, in its `stop
 
 Look (issue 2169). A stop reached from a command step whose stored result holds `look`, or through a `call` step
 whose last child stop carries one, records it as `stop_reached.look` (`stop_look`); a stop with none records no
-member, and a request-made stop never carries one."""
+member, and a request-made stop never carries one.
+
+Repeated stop (ADR-delivery-041). The root run's `stop_reached` for a build entry (a `call` step that runs one of the
+`BUILD_PROCEDURES`) is marked `repeated` (`repeated_stop`) when its need is `owner-decision`, the two `stop_reached`
+events before it (not `engine-updated` ones) are at the same stop of the same step, and none of the findings it or the
+second names is new. It keeps its stop name and need, carries `repeated` (`engine_ledger.REPEAT_ENTRIES`) in its event
+and result line and ends its detail with `repeated_sentence`; `refuse_repeated` refuses a continue without `--answer`."""
 
 from __future__ import annotations
 
@@ -85,6 +86,8 @@ from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE
 
 LEDGER_INPUTS = ("answers", "documents", "root_dir", "rounds", "stopped")
 ANSWER_STEP = "prove-answer"
+PROVE_STEP = "prove"
+BUILD_PROCEDURES = ("direct", "outline-build")
 ENGINE_UPDATED = "engine-updated"
 
 
@@ -123,20 +126,36 @@ def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:
 
 
 def _documents(run_dir: Path) -> list[dict]:
-    """The objects of the `documents` member of the latest result of a `prove-answer` step in the family of `run_dir`'s root."""
-    root = _root_run(run_dir)
+    """The documents of the family of `run_dir`'s root (module docstring); one without a `text` outlives only `run_dir`."""
+    root = _lineage(run_dir)[-1]
     ledger = engine_ledger.replay(root / "events.jsonl")
     family = [root] + [engine_ledger.runs_root() / event["child"] for event in ledger if event["event"] == "call"]
-    latest: tuple[Path, str] | None = None
+    documents: dict[str, dict] = {}
     for directory in family:
-        stored = [event for event in engine_ledger.replay(directory / "events.jsonl")
-                  if event["event"] == "result_stored" and event["step"] == ANSWER_STEP]
-        if stored:
-            latest = (directory, max(stored, key=lambda event: event["visit"])["result"])
-    if latest is None:
-        return []
-    held = engine_runs.load(latest[0] / latest[1]).get("documents")
-    return [one for one in held if isinstance(one, dict)] if isinstance(held, list) else []
+        proof: Path | None = None
+        for event in engine_ledger.replay(directory / "events.jsonl"):
+            step = event["step"] if event["event"] == "result_stored" else None
+            if step == PROVE_STEP:
+                proof = directory / event["result"]
+            elif step == ANSWER_STEP:
+                held = engine_runs.load(directory / event["result"]).get("documents")
+                rows = _proof_texts(proof)
+                for one in held if isinstance(held, list) else []:
+                    if not (isinstance(one, dict) and all(isinstance(one.get(key), str) and one[key].strip()
+                                                          for key in ("test", "behaviour"))):
+                        continue
+                    if one["test"] in rows or directory.name == run_dir.name:
+                        documents[one["test"]] = {**one, **({"text": rows[one["test"]]} if one["test"] in rows else {})}
+                    else:
+                        documents.pop(one["test"], None)
+    return list(documents.values())
+
+
+def _proof_texts(proof: Path | None) -> dict[str, str]:
+    """The `text` of each row of the stored `prove` result at `proof` that carries a non-empty one."""
+    rows = engine_runs.load(proof).get("tests") if proof is not None else None
+    return {row["name"]: row["text"] for row in rows if isinstance(row, dict) and isinstance(row.get("name"), str)
+            and isinstance(row.get("text"), str) and row["text"]} if isinstance(rows, list) else {}
 
 
 def _stopped(ledger: Sequence[Mapping]) -> str | None:
@@ -158,27 +177,18 @@ def _lineage(run_dir: Path) -> list[Path]:
     return found
 
 
-def _root_run(run_dir: Path) -> Path:
-    """The root run of `run_dir`: the run itself, or the run its `parent` members lead up to."""
-    return _lineage(run_dir)[-1]
-
-
 def _root_ledger(run_dir: Path) -> list[dict]:
     """The events of the root run of `run_dir`."""
-    return engine_ledger.replay(_root_run(run_dir) / "events.jsonl")
+    return engine_ledger.replay(_lineage(run_dir)[-1] / "events.jsonl")
 
 
 def _stopped_for(run_dir: Path) -> str | None:
-    """`stopped` for `run_dir`: the root run's own last stop; for a child run, the one the root run was continued from when
-    the call that started the child (the first `call` event of the root naming it, or of the root's child it descends
-    from) was recorded, so a carried child (`engine_carry`) replays its decisions on the value they were graded with."""
+    """`stopped` for `run_dir`: the root's own last stop; for a child, the root's last stop before the `call` that started it."""
     lineage = _lineage(run_dir)
     ledger = engine_ledger.replay(lineage[-1] / "events.jsonl")
-    if len(lineage) > 1:
-        started = next((i for i, event in enumerate(ledger)
-                        if event["event"] == "call" and event["child"] == lineage[-2].name), len(ledger))
-        ledger = ledger[:started]
-    return _stopped(ledger)
+    names = [one.name for one in lineage[-2:-1]]  # the root's own child on the way down; none for the root itself
+    started = next((i for i, e in enumerate(ledger) if e["event"] == "call" and e["child"] in names), len(ledger))
+    return _stopped(ledger[:started])
 
 
 def _answers(ledger: Sequence[Mapping]) -> list[dict]:
@@ -230,8 +240,7 @@ def with_standing(run_dir: Path, template: str, prompt: str) -> tuple[str, bool]
 
 
 def _answered_since(ledger: Sequence[Mapping], seen: set[str], before: Mapping[str, int]) -> bool:
-    """Whether a `process_started` of `ledger` carries `answered`, or one of the runs its `call` events name has one,
-    past the `before` events of a carried child."""
+    """Whether `ledger`, or a run its `call` events name (past the `before` events of a carried child), has `answered`."""
     for event in ledger:
         if event["event"] == "process_started" and event.get("answered"):
             return True
@@ -244,8 +253,7 @@ def _answered_since(ledger: Sequence[Mapping], seen: set[str], before: Mapping[s
 
 
 def unread_standing(run_dir: Path) -> dict | None:
-    """`standing_answer` of the root run `run_dir` plus `since`, its answered `run_continued`'s index, while no step has
-    read it, whatever continues (a killed engine's retry) came since; else None."""
+    """`standing_answer` of root run `run_dir` plus `since`, its `run_continued`'s index, while no step has read it."""
     standing = None if engine_ledger.read_run(run_dir).get(engine_ledger.PARENT_MEMBER) else standing_answer(run_dir)
     if standing is None:
         return None
@@ -275,17 +283,11 @@ def unread_sentence(stop: str | None) -> str:
     return f" Your instruction at the stop {stop} was not read by any step." if stop else ""
 
 
-def _reads(step: Mapping) -> bool:
-    return step["kind"] == "agent" or "run.answers" in step.get("in", ())
-
-
 def route_reads(procedures_dir: Path, procedure: Mapping, start: str, no_items: bool = False) -> bool:
     """Whether a step reachable from step `start` of `procedure` reads an answer: an `agent` step, or one that lists
-    `run.answers` in its `in`. The route follows `on` targets that are steps (a stop and `done` end it, but a stop that
-    declares a `round` goes on at its `reenter` step; a group's members are reached with the group) and enters a `call`
-    step's procedure, read from `procedures_dir`, at its first step and at each step its stops name in `again`. A
-    `(procedure, step)` pair is walked once. With `no_items`, the call `start` launches no child and takes only its
-    `done` target."""
+    `run.answers` in its `in`. The route follows `on` targets that are steps (a stop ends it, but a `round` stop goes on
+    at its `reenter` step) and enters a `call` step's procedure, read from `procedures_dir`, at its first step and at
+    each step its stops name in `again`. With `no_items`, the call `start` launches no child and takes only `done`."""
     seen: set[tuple[str | None, str]] = set()
     pending: list[tuple[str | None, Mapping, str]] = [(None, procedure, start)]
     while pending:
@@ -295,7 +297,8 @@ def route_reads(procedures_dir: Path, procedure: Mapping, start: str, no_items: 
         seen.add((name, step_id))
         steps = {item["id"]: item for item in document["steps"]}
         step = steps[step_id]
-        if _reads(step) or any(_reads(steps[member["step"]]) for member in step.get("members", ())):
+        group = [step, *(steps[member["step"]] for member in step.get("members", ()))]
+        if any(one["kind"] == "agent" or "run.answers" in one.get("in", ()) for one in group):
             return True
         empty = no_items and name is None and step_id == start  # a call over no item ends `done`, with no child run
         targets = [step["on"].get("done")] if empty else step.get("on", {}).values()
@@ -329,6 +332,30 @@ def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
                                   f"{run_dir.name} is not")
 
 
+def repeated_stop(ledger: Sequence[Mapping], stop: str, need: str, named: Sequence[Mapping], step: str) -> bool:
+    """Whether the stop `stop` of the build call step `step` (the caller checks) about to be recorded on the root run with
+    ledger `ledger` is a repeated one: the module docstring's rule, with `named` the findings it names."""
+    stops = [e for e in ledger if e["event"] == "stop_reached" and e["stop"] != ENGINE_UPDATED][-2:]
+    if need != "owner-decision" or len(stops) < 2 or any(e["stop"] != stop or e["step"] != step for e in stops):
+        return False
+    known = {one["finding"] for one in stops[0].get("named", [])}
+    return all(one["finding"] in known for one in [*stops[1].get("named", []), *named])
+
+
+def repeated_sentence(stop: str) -> str:
+    """The sentence a repeated stop's detail ends with."""
+    return (f" This is the third build entry in a row to reach the stop {stop} naming nothing new: raise one card "
+            "for the owner; the run continues only with the owner's answer (--answer).")
+
+
+def refuse_repeated(open_runs: Sequence[Path], replaced: Path | None, answer: str | None) -> None:
+    """Raise `Refused` when a continue without `answer` would continue the open run, not replaced, that stopped repeated."""
+    last = engine_ledger.last_decisive(engine_ledger.replay(open_runs[0] / "events.jsonl")) if open_runs else None
+    if answer is None and replaced is None and last is not None and "repeated" in last:  # only a stop_reached carries it
+        raise engine_runs.Refused(f"{open_runs[0].name} stopped at {last['stop']} three build entries in a row naming "
+                                  "nothing new: continue it only with the owner's answer (--answer)")
+
+
 def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
     """`recorded` (the `run.json` inputs) plus each ledger input the procedure declares."""
     inputs = dict(recorded)
@@ -339,7 +366,7 @@ def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
                   "answers": lambda: _answers(_root_ledger(Path(run_dir))),
                   "documents": lambda: _documents(Path(run_dir)),
                   "stopped": lambda: _stopped_for(Path(run_dir)),
-                  "root_dir": lambda: str(_root_run(Path(run_dir)).resolve())}
+                  "root_dir": lambda: str(_lineage(Path(run_dir))[-1].resolve())}
         inputs.update({name: values[name]() for name in declared})
     return inputs
 

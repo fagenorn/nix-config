@@ -42,14 +42,14 @@ grader named restated findings (a re-review finding that restates an earlier one
 `{finding, restates, file, summary}`, and a stop reached through a call carries those of its child runs' stops.
 `stop_reached` may also carry `look` (issue 2169), the pictures or the reason a look stop shows: `{head, pictures}` (a
 non-empty list of `{kind, path}`) or `{head, reason}`, `head` a 40-hex commit id; the fold puts it on `RunState.stop`.
+It may carry `repeated` too, the integer `REPEAT_ENTRIES`, when the stop is the third build entry in a row to reach the
+same owner-decision stop naming nothing new (`engine_rounds.repeated_stop`); no other value is accepted.
 `review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself
 (`engine_rounds`). `run_continued` names the `step` a continued run re-enters and, when it rewinds, the `visit` it rewinds
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
 non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`), and `carry`
-`{step, child, seen}` when the continue carries the call step's stopped child run (`engine_carry`); `stop_reached` carries
-`head`, the commit id of the worktree the stop's last `again` step ran in, when its stop declares `again`
-(`engine_carry.stop_head`). `process_started` of
-an agent step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`)
+`{step, child, seen}` when it carries the stopped child run (`engine_carry`); `stop_reached` carries `head`, the commit of
+the worktree the stop's last `again` step ran in (`engine_carry.stop_head`). `process_started` of an agent step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`)
 reached the brief it delivered; that of a step that names a worktree carries `cwd`, the worktree's real path (append-only:
 a run recorded without it has no worktree to scan for strays, `engine_strays`). `answer_unread` (`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is
 appended just before the root run's next `stop_reached` or `run_done`. `process_stopped` (`engine_shell`) records that the
@@ -165,7 +165,7 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
     "process_started": frozenset(("answered", "cwd")),
-    "stop_reached": frozenset(("named", "look", "head")),
+    "stop_reached": frozenset(("named", "look", "head", "repeated")),
     "run_continued": frozenset(("step", "visit", "answer", "carry")),
 }
 # Members `append_event` requires beyond what a reader requires, so a ledger
@@ -173,6 +173,7 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
 APPEND_REQUIRED: Mapping[str, frozenset[str]] = {
     "run_continued": frozenset(("step",)),
 }
+REPEAT_ENTRIES = 3  # the build entries in a row at one stop that make it repeated (`stop_reached.repeated`)
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 LOOK_HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -506,6 +507,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "look":
         if not _is_look(value):
             raise LedgerError("look must be {head, pictures} or {head, reason}")
+    elif key == "repeated":
+        if not _is_int(value) or value != REPEAT_ENTRIES:
+            raise LedgerError("repeated is the repeat count")
     elif key == "cause":
         if value not in STOP_CAUSES:
             raise LedgerError("cause is not a stop cause")
@@ -516,10 +520,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
         if not isinstance(value, str) or not value:
             raise LedgerError("answer must be a non-empty string")
     elif key == "carry":
-        if not (isinstance(value, dict) and set(value) == {"step", "child", "seen"}
-                and isinstance(value["step"], str) and NAME_RE.fullmatch(value["step"])
-                and isinstance(value["child"], str) and RUN_ID_RE.fullmatch(value["child"])
-                and type(value["seen"]) is int and value["seen"] >= 0):
+        if not (isinstance(value, dict) and set(value) == {"step", "child", "seen"} and type(value["seen"]) is int
+                and value["seen"] >= 0 and all(isinstance(value[k], str) and rx.fullmatch(value[k])
+                                               for k, rx in (("step", NAME_RE), ("child", RUN_ID_RE)))):
             raise LedgerError("carry must be {step, child, seen}: a step id, a run id and an event count")
     elif key == "cwd":
         if not isinstance(value, str) or not os.path.isabs(value):
