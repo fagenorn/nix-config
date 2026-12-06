@@ -139,6 +139,8 @@ def planted_replay(tmp: str, case: dict, *options: str) -> tuple[int, str]:
 
 class ClaimsParityTest(unittest.TestCase):
     def test_forge_claim_verbs_replay_same_on_python(self):
+        """Unchanged assertions, kept as a regression guard. Its replay now selects only the forge-claim cases,
+        because owner-actions has no Python default after this change; forge-claim parity holds before and after."""
         self.assertTrue((CORPUS / "forge-claim.json").is_file(), "the recorded corpus is missing")
         self.assertTrue(HARNESS.is_file(), "the replay harness is missing")
         code, out = full_replay()
@@ -150,6 +152,8 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual([line for line in lines[:-1] if line.endswith(": same")], lines[:-1])
         self.assertEqual(len(lines) - 1, count)
+        recorded = json.loads((CORPUS / "forge-claim.json").read_text(encoding="utf-8"))["cases"]
+        self.assertEqual([line[: -len(": same")] for line in lines[:-1]], [case["name"] for case in recorded])
         for verb in VERBS:
             self.assertTrue(any(line.startswith(f"{verb}/") for line in lines), f"no {verb} case in {out}")
 
@@ -164,6 +168,15 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertTrue(forge, out)
         self.assertEqual([line for line in forge if line.endswith(": differs (stdout)")], forge)
         self.assertEqual(len(lines) - 1, count)
+
+    def test_an_implementation_prefix_that_names_no_executable_is_a_usage_error(self):
+        for option in ("", "   ", "''", '""', "'unclosed"):
+            for flag in ("--forge-claim", "--owner-actions", "--previous-owner-actions"):
+                with self.subTest(flag=flag, option=option):
+                    code, out, err = replay_with_stderr(flag, option)
+                    self.assertEqual((code, out), (2, ""), err)
+                    self.assertIn(f"{flag} ", err)
+                    self.assertNotIn("Traceback", err)
 
     def test_only_accepts_several_prefixes(self):
         module = harness()
@@ -181,6 +194,9 @@ class ClaimsParityTest(unittest.TestCase):
                          ["acquire/one: same", "acquire/two: same", "usage/one: same", "parity: 3 cases, 0 differ"])
 
     def test_a_replay_reads_the_corpus_once(self):
+        """Structure guard for this change's refactor of the replay harness (case selection moved into
+        select_cases). Main's harness already read the corpus once, so it passes before and after; it keeps the
+        refactor from reading it twice."""
         module = harness()
         module.run_case = lambda case, prefix, previous=None: case["result"]
         reads = []

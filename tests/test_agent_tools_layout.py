@@ -412,6 +412,8 @@ class LayoutRuleTest(unittest.TestCase):
 
 class LayoutTest(unittest.TestCase):
     def test_no_module_outside_claims_imports_a_claims_command(self):
+        """Unchanged rule, kept as a regression guard. Its list drops agent_tools.claims.owner_actions only because
+        this change deletes that module; no module outside claims imports forge_claim before or after."""
         commands = ("agent_tools.claims.forge_claim",)
         reaching = []
         for source in sorted(PACKAGE.rglob("*.py")):

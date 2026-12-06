@@ -497,6 +497,10 @@ class DocsTreeTest(unittest.TestCase):
             self.assertIn(cells[1].split()[0], projects, cells[0])
             self.assertTrue(cells[2].strip(), cells[0])
         writers = {cells[0]: cells[2] for cells in rows}
+        owners = {cells[0]: cells[1] for cells in rows}
+        self.assertEqual(
+            owners["Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json`"],
+            "Claims · `OwnerActionsCache`")
         self.assertIn("jq", writers["Claude profile `.claude.json`, created by `claude-account add`"])
         self.assertEqual(writers["Claude trust files, updated after creation"], "Python")
         self.assertEqual(writers["Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json`"], ".NET")

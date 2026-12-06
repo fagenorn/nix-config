@@ -997,7 +997,13 @@ CASES = forge_cases() + land_cases() + owner_action_cases() + owner_actions_case
 
 
 def prefix_of(option: str | None, command: str) -> list[str] | None:
-    return shlex.split(option) if option else SOURCE_ENTRY.get(command)
+    """The argv prefix `option` names, split once; `ValueError` for malformed quoting or an empty executable."""
+    if not option:
+        return SOURCE_ENTRY.get(command)
+    words = shlex.split(option)
+    if not words or not words[0]:
+        raise ValueError("names no command")
+    return words
 
 
 def main() -> int:
@@ -1010,13 +1016,14 @@ def main() -> int:
     parser.add_argument("--previous-owner-actions", help="the argv prefix of the owner-actions that runs a case's "
                         "`then` step, one string")
     args = parser.parse_args()
-    for flag, option in (("--forge-claim", args.forge_claim), ("--owner-actions", args.owner_actions),
-                         ("--previous-owner-actions", args.previous_owner_actions)):
-        if option is not None and not shlex.split(option):
-            parser.error(f"{flag} names no command")
-    prefixes = {"forge-claim": prefix_of(args.forge_claim, "forge-claim"),
-                "owner-actions": prefix_of(args.owner_actions, "owner-actions"),
-                "previous-owner-actions": prefix_of(args.previous_owner_actions, "owner-actions")}
+    prefixes = {}
+    for key, flag, option in (("forge-claim", "--forge-claim", args.forge_claim),
+                              ("owner-actions", "--owner-actions", args.owner_actions),
+                              ("previous-owner-actions", "--previous-owner-actions", args.previous_owner_actions)):
+        try:
+            prefixes[key] = prefix_of(option, key.removeprefix("previous-"))
+        except ValueError as error:
+            parser.error(f"{flag} {error}")
     if args.record:
         absent = missing_options(CASES, prefixes)
         if absent:
