@@ -4167,7 +4167,7 @@ function heldLine(item) {
 function detailFold(item) {
   const fold = el("details", "item-detail");
   fold.dataset.key = "detail:" + itemId(item);
-  fold.appendChild(el("summary", "detail-open btn-quiet", "Detail"));
+  fold.appendChild(el("summary", "detail-open btn-quiet", "Where to answer"));
   fold.appendChild(answerLink(item));
   return fold;
 }
@@ -5196,7 +5196,7 @@ function typedArea(cls, label, placeholder) {
 function noteBox(item, state, box) {
   const review = item.kind === "owner-review";
   const area = typedArea("note-text field-area", "Note", review ? "What is not right yet" : "Write a note");
-  const send = actionButton("ans-note btn-quiet", review ? "Not yet" : "Send note", () => {
+  const send = actionButton("ans-note btn-quiet", review ? "Send what is not right" : "Send note", () => {
     const text = area.value;
     if (text.trim() === "") return;
     if (startCheck(item, state, "note", { note: text })) redraw();

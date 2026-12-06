@@ -4092,7 +4092,7 @@ class PageCardTest(unittest.TestCase):
                 self.assertEqual(full(primaries[0]), label)
                 self.assertEqual([c for c in primaries[0]["children"] if c["tag"] == "kbd"], [])
 
-    def test_the_lead_card_holds_its_held_work_under_the_options_and_its_link_under_detail(self) -> None:
+    def test_the_lead_card_holds_its_held_work_under_the_options_and_its_link_under_where_to_answer(self) -> None:
         lead = item("A", held_work=3, holds_text='holds back "Importer" and 2 other tasks', headline="Which host?",
                     questions=ANSWERABLE["questions"])
         (snap,) = render([START, {"frame": frame([lead])}, {"snapshot": True}])
@@ -4110,7 +4110,7 @@ class PageCardTest(unittest.TestCase):
         self.assertEqual(fold["key"], "detail:owner/p00#A")
         self.assertIn(id(link), {id(n) for n in nodes(fold)})
         (summary,) = [c for c in fold["children"] if c["tag"] == "summary"]
-        self.assertEqual(full(summary), "Detail")
+        self.assertEqual(full(summary), "Where to answer")
         self.assertNotIn("Answer on the tracker", visible_text(card))
 
     def test_a_card_without_a_page_answer_makes_its_tracker_link_primary(self) -> None:
@@ -5145,7 +5145,7 @@ class PageSprintControlsTest(unittest.TestCase):
         self.assertEqual(words, [["Show the report", "End the sprint"],
                                  ["Show the goal", "End the sprint"]])
         summaries = {full(n) for n in nodes(snap["projects"]) if n["tag"] == "summary"}
-        self.assertEqual(summaries & {"Detail", "More"}, set())
+        self.assertEqual(summaries & {"Detail", "More", "Where to answer"}, set())
 
     def test_the_report_fold_holds_the_managers_status_line(self) -> None:
         reported_now = {**REPORTED, "now_text": "building 1 of 2: Importer resumes"}
@@ -9689,7 +9689,7 @@ def review_item(key: str, **fields) -> dict:
 
 
 class PageReviewTest(unittest.TestCase):
-    def test_a_review_card_offers_approve_and_not_yet_and_shows_its_pictures(self) -> None:
+    def test_a_review_card_offers_approve_and_send_what_is_not_right_and_shows_its_pictures(self) -> None:
         first, second = render([
             START, {"frame": frame([review_item("A"), check_item("B", "manual-check")])},
             {"snapshot": True}, {"click": "ans-passed"}, {"clock": 5000}, {"snapshot": True},
@@ -9698,13 +9698,17 @@ class PageReviewTest(unittest.TestCase):
         (approve,) = with_class(lead, "ans-passed")
         (not_yet,) = with_class(lead, "ans-note")
         self.assertEqual(full(approve), "Approve")
-        self.assertEqual(full(not_yet), "Not yet")
+        self.assertEqual(full(not_yet), "Send what is not right")
+        self.assertNotIn("Not yet", [full(n) for n in nodes(lead) if n["tag"] == "button"])
+        folds = [full(n) for n in nodes(first["inbox"]) if n["tag"] == "summary"]
+        self.assertIn("Where to answer", folds)
+        self.assertNotIn("Detail", folds)
         self.assertEqual(field(first, "note-text")["placeholder"], "What is not right yet")
         self.assertEqual(with_class(lead, "confirm-text"), [])
         self.assertEqual(len(with_class(lead, "pic-thumb")), 2)
         self.assertIn("The card looks right at 1440 and 480 px", full(lead))
         for cls, texts in (("ans-passed", ["Approve", "Passed"]), ("ans-failed", ["Failed"]),
-                           ("ans-note", ["Not yet", "Send note"])):
+                           ("ans-note", ["Send what is not right", "Send note"])):
             self.assertEqual([full(n) for n in with_class(first["inbox"], cls)], texts, cls)
         (post,) = checks(second)
         self.assertEqual(posted(post), {"project_id": "owner/p00", "key": "A",
@@ -9740,7 +9744,7 @@ class PageReviewTest(unittest.TestCase):
                                              "ans-note": "Send note"})
         self.assertEqual(field(snap, "note-text")["placeholder"], "Write a note")
 
-    def test_not_yet_sends_the_note_and_keeps_the_card(self) -> None:
+    def test_send_what_is_not_right_sends_the_note_and_keeps_the_card(self) -> None:
         (snap,) = render([
             START, {"frame": frame([review_item("A")])},
             {"type": {"class": "note-text", "text": "The 480 px card cuts the text."}},
@@ -9751,7 +9755,7 @@ class PageReviewTest(unittest.TestCase):
                                         "version": "v1-A", "note": "The 480 px card cuts the text."})
         self.assertIn("Note sent.", full(snap["inbox"]))
         (not_yet,) = with_class(snap["inbox"], "ans-note")
-        self.assertEqual(full(not_yet), "Not yet")
+        self.assertEqual(full(not_yet), "Send what is not right")
 
 
 def captioned(lines: list) -> dict:
