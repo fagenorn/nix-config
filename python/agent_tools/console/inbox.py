@@ -229,6 +229,10 @@ naming open sprint with the largest `stated_seq`, holds no `steps` message for t
 sprint, and the sprint folds it as a `MESSAGE_STEPS` message the owner's sprint block never shows. A request
 an earlier sprint holds, one stopped or ended or superseded by a handoff, never stands in for the current one's.
 
+A stale-check prompt (`addresses_nobody`: its reason is in `STALE_REASONS`) addresses nobody: `withhold` never
+shows it, answered or not, and adds no row for it. A stale-check prompt posted before this change raises no card
+and no digest moment, and `view.derive_view` drops one a restart restores from the event log.
+
 Activity: `local_activity(root)` is the newest modification time among `FETCH_HEAD`, `logs/HEAD`
 and `index` of the checkout's common git dir and of each linked worktree's git dir (a linked
 worktree's `FETCH_HEAD` is its own), or None when nothing is found or `root` is no checkout; it
@@ -263,6 +267,7 @@ HELD_LABEL = "needs-verification"
 REVIEW_REASON = "held-review"
 REVIEW_KIND = "owner-review"
 REVIEW_ANSWERS = ("passed", "note")
+STALE_REASONS = (verify_owner.STALE,)
 HELD_PARTS = ("why", "steps", "pass", "blocks")
 REASON_WORDS = {"senses": "it needs your own eyes or ears.", "hands": "it needs your hands on the device.",
                 "credentials": "it needs your own sign-in.", "money": "it spends your money.",
@@ -1310,6 +1315,11 @@ def _named(state: sprints.SprintState) -> set:
     return set() if report is None else {issue for issue, _ in report.issues} | set(report.inbox)
 
 
+def addresses_nobody(item: Mapping) -> bool:
+    """Whether the item is a prompt no owner is asked to answer: a stale-check prompt (`STALE_REASONS`)."""
+    return item.get("reason") in STALE_REASONS
+
+
 def withhold(project_id: str, items: list[dict],
              states: Iterable[sprints.SprintState]) -> tuple[list[dict], list[dict]]:
     """`(shown_items, rows)`: the items still raising a card, and the `sprint.messaged` payloads to write."""
@@ -1317,6 +1327,8 @@ def withhold(project_id: str, items: list[dict],
     open_sprints = [state for state in own if state.stopped_at is None and sprints.ended_at(state) is None]
     shown, rows, asked = [], [], set()
     for item in items:
+        if addresses_nobody(item):
+            continue
         naming = [state for state in open_sprints if item.get("issue") in _named(state)]
         if item.get("steps_missing") is not True or item.get("answered") or not naming:
             shown.append(item)

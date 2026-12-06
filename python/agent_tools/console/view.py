@@ -117,7 +117,8 @@ null when `derive_view` is given none.
 The headline is "1 card needs you" or "<n> cards need you", `inbox_items` being the length of `inbox.open` (a waiting brief is one,
 and so is each open question of the registration's plan, and each retry, apply, confirm,
 failure or trust card, see below, and each open permission card, and each held sprint card (`held_sprint`);
-a run stopped with a need and a sprint whose manager cannot hear the console count nothing, #2303, ADR-console-111. A manager's
+a run stopped with a need and a sprint whose manager cannot hear the console count nothing, #2303, ADR-console-111;
+a stale-check prompt (`inbox.addresses_nobody`), restored from the log or past, is dropped before any reader and counts nowhere, #2276. A manager's
 waiting state alone (a session waiting for an answer or a permission) counts nothing, #1424: only an open permission card does), else
 `ALL_OUT_HEADLINE` when every profile is out of usage, else `STALE_HEADLINE` when a registered
 project's tracker cannot be read, else `DEAF_HEADLINE` ("A sprint's manager cannot hear the console", `DEAF_HEADLINE_MANY` for several,
@@ -2635,6 +2636,9 @@ def derive_view(
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
+    # A stale-check prompt addresses nobody (`inbox.addresses_nobody`): a restored or past one reaches no reader below.
+    records = {k: r for k, r in (records or {}).items() if not inbox.addresses_nobody(r.item)}
+    past_records = {k: r for k, r in (past_records or {}).items() if not inbox.addresses_nobody(r.item)}
     signin_runs = {profile: dict(run) for profile, run in (signin_runs or {}).items()}
     capacity = EMPTY if capacity is None else capacity
     running = Counter(s.profile for s in sessions if s.state != ENDED)

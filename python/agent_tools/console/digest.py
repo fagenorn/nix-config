@@ -96,7 +96,8 @@ moments. Transitions:
   session that then goes says it once);
 - `inbox_appeared`: `inbox.seen` with `answered` false and no mapping `wait`, or `inbox.changed` to an
   unanswered item with no mapping `wait` from a known record whose item had a mapping `wait` (a check
-  that was waiting turned due; #1129). An `inbox.seen` of an item with a mapping `wait` says nothing;
+  that was waiting turned due; #1129). An `inbox.seen` of an item with a mapping `wait` says nothing, and so does
+  a stale-check prompt (`inbox.addresses_nobody`), posted before #2276 or not; a sprint report moment never counts one;
 - `inbox_answered`: `inbox.seen` with `answered` true, or `inbox.changed` from a
   known unanswered record to `answered` true. Anything else about the inbox says
   nothing.
@@ -189,7 +190,7 @@ from agent_tools.console.sessions import (
 from agent_tools.console.sprints import (
     BALL_TEXT, MANAGER_SESSION_NAME, SprintState, actor_of, goal_title, merge_refused,
     sprint_states, sprint_title)
-from agent_tools.console.inbox import is_not_ready
+from agent_tools.console.inbox import addresses_nobody, is_not_ready
 from agent_tools.console.view import (
     INBOX_CHANGED, INBOX_SEEN, InboxRecord, inbox_records, is_waiting, item_headline, repo_name,
     sprint_ball, sprint_state, sprint_waiting)
@@ -283,7 +284,7 @@ def _inbox_fields(payload: object) -> tuple[str, int, str] | None:
 
 def _inbox_moment(event: Event, before: InboxRecord | None) -> tuple[str, str] | None:
     fields = _inbox_fields(event.payload)
-    if fields is None:
+    if fields is None or addresses_nobody(event.payload):
         return None
     project_id = fields[0]
     headline = item_headline(event.payload)[0]
@@ -415,7 +416,7 @@ def _report_moment(event: Event, before: Mapping[str, SprintState],
         return None
     open_items = [r for r in records.values()
                   if r.item.get("project_id") == new.project_id and not r.item.get("answered")
-                  and not is_waiting(r.item) and not is_not_ready(r.item)]
+                  and not is_waiting(r.item) and not is_not_ready(r.item) and not addresses_nobody(r.item)]
     waiting = sprint_waiting(new, open_items)
     was = _shown_words(old, sprint_waiting(old, open_items))
     now = _shown_words(new, waiting)
