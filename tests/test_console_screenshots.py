@@ -48,7 +48,8 @@ DESK_READINGS: dict[str, tuple[str, str, str]] = {
 def fixture_paths(fixture):
     paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled")
              for value in ([getattr(fixture, field.name)] if field.name != "projects"
-                           else list(fixture.projects))]
+                           else list(fixture.projects))
+             if getattr(fixture, field.name) is not None]  # engine_runs is None outside the lanes state
     return paths
 
 

@@ -719,6 +719,10 @@ class ServiceLineTest(unittest.TestCase):
         self.assertIs(scoped["engine_lines"], False)
         self.assertIs(guest.scoped({"states": []}, frozenset({"acme/app"}))["engine_lines"], False)
 
+    def test_a_guest_scope_takes_the_owners_past_records_and_drops_them(self):
+        scoped = guest.scoped({"states": [], "past_records": {("acme/app", "k", "t"): object()}}, frozenset({"acme/app"}))
+        self.assertIsNone(scoped["past_records"])
+
     def test_without_a_runs_root_no_engine_run_is_read(self):
         home = self.root / "home"
         self.make_run(home / ".agents/state/engine/runs", self.holder())
