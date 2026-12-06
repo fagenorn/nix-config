@@ -13,9 +13,12 @@ this enforcer. `RecordHistoryTest` judges the record enforcers of
 `agent_tools.delivery.record_lint` against real git worlds.
 """
 
+import contextlib
 import gzip
 import os
 import random
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -517,19 +520,19 @@ class NeverRiseTest(unittest.TestCase):
             first = git(root, "rev-parse", "HEAD").strip()
             git(root, "checkout", "-q", "other")
             git(root, "reset", "-q", "--hard", "main")
-            real_run = subprocess.run
+            real_git = never_rise._git
             moves = []
 
-            def run_then_move_head(command, *args, **kwargs):
-                done = real_run(command, *args, **kwargs)
-                if not moves and "rev-parse" in command and any(
-                        str(arg).startswith("HEAD") for arg in command):
-                    moves.append(real_run(
+            def git_then_move_head(root_, args, timeout, stdin=None):
+                done = real_git(root_, args, timeout, stdin)
+                if not moves and "rev-parse" in args and any(
+                        str(arg).startswith("HEAD") for arg in args):
+                    moves.append(subprocess.run(
                         ["git", "-C", str(root), "checkout", "-q", "other"],
                         env=fixture_env(), capture_output=True, check=True))
                 return done
             git(root, "checkout", "-q", "feature")
-            with mock.patch.object(never_rise.subprocess, "run", run_then_move_head):
+            with mock.patch.object(never_rise, "_git", git_then_move_head):
                 pair = never_rise.revisions(root, "main", 60)
             self.assertEqual(len(moves), 1)
             self.assertEqual(pair, (fork, first))
@@ -671,7 +674,85 @@ def finish_within(seconds, call):
     return finished, outcome.get("result"), elapsed
 
 
+def stub_git(directory, cat_file_body):
+    """A `git` in `directory/bin` that runs `cat_file_body` for `cat-file` and the real git
+    for every other command; returns the bin directory."""
+    real = shutil.which("git")
+    bin_dir = Path(directory) / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "git"
+    script.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        f"*' cat-file '*)\n{cat_file_body}\n;;\n"
+        f'*) exec "{real}" "$@" ;;\n'
+        "esac\n")
+    script.chmod(0o755)
+    return bin_dir
+
+
+def holder_command(pid_file):
+    """Shell text that starts, in the background, a process of its own session that keeps
+    stdout open for a minute and records its pid in `pid_file`."""
+    return (
+        f"\"{sys.executable}\" -c 'import os, sys, time; os.setsid(); "
+        f"open(sys.argv[1], \"w\").write(str(os.getpid())); time.sleep(60)' "
+        f"\"{pid_file}\" &")
+
+
 class BlobReadBoundTest(unittest.TestCase):
+    def read_with(self, cat_file_body, message):
+        """Read a one-file snapshot with `cat_file_body` standing in for `cat-file`, under a
+        2 s git timeout; asserts the read ended and was unread."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = repo(tmp.name)
+        write(root, "a.py", "one\n")
+        commit_all(root)
+        head = git(root, "rev-parse", "HEAD").strip()
+        pid_file = Path(tmp.name) / "holder.pid"
+        self.addCleanup(self.kill_holder, pid_file)
+        bin_dir = stub_git(Path(tmp.name), cat_file_body.format(pid_file=pid_file))
+        path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            finished, snapshot, elapsed = finish_within(
+                10, lambda: never_rise.read_snapshot(root, head, timeout=2))
+        self.assertTrue(finished, message)
+        self.assertLess(elapsed, 10)
+        self.assertIsNone(snapshot)
+        return pid_file
+
+    @staticmethod
+    def kill_holder(pid_file):
+        if pid_file.exists():
+            with contextlib.suppress(ValueError, ProcessLookupError):
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+    def test_a_git_that_never_exits_and_forks_a_pipe_holder_is_unread_at_its_timeout(self):
+        pid_file = self.read_with(
+            'sleep 60 & echo $! > "{pid_file}"; sleep 60',
+            "read_snapshot did not end at its timeout")
+        holder = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(holder, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        self.fail("the forked pipe holder outlived the timeout")
+
+    def test_a_pipe_holder_outside_the_process_group_does_not_hold_the_read(self):
+        self.read_with(
+            holder_command("{pid_file}") + " sleep 60",
+            "read_snapshot waited for a holder outside its process group")
+
+    def test_a_git_that_exits_leaving_only_a_holder_outside_its_group_is_unread_at_its_timeout(
+            self):
+        self.read_with(
+            holder_command("{pid_file}"),
+            "read_snapshot did not end when git left only a holder outside its group")
+
     def test_a_snapshot_of_six_hundred_blobs_is_read_within_ten_seconds(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = repo(tmp)

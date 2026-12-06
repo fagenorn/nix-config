@@ -124,7 +124,12 @@ under `root` (`SELECTION_VARIABLES`), sets `GIT_NO_LAZY_FETCH=1` so a partial
 clone with a missing blob is no verdict instead of a network fetch, passes
 `--no-color` so forced colour changes no path, and runs only `rev-parse`,
 `merge-base`, `ls-tree`, `cat-file` and `diff-tree`. An argument git cannot be
-given (a NUL in a branch name) is a failed read, never an error.
+given (a NUL in a branch name) is a failed read, never an error. Every git child
+runs in a process group of its own that is killed whole when the timeout
+passes, so a child or a grandchild it started cannot hold a read past its bound;
+the read then gives up its pipe without waiting for end of file. Git reads
+`cat-file`'s object ids from a temporary file and its stderr is discarded, so a
+read never fills a pipe in each direction.
 
 A file is text or binary by its committed bytes alone: a NUL among its first
 8,000 bytes makes it binary, as git decides it for `grep -I`, whatever a
@@ -137,8 +142,10 @@ never-rise commands share: it prints `<command>: <reason>` on stderr and returns
 repository's top level, or a revision it cannot resolve or read.
 """
 
+import contextlib
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -315,21 +322,28 @@ def _git(root: Path, args: Sequence[str], timeout: float | None,
     env = {k: v for k, v in os.environ.items() if k not in SELECTION_VARIABLES}
     env["GIT_NO_LAZY_FETCH"] = "1"
     argv = ["git", "-C", str(root), *args]
-    try:
-        if stdin is None:
-            done = subprocess.run(
-                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, timeout=timeout, env=env)
-        else:
-            with tempfile.TemporaryFile() as source:
+    with contextlib.ExitStack() as stack:
+        try:
+            source = subprocess.DEVNULL
+            if stdin is not None:
+                source = stack.enter_context(tempfile.TemporaryFile())
                 source.write(stdin)
                 source.seek(0)
-                done = subprocess.run(
-                    argv, stdin=source, stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL, timeout=timeout, env=env)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
-    return done.stdout if done.returncode == 0 else None
+            child = subprocess.Popen(
+                argv, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env=env, start_new_session=True)
+        except (OSError, ValueError):
+            return None
+        stack.callback(child.stdout.close)
+        try:
+            out, _ = child.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.stdout.close()
+            child.wait()
+            return None
+    return out if child.returncode == 0 else None
 
 
 def _revision(output: bytes | None) -> str | None:
