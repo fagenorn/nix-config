@@ -161,13 +161,34 @@ CLAIMS_PORTS: dict[str, str] = {
 }
 
 
+PORT_ISSUES = frozenset(f"{_ISSUES}/{number}" for number in (1850, 1851))
+
+
 def claims_ledger_findings(paths, ledger: Mapping[str, str]) -> list[str]:
-    """One finding per Claims file the ledger lacks, one per listed file absent from paths."""
-    present = {Path(p).name: p for p in paths if Path(p).parent.as_posix() == CLAIMS_DIR}
+    """One finding per Python Claims file the ledger lacks or leaves without a port issue,
+    one per listed file absent from paths."""
+    present = {Path(p).name: p for p in paths
+               if Path(p).parent.as_posix() == CLAIMS_DIR and p.endswith(".py")}
     return ([f"{path} is not in CLAIMS_PORTS" for name, path in sorted(present.items())
              if name not in ledger]
             + [f"{CLAIMS_DIR}/{name} is in CLAIMS_PORTS but gone" for name in ledger
-               if name not in present])
+               if name not in present]
+            + [f"{CLAIMS_DIR}/{name} has no port issue" for name, issue in ledger.items()
+               if name in present and issue not in PORT_ISSUES])
+
+
+def tracked_files(repo: Path, directory: str) -> list[str]:
+    """The paths git tracks under directory, unquoted (NUL-separated)."""
+    out = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", directory],
+                         check=True, capture_output=True, text=True).stdout
+    return [p for p in out.split("\0") if p]
+
+
+def command_row_values(table: str) -> dict[str, str]:
+    """Each row of the `commands` attrset in lib/agent-tools.nix: command -> value, quotes dropped."""
+    block = re.search(r"^  commands = \{\n(.*?)^  \};", table, re.M | re.S).group(1)
+    rows = re.findall(r'^\s*"([^"]+)"\s*=\s*(?:"([^"]*)"|\'\'(.*?)\'\');', block, re.M)
+    return {name: quoted or indented for name, quoted, indented in rows}
 
 
 def delivery_targets(targets) -> list[str]:
@@ -350,11 +371,33 @@ class SyntheticLayoutTest(unittest.TestCase):
         self.assertEqual(self.violations(BASE), [])
 
     def test_an_unlisted_claims_module_is_named(self):
-        paths = [f"{CLAIMS_DIR}/{name}" for name in CLAIMS_PORTS] + [f"{CLAIMS_DIR}/widget.py"]
-        ledger = {**CLAIMS_PORTS, "ghost.py": CLAIMS_PORTS["issue_body.py"]}
+        issue = f"{_ISSUES}/1850"
+        ledger = {"known.py": issue, "kept.py": issue, "unassigned.py": "", "ghost.py": issue}
+        paths = [f"{CLAIMS_DIR}/{name}" for name in ("known.py", "kept.py", "unassigned.py")]
+        paths += [f"{CLAIMS_DIR}/widget.py", f"{CLAIMS_DIR}/README.md",
+                  f"{CLAIMS_DIR}/data/other.py"]
         self.assertEqual(claims_ledger_findings(paths, ledger),
                          [f"{CLAIMS_DIR}/widget.py is not in CLAIMS_PORTS",
-                          f"{CLAIMS_DIR}/ghost.py is in CLAIMS_PORTS but gone"])
+                          f"{CLAIMS_DIR}/ghost.py is in CLAIMS_PORTS but gone",
+                          f"{CLAIMS_DIR}/unassigned.py has no port issue"])
+
+    def test_a_non_ascii_tracked_path_is_listed_unquoted(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, True)
+        (repo / CLAIMS_DIR).mkdir(parents=True)
+        (repo / CLAIMS_DIR / "caf\u00e9.py").write_text("")
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        self.assertEqual(tracked_files(repo, CLAIMS_DIR), [f"{CLAIMS_DIR}/caf\u00e9.py"])
+
+    def test_a_claims_command_row_is_found_in_either_nix_spelling(self):
+        table = ('  # "claims.comment" is not a row\n  commands = {\n'
+                 '    "console" = "console.console";\n'
+                 "    \"forge-markers\" = \'\'claims.forge_markers\'\';\n"
+                 '    "forge-claim" = "dotnet";\n  };\n')
+        self.assertEqual(command_row_values(table),
+                         {"console": "console.console", "forge-markers": "claims.forge_markers",
+                          "forge-claim": "dotnet"})
 
     def test_a_planted_cross_area_import_is_refused(self):
         files = {**BASE, "beta/d.py": "from agent_tools.alpha import b\n"}
@@ -465,11 +508,11 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(sorted(set(reaching)), [])
 
     def test_every_claims_module_is_pinned_to_its_port(self):
-        tracked = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "ls-files", CLAIMS_DIR],
-            check=True, capture_output=True, text=True).stdout.split()
-        self.assertEqual(claims_ledger_findings(tracked, CLAIMS_PORTS), [])
-        self.assertNotIn('"claims.', (REPO_ROOT / "lib/agent-tools.nix").read_text())
+        self.assertEqual(claims_ledger_findings(tracked_files(REPO_ROOT, CLAIMS_DIR),
+                                                CLAIMS_PORTS), [])
+        rows = command_row_values((REPO_ROOT / "lib/agent-tools.nix").read_text())
+        self.assertGreater(len(rows), 10)
+        self.assertEqual([name for name, value in rows.items() if value.startswith("claims.")], [])
 
 
 class LightLaneRetirementTest(unittest.TestCase):
