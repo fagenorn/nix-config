@@ -2,16 +2,21 @@
 
 A member named `tests/test_*_on_dotnet.py` runs against the executable that
 `AGENT_TOOLS_DOTNET` names. This module pins the local half in the justfile: each recipe that
-starts the suite runner (the suite, `test-files`, `test-touched`) sets the variable from the
-`./result` that `just build` saved unless the environment already has it, leaves it unset when
-there is no saved build, and stops when the lookup fails; the on-dotnet recipe runs those members.
-The recipes run for real through `just`, with `nix`, `nix-store` and the runner stubbed.
+starts the suite runner (the suite, `test-files`) sets the variable from the `./result` that
+`just build` saved unless the environment already has it, leaves it unset when there is no saved
+build, and stops when the lookup fails; the on-dotnet recipe runs those members. `test-touched`
+reads no `./result`: it gives the on-dotnet members it selects a fresh build's executable
+(`TouchedRecipeTest`). The recipes run for real through `just`, with `nix`, `nix-store` and the
+runner stubbed.
 """
 
+import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -46,6 +51,7 @@ JUSTFILE = Path(__file__).resolve().parents[1] / "justfile"
 JUST = shutil.which("just")
 
 SAVED_BUILD_RECIPE = "agent-tools-dotnet-path"
+BUILD_RECIPE = "agent-tools-dotnet-build"
 ON_DOTNET_RECIPE = "agent-workflow-tests-on-dotnet"
 SAVED_PACKAGE = "/nix/store/0abc-agent-tools-dotnet-1.2"
 SAVED_EXECUTABLE = f"{SAVED_PACKAGE}/bin/agent-tools"
@@ -53,9 +59,20 @@ SAVED_EXECUTABLE = f"{SAVED_PACKAGE}/bin/agent-tools"
 RECIPES = {
     "agent-workflow-tests": [],
     "test-files": ["tests/test_a.py"],
-    "test-touched": [],
 }
 UNSET = "<unset>"
+# The one query the commands step may send nix: every row of the command table's .NET list, newline-joined.
+QUERY = ("eval --raw .#packages.x86_64-linux.agent-platform.dotnetCommands "
+         '--apply rows: builtins.concatStringsSep "\\n" rows')
+
+
+def dotnet_rows():
+    """The commands lib/agent-tools.nix maps to "dotnet", read from its command table."""
+    table = (Path(__file__).resolve().parents[1] / "lib" / "agent-tools.nix").read_text(encoding="utf-8")
+    rows = re.findall(r'^\s*"([a-z0-9-]+)"\s*=\s*"dotnet"\s*;', table, re.MULTILINE)
+    # a row the pattern misses would drop out of every case: count every `"name" = "dotnet"` another way
+    assert len(rows) == len(re.findall(r'"\s*=\s*"dotnet"', table)), f"a dotnet row the pattern misses: {rows}"
+    return rows
 
 
 def stub(path: Path, script: str) -> None:
@@ -64,12 +81,16 @@ def stub(path: Path, script: str) -> None:
 
 
 class LocalRunner(unittest.TestCase):
-    def run_recipe(self, recipe, arguments, *, requisites=None, env=None, store_status=0, runner_status=0, members=()):
+    def run_recipe(self, recipe, arguments, *, requisites=None, env=None, store_status=0, runner_status=0, members=(),
+                   dotnet_build_status=0, platform_build_status=0):
         """Run `recipe` through just in a scratch directory whose name has a space; return the completed
-        process and what the stubbed runner saw (`tools`, `dotnet`, `argv`), or None when it never ran.
+        process and what the stubbed runner saw (`tools`, `dotnet`, `member_env`, `argv`, `slot`: which
+        verify-slot ran it), or None when it never ran.
         `requisites` creates `./result` and is what the stubbed `nix-store` lists for it, before it exits
         with `store_status`; the stubbed runner exits with `runner_status`; `members` are files created
-        in the directory."""
+        in the directory; a `nix` call naming agent-tools-dotnet exits with `dotnet_build_status` when
+        it is non-zero, after an error line on stderr. The platform package contains the .NET package
+        (lib/agent-tools.nix), so a `nix` call building it also fails then, and with `platform_build_status`."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / "a checkout"
             work.mkdir()
@@ -78,21 +99,24 @@ class LocalRunner(unittest.TestCase):
                 (work / member).parent.mkdir(parents=True, exist_ok=True)
                 (work / member).write_text("", encoding="utf-8")
             (work / "out" / "bin").mkdir(parents=True)
-            stub(work / "bin" / "nix", f"echo {work}/out\n")
-            stub(work / "out" / "bin" / "verify-slot", 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n')
+            stub(work / "bin" / "nix",
+                 f'case "$*" in *agent-tools-dotnet*) if [ {dotnet_build_status} -ne 0 ]; then '
+                 f'echo "error: cannot build agent-tools-dotnet" >&2; exit {dotnet_build_status}; fi;;\n'
+                 f'*"#agent-platform") if [ {platform_build_status or dotnet_build_status} -ne 0 ]; then '
+                 f'echo "error: cannot build agent-platform" >&2; exit 1; fi;; esac\n'
+                 f"echo {work}/out\n")
+            stub(work / "out" / "bin" / "verify-slot",
+                 f'echo platform > "{work}/slot"\nwhile [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n')
             stub(work / "bin" / "nix-store", f'cat "{work}/requisites.txt"\nexit {store_status}\n')
             # The saved build is looked up in the justfile's own directory, so the recipe runs from a copy there.
             shutil.copy(JUSTFILE, work / "justfile")
             seen = work / "seen"
-            # `test-touched` hands the lookup to touched_tests (`--env-after-build`), which runs it after its own build and
-            # sets the variable for the runs unless the environment has it (tests/test_touched_tests.py); the stub does the same.
+            # `-m agent_tools.delivery.verify_slot` is the source tree's slot: it runs what follows `--`.
             stub(work / "bin" / "python3",
-                 'for word in "$@"; do case "$word" in AGENT_TOOLS_DOTNET=*) lookup="${word#AGENT_TOOLS_DOTNET=}";; esac; done\n'
-                 'if [ -n "${lookup:-}" ] && [ -z "${AGENT_TOOLS_DOTNET:-}" ]; then\n'
-                 '  AGENT_TOOLS_DOTNET="$(eval "$lookup")" || exit 1\n'
-                 '  if [ -n "$AGENT_TOOLS_DOTNET" ]; then export AGENT_TOOLS_DOTNET; else unset AGENT_TOOLS_DOTNET; fi\n'
-                 'fi\n'
-                 f'printf "tools=%s\\ndotnet=%s\\nargv=%s\\n" "$AGENT_PLATFORM_TOOLS" "${{AGENT_TOOLS_DOTNET-{UNSET}}}" "$*" > "{seen}"\n'
+                 f'if [ "$2" = agent_tools.delivery.verify_slot ]; then echo source > "{work}/slot"; '
+                 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"; fi\n'
+                 f'printf "tools=%s\\ndotnet=%s\\nmember_env=%s\\nargv=%s\\n" "$AGENT_PLATFORM_TOOLS" '
+                 f'"${{AGENT_TOOLS_DOTNET-{UNSET}}}" "${{SUITE_RUNNER_MEMBER_ENV-{UNSET}}}" "$*" > "{seen}"\n'
                  f'exit {runner_status}\n')
             if requisites is not None:
                 (work / "result").write_text("", encoding="utf-8")
@@ -102,6 +126,8 @@ class LocalRunner(unittest.TestCase):
                 cwd=work, capture_output=True, text=True, timeout=120, check=False,
                 env={"PATH": f"{work}/bin:{Path(JUST).parent}:/usr/bin:/bin", "HOME": str(work), **(env or {})})
             ran = dict(line.split("=", 1) for line in seen.read_text().splitlines()) if seen.exists() else None
+            if ran is not None:
+                ran["slot"] = (work / "slot").read_text().strip() if (work / "slot").exists() else "none"
             return done, ran
 
     def test_each_runner_recipe_sets_the_tool_from_the_saved_build(self):
@@ -112,7 +138,6 @@ class LocalRunner(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertEqual(ran["dotnet"], SAVED_EXECUTABLE)
                 self.assertTrue(ran["tools"].endswith("/out/bin"), ran)
-        self.assertIn("--env-after-build", self.run_recipe("test-touched", [], requisites=requisites)[1]["argv"])
 
     def test_a_value_the_environment_already_has_is_kept(self):
         requisites = [SAVED_PACKAGE]
@@ -127,7 +152,7 @@ class LocalRunner(unittest.TestCase):
         # The CI shard's case: no ./result, and the exclusion argument that leaves the .NET members out.
         for recipe, arguments in RECIPES.items():
             with self.subTest(recipe=recipe):
-                done, ran = self.run_recipe(recipe, arguments + (["!tests/test_*_on_dotnet.py"] if recipe != "test-touched" else []))
+                done, ran = self.run_recipe(recipe, arguments + ["!tests/test_*_on_dotnet.py"])
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertEqual(ran["dotnet"], UNSET)
 
@@ -140,6 +165,47 @@ class LocalRunner(unittest.TestCase):
                     self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
                     self.assertIn("expected exactly one agent-tools-dotnet path", done.stderr)
                     self.assertIsNone(ran)
+
+    def test_test_files_hands_the_runner_the_on_dotnet_build_for_those_members_only(self):
+        # The runner, not the recipe, picks the members (a `--changed-since` case included) and scopes the variable.
+        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py::T.test_x", "tests/test_plain.py"])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(ran["dotnet"], UNSET)
+        self.assertRegex(ran["member_env"], r"^tests/test_\*_on_dotnet\.py=AGENT_TOOLS_DOTNET='.*' --justfile '.*' "
+                                            r"agent-tools-dotnet-build$")
+        self.assertTrue(ran["argv"].endswith("tests/test_a_on_dotnet.py::T.test_x tests/test_plain.py"), ran)
+        self.assertEqual(ran["slot"], "platform")
+
+    def test_test_files_with_a_failed_dotnet_build_still_runs_the_other_members(self):
+        # The platform package contains the .NET package, so the failed build also leaves no platform verify-slot.
+        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py", "tests/test_plain.py"],
+                                    dotnet_build_status=1)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("test-files: the .NET build failed, so the platform package did not build", done.stderr)
+        self.assertEqual(ran["slot"], "source")
+        self.assertEqual(ran["argv"], "-m agent_tools.delivery.suite_runner tests/test_a_on_dotnet.py tests/test_plain.py")
+        self.assertEqual(ran["dotnet"], UNSET)
+        self.assertTrue(ran["member_env"].endswith("AGENT_TOOLS_DOTNET=false"), ran)
+
+    def test_test_files_stops_when_the_platform_does_not_build_for_another_reason(self):
+        done, ran = self.run_recipe("test-files", ["tests/test_plain.py"], platform_build_status=1)
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIsNone(ran)
+
+    def test_test_files_keeps_a_given_tool_and_the_saved_build_for_every_member(self):
+        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py", "tests/test_plain.py"],
+                                    env={"AGENT_TOOLS_DOTNET": "/given/agent-tools"})
+        self.assertEqual((done.returncode, ran["dotnet"]), (0, "/given/agent-tools"))
+        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py"], requisites=[SAVED_PACKAGE])
+        self.assertEqual((done.returncode, ran["dotnet"]), (0, SAVED_EXECUTABLE))
+
+    def test_the_build_recipe_prints_the_executable_of_the_built_package(self):
+        done, _ = self.run_recipe(BUILD_RECIPE, [])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(done.stdout.endswith("/out/bin/agent-tools\n"), done.stdout)
+        done, _ = self.run_recipe(BUILD_RECIPE, [], dotnet_build_status=1)
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, "")
 
     def test_a_dotnet_member_is_a_member_of_the_suite_by_its_name(self):
         member = "tests/test_representative_on_dotnet.py"
@@ -189,6 +255,102 @@ class LocalRunner(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("nothing to run", done.stdout)
         self.assertIsNone(ran)
+
+
+class TouchedRecipeTest(unittest.TestCase):
+    """`test-touched` in a fixture repository whose `nix` is a stub that records each build of the .NET package."""
+
+    DELIVERY = JUSTFILE.parent / "python" / "agent_tools" / "delivery"
+    SOURCE = (
+        "import os\n"
+        "import unittest\n\n\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_it(self):\n"
+        "        value = os.environ.get('AGENT_TOOLS_DOTNET', '<unset>')\n"
+        "        open({seen!r}, 'w').write(value)\n"
+        "{check}"
+    )
+
+    def run_touched(self, *, edit=("tests/test_plain.py", "tests/test_fixture_on_dotnet.py"), build_fails=False, env=None):
+        """Return (completed process, what each member saw by stem, number of .NET builds, work directory)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            (work / "seen").mkdir()
+            (work / "tools" / "bin").mkdir(parents=True)
+            (work / "fakebin").mkdir()
+            (work / "justfile").write_text(
+                "agent-workflow-tests *args:\n  runner {{args}} \\\n    'tests/test_*.py'\n", encoding="utf-8")
+            for name in ("step_covers.json", "new_test_judges.json", "online_only.json"):
+                target = work / "python" / "agent_tools" / "delivery" / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(self.DELIVERY / name, target)
+            (work / "tests").mkdir()
+            for stem, check in (("test_plain", ""),
+                                ("test_fixture_on_dotnet", "        self.assertNotEqual(value, '<unset>')\n")):
+                (work / "tests" / f"{stem}.py").write_text(
+                    self.SOURCE.format(seen=str(work / "seen" / f"{stem}.txt"), check=check), encoding="utf-8")
+            failure = 'echo "error: cannot build agent-tools-dotnet" >&2; exit 1; ' if build_fails else ""
+            stub(work / "fakebin" / "nix",
+                 f'case "$*" in *agent-platform.tools*) echo {work}/tools;; '
+                 f'*agent-tools-dotnet*) echo x >> {work}/dotnet-builds.txt; {failure}echo {work}/dotnet-store;; '
+                 '*) exit 2;; esac\n')
+            git_env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+                       "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                       "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+            def git(*args):
+                subprocess.run(["git", "-C", str(work), *args], check=True, capture_output=True, text=True,
+                               env={**os.environ, **git_env})
+
+            git("init", "-q", "-b", "main")
+            git("add", "-A")
+            git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "base")
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+            for path in edit:
+                with open(work / path, "a", encoding="utf-8") as handle:
+                    handle.write("# edited\n")
+            git("add", "-A")
+            git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "edit")
+            path = ":".join([str(work / "fakebin"), str(Path(sys.executable).parent), str(Path(JUST).parent),
+                             str(Path(shutil.which("git")).parent), "/usr/bin", "/bin"])
+            done = subprocess.run(
+                [JUST, "--justfile", str(JUSTFILE), "--working-directory", str(work), "test-touched"],
+                cwd=work, capture_output=True, text=True, timeout=300, check=False,
+                env={"PATH": path, "HOME": str(work), **git_env, **(env or {})})
+            seen = {p.stem: p.read_text(encoding="utf-8") for p in (work / "seen").glob("*.txt")}
+            builds = work / "dotnet-builds.txt"
+            count = len(builds.read_text().splitlines()) if builds.exists() else 0
+            return done, seen, count, work
+
+    def test_an_on_dotnet_member_gets_the_built_tool_and_no_other_member_does(self):
+        done, seen, builds, work = self.run_touched()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(seen["test_fixture_on_dotnet"], f"{work}/dotnet-store/bin/agent-tools")
+        self.assertEqual(seen["test_plain"], UNSET)
+        self.assertEqual(builds, 1)
+
+    def test_a_failed_dotnet_build_skips_the_on_dotnet_members_and_passes(self):
+        done, seen, _, _ = self.run_touched(build_fails=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertRegex(
+            done.stderr,
+            r"test-touched: skipped 1: AGENT_TOOLS_DOTNET is unavailable \(.*agent-tools-dotnet-build exited [1-9][0-9]*\): "
+            r"tests/test_fixture_on_dotnet\.py")
+        self.assertNotIn("test_fixture_on_dotnet", seen)
+        self.assertEqual(seen["test_plain"], UNSET)
+
+    def test_a_tool_the_environment_has_is_kept_and_nothing_is_built(self):
+        done, seen, builds, _ = self.run_touched(build_fails=True, env={"AGENT_TOOLS_DOTNET": "/given/agent-tools"})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(seen["test_fixture_on_dotnet"], "/given/agent-tools")
+        self.assertEqual(builds, 0)
+
+    def test_a_change_touching_no_on_dotnet_member_builds_nothing(self):
+        done, seen, builds, _ = self.run_touched(edit=("tests/test_plain.py",))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(seen["test_plain"], UNSET)
+        self.assertEqual(builds, 0)
+        self.assertNotIn("test_fixture_on_dotnet", seen)
 
 
 DOTNET_CHECK = DOTNET_SHARD_JOB
@@ -267,27 +429,75 @@ class DotnetCheck(unittest.TestCase):
             run,
         )
 
-    def commands_step(self, listing, status):
+    def commands_step(self, listing, status, rows=None, edit=lambda script: script):
         """Run the commands step's script, as the runner's default `bash -e` shell does, against an executable
-        that prints `listing` and exits `status`; return the completed process."""
+        that prints `listing` and exits `status`, and a `nix` that answers the command-table query with `rows`
+        (every `dotnet` row of lib/agent-tools.nix unless given), after `edit` rewrites the script; return the completed
+        process."""
         script = "\n".join(line[10:] for line in owned(step_blocks(DOTNET_CHECK, WORKFLOW)["Print the executable's commands"])[2:])
+        script = edit(script)
+        rows = dotnet_rows() if rows is None else rows
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "agent-tools"
             stub(exe, f"printf '%s\\n' {listing}\nexit {status}\n")
             (Path(tmp) / "scratch").mkdir()
+            (Path(tmp) / "bin").mkdir()
+            # The step reads the table through `nix eval --raw ... dotnetCommands --apply <join>`; the stand-in
+            # prints the rows newline-joined, as that join does, and refuses any other query (a different
+            # attribute or an expression that keeps fewer rows than all of them).
+            query = shlex.quote(QUERY)
+            stub(Path(tmp) / "bin" / "nix",
+                 f'if [ "$*" = {query} ]; then printf \'%s\' ' + shlex.quote("\n".join(rows))
+                 + '; else echo "unexpected nix $*" >&2; exit 2; fi\n')
             return subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True, timeout=60, check=False,
-                                  env={"PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(Path(tmp) / "scratch"),
+                                  env={"PATH": f"{Path(tmp) / 'bin'}:/usr/bin:/bin", "RUNNER_TEMP": str(Path(tmp) / "scratch"),
                                        "AGENT_TOOLS_DOTNET": str(exe)})
 
-    def test_the_commands_step_passes_only_for_an_executable_that_succeeds_and_lists_forge_issue(self):
-        done = self.commands_step("other forge-issue", 0)
-        self.assertEqual((done.returncode, done.stdout), (0, "other\nforge-issue\n"), done.stderr)
-        for label, listing, status in (("fails after listing it", "forge-issue", 1),
-                                       ("does not list it", "other", 0),
-                                       ("fails without listing it", "other", 1)):
+    def test_the_commands_step_passes_only_for_an_executable_that_succeeds_and_lists_every_dotnet_row(self):
+        rows = dotnet_rows()
+        self.assertGreaterEqual(len(rows), 3)
+        listing = " ".join(["other", *rows])
+        done = self.commands_step(listing, 0)
+        self.assertEqual((done.returncode, done.stdout), (0, "\n".join(["other", *rows]) + "\n"), done.stderr)
+        for label, listing, status in (("fails after listing them", " ".join(rows), 1),
+                                       ("lists none", "other", 0),
+                                       ("fails without listing them", "other", 1)):
             with self.subTest(label):
                 done = self.commands_step(listing, status)
                 self.assertNotEqual(done.returncode, 0, done.stdout)
+        for missing in rows:
+            with self.subTest(missing=missing):
+                done = self.commands_step(" ".join(row for row in rows if row != missing), 0)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn(missing, done.stderr)
+                for listed in rows:
+                    if listed != missing:
+                        self.assertNotIn(listed, done.stderr)
+
+    def test_the_commands_step_reads_the_rows_from_the_table_and_lists_none_by_hand(self):
+        rows = dotnet_rows()
+        self.assertEqual({"forge-claim", "forge-issue", "owner-actions"} <= set(rows), True)
+        step = "\n".join(owned(step_blocks(DOTNET_CHECK, WORKFLOW)["Print the executable's commands"]))
+        self.assertIn("agent-platform.dotnetCommands", step)
+        for row in rows:
+            self.assertNotIn(row, step)
+        # a table row added or dropped changes what the step checks: the step follows the query's answer
+        done = self.commands_step("forge-issue", 0, rows=["forge-issue"])
+        self.assertEqual(0, done.returncode, done.stderr)
+        done = self.commands_step("forge-issue", 0, rows=["forge-issue", "new-row"])
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn("new-row", done.stderr)
+
+    def test_the_commands_step_fails_when_its_query_keeps_fewer_rows_than_the_table_has(self):
+        rows = dotnet_rows()
+        done = self.commands_step(" ".join(rows), 0)
+        self.assertEqual(0, done.returncode, done.stderr)
+        done = self.commands_step(
+            " ".join(rows), 0,
+            edit=lambda script: script.replace("builtins.concatStringsSep", "builtins.head").replace(
+                '"\\n" rows', "rows"))
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn("unexpected nix", done.stderr)
 
     def test_the_dotnet_shards_upload_under_their_own_prefix_the_plain_join_does_not_read(self):
         upload = step_blocks(DOTNET_CHECK, WORKFLOW)["Upload shard timing"]
