@@ -26,7 +26,7 @@ reads `<ROOT>` in every recorded argv, stdout and `gh` call.
 The clock: every case's environment carries `CLAIMS_PARITY_CLOCK`, the fake clock's start in seconds
 (`CLOCK_START`). It is the contract an implementation honours: it reads its time from a clock that starts
 there and that `sleep` advances without waiting. `time` is never patched globally, so a `gh` timeout and
-the fake `gh` itself keep real time. A case run that outlasts `REAL_LIMIT` real seconds (far below the land
+the fake `gh` itself keep real time. A case run (its `then` step included, one allowance for both) that outlasts `REAL_LIMIT` real seconds (far below the land
 lock's `POLL`) is killed and printed `<case>: refused (waited on real time)`: replay counts it as
 differing and `--record` refuses to record it.
 
@@ -215,12 +215,12 @@ def _arrange(world: ForgeWorld, arrange: dict) -> None:
                       stdout=response.get("stdout", ""), stderr=response.get("stderr", ""))
 
 
-def _run(command: list[str], stdin: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess:
-    """`command` run to completion, or (past `REAL_LIMIT`) killed with its children: `WaitedOnRealTime`."""
+def _run(command: list[str], stdin: str, env: dict[str, str], cwd: Path, deadline: float) -> subprocess.CompletedProcess:
+    """`command` run to completion, or (past the monotonic `deadline`) killed with its children: `WaitedOnRealTime`."""
     child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, env=env, cwd=cwd, start_new_session=True)
     try:
-        stdout, stderr = child.communicate(stdin, timeout=REAL_LIMIT)
+        stdout, stderr = child.communicate(stdin, timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         os.killpg(child.pid, signal.SIGKILL)
         child.communicate()
@@ -232,6 +232,7 @@ def run_case(case: dict, prefix: list[str], previous: list[str] | None = None) -
     """The result of one case against the implementation `prefix` (and a `then` step against `previous`): exit,
     stdout and the `gh` calls, the `then` step's exit and stdout; `WaitedOnRealTime` when the run outlasts
     `REAL_LIMIT`."""
+    deadline = time.monotonic() + REAL_LIMIT  # one allowance for the case and its `then` step together
     sandbox = _Sandbox()
     try:
         world = ForgeWorld(sandbox)
@@ -249,14 +250,14 @@ def run_case(case: dict, prefix: list[str], previous: list[str] | None = None) -
                "CLAIMS_PARITY_SPAWNED": f"{root}/spawned.jsonl",
                **{key: value.replace(ROOT, root) for key, value in case.get("env", {}).items()}}
         argv = [arg.replace(ROOT, root) for arg in case["argv"]]
-        done = _run([*prefix, *argv], (case.get("stdin") or "").replace(ROOT, root), env, world.checkout)
+        done = _run([*prefix, *argv], (case.get("stdin") or "").replace(ROOT, root), env, world.checkout, deadline)
         then = case.get("then")
         if then:
             if previous is None:
                 raise ValueError(f"{case['name']} has a then step and no previous implementation")
             after = _run([*previous, *[arg.replace(ROOT, root) for arg in then["argv"]]],
                          (then.get("stdin") or "").replace(ROOT, root), env,
-                         Path(then["cwd"].replace(ROOT, root)) if "cwd" in then else world.checkout)
+                         Path(then["cwd"].replace(ROOT, root)) if "cwd" in then else world.checkout, deadline)
         calls = [{"tool": c["tool"], "argv": c["argv"], "stdin": c["stdin"]} for c in world.calls()]
         result = {"exit": done.returncode, "stdout": done.stdout, "gh": calls}
         spawned = world.state.parent / "spawned.jsonl"
@@ -998,7 +999,7 @@ CASES = forge_cases() + land_cases() + owner_action_cases() + owner_actions_case
 
 def prefix_of(option: str | None, command: str) -> list[str] | None:
     """The argv prefix `option` names, split once; `ValueError` for malformed quoting or an empty executable."""
-    if not option:
+    if option is None:
         return SOURCE_ENTRY.get(command)
     words = shlex.split(option)
     if not words or not words[0]:

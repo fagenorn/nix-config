@@ -170,13 +170,39 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertEqual(len(lines) - 1, count)
 
     def test_an_implementation_prefix_that_names_no_executable_is_a_usage_error(self):
-        for option in ("", "   ", "''", '""', "'unclosed"):
+        for option, diagnostic in (("", "names no command"), ("   ", "names no command"), ("''", "names no command"),
+                                   ('""', "names no command"), ("'unclosed", "No closing quotation")):
             for flag in ("--forge-claim", "--owner-actions", "--previous-owner-actions"):
                 with self.subTest(flag=flag, option=option):
-                    code, out, err = replay_with_stderr(flag, option)
+                    # A forge-claim-only selection, so no missing option could end the run before the prefix is read.
+                    code, out, err = replay_with_stderr("--only", "help", flag, option)
                     self.assertEqual((code, out), (2, ""), err)
-                    self.assertIn(f"{flag} ", err)
+                    self.assertEqual(err.splitlines()[-1].split(": error: ", 1)[-1], f"{flag} {diagnostic}")
                     self.assertNotIn("Traceback", err)
+
+    def test_the_real_time_limit_is_one_deadline_for_a_case_and_its_then_step(self):
+        slow = "import time\ntime.sleep(2)\n"  # each step alone is under the limit, the two together are over it
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus = Path(tmp) / "corpus"
+            corpus.mkdir()
+            (corpus / "owner-actions.json").write_text(
+                json.dumps({"command": "owner-actions", "cases": [PLANTED_CASE]}), encoding="utf-8")
+            refresh, then = Path(tmp) / "refresh.py", Path(tmp) / "then.py"
+            refresh.write_text(slow + refresher(), encoding="utf-8")
+            then.write_text(slow + previous(), encoding="utf-8")
+            prefixes = {"owner-actions": [sys.executable, str(refresh)],
+                        "previous-owner-actions": [sys.executable, str(then)]}
+
+            def run_replay(limit):
+                module, out = harness(), io.StringIO()
+                module.REAL_LIMIT = limit
+                with contextlib.redirect_stdout(out):
+                    code = module.replay(module.select_cases(corpus), prefixes)
+                return code, out.getvalue().splitlines()
+
+            self.assertEqual(run_replay(3), (1, ["owner-actions/rollback/planted: refused (waited on real time)",
+                                                 "parity: 1 cases, 1 differ"]))
+            self.assertEqual(run_replay(30), (0, ["owner-actions/rollback/planted: same", "parity: 1 cases, 0 differ"]))
 
     def test_only_accepts_several_prefixes(self):
         module = harness()
