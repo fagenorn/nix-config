@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 
 from agent_tools.delivery import engine_core
-from agent_tools.delivery.rereview_brief import (END, NOTES, PLACEHOLDER_TEXT, START, Unreadable, branch_head,
-                                                 is_placeholder, judge)
+from agent_tools.delivery.rereview_brief import (END, MARK, NOTES, PLACEHOLDER_TEXT, START, UNMARKED, UNMARKED_RANGE,
+                                                 Unreadable, branch_head, is_placeholder, judge)
 from tests import engine_route_walk as walk
 from tests import test_engine_outline_route_steps as outline
 from tests.engine_procedure_copies import PROCEDURES
@@ -143,6 +143,46 @@ class JudgeTest(BriefWorld):
     def test_a_head_the_fix_began_from_that_names_no_commit_is_unreadable(self):
         with self.assertRaises(Unreadable):
             self.judge(self.reviewed, self.reviewed, began="f" * 40)
+
+    def test_a_fix_with_no_recorded_mark_is_filled_from_the_start_head_it_reported(self):
+        first = self.commit("b.txt")
+        second = self.commit("c.txt")
+
+        for began_from in ("", None, "  "):
+            with self.subTest(began_from=began_from):
+                result = judge(str(self.root), BRANCH, began_from, first, second, NOTES_TEXT)
+
+                self.assertEqual(result, {"verdict": "filled", "diff": UNMARKED_RANGE + f"git diff {first}..{second}",
+                                          "start_head": first, "commit": second,
+                                          "detail": UNMARKED_RANGE + f"The fix ran from {first} to {second}, "
+                                                                     f"the live head of {BRANCH}."})
+        marked = self.judge(first, second, began=first)
+        self.assertEqual(marked["diff"], f"git diff {first}..{second}")
+        self.assertFalse(marked["detail"].startswith(UNMARKED_RANGE))
+
+    def test_a_fix_with_no_recorded_mark_that_committed_nothing_is_empty_and_says_what_its_range_leaves_out(self):
+        result = judge(str(self.root), BRANCH, "", self.reviewed, self.reviewed, NOTES_TEXT)
+
+        self.assertEqual(result, {
+            "verdict": "empty", "start_head": self.reviewed, "commit": self.reviewed,
+            "diff": UNMARKED_RANGE + f"no diff: the fix committed nothing, and its start head and its commit are both "
+                                     f"{self.reviewed}, the branch's live head",
+            "detail": UNMARKED_RANGE + f"The fix committed nothing: its start head and its commit are both "
+                                       f"{self.reviewed}, the live head of {BRANCH}."})
+
+    def test_no_mark_and_no_start_head_is_unfillable_naming_the_missing_mark(self):
+        second = self.commit("b.txt")
+
+        result = judge(str(self.root), BRANCH, "", "", second, NOTES_TEXT)
+
+        self.assertEqual(result, {"verdict": "unfillable", "named": [{"finding": MARK, "restates": UNMARKED}],
+                                  "detail": UNFILLABLE + f"{MARK}: {UNMARKED}"})
+
+    def test_no_mark_no_start_no_end_and_placeholder_notes_name_the_mark_the_end_and_the_notes_in_order(self):
+        result = judge(str(self.root), BRANCH, "", "", "", "TBD")
+
+        self.assertEqual(result["verdict"], "unfillable")
+        self.assertEqual([entry["finding"] for entry in result["named"]], [MARK, END, NOTES])
 
     def test_an_end_that_is_not_the_branch_live_head_is_unfillable_even_when_start_equals_end(self):
         c1 = self.commit("b.txt")
@@ -398,6 +438,19 @@ class SubcommandTest(BriefWorld):
 
         code, failed = self.run_it("--worktree-path", str(self.root), "--branch", "missing", command="branch-head")
         self.assertEqual((code, failed["verdict"], failed["error"]), (1, "error", "git_failed"))
+
+    def test_a_blank_began_from_is_filled_from_the_start_head_on_the_command_line_and_through_stdin_args(self):
+        second = self.commit("b.txt")
+        pairs = [["--began-from", ""] if pair[0] == "--began-from" else pair for pair in self.pairs(self.root, second)]
+        argv = [word for pair in pairs for word in pair]
+
+        code, printed = self.run_it(*argv)
+        through_code, through_stdin = self.run_it("--stdin-args", stdin=json.dumps(pairs))
+
+        self.assertEqual((code, through_code), (0, 0))
+        self.assertEqual((printed["verdict"], printed["start_head"], printed["commit"]),
+                         ("filled", self.reviewed, second))
+        self.assertEqual(through_stdin, printed)
 
     def test_the_subcommand_prints_the_verdict_and_reports_an_unreadable_worktree_as_an_error(self):
         second = self.commit("b.txt")

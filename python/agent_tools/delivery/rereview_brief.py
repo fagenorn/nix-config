@@ -6,14 +6,19 @@ commit after the publish push). A worktree that is not a repository, or a branch
 
 `judge(worktree, branch, began_from, start_head, commit, notes)` reads the three values a fix reported (the head it began
 from, the commit it ended at and its notes) against the head the engine recorded before the fix (`began_from`) and the
-worktree's git, and returns one of three results, each a dict with a `verdict`:
+worktree's git, and returns one of three results, each a dict with a `verdict`. A `began_from` that is not a string or is
+blank means no head was recorded (its route's mark step did not run before the fix): the range then starts at the start
+head the fix reported, and the `diff` and `detail` of a `filled` or `empty` result begin with `UNMARKED_RANGE`, which
+says that the range leaves out any commit an earlier attempt made before that start head.
 
 - `filled`: `{verdict, diff: "git diff <S>..<C>", start_head: S, commit: C, detail}`, S and C being the full shas as
   resolved, S different from C.
 - `empty`: `{verdict, diff: "no diff: the fix committed nothing, and its start head and its commit are both <C>, the
   branch's live head", start_head: C, commit: C, detail}`: the deliberate empty fix, S equal to C.
 - `unfillable`: `{verdict, named: [{finding, restates}, ...], detail}` with `detail` "The re-review brief cannot be
-  filled: " then each `<finding>: <restates>` joined by "; ". The causes, named in the order start, end, notes:
+  filled: " then each `<finding>: <restates>` joined by "; ". The causes, named in the order mark or start, end, notes:
+  - no recorded `began_from` and a start that names no commit: the missing head is named (`MARK`, restating
+    `UNMARKED`) in place of a start entry, and the end's comparison with `began_from` is skipped;
   - a start or an end that names no commit: it resolves only when it is a string of 40 lowercase hex digits that
     `git rev-parse --verify --quiet <value>^{commit}` prints back (a short sha or an invented tail never resolves); the
     value is shown cut to its first 80 characters, or as `a blank value` when it is not a non-blank string;
@@ -31,7 +36,7 @@ worktree's git, and returns one of three results, each a dict with a `verdict`:
     and angle-bracket or double-brace templates. Prose that only mentions such a word is not a placeholder.
 
 The judge only reads git: no fetch and no ref change. A worktree that is not a repository, a branch with no
-`refs/heads/<branch>` in it, or a `began_from` that names no commit raises `Unreadable`.
+`refs/heads/<branch>` in it, or a non-blank `began_from` that names no commit raises `Unreadable`.
 """
 
 from __future__ import annotations
@@ -42,10 +47,15 @@ import subprocess
 
 from agent_tools.delivery.engine_session import REPOSITORY_ENV
 
+MARK = "the head the fix began from"
 START = "the diff range's start"
 END = "the diff range's end"
 NOTES = "the implementer notes"
 PLACEHOLDER_TEXT = "blank or placeholder text"
+UNMARKED = ("no recorded head (the route's mark step did not run before this fix, and the fix reported no start head "
+            "that names a commit)")
+UNMARKED_RANGE = ("No head was recorded before the fix (its route's mark step did not run), so the range starts at the "
+                  "start head the fix reported and leaves out any commit an earlier attempt made before it. ")
 
 GIT_SECONDS = 60
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -129,14 +139,17 @@ def judge(worktree: str, branch: str, began_from: object, start_head: object, co
     """The verdict on a brief of `start_head`, `commit` and `notes` for `branch` in `worktree`, the fix having begun
     from `began_from`."""
     live = _live(worktree, branch)
-    began = _resolve(worktree, began_from)
-    if began is None:
+    unmarked = not isinstance(began_from, str) or not began_from.strip()
+    start = _resolve(worktree, start_head)
+    began = start if unmarked else _resolve(worktree, began_from)
+    if began is None and not unmarked:
         raise Unreadable(f"the head the fix began from ({_shown(began_from)}) names no commit in {worktree!r}")
 
-    start = _resolve(worktree, start_head)
     end = _resolve(worktree, commit)
     named: list[dict] = []
-    if start is None:
+    if began is None:
+        named.append({"finding": MARK, "restates": UNMARKED})
+    elif start is None:
         named.append({"finding": START, "restates": f"a revision that names no commit ({_shown(start_head)})"})
     elif start != began and (not _descends(worktree, began, start)
                              or (end is not None and not _descends(worktree, start, end))):
@@ -147,7 +160,7 @@ def judge(worktree: str, branch: str, began_from: object, start_head: object, co
     elif end != live and not _merged_after(worktree, end, live):
         named.append({"finding": END, "restates": f"a commit that is not the branch's live head ({end}; "
                                                   f"{branch} is at {live})"})
-    elif not _descends(worktree, began, end):
+    elif began is not None and not _descends(worktree, began, end):
         named.append({"finding": END, "restates": f"a commit that does not descend from the head the fix began "
                                                   f"from ({end}; it began from {began})"})
     if is_placeholder(notes):
@@ -156,18 +169,20 @@ def judge(worktree: str, branch: str, began_from: object, start_head: object, co
         detail = "The re-review brief cannot be filled: " + "; ".join(
             f"{entry['finding']}: {entry['restates']}" for entry in named)
         return {"verdict": "unfillable", "named": named, "detail": detail}
+    lead = UNMARKED_RANGE if unmarked else ""
     if end != live:
         synced = f"{branch} has since moved to {live} by merges alone"
         if began == end:
             return {"verdict": "empty", "start_head": end, "commit": end,
-                    "diff": f"no diff: the fix committed nothing, and its start head and its commit are both {end}",
-                    "detail": f"The fix committed nothing: its start head and its commit are both {end} ({synced})."}
-        return {"verdict": "filled", "start_head": began, "commit": end, "diff": f"git diff {began}..{end}",
-                "detail": f"The fix ran from {began} to {end} ({synced})."}
+                    "diff": lead + f"no diff: the fix committed nothing, and its start head and its commit are both {end}",
+                    "detail": lead + f"The fix committed nothing: its start head and its commit are both {end} ({synced})."}
+        return {"verdict": "filled", "start_head": began, "commit": end, "diff": lead + f"git diff {began}..{end}",
+                "detail": lead + f"The fix ran from {began} to {end} ({synced})."}
     if began == end:
         return {"verdict": "empty", "start_head": end, "commit": end,
-                "diff": f"no diff: the fix committed nothing, and its start head and its commit are both {end}, "
-                        f"the branch's live head",
-                "detail": f"The fix committed nothing: its start head and its commit are both {end}, the live head of {branch}."}
-    return {"verdict": "filled", "start_head": began, "commit": end, "diff": f"git diff {began}..{end}",
-            "detail": f"The fix ran from {began} to {end}, the live head of {branch}."}
+                "diff": lead + f"no diff: the fix committed nothing, and its start head and its commit are both {end}, "
+                               f"the branch's live head",
+                "detail": lead + f"The fix committed nothing: its start head and its commit are both {end}, "
+                                 f"the live head of {branch}."}
+    return {"verdict": "filled", "start_head": began, "commit": end, "diff": lead + f"git diff {began}..{end}",
+            "detail": lead + f"The fix ran from {began} to {end}, the live head of {branch}."}

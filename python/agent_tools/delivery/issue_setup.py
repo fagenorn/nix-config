@@ -227,8 +227,9 @@ does not hold, is `error` `git_failed`.
 `rereview-brief --worktree-path <p> --branch <b> --began-from <h> --start-head <s> --commit <c> --notes <text>` (all
 six required) prints the verdict of `rereview_brief.judge` on a fix's reported start head, commit and notes against the
 head it began from: `filled`, `empty` or `unfillable`, whose result shapes and causes are that module's contract. A
-worktree that is not a repository, a branch it does not hold, or a `--began-from` that names no commit is `error`
-`git_failed`. It only reads git.
+blank `--began-from` (no head was recorded) is filled from `--start-head`, or is `unfillable` naming the missing head
+when `--start-head` names no commit. A worktree that is not a repository, a branch it does not hold, or a non-blank
+`--began-from` that names no commit is `error` `git_failed`. It only reads git.
 """
 
 from __future__ import annotations
