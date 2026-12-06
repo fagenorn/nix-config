@@ -140,6 +140,17 @@ class SprintTimeTest(unittest.TestCase):
             st.Stretch(st.WORKING_BUILD, START, START + timedelta(hours=6))])
         self.assertEqual(st.sprint_lane([]), [])
 
+    def test_a_childs_run_done_does_not_end_the_task_while_the_root_run_goes_on(self):
+        root = [entered(hm(0), "building")]
+        child = [entered(hm(1), "landing"), ev("run_done", hm(3))]
+        family = root + child
+        self.assertEqual(stretches(st.place_task(family, [], [], True, WINDOW, root)),
+                         [("working-build", "00:00", "01:00"), ("working-checks", "01:00", "08:00")])
+        self.assertEqual(stretches(st.place_task(family, [], [], True, WINDOW, root + [ev("run_done", hm(6))])),
+                         [("working-build", "00:00", "01:00"), ("working-checks", "01:00", "06:00")])
+        self.assertEqual(stretches(st.place_task(family, [], [], True, WINDOW)),
+                         [("working-build", "00:00", "01:00"), ("working-checks", "01:00", "03:00")])
+
     def test_a_pause_still_running_keeps_the_deadline_the_window_clips(self):
         stated = place(([entered(hm(0), "building")], [], [st.Hold(st.PAUSED, hm(6), hm(11))], True))
         self.assertEqual([(s.bucket, s.start.hour, s.end.hour, s.until) for s in stated.stretches],

@@ -4785,6 +4785,7 @@ class ConsoleService(ActionPermit):
         self._engine = None if engine_runs_root is None else engine_runs.EngineRuns(engine_runs_root)
         self._engine_states: tuple = ()
         self._engine_events: Mapping[str, tuple] = {}  # the latest poll's family events by shown run id (engine_runs P14)
+        self._engine_roots: Mapping[str, tuple] = {}  # the same polls' root-run events by shown run id
         self._session_poller: threading.Thread | None = None
         self._tracker = tracker
         self._tracker_seconds = tracker_seconds
@@ -5268,7 +5269,7 @@ class ConsoleService(ActionPermit):
         apply_items = inputs["apply_items"]
         access = self._access
         name = self._tailnet_name
-        view = encode_view(derive_view(**inputs, engine_events=self._engine_events, host=self._host_name, sharing=guest.sharing_entry(
+        view = encode_view(derive_view(**inputs, engine_events=self._engine_events, engine_roots=self._engine_roots, host=self._host_name, sharing=guest.sharing_entry(
             access, name,
             guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
             self._guest_reading, self.guest_socket,
@@ -10465,6 +10466,7 @@ class ConsoleService(ActionPermit):
         with self._ingest:
             self._engine_states = poll.states
             self._engine_events = poll.events
+            self._engine_roots = poll.roots
             appended = self.log.append(engine_runs.ended_changes(poll.states, self._engine_ended, int(self._clock() * 1000)))
             if appended:
                 self._fold(appended)

@@ -763,7 +763,7 @@ and `order` the running sprints' ids by rank owner, lead, moving, paused, in the
 `lane` (#1795) is `{"stretches": [{"bucket", "from", "to", "words", "label", "until"}, ...]}` for a running sprint with a placed minute in the
 last 24 hours, else null (an ended sprint, no ledger kept for its issues, a guest's view, or no `now_ms`). Its stretches come from
 `sprint_time.sprint_lane` over the sprint's tasks (each shown engine run of its issues, with the events `derive_view`'s `engine_events`
-holds for the run id, the issue's owner inbox records outside the sprint's check lines, and the report's stated pause or wait and shown
+holds for the run id (its child runs' included; only `engine_roots`' own events, when it has the run, end the task), the issue's owner inbox records outside the sprint's check lines, and the report's stated pause or wait and shown
 merge refusal), in time order, clipped to the 24 hours before `now_ms`: `bucket` is one of `sprint_time.BUCKETS`, `from` and `to` ISO times,
 `words` the bucket's words for hover (`LANE_WORDS`) and `label` the words with the length ("waiting on you 9 h 50") for a stretch of at
 least `LABEL_MINUTES` minutes, else null, and `until` the ISO deadline a pause stretch states (a stated wait's time or a usage limit's) when it lies past `to`, else null. A minute no signal places has no stretch (ADR-console-110). The last stretch's bucket agrees with
@@ -2008,7 +2008,8 @@ def _stretch_entry(stretch: sprint_time.Stretch) -> dict:
 
 
 def _sprint_tasks(sprint: SprintState, records: Sequence[InboxRecord], runs: Iterable[engine_runs_module.RunState],
-                  events: Mapping[str, Sequence[Mapping]], now_ms: int) -> list[sprint_time.TaskTime]:
+                  events: Mapping[str, Sequence[Mapping]], now_ms: int,
+                  roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> list[sprint_time.TaskTime]:
     """The time of each task of a running sprint over the 24 hours before `now_ms`: its shown engine runs with kept events."""
     named, report = sprint_issue_numbers(sprint), sprint.report
     window_end = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
@@ -2026,12 +2027,13 @@ def _sprint_tasks(sprint: SprintState, records: Sequence[InboxRecord], runs: Ite
         owned = [{"waiting_since": r.waiting_since, "answered_at": r.answered_at} for r in records
                  if r.item.get("issue") == run.issue and id(r) not in lines
                  and (r.answered_at is not None or not r.item["answered"])]
-        tasks.append(sprint_time.place_task(events[run.run], owned, holds, run.engine_alive, window))
+        tasks.append(sprint_time.place_task(events[run.run], owned, holds, run.engine_alive, window, roots.get(run.run)))
     return tasks
 
 
 def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: Sequence[engine_runs_module.RunState],
-          events: Mapping[str, Sequence[Mapping]], now_ms: int | None) -> tuple[dict[str, dict], dict | None]:
+          events: Mapping[str, Sequence[Mapping]], now_ms: int | None,
+          roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> tuple[dict[str, dict], dict | None]:
     """The lane of each running sprint with a placed minute, by sprint id, and the view's `time` (None with no lane)."""
     if now_ms is None or not events:
         return {}, None
@@ -2041,7 +2043,7 @@ def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: 
         if ended_at(sprint) is not None:
             continue
         named = [r for r in records if r.item.get("project_id") == sprint.project_id and not is_waiting(r.item)]
-        tasks = _sprint_tasks(sprint, named, runs, events, now_ms)
+        tasks = _sprint_tasks(sprint, named, runs, events, now_ms, roots)
         stretches = sprint_time.sprint_lane(tasks)
         if stretches:
             found[sprint.sprint_id] = {"stretches": [_stretch_entry(s) for s in stretches]}
@@ -2573,6 +2575,7 @@ def derive_view(
     suite_time: Mapping[str, SuiteTime] | None = None,
     prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None, host: str | None = None,
     engine_events: Mapping[str, Sequence[Mapping]] | None = None,
+    engine_roots: Mapping[str, Sequence[Mapping]] | None = None,
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -2689,7 +2692,7 @@ def derive_view(
                 or bool(lines.get(state.project_id)))
 
     sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), shown, engine_states,
-                                     engine_events or {}, now_ms)
+                                     engine_events or {}, now_ms, engine_roots or {})
     active = _order(s for s in states if is_active(s))
     quiet = _order(s for s in states if not is_active(s))
     open_by_project: dict[str, list[InboxRecord]] = {}

@@ -223,6 +223,7 @@ class EngineRunsTest(unittest.TestCase):
             self.assertEqual([event["at"] for event in polled.events[shown]],
                              ["2026-11-21T16:00:00Z", "2026-11-21T16:01:00Z", "2026-11-21T16:02:00Z", "2026-11-21T16:03:00Z"])
             self.assertEqual(list(polled.events[shown]), sorted(root_events + child_events, key=lambda e: e["at"]))
+            self.assertEqual(list(polled.roots[shown]), root_events, "the root's own events apart from its children's")
             with (root / child / "events.jsonl").open("ab") as handle:
                 handle.write(line(at="2026-11-21T16:02:30Z", event="wait_ended", wait="lock"))
             self.assertEqual([event["at"] for event in reader.poll().events[shown]][3], "2026-11-21T16:02:30Z")

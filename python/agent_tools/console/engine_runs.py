@@ -56,7 +56,8 @@ needs a reading of the process table that a console poll does not take. The rule
 
 - P14. A poll carries, on `EnginePoll.events`, each shown run's family events by run id (issue 1795): the shown root run's events and
   those of the child runs descending from it, merged in `at` order (a tie keeps the root first, then the children by name), from the
-  tails already kept; a run no longer shown has none, and a child that cannot be read adds none. They are the time of the sprint lanes.
+  tails already kept; a run no longer shown has none, and a child that cannot be read adds none. `EnginePoll.roots` carries the shown root's own
+  events apart: a child's `run_done` ends the child, never the run. They are the time of the sprint lanes.
 
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
@@ -298,6 +299,7 @@ class EnginePoll:
     states: tuple[RunState, ...]
     unreadable: tuple[tuple[str, str], ...]
     events: Mapping[str, tuple[dict, ...]] = field(default_factory=dict)  # by shown run id: its family's events in `at` order (P14)
+    roots: Mapping[str, tuple[dict, ...]] = field(default_factory=dict)  # by shown run id: the root run's own events (P14)
 
 
 @dataclass(frozen=True)
@@ -411,7 +413,8 @@ class EngineRuns:
         shown = {state.run: tuple(sorted((event for part in (self._tails[state.run].events, *family.get(state.run, ()))
                                           for event in part), key=lambda event: parse_rfc3339_utc(event["at"])))
                  for state in states if state.run in self._tails}
-        return EnginePoll(tuple(states), tuple(sorted(unreadable)), shown)
+        roots = {state.run: tuple(self._tails[state.run].events) for state in states if state.run in self._tails}
+        return EnginePoll(tuple(states), tuple(sorted(unreadable)), shown, roots)
 
     def _names(self) -> list[str]:
         try:

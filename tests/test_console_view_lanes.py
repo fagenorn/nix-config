@@ -136,6 +136,15 @@ class ViewLanesTest(unittest.TestCase):
                 self.assertIsNone(bare["time"])
                 self.assertEqual([s["lane"] for s in sprints_of(bare).values()], [None] * 4)
 
+    def test_a_childs_run_done_leaves_the_sprints_lane_running_to_now_when_the_root_continues(self):
+        family = {**EVENTS, RUNS[0].run: (*EVENTS[RUNS[0].run], ev("run_done", 10))}
+        ends = lambda view: sprints_of(view)[IDS["a"]]["lane"]["stretches"][-1]
+        self.assertEqual((ends(desk(family))["bucket"], ends(desk(family))["to"]), ("working-review", shown(10)),
+                         "with no root events kept, the last decisive event ends the run")
+        view = derive_view([state("p00", 1)], RECORDS, sprints=SPRINTS, now_ms=NOW, engine_runs=RUNS, engine_events=family,
+                           engine_roots={RUNS[0].run: EVENTS[RUNS[0].run]})
+        self.assertEqual((ends(view)["bucket"], ends(view)["to"]), ("owner", shown(0)))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,9 @@ over a window `(start, end)` of aware datetimes:
 - `inbox`: the issue's owner inbox records, each a mapping with `waiting_since` and `answered_at` (None while open);
 - `holds`: the sprint report's stated holds, each a `Hold(kind, at, until)`: `PAUSED` (a stated pause, `until` None, or a
   stated wait to its time) and `REFUSED` (a shown merge refusal, `sprints.merge_refused`), `until` None while it shows;
-- `engine_alive`: whether the run's engine process lives.
+- `engine_alive`: whether the run's engine process lives;
+- `root_events`: the shown run's own events, when `events` also carries its child runs': only the run's own last decisive event ends
+  the task, never a child's `run_done` (default: `events`).
 
 The buckets follow the row turn of `turns.sprint_turn` (ADR-console-110), so a lane's last stretch agrees with its row:
 
@@ -243,14 +245,14 @@ def _minutes(segments: Iterable[Segment]) -> dict[str, float]:
 
 
 def place_task(events: Sequence[Mapping], inbox: Iterable[Mapping], holds: Iterable[Hold], engine_alive: bool,
-               window: tuple[datetime, datetime]) -> TaskTime:
+               window: tuple[datetime, datetime], root_events: Sequence[Mapping] | None = None) -> TaskTime:
     """One task's time over `window`: see the module docstring. No event leaves every minute unplaced."""
     start, end = window
     total = (end - start).total_seconds() / 60
     ordered = sorted(events, key=lambda e: _time(e["at"]))
     if not ordered:
         return TaskTime([], dict.fromkeys(BUCKETS, 0.0), total, [])
-    ended = _ended(ordered)
+    ended = _ended(ordered if root_events is None else sorted(root_events, key=lambda e: _time(e["at"])))
     span_start, span_end = max(_time(ordered[0]["at"]), start), min(ended or end, end)
     layers = _layers(ordered, inbox, holds, engine_alive, ended, end)
     segments = _resolve(_clip(layers, span_start, span_end)) if span_start < span_end else []
