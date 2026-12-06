@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
+from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -177,18 +178,25 @@ def claims_ledger_findings(paths, ledger: Mapping[str, str]) -> list[str]:
                if name in present and issue not in PORT_ISSUES])
 
 
+def git_env() -> dict[str, str]:
+    """The environment with every `GIT_*` variable removed, so no variable the caller exported
+    (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, ...) selects the repository a `git -C` acts on."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def tracked_files(repo: Path, directory: str) -> list[str]:
-    """The paths git tracks under directory, unquoted (NUL-separated)."""
+    """The paths git tracks under directory, unquoted (NUL-separated, byte-exact)."""
     out = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", directory],
-                         check=True, capture_output=True, text=True).stdout
-    return [p for p in out.split("\0") if p]
+                         check=True, capture_output=True, env=git_env()).stdout
+    return [os.fsdecode(p) for p in out.split(b"\0") if p]
 
 
 def command_row_values(table: str) -> dict[str, str]:
     """Each row of the `commands` attrset in lib/agent-tools.nix: command -> value, quotes dropped.
 
     The name may be quoted or a bare Nix identifier and the value a quoted or an indented string.
-    Any line of the attrset that is neither a row nor a comment raises, so no row is skipped."""
+    Any line of the attrset that is neither a row nor a comment raises, so no row is skipped, and
+    a value holding a Nix interpolation raises, because this reader cannot evaluate it."""
     block = re.search(r"^  commands = \{\n(.*?)^  \};", table, re.M | re.S).group(1)
     row = re.compile(r'^[ \t]*(?:"([^"]+)"|([A-Za-z_][\w\'-]*))\s*=\s*(?:"([^"]*)"|\'\'(.*?)\'\');',
                      re.M | re.S)
@@ -197,8 +205,12 @@ def command_row_values(table: str) -> dict[str, str]:
                 if line.strip() and not line.lstrip().startswith("#")]
     if unparsed:
         raise ValueError(f"commands rows not read: {unparsed}")
-    return {quoted or bare: value or indented
-            for quoted, bare, value, indented in row.findall(block)}
+    values = {quoted or bare: value or indented
+              for quoted, bare, value, indented in row.findall(block)}
+    interpolated = [name for name, value in values.items() if "${" in value]
+    if interpolated:
+        raise ValueError(f"commands rows with an interpolation not read: {interpolated}")
+    return values
 
 
 def delivery_targets(targets) -> list[str]:
@@ -396,9 +408,15 @@ class SyntheticLayoutTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, repo, True)
         (repo / CLAIMS_DIR).mkdir(parents=True)
         (repo / CLAIMS_DIR / "caf\u00e9.py").write_text("")
-        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
-        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-        self.assertEqual(tracked_files(repo, CLAIMS_DIR), [f"{CLAIMS_DIR}/caf\u00e9.py"])
+        (repo / CLAIMS_DIR / "a\rb.py").write_text("")
+        callers_index = repo / "callers-index"
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(callers_index)}):
+            env = git_env()
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=env)
+            listed = tracked_files(repo, CLAIMS_DIR)
+        self.assertFalse(callers_index.exists())
+        self.assertEqual(listed, [f"{CLAIMS_DIR}/a\rb.py", f"{CLAIMS_DIR}/caf\u00e9.py"])
 
     def test_a_claims_command_row_is_found_in_either_nix_spelling(self):
         table = ('  # "claims.comment" is not a row\n  commands = {\n'
@@ -416,6 +434,8 @@ class SyntheticLayoutTest(unittest.TestCase):
                          {"forge-markers": "claims.forge_markers", "console": "console.console"})
         with self.assertRaises(ValueError):
             command_row_values('  commands = {\n    "a" = lib.mkDefault "claims.forge_markers";\n  };\n')
+        with self.assertRaises(ValueError):
+            command_row_values('  commands = {\n    forge-markers = "${area}.forge_markers";\n  };\n')
 
     def test_a_present_module_pinned_to_an_unrelated_issue_is_a_finding(self):
         ledger = {"known.py": "https://github.com/fagenorn/nix-config/issues/1"}
@@ -534,7 +554,8 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(claims_ledger_findings(tracked_files(REPO_ROOT, CLAIMS_DIR),
                                                 CLAIMS_PORTS), [])
         rows = command_row_values((REPO_ROOT / "lib/agent-tools.nix").read_text())
-        self.assertGreater(len(rows), 10)
+        self.assertEqual({name: rows.get(name) for name in ("forge-claim", "forge-issue", "owner-actions")},
+                         {"forge-claim": "dotnet", "forge-issue": "dotnet", "owner-actions": "dotnet"})
         self.assertEqual([name for name, value in rows.items() if value.startswith("claims.")], [])
 
 
