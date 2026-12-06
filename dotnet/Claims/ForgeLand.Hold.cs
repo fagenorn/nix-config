@@ -61,7 +61,11 @@ public sealed partial class ForgeLand
 
     /// <summary>D13: keeps the lease of the lock at <c>--sha</c> beating for <c>--seconds</c> (the Python's <c>_hold</c>). Before each
     /// read an owner that is gone ends the hold as <c>abandoned</c>, so a dead lander's lease lapses; a lock not at <c>--sha</c> is
-    /// <c>not_held</c> (exit 3), which stops the beater; no trusted lease at the sha is <c>unleased</c> and nothing is written.</summary>
+    /// <c>not_held</c> (exit 3), which stops the beater; no trusted lease at the sha is <c>unleased</c> and nothing is written. After each
+    /// lease write, even one that raised a <see cref="ForgeError"/>, the lock is read again: one that is no longer at <c>--sha</c> (a
+    /// <c>release</c> ran between the first read and the write) has the leases at <c>--sha</c> deleted, a deletion that did not stick
+    /// is tried once more, and the answer is <c>not_held</c> with the sha just read; a lease that still stands is a <c>gh_failed</c>
+    /// error that names its ref. A lock still at <c>--sha</c> leaves the write's own error, if it raised one, to be thrown.</summary>
     private async Task<LandOutcome> HoldAsync(LandRequest request, CancellationToken cancellationToken)
     {
         var cached = new List<string>();
@@ -96,10 +100,38 @@ public sealed partial class ForgeLand
                 return new(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "unleased", LockSha: lockSha), ForgeClaimExit.Ok);
             }
 
-            var (since, beat) = await WriteLeaseAsync(
-                request.Repo, request.Branch, Node, prior.Pr, request.Sha, prior.Since, [.. mine.Where(lease => lease.Pr == prior.Pr)], now, null, cancellationToken);
-            var left = (double)request.Seconds - (clock.Now - start);
-            if (left <= 0)
+            BigInteger since = default, beat = default;
+            ForgeError? refused = null;
+            try
+            {
+                (since, beat) = await WriteLeaseAsync(
+                    request.Repo, request.Branch, Node, prior.Pr, request.Sha, prior.Since, [.. mine.Where(lease => lease.Pr == prior.Pr)], now, null, cancellationToken);
+            }
+            catch (ForgeError error)
+            {
+                refused = error;
+            }
+
+            lockSha = await ForgeMarkers.ReadRefAsync(forge, request.Repo, LockRef(request.Branch), cancellationToken);
+            if (lockSha != request.Sha) // a release took the lock after the read above, so the lease just written is deleted again
+            {
+                var stray = (await ReadLeasesAsync(request.Repo, request.Branch, cancellationToken)).Where(lease => lease.Oid == request.Sha).ToList();
+                var left = await DropLeasesAsync(request.Repo, Node, stray, cancellationToken);
+                if (left.Count > 0)
+                {
+                    left = await DropLeasesAsync(request.Repo, Node, left, cancellationToken);
+                }
+
+                return left.Count > 0 ? throw new ForgeError("gh_failed", $"{left[0].Ref} was not deleted") : await NotHeldAsync(request, lockSha, cancellationToken);
+            }
+
+            if (refused is not null)
+            {
+                throw refused;
+            }
+
+            var remaining = (double)request.Seconds - (clock.Now - start);
+            if (remaining <= 0)
             {
                 var heldS = new BigInteger((await forge.ServerNowAsync(cancellationToken)).ToUnixTimeSeconds()) - since;
                 return new(
@@ -119,7 +151,7 @@ public sealed partial class ForgeLand
                     ForgeClaimExit.Ok);
             }
 
-            await clock.SleepAsync(TimeSpan.FromSeconds(Math.Min(LeaseBeat, left)), cancellationToken);
+            await clock.SleepAsync(TimeSpan.FromSeconds(Math.Min(LeaseBeat, remaining)), cancellationToken);
         }
     }
 }

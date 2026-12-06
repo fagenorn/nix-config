@@ -64,12 +64,15 @@ public sealed class ForgeLandHoldTests
         return world;
     }
 
-    private static async Task<(int Exit, JsonObject Out)> Hold(ForgeLandWorld world, FakeLandClock clock, ILandProcesses? processes, params string[] extra)
+    private static Task<(int Exit, JsonObject Out)> Hold(ForgeLandWorld world, FakeLandClock clock, ILandProcesses? processes, params string[] extra) =>
+        Hold(world.Forge, clock, processes, extra);
+
+    private static async Task<(int Exit, JsonObject Out)> Hold(Forge forge, FakeLandClock clock, ILandProcesses? processes, params string[] extra)
     {
         var command = new ForgeClaimCommand(
-            new ForgeClaim(world.Forge, new ClaimHost(_ => null, new StubLiveness())),
+            new ForgeClaim(forge, new ClaimHost(_ => null, new StubLiveness())),
             NullLogger<ForgeClaimCommand>.Instance,
-            land: new ForgeLand(world.Forge, clock, processes));
+            land: new ForgeLand(forge, clock, processes));
         var output = new StringWriter();
         var exit = await command.RunAsync(["land", "hold", "--repo", Slug, "--branch", Branch, "--sha", A, .. extra], output, Token);
         return (exit, (JsonObject)JsonNode.Parse(output.ToString())!);
@@ -180,5 +183,45 @@ public sealed class ForgeLandHoldTests
         Assert.Equal((0, "abandoned"), (exit, answer["verdict"]!.GetValue<string>()));
         Assert.Empty(owners.Asked); // no process has such a pid, so ps is not asked
         Assert.Empty(Beats(world));
+    }
+
+    [Fact]
+    public async Task AReleaseBetweenABeatsReadAndItsWriteLeavesNoLeaseAndTheNextLandingAcquiresAtOnce()
+    {
+        var world = Leased(0, 0);
+        world.Pulls(B, LandPull(13, sha: B));
+        ServerAt(world, 60); // the beat is a new name, not the seeded one
+        List<(int Exit, JsonObject Out)> released = [];
+        var gh = new Before(world.Refs, async argv =>
+        {
+            if (released.Count == 0 && argv.Any(part => part == $"ref={Leases}{Epoch}-11-{Epoch + 60}"))
+            {
+                released.Add(await world.Land("release", A, Token)); // the landing's release comes after the beat's read of the lock
+            }
+
+            return null;
+        });
+
+        var (exit, answer) = await Hold(new Forge(gh, NullLogger<Forge>.Instance), new FakeLandClock(), null, "--seconds", "0");
+
+        Assert.Equal((0, "released"), (released.Single().Exit, released.Single().Out["verdict"]!.GetValue<string>()));
+        Assert.Equal((3, "not_held"), (exit, answer["verdict"]!.GetValue<string>()));
+        Assert.DoesNotContain(Ref, world.Refs.Refs().Keys);
+        Assert.DoesNotContain(world.Refs.Refs().Keys, name => name.StartsWith(Leases, StringComparison.Ordinal));
+
+        // the next landing, at B, on the same forge: the free lock is taken on the first poll
+        var clock = new FakeLandClock();
+        var command = new ForgeClaimCommand(
+            new ForgeClaim(world.Forge, new ClaimHost(_ => null, new StubLiveness())),
+            NullLogger<ForgeClaimCommand>.Instance,
+            land: new ForgeLand(world.Forge, clock));
+        var output = new StringWriter();
+        var landed = await command.RunAsync(["land", "acquire", "--repo", Slug, "--branch", Branch, "--sha", B, "--wait", "--lease"], output, Token);
+
+        var acquired = (JsonObject)JsonNode.Parse(output.ToString())!;
+        Assert.Equal((0, "acquired", B), (landed, acquired["verdict"]!.GetValue<string>(), acquired["lock_sha"]!.GetValue<string>()));
+        Assert.Equal(B, world.Refs.Refs()[Ref]);
+        Assert.Empty(clock.Slept);
+        Assert.Equal([$"{Leases}{Epoch + 60}-13-{Epoch + 60}"], world.Refs.Refs().Keys.Where(name => name.StartsWith(Leases, StringComparison.Ordinal)));
     }
 }
