@@ -9,8 +9,9 @@ every check whose latest result is `fail` or `expired`, with its output or its n
 card the pass posts one covering every check that needs one; with a live card that carries no run-again or accept
 tick it posts the next round covering the live card's still-open checks plus the new ones and ends the old card
 `revised`, so the inbox shows one card holding every output; a live card that carries an answer is never revised,
-because its answer is honoured first. A card is posted once per (`block`, `round`): a racing pass loses the contest
-and deletes its own.
+because its answer is honoured first. Of several live cards the one kept is the contest winner of the highest round
+(its smallest comment id), never the newest comment, since a losing poster deletes its own. A card is posted once per (`block`, `round`): a racing pass loses the
+contest and deletes its own.
 
 The runner never edits a card: the console's one write is the only edit of a card's answer section, and an edit is a
 whole-body PATCH with no condition, so two writers of one comment would lose each other's update.
@@ -40,6 +41,12 @@ def accounted(markers: Sequence[Marker], block_key: str, card: Marker, index: in
     return named or latest is None or latest.fields.get("state") not in verify_card.OPEN_STATES
 
 
+def _round(card: Marker) -> int:
+    """The round of a failure card; a card with no readable round is the oldest."""
+    value = card.fields.get("round", "")
+    return int(value) if value.isdigit() else 0
+
+
 def _decided(run, markers: Sequence[Marker], index: int) -> bool:
     """Whether a live legacy decision of the check carries a ticked box: `answer` honours it this pass."""
     return any(verify_owner.ticked(p, label) for p in verify_owner.live_prompts(
@@ -58,9 +65,12 @@ def raise_card(run) -> None:
     key = run.block_key
     cards = verify_owner.same_identity(markers, {"reason": verify_owner.FAILURE, "block": key})
     live = [card for card in cards if forge_markers.is_live(card, markers)]
-    for stray in live[:-1]:  # a run that stopped between posting a card and ending the one it replaced
-        forge_markers.end(run.slug, run.number, stray.comment_id, "revised")
-    current = live[-1] if live else None
+    top = max((_round(card) for card in live), default=0)
+    for stray in live:  # a run that stopped between posting a card and ending the one it replaced
+        if _round(stray) < top:
+            forge_markers.end(run.slug, run.number, stray.comment_id, "revised")
+    # the contest winner of the highest round (its smallest comment id): a loser of that round is deleted by its poster
+    current = min((card for card in live if _round(card) == top), key=lambda card: card.comment_id, default=None)
     opened = [i for i, state in enumerate(run.states)
               if state in verify_card.OPEN_STATES and run.bound(checks[i]) is not None
               and verify_issues.latest_result(markers, key, i) is not None and not _decided(run, markers, i)]

@@ -204,6 +204,42 @@ class FailureCardTest(FailureCardBase):
         self.assertEqual([p.fields["round"] for p in self.cards()], ["1"])
         self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
 
+    def test_a_failure_unanswered_past_the_window_is_not_turned_into_an_expiry(self):
+        self.hold(check(run={"command": "check-bad"}))
+        self.earlier_fails()
+        self.run_pass()
+        card, = self.cards()
+        self.advance("2026-11-28T10:00:00Z")  # 22 days after the first failing run's verify-due
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "unchanged")])
+        self.assertEqual(self.results(), ["fail"])
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
+        item, = self.inbox_items()
+        self.assertIn("verify-bad ran", item["detail"])
+        self.world.respond("verify-bad", [], exit=0)
+        self.run_pass()
+        self.assertEqual(self.world.issue()["state"], "closed")
+
+    def test_a_live_losing_round_beside_the_winner_never_ends_the_winner(self):
+        a, b = check(run={"command": "check-bad"}), check(ac="AC2", run={"command": "check-bad"})
+        key = bkey(a, b)
+
+        def card(cid, round_no, checks):
+            fields = {"reason": "verify-failure", "block": key, "check": "0", "checks": checks,
+                      "round": round_no}
+            return stored_comment(cid, fm.render("owner-action", fields, "2 checks failed.", verify_card.boxes()))
+
+        self.hold(a, b, extra=[
+            stored_comment(11, result(key, 0, "fail")), stored_comment(12, result(key, 1, "fail", ac="AC2")),
+            card(13, "1", "0"), card(14, "2", "0+1"), card(15, "2", "0+1")])
+        self.run_pass()
+        gh = self.world.argvs("gh")
+        self.assertIn(post_end(13, "revised"), gh)
+        self.assertNotIn(post_end(14, "revised"), gh)
+        self.assertNotIn(post_end(14, "carded"), gh)
+        self.assertIn(14, [p.comment_id for p in self.live_prompts()])
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "unchanged"), line(1, "AC2", "fail", "unchanged")])
+        self.assertIn(14, [p.comment_id for p in self.live_prompts()])
+
     def test_a_failed_check_no_host_can_take_raises_no_card(self):
         c = ok_check(host="old-box", effects="live")
         self.hold(c, extra=[stored_comment(11, result(bkey(c), 0, "fail", host="old-box"))])

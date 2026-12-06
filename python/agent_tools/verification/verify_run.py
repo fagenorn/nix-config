@@ -616,7 +616,8 @@ class _Pass:
         """Run the check and record what changed, under its lease; an `approved` run is the owner's one run,
         so its failure counts at once."""
         waiting = self.live(verify_issues.DUE, key)
-        lapsed = waiting is not None and self.lapsed(check, waiting.updated_at)
+        # a counted failure is no longer waiting: its card holds the owner's answer, so it never lapses
+        lapsed = waiting is not None and prev not in verify_card.OPEN_STATES and self.lapsed(check, waiting.updated_at)
         if lapsed:  # whatever `on_expire` says: the failure card, not a close, is what an expiry raises
             self.record(index, ac, "expired", None, {}, "", "")
             return self.line(index, ac, "expired", "changed")
@@ -999,7 +1000,8 @@ class _Pass:
         approve prompts. A lapsed check never runs: it records `expired` whatever `on_expire` says, and the failure
         card is what asks the owner."""
         since = [m.updated_at for m in (self.live(verify_issues.DUE, key), *waiting) if m is not None]
-        if not since or not self.lapsed(check, min(since)):
+        counted = previous is not None and previous.fields.get("state") in verify_card.OPEN_STATES
+        if counted or not since or not self.lapsed(check, min(since)):  # a counted failure waits on its card
             return False
         lease = self.take_lease(ac, key)
         if lease is None:
