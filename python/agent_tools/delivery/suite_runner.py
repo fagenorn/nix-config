@@ -81,7 +81,7 @@ descendant still running after the run ends may recreate part of the removed dir
 Jobs and order (issue 604). At most `--jobs N` members run at once. The default is
 `SUITE_RUNNER_JOBS` when that variable is set and non-empty, else the `suite_jobs` member of
 the host declaration (`~/.agents/share/host-declaration.json`, read through
-`agent_tools.delivery.host_admission`; eleven-m5 declares 16), else `min(8, CPUs - 2)` with a
+`agent_tools.delivery.host_admission`), else `min(8, CPUs - 2)` with a
 floor of 1 (also when the CPU count is unknown); an explicit `--jobs` wins over all of them,
 and a bad `SUITE_RUNNER_JOBS` is a usage error (exit 2); the hosted CI job sets it to 4, the
 vCPUs of the hosted CI job's shards. The declaration is read only when neither `--jobs` nor the

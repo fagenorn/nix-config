@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest import mock
 
-from agent_tools.delivery import host_admission
+from agent_tools.delivery import host_admission, suite_runner
 
 REPO = Path(__file__).resolve().parents[4]
 COMMITTED_DECLARATION = REPO / "home/common/agent-skills/host-declaration.json"
@@ -24,11 +24,17 @@ def declaration(**routes):
     return {"schema_version": 1, "routes": routes}
 
 
+def effective_jobs(value, cores):
+    """The jobs one suite starts on a `cores`-core host declared by `value`: the declared
+    `suite_jobs`, else the runner's own fallback."""
+    value = host_admission.validate_declaration(value)
+    return suite_runner.default_jobs(
+        cores, {}, declared=lambda: host_admission.suite_jobs(value))
+
+
 def oversubscribed(value, cores):
     """True when `value` lets its verify slots start more suite workers than `cores`."""
-    slots = host_admission.verify_slots(value)
-    jobs = host_admission.suite_jobs(value)
-    return jobs is not None and slots * jobs > cores
+    return host_admission.verify_slots(value) * effective_jobs(value, cores) > cores
 
 
 class HostAdmissionTest(unittest.TestCase):
@@ -77,13 +83,15 @@ class HostAdmissionTest(unittest.TestCase):
                 value = json.loads(path.read_text(encoding="utf-8"))
                 self.assertFalse(oversubscribed(value, HOST_CORES[path.stem]),
                                  f"{host_admission.verify_slots(value)} slots of "
-                                 f"{host_admission.suite_jobs(value)} jobs exceed "
+                                 f"{effective_jobs(value, HOST_CORES[path.stem])} jobs exceed "
                                  f"{HOST_CORES[path.stem]} cores")
         eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text(encoding="utf-8"))
         self.assertEqual(HOST_CORES["eleven-m5"], 36)
-        self.assertEqual(host_admission.verify_slots(eleven) * host_admission.suite_jobs(eleven), 36)
         planted = {**eleven, "verify_slots": 4, "suite_jobs": 16}
         self.assertTrue(oversubscribed(planted, HOST_CORES["eleven-m5"]))
+        omitted = {"schema_version": 1, "verify_slots": 2, "routes": eleven["routes"]}
+        self.assertEqual(effective_jobs(omitted, 8), 6)
+        self.assertTrue(oversubscribed(omitted, 8))
 
     def test_suite_jobs_is_an_optional_plain_int_of_at_least_one(self):
         base = declaration(**{"claude-code": {"support": "supported", "agent_slots": 7}})
