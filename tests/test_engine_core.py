@@ -837,7 +837,7 @@ class ReentryTest(unittest.TestCase):
             next_action(toy(), INPUTS, pair("scope", "ok") + [R("renamed", {"scope": 1})])
 
 
-def skipped_mark(brief_kind: str = "command", mutates: bool = False) -> dict:
+def skipped_mark(brief_kind: str = "command", mutates: bool = False, mark_subcommand: str | None = "branch-head") -> dict:
     """A `fix` then a `brief` reading `mark.began_from`, a step a re-entry at `fix` skipped (`mark` is never reached)."""
     brief = {"id": "brief", "stage": "final review", "kind": brief_kind, "holds": "run",
              "in": ["mark.began_from", "fix.start_head"], "on": {"filled": "done"}}
@@ -849,6 +849,8 @@ def skipped_mark(brief_kind: str = "command", mutates: bool = False) -> dict:
            "prompt": "p.md", "reply": "r.json", "outcome_from": "status", "in": [], "on": {"done": "brief"}}
     mark = {"id": "mark", "stage": "final review", "kind": "command", "holds": "run", "command": "c", "in": [],
             "on": {"read": "fix"}}
+    if mark_subcommand:
+        mark["subcommand"] = mark_subcommand
     return {"format": 1, "inputs": [], "stops": {}, "steps": [fix, brief, mark]}
 
 
@@ -874,6 +876,12 @@ class ReentrySkippedStepTest(unittest.TestCase):
     def test_a_mutating_command_after_a_re_entry_still_raises(self) -> None:
         with self.assertRaises(engine_core.CoreError):
             next_action(skipped_mark(mutates=True), INPUTS, self.AFTER_RE_ENTRY)
+
+    def test_a_non_mutating_command_after_a_re_entry_still_raises_for_a_step_that_is_not_a_mark(self) -> None:
+        # a command that is not a `branch-head` mark (a merge declared without `mutates`, reading a pull request)
+        for subcommand in (None, "pr-create"):
+            with self.subTest(subcommand=subcommand), self.assertRaises(engine_core.CoreError):
+                next_action(skipped_mark(mark_subcommand=subcommand), INPUTS, self.AFTER_RE_ENTRY)
 
     def test_an_agent_step_after_a_re_entry_still_raises(self) -> None:
         with self.assertRaises(engine_core.CoreError):

@@ -98,8 +98,8 @@ Re-entry
     again from the re-entry, as after a continue that rewinds to the first arrival. The walk then starts at the event's
     step, which must be a step of the procedure. A mutating `command` step or a `call` step the walk starts at (or
     reaches through `decide` steps) owes its check, as after a rewind (`recheck`), and so does each mutating `command`
-    member of a group it opens. Past that start, a non-mutating `command` step reads `""` for an `in` path of a step of
-    the procedure with no result (a mark a newer copy added before the step re-entered at); no other read does.
+    member of a group it opens. Past that start, a non-mutating `command` step reads `""` for an `in` path of a mark
+    (a `branch-head` command step) with no result, one a newer copy added before the step re-entered at; no other read.
 
 Calls
     A call's items are the list `each` reads: every item is a string or a non-boolean integer (a child run input),
@@ -116,7 +116,7 @@ group itself, then a waiting member), or a second `entered` for the same visit; 
 pending one, or before its `entered`; an `outcome` naming a pending group; any event once the run ended in a stop or
 `done`; an `outcome` reporting `exhausted`; any outcome (reported, graded or `exhausted`) the step's `on` does not map;
 a member outcome that is not a string; a `result` that is not a dict; an `in` path with no value when the walk reaches
-the step (a decide's read of a group member's result and a command's read of a step a re-entry skipped excepted); entry
+the step (a decide's read of a group member's result and a command's read of a mark a re-entry skipped excepted); entry
 `max_visits + 2` of a step (a loop through `exhausted`); an `each` that is not a list or holds an item that is not a
 string or an integer; a call outcome that disagrees with its ends or a call result without one entry per item; a group
 member that is a `call` step; a `continued` after `done`, naming no step of the procedure or no step at all, naming an
@@ -228,6 +228,7 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
     continues: list[Mapping] = []  # the `continued` events walked so far
     reentered = False  # set once a `reentered` event has started the walk (its own settle stays strict)
     members = {member["step"] for item in procedure["steps"] if item["kind"] == "group" for member in item["members"]}
+    marks = {name for name, item in steps.items() if item.get("subcommand") == "branch-head"}
 
     def value(path: str) -> object:
         source, _, member = path.partition(".")
@@ -252,7 +253,7 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
 
     def args_of(step: Mapping) -> tuple[tuple[str, object], ...]:
         blank = reentered and step["kind"] == "command" and step.get("mutates") is not True
-        return tuple((path, "" if blank and path.partition(".")[0] in steps.keys() - results.keys() else value(path))
+        return tuple((path, "" if blank and path.partition(".")[0] in marks - results.keys() else value(path))
                      for path in step.get("in", []))
 
     def grade_decide(step: Mapping) -> tuple[str, tuple[dict, ...], tuple[dict, ...]]:
