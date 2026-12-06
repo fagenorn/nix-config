@@ -750,7 +750,8 @@ def profile(name: str, state: str, **fields) -> dict:
 
 
 def capacity(profiles: list, **fields) -> dict:
-    base = {"tight": False, "all_out": False, "resumes_at": None, "profiles": profiles}
+    base = {"tight": False, "all_out": False, "resumes_at": None, "profiles": profiles,
+            "words": dict(console_capacity.CAPACITY_WORDS)}
     base.update(fields)
     return base
 
@@ -782,8 +783,8 @@ class CapacityPageTest(unittest.TestCase):
         self.assertEqual(names(snap), ["a", "b", "c"])
         a, b, c = rows(snap)
         self.assertEqual(details(a)[0], "65% of the week left")
-        self.assertTrue(details(b)[0].startswith("out until "), details(b))
-        self.assertTrue(details(c)[0].startswith("out until "), details(c))
+        self.assertTrue(details(b)[0].startswith("no allowance left until "), details(b))
+        self.assertTrue(details(c)[0].startswith("no allowance left until "), details(c))
 
     def test_an_all_excluded_pool_with_a_sign_in_need_names_both(self) -> None:
         snap = capacity_snap(capacity([
@@ -791,7 +792,7 @@ class CapacityPageTest(unittest.TestCase):
             profile("b", "unknown", signin=si("signed_out", None, ask=True)),
         ]))
         self.assertEqual(classes(snap), ["cap-none", "cap-need"])
-        self.assertEqual(full(snap["capacity"]), "every profile excluded, 1 needs sign-in")
+        self.assertEqual(full(snap["capacity"]), "every account excluded, 1 account needs signing in")
 
     def test_fine_reads_one_word_and_names_no_account(self) -> None:
         snap = capacity_snap(capacity([
@@ -814,7 +815,7 @@ class CapacityPageTest(unittest.TestCase):
         self.assertEqual(classes(snap), ["cap-state cap-tight"])
         self.assertEqual(full(snap["capacity"]), "tight")
         self.assertIn("svg", [c["tag"] for c in strip(snap)[0]["children"]])
-        self.assertNotIn("out until", full(snap["capacity"]))
+        self.assertNotIn("no allowance left", full(snap["capacity"]))
 
     def test_every_account_out_reads_out_in_red_and_when_work_resumes(self) -> None:
         snap = capacity_snap(capacity([
@@ -822,7 +823,7 @@ class CapacityPageTest(unittest.TestCase):
             profile("b", "out", out_until="2026-11-13T10:00:00+00:00"),
         ], all_out=True, resumes_at="2026-11-13T09:30:00+00:00"), NOW_MS)
         self.assertEqual(classes(snap), ["cap-state cap-out"])
-        self.assertEqual(full(strip(snap)[0]), "out until Fri 09:30")
+        self.assertEqual(full(strip(snap)[0]), "no allowance left until Fri 09:30")
         self.assertIn("svg", [c["tag"] for c in strip(snap)[0]["children"]])
         (when,) = [n for n in nodes(snap["capacity"]) if n["tag"] == "time"]
         self.assertEqual(when["title"], "2026-11-13 09:30")
@@ -867,7 +868,7 @@ class CapacityPageTest(unittest.TestCase):
             out, all_out=True, resumes_at="2026-11-12T09:00:00+00:00")}
         result = render_page(full, NOW_MS - 86400 * 1000)
         self.assertIn("Capacity", result["promoted"]["text"])
-        self.assertEqual(result["promoted"]["text"].count("out until"), 2)
+        self.assertEqual(result["promoted"]["text"].count("no allowance left until"), 2)
         self.assertIn("Resumes ", result["statement"]["text"])
         html = PAGE.read_text(encoding="utf-8")
         self.assertLess(html.index('id="promoted"'), html.index('id="inbox"'))
@@ -883,14 +884,14 @@ class CapacityPageTest(unittest.TestCase):
         self.assertEqual(full(snap["capacity"]), "fine")
         shown = opened({**view([]), "capacity": first})
         self.assertIn("week unknown", details(row_of(shown, "a")))
-        self.assertEqual(details(row_of(shown, "b"))[0], "out, reset unknown")
+        self.assertEqual(details(row_of(shown, "b"))[0], "no allowance left, reset time unknown")
         for banned in ("null", "1970", "resets "):
             self.assertNotIn(banned, full(snap["capacity"]))
             self.assertNotIn(banned, full(panel(shown)))
         out = [profile("a", "out"), profile("b", "out")]
         both = capacity_snap(capacity(out, all_out=True))
         self.assertEqual(full(both["capacity"]), "out")
-        self.assertEqual(full(both["promoted"]).count("out, reset unknown"), 2)
+        self.assertEqual(full(both["promoted"]).count("no allowance left, reset time unknown"), 2)
         self.assertNotIn("Resumes ", full(both["statement"]))
 
     def test_all_out_lists_an_excluded_profile_as_excluded(self) -> None:
@@ -899,7 +900,7 @@ class CapacityPageTest(unittest.TestCase):
             profile("b", "out", out_until="2026-11-20T09:30:00+00:00"),
         ], all_out=True)}, NOW_MS)
         items = [n["text"] for n in nodes(result["promoted"]) if n["tag"] == "li"]
-        self.assertEqual(items, ["a excluded", "b out until Fri 09:30"])
+        self.assertEqual(items, ["account a: excluded", "account b: no allowance left until Fri 09:30"])
 
     def test_an_all_excluded_strip_never_reads_fine(self) -> None:
         snap = capacity_snap(capacity([
@@ -907,7 +908,7 @@ class CapacityPageTest(unittest.TestCase):
             profile("b", "ok", week_left=30, next_reset="2026-11-17T05:00:00+00:00", excluded=True),
         ]))
         self.assertEqual(classes(snap), ["cap-none"])
-        self.assertEqual(full(snap["capacity"]), "every profile excluded")
+        self.assertEqual(full(snap["capacity"]), "every account excluded")
         mixed = capacity_snap(capacity([
             profile("a", "ok", week_left=65, next_reset="2026-11-16T05:00:00+00:00", excluded=True),
             profile("b", "ok", week_left=30, next_reset="2026-11-17T05:00:00+00:00", excluded=False),
@@ -2468,12 +2469,12 @@ class PageTimeTest(unittest.TestCase):
         self.assertIn("5 min ago", full(one["digest"]))
         self.assertIn("resets Mon 05:00", full(one["accounts_body"]))
         self.assertNotIn("resets", full(one["capacity"]))
-        self.assertIn("out until Fri 09:30", full(one["accounts_body"]))
-        self.assertEqual(full(two["capacity"]), "out until Fri 09:30")
+        self.assertIn("no allowance left until Fri 09:30", full(one["accounts_body"]))
+        self.assertEqual(full(two["capacity"]), "no allowance left until Fri 09:30")
         self.assertIn("goal set 3 min ago", full(one["projects"]))
         self.assertIn("untouched for 3 days", full(one["projects"]))
         self.assertIn("Resumes Fri 09:30", full(two["statement"]))
-        self.assertIn("out until Fri 09:30", full(two["promoted"]))
+        self.assertIn("no allowance left until Fri 09:30", full(two["promoted"]))
         seen = {}
         for snap in (one, two):
             for tree in snap.values():
@@ -7758,7 +7759,7 @@ class AccountsPanelPageTest(unittest.TestCase):
             "week_reset": NOW_S + 4 * 86400, "five_reset": NOW_S + 3600}))
         (row,) = rows(snap)
         out = details(row)
-        self.assertTrue(out[0].startswith("out until "), out)
+        self.assertTrue(out[0].startswith("no allowance left until "), out)
         self.assertIn("60% of the week left", out)
 
     def test_focus_returns_to_the_element_focused_at_opening(self) -> None:
@@ -7800,7 +7801,7 @@ class AccountsPanelPageTest(unittest.TestCase):
             "65% of the week left", "40% of 5 hours",
             "resets " + weekday(by_name["a"]["next_reset"]), "signed in, ends in 12 days"])
         out = details(b)
-        self.assertTrue(out[0].startswith("out until " + weekday(by_name["b"]["out_until"])), out)
+        self.assertTrue(out[0].startswith("no allowance left until " + weekday(by_name["b"]["out_until"])), out)
         self.assertEqual([n for n in nodes(b) if has_class(n, "acct-reset")], [])
         self.assertEqual(details(c), ["no reading yet", "sign-in unknown"])
         for name in nodes(panel(snap)):
@@ -7977,10 +7978,10 @@ class AccountNamePageTest(unittest.TestCase):
              "account": "a@example.invalid"}])
         self.assertIs(cap["all_out"], True)
         result = render_page({**view([]), "capacity": cap}, NOW_MS)
-        items = [full(n) for n in nodes(result["promoted"]) if n["tag"] == "li"]
+        items = [n["text"] for n in nodes(result["promoted"]) if n["tag"] == "li"]
         self.assertEqual(len(items), 1)
-        self.assertTrue(items[0].startswith("p1 "), items)
-        self.assertFalse([i for i in items if i.startswith("p2 ")])
+        self.assertTrue(items[0].startswith("account p1: "), items)
+        self.assertFalse([i for i in items if i.startswith("account p2")])
 
 
 class StripPageTest(unittest.TestCase):
@@ -8011,7 +8012,7 @@ class StripPageTest(unittest.TestCase):
             {"name": "d", **reading},
         ])}
         snap = opened(frame_)
-        self.assertEqual(full(snap["capacity"]), "fine, 2 need sign-in")
+        self.assertEqual(full(snap["capacity"]), "fine, 2 accounts need signing in")
         self.assertEqual(classes(snap), ["cap-state cap-fine", "cap-need"])
         self.assertEqual(
             [full(n) for n in nodes(panel(snap)) if has_class(n, "acct-signin-words")],
@@ -8027,7 +8028,7 @@ class StripPageTest(unittest.TestCase):
         ], pinned="d")
         snap = self.shown(cap)
         self.assertTrue(cap["no_reading"])
-        self.assertEqual(full(snap["capacity"]), "fine, 1 needs sign-in")
+        self.assertEqual(full(snap["capacity"]), "fine, 1 account needs signing in")
         self.assertEqual([n for n in nodes(snap["capacity"]) if n["tag"] == "b"], [])
         self.assertEqual([n for n in nodes(snap["capacity"]) if has_class(n, "cap-none")], [])
 
@@ -8111,7 +8112,7 @@ class StripPageTest(unittest.TestCase):
             finally:
                 browser.close()
         self.assertEqual(got["kids"], 2, got)
-        self.assertEqual(got["text"], "fine, 1 needs sign-in", got)
+        self.assertEqual(got["text"], "fine, 1 account needs signing in", got)
         self.assertTrue(got["flush"], got)
         self.assertEqual(got["tops"], 1, got)
         self.assertTrue(got["inside"], got)
@@ -8289,7 +8290,7 @@ class SigninPageTest(unittest.TestCase):
             {"name": "e", **reading, "signin": ("unknown", None)},
         ])}
         snap = opened(frame_)
-        self.assertEqual(full(snap["capacity"]), "fine, 2 need sign-in")
+        self.assertEqual(full(snap["capacity"]), "fine, 2 accounts need signing in")
         self.assertEqual(
             [full(n) for n in nodes(panel(snap)) if has_class(n, "acct-signin-words")],
             ["signed in, ends in 12 days", "signed in, ends in 1 day", "signed in, ends today",
@@ -8303,7 +8304,7 @@ class SigninPageTest(unittest.TestCase):
             {"name": "c", "signin": ("unknown", None)},
         ]))
         self.assertEqual(classes(snap), ["cap-state cap-fine", "cap-need"])
-        self.assertEqual(full(snap["capacity"]), "fine, 1 needs sign-in")
+        self.assertEqual(full(snap["capacity"]), "fine, 1 account needs signing in")
 
     def test_a_signed_out_profile_is_a_sign_in_need_and_its_row_says_signed_out(self) -> None:
         cap = real_capacity(NOW_S, [
@@ -8312,7 +8313,7 @@ class SigninPageTest(unittest.TestCase):
             {"name": "default", "signin": ("signed_out", None)},
         ])
         snap = capacity_snap(cap)
-        self.assertEqual(full(snap["capacity"]), "fine, 1 needs sign-in")
+        self.assertEqual(full(snap["capacity"]), "fine, 1 account needs signing in")
         self.assertNotIn("no reading yet", full(snap["capacity"]))
         shown = opened({**view([]), "capacity": cap})
         self.assertEqual(details(row_of(shown, "default"))[0], "signed out")
@@ -8321,7 +8322,7 @@ class SigninPageTest(unittest.TestCase):
         cap = signed_out_pair()
         snap = capacity_snap(cap)
         self.assertEqual(classes(snap), ["cap-state cap-out", "cap-need"])
-        self.assertEqual(full(strip(snap)[0]), "out until " + weekday(cap["resumes_at"]))
+        self.assertEqual(full(strip(snap)[0]), "no allowance left until " + weekday(cap["resumes_at"]))
         text = full(snap["capacity"])
         self.assertNotIn("80%", text)
         self.assertNotIn(weekday(datetime.fromtimestamp(NOW_S + 2 * 86400, timezone.utc).isoformat()), text)
@@ -8330,18 +8331,56 @@ class SigninPageTest(unittest.TestCase):
     def test_a_signed_out_profile_with_an_old_reading_never_makes_the_strip_fine(self) -> None:
         cap = signed_out_pair()
         snap = capacity_snap(cap, NOW_MS)
-        self.assertTrue(full(strip(snap)[0]).startswith("out until "), full(strip(snap)[0]))
+        self.assertTrue(full(strip(snap)[0]).startswith("no allowance left until "), full(strip(snap)[0]))
         self.assertEqual([n for n in nodes(snap["capacity"]) if has_class(n, "cap-when")], [])
         statement = render_page({**view([]), "capacity": cap}, NOW_MS)["statement"]
         self.assertIn("Resumes " + weekday(cap["resumes_at"]), full(statement))
 
-    def test_the_all_out_panel_names_a_signed_out_profile_as_signed_out(self) -> None:
-        result = render_page({**view([]), "capacity": signed_out_pair()}, NOW_MS)
+    def test_the_all_out_panel_names_each_profile_as_an_account_with_no_allowance_left(self) -> None:
+        cap = signed_out_pair()
+        result = render_page({**view([]), "capacity": cap}, NOW_MS)
         a, default = [n for n in nodes(result["promoted"]) if n["tag"] == "li"]
         self.assertEqual(a["cls"], "cap-out")
-        self.assertTrue(full(a).startswith("a out until"))
+        self.assertEqual(a["text"], "account a: no allowance left until " + weekday(cap["profiles"][0]["out_until"]))
         self.assertEqual(default["cls"], "cap-signed-out")
-        self.assertEqual(full(default), "default signed out")
+        self.assertEqual(default["text"], "account default: signed out")
+        self.assertEqual(strip(result)[0]["text"], "no allowance left until " + weekday(cap["resumes_at"]))
+        for text in (result["promoted"]["text"], result["capacity"]["text"]):
+            self.assertNotIn("a out", text)
+            self.assertNotIn("out until", text)
+
+    def test_the_page_composes_no_capacity_phrase_of_its_own(self) -> None:
+        """Replacing the view's words table by markers shows only markers: the page adds nothing but the time."""
+        marks = {key: f"<{key}>" for key in console_capacity.CAPACITY_WORDS}
+        marks["need_many"] = "<need_many {n}>"
+        signed_out = lambda name: profile(name, "unknown", signin=si("signed_out", None, ask=True))
+        real = real_capacity(NOW_S, [
+            {"name": "a", "week": .6, "week_reset": NOW_S + 86400, "refused": True,
+             "signin": ("signed_in", NOW_S + 9 * 86400)},
+            {"name": "b", "week": .6, "week_reset": NOW_S + 86400, "refused": True,
+             "signin": ("signed_in", NOW_S + 9 * 86400)},
+            {"name": "default", "signin": ("signed_out", None)},
+            {"name": "work", "signin": ("signed_in", NOW_S + 9 * 86400)},
+        ], excluded=("work",))
+        cap = {**real, "words": marks}
+        frame = {**view([]), "capacity": cap}
+        result = render_page(frame, NOW_MS)
+        items = [n["text"] for n in nodes(result["promoted"]) if n["tag"] == "li"]
+        self.assertEqual(items[0], "<account> a: <out_until> " + weekday(cap["resumes_at"]))
+        self.assertEqual(items[2:], ["<account> default: <signed_out>", "<account> work: <excluded>"])
+        self.assertEqual(result["capacity"]["text"], "<out_until> " + weekday(cap["resumes_at"]) + ", <need_one>")
+        many = capacity_snap({**capacity([signed_out("a"), signed_out("b")]), "words": marks})
+        self.assertEqual(full(many["capacity"]), "<need_many 2>")
+        every = capacity_snap({**capacity([profile("a", "ok", week_left=65, excluded=True)]), "words": marks})
+        self.assertEqual(full(every["capacity"]), "<every_excluded>")
+        unknown = render_page({**frame, "capacity": {**capacity([profile("a", "out")], all_out=True),
+                                                      "words": marks}}, NOW_MS)
+        self.assertEqual(unknown["promoted"]["text"].count("<out_unknown>"), 1)
+        shown = opened(frame)
+        self.assertEqual(details(row_of(shown, "default"))[0], "<signed_out>")
+        self.assertIn("<out_until> " + weekday(cap["resumes_at"]), details(row_of(shown, "a"))[0])
+        self.assertEqual([full(n) for n in nodes(row_of(shown, "work")) if has_class(n, "acct-excl")],
+                         ["<excluded>"])
 
     def test_a_signed_out_colleague_profile_waits_for_him_and_the_owners_own_says_signed_out(self) -> None:
         """#1361, ADR-console-087: the panel row says whose sign-in a signed-out account waits for."""
@@ -8351,7 +8390,7 @@ class SigninPageTest(unittest.TestCase):
                     owner="ana@corp.invalid")])
         snap = capacity_snap(cap)
         self.assertEqual(classes(snap), ["cap-need"])
-        self.assertEqual(full(snap["capacity"]), "1 needs sign-in")
+        self.assertEqual(full(snap["capacity"]), "1 account needs signing in")
         shown = opened({**view([]), "capacity": cap})
         words = lambda name: [full(n) for n in nodes(row_of(shown, name)) if has_class(n, "acct-signin-words")]
         self.assertEqual(words("colleague-1"), ["waits for ana@corp.invalid to sign in"])
@@ -8375,7 +8414,7 @@ class SigninPageTest(unittest.TestCase):
         snap = capacity_snap(capacity([
             profile("default", "unknown", signin=si("signed_out", None))]))
         self.assertEqual(classes(snap), ["cap-need"])
-        self.assertEqual(full(snap["capacity"]), "1 needs sign-in")
+        self.assertEqual(full(snap["capacity"]), "1 account needs signing in")
 
     def test_a_signed_out_profile_with_an_old_reading_alone_gives_no_state_word_or_reset(self) -> None:
         snap = capacity_snap(capacity([
@@ -9872,14 +9911,14 @@ class LapsedResetPageTest(unittest.TestCase):
 
     def test_a_refused_reading_still_out_is_shown_out(self) -> None:
         (row,) = rows(opened_at(self.refused_frame(2 * 3600)))
-        self.assertEqual(details(row)[0][:9], "out until")
+        self.assertTrue(details(row)[0].startswith("no allowance left until"))
 
     def test_an_out_until_in_the_past_is_not_shown_on_the_strip_or_in_the_panel(self) -> None:
         strip_snap, panel_snap = (
             render([self.at_now, {"frame": self.refused_frame(1800)}, {"snapshot": True}])[0],
             opened_at(self.refused_frame(1800)))
         self.assertEqual(full(strip_snap["capacity"]), "fine")
-        self.assertNotIn("out until", full(panel(panel_snap)))
+        self.assertNotIn("no allowance left until", full(panel(panel_snap)))
         self.assertNotIn("Resumes", full(strip_snap["statement"]))
         self.assertEqual(text(strip_snap["promoted"]), "")
         (row,) = rows(panel_snap)
@@ -9891,7 +9930,7 @@ class LapsedResetPageTest(unittest.TestCase):
             {"clock": NOW_MS + 2 * 3600 * 1000}, {"snapshot": True},
         ])
         (row,) = rows(before)
-        self.assertEqual(details(row)[0][:9], "out until")
+        self.assertTrue(details(row)[0].startswith("no allowance left until"))
         (late,) = rows(after)
         self.assertEqual(details(late), ["reset, not yet used", "sign-in unknown"])
         self.assertEqual(full(after["capacity"]), "fine")

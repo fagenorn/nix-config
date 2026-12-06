@@ -53,7 +53,8 @@ Wire format, one object:
      "new_replies_text": "<text>" | null,
      "capacity": {"tight": <bool>, "all_out": <bool>, "resumes_at": <ISO time> | null,
                   "no_reading": "<n> with no reading yet" | null,
-                  "profiles": [<profile capacity>, ...]},
+                  "profiles": [<profile capacity>, ...],
+                  "words": {<fixed capacity phrase>: str, ...}},
      "turns": {"text": "<count line>", "until": "<ISO time>" | null, "order": ["<sprint id>", ...]} | null,
      "time": {"legend": [{"bucket", "words"}, ...], "text": "<biggest-wait sentence>"} | null,
      "inbox": {"open": [<inbox item>, ...], "answered": [<inbox item>, ...]},
@@ -147,7 +148,8 @@ can answer it), else
 under way; nothing is waiting on you.") when the view's `registration` (below) is running or holds
 an adoption, else `inbox.done_sentence` (how many sprints are working). The
 all-out promotion never changes `inbox_items`, and the statement keeps exactly its four keys; `next_expected` is `inbox.next_expected`.
-`capacity` is the `capacity_view` the caller passes (`capacity.py` defines its members), else the
+`capacity` is the `capacity_view` the caller passes (`capacity.py` defines its members, among them the `words`
+table of fixed capacity phrases the page shows as they are, #1799), else the
 empty capacity, the same bytes as `capacity_view` over no profile. `stale` is true
 when any registered project's last read failed. An inbox item is every stored member
 except `question`, plus `{"type": "inbox_item", "waiting_since", "stale", "read_at",

@@ -413,7 +413,7 @@ class SigninCapacityTest(unittest.TestCase):
         self.assertEqual(by_name["spare"]["signin"], {
             "state": "unknown", "ends_at": None, "days_left": None, "ask": False, "since": None,
             "ever_signed_in": False})
-        self.assertEqual(list(shown), ["tight", "all_out", "resumes_at", "no_reading", "profiles"])
+        self.assertEqual(list(shown), ["tight", "all_out", "resumes_at", "no_reading", "profiles", "words"])
 
     def test_a_signed_out_profile_is_not_a_profile_with_no_reading(self):
         signins = {"default": SignIn("signed_out", None, "t1")}
@@ -757,6 +757,40 @@ class ExclusionCapacityTest(unittest.TestCase):
         alone = capacity_view(["work"], covered, T, excluded={"work"})
         self.assertIs(alone["all_out"], False)
         self.assertIs(alone["tight"], False)
+
+
+class CapacityWordsTest(unittest.TestCase):
+    """The fixed capacity phrases have one owner, and a view carries them (#1799, ADR-console-033)."""
+
+    WORDS = {
+        "account": "account",
+        "out_until": "no allowance left until",
+        "out_unknown": "no allowance left, reset time unknown",
+        "signed_out": "signed out",
+        "excluded": "excluded",
+        "every_excluded": "every account excluded",
+        "need_one": "1 account needs signing in",
+        "need_many": "{n} accounts need signing in",
+        "pool_out_until": "Every account has no allowance left until",
+        "pool_out_unknown": "Every account has no allowance left; when one comes back is unknown.",
+    }
+
+    def test_the_table_holds_the_issues_phrases(self):
+        self.assertEqual(dict(capacity.CAPACITY_WORDS), self.WORDS)
+
+    def test_a_capacity_view_and_the_empty_one_carry_the_table(self):
+        state = CapacityState({"work": open_reading()}, {})
+        self.assertEqual(capacity_view(["work"], state, T)["words"], self.WORDS)
+        self.assertEqual(capacity_view([], CapacityState({}, {}), T)["words"], self.WORDS)
+        self.assertEqual(capacity.EMPTY["words"], self.WORDS)
+
+    def test_the_guest_pool_passes_the_table_on(self):
+        from agent_tools.console import guest
+        self.assertEqual(guest.pool_view(capacity.EMPTY, {})["words"], self.WORDS)
+
+    def test_a_view_owns_its_copy_of_the_table(self):
+        capacity_view([], CapacityState({}, {}), T)["words"]["account"] = "changed"
+        self.assertEqual(capacity.EMPTY["words"]["account"], "account")
 
 
 if __name__ == "__main__":

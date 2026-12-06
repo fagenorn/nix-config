@@ -13,6 +13,7 @@ from pathlib import Path
 from collections import defaultdict
 from types import MappingProxyType
 
+from agent_tools.console.capacity import CAPACITY_WORDS
 from agent_tools.console import guest, service, sprints as sprint_words, view as consoleview
 from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_SENT, GOAL_STATED, INBOX_SEEN, QUESTIONS_ASKED, Event)
@@ -632,7 +633,7 @@ class GuestPageTest(unittest.TestCase):
         self.assertEqual(headline(flagged), "Nothing known waits on the owner")
         self.assertEqual(headline(base), "Nothing waits on the owner")
         read_at = "2026-11-12T10:00:00+00:00"
-        cached = page_of(GUEST, [START, {"frame": with_check([{**CHECK_ITEM, "stale": True, "read_at": read_at}])}])
+        cached = page_of(GUEST, [START, {"frame": with_check([{**CHECK_ITEM, "stale": True, "read_at": read_at, "holds_text": 'holds back "Importer"'}])}])
         (card,) = named(cached["inbox"], "lead")
         (shown,) = named(card, "read-at")
         self.assertTrue(full(shown).startswith("read "), full(shown))
@@ -1158,7 +1159,7 @@ A2 = {"label": "Account 2", "state": "out", "week_left": 0, "five_hour_left": 10
 A3 = {"label": "Account 3", "state": "unknown", "week_left": None, "five_hour_left": None,
       "week_reset": None, "five_hour_reset": None, "next_reset": None, "out_until": None, "in_use": False}
 POOL_TIGHT = {"state": "tight", "tight": True, "all_out": False, "resumes_at": None, "no_reading": None,
-              "accounts": [A1, A2, A3]}
+              "words": dict(CAPACITY_WORDS), "accounts": [A1, A2, A3]}
 
 
 def pool_rows(snap: dict) -> list:
@@ -1175,7 +1176,7 @@ def titles(node: dict) -> list:
 
 
 def pool_page(pool: dict) -> dict:
-    return page_of(GUEST, [START, {"frame": {**SCOPED, "pool": pool}}])
+    return page_of(GUEST, [START, {"frame": {**SCOPED, "pool": {"words": dict(CAPACITY_WORDS), **pool}}}])
 
 
 class GuestPoolTest(unittest.TestCase):
@@ -1200,7 +1201,7 @@ class GuestPoolTest(unittest.TestCase):
         a5 = {**A1, "label": "Account 5", "week_left": 35, "in_use": False}
         snap = pool_page({**POOL_TIGHT, "accounts": [A2, a4, a5]})
         r2, r4, r5 = pool_rows(snap)
-        self.assertTrue(full(span(r2, "pool-status")).startswith("out until"))
+        self.assertTrue(full(span(r2, "pool-status")).startswith("no allowance left until"))
         self.assertEqual(titles(span(r2, "pool-status")), ["2099-01-03 09:00"])
         self.assertTrue(full(span(r2, "pool-week")).startswith("0% of the week left, resets"))
         self.assertEqual(titles(span(r2, "pool-week")), ["2099-01-03 09:00"])
@@ -1229,7 +1230,19 @@ class GuestPoolTest(unittest.TestCase):
                 (word,) = words
                 self.assertTrue(has_class(word, cls))
                 if out:
-                    self.assertIn("Every account is out until", full(snap["pool"]))
+                    self.assertIn("Every account has no allowance left until", full(snap["pool"]))
+
+    def test_the_pool_line_says_only_the_words_the_pool_carries(self) -> None:
+        marks = {key: f"<{key}>" for key in CAPACITY_WORDS}
+        pool = {"state": "out", "tight": False, "all_out": True, "resumes_at": "2099-01-03T09:00:00+00:00",
+                "no_reading": None, "words": marks, "accounts": [A2]}
+        snap = page_of(GUEST, [START, {"frame": {**SCOPED, "pool": pool}}])
+        self.assertIn("<pool_out_until> ", full(snap["pool"]))
+        self.assertTrue(full(span(pool_rows(snap)[0], "pool-status")).startswith("<out_until> "))
+        unknown = page_of(GUEST, [START, {"frame": {**SCOPED, "pool": {**pool, "resumes_at": None}}}])
+        self.assertIn("<pool_out_unknown>", full(unknown["pool"]))
+        plain = pool_page({**pool, "words": dict(CAPACITY_WORDS), "resumes_at": None})
+        self.assertIn("Every account has no allowance left; when one comes back is unknown.", full(plain["pool"]))
 
     def test_a_pool_with_no_account_in_use_says_so(self) -> None:
         excluded = {"state": None, "tight": False, "all_out": False, "resumes_at": None, "no_reading": None,
@@ -1260,7 +1273,7 @@ class GuestPoolTest(unittest.TestCase):
         pool = {"state": "out", "tight": False, "all_out": True, "resumes_at": "2050-01-01T02:00:00+00:00",
                 "no_reading": None, "accounts": [b1, b2]}
         start, mid, late = harness([
-            {"start": {"focused": False, "clock": clock}}, {"frame": {**SCOPED, "pool": pool}}, SNAP,
+            {"start": {"focused": False, "clock": clock}}, {"frame": {**SCOPED, "pool": {"words": dict(CAPACITY_WORDS), **pool}}}, SNAP,
             {"clock": clock + 90 * 60000}, SNAP, {"clock": clock + 150 * 60000}, SNAP], GUEST)
 
         def line(snap: dict) -> list:
@@ -1272,7 +1285,7 @@ class GuestPoolTest(unittest.TestCase):
         self.assertEqual(titles(span(one, "pool-session")), [])
         self.assertTrue(full(span(one, "pool-week")).startswith("0% of the week left, resets"))
         self.assertEqual(titles(span(one, "pool-week")), ["2050-01-01 02:00"])
-        self.assertTrue(full(span(one, "pool-status")).startswith("out until"))
+        self.assertTrue(full(span(one, "pool-status")).startswith("no allowance left until"))
         self.assertTrue(any("cap-out" in cls for cls in line(mid)))
         one, two = pool_rows(late)
         self.assertEqual(full(span(one, "pool-status")), "reset, not yet used")
@@ -1290,7 +1303,7 @@ class GuestPoolTest(unittest.TestCase):
         pool = {"state": "fine", "tight": False, "all_out": False, "resumes_at": None,
                 "no_reading": None, "accounts": [ok]}
         start, mid, late = harness([
-            {"start": {"focused": False, "clock": clock}}, {"frame": {**SCOPED, "pool": pool}}, SNAP,
+            {"start": {"focused": False, "clock": clock}}, {"frame": {**SCOPED, "pool": {"words": dict(CAPACITY_WORDS), **pool}}}, SNAP,
             {"clock": clock + 90 * 60000}, SNAP, {"clock": clock + 150 * 60000}, SNAP], GUEST)
         self.assertIsNone(span(pool_rows(start)[0], "pool-status"))
         self.assertIsNone(span(pool_rows(mid)[0], "pool-status"))
@@ -1311,7 +1324,7 @@ class GuestPoolTest(unittest.TestCase):
         pool = {"state": "fine", "tight": False, "all_out": False, "resumes_at": None,
                 "no_reading": None, "accounts": [ok, out]}
         _, late = harness([
-            {"start": {"focused": False, "clock": clock}}, {"frame": {**SCOPED, "pool": pool}}, SNAP,
+            {"start": {"focused": False, "clock": clock}}, {"frame": {**SCOPED, "pool": {"words": dict(CAPACITY_WORDS), **pool}}}, SNAP,
             {"clock": clock + 90 * 60000}, SNAP], GUEST)
         for row in pool_rows(late):
             with self.subTest(row=full(row)):
