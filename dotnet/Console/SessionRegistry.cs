@@ -350,10 +350,24 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
                     .Select(name => Path.Combine(directory, name)),
             ];
         }
-        catch (DirectoryNotFoundException)
+        catch (DirectoryNotFoundException) when (IsAbsent(directory))
         {
             return [];
         }
+    }
+
+    // Whether `path` is missing (ENOENT), as opposed to under a file (ENOTDIR), which .NET also reports as a missing directory.
+    private static bool IsAbsent(string path)
+    {
+        for (var parent = path; !string.IsNullOrEmpty(parent); parent = Path.GetDirectoryName(parent))
+        {
+            if (File.Exists(parent))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // Every directory a session of this host registers in; throws when a profile tree cannot be read.
@@ -379,7 +393,7 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
         {
             names = [.. Directory.EnumerateFileSystemEntries(profiles).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
         }
-        catch (DirectoryNotFoundException)
+        catch (DirectoryNotFoundException) when (IsAbsent(profiles))
         {
             return [];
         }
