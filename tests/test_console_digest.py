@@ -8,7 +8,6 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from agent_tools.claims import forge_owner_action as foa
 from agent_tools.console.digest import (
     ANSWER_DIFFERS, BRIEF_APPROVED_MOMENT, BRIEF_SENT_MOMENT, EARLIER_MAX, FIRST_VISIT, LOOKED,
     MERGE_REFUSED_MOMENT, SHOWN,
@@ -24,6 +23,7 @@ from agent_tools.console.sessions import SessionState
 from agent_tools.console.sprints import Observed, sprint_states
 from agent_tools.console.view import InboxRecord
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .test_forge_owner_action import SENTENCES
 
 CASES = json.loads(
     (Path(__file__).parent / "fixtures" / "console" / "digest-events.json").read_text())["cases"]
@@ -123,7 +123,7 @@ class DigestTest(unittest.TestCase):
                     "recommended": None}
 
         payload = {"key": "k", "project_id": "owner/p00", "issue": 7, "reason": "decision",
-                   "question": foa.SENTENCES["decision"],
+                   "question": SENTENCES["decision"],
                    "questions": [asked("Which database?"), asked("Which port?")],
                    "answered": False}
         events = [Event(1, at(5), "inbox.seen", "owner/p00", payload),
@@ -510,7 +510,7 @@ class DigestTest(unittest.TestCase):
         found = moments(rows, {}, waiting)
         self.assertEqual([(m.seq, m.sentence) for m in found if m.kind == SPRINT_STATE_MOMENT], [
             (4, f"The sprint for owner/p00 changed to waiting on you: {goal}"),
-            (5, f"The sprint for owner/p00 changed to manager working: {goal}"),
+            (5, f"The sprint for owner/p00 changed to moving on its own: {goal}"),
             (6, f"The sprint for owner/p00 changed to done: {goal}")])
         for m in found:
             self.assertNotIn("on track", m.sentence)
@@ -571,7 +571,7 @@ class DigestTest(unittest.TestCase):
         found = moments(rows, {}, {("owner/p00", "k"): open_item})
         self.assertEqual([(m.seq, m.sentence) for m in found if m.kind == SPRINT_STATE_MOMENT], [
             (5, f"The sprint for owner/p00 changed to waiting on you: {goal}"),
-            (6, f"The sprint for owner/p00 changed to manager working: {goal}")])
+            (6, f"The sprint for owner/p00 changed to moving on its own: {goal}")])
         for m in found:
             self.assertNotIn("nothing running", m.sentence)
             self.assertNotIn("quiet", m.sentence)

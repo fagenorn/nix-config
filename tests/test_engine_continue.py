@@ -1,7 +1,7 @@
 """Contract tests for the continuation of `engine deliver`: a run stopped at a step is continued
 by the next `engine deliver`, which resumes it instead of starting a new run.
 
-Split from tests/test_engine_deliver.py to keep that file under the size budget; the hermetic project,
+Split from tests/test_engine_deliver_on_dotnet.py to keep that file under the size budget; the hermetic project,
 the stand-in command and the shared step helpers come from there.
 """
 
@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_ledger, engine_shell
-from tests.test_engine_deliver import (
+from tests.test_engine_deliver_on_dotnet import (
     EngineProject, heads, mutating, run_continued, shape, start_deliver, step,
     wait_for_process_started)
 

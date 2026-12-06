@@ -74,6 +74,10 @@ round is
 
     {"questions": [{"question": "<the ask, at most 140 characters>",
                     "context": "<optional, at most 400 characters>", "blocks": "<one line>",
+                    "what": "<optional, one line, at most 140 characters>",
+                    "why_you": "<optional, one line, at most 200 characters>",
+                    "steps": "<optional, at most 400 characters, may span lines>",
+                    "after": "<optional, one line, at most 200 characters>",
                     "options": ["<one line, at most 80 characters>", ...],
                     "recommended": "<exact text of one option>",
                     "needs_words": ["<exact text of an option>", ...],

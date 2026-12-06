@@ -10,7 +10,7 @@ is `spent` and named, an untested fix is `retest` from the verified head before 
 module's coverage judges the steps (`JUDGED`) from those transitions: a step it names is walked here and run at step level
 elsewhere (`verified-tree` in `tests/test_verified_tree.py` and `tests/test_verified_tree_narrowed.py`, `verify-rounds` in
 `tests/test_verify_rounds.py`, the graders in `tests/test_engine_graders.py`); the whole stubbed delivery of
-`tests/test_engine_verify_retest.py` keeps the one walk of the route through the real shell. The unusable fix review asked
+`tests/test_engine_verify_retest_on_dotnet.py` keeps the one walk of the route through the real shell. The unusable fix review asked
 once more is `tests/test_engine_verify_fix_review.py`'s, a condition that matches no changed path is
 `test_verified_tree.RunTest`'s and the narrowed rerun of the failed id and the touched tests of the fix is
 `tests/test_verified_tree_narrowed.py`'s."""

@@ -59,7 +59,7 @@ from agent_tools.console.sprints import (
 HELD_AFTER_MS = 3_600_000
 HELD_HEADLINE = "{title} is holding work and has asked nobody for it"
 HELD_SENTENCE = "Tell the manager what to do from its sprint, or drop the sprint."
-HELD_MIXED_SENTENCE = "Tracker cards link to the tracker; a held sprint is answered from its sprint."
+HELD_MIXED_SENTENCE = "Answer a GitHub card on GitHub through its link, and a held sprint in its own sprint below."
 STOP_CARD_SHOWN_MS = 86_400_000
 STOP_HEADLINE_TEXT = "{title} stopped and waits on your decision"
 STOP_UNTITLED_TEXT = "A task"
@@ -67,12 +67,12 @@ STOP_ISSUE_TEXT = "#{issue}"
 STOP_AT_TEXT = "It stopped at {stop}."
 STOP_RELEASE_TEXT = "It goes on once you give its manager your decision."
 STOP_SENTENCE = "Tell the manager what you decide, and the stopped work goes on."
-STOP_MIXED_SENTENCE = ("Tracker cards link to the tracker; a stopped task goes on once you tell its manager "
-                       "your decision.")
-STOP_HELD_SENTENCE = ("A held sprint is answered from its sprint; a stopped task goes on once you tell its "
+STOP_MIXED_SENTENCE = ("Answer a GitHub card on GitHub through its link; a stopped task goes on once you tell "
+                       "its manager your decision.")
+STOP_HELD_SENTENCE = ("Answer a held sprint in its own sprint below; a stopped task goes on once you tell its "
                       "manager your decision.")
-STOP_ALL_SENTENCE = ("Tracker cards link to the tracker, a held sprint is answered from its sprint, and a "
-                     "stopped task goes on once you tell its manager your decision.")
+STOP_ALL_SENTENCE = ("Answer a GitHub card on GitHub through its link, a held sprint in its own sprint below, "
+                     "and a stopped task goes on once you tell its manager your decision.")
 NOTICE_KIND_TEXT = {"claim": "Files in use", "heads-up": "Heads-up", "hand-off": "Hand-off"}
 NOTICE_UNTIL_TEXT = "until {until}"
 NOTICE_OWNER_TEXT = "for you"

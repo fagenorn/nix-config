@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from unittest import mock
 
-from agent_tools.delivery import suite_timing
+from agent_tools.delivery import suite_runner, suite_timing
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -105,9 +105,31 @@ SHARD_ENV = ['SUITE_RUNNER_JOBS: "4"', "SUITE_RUNNER_REPORT: suite-timing/suite-
 SHARD_MATRIX_RE = re.compile(r"^        shard: \[(\d+(?:, \d+)*)\]$")
 FINAL_STEPS = ["Checkout", "Download shard timings", "Join the shards", "Upload suite timing"]
 SHARD_STEPS = ["Checkout", "Install Nix", "Run agent workflow tests", "Upload shard timing"]
-EVALUATION_RUNS = {"Agent Workflow Tests": JOIN}
+
+# The suite's .NET-driven members, `tests/test_*_on_dotnet.py`, run as the shards of a second matrix job on the built
+# `agent-tools` executable, and the required job `Agent Workflow Tests .NET` joins their reports as the one above does.
+# Its artifacts have their own prefix, so the join above never downloads them.
+DOTNET_SHARD_JOB = "agent-workflow-tests-dotnet-shard"
+DOTNET_SHARD_JOB_NAME = "Agent Workflow Tests .NET Shard ${{ matrix.shard }}"
+DOTNET_FINAL_JOB = "agent-workflow-tests-dotnet"
+DOTNET_FINAL_JOB_NAME = "Agent Workflow Tests .NET"
+DOTNET_SHARD_ARTIFACT_PREFIX = "suite-timing-dotnet-shard-"
+DOTNET_SHARD_ARTIFACT = DOTNET_SHARD_ARTIFACT_PREFIX + "${{ matrix.shard }}-attempt-${{ github.run_attempt }}-${{ job.status }}"
+DOTNET_FINAL_NEEDS = f"    needs: {DOTNET_SHARD_JOB}"
+DOTNET_JOIN = ("PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
+               f"--workflow .github/workflows/ci.yaml --shard-job {DOTNET_SHARD_JOB} "
+               "--shards-dir suite-timing/dotnet-shards "
+               f"--artifact-prefix {DOTNET_SHARD_ARTIFACT_PREFIX} --out suite-timing/dotnet-joined.json "
+               '--needs-result "$SHARDS_RESULT"')
+DOTNET_SUITE_INVOCATION = ("WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just "
+                           "nixpkgs#nodejs --command just agent-workflow-tests-on-dotnet")
+DOTNET_FINAL_STEPS = ["Checkout", "Download shard timings", "Join the shards"]
+DOTNET_SHARD_STEPS = ["Checkout", "Install Nix", "Restore the .NET job's Nix store", "Build the .NET executable",
+                      "Print the executable's commands", "Run the .NET-driven agent workflow tests",
+                      "Upload shard timing"]
+EVALUATION_RUNS = {"Agent Workflow Tests": JOIN, DOTNET_FINAL_JOB_NAME: DOTNET_JOIN}
 # Lines of a required job `green_without_work` finds and the job is nonetheless allowed to carry.
-ALLOWED_GREEN_LINES = {"Agent Workflow Tests": (FINAL_JOB_NEEDS,)}
+ALLOWED_GREEN_LINES = {"Agent Workflow Tests": (FINAL_JOB_NEEDS,), DOTNET_FINAL_JOB_NAME: (DOTNET_FINAL_NEEDS,)}
 
 # The step that compares a pull request's suite timing report with main's baseline.
 COMPARE = ('PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing compare '
@@ -144,7 +166,7 @@ BASE_PLATFORM_STEP = [
     "          jq -e '.compatibility.compatible' \"$RUNNER_TEMP/base-status.json\"",
 ]
 CONFORMANCE_CHECKOUT_REF = "          ref: ${{ github.event.pull_request.head.sha || github.sha }}"
-REQUIRED_CONTEXTS = ("Nix Eval", "Agent Workflow Tests", "Conformance", ".NET Solution")
+REQUIRED_CONTEXTS = ("Nix Eval", "Agent Workflow Tests", "Conformance", ".NET Solution", DOTNET_FINAL_JOB_NAME)
 EXPECTED_PROTECTION_PAYLOAD = {
     "required_status_checks": {
         "strict": False,
@@ -548,6 +570,104 @@ def shard_job_problems(path=WORKFLOW):
     return problems
 
 
+def dotnet_final_job_problems(path=WORKFLOW):
+    """Why the required `Agent Workflow Tests .NET` job could report green without every .NET shard
+    having passed, or [].
+    """
+    problems = []
+    if job_names(path).get(DOTNET_FINAL_JOB_NAME) != DOTNET_FINAL_JOB:
+        problems.append("the job is not named Agent Workflow Tests .NET")
+    job = job_blocks(path)[DOTNET_FINAL_JOB]
+    if job_if_expression(DOTNET_FINAL_JOB, path) != FINAL_JOB_IF:
+        problems.append("the job if: is not the always() condition")
+    if [line for line in job if line.startswith("    needs:")] != [DOTNET_FINAL_NEEDS]:
+        problems.append("the job does not need the .NET shard job alone")
+    if any(RENAMING_KEY_RE.match(line) for line in job):
+        problems.append("a job-level strategy: or uses:")
+    if job_permission_lines(job):
+        problems.append("a job-level permissions:")
+    steps = step_blocks(DOTNET_FINAL_JOB, path)
+    if list(steps) != DOTNET_FINAL_STEPS:
+        return [*problems, f"steps are {list(steps)}"]
+    download, join = steps["Download shard timings"], steps["Join the shards"]
+    if with_value(download, "pattern") != DOTNET_SHARD_ARTIFACT_PREFIX + "*":
+        problems.append("the download pattern is not the .NET shard artifacts")
+    if with_value(download, "path") != "suite-timing/dotnet-shards":
+        problems.append("the download path is not the one the join reads")
+    if _code(join) != ["      - name: Join the shards", "        env:",
+                       f"          SHARDS_RESULT: ${{{{ needs.{DOTNET_SHARD_JOB}.result }}}}",
+                       f"        run: {DOTNET_JOIN}"]:
+        problems.append(f"the join step is {_code(join)}")
+    offenders = green_without_work(job, DOTNET_JOIN, ALLOWED_GREEN_LINES[DOTNET_FINAL_JOB_NAME])
+    if offenders:
+        problems.append(f"green without work: {offenders}")
+    return problems
+
+
+def dotnet_shard_job_problems(path=WORKFLOW):
+    """Why the .NET shard job could report green without running its share of the `_on_dotnet` members, or [].
+
+    The matrix list is the one declaration of the shard count (`1..N`, `N >= 2`), and the join reads it.
+    """
+    problems = []
+    numbers = None
+    if job_names(path).get(DOTNET_SHARD_JOB_NAME) != DOTNET_SHARD_JOB:
+        problems.append("the job is not named Agent Workflow Tests .NET Shard <shard>")
+    job = job_blocks(path)[DOTNET_SHARD_JOB]
+    if job_if_expression(DOTNET_SHARD_JOB, path) != "github.event_name != 'schedule'":
+        problems.append("the job if: is not the schedule guard")
+    for line in ("    runs-on: ubuntu-24.04", "    timeout-minutes: 30"):
+        if line not in job:
+            problems.append(f"the job lacks {line.strip()}")
+    block = []
+    if "    strategy:" in job:
+        for line in job[job.index("    strategy:") + 1:]:
+            if line.strip() and not line.startswith("      "):
+                break
+            block.append(line)
+    block = _code(block)
+    listed = SHARD_MATRIX_RE.match(block[2]) if len(block) == 3 else None
+    if block[:2] != ["      fail-fast: false", "      matrix:"] or listed is None:
+        problems.append(f"the strategy is {block}")
+    else:
+        numbers = [int(number) for number in listed.group(1).split(", ")]
+        if numbers != list(range(1, len(numbers) + 1)) or len(numbers) < 2:
+            problems.append(f"the matrix shards are {numbers}")
+    try:
+        declared = suite_timing.declared_shard_count("\n".join(workflow_lines(path)), DOTNET_SHARD_JOB)
+    except suite_timing.ReportError as error:
+        problems.append(f"the join cannot read the shard count: {error}")
+    else:
+        if declared != len(numbers or []):
+            problems.append("the join reads another shard count than the matrix lists")
+    steps = step_blocks(DOTNET_SHARD_JOB, path)
+    if list(steps) != DOTNET_SHARD_STEPS:
+        return [*problems, f"steps are {list(steps)}"]
+    if "          fetch-depth: 0" not in steps["Checkout"]:
+        problems.append("the checkout does not fetch the full history")
+    if with_value(steps["Restore the .NET job's Nix store"], "save") != "false":
+        problems.append("the shard saves the Nix store")
+    suite, upload = steps["Run the .NET-driven agent workflow tests"], steps["Upload shard timing"]
+    if f"        run: {DOTNET_SUITE_INVOCATION}" not in suite:
+        problems.append("the suite step does not run the .NET-driven members")
+    if step_env(suite) != SHARD_ENV:
+        problems.append(f"the suite env is {step_env(suite)}")
+    if any(line.startswith("        if:") for line in suite):
+        problems.append("the suite step has an if:")
+    if with_value(upload, "name") != DOTNET_SHARD_ARTIFACT:
+        problems.append("the upload name is not the .NET shard artifact")
+    if with_value(upload, "path") != "suite-timing/suite-timing.json":
+        problems.append("the upload path is not the report path")
+    if UPLOAD_AFTER_EVALUATION_IF not in upload or UPLOAD_ACTION not in upload:
+        problems.append("the upload is not an upload after the suite")
+    if "          if-no-files-found: error" not in upload:
+        problems.append("the upload tolerates a missing report")
+    offenders = green_without_work(job, DOTNET_SUITE_INVOCATION)
+    if offenders:
+        problems.append(f"green without work: {offenders}")
+    return problems
+
+
 def green_without_work(lines, evaluation_run, allowed: Sequence[str] = ()):
     """The stripped lines of a job that let it conclude success without its steps running.
 
@@ -639,6 +759,78 @@ class WorkflowShape(unittest.TestCase):
                     self.assertNotEqual([], final_job_problems())
         self.assertEqual(EXPECTED_PROTECTION_PAYLOAD, payload())
 
+    def test_the_dotnet_required_job_passes_only_when_every_dotnet_shard_passed(self):
+        """`Agent Workflow Tests .NET` is a required context whose join runs whatever its shards concluded, and
+        the .NET shards between them run every `_on_dotnet` member while the plain shards run none."""
+        self.assertIn(DOTNET_FINAL_JOB_NAME, required_contexts())
+        self.assertEqual((WORKFLOW, DOTNET_FINAL_JOB), required_jobs()[DOTNET_FINAL_JOB_NAME])
+        self.assertEqual(FINAL_JOB_IF, job_if_expression(DOTNET_FINAL_JOB))
+        lines = workflow_lines()
+        join_run = f"        run: {DOTNET_JOIN}"
+        join_step = "      - name: Join the shards"
+        job_if = f"    if: {FINAL_JOB_IF}"
+        name = f"    name: {DOTNET_FINAL_JOB_NAME}"
+        mutations = {
+            "job if without always": (job_if, ["    if: github.event_name != 'schedule'"]),
+            "job if on cancelled": (
+                job_if, ["    if: ${{ !cancelled() && github.event_name != 'schedule' }}"]),
+            "needs dropped": (DOTNET_FINAL_NEEDS, []),
+            "needs the plain shards": (DOTNET_FINAL_NEEDS, [FINAL_JOB_NEEDS]),
+            "join replaced": (join_run, ["        run: true"]),
+            "join of the plain shards": (join_run, [join_run.replace(DOTNET_SHARD_JOB, SHARD_JOB)]),
+            "result dropped": (
+                f"          SHARDS_RESULT: ${{{{ needs.{DOTNET_SHARD_JOB}.result }}}}", []),
+            "join failure ignored": (join_run, [join_run, "        continue-on-error: true"]),
+            "join skipped": (join_step, [join_step, "        if: always()"]),
+            "job strategy": (name, [name, "    strategy:", "      fail-fast: false"]),
+            "download pattern": ("          pattern: " + DOTNET_SHARD_ARTIFACT_PREFIX + "*",
+                                 ["          pattern: suite-timing-*"]),
+        }
+        self.assertEqual([], dotnet_final_job_problems())
+        for label, (anchor, replacement) in mutations.items():
+            with self.subTest(mutation=label):
+                mutated = mutate_job(lines, DOTNET_FINAL_JOB, anchor, replacement)
+                with mock.patch(f"{__name__}.workflow_lines", lambda path=None: mutated):
+                    self.assertNotEqual([], dotnet_final_job_problems())
+
+        self.assertEqual([], dotnet_shard_job_problems())
+        matrix_line = "        shard: [1, 2, 3, 4, 5, 6, 7]"
+        self.assertIn(matrix_line, lines)
+        fail_fast = "      fail-fast: false"
+        suite_run = f"        run: {DOTNET_SUITE_INVOCATION}"
+        shard_line = "          SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}"
+        shard_mutations = {
+            "fail-fast dropped": (fail_fast, []),
+            "a shard missing": (matrix_line, ["        shard: [1, 2, 3, 4, 5, 6, 8]"]),
+            "one shard": (matrix_line, ["        shard: [1]"]),
+            "shard line dropped": (shard_line, []),
+            "shard count fixed": (shard_line, [shard_line.replace("${{ strategy.job-total }}", "7")]),
+            "artifact of the plain shards": (f"          name: {DOTNET_SHARD_ARTIFACT}",
+                                             ["          name: suite-timing-shard-${{ matrix.shard }}"]),
+            "suite failure ignored": (suite_run, [suite_run, "        continue-on-error: true"]),
+            "suite replaced": (suite_run, ["        run: true"]),
+            "job skipped": ("    if: github.event_name != 'schedule'", ["    if: false"]),
+        }
+        for label, (anchor, replacement) in shard_mutations.items():
+            with self.subTest(mutation=label):
+                mutated = mutate_job(lines, DOTNET_SHARD_JOB, anchor, replacement)
+                with mock.patch(f"{__name__}.workflow_lines", lambda path=None: mutated):
+                    self.assertNotEqual([], dotnet_shard_job_problems())
+
+        # Together the .NET shards run every `_on_dotnet` member, each once, and the plain shards run none.
+        listing = suite_runner.directory_listing(REPO_ROOT)
+        members = suite_runner.expand(["tests/test_*_on_dotnet.py"], listing)
+        self.assertTrue(members)
+        count = suite_timing.declared_shard_count(WORKFLOW.read_text(encoding="utf-8"), DOTNET_SHARD_JOB)
+        assigned = suite_runner.assign_shards(members, suite_runner.load_timings(), count)
+        self.assertTrue(all(assigned), "a .NET shard would have no member")
+        self.assertEqual(sorted(members), sorted(member for shard in assigned for member in shard))
+        plain = suite_runner.expand(["tests/test_*.py", "!tests/test_*_on_dotnet.py"], listing)
+        self.assertFalse([member for member in plain if member.endswith("_on_dotnet.py")])
+        self.assertIn(f"        run: {SUITE_INVOCATION}", job_body(SHARD_JOB))
+        self.assertNotIn("AGENT_TOOLS_DOTNET", job_body(SHARD_JOB))
+        self.assertEqual(EXPECTED_PROTECTION_PAYLOAD, payload())
+
     def test_the_shard_jobs_run_the_whole_suite_between_them(self):
         """The shards are one matrix job: all of them run, none can fail unreported, and the
         join reads the shard count from the one place it is declared."""
@@ -649,7 +841,7 @@ class WorkflowShape(unittest.TestCase):
         rendered = (SHARD_ARTIFACT.replace("${{ matrix.shard }}", "2")
                     .replace("${{ github.run_attempt }}", "1").replace("${{ job.status }}", "failure"))
         self.assertTrue(suite_timing.SHARD_ARTIFACT_RE.fullmatch(rendered))
-        listed = [line for line in lines if SHARD_MATRIX_RE.match(line)]
+        listed = [line for line in job_blocks()[SHARD_JOB] if SHARD_MATRIX_RE.match(line)]
         self.assertEqual(
             len(SHARD_MATRIX_RE.match(listed[0]).group(1).split(", ")),
             suite_timing.declared_shard_count(WORKFLOW.read_text(), SHARD_JOB))
@@ -898,7 +1090,7 @@ class WorkflowShape(unittest.TestCase):
             expression = job_if_expression(key, path)
             self.assertIn(
                 expression,
-                (FINAL_JOB_IF,) if context == "Agent Workflow Tests"
+                (FINAL_JOB_IF,) if context in ("Agent Workflow Tests", DOTNET_FINAL_JOB_NAME)
                 else (None, "github.event_name != 'schedule'"),
                 f"job {key!r} in {path.name} backs required context {context!r} and "
                 f"carries an unreviewed `if:` ({expression!r}); if it can skip a "
@@ -954,6 +1146,9 @@ class WorkflowShape(unittest.TestCase):
         self.assertEqual(WORKFLOW, suite_path)
         self.assertIn(JOIN, job_body(suite_key, suite_path))
         self.assertIn(SUITE_INVOCATION, job_body(SHARD_JOB, suite_path))
+        self.assertEqual((WORKFLOW, DOTNET_FINAL_JOB), jobs[DOTNET_FINAL_JOB_NAME])
+        self.assertIn(DOTNET_JOIN, job_body(DOTNET_FINAL_JOB, suite_path))
+        self.assertIn(DOTNET_SUITE_INVOCATION, job_body(DOTNET_SHARD_JOB, suite_path))
         conformance_path, conformance_key = jobs["Conformance"]
         self.assertEqual(CONFORMANCE_WORKFLOW, conformance_path)
         self.assertEqual("conformance", conformance_key)

@@ -10,7 +10,7 @@ namespace AgentTools.Claims.Tests;
 /// <summary>forge-claim <c>land release --keep-place --since</c> (ADR-claims-013): a landing that frees the lock to sync keeps its
 /// place by a return registration and a free time written before the delete, and starts the keeper that beats the registration.
 /// Ports test_a_release_whose_freed_lock_another_caller_took_before_the_read_back_still_starts_the_beater and
-/// test_a_second_keep_place_release_of_the_same_pull_request_changes_nothing of tests/test_forge_land_return.py.</summary>
+/// test_a_second_keep_place_release_of_the_same_pull_request_changes_nothing of the removed Python test_forge_land_return.</summary>
 public sealed class ForgeLandReturnTests
 {
     private const string Returns = "refs/agent-locks/land-return/main/";

@@ -6,7 +6,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>The first half of <c>TakeoverAcquireTest</c> of tests/test_forge_claims_takeover.py, through the whole command over
+/// <summary>The first half of <c>TakeoverAcquireTest</c> of the removed Python test_forge_claims_takeover, through the whole command over
 /// the production <see cref="ClaimHost"/> (<see cref="ForgeClaimTakeoverWorld"/>): the early takeover of a gone holder, the one-line
 /// report and the writes behind it. Its ports, one per Python test: <c>test_a_gone_same_host_holder_of_the_same_sprint_is_taken_over_at_once</c>,
 /// <c>test_a_holder_whose_record_names_a_dead_process_is_taken_over_too</c>, <c>test_every_other_case_keeps_the_day_and_the_owner_box</c>,

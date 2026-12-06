@@ -9,7 +9,7 @@ next, with the transitions it took, is what each test reads. A continue is the `
 `engine_core.reentry` names. The module's coverage judges the `look` steps (`JUDGED`) from those transitions: a step it
 names is walked here and run at step level elsewhere (`landing`'s commands in `tests/test_landing.py`, the look-answer and
 look-reviewed graders in `tests/test_engine_graders.py`, the answer read in `tests/test_look_approval.py`, the claim
-renewal in `tests/test_forge_claim.py`). The look's own verification is `verify_rounds`' window, which starts after a look
+renewal in `dotnet/Claims.Tests`). The look's own verification is `verify_rounds`' window, which starts after a look
 run that made an owner fix (`tests/test_verify_rounds.py`); a continue that finds the base moved reads the same published
 head as one that finds it still (`LookedTest`)."""
 
@@ -74,7 +74,7 @@ class LookMovesTest(Replayed):
                           "gate", "required", "probe", "answer", "shoot"})
         self.assertEqual(self.sessions("look", *asked), [])
         # the look has no `landing lock` step; that it takes no lock at all is asserted over the forge by
-        # `lock_refs() == {}` in `test_engine_look`
+        # `lock_refs() == {}` in `test_engine_look_on_dotnet`
         self.assertNotIn(("landing", "lock"), {(step.get("command"), step.get("subcommand")) for step in LOOK["steps"]})
 
     def test_a_changes_answer_after_verify_rounds_fixed_a_failure_verifies_the_look_fix_afresh(self):

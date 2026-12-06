@@ -768,8 +768,8 @@ class CarryVerbTest(unittest.TestCase):
     def test_a_resumed_picture_set_makes_a_valid_look_card(self):
         def card(*pairs):
             members = [{"picture": lm.picture_id(w.encode()), "line": w, **({"pair": p} if p else {})} for w, p in pairs]
-            return {"questions": [{"question": "Does it look right?", "blocks": "the slice", "options": ["Approve this head", "Ask for changes"],
-                                   "recommended": "Approve this head", "look": {"issue": 7, "pr": 12, "head": HEAD, "approve": "Approve this head"}, "pictures": members}]}
+            return {"questions": [{"question": "Does it look right?", "blocks": "the slice", "options": ["Approve this version", "Ask for changes"],
+                                   "recommended": "Approve this version", "look": {"issue": 7, "pr": 12, "head": HEAD, "approve": "Approve this version"}, "pictures": members}]}
         kept = sprints.checked_round(card(("before", "before"), ("after", "after"), ("detail", None)))["questions"][0]["pictures"]
         self.assertEqual([m.get("pair") for m in kept], ["before", "after", None])
         for name, pairs, refusal in (("one after", [("after", "after"), ("detail", None)], sprints.LOOK_PAIR.format(n=1)),

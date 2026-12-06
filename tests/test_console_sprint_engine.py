@@ -67,7 +67,7 @@ class SprintEngineMovementTest(unittest.TestCase):
         live = engine_state("sprint-moving.jsonl", LIVE)
         got = shown(engine_runs=[live])
         self.assertEqual((got["state"], got["ball"], got["ball_text"], got["now_text"]),
-                         ("on_track", "manager", "manager working", "Building 1 issue"))
+                         ("on_track", "manager", "moving on its own", "Building 1 issue"))
         self.assertNotIn("stuck", json.dumps(got))
         with self.subTest("no engine run"):
             self.assertEqual(shown()["state"], "quiet")

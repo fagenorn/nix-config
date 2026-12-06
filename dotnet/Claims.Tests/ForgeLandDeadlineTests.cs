@@ -5,7 +5,7 @@ using static AgentTools.Claims.Tests.ForgeLandWorld;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>forge-claim <c>land acquire --wait</c>: a deadline that passes mid-poll ends the wait, whatever the lock does in the gap.
-/// Ports DeadlineTest of tests/test_forge_land_deadline.py. The wait does not read its clock as often as the Python does, so the test
+/// Ports DeadlineTest of the removed Python test_forge_land_deadline. The wait does not read its clock as often as the Python does, so the test
 /// finds the reading that sizes the last sleep on a calibration run of its own, and jumps the clock at that one.</summary>
 public sealed class ForgeLandDeadlineTests
 {

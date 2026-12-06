@@ -4,7 +4,7 @@ events (`tests/engine_planned_support.py`), the core grading the plan review wit
 prompts are the shipped `.md` prompts rendered with the arguments of the `StartSession` action the walk reaches. The plan
 read from the files, the plan posted once per run, the comment of another run that is no plan of this one and the plan
 the preflight names for the implementer are `tests/test_issue_setup.py`'s `plan-read`, `plan-note` and `preflight`. The
-whole delivery of the blueprint route is `tests/test_engine_stubbed_planned.py`'s. The module checks the coverage of the
+whole delivery of the blueprint route is `tests/test_engine_stubbed_planned_on_dotnet.py`'s. The module checks the coverage of the
 `deliver` steps it judges (`JUDGED`)."""
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
-"""The shared base of the verify fix-round whole-delivery modules (`tests/test_engine_verify_retest.py` and
-`tests/test_engine_verify_rounds_stops.py`): the `RoundsCase` case, which reads the walk of the last `verify` run."""
+"""The shared base of the verify fix-round whole-delivery modules (`tests/test_engine_verify_retest_on_dotnet.py` and
+`tests/test_engine_verify_rounds_stops_on_dotnet.py`): the `RoundsCase` case, which reads the walk of the last `verify` run."""
 
 from __future__ import annotations
 
