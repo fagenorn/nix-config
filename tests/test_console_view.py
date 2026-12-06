@@ -910,16 +910,17 @@ class HeldVerificationViewTest(unittest.TestCase):
         self.assertEqual(held["inbox"], {"open": [], "answered": [], "coming_up": []})
         self.assertEqual(held["statement"]["inbox_items"], 0)
         live = inbox_view(held_node(22, [*quiet_comments[:5], owner_comment(105, ask_prompt())]))
-        self.assertEqual([i["kind"] for i in live["inbox"]["open"]], ["manual-check"])
+        self.assertEqual([c["kind"] for i in live["inbox"]["open"] for c in i["checks"]], ["manual-check"])
         self.assertEqual(live["statement"]["inbox_items"], 1)
 
     def test_a_prompt_with_both_boxes_ticked_stays_open_and_counted(self):
         both = [owner_comment(300, ask_prompt("Open the staging site.\n\n- [x] Accept\n- [x] Reject")),
                 owner_comment(301, decision_prompt("- [x] Accept as passed\n- [x] Close as not verified"))]
         result = inbox_view(held_node(23, both))
-        self.assertEqual([i["kind"] for i in result["inbox"]["open"]], ["manual-check", "verdict"])
+        self.assertEqual([c["kind"] for i in result["inbox"]["open"] for c in i["checks"]],
+                         ["manual-check", "verdict"])
         self.assertEqual(result["inbox"]["answered"], [])
-        self.assertEqual(result["statement"]["inbox_items"], 2)
+        self.assertEqual(result["statement"]["inbox_items"], 1)
 
 
     def test_a_manual_check_is_headed_by_its_ask(self):
@@ -928,7 +929,7 @@ class HeldVerificationViewTest(unittest.TestCase):
         node = held_node(24, [owner_comment(400, ask_prompt(f"{ask}\n\n- [ ] Accept\n- [ ] Reject")),
                               owner_comment(401, decision_prompt(
                                   "- [ ] Accept as passed\n- [ ] Close as not verified"))])
-        by_kind = {i["kind"]: i for i in inbox_view(node)["inbox"]["open"]}
+        by_kind = {c["kind"]: c for i in inbox_view(node)["inbox"]["open"] for c in i["checks"]}
         check = by_kind["manual-check"]
         self.assertEqual((check["headline"], check["check_id"], check["detail"]),
                          ("Open the console at 1440 px and say whether the question is readable at a glance.",
@@ -1728,7 +1729,7 @@ class SprintReportViewTest(unittest.TestCase):
             "text": "Your check: " + CHECK_Q}])
         self.assertEqual(view["statement"]["inbox_items"], 1)
         self.assertEqual(view["statement"]["headline"], "1 card needs you")
-        self.assertEqual([e["key"] for e in view["inbox"]["open"]], ["k1"])
+        self.assertEqual([c["key"] for e in view["inbox"]["open"] for c in e["checks"]], ["k1"])
 
     def test_a_check_whose_issue_blocks_an_open_issue_of_the_sprint_keeps_the_ball_with_the_owner(
             self):
@@ -4069,7 +4070,7 @@ class WaitingLineTest(unittest.TestCase):
                          [(None, "Due now: the next check that it works in real use asks you here")])
         third = read([hold, window, prompt], datetime(2026, 11, 18, 9, 16, tzinfo=timezone.utc))
         self.assertEqual(third["statement"]["inbox_items"], 1)
-        self.assertEqual(third["inbox"]["open"][0]["key"], f"{WAIT_SLUG}#619/12")
+        self.assertEqual(third["inbox"]["open"][0]["checks"][0]["key"], f"{WAIT_SLUG}#619/12")
         self.assertEqual(entry(third)["waits"], [])
         self.assertEqual(third["entries"][0]["waits"], [])
 

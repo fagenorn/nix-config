@@ -223,7 +223,8 @@ class AnswerRouteTest(Case):
                     self.assertEqual(got[2], text)
                 self.assertIn(line, err.getvalue())
         self.assertEqual(len(calls), 2)
-        self.assertEqual([i["key"] for i in view_of(svc)["inbox"]["open"]], [ask["key"]])
+        self.assertEqual([c["key"] for i in view_of(svc)["inbox"]["open"] for c in i.get("checks", [i])],
+                         [ask["key"]])
 
     def body(self, **over):
         return json.dumps(

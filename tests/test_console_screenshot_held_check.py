@@ -41,7 +41,8 @@ class OwnerCheckStepsShotTest(unittest.TestCase):
         self.assertEqual(shots.STATES[index + 1], "owner-check-steps")
 
     def test_the_steps_state_seeds_a_card_that_carries_the_four_lines(self) -> None:
-        (card,) = open_cards("owner-check-steps")
+        (group,) = open_cards("owner-check-steps")
+        (card,) = group["checks"]
         self.assertEqual(card["reason"], "verify-ask")
         self.assertEqual(card["held_check"], PARTS)
 

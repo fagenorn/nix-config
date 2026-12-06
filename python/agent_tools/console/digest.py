@@ -96,7 +96,9 @@ moments. Transitions:
   session that then goes says it once);
 - `inbox_appeared`: `inbox.seen` with `answered` false and no mapping `wait`, or `inbox.changed` to an
   unanswered item with no mapping `wait` from a known record whose item had a mapping `wait` (a check
-  that was waiting turned due; #1129). An `inbox.seen` of an item with a mapping `wait` says nothing, and so does
+  that was waiting turned due; #1129). A check that needs a person (`held_checks.eligible`) addressed, at
+  the event's time and on the sprints folded through that event, to a colleague reads `waits on <login>`
+  where the others read `needs you` (#2276). An `inbox.seen` of an item with a mapping `wait` says nothing, and so does
   a stale-check prompt (`inbox.addresses_nobody`), posted before #2276 or not; a sprint report moment never counts one;
 - `inbox_answered`: `inbox.seen` with `answered` true, or `inbox.changed` from a
   known unanswered record to `answered` true. Anything else about the inbox says
@@ -190,10 +192,11 @@ from agent_tools.console.sessions import (
 from agent_tools.console.sprints import (
     BALL_TEXT, MANAGER_SESSION_NAME, SprintState, actor_of, goal_title, merge_refused,
     sprint_states, sprint_title)
+from agent_tools.console import held_checks
 from agent_tools.console.inbox import addresses_nobody, is_not_ready
 from agent_tools.console.view import (
     INBOX_CHANGED, INBOX_SEEN, InboxRecord, inbox_records, is_waiting, item_headline, repo_name,
-    sprint_ball, sprint_state, sprint_waiting)
+    sprint_ball, sprint_state, sprint_waiting, tracker_sprint)
 
 LOOKED = "page.looked"
 FIRST_VISIT = timedelta(hours=8)
@@ -282,7 +285,21 @@ def _inbox_fields(payload: object) -> tuple[str, int, str] | None:
     return project_id, issue, question
 
 
-def _inbox_moment(event: Event, before: InboxRecord | None) -> tuple[str, str] | None:
+def _colleague_of(record: InboxRecord | None, sprints: Mapping[str, SprintState], at: str) -> str | None:
+    """The login a check that needs a person is addressed to at `at`, judged on `sprints` as folded at that event
+    (`held_checks.addressee`); None for the owner, for a colleague's three days gone and for any other item."""
+    if record is None or not held_checks.eligible(record.item):
+        return None
+    try:
+        now_ms = int(_time(at).timestamp() * 1000)
+    except ValueError:
+        return None
+    return held_checks.addressee(
+        record, lambda project, issue: tracker_sprint(sprints.values(), project, issue), now_ms)
+
+
+def _inbox_moment(event: Event, before: InboxRecord | None, sprints: Mapping[str, SprintState],
+                  after: InboxRecord | None) -> tuple[str, str] | None:
     fields = _inbox_fields(event.payload)
     if fields is None or addresses_nobody(event.payload):
         return None
@@ -293,12 +310,16 @@ def _inbox_moment(event: Event, before: InboxRecord | None) -> tuple[str, str] |
         return None
     if answered is False and is_not_ready(event.payload):
         return None
+    appeared = f"{project_id} needs you: {headline}"
+    colleague = _colleague_of(after, sprints, event.at)
+    if colleague is not None:
+        appeared = f"{project_id} waits on {colleague}: {headline}"
     if (event.kind == INBOX_CHANGED and answered is False and before is not None
             and (isinstance(before.item.get("wait"), Mapping) or is_not_ready(before.item))
             and not isinstance(event.payload.get("wait"), Mapping)):
-        return INBOX_APPEARED, f"{project_id} needs you: {headline}"
+        return INBOX_APPEARED, appeared
     if event.kind == INBOX_SEEN and answered is False:
-        return INBOX_APPEARED, f"{project_id} needs you: {headline}"
+        return INBOX_APPEARED, appeared
     if event.kind == INBOX_SEEN and answered is True:
         return INBOX_ANSWERED, f"{project_id} was answered: {headline}"
     if (event.kind == INBOX_CHANGED and answered is True and before is not None
@@ -414,9 +435,11 @@ def _report_moment(event: Event, before: Mapping[str, SprintState],
     old, new = before[sprint_id], after[sprint_id]
     if new.report is None:
         return None
+    # A check a colleague holds at this event is not the owner's (`held_checks.addressee`, #2276).
     open_items = [r for r in records.values()
                   if r.item.get("project_id") == new.project_id and not r.item.get("answered")
-                  and not is_waiting(r.item) and not is_not_ready(r.item) and not addresses_nobody(r.item)]
+                  and not is_waiting(r.item) and not is_not_ready(r.item) and not addresses_nobody(r.item)
+                  and _colleague_of(r, after, event.at) is None]
     waiting = sprint_waiting(new, open_items)
     was = _shown_words(old, sprint_waiting(old, open_items))
     now = _shown_words(new, waiting)
@@ -504,7 +527,7 @@ def moments(
             key = payload.get("key") if isinstance(payload, dict) else None
             before = held.get((event.project, key))
             held = inbox_records([event], held)
-            said = _inbox_moment(event, before)
+            said = _inbox_moment(event, before, folded, held.get((event.project, key)))
         elif event.kind in (BRIEF_SENT, BRIEF_APPROVED):
             said = _brief_moment(event, folded)
         elif event.kind == QUESTION_ANSWERED:

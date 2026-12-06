@@ -337,7 +337,7 @@ class AnswerServiceTest(unittest.TestCase):
         return svc
 
     def keys(self, svc, section):
-        return [i["key"] for i in view_of(svc)["inbox"][section]]
+        return [c["key"] for i in view_of(svc)["inbox"][section] for c in i.get("checks", [i])]
 
     def test_an_answer_leaves_the_count_at_once_and_the_list_when_consumed(self):
         tracker = Scripted([ITEM], [TICKED], [])
@@ -573,7 +573,7 @@ class CheckAnswerServiceTest(unittest.TestCase):
         return svc
 
     def keys(self, svc, section):
-        return [i["key"] for i in view_of(svc)["inbox"][section]]
+        return [c["key"] for i in view_of(svc)["inbox"][section] for c in i.get("checks", [i])]
 
     def test_passed_failed_and_note_reach_the_owner_path_unchanged(self):
         svc = self.serve([ASK7, ASK8, ASK9])
@@ -688,7 +688,8 @@ class CheckAnswerServiceTest(unittest.TestCase):
     def test_a_sent_answer_leaves_the_count_and_a_note_does_not(self):
         svc = self.open(Scripted([ASK7, ASK8]))
         svc.poll_tracker()
-        self.assertEqual(view_of(svc)["statement"]["inbox_items"], 2)
+        self.assertEqual(view_of(svc)["statement"]["inbox_items"], 1)
+        self.assertEqual(self.keys(svc, "open"), [ASK7["key"], ASK8["key"]])
         svc.answer_check(P, ASK7["key"], "passed", ASK7["version"])
         self.assertEqual(self.keys(svc, "answered"), [ASK7["key"]])
         self.assertEqual(view_of(svc)["statement"]["inbox_items"], 1)
@@ -983,7 +984,7 @@ class ReviewAnswerRouteTest(unittest.TestCase):
         return got[0], got[2]
 
     def keys(self, section):
-        return [i["key"] for i in view_of(self.svc)["inbox"][section]]
+        return [c["key"] for i in view_of(self.svc)["inbox"][section] for c in i.get("checks", [i])]
 
     def test_approve_ticks_exactly_that_criterion_as_the_owner(self):
         self.world.comment_store(SLUG, REVIEW_ISSUE, [])

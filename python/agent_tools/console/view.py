@@ -164,6 +164,22 @@ registered projects are shown. Open tracker items are sorted by most held work f
 `waiting_since`, then `key`; answered items are listed apart, never counted, by
 `waiting_since` then `key`.
 
+A check that needs a person (#2276, `held_checks.eligible`) is not a single item: every such open check of a project is a
+member of that project's one daily card, `{"type": "inbox_item", "reason": "held_checks", "kind": "held-checks",
+"key": "held-checks/<project_id>/<day>", "project_id", "day", "headline" (`HELD_CHECKS_ONE`, `HELD_CHECKS_MANY`),
+"more_questions": 0, "waiting_since" (the earliest member's), "answered": false, "answers": [], "questions": [],
+"items": [], "accept_all": {"members": <digest>, "count": <n>} | null, "checks": [<member>, ...]}`. A member is its
+record's inbox item (every field of it, evidence included) plus `to` (the colleague's login it is addressed to, null for
+the owner) and `to_owner_at` (the time it comes to the owner, null when `to` is null). `derive_view(owner_view=True)`, the owner's
+view, puts a card with an owner member in `inbox.open` (it counts 1) and Accept all covers the owner's members
+(`held_checks.membership`); a card whose members are all a colleague's is an `inbox.coming_up` entry reading
+`WITH_COLLEAGUE_TEXT`, counts nothing and has no Accept all. A colleague view (`owner_view` False, `guest.scoped`) puts
+every card in `inbox.open` and `guest.mark_steer` adds each colleague's own Accept all. The records stay whole for
+the sprints, except that in the owner view a check a colleague holds is not the owner's turn: it is left out of
+the sprint's `waiting`, `checks` ("Your check" lines) and `ball`, and of the lane's owner time, but it still counts as
+asked (`card_entries.held_since`), so a quiet sprint holding it is not one that has asked nobody. Answered and
+not-ready checks stay single items as before.
+
 A waiting check (#1129) is an open inbox item of a shown project whose `wait` member is a mapping
 (`is_waiting`, which takes no time): an owner check that is not due, or whose wording states a wait its
 verify block does not date. It is a line and nothing else: it is no card, it is not in `inbox.open`,
@@ -906,7 +922,7 @@ from pathlib import PurePosixPath
 from types import MappingProxyType
 
 from agent_tools.console import (
-    card_entries, contract_draft, engine_runs as engine_runs_module, inbox,
+    card_entries, contract_draft, engine_runs as engine_runs_module, held_checks, inbox,
     project_question, question_records, spend as spend_module)
 from agent_tools.console import deliveries as work_words
 from agent_tools.console.activation import Activation
@@ -1163,6 +1179,9 @@ WAIT_TEXT = {
 STALE_SENTENCE = ("The tracker could not be read for {projects}; "
                   "each item shows when it was last read.")
 UNREAD_DECISION = "A decision waits on the tracker, but its questions could not be read."
+HELD_CHECKS_ONE = "1 check needs a person"
+HELD_CHECKS_MANY = "{n} checks need a person"
+WITH_COLLEAGUE_TEXT = "With {who} until {date}; it comes to you if it is still open then."
 INBOX_HEALTH = "inbox.health"
 ACTIVATE_COMMAND = "just switch"
 ACTIVATION_TEXT = "A console change merged at {commit} is not active on this host."
@@ -1613,6 +1632,13 @@ def sprint_issue_numbers(state: SprintState) -> set[int]:
     report = state.report
     return (set() if report is None
             else {issue for issue, _ in report.issues} | set(report.inbox))
+
+
+def tracker_sprint(sprints: Iterable[SprintState], project_id: str, issue: object) -> SprintState | None:
+    """The sprint a tracker item of `issue` belongs to: the newest (largest `stated_seq`) sprint of `project_id` whose latest report names `issue`, ended sprints included, else None."""
+    naming = [sprint for sprint in sprints
+              if sprint.project_id == project_id and issue in sprint_issue_numbers(sprint)]
+    return max(naming, key=lambda sprint: sprint.stated_seq, default=None)
 
 
 def wait_signals(state: SprintState, movement: ProjectMovement | None,
@@ -2127,7 +2153,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   engine: engine_runs_module.SprintEngine = engine_runs_module.NO_ENGINE,
                   move: MoveNote | None = None, titles: Mapping[int, str] = EMPTY,
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
-                  lane: Mapping | None = None) -> dict:
+                  lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = ()) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
@@ -2135,9 +2161,13 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     stages = (sorted((issue, stage, CLOSING_OUTCOME_TEXT[stage])
                      for issue, stage in closing.issues) if closing is not None
               else [] if report is None else effective_stages(state, engine))
-    waiting = sprint_waiting(state, records)
-    checks = sprint_checks(state, records)
-    groups = [(issue, stage if stage in (LANDED, HELD, QUEUED) else "delivery")
+    # A check addressed to a colleague is not the owner's turn: the owner's lines, waiting and ball leave it out,
+    # but it has asked someone (`asked`), so a quiet sprint holding it is not one that has asked nobody (#2276).
+    mine = [r for r in records if (r.item["project_id"], r.item["key"]) not in held_away]
+    waiting = sprint_waiting(state, mine)
+    checks = sprint_checks(state, mine)
+    asked = bool(sprint_checks(state, records))
+    groups =[(issue, stage if stage in (LANDED, HELD, QUEUED) else "delivery")
               for issue, stage, _ in stages if stage != DROPPED]
     counts = {
         "landed": sum(group == LANDED for _, group in groups),
@@ -2169,7 +2199,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         quiet = min(quiet, max(0, now_ms - closed))
     held = card_entries.held_since(
         now_ms, quiet,
-        ball != BALL_NOBODY or permission_held or state.stop_at is not None or quota is not None or bool(checks)
+        ball != BALL_NOBODY or permission_held or state.stop_at is not None or quota is not None or asked
         or engine.stopped or not sprint_open_issues(state)
         or (state.manager is not None and state.manager.state == WAITING))
     hold = stated_hold(state, now_ms)
@@ -2298,7 +2328,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    moves: Mapping[str, MoveNote] | None = None, titles: Mapping[int, str] = EMPTY,
                    repo: str | None = None, associated: Mapping[str, Sequence[str]] | None = None,
                    permission_held: Collection[str] = (), suite_time: SuiteTime | None = None,
-                   lane_of: Mapping[str, Mapping] | None = None) -> dict:
+                   lane_of: Mapping[str, Mapping] | None = None,
+                   held_away: Collection[tuple[str, str]] = ()) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2324,7 +2355,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               move=(moves or {}).get(s.sprint_id), titles=titles,
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held, repo=repo,
-                              lane=(lane_of or {}).get(s.sprint_id))
+                              lane=(lane_of or {}).get(s.sprint_id), held_away=held_away)
                 for s in group]
 
     return {
@@ -2462,6 +2493,29 @@ def _inbox_entry(record: InboxRecord,
             "stale": stale, "read_at": read_at, "headline": headline,
             "more_questions": more, "answered_at": record.answered_at,
             **({"answered_by": record.item.get("answered_by")} if record.item["answered"] else {})}
+
+
+def _held_card_entry(card: held_checks.HeldCard, health: Mapping[str, ReadState], owner_view: bool) -> dict:
+    """The one daily card of a project's checks that need a person (#2276). Each member is its record's inbox entry
+    with its own routing (`to`, `to_owner_at`); the owner view's Accept all covers the members addressed to the owner,
+    a colleague view carries none (`guest.mark_steer` adds the colleague's own)."""
+    mine = held_checks.viewer_members(card, None)
+    return {"type": "inbox_item", "reason": held_checks.REASON, "kind": held_checks.KIND, "key": card.key,
+            "project_id": card.project_id, "day": card.day,
+            "headline": (HELD_CHECKS_ONE if len(card.members) == 1
+                         else HELD_CHECKS_MANY.format(n=len(card.members))),
+            "more_questions": 0, "waiting_since": min(m.record.waiting_since for m in card.members),
+            "answered": False, "answers": [], "questions": [], "items": [],
+            "accept_all": ({"members": held_checks.membership(held_checks.pairs(mine)), "count": len(mine)}
+                           if owner_view and mine else None),
+            "checks": [{**_inbox_entry(m.record, health), "to": m.to, "to_owner_at": m.to_owner_at}
+                       for m in card.members]}
+
+
+def _with_colleague_text(card: held_checks.HeldCard) -> str:
+    who = list(dict.fromkeys(m.to for m in card.members if m.to is not None))
+    until = min(m.to_owner_at for m in card.members if m.to_owner_at is not None)
+    return WITH_COLLEAGUE_TEXT.format(who=" and ".join(who), date=until[:10])
 
 
 def _picture_entries(pictures: Iterable[QuestionPicture]) -> list[dict]:
@@ -2648,6 +2702,7 @@ def derive_view(
     engine_events: Mapping[str, Sequence[Mapping]] | None = None,
     engine_roots: Mapping[str, Sequence[Mapping]] | None = None,
     past_records: Mapping[tuple[str, str, str], InboxRecord] | None = None,
+    owner_view: bool = True,
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -2665,6 +2720,23 @@ def derive_view(
         (r for r in shown if not r.item["answered"]),
         key=lambda r: (-r.item["held_work"], r.waiting_since, r.item["key"], r.item["project_id"])))
     open_items = [r for r in ready_items if not is_waiting(r.item)]
+    # The checks that need a person are one card per project (`held_checks`, #2276). Three inputs stay apart:
+    # `placed` (the single items of `inbox`), `open_items` (whole: every project's records reach its sprints) and
+    # `held_away` (the checks a colleague holds, which the owner's view of a sprint leaves out).
+    check_cards = held_checks.daily_cards(
+        open_items, lambda project, issue: tracker_sprint((sprints or {}).values(), project, issue), now_ms)
+    carded = {id(m.record) for card in check_cards for m in card.members}
+    placed = [r for r in open_items if id(r) not in carded]
+    held_away = frozenset((m.record.item["project_id"], m.record.item["key"])
+                          for card in check_cards for m in card.members if m.to is not None and owner_view)
+    card_entries_open, card_entries_coming = [], []
+    for card in check_cards:
+        built = _held_card_entry(card, health, owner_view)
+        if not owner_view or any(m.to is None for m in card.members):
+            card_entries_open.append(built)
+        else:
+            card_entries_coming.append({**built, "not_ready": {
+                "text": _with_colleague_text(card), "issues": [], "elsewhere": []}})
     waiting_items = [r for r in shown if is_waiting(r.item)]
     answered = sorted((r for r in shown if r.item["answered"]),
                       key=lambda r: (r.waiting_since, r.item["key"], r.item["project_id"]))
@@ -2768,7 +2840,9 @@ def derive_view(
 
     gone = [r for r in (past_records or {}).values() if r.item.get("project_id") in registered]
     # An open card the tracker blocks is not the owner's yet (`coming_up`), so it draws no owner time in a lane.
-    owned_records = [r for r in shown if r.item["answered"] or not inbox.is_not_ready(r.item)]
+    # Nor does a check a colleague holds (`held_away`) draw the owner's time.
+    owned_records = [r for r in shown if (r.item["answered"] or not inbox.is_not_ready(r.item))
+                     and (r.item["project_id"], r.item["key"]) not in held_away]
     sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*owned_records, *gone],
                                      engine_states, engine_events or {}, now_ms, engine_roots or {})
     active = _order(s for s in states if is_active(s))
@@ -2786,7 +2860,8 @@ def derive_view(
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
                               repo=(issue_repos or {}).get(s.project_id),
                               associated=associated, permission_held=permission_held,
-                              suite_time=(suite_time or {}).get(s.project_id), lane_of=sprint_lanes)
+                              suite_time=(suite_time or {}).get(s.project_id), lane_of=sprint_lanes,
+                              held_away=held_away)
                for s in active]
     quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
                                     finished=finished.get(s.project_id, ()), capacity=capacity,
@@ -2805,7 +2880,7 @@ def derive_view(
     held = card_entries.held_cards(entries, SENTENCE_STOPS)
     open_count = (len(briefs) + len(stalls) + len(starts) + len(unprogressed) + len(signins) + len(adoptions)
                   + len(releases) + len(prompts) + len(asked) + len(retries) + len(registering) + len(applies) + len(confirms)
-                  + len(failures) + len(trusts) + len(open_items) + len(held))
+                  + len(failures) + len(trusts) + len(placed) + len(card_entries_open) + len(held))
     all_out = bool(capacity["all_out"])
     headline = _headline(open_count, bool(stale_projects), all_out, len(states), len(deaf))
     next_expected = inbox.next_expected(entries + quiet_entries, headline)
@@ -2835,11 +2910,11 @@ def derive_view(
         sentence = REGISTER_SENTENCE
     elif any(e["text"] for e in registering):
         sentence = REGISTER_TYPE_SENTENCE
-    elif any(r.item["reason"] == "decision" and r.item["questions"] for r in open_items):
+    elif any(r.item["reason"] == "decision" and r.item["questions"] for r in placed):
         sentence = CHOOSE_SENTENCE
-    elif any(r.item.get("answers") for r in open_items):
+    elif card_entries_open or any(r.item.get("answers") for r in placed):
         sentence = ANSWER_SENTENCE
-    elif registering and not open_items:
+    elif registering and not placed:
         sentence = REGISTER_STEP_SENTENCE
     elif open_count:
         sentence = card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE
@@ -2894,11 +2969,13 @@ def derive_view(
                           + applies
                           + confirms
                           + failures
-                          + [_inbox_entry(r, health) for r in open_items],
+                          + card_entries_open
+                          + [_inbox_entry(r, health) for r in placed],
                   "answered": [_inbox_entry(r, health) for r in answered] + answered_prompts,
                   "coming_up": [{**_inbox_entry(r, health), "not_ready": {
                       **inbox.not_ready_reason(r.item, drafted.get(r.item["project_id"], ()), sprint_issue_numbers),
-                      **({"wait": _wait_entry(r)} if is_waiting(r.item) else {})}} for r in coming]},
+                      **({"wait": _wait_entry(r)} if is_waiting(r.item) else {})}} for r in coming]
+                                + card_entries_coming},
         "signin_runs": signin_runs,
         "accounts_added": sorted(set(accounts_added)),
         "registration": shown_registration,

@@ -85,7 +85,7 @@ def sprint_entry(view, sprint_id):
 
 
 def inbox_item(view, key):
-    return next(item for item in view["inbox"]["open"] if item["key"] == key)
+    return next(c for item in view["inbox"]["open"] for c in item.get("checks", [item]) if c["key"] == key)
 
 
 class GuestWriteCase(GuestCase):

@@ -1985,7 +1985,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from agent_tools.console import (
-    action_permit, project_question, account_add, account_remove, activation, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, idle, inbox,
+    action_permit, project_question, account_add, account_remove, activation, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -5204,7 +5204,8 @@ class ConsoleService(ActionPermit):
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
-            moves=self._move_notes, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry)
+            moves=self._move_notes, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
+            owner_view=True)
         return inputs
 
     def _publish(self, *, guests: bool = True) -> None:
@@ -10636,7 +10637,11 @@ class ConsoleService(ActionPermit):
             return
         now = self._clock()
         with self._ingest:
-            waiting = {project_id for (project_id, _), record in self._inbox.items() if is_waiting(record.item) or (not record.item.get("answered") and inbox.is_not_ready(record.item))}
+            # An open check that needs a person is read too (#2276): an answer given on the tracker during a colleague's
+            # three days must be seen before the check comes to the owner.
+            waiting = {project_id for (project_id, _), record in self._inbox.items()
+                       if is_waiting(record.item) or held_checks.eligible(record.item)
+                       or (not record.item.get("answered") and inbox.is_not_ready(record.item))}
         for project_id, state in sorted(dict(self._states).items()):
             if self._stop.is_set():
                 return

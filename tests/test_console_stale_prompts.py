@@ -38,7 +38,8 @@ def stale_items(answered=False):
 
 def keys_of(view):
     section = view["inbox"]
-    return [i["key"] for name in ("open", "answered", "coming_up") for i in section[name]]
+    return [c["key"] for name in ("open", "answered", "coming_up") for i in section[name]
+            for c in i.get("checks", [i])]
 
 
 class StalePromptsTest(unittest.TestCase):
