@@ -16,8 +16,19 @@ COMMITTED_DECLARATION = REPO / "home/common/agent-skills/host-declaration.json"
 HOST_DECLARATIONS = REPO / "home/common/agent-skills/host-declarations"
 
 
+# Core count of each host that has a declaration in HOST_DECLARATIONS, keyed by file stem.
+HOST_CORES = {"eleven-m5": 36}
+
+
 def declaration(**routes):
     return {"schema_version": 1, "routes": routes}
+
+
+def oversubscribed(value, cores):
+    """True when `value` lets its verify slots start more suite workers than `cores`."""
+    slots = host_admission.verify_slots(value)
+    jobs = host_admission.suite_jobs(value)
+    return jobs is not None and slots * jobs > cores
 
 
 class HostAdmissionTest(unittest.TestCase):
@@ -43,7 +54,7 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertEqual(host_admission.validate_declaration(eleven), eleven)
         self.assertEqual(host_admission.verify_slots(eleven), 4)
         self.assertEqual(host_admission.verify_budget_seconds(eleven), 600)
-        self.assertEqual(host_admission.suite_jobs(eleven), 16)
+        self.assertEqual(host_admission.suite_jobs(eleven), 9)
         self.assertEqual(eleven["verify_repository_slots"],
                          {"fagenorn/nix-config": 4, "elevenyellow/jarbird": 1})
         self.assertEqual(host_admission.repository_verify_slots(eleven, "fagenorn/nix-config"), 4)
@@ -56,6 +67,23 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertEqual(host_admission.verify_memory(eleven, "elevenyellow/nodocom"),
                          (Path("/var/db/memory-watch/floor.json"), 9))
         self.assertEqual(host_admission.verify_memory(eleven, "fagenorn/nix-config")[1], 3)
+
+    def test_every_host_declaration_keeps_its_verify_slots_times_suite_jobs_within_its_cores(self):
+        declarations = sorted(HOST_DECLARATIONS.glob("*.json"))
+        self.assertTrue(declarations)
+        for path in declarations:
+            with self.subTest(path.stem):
+                self.assertIn(path.stem, HOST_CORES, "record the host's core count in HOST_CORES")
+                value = json.loads(path.read_text(encoding="utf-8"))
+                self.assertFalse(oversubscribed(value, HOST_CORES[path.stem]),
+                                 f"{host_admission.verify_slots(value)} slots of "
+                                 f"{host_admission.suite_jobs(value)} jobs exceed "
+                                 f"{HOST_CORES[path.stem]} cores")
+        eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text(encoding="utf-8"))
+        self.assertEqual(HOST_CORES["eleven-m5"], 36)
+        self.assertEqual(host_admission.verify_slots(eleven) * host_admission.suite_jobs(eleven), 36)
+        planted = {**eleven, "verify_slots": 4, "suite_jobs": 16}
+        self.assertTrue(oversubscribed(planted, HOST_CORES["eleven-m5"]))
 
     def test_suite_jobs_is_an_optional_plain_int_of_at_least_one(self):
         base = declaration(**{"claude-code": {"support": "supported", "agent_slots": 7}})
