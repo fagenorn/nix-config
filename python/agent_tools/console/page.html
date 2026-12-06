@@ -7177,6 +7177,7 @@ setTimeout(tick, TICK_MS);
 const token = document.getElementById("console-token").content;
 const GUEST_TOP = "The owner's console, shared with you";
 const STALE_LEAD = "The tracker could not be read for ";
+const DEAF_SENTENCE = "Bring the manager back, or drop the sprint.";
 const GUEST_KEEPS = new Set(["pic-thumb", "sprint-check"]);
 const OWNER_PARTS = ["spend-link", "capacity", "accounts", "accounts-body", "account-add", "sharing-open",
   "sharing", "sharing-body", "host-alerts-open", "host-alerts", "host-alerts-body", "promoted", "digest", "unmanaged", "register"];
@@ -7220,7 +7221,9 @@ function renderGuestStatement(view) {
   const sentence = view.statement.sentence;
   const stale = typeof sentence === "string" && sentence.startsWith(STALE_LEAD);
   const none = "Nothing " + (stale || view.statement.stale === true ? "known " : "") + "waits on the owner";
-  const nodes = [el("h1", "", n === 0 ? none : n === 1 ? "1 thing waits on the owner" : n + " things wait on the owner")];
+  // A sprint whose manager cannot hear the console is no card (ADR-console-111); the server's headline says so, as it does on the owner page (#1247).
+  const deaf = n === 0 && sentence === DEAF_SENTENCE;
+  const nodes = [el("h1", "", deaf ? view.statement.headline : n === 0 ? none : n === 1 ? "1 thing waits on the owner" : n + " things wait on the owner")];
   if (stale) nodes.push(el("p", "sub", ownerWords(sentence)));
   if (steer > 0) nodes.push(el("p", "sub", steer === 1 ? "1 thing waits on you" : steer + " things wait on you"));
   document.getElementById("statement").replaceChildren(...nodes);

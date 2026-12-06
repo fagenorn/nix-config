@@ -34,7 +34,7 @@ class PageDoneForNowTest(unittest.TestCase):
             "no key": {**view([]), "statement": DONE},
             "open item": {
                 **view([]),
-                "statement": {**DONE, "inbox_items": 1, "headline": "1 thing needs you"},
+                "statement": {**DONE, "inbox_items": 1, "headline": "1 card needs you"},
                 "next_expected": "2026-11-13T09:30:00+00:00",
             },
         }

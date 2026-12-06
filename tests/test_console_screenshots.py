@@ -39,7 +39,7 @@ DESK_READINGS: dict[str, tuple[str, str, str]] = {
     "Fix the settings page": ("lead", "waits on the lead", "merge refused: the checks failed on the pull request"),
     "Keep the importer fast": ("moving", "moving on its own", "Working on 1 issue."),
     "Retire the old exporter": ("moving", "moving on its own", "waiting its turn to merge, position 1"),
-    "Try a new cache": ("moving", "may be stuck", "last seen working on 1 issue."),
+    "Try a new cache": ("moving", "may be stuck", "nothing is running"),
     "Speed up the nightly build": ("paused", "paused", "paused: the lead freed its account for a release"),
     "Tidy the release notes": ("paused", "paused until", "waiting until"),
 }
@@ -2933,7 +2933,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 elif state == "stuck":
                     self.assertEqual([s["ball"] for s in running], ["nobody"])
                     self.assertEqual(running[0]["now_text"],
-                                     "last seen working on 1 issue.")
+                                     "nothing is running")
                 elif state == "manager-cannot-hear":
                     self.assertEqual([s["ball"] for s in running], ["owner"])
                     self.assertEqual(

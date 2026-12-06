@@ -716,7 +716,7 @@ class InboxStatementTest(unittest.TestCase):
         open_item, done = item("p", "ko"), item("p", "kd", answered=True)
         result = derive_view([state("p", 1)], self.records(open_item, done))
         self.assertEqual(result["statement"]["inbox_items"], 1)
-        self.assertEqual(result["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(result["statement"]["headline"], "1 card needs you")
         self.assertEqual([e["key"] for e in result["inbox"]["open"]], ["ko"])
         self.assertEqual([e["key"] for e in result["inbox"]["answered"]], ["kd"])
         self.assertEqual(result["inbox"]["answered"][0]["type"], "inbox_item")
@@ -777,8 +777,8 @@ class InboxStatementTest(unittest.TestCase):
         self.assertIsNone(result["open"][0]["answered_at"])
 
     def test_the_headline_counts_open_items(self):
-        table = [(0, "You're done for now"), (1, "1 thing needs you"),
-                 (3, "3 things need you")]
+        table = [(0, "You're done for now"), (1, "1 card needs you"),
+                 (3, "3 cards need you")]
         for n, headline in table:
             with self.subTest(open=n):
                 records = self.records(*(item("p", f"k{i}") for i in range(n)))
@@ -839,7 +839,7 @@ class InboxStatementTest(unittest.TestCase):
         self.assertEqual(empty["sentence"], STALE_SENTENCE.format(projects="p"))
         records = self.records(item("p", "k"))
         shown = derive_view(states, records, failed)
-        self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(shown["statement"]["headline"], "1 card needs you")
         self.assertEqual(shown["statement"]["sentence"],
                          STALE_SENTENCE.format(projects="p"))
         self.assertIs(shown["inbox"]["open"][0]["stale"], True)
@@ -1120,7 +1120,7 @@ class BriefViewTest(unittest.TestCase):
             "version": 2, "brief": PARTS, "pictures": [], "answered": False,
             "waiting_since": "t9", "started_by": None}])
         self.assertEqual(view["statement"]["inbox_items"], 1)
-        self.assertEqual(view["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(view["statement"]["headline"], "1 card needs you")
         self.assertEqual(view["statement"]["sentence"], BRIEF_SENTENCE)
 
     def test_briefs_lead_the_tracker_items(self):
@@ -1405,7 +1405,7 @@ class SprintQuotaViewTest(unittest.TestCase):
                     "waiting_since": iso(R + 30 * MIN)}
         self.assertEqual(shown["inbox"]["open"], [expected])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
-        self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(shown["statement"]["headline"], "1 card needs you")
         self.assertEqual(shown["statement"]["sentence"], view.PROGRESS_SENTENCE)
         self.assertEqual(view.PROGRESS_SENTENCE,
                          "Tell the manager to continue, or drop the sprint.")
@@ -1460,7 +1460,7 @@ class HeadingCountsOwnerBallTest(unittest.TestCase):
                 self.assertEqual(entry(shown)["ball"], "owner")
                 self.assertEqual(shown["statement"]["inbox_items"], count)
                 self.assertEqual(shown["statement"]["headline"],
-                                 "1 thing needs you" if count == 1 else f"{count} things need you")
+                                 "1 card needs you" if count == 1 else f"{count} cards need you")
 
 
 class PermissionPromptViewTest(unittest.TestCase):
@@ -1494,7 +1494,7 @@ class PermissionPromptViewTest(unittest.TestCase):
                 self.assertEqual(shown["inbox"]["open"][0]["command"], "git worktree add ../w")
                 self.assertEqual(shown["inbox"]["open"][0]["words"], "Create the delivery's worktree")
                 self.assertEqual(shown["statement"]["inbox_items"], 1)
-                self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
+                self.assertEqual(shown["statement"]["headline"], "1 card needs you")
                 self.assertEqual(shown["statement"]["sentence"], view.PERMISSION_SENTENCE)
                 self.assertEqual(entry(shown)["ball"], "owner")
                 self.assertEqual(entry(shown)["now_text"], sprints_module.NOW_PERMISSION_TEXT)
@@ -1534,10 +1534,10 @@ class PermissionPromptViewTest(unittest.TestCase):
             with self.subTest(state=name):
                 self.assertNotIn("terminal", value.lower())
 
-    def test_a_deaf_manager_still_counts_with_its_own_sentence(self):
+    def test_a_deaf_manager_counts_nothing_and_reads_its_own_sentence(self):
         held = moving(sessions=(SessionMovement("s1", A, None, None, None, R + MIN, True),))
         shown = self.shown("idle", movement=held)
-        self.assertEqual(shown["statement"]["inbox_items"], 1)
+        self.assertEqual(shown["statement"]["inbox_items"], 0)
         self.assertEqual(shown["statement"]["sentence"], view.DEAF_SENTENCE)
         B = "b" * 16
         other = permission_item(sid=B, prompt=8)
@@ -1546,7 +1546,7 @@ class PermissionPromptViewTest(unittest.TestCase):
             sprints={A: self.base, B: reported(with_manager(started(B)), R)},
             sessions=[session("s1", "idle", name=NAME)], now_ms=self.now, managers=True,
             movement=held, prompt_items=[other])
-        self.assertEqual(both["statement"]["inbox_items"], 2)
+        self.assertEqual(both["statement"]["inbox_items"], 1)
         self.assertEqual(both["statement"]["sentence"], view.PERMISSION_SENTENCE)
 
     def test_an_open_card_outranks_tracker_items_in_the_sentence(self):
@@ -1577,7 +1577,7 @@ class PermissionPromptViewTest(unittest.TestCase):
                 self.assertEqual(shown["statement"]["inbox_items"], count)
                 self.assertEqual(shown["statement"]["sentence"], sentence)
 
-    def test_a_manager_that_cannot_hear_the_console_is_counted_with_its_own_sentence(self):
+    def test_a_manager_that_cannot_hear_the_console_is_named_in_words_and_not_counted(self):
         base = reported(with_manager(started(A)), R)
         held = moving(sessions=(SessionMovement("s1", A, None, None, None, R + MIN, True),))
         table = [
@@ -1593,8 +1593,8 @@ class PermissionPromptViewTest(unittest.TestCase):
                                     sessions=sessions, now_ms=R + 2 * MIN, managers=True,
                                     movement=held)
                 self.assertEqual(entry(shown)["ball"], "owner")
-                self.assertEqual(shown["statement"]["inbox_items"], 1)
-                self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
+                self.assertEqual(shown["statement"]["inbox_items"], 0)
+                self.assertEqual(shown["statement"]["headline"], view.DEAF_HEADLINE)
                 self.assertEqual(shown["statement"]["sentence"], view.DEAF_SENTENCE)
 
     def test_a_deaf_manager_whose_sprint_is_stopping_reads_the_recovery_sentence(self):
@@ -1605,7 +1605,7 @@ class PermissionPromptViewTest(unittest.TestCase):
                 shown = derive_view([state("p00", 1)], None, sprints={A: stopping},
                                     sessions=[session("s1", session_state, name=NAME)],
                                     now_ms=R + 2 * MIN, managers=True, movement=held)
-                self.assertEqual(shown["statement"]["inbox_items"], 1)
+                self.assertEqual(shown["statement"]["inbox_items"], 0)
                 self.assertEqual(shown["statement"]["sentence"], view.DEAF_SENTENCE)
 
     def test_a_stopping_manager_waiting_raises_nothing(self):
@@ -1628,7 +1628,7 @@ class PermissionPromptViewTest(unittest.TestCase):
                       session("s2", "working", name=session_name("p00", B))],
             now_ms=R + 2 * MIN, managers=True, prompt_items=[permission_item(sid=B, prompt=8)],
             movement=moving(sessions=(SessionMovement("s1", A, None, None, None, R + MIN, True),)))
-        self.assertEqual(shown["statement"]["inbox_items"], 2)
+        self.assertEqual(shown["statement"]["inbox_items"], 1)
         self.assertEqual(shown["statement"]["sentence"], view.PERMISSION_SENTENCE)
 
     def test_a_sprint_the_manager_holds_is_not_counted(self):
@@ -1727,7 +1727,7 @@ class SprintReportViewTest(unittest.TestCase):
             "project_id": "p00", "key": "k1", "issue": 30, "question": CHECK_Q,
             "text": "Your check: " + CHECK_Q}])
         self.assertEqual(view["statement"]["inbox_items"], 1)
-        self.assertEqual(view["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(view["statement"]["headline"], "1 card needs you")
         self.assertEqual([e["key"] for e in view["inbox"]["open"]], ["k1"])
 
     def test_a_check_whose_issue_blocks_an_open_issue_of_the_sprint_keeps_the_ball_with_the_owner(
@@ -1938,7 +1938,7 @@ class QuestionViewTest(unittest.TestCase):
         shown = derive_view([state("p00", 1)], sprints={A: asked(started(A))})
         self.assertEqual(shown["inbox"]["open"], [FIRST, SECOND])
         self.assertEqual(shown["statement"]["inbox_items"], 2)
-        self.assertEqual(shown["statement"]["headline"], "2 things need you")
+        self.assertEqual(shown["statement"]["headline"], "2 cards need you")
         self.assertEqual(shown["statement"]["sentence"], QUESTION_SENTENCE)
         self.assertEqual(QUESTION_SENTENCE,
                          "Choose an option with its number and press Enter, or answer in your own words.")
@@ -2132,7 +2132,7 @@ class SprintMovementViewTest(unittest.TestCase):
                 shown = entry(line(s, now, sessions=sessions))
                 quiet = shown["state"] == "quiet"
                 nobody = shown["ball"] == "nobody"
-                prefixed = shown["now_text"].startswith("last seen ")
+                prefixed = shown["now_text"] == "nothing is running"
                 self.assertEqual(quiet, nobody)
                 self.assertEqual(nobody, prefixed)
                 self.assertEqual(quiet, not any(flags))
@@ -2147,7 +2147,7 @@ class SprintMovementViewTest(unittest.TestCase):
                          ("quiet", "quiet for 20 min \u2014 may be stuck"))
         self.assertEqual((shown["ball"], shown["ball_text"]),
                          ("nobody", "nothing running, may be stuck"))
-        self.assertEqual(shown["now_text"], "last seen working on 2 issues.")
+        self.assertEqual(shown["now_text"], "nothing is running")
 
     def test_a_failed_launch_drops_only_the_goals_freshness(self):
         now = R + 20 * MIN
@@ -2168,7 +2168,7 @@ class SprintMovementViewTest(unittest.TestCase):
             self.assertEqual((shown["state"], shown["state_text"]),
                              ("quiet", "quiet for 20 min \u2014 may be stuck"))
             self.assertEqual(shown["ball"], "nobody")
-            self.assertEqual(shown["now_text"], "last seen working on 2 issues.")
+            self.assertEqual(shown["now_text"], "nothing is running")
         with self.subTest("drafting, a failed start is the owner's card"):
             fresh = failed_at(sprint(A), T0_MS)
             at = T0_MS + MIN
@@ -2216,7 +2216,7 @@ class SprintWaitViewTest(unittest.TestCase):
             shown = self.shown(movement, sprint_state=other)
             self.assertEqual(shown["state"], "quiet")
             self.assertEqual(shown["ball"], "nobody")
-            self.assertTrue(shown["now_text"].startswith("last seen "))
+            self.assertEqual(shown["now_text"], "nothing is running")
 
     def test_a_commit_five_minutes_ago_reads_a_delivery_is_committing(self):
         now = self.now
@@ -2259,7 +2259,7 @@ class SprintWaitViewTest(unittest.TestCase):
         with self.subTest("not the sprint's issue"):
             shown = self.shown(moving(locks=((99, now - MIN),)))
             self.assertEqual(shown["state"], "quiet")
-            self.assertTrue(shown["now_text"].startswith("last seen "))
+            self.assertEqual(shown["now_text"], "nothing is running")
         with self.subTest("an open question is read first"):
             text = self.shown(moving(locks=((4, now - MIN),)),
                               sprint_state=asked(self.base))["now_text"]
@@ -2279,8 +2279,7 @@ class SprintWaitViewTest(unittest.TestCase):
                     self.assertEqual((shown["state"], shown["state_text"]),
                                      ("quiet", "quiet for 16 min \u2014 may be stuck"))
                     self.assertEqual(shown["ball"], "nobody")
-                    self.assertEqual(shown["now_text"],
-                                     "last seen working on 2 issues.")
+                    self.assertEqual(shown["now_text"], "nothing is running")
                 else:
                     self.assertEqual(shown["ball"], "manager")
                     self.assertEqual(shown["now_text"], "waiting its turn to merge")
@@ -2313,8 +2312,7 @@ class SprintWaitViewTest(unittest.TestCase):
                     self.assertEqual((shown["state"], shown["state_text"]),
                                      ("quiet", "quiet for 20 min \u2014 may be stuck"))
                     self.assertEqual(shown["ball_text"], "nothing running, may be stuck")
-                    self.assertEqual(shown["now_text"],
-                                     "last seen working on 2 issues.")
+                    self.assertEqual(shown["now_text"], "nothing is running")
 
     def test_the_wait_sentence_follows_ci_then_committing_then_release_then_the_land_lock(self):
         now = self.now
@@ -2935,7 +2933,7 @@ class SprintViewTest(unittest.TestCase):
             "title": "make the importer resumable", "goal": "make the importer resumable",
             "state": "drafting", "state_text": "drafting the brief",
             "ball": "manager", "ball_text": "manager working", "held_since": None, "now_text": "drafting the brief",
-            "now_until": None, "now_reason": None,
+            "now_until": None, "now_reason": None, "stated_until": None,
             "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "faults_text": None, "lane": None,
             "stated_at": T0, "started_by": None, "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
             "manager_state": "none", "manager_until": None, "retry": True, "move": False,
@@ -3343,7 +3341,7 @@ class ReviveViewTest(unittest.TestCase):
             "headline": "managers keep failing on " + self.GOAL, "last_reason": "r",
             "answered": False, "waiting_since": "2026-11-12T10:03:00.000000+00:00"}])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
-        self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(shown["statement"]["headline"], "1 card needs you")
         self.assertEqual(shown["statement"]["sentence"], view.MANAGER_SENTENCE)
         self.assertEqual(view.MANAGER_SENTENCE,
                          "Try again to start a new manager, or drop the sprint.")
@@ -3415,7 +3413,7 @@ class SigninViewTest(unittest.TestCase):
         self.assertEqual(shown["inbox"]["open"], [signin_item("spare", spare["signin"]),
                                                   signin_item("work", work["signin"])])
         self.assertEqual(shown["statement"]["inbox_items"], 2)
-        self.assertEqual(shown["statement"]["headline"], "2 things need you")
+        self.assertEqual(shown["statement"]["headline"], "2 cards need you")
         self.assertEqual(shown["statement"]["sentence"], view.SIGNIN_SENTENCE)
         self.assertEqual(view.SIGNIN_SENTENCE,
                          "Press Sign in, then finish signing in in your browser.")
@@ -3602,7 +3600,7 @@ class RegisterItemViewTest(unittest.TestCase):
         self.assertEqual(shown["inbox"]["open"],
                          [register_item(0, ASK_A), register_item(1, ASK_B)])
         self.assertEqual(shown["statement"]["inbox_items"], 2)
-        self.assertEqual(shown["statement"]["headline"], "2 things need you")
+        self.assertEqual(shown["statement"]["headline"], "2 cards need you")
 
     def test_a_text_question_is_a_counted_register_item_with_a_text_field(self):
         ask = {"id": "contract-draft", "subject": "integration-branch",
@@ -3715,7 +3713,7 @@ class RetryItemViewTest(unittest.TestCase):
         self.assertEqual([e["key"] for e in shown["inbox"]["open"]],
                          [RETRY_ITEM["key"], f"register/{PID}/0", "k1"])
         self.assertEqual(shown["statement"]["inbox_items"], 3)
-        self.assertEqual(shown["statement"]["headline"], "3 things need you")
+        self.assertEqual(shown["statement"]["headline"], "3 cards need you")
         first = shown["inbox"]["open"][0]
         self.assertEqual(first, RETRY_ITEM)
         self.assertIsNot(first, RETRY_ITEM)
@@ -3731,7 +3729,7 @@ class RetryItemViewTest(unittest.TestCase):
         shown = derive_view([], retry_items=[RETRY_ITEM])
         self.assertEqual(shown["inbox"]["open"], [RETRY_ITEM])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
-        self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(shown["statement"]["headline"], "1 card needs you")
 
 
 APPLY_ITEM = {
@@ -3755,7 +3753,7 @@ class ApplyItemViewTest(unittest.TestCase):
         self.assertEqual([e["key"] for e in shown["inbox"]["open"]],
                          [RETRY_ITEM["key"], f"register/{PID}/0", APPLY_ITEM["key"], "k1"])
         self.assertEqual(shown["statement"]["inbox_items"], 4)
-        self.assertEqual(shown["statement"]["headline"], "4 things need you")
+        self.assertEqual(shown["statement"]["headline"], "4 cards need you")
         third = shown["inbox"]["open"][2]
         self.assertEqual(third, APPLY_ITEM)
         self.assertIsNot(third, APPLY_ITEM)
@@ -3771,7 +3769,7 @@ class ApplyItemViewTest(unittest.TestCase):
         shown = derive_view([], apply_items=[APPLY_ITEM])
         self.assertEqual(shown["inbox"]["open"], [APPLY_ITEM])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
-        self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(shown["statement"]["headline"], "1 card needs you")
 
 
 class ProposedEnvironmentViewTest(unittest.TestCase):
@@ -3892,7 +3890,7 @@ class RegisterFailureViewTest(unittest.TestCase):
         self.assertEqual(card["reason"], "register_failed")
         self.assertEqual(card["title"], "Register fail-app")
         self.assertEqual(shown["statement"]["inbox_items"], 1)
-        self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(shown["statement"]["headline"], "1 card needs you")
         self.assertEqual(shown["statement"]["sentence"], REGISTER_SENTENCE)
         line = shown["registration"]
         self.assertEqual(line["line"], "Register fail-app: needs you")
