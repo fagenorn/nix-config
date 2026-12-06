@@ -5,6 +5,8 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agent_tools.console import turns as turns_module
+
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_desk_moments import moment_1, moment_2, moment_3, moment_4
 from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
@@ -166,6 +168,14 @@ class PageDeskRowsTest(unittest.TestCase):
         snap, titles = drawn(with_sprints([by[n] for n in "fcdaebg"]))
         self.assertEqual(titles, list("fcdaebg"))
         self.assertEqual([n for n in nodes(snap["projects"]) if has_class(n, "turn-count")], [])
+
+    def test_a_sprint_that_may_be_stuck_is_counted_apart_from_the_moving_ones_in_the_drawn_count_line(self) -> None:
+        text, until = turns_module.count_line(SEVEN)
+        frame = {**with_sprints(list(SEVEN)), "turns": {"text": text, "until": until, "order": turns_module.order(SEVEN)}}
+        (snap,) = render([START, {"frame": frame}, {"snapshot": True}])
+        (count,) = [n for n in nodes(snap["projects"]) if has_class(n, "turn-count")]
+        self.assertEqual(full(count), "1 waits on you, 1 on the lead, 2 moving on their own, 1 may be stuck, 2 paused, "
+                                      "the first until Thu 04:30")
 
     def test_closed_rows_draw_lanes_in_four_colour_families_only_when_figures_exist(self) -> None:
         rows = [laned(s) for s in SEVEN[:4]]
