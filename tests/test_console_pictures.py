@@ -1330,6 +1330,36 @@ class PictureAskTest(PictureCase):
         self.assertEqual(self.rows("questions.asked"), [])
         self.assertEqual(self.entries(), [])
 
+    def test_ask_measures_the_dry_run_it_sends_with_one_id_per_distinct_content(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        one, same = self.write("one.png", PIXEL), self.write("same.png", PIXEL)
+        digest = hashlib.sha256(PIXEL).hexdigest()
+        secret = self.secret(sid)
+
+        def round_(spare, *, named=False):
+            members = [{"picture": digest} if named else {"file": str(path)}
+                       for path in (one, same)] * 4
+            return {"questions": [
+                {**self.Q, "question": f"Which layout reads better, {n}?",
+                 **({"context": "x" * left} if (left := min(400, max(0, spare - 400 * n))) else {}),
+                 "pictures": [{**m, "line": "\u00e9" * 117} for m in members]}
+                for n in range(10)]}
+
+        def sent(spare):
+            return len(json.dumps({"sprint_id": sid, "secret": secret,
+                                   "round": round_(spare, named=True), "dry_run": True,
+                                   "uploading": [digest]}).encode())
+
+        # Sized so the body sent, one id for the two identical files, fits, and the same body
+        # carrying an id per file path (68 bytes more) would not.
+        spare = service.MAX_ASK_BYTES - sent(0) - 40
+        self.assertTrue(0 < spare <= 4000, spare)
+        self.assertTrue(0 <= service.MAX_ASK_BYTES - sent(spare) < 68)
+        got = self.ask(svc, sid, round_(spare))
+        self.assertEqual((got.returncode, got.stderr), (0, ""))
+        self.assertEqual(len(self.rows("questions.asked")), 1)
+
     def test_a_mixed_round_with_an_unknown_picture_uploads_nothing(self):
         svc = self.open()
         sid = self.approved(svc)

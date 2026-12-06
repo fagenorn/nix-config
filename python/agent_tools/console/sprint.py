@@ -1091,22 +1091,20 @@ def send_round(args: argparse.Namespace, sprint: str) -> str:
             sprints.checked_round(named)
         except sprints.Refused as error:
             raise Refused(f"sprint: refused before sending: {error}") from error
-        # An id is as long as its placeholder, so the whole request's size is known before an upload;
-        # the dry run, the larger of the two bodies, also lists one id per distinct file.
-        dry_run = {"sprint_id": sprint, "secret": secret, "round": named, "dry_run": True,
-                   "uploading": ["0" * 64] * len({m["file"] for m in members})}
-        if len(json.dumps(dry_run).encode()) > service.MAX_ASK_BYTES:
-            raise Refused("sprint: refused before sending: the round is larger than "
-                          f"{service.MAX_ASK_BYTES} bytes")
         check_header_secret(secret)
         files = [read_picture(Path(m["file"])) for m in members]
         # A picture's id is the sha256 of its bytes, so the console judges the whole round now, an
         # unchanged `replaces` included, and a refusal leaves nothing uploaded; the uploads are
-        # the first write.
+        # the first write. An id is as long as the one it names, so the dry run, the larger of the
+        # two bodies, is measured as sent: one id per distinct content, not per file.
         local = {id(m): hashlib.sha256(data).hexdigest() for m, data in zip(members, files)}
-        ask(args.port, "POST", service.ASK_PATH, json.dumps(
+        dry_run = json.dumps(
             {"sprint_id": sprint, "secret": secret, "round": with_ids(round_, local),
-             "dry_run": True, "uploading": sorted(set(local.values()))}).encode())
+             "dry_run": True, "uploading": sorted(set(local.values()))}).encode()
+        if len(dry_run) > service.MAX_ASK_BYTES:
+            raise Refused("sprint: refused before sending: the round is larger than "
+                          f"{service.MAX_ASK_BYTES} bytes")
+        ask(args.port, "POST", service.ASK_PATH, dry_run)
         ids = {id(m): upload(args.port, sprint, secret, data) for m, data in zip(members, files)}
         round_ = with_ids(round_, ids)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "round": round_}).encode()
