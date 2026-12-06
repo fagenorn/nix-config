@@ -1000,6 +1000,125 @@ class CommandArgvTest(ResolverTestCase):
                       [v["pointer"] for v in payload["error"]["violations"]])
 
 
+QUERY_PARAMETERS = [
+    {"name": "query", "kind": "choice",
+     "values": ["relay-outcomes", "balance-capture"]},
+    {"name": "hours", "kind": "integer", "min": 1, "max": 168},
+]
+
+
+def parameterized_contract() -> dict:
+    contract = source_contract()
+    contract["bindings"]["commands"]["readonly-query"] = {
+        "argv": ["deploy/ops/readonly-query"], "cwd": ".", "env": [],
+        "parameters": copy.deepcopy(QUERY_PARAMETERS)}
+    return contract
+
+
+class CommandParametersTest(ResolverTestCase):
+    """A command entry may declare typed parameters; a bare run site refuses one."""
+
+    PARAMETERS = "/bindings/commands/readonly-query/parameters"
+
+    def test_a_command_declaring_typed_parameters_resolves_with_them_in_the_snapshot(self):
+        contract = parameterized_contract()
+        code, payload, err = self.resolve(self.make_root(contract))
+        self.assertEqual(code, 0, err)
+        commands = payload["bindings"]["commands"]
+        self.assertEqual(commands["readonly-query"]["parameters"], QUERY_PARAMETERS)
+        self.assertNotIn("parameters", commands["nix-build"])
+
+    def test_a_malformed_parameter_declaration_is_refused_at_its_pointer(self):
+        word = {"name": "q", "kind": "choice", "values": ["a"]}
+        rows = (
+            ("not a list", {"name": "q"}, ""),
+            ("a string", "", ""),
+            ("empty list", [], ""),
+            ("unknown kind", [{"name": "q", "kind": "text"}], "/0/kind"),
+            ("bad name",
+             [{"name": "Query", "kind": "choice", "values": ["a"]}], "/0/name"),
+            ("duplicate name", [dict(word), dict(word)], "/1/name"),
+            ("choice without values",
+             [{"name": "q", "kind": "choice"}], "/0/values"),
+            ("choice value not a word",
+             [{"name": "q", "kind": "choice", "values": ["ok", "x; id"]}],
+             "/0/values/1"),
+            ("duplicate choice value",
+             [{"name": "q", "kind": "choice", "values": ["a", "a"]}],
+             "/0/values/1"),
+            ("extra member",
+             [{"name": "q", "kind": "choice", "values": ["a"], "max": 3}],
+             "/0/max"),
+            ("pattern outside the grammar",
+             [{"name": "q", "kind": "pattern", "pattern": "(a+)+b"}],
+             "/0/pattern"),
+            ("unbounded repeat",
+             [{"name": "q", "kind": "pattern", "pattern": "a*"}], "/0/pattern"),
+            ("more than 16 atoms",
+             [{"name": "q", "kind": "pattern", "pattern": "a" * 17}],
+             "/0/pattern"),
+            ("repeat bound above 128",
+             [{"name": "q", "kind": "pattern", "pattern": "[a-z]{1,129}"}],
+             "/0/pattern"),
+            ("integer min below zero",
+             [{"name": "h", "kind": "integer", "min": -1, "max": 5}], "/0/min"),
+            ("integer max below min",
+             [{"name": "h", "kind": "integer", "min": 5, "max": 4}], "/0/max"),
+            ("integer bound a boolean",
+             [{"name": "h", "kind": "integer", "min": True, "max": 4}],
+             "/0/min"),
+        )
+        for label, parameters, suffix in rows:
+            with self.subTest(case=label):
+                contract = parameterized_contract()
+                contract["bindings"]["commands"]["readonly-query"][
+                    "parameters"] = parameters
+                code, payload, _ = self.resolve(self.make_root(contract))
+                self.assertEqual(code, 2)
+                self.assertEqual(payload["error"]["code"], "invalid_contract")
+                self.assertIn(
+                    self.PARAMETERS + suffix,
+                    [v["pointer"] for v in payload["error"]["violations"]])
+
+    def test_a_parameterized_command_whose_id_no_verify_block_can_name_is_refused_at_the_command(self):
+        for command_id in ("Query", "_query", "query id"):
+            with self.subTest(command_id=command_id):
+                contract = parameterized_contract()
+                commands = contract["bindings"]["commands"]
+                commands[command_id] = commands.pop("readonly-query")
+                code, payload, _ = self.resolve(self.make_root(contract))
+                self.assertEqual(code, 2)
+                self.assertIn(
+                    f"/bindings/commands/{command_id}",
+                    [v["pointer"] for v in payload["error"]["violations"]])
+
+    def test_a_command_declaring_parameters_is_refused_where_it_would_run_without_arguments(self):
+        def verification(contract):
+            workflow = contract["bindings"]["workflow"]
+            index = len(workflow["verification"])
+            workflow["verification"].append("readonly-query")
+            return f"/bindings/workflow/verification/{index}"
+
+        def before_pull_request(contract):
+            contract["bindings"]["workflow"][
+                "verification_before_pull_request"] = ["readonly-query"]
+            return "/bindings/workflow/verification_before_pull_request/0"
+
+        for label, arrange in (("verification", verification),
+                               ("before pull request", before_pull_request)):
+            with self.subTest(site=label):
+                contract = parameterized_contract()
+                pointer = arrange(contract)
+                code, payload, _ = self.resolve(self.make_root(contract))
+                self.assertEqual(code, 2)
+                error = payload["error"]
+                self.assertEqual(error["code"], "invalid_contract")
+                self.assertIn(
+                    pointer, [v["pointer"] for v in error["violations"]])
+                self.assertEqual(
+                    error["repair_id"], "contract.workflow.command_needs_arguments")
+
+
 class OnePassCollectionTest(ResolverTestCase):
     """B-004: `invalid_contract` reports every violation, `schema_version` included."""
 

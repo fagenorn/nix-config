@@ -65,6 +65,17 @@ repository-relative path) or `{command}` (a commands id), else
 optional non-empty string `case_separator`; any other shape is refused
 `contract.workflow.tests_record`, and it is returned as authored.
 
+A `bindings.commands` entry may carry an optional `parameters` member (never
+inserted): a non-empty list of positional, required typed parameters, each of
+kind `choice`, `pattern` or `integer`, whose pattern kind is written in the
+bounded grammar of `command_parameters` and matched without `re`. A malformed
+declaration is refused at its pointer (`contract.commands.parameter_invalid`).
+The snapshot carries it unchanged, and only a verify block's `args` fill it.
+Every member that names a command to run bare (`workflow.verification`,
+`verification_before_pull_request`, the review, screenshot, tests, commit
+environment and production command ids) refuses a command that declares
+`parameters` (`contract.<section>.command_needs_arguments`).
+
 `bindings.vcs.commit` may carry `environment`, the id of one `bindings.commands`
 entry through which `adopt-project apply` runs its commit (ADR-project-contract-008);
 it must be a non-empty string naming a commands entry (`contract.vcs.not_string`,
@@ -227,7 +238,8 @@ import sys
 
 from agent_tools.release import release_adapter, release_profile
 from agent_tools.project_contract import (
-    agent_platform, attempt_history, conformance_workflow, derived_values, schema_three)
+    agent_platform, attempt_history, command_parameters, conformance_workflow,
+    derived_values, schema_three)
 from agent_tools.system import semver
 
 
@@ -1043,7 +1055,20 @@ def validate_commands(commands: dict, violations: list[dict]) -> None:
         if not check_object(entry, pointer, "commands", violations):
             continue
         check_exact_members(
-            entry, pointer, COMMAND_MEMBERS, "commands", violations)
+            entry, pointer, COMMAND_MEMBERS, "commands", violations,
+            optional=("parameters",))
+        if "parameters" in entry:
+            # A verify block names a command by an id of the block's own grammar, so a
+            # parameterized command whose id falls outside it could never be named.
+            if command_parameters.COMMAND_ID.fullmatch(command_id) is None:
+                violations.append(violation(
+                    pointer,
+                    "names a command that declares parameters, so its id must "
+                    "match [a-z0-9][a-z0-9._-]*, the id a verify block can name",
+                    "contract.commands.parameter_invalid"))
+            for found in command_parameters.declaration_violations(
+                    entry["parameters"], f"{pointer}/parameters"):
+                violations.append(violation(*found))
         if "argv" in entry and check_list(
                 entry["argv"], f"{pointer}/argv", "commands", violations):
             if not entry["argv"]:
@@ -1078,6 +1103,17 @@ def check_command_id(value: object, pointer: str, commands: dict | None,
         violations.append(violation(
             pointer, "names no entry of bindings.commands",
             f"contract.{section}.unknown_command_id"))
+        return
+    # Every member that names a command id runs it with its argv alone, so a
+    # command that declares parameters (arguments only a verify block supplies)
+    # cannot stand there.
+    if (commands is not None and isinstance(commands.get(value), dict)
+            and "parameters" in commands[value]):
+        violations.append(violation(
+            pointer,
+            "names a command that declares parameters; this member runs it "
+            "with no arguments",
+            f"contract.{section}.command_needs_arguments"))
 
 
 def validate_workflow(workflow: dict, commands: dict | None,
@@ -1332,6 +1368,19 @@ def validate_bindings(source: dict, violations: list[dict], *,
             **({"members": PATHS_LIST_MEMBERS} if three else {}))
     if commands is not None:
         validate_commands(commands, violations)
+    if three and isinstance(commands, dict):
+        # Schema 3 does not author `workflow.verification`; the platform fills
+        # it with a constant list that runs each command bare, so the bare-run
+        # rule `check_command_id` applies to an authored list is applied here to
+        # the constant one, at the command that declares the parameters.
+        for command_id in schema_three.CONSTANTS["/bindings/workflow/verification"]:
+            entry = commands.get(command_id)
+            if isinstance(entry, dict) and "parameters" in entry:
+                violations.append(violation(
+                    f"/bindings/commands/{command_id}/parameters",
+                    "is declared on a command the platform's verification list "
+                    "runs with no arguments",
+                    "contract.commands.command_needs_arguments"))
     if "workflow" in present:
         validate_workflow(
             present["workflow"], known, violations,
