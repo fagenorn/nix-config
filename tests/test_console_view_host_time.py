@@ -147,6 +147,15 @@ class ViewHostTimeTest(unittest.TestCase):
         self.assertEqual((host["today"]["buckets"]["working-checks"], host["week"]["buckets"]["working-checks"]),
                          (120.0, 120.0 + 240.0), "the first wait is half inside today, the second is outside it; the second is half inside the week")
 
+    def test_an_earlier_run_of_a_reworked_issue_still_counts_in_the_week_for_the_sprint_that_shows_it(self):
+        first = dataclasses.replace(run_of(10), run="10-20261108T100100Z-cd34", engine_alive=False)
+        events = {**EVENTS, first.run: (entered(73, "building"), *checks(72, 68), ev("run_done", 67))}
+        sprints = {IDS["a"]: SPRINTS[IDS["a"]]}
+        host = view_of(sprints=sprints, runs=[RUNS[0]], events=events, records={}, engine_earlier=[first])["host_time"]
+        self.assertEqual([(r["sprint_id"], r["buckets"]["working-checks"]) for r in host["today"]["rows"]], [(IDS["a"], 240.0)])
+        self.assertEqual([(r["sprint_id"], r["buckets"]["working-checks"]) for r in host["week"]["rows"]], [(IDS["a"], 480.0)])
+        self.assertEqual(host["week"]["text"], "Most waiting in the last 7 days: CI, 8 h across 1 sprint")
+
     def test_there_is_no_host_time_without_a_clock_or_ledgers_and_a_guests_view_has_none(self):
         self.assertIsNone(view_of(events={})["host_time"])
         self.assertIsNone(derive_view([state("p00", 1)], RECORDS, sprints=SPRINTS, engine_runs=RUNS,

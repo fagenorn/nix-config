@@ -2732,6 +2732,7 @@ def derive_view(
     prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None, host: str | None = None,
     engine_events: Mapping[str, Sequence[Mapping]] | None = None,
     engine_roots: Mapping[str, Sequence[Mapping]] | None = None,
+    engine_earlier: Iterable[engine_runs_module.RunState] = (),
     past_records: Mapping[tuple[str, str, str], InboxRecord] | None = None,
 ) -> dict:
     states = list(states)
@@ -2854,7 +2855,7 @@ def derive_view(
     sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*owned_records, *gone],
                                      engine_states, engine_events or {}, now_ms, engine_roots or {})
     host_spans = host_time((s for group in (*drafted.values(), *finished.values()) for s in group),
-                           [*owned_records, *gone], engine_states, engine_events or {}, now_ms, registered, engine_roots or {})
+                           [*owned_records, *gone], [*engine_states, *engine_earlier], engine_events or {}, now_ms, registered, engine_roots or {})
     active = _order(s for s in states if is_active(s))
     quiet = _order(s for s in states if not is_active(s))
     open_by_project: dict[str, list[InboxRecord]] = {}
