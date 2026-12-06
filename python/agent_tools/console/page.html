@@ -561,6 +561,7 @@ a.spend:hover { color: var(--sub0); text-decoration-line: underline; }
 .pic-failed { display: block; padding: 10px; font-size: .8125rem; color: var(--ov2); cursor: default; }
 .pic-line { margin-top: 4px; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
 .pic-missing, p.check-part { margin: 8px 0 0; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
+p.check-steps { white-space: pre-line; }
 p.reading { margin: 10px 0 0; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .pic-label { display: block; margin-bottom: 4px; font-size: .8125rem; color: var(--ov2); }
 html:has(#viewer:not([hidden])) { overflow: hidden; }
@@ -1845,7 +1846,7 @@ function commandSummary(summary) {
 }
 function permissionCard(item) {
   const card = el("article", "card permission");
-  card.appendChild(el("p", "q", item.headline)); card.appendChild(el("p", "words", item.words));
+  card.appendChild(el("p", "q", item.headline)); partLines(card, item.card_parts, item.steps_missing === true); card.appendChild(el("p", "words", item.words));
   const command = el("pre", "cmd", item.command);
   if (typeof item.summary !== "object" || item.summary === null) card.appendChild(command);
   else {
@@ -4139,9 +4140,15 @@ function checkPictures(node, item) {
 function readingLine(item) {
   return typeof item.reading === "string" && item.reading !== "" ? el("p", "reading", "Reading: " + item.reading) : null;
 }
+// The lines of a card's parts (#1791, #1798): one `p.check-part check-<part>` each; with `missing` (the item's `steps_missing`) the steps line also reads `check-missing`.
+function partLines(node, parts, missing) {
+  if (!Array.isArray(parts)) return;
+  for (const p of parts) node.appendChild(el("p", "check-part check-" + p.part + (missing === true && p.part === "steps" ? " check-missing" : ""), p.text));
+}
 function checkHead(node, item) {
-  const parts = [readingLine(item), ...(Array.isArray(item.held_check) ? item.held_check.map((p) => el("p", "check-part check-" + p.part, p.text)) : [])];
-  for (const part of parts) if (part !== null) node.appendChild(part);
+  const reading = readingLine(item);
+  if (reading !== null) node.appendChild(reading);
+  partLines(node, item.held_check);
   checkPictures(node, item);
 }
 function headLine(item) {
@@ -4245,6 +4252,7 @@ function lookCard(item) {
   const card = el("article", "card look-card");
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", "q"), item.headline));
+  partLines(card, item.card_parts, item.steps_missing === true);
   lookLine(card, item);
   const who = answeredBy(item);
   if (who !== null) card.appendChild(who);
@@ -4957,6 +4965,7 @@ function briefRecord(sprintId) {
     const top = el("p", "head meta");
     const head = el("h2", "q");
     const title = el("p", "title-line");
+    const cardParts = el("div", "card-parts");
     const goalSlot = el("div", "brief-goal-slot");
     const goalFold = el("details", "brief-goal");
     goalFold.dataset.key = "brief-goal:" + sprintId;
@@ -4976,13 +4985,13 @@ function briefRecord(sprintId) {
     const rowHead = el("summary", "row-head");
     row.appendChild(rowHead);
     rec = {
-      card, top, head, title, goalSlot, goalFold, goalText, goalPictures, parts, act, field, status: el("p", "act"), item: null,
+      card, top, head, title, cardParts, goalSlot, goalFold, goalText, goalPictures, parts, act, field, status: el("p", "act"), item: null,
       row, rowHead, seen: null,
     };
     rec.send = actionButton("reply-send btn-quiet", "Ask for changes", () => sendReply(rec));
     const box = el("div", "reply");
     for (const part of [field, rec.send, rec.status]) box.appendChild(part);
-    for (const part of [top, head, title, goalSlot, parts, act, box]) card.appendChild(part);
+    for (const part of [top, head, title, cardParts, goalSlot, parts, act, box]) card.appendChild(part);
     briefCards.set(sprintId, rec);
   }
   return rec;
@@ -5019,6 +5028,8 @@ function drawBrief(rec, item, lead) {
   }
   rec.head.textContent = item.project_id + " brief, version " + item.version;
   rec.title.textContent = item.title;
+  rec.cardParts.replaceChildren();
+  partLines(rec.cardParts, item.card_parts, item.steps_missing === true);
   const sprint = sprintOf(item.sprint_id);
   const goal = sprint === null ? null : sprint.goal;
   rec.goalText.textContent = goal === null ? "" : goal;
@@ -5357,7 +5368,8 @@ function readOnlyOptions(item, lead) {
   }
   return box;
 }
-function answerBox(item, state, lead) {
+// `keyless` draws the options with no number badge: a guest has no keys, and a Coming up decision is never the one the number keys answer (#1798).
+function answerBox(item, state, lead, keyless = guestDoor) {
   if (check(item)) return checkBox(item, state, lead);
   if (readOnly(item)) return readOnlyOptions(item, lead);
   const live = choosable(state);
@@ -5375,11 +5387,11 @@ function answerBox(item, state, lead) {
     if (soleOption(item)) return;
     const list = el("ul", "opts");
     q.options.forEach((option, oi) => {
-      const button = el("button", guestDoor ? "opt btn-option keyless" : "opt btn-option");
+      const button = el("button", keyless ? "opt btn-option keyless" : "opt btn-option");
       button.type = "button";
       if (!live) button.setAttribute("disabled", "");
       markBusy(button, state.phase === "sending");
-      if (!guestDoor) button.appendChild(el("kbd", "", String(oi + 1)));
+      if (!keyless) button.appendChild(el("kbd", "", String(oi + 1)));
       button.setAttribute("aria-pressed", String(state.picks[qi] === oi));
       button.appendChild(pathWords(el("span", "ot"), option === q.chosen ? "chosen: " + option : option));
       if (oi === badgeIndex(q)) button.appendChild(el("span", "rec", "Recommended"));
@@ -5418,6 +5430,7 @@ function leadItem(item) {
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", isRegister(item) ? "q reg" : "q"), item.headline));
   if (isOwnerCheck(item)) checkHead(card, item);
+  if (isQuestion(item)) partLines(card, item.card_parts, item.steps_missing === true);
   if (isQuestion(item) && typeof item.context === "string") card.appendChild(el("p", "context", item.context));
   lookLine(card, item);
   if (isQuestion(item)) {
@@ -5460,6 +5473,7 @@ function itemLine(item) {
     line.appendChild(head);
   }
   if (isOwnerCheck(item)) checkHead(line, item);
+  if (isQuestion(item)) partLines(line, item.card_parts, item.steps_missing === true);
   if (isQuestion(item) && typeof item.context === "string") line.appendChild(el("p", "context", item.context));
   lookLine(line, item);
   if (isQuestion(item)) {
@@ -5520,7 +5534,7 @@ function comingLines(into, items, guest) {
     if (isOwnerCheck(item)) checkHead(fold, item);
     if (state === null) appendDetail(fold, item);
     else if (item.detail) fold.appendChild(el("pre", "detail", item.detail));
-    if (state !== null) fold.appendChild(answerBox(check(item) ? { ...item, detail: "" } : item, state, false));
+    if (state !== null) fold.appendChild(answerBox(check(item) ? { ...item, detail: "" } : item, state, false, true));
     if (!guest && item.not_ready.wait === undefined) fold.appendChild(answerLink(item));
     list.appendChild(el("li")).appendChild(fold);
   }

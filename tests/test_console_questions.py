@@ -560,9 +560,9 @@ class QuestionWithdrawTest(QuestionRouteTest):
         svc = self.open()
         sid = self.approved(svc)
         secret = self.secret(sid)
-        look = {**Q0, "options": ["Approve this head", "Ask for changes"],
-                "recommended": "Approve this head",
-                "look": {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this head"}}
+        look = {**Q0, "options": ["Approve this version", "Ask for changes"],
+                "recommended": "Approve this version",
+                "look": {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this version"}}
         lone = [{"picture": "1" * 64, "line": "after", "pair": "after"}]
         pair = [{"picture": "1" * 64, "line": "before", "pair": "before"},
                 {"picture": "2" * 64, "line": "after", "pair": "after"}]
