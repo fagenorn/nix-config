@@ -28,12 +28,18 @@ enlarged lane is drawn beside two closed lanes. A base console draws the same th
 `spend-page` (#1796) seeds two running sprints on `owner/web` the same way (`SPEND_RUNS`, times in minutes), each with a run that waited on
 checks, so the Spend page's Time section reads "Most waiting ...: checking ... across 2 sprints" and a base console draws the page without it.
 
+`LANE_TONE_READING` (#2310) is the lane colours the desk-lanes console draws, and `lane_tone_misses` judges them: the three working tones
+(building, in review, checking) are at least `TONE_GAP` apart in CIELAB (ΔE76) from each other and from the merge, lead, idle and owner colours
+and the pause hatch's two stops, and each sits in the green-to-teal hue band.
+
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -333,3 +339,65 @@ def seed_spend_page_sprint(seed: _Seed, web: str) -> tuple[str, ...]:
     """The `spend-page` state's second sprint, reporting issue 22 whose ledger `SPEND_RUNS` writes."""
     return (seed.sprint(web, "Keep the importer fast", started=19 * MINUTE, report=2 * MINUTE,
                         issues=[{"issue": 22, "stage": "building"}])[0],)
+
+
+WORKING_TONES = ("lane-build", "lane-review", "lane-checks")
+OTHER_TONES = ("lane-merge", "lane-lead", "lane-idle", "lane-owner")
+TONE_GAP = 25.0  # CIELAB ΔE76, the least distance between two lane colours that must read as different
+HUE_BAND = (100.0, 200.0)  # CIELAB hue angle in degrees: the green-to-teal arc that is the one working family
+
+# Every legend swatch's and every drawn stretch's computed background colour, by its bucket class (the lane-* class that is not
+# `lane-work`), and the colour stops of the pause hatch (a gradient, so read from the swatch's background image).
+LANE_TONE_READING = """() => {
+  const bucket = (node) => [...node.classList].find((c) => c.startsWith('lane-') && !['lane-swatch', 'lane-stretch', 'lane-work'].includes(c));
+  const colours = (selector) => [...document.querySelectorAll(selector)].map((n) => ({ bucket: bucket(n), colour: getComputedStyle(n).backgroundColor }));
+  const hatch = document.querySelector('i.lane-swatch.lane-pause');
+  const image = hatch ? getComputedStyle(hatch).backgroundImage : '';
+  return { swatches: colours('i.lane-swatch'), stretches: colours('span.lane-stretch'),
+           pause: [...new Set(image.match(/rgba?\\([^)]*\\)/g) || [])] };
+}"""
+
+_RGB = re.compile(r"rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)")
+
+
+def _lab(colour: str) -> tuple[float, float, float]:
+    """The CIELAB (D65) of a computed `rgb(r, g, b)` colour."""
+    match = _RGB.match(colour)
+    if match is None:
+        raise ValueError(f"not an rgb colour: {colour!r}")
+    linear = [((v / 255 + 0.055) / 1.055) ** 2.4 if v / 255 > 0.04045 else v / 255 / 12.92 for v in map(int, match.groups())]
+    r, g, b = linear
+    xyz = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b, 0.2126729 * r + 0.7151522 * g + 0.0721750 * b,
+           0.0193339 * r + 0.1191920 * g + 0.9503041 * b)
+    f = [t ** (1 / 3) if t > 216 / 24389 else (24389 / 27 * t + 16) / 116 for t in (xyz[0] / 0.95047, xyz[1], xyz[2] / 1.08883)]
+    return 116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])
+
+
+def lane_tone_misses(reading: dict) -> list[str]:
+    """What a `LANE_TONE_READING` gets wrong: a working tone (building, in review, checking) under `TONE_GAP` ΔE76 from another working
+    tone, from the merge, lead, idle or owner colour or from a pause stop, or with a Lab hue angle outside `HUE_BAND`; a working or other
+    bucket never drawn, or a pause hatch without two stops, is a miss too (nothing to measure)."""
+    drawn: dict[str, set[str]] = {}
+    for part in reading["swatches"] + reading["stretches"]:
+        drawn.setdefault(part["bucket"], set()).add(part["colour"])
+    misses = [f"{name} is not drawn" for name in WORKING_TONES + OTHER_TONES if name not in drawn]
+    if len(reading["pause"]) != 2:
+        misses.append(f"the pause hatch has {len(reading['pause'])} colour stops, not 2")
+    others = [(name, colour) for name in OTHER_TONES for colour in sorted(drawn.get(name, ()))]
+    others += [(f"pause stop {i + 1}", colour) for i, colour in enumerate(reading["pause"])]
+    for i, name in enumerate(WORKING_TONES):
+        for colour in sorted(drawn.get(name, ())):
+            lab = _lab(colour)
+            hue = math.degrees(math.atan2(lab[2], lab[1])) % 360
+            if not HUE_BAND[0] <= hue <= HUE_BAND[1]:
+                misses.append(f"{name} {colour} has hue {hue:.0f}°, outside {HUE_BAND[0]:g}-{HUE_BAND[1]:g}°")
+            for later in WORKING_TONES[i + 1:]:
+                for other in sorted(drawn.get(later, ())):
+                    gap = math.dist(lab, _lab(other))
+                    if gap < TONE_GAP:
+                        misses.append(f"{name} {colour} and {later} {other} are ΔE {gap:.1f} apart, under {TONE_GAP:g}")
+            for label, other in others:
+                gap = math.dist(lab, _lab(other))
+                if gap < TONE_GAP:
+                    misses.append(f"{name} {colour} and {label} {other} are ΔE {gap:.1f} apart, under {TONE_GAP:g}")
+    return misses
