@@ -152,7 +152,12 @@ round: the console decides, in one place.
 After the console accepts it, the command prints to stderr one line `sprint: warning: rewrite
 "<sentence>" without "<word>"; write instead: <write instead>` per listed word
 (`WORD_ROWS`) that a question's ask, context or options uses, once each and in list
-order; the text is sent and stored as before and the exit stays 0.
+order; the text is sent and stored as before and the exit stays 0. After those it prints, from the
+console's final 200 answer only (never from the dry run), one more stderr line for each entry of its `no_steps` list
+(#2343), a question whose card would say "No steps given": `sprint: warning: question <n> "<ask>" has no steps;
+send it again with steps<, what, why_you as the entry lacks them> and "replaces": {"round": <id>, "index": <i>}`
+(`<n>` counts from 1, `<i>` from 0, `<id>` is the round just sent). The round is stored and the exit stays 0; an
+answer without the member prints nothing, and a member that is not a list (or an entry that is not well formed) is ignored.
 
 `sprint withdraw-question` reads the secret the same way and sends `POST /api/withdraw-question` with
 `{"sprint_id", "secret", "round", "index"}`, no `Origin`, for the question `--index` (an integer of at
@@ -758,6 +763,28 @@ def warn(texts: Iterable[str]) -> None:
         print(WARNING.format(sentence=f.sentence, word=f.word, instead=WORD_ROWS[f.row][1]), file=sys.stderr)
 
 
+NO_STEPS_WARNING = ('sprint: warning: question {n} "{ask}" has no steps; send it again with {lacks} '
+                    'and "replaces": {{"round": {round}, "index": {index}}}')
+
+
+def warn_no_steps(round_id: int, no_steps: object, round_: dict) -> None:
+    """One stderr line per question the console's final answer says lacks steps (#2343); a bad member is ignored."""
+    if not isinstance(no_steps, list):
+        return
+    asked = round_.get("questions")
+    for entry in no_steps:
+        if not (isinstance(entry, dict) and type(entry.get("index")) is int
+                and isinstance(entry.get("lacks"), list) and all(isinstance(p, str) for p in entry["lacks"])):
+            continue
+        index = entry["index"]
+        question = asked[index] if isinstance(asked, list) and 0 <= index < len(asked) else None
+        ask_text = question.get("question") if isinstance(question, dict) else None
+        if not isinstance(ask_text, str):
+            continue
+        print(NO_STEPS_WARNING.format(n=index + 1, ask=ask_text, lacks=", ".join(entry["lacks"]),
+                                      round=round_id, index=index), file=sys.stderr)
+
+
 class HookFailure(Exception):
     """A hook input or a console reply `sprint permit` cannot use; `str(error)` is the reason."""
 
@@ -1127,6 +1154,7 @@ def send_round(args: argparse.Namespace, sprint: str) -> str:
     except (ValueError, KeyError, TypeError) as error:
         raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
     warn(round_texts(round_))
+    warn_no_steps(sent, answer.get("no_steps"), round_)
     noun = "question" if questions == 1 else "questions"
     return f"sprint: round {sent} sent, {questions} {noun}"
 
