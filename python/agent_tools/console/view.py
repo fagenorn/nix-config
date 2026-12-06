@@ -1271,6 +1271,28 @@ def inbox_records(
     return result
 
 
+def inbox_past(
+    events: Iterable[Event],
+    records: Mapping[tuple[str, str], InboxRecord],
+    past: Mapping[tuple[str, str, str], InboxRecord] | None = None,
+) -> dict[tuple[str, str, str], InboxRecord]:
+    """The records `INBOX_GONE` removed, keyed by (owning project, item key, the gone event's time), each as it stood when
+    it went, an open one answered at that time: the owner's time a lane keeps after the tracker stops listing the check
+    (#1795). `records` is the live set before `events`, which are folded in order."""
+    found = dict(past or {})
+    live = dict(records)
+    for event in events:
+        if event.kind not in (INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, UNREGISTERED):
+            continue
+        if event.kind == INBOX_GONE:
+            record = live.get((event.project, event.payload.get("key")))
+            if record is not None:
+                found[(event.project, record.item["key"], event.at)] = replace(
+                    record, answered_at=record.answered_at or event.at)
+        live = inbox_records([event], live)
+    return found
+
+
 def inbox_changes(
     records: Mapping[tuple[str, str], InboxRecord],
     project_id: str,
@@ -2576,6 +2598,7 @@ def derive_view(
     prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None, host: str | None = None,
     engine_events: Mapping[str, Sequence[Mapping]] | None = None,
     engine_roots: Mapping[str, Sequence[Mapping]] | None = None,
+    past_records: Mapping[tuple[str, str, str], InboxRecord] | None = None,
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -2691,7 +2714,8 @@ def derive_view(
                 or state.project_id in drafted or bool(project_waits.get(state.project_id))
                 or bool(lines.get(state.project_id)))
 
-    sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), shown, engine_states,
+    gone = [r for r in (past_records or {}).values() if r.item.get("project_id") in registered]
+    sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*shown, *gone], engine_states,
                                      engine_events or {}, now_ms, engine_roots or {})
     active = _order(s for s in states if is_active(s))
     quiet = _order(s for s in states if not is_active(s))

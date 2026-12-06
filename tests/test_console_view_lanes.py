@@ -4,7 +4,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from agent_tools.console import sprint_time
-from agent_tools.console.view import InboxRecord, derive_view
+from agent_tools.console.event_log import INBOX_CHANGED, INBOX_GONE, INBOX_SEEN, Event
+from agent_tools.console.view import InboxRecord, derive_view, inbox_past, inbox_records
 from agent_tools.delivery.engine_ledger import RunState
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
@@ -144,6 +145,31 @@ class ViewLanesTest(unittest.TestCase):
         view = derive_view([state("p00", 1)], RECORDS, sprints=SPRINTS, now_ms=NOW, engine_runs=RUNS, engine_events=family,
                            engine_roots={RUNS[0].run: EVENTS[RUNS[0].run]})
         self.assertEqual((ends(view)["bucket"], ends(view)["to"]), ("owner", shown(0)))
+
+    def test_an_answered_check_the_tracker_stopped_listing_still_counts_as_the_owners_time(self):
+        check = {**item("p00", "k2"), "issue": 11}
+        events = [Event(1, shown(8), INBOX_SEEN, "p00", check),
+                  Event(2, shown(6), INBOX_CHANGED, "p00", {**check, "answered": True}),
+                  Event(3, shown(5), INBOX_GONE, "p00", {"key": "k2"}),
+                  Event(4, shown(9), INBOX_SEEN, "p00", {**check, "key": "k3", "issue": 99}),
+                  Event(5, shown(7), INBOX_GONE, "p00", {"key": "k3"})]
+        self.assertEqual(inbox_records(events), {}, "the live set forgets both checks")
+        past = inbox_past(events, {})
+        self.assertEqual({(key, r.waiting_since, r.answered_at) for (_, key, _), r in past.items()},
+                         {("k2", shown(8), shown(6)), ("k3", shown(9), shown(7))},
+                         "an answered check keeps its answer, an open one ends where it went")
+        self.assertEqual(inbox_past(events[2:], inbox_records(events[:2]), inbox_past(events[:2], {})), past,
+                         "folding in parts agrees with folding whole")
+
+        kept = derive_view([state("p00", 1)], {("p00", "k1"): RECORDS[("p00", "k1")]}, sprints=SPRINTS, now_ms=NOW,
+                           engine_runs=RUNS, engine_events=EVENTS, past_records=past)
+        whole = desk()
+        self.assertEqual(lane_of(sprints_of(kept)[IDS["b"]])[:3], lane_of(sprints_of(whole)[IDS["b"]])[:3])
+        self.assertEqual(kept["time"]["text"], whole["time"]["text"])
+        bare = derive_view([state("p00", 1)], {("p00", "k1"): RECORDS[("p00", "k1")]}, sprints=SPRINTS, now_ms=NOW,
+                           engine_runs=RUNS, engine_events=EVENTS)
+        self.assertNotEqual(lane_of(sprints_of(bare)[IDS["b"]])[:3], lane_of(sprints_of(whole)[IDS["b"]])[:3],
+                            "without the past records the answered check's owner minutes revert to building")
 
 
 if __name__ == "__main__":

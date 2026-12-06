@@ -2004,7 +2004,7 @@ from agent_tools.console.event_log import (
     EventLog, utc_now)
 from agent_tools.console.view import (
     INBOX_CHANGED, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
-    inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
+    inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
     registry_changes, sprint_absent_managers, sprint_nudge_replies, sprint_sessions_of,
     sprint_waiting, wait_signals)
 from agent_tools.project_contract import agent_platform
@@ -4912,6 +4912,7 @@ class ConsoleService(ActionPermit):
             self._spend_profiles = spend.session_profiles(events)
             self._spend_questions = spend.question_sessions(events)
             self._inbox = inbox_records(events)
+            self._inbox_past = inbox_past(events, {})
             self._health = read_states(events)
             self._capacity = capacity.capacity_state(events)
             self._signins = signin.signin_state(events)
@@ -5170,7 +5171,7 @@ class ConsoleService(ActionPermit):
             self._profiles, self._capacity, self._clock(), self._signins,
             excluded=self._excluded, pinned=self._pinned, owners=self._owners_now())
         inputs = dict(
-            states=list(self._states.values()), records=self._inbox, health=self._health,
+            states=list(self._states.values()), records=self._inbox, past_records=self._inbox_past, health=self._health,
             sessions=list(self._sessions.values()), deliveries=self._deliveries,
             now_ms=int(self._clock() * 1000), sprints=self._sprints,
             owner_notices=self._owner_notices,
@@ -10492,6 +10493,7 @@ class ConsoleService(ActionPermit):
         self._use = manager.profile_use(appended, self._use)
         self._spend_profiles = spend.session_profiles(appended, self._spend_profiles)
         self._spend_questions = spend.question_sessions(appended, self._spend_questions)
+        self._inbox_past = inbox_past(appended, self._inbox, self._inbox_past)
         self._inbox = inbox_records(appended, self._inbox)
         self._health = read_states(appended, self._health)
         self._capacity = capacity.capacity_state(appended, self._capacity)
@@ -10542,6 +10544,7 @@ class ConsoleService(ActionPermit):
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._inbox = inbox_records(events)
+                self._inbox_past = inbox_past(events, {})
                 self._capacity = capacity.capacity_state(events)
                 self._signins = signin.signin_state(events)
                 self._excluded = exclusion.excluded_profiles(events)
