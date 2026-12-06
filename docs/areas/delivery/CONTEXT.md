@@ -100,7 +100,7 @@ One entry of a procedure: an id, a stage, a kind (`command`, `agent`, `decide`, 
 A named end state of a run that is not `done`, with what it needs (an owner decision, an owner look, a retry or nothing) and the step a resumed run re-enters.
 
 **Suite member**:
-One test file or script named in the project's declared agent-workflow test recipe. The suite runner schedules the members by recorded duration, and the last member is pinned.
+One test file or script named in the project's declared agent-workflow test recipe. The suite runner schedules the members by recorded duration, and the last member is pinned. A member listed in `python/agent_tools/delivery/suite_alone.json` runs after the parallel part, with no other member running.
 _Avoid_: test target
 
 **Suppression**:

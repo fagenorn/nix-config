@@ -64,6 +64,7 @@ from pathlib import Path
 from agent_tools.console import manager
 
 from .guard_policy_world import MANIFEST, REPO_ROOT
+from .test_process_wait_allowance import PROCESS_WAIT_SECONDS
 from .process_liveness import process_alive
 
 PROFILE = "work"
@@ -71,11 +72,12 @@ PROFILE = "work"
 # `bypass_proof.time.sleep` waits on the notify fifo instead of a timer. A trigger a fake reports moves the
 # offset past the limit of the `_poll` wait the sleep belongs to, so the product's `_poll`, `Deadline`
 # and `_bounded` logic runs unchanged.
+SAFETY = PROCESS_WAIT_SECONDS  # real seconds without an event a wait tolerates before it fails loudly: a fake that never reports
 LAUNCHER = """
 import json, os, select, subprocess, sys, types
 from agent_tools.console import bypass_proof, manager
 
-SAFETY = 60  # real seconds without an event a wait tolerates before it fails loudly: a fake that never reports
+SAFETY = @SAFETY@  # real seconds without an event a wait tolerates before it fails loudly: a fake that never reports
 real_time = bypass_proof.time
 base = real_time.monotonic()
 offset = [0.0]
@@ -246,7 +248,7 @@ bypass_proof.time = types.SimpleNamespace(monotonic=clock, sleep=sleep)
 manager.time = types.SimpleNamespace(**{**vars(real_time), "monotonic": clock})  # the call's own timeout
 subprocess.Popen.communicate = communicate
 sys.exit(bypass_proof.main(['wakes', *sys.argv[1:]]))
-"""
+""".replace("@SAFETY@", str(SAFETY))
 MANAGER_HOST = unittest.skipUnless(manager.supported(sys.platform), manager.UNAVAILABLE_TEXT)
 SESSION_ID = "m1aaaaaaaaaaaaaa"
 
@@ -262,7 +264,7 @@ os.execvp(rest[0], rest)
 # What a fake that hangs runs: it opens the `cut.ack` fifo, tells the proof child (`cut.json`: why, the relay calls
 # so far, which deadline) that its call is to be cut, and blocks until the proof child has acknowledged on the fifo.
 # The proof child then kills this process with its group. The bounds only fail loudly: nothing waits on a timer.
-HANG_BOUND = 60  # real seconds: a hang that is not cut within it fails loudly (`WakeProofWorld.run` raises on a hang that was not cut, so a run that returns was cut by the handshake)
+HANG_BOUND = PROCESS_WAIT_SECONDS  # real seconds: a hang that is not cut within it fails loudly (`WakeProofWorld.run` raises on a hang that was not cut, so a run that returns was cut by the handshake)
 HANG = """
 BOUND = %d
 
@@ -293,6 +295,9 @@ def hang(reason, relay, deadline):
     time.sleep(BOUND)  # cut: the proof child ends this call's group now
     hang_failed("the cut of " + reason + " did not end its call within " + str(BOUND) + " s")
 """ % HANG_BOUND
+RUN_TIMEOUT = 2 * PROCESS_WAIT_SECONDS  # real seconds `WakeProofWorld.run` waits for the proof child: above `SAFETY` and `HANG_BOUND`, so a hung run ends in the launcher's diagnostic, not in `TimeoutExpired`
+
+LATE_LAUNCHER_LIFETIME = RUN_TIMEOUT  # real seconds the fake late-registration launcher stays alive: above `HANG_BOUND`, derived from the allowance
 
 FAKE_GIT = """#!{python}
 import json
@@ -430,7 +435,7 @@ if argv[:2] == ["run", "--bg"] and os.environ.get("FAKE_CLIENT_LATE_REGISTER") a
     subprocess.Popen([sys.argv[0], "__bg", os.environ["FAKE_CLIENT_LATE_REGISTER"], *argv],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
-    time.sleep(60)
+    time.sleep({launcher_lifetime})  # outlives the child's wait for the cut (`HANG_BOUND`), so the child's request is not left without a launcher
     sys.exit(1)
 
 if argv[:2] == ["run", "--bg"]:
@@ -597,7 +602,7 @@ class WakeProofWorld:
         _executable(self.bin / "git", FAKE_GIT.format(python=sys.executable, real=real_git, hang=HANG))
         _executable(self.bin / "claude-account", FAKE_CLIENT.format(
             python=sys.executable, profile=PROFILE, session_id=SESSION_ID,
-            source=str(REPO_ROOT / "python"), hang=HANG))
+            source=str(REPO_ROOT / "python"), hang=HANG, launcher_lifetime=LATE_LAUNCHER_LIFETIME))
         self.env = {**os.environ, "HOME": str(self.home),
                     "CLAUDE_ACCOUNTS_DIR": str(self.accounts), "TMPDIR": str(self.scratch),
                     "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
@@ -624,7 +629,7 @@ class WakeProofWorld:
         done = subprocess.run(
             [sys.executable, "-c", LAUNCHER, *args],
             cwd=self.tmp, env={**self.env, **(env or {})}, capture_output=True, text=True,
-            timeout=120)
+            timeout=RUN_TIMEOUT)
         seconds = time.monotonic() - started
         failed = self.log / "hang_failed"
         if failed.exists():
