@@ -760,13 +760,13 @@ else `moving`. `turn_text` is "waits on you", "waits on the lead", "moving on it
 paused and one has a time, else "<n> paused"), `until` the earliest pause time the line names (the page writes it in weekday form)
 and `order` the running sprints' ids by rank owner, lead, moving, paused, in the view's order within a rank (`turns.order`).
 `faults_text` is "1 problem users are hitting" or "<n> problems users are hitting" for the sprint's open live faults, null with none.
-`lane` (#1795) is `{"stretches": [{"bucket", "from", "to", "words", "label"}, ...]}` for a running sprint with a placed minute in the
+`lane` (#1795) is `{"stretches": [{"bucket", "from", "to", "words", "label", "until"}, ...]}` for a running sprint with a placed minute in the
 last 24 hours, else null (an ended sprint, no ledger kept for its issues, a guest's view, or no `now_ms`). Its stretches come from
 `sprint_time.sprint_lane` over the sprint's tasks (each shown engine run of its issues, with the events `derive_view`'s `engine_events`
 holds for the run id, the issue's owner inbox records outside the sprint's check lines, and the report's stated pause or wait and shown
 merge refusal), in time order, clipped to the 24 hours before `now_ms`: `bucket` is one of `sprint_time.BUCKETS`, `from` and `to` ISO times,
 `words` the bucket's words for hover (`LANE_WORDS`) and `label` the words with the length ("waiting on you 9 h 50") for a stretch of at
-least `LABEL_MINUTES` minutes, else null. A minute no signal places has no stretch (ADR-console-110). The last stretch's bucket agrees with
+least `LABEL_MINUTES` minutes, else null, and `until` the ISO deadline a pause stretch states (a stated wait's time or a usage limit's) when it lies past `to`, else null. A minute no signal places has no stretch (ADR-console-110). The last stretch's bucket agrees with
 `turn`: `owner` to owner, `lead` to lead, `paused` to pause, `moving` to a working, merge-line or idle bucket.
 `time` (#1795) is null when no sprint has a lane; else `legend` lists every bucket with its words (`LANE_WORDS`, in `sprint_time.BUCKETS`
 order) and `text` is the biggest-wait sentence: the minutes of the last 24 hours that the lanes' sprints spent in owner, lead, merge-line
@@ -2003,7 +2003,8 @@ def _stretch_entry(stretch: sprint_time.Stretch) -> dict:
     words = LANE_WORDS[stretch.bucket]
     minutes = int((stretch.end - stretch.start).total_seconds() // 60)
     return {"bucket": stretch.bucket, "from": stretch.start.isoformat(), "to": stretch.end.isoformat(), "words": words,
-            "label": f"{words} {minutes // 60} h {minutes % 60:02d}" if minutes >= LABEL_MINUTES else None}
+            "label": f"{words} {minutes // 60} h {minutes % 60:02d}" if minutes >= LABEL_MINUTES else None,
+            "until": stretch.until.isoformat() if stretch.until is not None and stretch.until > stretch.end else None}
 
 
 def _sprint_tasks(sprint: SprintState, records: Sequence[InboxRecord], runs: Iterable[engine_runs_module.RunState],

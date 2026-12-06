@@ -140,6 +140,15 @@ class SprintTimeTest(unittest.TestCase):
             st.Stretch(st.WORKING_BUILD, START, START + timedelta(hours=6))])
         self.assertEqual(st.sprint_lane([]), [])
 
+    def test_a_pause_still_running_keeps_the_deadline_the_window_clips(self):
+        stated = place(([entered(hm(0), "building")], [], [st.Hold(st.PAUSED, hm(6), hm(11))], True))
+        self.assertEqual([(s.bucket, s.start.hour, s.end.hour, s.until) for s in stated.stretches],
+                         [("working-build", 0, 6, None), ("pause", 6, 8, START + timedelta(hours=11))])
+        usage = place(([entered(hm(0), "building"), ev("wait_started", hm(5), wait="usage-limit", until=hm(9))], [], [], True))
+        self.assertEqual([(s.bucket, s.until) for s in usage.stretches],
+                         [("working-build", None), ("pause", START + timedelta(hours=9))])
+        self.assertEqual([s.until for s in st.sprint_lane([stated])], [None, START + timedelta(hours=11)])
+
 
 if __name__ == "__main__":
     unittest.main()

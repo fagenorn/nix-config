@@ -25,6 +25,8 @@ to the end of its run (a `run_done`, or a `stop_reached` with need `nothing`, as
 the minutes before the first event and after the end are unplaced, and so is any minute no layer covers: nothing is guessed.
 A live engine's open waits and stage run to the window's end, a dead engine's end at its last event.
 
+A pause stretch also carries the deadline its stated wait or usage limit names (`Stretch.until`), whole even where the window's end clips the stretch.
+
 `TaskTime` holds the stretches, the minutes per bucket (every one of `BUCKETS`, zero when empty) and the `unplaced` minutes;
 the two sum to the window's minutes. `sprint_minutes` sums tasks and `sprint_lane` gives the sprint's per-minute bucket,
 the best-ranked of its tasks (the earlier task on a tie). Nothing is stored: all of it is derived on each view.
@@ -64,11 +66,13 @@ class Hold(NamedTuple):
 
 
 class Stretch(NamedTuple):
-    """One bucket over `[start, end)`."""
+    """One bucket over `[start, end)`; `until` is the deadline a pause states (a stated wait's time, a usage limit's), kept
+    whole when it lies past `end` (a window's end or now clips the stretch, never the deadline)."""
 
     bucket: str
     start: datetime
     end: datetime
+    until: datetime | None = None
 
 
 class Segment(NamedTuple):
@@ -78,6 +82,7 @@ class Segment(NamedTuple):
     bucket: str
     start: datetime
     end: datetime
+    until: datetime | None = None
 
 
 class TaskTime(NamedTuple):
@@ -93,6 +98,10 @@ def _time(value: str) -> datetime:
     return parse_rfc3339_utc(value)
 
 
+def _later(first: datetime | None, second: datetime | None) -> datetime | None:
+    return second if first is None else first if second is None else max(first, second)
+
+
 def _resolve(intervals: Sequence[Segment]) -> list[Segment]:
     """The segments over the intervals' endpoints, each with the best-ranked (first on a tie) interval covering it."""
     points = sorted({p for i in intervals for p in (i.start, i.end)})
@@ -102,9 +111,9 @@ def _resolve(intervals: Sequence[Segment]) -> list[Segment]:
         if covering:
             best = min(covering, key=lambda i: i.rank)
             if found and found[-1].end == start and (found[-1].rank, found[-1].bucket) == (best.rank, best.bucket):
-                found[-1] = found[-1]._replace(end=end)
+                found[-1] = found[-1]._replace(end=end, until=_later(found[-1].until, best.until))
             else:
-                found.append(Segment(best.rank, best.bucket, start, end))
+                found.append(Segment(best.rank, best.bucket, start, end, best.until))
     return found
 
 
@@ -113,9 +122,9 @@ def _stretches(segments: Iterable[Segment]) -> list[Stretch]:
     found: list[Stretch] = []
     for segment in segments:
         if found and found[-1].end == segment.start and found[-1].bucket == segment.bucket:
-            found[-1] = found[-1]._replace(end=segment.end)
+            found[-1] = found[-1]._replace(end=segment.end, until=_later(found[-1].until, segment.until))
         else:
-            found.append(Stretch(segment.bucket, segment.start, segment.end))
+            found.append(Stretch(segment.bucket, segment.start, segment.end, segment.until))
     return found
 
 
@@ -152,16 +161,17 @@ def _layers(events: Sequence[Mapping], inbox: Iterable[Mapping], holds: Iterable
     open_end = window_end
     found: list[Segment] = []
 
-    def add(rank: int, bucket: str, start: datetime, end: datetime) -> None:
+    def add(rank: int, bucket: str, start: datetime, end: datetime, until: datetime | None = None) -> None:
         if start < end:
-            found.append(Segment(rank, bucket, start, end))
+            found.append(Segment(rank, bucket, start, end, until))
 
     for record in inbox:
         add(L_OWNER, OWNER, _time(record["waiting_since"]),
             _time(record["answered_at"]) if record.get("answered_at") else open_end)
     for hold in holds:
         rank, bucket = (L_LEAD, LEAD) if hold.kind == REFUSED else (L_STATED, PAUSE)
-        add(rank, bucket, _time(hold.at), _time(hold.until) if hold.until else open_end)
+        stated = _time(hold.until) if hold.until else None
+        add(rank, bucket, _time(hold.at), stated or open_end, stated if bucket == PAUSE else None)
 
     stage: tuple[datetime, str] | None = None
     stages: list[tuple[datetime, datetime, str]] = []
@@ -172,7 +182,7 @@ def _layers(events: Sequence[Mapping], inbox: Iterable[Mapping], holds: Iterable
     def close_wait(index: int, end: datetime) -> None:
         wait, started, until = waits.pop(index)
         if wait == "usage-limit":
-            add(L_USAGE, PAUSE, started, min(end, until) if until else end)
+            add(L_USAGE, PAUSE, started, min(end, until) if until else end, until)
         elif wait == "lock":
             add(L_MERGE, MERGE_LINE, started, end)
         elif wait == "checks":

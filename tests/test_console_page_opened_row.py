@@ -110,7 +110,7 @@ class PageOpenedRowTest(unittest.TestCase):
         self.assertEqual([full(n) for n in stretches],
                          ["building 2 h 00, since 02:00", "", "", "waiting on you 6 h 30, since 06:30"],
                          "the long stretches are labelled with their words and local start time")
-        self.assertEqual([n["width"] for n in stretches], ["10%", "10%", "5%", "65%"])
+        self.assertEqual([n["width"] for n in stretches], ["8.33%", "4.17%", "2.08%", "27.08%"])
         self.assertEqual([n["title"] for n in stretches][3], "waiting on you, 06:30 to 13:00")
         (line,) = sprint_lines(wide)
         self.assertEqual(len([n for n in nodes(line) if "lane" in n["cls"] and has_class(n, "sp-lane")]), 1)
@@ -120,9 +120,9 @@ class PageOpenedRowTest(unittest.TestCase):
         self.assertEqual(len(axis), 1)
         marks = {cls: [full(n) for n in axis[0]["children"] if has_class(n, cls)]
                  for cls in ("lane-mark-first", "lane-mark-middle", "lane-mark-last")}
-        self.assertEqual(marks, {"lane-mark-first": ["03:00"], "lane-mark-middle": ["09:00"], "lane-mark-last": ["now"]},
+        self.assertEqual(marks, {"lane-mark-first": ["18:00"], "lane-mark-middle": ["00:00"], "lane-mark-last": ["now"]},
                          "the axis keeps three marks on a phone")
-        self.assertEqual(len(axis[0]["children"]), 5)
+        self.assertEqual(len(axis[0]["children"]), 4)
         css = PAGE.read_text(encoding="utf-8")
         self.assertRegex(css, r"(?s)@media \(max-width: 480px\) \{[^@]*\.lane-tick:not\(\.lane-mark-first\)[^{]*\{[^}]*display: none")
 

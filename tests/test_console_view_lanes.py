@@ -115,6 +115,8 @@ class ViewLanesTest(unittest.TestCase):
         self.assertEqual(lane_of(got[IDS["d"]]), [
             ("working-build", shown(3), shown(2), "building", "building 1 h 00"),
             ("pause", shown(2), shown(0), "paused", "paused 2 h 00")])
+        self.assertEqual([[p["until"] for p in sprint["lane"]["stretches"]][-1] for sprint in got.values()],
+                         [None, None, None, shown(-3)], "a usage-limit pause keeps the deadline its stretch ends before")
         for sprint in got.values():
             with self.subTest(sprint["sprint_id"]):
                 self.assertIn(sprint["lane"]["stretches"][-1]["bucket"], EDGE[sprint["turn"]])
