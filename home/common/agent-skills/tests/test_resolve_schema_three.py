@@ -705,6 +705,24 @@ class SchemaThreeRefusalTest(SchemaThreeCase):
                 self.assertEqual([v["pointer"] for v in error["violations"]], pointers)
                 self.assertEqual(error["repair_id"], "contract.commands.member_missing")
 
+    def test_a_verification_command_declaring_parameters_is_refused_at_its_parameters(self):
+        # The platform's verification list runs each of its commands with no
+        # arguments, so neither may declare parameters.
+        for command_id in ("lint", "test"):
+            with self.subTest(command_id):
+                contract = schema_three_contract()
+                # The pre-pull-request list is its own bare run site; this case is
+                # about the platform's constant list.
+                del contract["bindings"]["workflow"]["verification_before_pull_request"]
+                contract["bindings"]["commands"][command_id]["parameters"] = [
+                    {"name": "hours", "kind": "integer", "min": 1, "max": 168}]
+                code, payload, _ = self.resolve(self.schema_three_root(contract))
+                error = self.assert_refusal(code, payload, "invalid_contract")
+                self.assertEqual([v["pointer"] for v in error["violations"]],
+                                 [f"/bindings/commands/{command_id}/parameters"])
+                self.assertEqual(error["repair_id"],
+                                 "contract.commands.command_needs_arguments")
+
     def test_a_malformed_commands_namespace_keeps_its_shape_error(self):
         contract = schema_three_contract()
         contract["bindings"]["commands"] = []

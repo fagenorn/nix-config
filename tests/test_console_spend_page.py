@@ -514,6 +514,17 @@ class SpendItemTest(unittest.TestCase):
         self.assertEqual(find(during, "h2", "")[0]["text"], "Run wf_1")
         self.assertEqual(after["children"], [])
 
+    def test_jumping_to_time_keeps_the_opened_item(self) -> None:
+        shots = render_spend([
+            {"start_hash": "#run=wf_1"}, {"frame": spend_view_fixture()}, {"snapshot": True},
+            {"hash": "#time"}, {"snapshot": True}, {"frame": spend_view_fixture()},
+            {"snapshot": True}, {"hash": ""}, {"snapshot": True}])["snapshots"]
+        opened, jumped, redrawn, closed = (s["item"] for s in shots)
+        self.assertEqual(find(opened, "h2", "")[0]["text"], "Run wf_1")
+        self.assertEqual(jumped, opened, "the Time link leaves the opened run in place")
+        self.assertEqual(redrawn, opened, "a new frame under #time keeps it too")
+        self.assertEqual(closed["children"], [], "leaving the fragment still closes it")
+
     def test_an_item_without_spend_reads_a_sentence(self) -> None:
         (snap,) = render_spend([
             {"start_hash": "#sprint=ffffffffffffffff"}, {"frame": spend_view_fixture()},
@@ -585,10 +596,26 @@ class SpendStaticTest(unittest.TestCase):
     def test_the_spend_page_links_back_to_the_desk(self) -> None:
         header = self.text[self.text.index('<header class="top">'):self.text.index("</header>")]
         self.assertEqual(header.count('<a class="nav" href="/">Desk</a>'), 1)
-        self.assertEqual(re.findall(r'\shref="([^"]*)"', header), ["/"])
+        self.assertEqual(re.findall(r'\shref="([^"]*)"', header), ["/", "#time"])
         self.assertEqual(
             re.findall(r'\shref="([^"]*)"', self.text[:self.text.index("<script>")]),
-            ["data:,", "/"])
+            ["data:,", "/", "#time"])
+
+    def test_the_top_bar_links_to_the_time_section(self) -> None:
+        header = self.text[self.text.index('<header class="top">'):self.text.index("</header>")]
+        links = re.findall(r"<a\b[^>]*>", header)
+        time_links = [tag for tag in links if re.search(r'\shref="#time"', tag)]
+        self.assertEqual(len(time_links), 1, links)
+        self.assertNotIn("tabindex", time_links[0])
+        self.assertNotIn("hidden", time_links[0])
+        self.assertEqual(len(re.findall(r'\sid="time"', self.text.split("<script>", 1)[0])), 1)
+        rules = re.findall(r"([^{}]*)\{([^{}]*)\}", self.text.split("</style>", 1)[0])
+        section = re.search(r'<section\b[^>]*\sid="time"[^>]*>', self.text).group(0)
+        classes = re.search(r'\sclass="([^"]*)"', section).group(1).split()
+        margins = [body for selector, body in rules if "scroll-margin-top" in body
+                   and any(part.strip() in ["#time"] + ["." + c for c in classes]
+                           for part in selector.split(","))]
+        self.assertTrue(margins, "the time section's own rule sets scroll-margin-top")
 
     def test_the_spend_page_never_parses_view_text_as_html(self) -> None:
         for word in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",
