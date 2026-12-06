@@ -27,7 +27,7 @@ needs a reading of the process table that a console poll does not take. The rule
 - P3. Waits are keyed by the ledger's `WAITS`; the `checks` and `lock` waits keep the sprint wording.
 - P4. The reading is the first that holds of: done, stopped, waiting, moving; a poll no longer produces `not running` (P16).
 - P5. Engine run states live in memory and are not logged (but for the ending of P10); a restart reads each ledger once from its start.
-- P6. The newest root run of each (project, issue) is shown once it entered a step; a done run or one stopped
+- P6. The newest root run of each (project, issue) is shown once it entered a step or stopped; a done run or one stopped
   with need `nothing` leaves the page a day after its last event.
 - P7. A fan-out reads `building task n of m` from the newest `call` event since the last step entered.
 - P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; it shows on its project's run line only and is not counted in the heading (#2303, ADR-console-111).
@@ -138,7 +138,7 @@ UNREAD_TEXT = "your instruction was not read by any step"
 
 
 def line_text(state: RunState) -> str:
-    """The run's one line; the run has a stage. It ends with `UNREAD_TEXT` while the run's answer was read by no step."""
+    """The run's one line; the run has a stage, or it stopped. It ends with `UNREAD_TEXT` while the run's answer was read by no step."""
     text = _line_reading(state)
     return f"{text}; {UNREAD_TEXT}" if state.answer_unread else text
 
@@ -162,11 +162,11 @@ def _ended(state: RunState, kind: str) -> bool:
 
 
 def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = None) -> dict | None:
-    """The run's entry for the page; None before its first step, or a day after it ended.
+    """The run's entry for the page; None before its first step unless it stopped there (a claim lost, #2357), or a day after it ended.
 
     Its `spend` is the run's figure over the days of the spend view (`spend.run_figure`), null without one.
     """
-    if state.stage is None:
+    if state.stage is None and not state.stop:
         return None
     kind = reading(state)
     if now_ms is not None and _ended(state, kind):
@@ -189,7 +189,7 @@ def ended_changes(states: Iterable[RunState], recorded: Collection[str],
     changes = []
     for state in states:
         entry = engine_entry(state, now_ms)
-        if entry is None or state.run in recorded or not _ended(state, entry["reading"]):
+        if entry is None or state.stage is None or state.run in recorded or not _ended(state, entry["reading"]):
             continue
         changes.append((ENGINE_RUN_ENDED, state.project,
                         {"run_id": state.run, "issue": state.issue, "stage": state.stage, "done": state.done}))

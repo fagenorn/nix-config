@@ -216,6 +216,11 @@ class ReadingTest(unittest.TestCase):
             "acme/app": [engine_runs.engine_entry(states[1], None), engine_runs.engine_entry(states[0], None)],
             "other/app": [engine_runs.engine_entry(states[2], None)]})
 
+    def test_a_run_stopped_before_its_first_step_shows_but_records_no_ending(self):
+        state = bare_state(stage=None, last_event=LAST_AT, stop={"name": "claim-lost", "need": "nothing"})
+        self.assertEqual(engine_runs.engine_entry(state, LAST_MS)["text"], "stopped at claim lost, needs nothing")
+        self.assertEqual(engine_runs.ended_changes([state], frozenset(), LAST_MS), [])
+
 
 class EngineRunsTest(unittest.TestCase):
     def test_a_poll_carries_each_shown_runs_events_with_its_child_runs_in_time_order(self):
@@ -581,7 +586,8 @@ class NeedsYouTest(unittest.TestCase):
                                                                       stop={"name": "claim-lost", "need": need}))
                 statement = derived["statement"]
                 self.assertEqual((statement["inbox_items"], statement["headline"]), (0, inbox.DONE_HEADLINE))
-                self.assertEqual([r["need"] for r in derived["entries"][0]["engine_runs"]], [need, need])
+                self.assertCountEqual([(r["issue"], r["need"]) for r in derived["entries"][0]["engine_runs"]],
+                                      [(41, need), (42, need)])
 
     def test_a_run_that_asks_nothing_of_the_owner_counts_none(self):
         states = (stopped_state("nothing"), live_state(), bare_state(stage="landing", done=True, last_event=LAST_AT),
