@@ -1,16 +1,20 @@
 """The railway-deploy watch adapter (issue 582 P1-P7). Run: just agent-workflow-tests"""
+import itertools
 import json
 import os
+import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from agent_tools.release import railway_deploy_adapter as adapter
 from agent_tools.release import release_adapter, release_profile, transaction_plan
+from . import git_isolation
 from . import release_test_support as support
 from .railway_world import (BASE_TIP, CONFIG, GREEN, HEAD, HOTFIX, MERGE, OLDER, PR, PR_VIEW, RED,
-                            RUNNING, SLUG, TIMED_OUT, UNWATCHED, RailwayWorld, commit_argv,
-                            deployment, watched)
+                            REAL_GIT, RUNNING, SLUG, TIMED_OUT, UNWATCHED, RailwayWorld,
+                            commit_argv, deployment, watched)
 
 REFUSED = {"result": "rejected", "error_class": "unsupported_operation",
            "reference": "deploy: watch_only"}
@@ -40,6 +44,11 @@ class DescriptorTest(unittest.TestCase):
                          {"project": "string", "environment": "string", "services": "string_list"})
         self.assertEqual(descriptor["predicates"]["running_subject_identity"]["support"], "supported")
         self.assertNotIn("railway", release_adapter.REGISTRY)
+
+    def test_the_descriptor_digest_is_unchanged_so_a_parked_release_resumes(self):
+        self.assertEqual(
+            release_adapter.descriptor_digest(adapter.describe()),
+            "sha256:ffbca2508cdfee138ea850ee3d8098ceffefa4a2137fa19a40f8ba65ae95e57a")
 
     def test_invoke_refuses_every_request_without_a_child(self):
         world = RailwayWorld(self)
@@ -868,3 +877,220 @@ class LinkageTest(unittest.TestCase):
         for payload in payloads:
             with self.subTest(payload=payload):
                 self.assertEqual(adapter.linkage_problem(payload, self.CONFIG), self.PROBLEM)
+
+
+F = {f"docs/{n}.md": str(n) for n in range(301)}
+
+
+class LocalWatchProofTest(unittest.TestCase):
+    """ADR-release-013: the changed paths come from git in a cached partial clone, with no file
+    limit; GitHub's capped compare is only the fallback when the local read cannot run."""
+
+    def setUp(self):
+        self.fresh()
+
+    def fresh(self, git=True):
+        """One complete, isolated arrange: a new world, origin and serving commit."""
+        self.world = RailwayWorld(self)
+        self.world.status()
+        self.origin = self.world.origin()
+        if git:
+            self.world.use_git()
+        self.S = self.origin.commit(write={"admin/app.py": "a", "admin/railway.toml": "t",
+                                           "src/keep.txt": "k"})
+        return self.world, self.origin, self.S
+
+    def admin(self, released, serving=None, config="/admin/railway.toml"):
+        serving = self.S if serving is None else serving
+        world = self.world
+        world.check_runs(released, total=0)
+        world.deployments("api", deployment("api1", released, created="2026-11-08T14:02:33Z"))
+        world.deployments(
+            "admin",
+            watched("skip", released, "SKIPPED", "2026-11-08T14:02:33Z", config=config),
+            watched("serve", serving, created="2026-11-08T04:05:53Z", config=config))
+        observation = adapter.inspect(request(candidate={"commit": released}))
+        self.assertEqual(release_adapter.effect_observation_problems(observation), [])
+        self.last = observation
+        return observation["facts"]["services"][1]
+
+    def compares(self):
+        return [c for c in self.world.calls("gh") if "/compare/" in c["argv"][-1]]
+
+    def test_a_complete_local_diff_of_more_than_300_files_outside_the_root_is_benign(self):
+        M = self.origin.commit(self.S, write=F)
+        entry = self.admin(M)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        self.assertEqual(entry["skip_evidence"], "watch_paths_unchanged")
+        self.assertNotIn("watch_evidence", entry)
+        self.assertEqual(self.compares(), [])
+        self.assertIn(f"git:{SLUG}/{self.S}...{M}", self.last["references"])
+
+    def test_one_watched_change_among_301_files_is_a_watched_change(self):
+        P = "deploy/a\rb.toml"
+        cases = {
+            "watched file": lambda o, S: (S, o.commit(S, write={**F, "admin/app.py": "b"}), None),
+            "rename": lambda o, S: (S, o.commit(S, write=F,
+                                                rename={"admin/app.py": "docs/app.py"}), None),
+            "config": lambda o, S: self.config_case(o, S, "deploy/admin.toml"),
+            "carriage return": lambda o, S: self.config_case(o, S, P),
+            "submodule": lambda o, S: self.submodule_case(o, S),
+        }
+        for name, build in cases.items():
+            with self.subTest(name):
+                _, origin, S = self.fresh()
+                serving, M, config = build(origin, S)
+                entry = self.admin(M, serving=serving, **({"config": config} if config else {}))
+                self.assertEqual((entry["outcome"], entry["reason"]),
+                                 ("unknown", "skip_unexplained"))
+                self.assertEqual(entry["watch_evidence"], "watched_path_changed")
+                self.assertTrue(self.last["references"][-1].endswith("/watched_path_changed"))
+                self.assertIn(f"git:{SLUG}/{serving}...{M}", self.last["references"])
+
+    def config_case(self, origin, S, path):
+        S2 = origin.commit(S, write={path: "x"})
+        return S2, origin.commit(S2, write={**F, path: "y"}), path
+
+    def submodule_case(self, origin, S):
+        self.world.gitconfig.write_text("[diff]\n\tignoreSubmodules = all\n", encoding="utf-8")
+        S2 = origin.commit(S, gitlinks={"admin/vendor": "1" * 40})
+        return S2, origin.commit(S2, write=F, gitlinks={"admin/vendor": "2" * 40}), None
+
+    def test_a_serving_commit_that_is_not_an_ancestor_is_proven_locally(self):
+        side = self.origin.commit(self.S, write={"docs/side.md": "s"})
+        M = self.origin.commit(self.S, write=F)
+        self.world.compare(side, M)
+        entry = self.admin(M, serving=side)
+        self.assertEqual(entry["watch_evidence"], "serving_not_ancestor")
+        self.assertEqual(self.compares(), [])
+
+    def test_a_local_read_that_cannot_run_falls_back_to_githubs_capped_compare(self):
+        E = "e" * 40
+        names = tuple(f"docs/{n}.md" for n in range(300))
+        for name, git, serving, compare, evidence in (
+                ("a1", False, "S", {"files": names}, "diff_over_limit"),
+                ("a2", False, "S", {"exit": 1, "stdout": ""}, "diff_unread"),
+                ("b1", True, E, {"files": names}, "diff_over_limit"),
+                ("b2", True, E, {"exit": 1, "stdout": ""}, "diff_unread")):
+            with self.subTest(name):
+                _, origin, S = self.fresh(git=git)
+                serving = S if serving == "S" else serving
+                M = origin.commit(S, write=F)
+                self.world.compare(serving, M, *compare.get("files", ()),
+                                   **{k: v for k, v in compare.items() if k != "files"})
+                entry = self.admin(M, serving=serving)
+                self.assertEqual(entry["watch_evidence"], evidence)
+                if evidence == "diff_over_limit":
+                    self.assertIn(f"github:{SLUG}/compare/{serving}...{M}",
+                                  self.last["references"])
+                self.assertFalse([r for r in self.last["references"] if r.startswith("git:")])
+
+    def store(self):
+        return Path(os.environ["HOME"]) / ".cache/agent-platform/railway-deploy/fagenorn/nix-config.git"
+
+    def test_the_store_is_a_blob_less_partial_clone_under_the_cache(self):
+        M = self.origin.commit(self.S, write=F)
+        entry = self.admin(M)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        store = self.store()
+        self.assertEqual(adapter.git_store(SLUG), store)
+        for key, value in (("remote.origin.promisor", "true"),
+                           ("remote.origin.partialclonefilter", "blob:none"),
+                           ("remote.origin.url", "https://github.com/fagenorn/nix-config.git")):
+            done = subprocess.run([REAL_GIT, "-C", str(store), "config", "--get", key],
+                                  capture_output=True, text=True, env=git_isolation.git_env())
+            self.assertEqual(done.stdout.strip(), value, key)
+        entry = self.admin(M)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+
+    def test_git_runs_through_gh_credentials_without_a_prompt_within_the_budget(self):
+        M = self.origin.commit(self.S, write=F)
+        ticks = itertools.count(1000.0, 0.5)
+        with mock.patch.object(adapter.subprocess, "run", wraps=subprocess.run) as run, \
+                mock.patch.object(adapter.time, "monotonic", side_effect=lambda: next(ticks)):
+            entry = self.admin(M)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        calls = [c for c in run.call_args_list if c.args[0][0] == "git"]
+        self.assertTrue(calls)
+        timeouts = [c.kwargs["timeout"] for c in calls]
+        for call in calls:
+            self.assertEqual(call.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+            self.assertTrue(0 < call.kwargs["timeout"] <= adapter.COLLECTION_BUDGET_SECONDS)
+        self.assertEqual(timeouts, sorted(set(timeouts), reverse=True))
+        self.assertGreaterEqual(timeouts[0] - timeouts[-1], 0.5 * (len(timeouts) - 1))
+        store = str(self.store())
+        argvs = [c.args[0] for c in calls]
+        self.assertIn(adapter.git_fetch_argv(store, self.S, M), argvs)
+        self.assertIn(adapter.git_diff_argv(store, self.S, M), argvs)
+        helper = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
+        self.assertEqual(adapter.git_fetch_argv("/s", "b", "h"), [
+            "git", "-C", "/s", *helper, "fetch", "--quiet", "--no-tags", "--filter=blob:none",
+            "origin", "b", "h"])
+        self.assertEqual(adapter.git_diff_argv("/s", "b", "h"), [
+            "git", "-C", "/s", *helper, "diff", "--name-status", "-M", "-z", "--no-ext-diff",
+            "--ignore-submodules=none", "b", "h"])
+
+    def test_an_exported_git_dir_neither_redirects_the_store_nor_touches_that_repository(self):
+        M = self.origin.commit(self.S, write=F)
+        other = self.world.root / "other"
+        env = {**git_isolation.git_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        for args in (["init", "--bare", "--quiet", str(other)],
+                     ["--git-dir", str(other), "config", "remote.origin.url",
+                      "https://example.invalid/keep.git"]):
+            subprocess.run([REAL_GIT, *args], check=True, capture_output=True, env=env)
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other)}):
+            entry = self.admin(M)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        self.assertIn(f"git:{SLUG}/{self.S}...{M}", self.last["references"])
+        for git_dir, url in ((other, "https://example.invalid/keep.git"),
+                             (self.store(), "https://github.com/fagenorn/nix-config.git")):
+            done = subprocess.run([REAL_GIT, "--git-dir", str(git_dir), "config", "--get",
+                                   "remote.origin.url"], capture_output=True, text=True, env=env)
+            self.assertEqual(done.stdout.strip(), url)
+
+
+class ParkedReleaseReplayTest(unittest.TestCase):
+    """The v0.68.0 shape that parked on a 314-file comparison resumes `satisfied` (D7)."""
+
+    def test_the_parked_v0_68_0_shape_reads_satisfied_on_a_resume(self):
+        world = RailwayWorld(self)
+        world.status()
+        origin = world.origin()
+        S = origin.commit(write={"admin/app.py": "a", "admin/railway.toml": "t",
+                                 "src/a.txt": "a"})
+        H1 = origin.commit(S, write={f"src/{n}.txt": str(n) for n in range(120)})
+        H2 = origin.commit(H1, write={f"web/{n}.txt": str(n) for n in range(120)})
+        H3 = origin.commit(H2, write={f"docs/{n}.md": str(n) for n in range(40)},
+                           delete=["src/a.txt"])
+        B = origin.commit(H3, write={"CHANGELOG.md": "0.68.0"})
+        api = {f"api/{n}.cs": str(n) for n in range(30)}
+        C = origin.commit(B, write=api, rename={"web/0.txt": "web/renamed.txt"})
+        M = origin.commit(B, C, write=api, rename={"web/0.txt": "web/renamed.txt"})
+        world.merged(oid=M, parents=(B, C))
+        world.check_runs(M, GREEN)
+        world.deployments("api", deployment("api68", M, created="2026-12-06T20:00:00Z"))
+        world.deployments(
+            "admin",
+            watched("adm68", M, "SKIPPED", "2026-12-06T20:00:00Z"),
+            watched("admH3", H3, "SKIPPED", "2026-12-05T10:00:00Z"),
+            watched("admH2", H2, "SKIPPED", "2026-12-04T10:00:00Z"),
+            watched("admH1", H1, "SKIPPED", "2026-12-03T10:00:00Z"),
+            watched("adm2bdd", S, created="2026-12-01T10:00:00Z"))
+        world.compare(S, M, *(f"src/{n}.txt" for n in range(300)))
+        value = request({"version": "v0.68.0", "commit": C, "merge": {"pr": PR, "base_tip": B}})
+
+        parked = adapter.inspect(value)
+        self.assertEqual((parked["outcome"], parked["reason"]), ("unknown", "skip_unexplained"))
+        self.assertEqual(parked["references"][-1],
+                         "railway-skip:admin/intervening_deployment/diff_over_limit")
+        self.assertEqual(parked["facts"]["released"], M)
+
+        world.use_git()
+        resumed = adapter.inspect(value)
+        self.assertEqual((resumed["outcome"], resumed["reason"]), ("satisfied", "deployed"))
+        entry = resumed["facts"]["services"][1]
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        self.assertEqual(entry["skip_evidence"], "watch_paths_unchanged")
+        self.assertEqual(resumed["facts"]["released"], M)
+        self.assertIn(f"git:{SLUG}/{S}...{M}", resumed["references"])
+        self.assertFalse([r for r in resumed["references"] if r.startswith("railway-skip:")])
