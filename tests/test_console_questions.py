@@ -490,6 +490,36 @@ class QuestionWithdrawTest(QuestionRouteTest):
         self.assertEqual([item["key"] for item in view_of(svc)["inbox"]["open"]],
                          [f"question/{sid}/{r}/1", f"question/{sid}/{r2}/0"])
 
+    def test_a_replacement_is_unchanged_only_when_the_card_and_what_it_authorises_match(self):
+        svc = self.open()
+        gate = {"question": "Set the API key?", "blocks": "the deploy", "options": ["yes", "no", "later"],
+                "recommended": "yes", "needs_words": ["no", "later"], "owner_only": True,
+                "action": {"command": "gh secret set API_KEY --repo o/a", "approve": "yes"}}
+        sid, r = self.asked(svc, {"questions": [gate]})
+        secret = self.secret(sid)
+        mark = {"round": r, "index": 0}
+
+        def dry(**changes):
+            question = {k: v for k, v in {**gate, "replaces": mark, **changes}.items()
+                        if v is not None}
+            body = json.dumps({"sprint_id": sid, "secret": secret, "dry_run": True,
+                               "round": {"questions": [question]}})
+            return support.post_page(svc.address, ASK, JSON, body.encode())[0]
+
+        for name, changes in (
+                ("the same words in another order", {"needs_words": ["later", "no"]}),
+                ("nothing", {})):
+            with self.subTest(refused=name):
+                self.assertEqual(dry(**changes), 409)
+        for name, changes in (
+                ("the command it authorises", {"action": {
+                    "command": "gh secret set API_KEY --repo o/b", "approve": "yes"}}),
+                ("a consequential mark", {"consequential": True}),
+                ("the owner-only mark dropped", {"owner_only": None, "action": None}),
+                ("one word-taking option", {"needs_words": ["no"]})):
+            with self.subTest(taken=name):
+                self.assertEqual(dry(**changes), 200)
+
     def test_a_replaces_mark_naming_a_question_that_cannot_be_withdrawn_is_refused(self):
         svc = self.open()
         sid, r, _other, rb = self.settled(svc)

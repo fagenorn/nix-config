@@ -2008,14 +2008,20 @@ def unchanged(asked: dict, old: Question) -> bool:
     """Whether a checked question says what the open question `old` it replaces already says.
 
     It compares only the members a manager can change on a card: the ask, context, blocks, options,
-    recommendation, `needs_words`, `need`, the look's issue, pr, head and approve, and the pictures'
-    picture, line and pair in order."""
+    recommendation, `needs_words` (as a set: the card only asks whether an option is in it), `need`,
+    `owner_only`, `consequential`, the `action`, the look's issue, pr, head and approve, and the
+    pictures' picture, line and pair in order."""
     look = asked.get("look")
     return (asked["question"] == old.question and asked.get("context") == old.context
             and asked["blocks"] == old.blocks and asked["options"] == list(old.options)
             and asked["recommended"] == old.recommended
-            and asked.get("needs_words", []) == list(old.needs_words)
+            and set(asked.get("needs_words", ())) == set(old.needs_words)
             and asked.get("need") == old.need
+            and asked.get("owner_only", False) == old.owner_only
+            and asked.get("consequential", False) == old.consequential
+            and asked.get("action") == (None if old.action is None else
+                                        {"command": old.action.command,
+                                         "approve": old.action.approve})
             and (look is None) == (old.look is None)
             and (look is None or look == {"issue": old.look.issue, "pr": old.look.pr,
                                           "head": old.look.head, "approve": old.look.approve})
