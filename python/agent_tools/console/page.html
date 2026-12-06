@@ -860,20 +860,13 @@ function sprintDetail(sprint, lead = [], thread = []) {
   fold.appendChild(el("summary", "", reported || closed ? "Show the report" : "Show the goal"));
   for (const node of lead) fold.appendChild(node);
   const grouped = Array.isArray(sprint.report_groups) ? reportGroups(sprint.report_groups) : null;
-  if (grouped !== null) fold.appendChild(grouped);
-  // The manager's note lines (status, Next, Task list) sit together under their own label so none reads as the last group's task.
-  // The report's pictures follow the Next line; under a label they wait for the whole block so the lines are never split.
-  const notes = [];
-  if (reported) notes.push(el("p", "report-status", sprint.status));
-  if (typeof sprint.next === "string") notes.push(el("p", "next", "Next: " + sprint.next));
+  // The manager's note lines (status, Next, Task list) sit together under their own label; the report's pictures follow Next, or the whole block.
   const task = typeof sprint.milestone === "string" ? el("p", "milestone", "Task list: " + sprint.milestone) : null;
-  const labelled = grouped !== null && sprint.report_groups.length > 0 && (notes.length > 0 || task !== null);
-  const reportPictures = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
-  if (labelled) fold.appendChild(el("p", "report-notes", "The manager's notes"));
-  for (const note of notes) fold.appendChild(note);
-  if (!labelled && reportPictures !== null) fold.appendChild(reportPictures);
-  if (task !== null) fold.appendChild(task);
-  if (labelled && reportPictures !== null) fold.appendChild(reportPictures);
+  const notes = [reported ? el("p", "report-status", sprint.status) : null, typeof sprint.next === "string" ? el("p", "next", "Next: " + sprint.next) : null];
+  const labelled = grouped !== null && sprint.report_groups.length > 0 && (task !== null || notes.some((n) => n !== null));
+  const pics = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
+  const label = labelled ? el("p", "report-notes", "The manager's notes") : null;
+  for (const node of [grouped, label, ...notes, ...(labelled ? [task, pics] : [pics, task])]) if (node !== null) fold.appendChild(node);
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
   const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
   if (goalPictures !== null) fold.appendChild(goalPictures);

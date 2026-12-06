@@ -174,6 +174,15 @@ class PageOpenedRowTest(unittest.TestCase):
         self.assertEqual(len([n for n in visible(fold) if has_class(n, "report-notes")]), 1, "one label")
         self.assertRegex(PAGE.read_text(encoding="utf-8"), r"(?m)^\.sprint-detail \.report-notes \{[^}\n]*color: var\(--ov2\)",
                          "the label's colour outranks `.sprint-detail p`")
+        # A grouped report's picture is drawn once, after the Task list line.
+        picture = {"id": "e" * 64, "line": "the upload bar at 390", "pair": None}
+        (pictured,) = render([START, {"frame": with_sprints([{**FIXTURE, "pictures": [picture]}])},
+                              {"open": "sprint:" + ID}, {"snapshot": True}])
+        (pictured_line,) = sprint_lines(pictured)
+        kids = detail(pictured_line)["children"]
+        task = next(i for i, c in enumerate(kids) if has_class(c, "milestone"))
+        self.assertEqual([i for i, c in enumerate(kids) if has_class(c, "pics")], [task + 1],
+                         "one gallery, right after the Task list line")
         # An ungrouped report draws no label.
         ungrouped = {k: v for k, v in FIXTURE.items() if k != "report_groups"}
         (snap,) = render([START, {"frame": with_sprints([ungrouped])}, {"open": "sprint:" + ID}, {"snapshot": True}])
