@@ -104,15 +104,15 @@ class JudgeTest(BriefWorld):
         self.assertEqual(result["named"], [{"finding": START, "restates":
                                             f"a commit the fix did not begin from ({side}; it began from {began})"}])
 
-    def test_a_start_equal_to_the_end_that_is_not_the_head_the_fix_began_from_is_unfillable(self):
+    def test_a_start_equal_to_the_end_that_is_not_the_head_the_fix_began_from_is_filled_over_the_range_from_the_head_the_fix_began_from(self):
         began = self.reviewed
         first = self.commit("b.txt")
 
         result = self.judge(first, first)
 
-        self.assertEqual(result["verdict"], "unfillable")
-        self.assertEqual(result["named"], [{"finding": START, "restates":
-                                            f"a commit the fix did not begin from ({first}; it began from {began})"}])
+        self.assertEqual(result["verdict"], "filled")
+        self.assertEqual((result["start_head"], result["commit"], result["diff"]),
+                         (began, first, f"git diff {began}..{first}"))
 
     def test_a_fix_that_began_ahead_of_origin_is_filled_over_its_own_commits_or_empty_when_it_committed_nothing(self):
         timings = self.commit("timings.txt")  # the review group's checks commit after the publish push
@@ -330,6 +330,36 @@ class ContinuedFixTest(BriefWorld):
                                       args[f"{route}-fix.commit"]), (began, first, second))
                     self.assertEqual(result, {"verdict": "filled", "diff": f"git diff {began}..{second}",
                                               "start_head": began, "commit": second, "detail": result["detail"]})
+                    after = engine_core.replay(procedure, inputs, events).action
+                    self.assertIsInstance(after, engine_core.StartSession)
+                    self.assertEqual(after.step, f"{route}-rereview")
+
+    def test_a_continue_whose_second_attempt_commits_nothing_re_reviews_from_the_mark_on_every_route(self):
+        for name in ("direct", "outline-build"):
+            for route in ("lite", "escalated", "full"):
+                with self.subTest(procedure=name, route=route):
+                    procedure, inputs, events = self.review_events(name, route)
+                    began = branch_head(str(self.root), BRANCH)["began_from"]
+                    events += walk.reported(f"{route}-mark", "read", branch_head(str(self.root), BRANCH))
+                    first = self.commit(f"{name}-{route}-first.txt")
+
+                    _, stopped = self.fix_and_judge(
+                        route, events, {"status": "done", "start_head": began, "commit": first, "notes": "TBD",
+                                        "tests": [], "declines": []}, procedure=procedure, inputs=inputs)
+                    self.assertEqual(stopped["verdict"], "unfillable")
+                    point = engine_core.again(procedure, inputs, events)
+                    self.assertEqual(point, engine_core.Reentry(f"{route}-fix", 1, ()))
+                    events.append({"type": "continued", "step": point.step, "visit": point.visit})
+
+                    args, result = self.fix_and_judge(
+                        route, events, {"status": "done", "start_head": first, "commit": first,
+                                        "notes": "The work was already committed; wrote the real notes.",
+                                        "tests": [], "declines": []}, procedure=procedure, inputs=inputs)
+
+                    self.assertEqual((args[f"{route}-mark.began_from"], args[f"{route}-fix.start_head"],
+                                      args[f"{route}-fix.commit"]), (began, first, first))
+                    self.assertEqual(result, {"verdict": "filled", "diff": f"git diff {began}..{first}",
+                                              "start_head": began, "commit": first, "detail": result["detail"]})
                     after = engine_core.replay(procedure, inputs, events).action
                     self.assertIsInstance(after, engine_core.StartSession)
                     self.assertEqual(after.step, f"{route}-rereview")
