@@ -1470,7 +1470,7 @@ class ManagerContractTest(unittest.TestCase):
         self.assertTrue(questions)
         for needle in ("`sprint ask --round-file -`", "reversible", "may I proceed", "one round",
                        "two to four", "`blocks`", "`recommended`", '`"blocker": true`',
-                       "a round of questions is already open", "kind `answer`"):
+                       "kind `answer`"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, questions)
         self.assertIn("`answer`", text.partition("## Every turn")[2].partition("\n## ")[0])
@@ -1482,12 +1482,22 @@ class ManagerContractTest(unittest.TestCase):
                        "never ask it again", "`sprint withdraw-question --round <id> --index <n>`",
                        "counts from 0", "the owner sees one card",
                        "the manager took this question back",
-                       "until every question of it is answered or taken back",
-                       "while another question of the open round stays open, "
-                       "a replacement round is still refused"):
+                       "A new round adds its questions while earlier ones are open",
+                       "Open questions stay as they are, with their first-asked time, "
+                       "and are never carried again",
+                       "A round repeating an open question word for word is refused "
+                       "with the reason",
+                       "marks only a question that stops all work"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, questions)
-        self.assertNotIn("until every question of it is answered, another round", questions)
+        for gone in ("one open round at a time", "a round of questions is already open",
+                     "until every question of it is answered or taken back",
+                     "until every question of it is answered, another round",
+                     "a replacement round is still refused",
+                     "replaces every one of them still open",
+                     "item 3's rule still applies"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, questions)
 
     def test_the_contract_states_the_title_ask_context_and_option_limits(self):
         text = CONTRACT.read_text(encoding="utf-8")
