@@ -1,0 +1,35 @@
+"""The moments the desk's rows are read against (#2303): one derived view for each, shared by the view and page tests."""
+import dataclasses
+
+from agent_tools.console.view import derive_view
+
+from .test_console_engine_runs import LIVE
+from .test_console_sprint_engine import engine_state
+from .test_console_view import A, MIN, R, iso, open_item, reported, started, state, with_manager
+
+NOW = R + 20 * MIN
+TITLES = {"p00": {4: "Resume the import", 5: "Retry on a crash", 6: "Keep a checkpoint"}}
+STATED_UNTIL = iso(R + 120 * MIN)
+MOVING_ISSUES = (4, 5, 6)
+
+
+def _running(issues=MOVING_ISSUES):
+    return [engine_state("sprint-moving.jsonl", LIVE, issue=issue) for issue in issues]
+
+
+def _view(sprint_state, **extra):
+    return derive_view([state("p00", 1)], sprints={A: sprint_state}, now_ms=NOW,
+                       issue_titles=TITLES, engine_runs=_running(), **extra)
+
+
+def moment_1(**extra) -> dict:
+    """A manager that stated a wait-until while three runs move, with no card open."""
+    base = reported(with_manager(started(A)), R)
+    stated = dataclasses.replace(base, report=dataclasses.replace(base.report, wait_until=STATED_UNTIL))
+    return _view(stated, **extra)
+
+
+def moment_2(**extra) -> dict:
+    """Two open owner cards while three runs move."""
+    records = {("p00", "k1"): open_item("p00", "k1", 4), ("p00", "k2"): open_item("p00", "k2", 5)}
+    return _view(reported(with_manager(started(A)), R), records=records, **extra)

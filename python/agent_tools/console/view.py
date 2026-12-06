@@ -547,7 +547,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "state_text": "<text>",
                       "ball": "manager" | "owner" | "nobody" | "waiting" | "paused" | null,
                       "ball_text": "<text>" | null, "held_since": "<ISO time>" | null, "now_text": "<sentence>" | null,
-                      "now_until": "<time>" | null, "now_reason": "<text>" | null,
+                      "now_until": "<time>" | null, "now_reason": "<text>" | null, "stated_until": "<time>" | null,
                       "stated_at", "started_by": "<login>" | null, "age_text",
                       "manager_text": <text> | null,
                       "manager_state": "none" | "started" | "missing" | "failed" | "waiting"
@@ -735,9 +735,12 @@ sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START
 one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner, `NOW_BRIEF_TEXT`; an open question,
 `NOW_QUESTION_TEXT` with the first one's text; a waiting item (`waiting` above 0) while an answered look card's approval failed
 to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT`; any other waiting item,
-`NOW_DECISION_TEXT`; a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; a stated
-pause (`sprints.stated_hold`, #1380), `NOW_PAUSED_TEXT` with its reason; a stated wait whose time is ahead (or with no clock),
-`NOW_WAIT_TEXT`, with `now_until` its time and `now_reason` its reason (null for a wait stated without one; no `last seen` prefix); an unread message the console delivered
+`NOW_DECISION_TEXT`; a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; with a run
+that reads `moving` (`SprintEngine.moving_issues`, #2303), the moving sentence (`deliveries.moving_sentence`, "Building 3 issues:
+\u201cA\u201d, \u201cB\u201d and 1 more") in place of every sentence above it that is not a stop, a draft or the brief's, and of every
+one below it; a stated pause (`sprints.stated_hold`, #1380), `NOW_PAUSED_TEXT` with its reason; a stated wait whose time is ahead
+(or with no clock), `NOW_WAIT_TEXT`, with `now_until` its time and `now_reason` its reason (null for a wait stated without one, and
+under the moving sentence; `stated_until` is the time of that wait whatever sentence shows, which `inbox.next_expected` reads); an unread message the console delivered
 (`sprints.unread`, `delivered_at` set, #1379), `NOW_UNREAD_TEXT`; with no merge refusal shown, a wait signal that alone moves
 the sprint (`sprint_wait`), the first of `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` and `NOW_LOCK_TEXT` whose
 signal is inside the window (`NOW_LOCK_POSITION_TEXT`, the place in the queue, in place of `NOW_LOCK_TEXT` when the sprint's
@@ -748,11 +751,11 @@ with the same words, then a usage limit and a free session slot on this host in 
 ball is `nobody`. The sentence is never the status line but for a merge refusal, and never shortened (the page holds it to two lines).
 `turn`, `turn_text`, `turn_until` and `faults_text` (#1806) are null for an ended sprint. `turn` is whose turn it is, decided
 by the rule that wrote `now_text` (`sprint_reading` returns the rule beside the sentence; `turns.sprint_turn` maps it, so the label
-and the sentence never disagree): `owner` ("waits on you") for an owner rule, `paused` for the quota sentence or the manager's
-move note (`turn_until` is the quota's end), a stated pause (no time), a stated wait still ahead (`turn_until` is its time) and the
-usage-limit sentence (`turn_until` is its end, `SprintEngine.later_until`), `lead` ("waits on the lead") for a shown merge refusal
-(`sprints.merge_refused`; a refusal under a quota reads paused, a refusal beside a usage limit reads lead, as the sentence does),
-else `moving`. `turn_text` is "waits on you", "waits on the lead", "moving on its own" ("may be stuck" when the ball is `nobody`),
+and the sentence never disagree): `owner` ("waits on you") for an owner rule, `paused` for the manager's quota (its sentence or
+move note, or the moving sentence in their place; `turn_until` is the quota's end), a stated pause (no time) or a stated wait still
+ahead (`turn_until` is its time) when no run moves, and the usage-limit sentence (`turn_until` is its end, `SprintEngine.later_until`),
+`lead` ("waits on the lead") for a shown merge refusal (`sprints.merge_refused`; a refusal under a quota reads paused, a refusal
+beside a usage limit reads lead, as the sentence does), else `moving`; a moving run keeps a stated wait, a stated pause and a usage limit from labelling it. `turn_text` is "waits on you", "waits on the lead", "moving on its own" ("may be stuck" when the ball is `nobody`),
 "paused" or, with a `turn_until`, "paused until". A host-slot wait, CI, the land lock and an idle sprint are all moving.
 `turns` (#1806) is null with no running sprint; else over the running sprints of every project entry, quiet groups included,
 `text` is the count line (`turns.count_line`: the sprints by turn in rank order, an empty turn left out, "1 waits on you",
@@ -1855,25 +1858,35 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
     return BALL_MANAGER if quiet_for is None else BALL_NOBODY
 
 
+def shows_moving(state: SprintState) -> bool:
+    """Whether the moving sentence may stand in the now-sentence: not for a stop, a brief being drafted or a brief waiting
+    on the owner, which keep their own words."""
+    return state.stop_at is None and state.brief is not None and state.brief.decision == APPROVED
+
+
 def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[str], waiting: int,
                    stages: Sequence[tuple[int, str, str]], ball: str | None,
                    wait: str | None = None, failed_start: bool = False,
                    deaf: bool = False, prompted: bool = False,
-                   hold: tuple[str, str] | None = None, work: str | None = None) -> tuple[str | None, str | None]:
+                   hold: tuple[str, str] | None = None, work: str | None = None,
+                   moving: str | None = None) -> tuple[str | None, str | None]:
     """The rule that wrote a running sprint's now-sentence and the sentence, `(None, None)` once it has ended. The one
     place the order of the rules lives (the view docstring gives it); `turns.sprint_turn` maps the rule to whose turn it
     is, so the label and the sentence never disagree. The rule is a `turns.RULE_*` name: the owner's rules `owner`, a
     stop `stopping`, the quota sentence `quota`, a stated pause `paused`, a stated wait `wait_until`, a merge refusal
-    `refused`, every other `other` (the wait sentence, the usage limit's `later` told apart by the entry)."""
+    `refused`, every other `other` (the wait sentence, the usage limit's `later` told apart by the entry). `moving` is the
+    moving sentence (`deliveries.moving_sentence`): once the sprint is not stopping, drafting or waiting on its brief it
+    stands in every sentence below the brief's, whatever rule's label it keeps."""
     if ended_at(state) is not None:
         return None, None
     brief, report = state.brief, state.report
     if state.stop_at is not None:
         return RULE_STOPPING, NOW_STOPPING_TEXT
+    moving = moving if shows_moving(state) else None
     if deaf:
-        return RULE_OWNER, NOW_DEAF_TEXT
+        return RULE_OWNER, moving or NOW_DEAF_TEXT
     if prompted:
-        return RULE_OWNER, NOW_PERMISSION_TEXT
+        return RULE_OWNER, moving or NOW_PERMISSION_TEXT
     if failed_start:
         return RULE_OWNER, NOW_FAILED_START_TEXT
     if brief is None and state.manager is not None and state.manager.state == WAITING:
@@ -1883,21 +1896,23 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     if brief.decision == NONE:
         return RULE_OWNER, NOW_BRIEF_TEXT
     if questions := open_questions(state):
-        return RULE_OWNER, NOW_QUESTION_TEXT.format(question=questions[0].question)
+        return RULE_OWNER, moving or NOW_QUESTION_TEXT.format(question=questions[0].question)
     if waiting > 0:
         # An approval the console holds is the owner's Retry on the page (#1260), never an answer on the tracker.
         looks = pending_looks(state)
         if any(question.look_state == LOOK_FAILED for question in looks):
-            return RULE_OWNER, NOW_LOOK_RETRY_TEXT
+            return RULE_OWNER, moving or NOW_LOOK_RETRY_TEXT
         if looks:
-            return RULE_OWNER, NOW_LOOK_RECORDING_TEXT
-        return RULE_OWNER, NOW_DECISION_TEXT
+            return RULE_OWNER, moving or NOW_LOOK_RECORDING_TEXT
+        return RULE_OWNER, moving or NOW_DECISION_TEXT
     if state.stalled is not None:
-        return RULE_OWNER, NOW_STALLED_TEXT
+        return RULE_OWNER, moving or NOW_STALLED_TEXT
     if state.no_progress_at is not None:
-        return RULE_OWNER, NOW_NO_PROGRESS_TEXT
+        return RULE_OWNER, moving or NOW_NO_PROGRESS_TEXT
     if quota is not None:
-        return RULE_QUOTA, NOW_QUOTA_TEXT
+        return RULE_QUOTA, moving or NOW_QUOTA_TEXT
+    if moving is not None:
+        return RULE_OTHER, moving
     if hold is not None:
         if hold[0] == PAUSED:
             return RULE_PAUSED, NOW_PAUSED_TEXT.format(reason=hold[1])
@@ -1921,14 +1936,15 @@ def sprint_now(state: SprintState, quota: Wait | None, listed: Collection[str], 
                stages: Sequence[tuple[int, str, str]], ball: str | None,
                wait: str | None = None, failed_start: bool = False,
                deaf: bool = False, prompted: bool = False,
-               hold: tuple[str, str] | None = None, work: str | None = None) -> str | None:
+               hold: tuple[str, str] | None = None, work: str | None = None,
+               moving: str | None = None) -> str | None:
     """What a running sprint is doing right now as one sentence (#1086), or None once it has ended; the first rule
     that holds, in the order the view docstring gives (`sprint_reading` holds it and returns the rule too). `waiting`,
     `stages`, `ball`, `wait` (`sprint_wait`), `failed_start`, `deaf` (the manager holds the console's wake behind a
     prompt no one answers, #1229), `prompted` (an open permission card of its manager, #1424), `hold`
-    (`sprints.stated_hold`, #1380) and `work` (the last rule's words) are the entry's own."""
+    (`sprints.stated_hold`, #1380), `work` (the last rule's words) and `moving` (the moving sentence) are the entry's own."""
     return sprint_reading(state, quota, listed, waiting, stages, ball, wait, failed_start, deaf, prompted,
-                          hold, work)[1]
+                          hold, work, moving)[1]
 
 
 def _is_new(message: Message, looked: str | None) -> bool:
@@ -2132,9 +2148,12 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     hold = stated_hold(state, now_ms)
     work = (None if report is None
             else work_words.work_sentence(groups, report.finished, titles, sprint_title(state)))
-    rule, now_text = ((RULE_QUOTA, move.text) if move is not None else sprint_reading(
+    building = (work_words.moving_sentence(engine.moving_issues, titles, sprint_title(state))
+                if engine.moving_issues else None)
+    rule, now_text = ((RULE_QUOTA, building if building and shows_moving(state) else move.text)
+                      if move is not None else sprint_reading(
         state, quota, listed, waiting, stages, ball, sprint_wait(state, now_ms, listed, waits),
-        failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work))
+        failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building))
     limit = rule == RULE_OTHER and "usage-limit" in engine.waits and now_text == engine.later
     first_wait = state.brief is None and state.manager is not None and state.manager.state == WAITING
     until = (quota.until if quota is not None else state.manager.until if first_wait else None) if rule == RULE_QUOTA else (
@@ -2146,6 +2165,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         work, NOW_QUIET_TEXT.format(phrase=work[0].lower() + work[1:])))
     minute = nudges and state.manager is not None and state.manager.state == STARTED
     stated = hold is not None and hold[0] == WAIT_UNTIL and now_text == NOW_WAIT_TEXT
+    stated_until = hold[1] if hold is not None and hold[0] == WAIT_UNTIL and ended is None else None
     return {
         "type": "sprint",
         "sprint_id": state.sprint_id,
@@ -2161,6 +2181,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "now_text": now_text,
         "now_until": hold[1] if stated else (engine.later_until if now_text == engine.later else None),
         "now_reason": report.wait_reason if stated else None,
+        "stated_until": stated_until,
         "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until,
         "faults_text": None if ended is not None else faults_text(len(open_faults(state))),
         "lane": lane,

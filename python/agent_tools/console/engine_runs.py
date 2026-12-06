@@ -212,7 +212,8 @@ def project_lines(states: Iterable[RunState], now_ms: int | None,
 @dataclass(frozen=True)
 class SprintEngine:
     """What the engine runs of a sprint's issues say about the sprint: moving, open waits, sessions, issues shown,
-    and `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting."""
+    `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting, and `moving_issues`, the
+    issues whose shown run reads `moving`."""
 
     moving: bool = False
     waits: frozenset[str] = frozenset()
@@ -221,6 +222,7 @@ class SprintEngine:
     limit_until: str | None = None
     stages: tuple[tuple[int, str, str], ...] = ()
     stopped: bool = False
+    moving_issues: tuple[int, ...] = ()
 
     @property
     def moves(self) -> bool:
@@ -271,6 +273,7 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
                   now_ms: int | None, is_manager: Callable[[str], bool] | None = None) -> SprintEngine:
     """The reading of the runs of `project` whose issue is in `issues` or that `is_manager` admits the starter of; see P9."""
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
+    building: set[int] = set()
     for state in states:
         if state.project != project or (state.issue not in issues and not _started(state, is_manager)):
             continue
@@ -282,6 +285,8 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
         if kind in ("moving", "waiting"):
             stages.append((state.issue, state.stage, stage_text(state)))
         moving = moving or kind == "moving"
+        if kind == "moving":
+            building.add(state.issue)
         stopped = stopped or (kind == "stopped" and state.stop["need"] != "nothing")  # type: ignore[index]
         if kind == "waiting":
             waits.add(state.wait["wait"])  # type: ignore[index]
@@ -289,7 +294,7 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
                 limits.append(state.wait["until"])  # type: ignore[index]
     return SprintEngine(moving, frozenset(waits), frozenset(sessions), frozenset(shown),
                         min(limits, key=lambda until: parse_rfc3339_utc(until), default=None),
-                        tuple(sorted(stages)), stopped)
+                        tuple(sorted(stages)), stopped, tuple(sorted(building)))
 
 
 @dataclass(frozen=True)

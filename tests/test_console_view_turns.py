@@ -64,6 +64,23 @@ class SprintTurnTest(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(reading(got), expected)
 
+    def test_a_moving_run_keeps_the_moving_label_under_a_stated_wait_a_stated_pause_and_a_usage_limit(self):
+        run = engine_state("sprint-moving.jsonl", LIVE)
+        limit = engine_state("sprint-usage-limit.jsonl", LIVE, issue=5)
+        cases = (
+            ("a stated wait", shown(STATED, engine_runs=[run]), ("moving", "moving on its own", None)),
+            ("a stated pause", shown(PAUSED, engine_runs=[run]), ("moving", "moving on its own", None)),
+            ("a usage limit", shown(BASE, engine_runs=[run, limit]), ("moving", "moving on its own", None)),
+            ("a manager out of quota", shown(BASE, capacity=out(), engine_runs=[run]), ("paused", "paused until", U)),
+            ("an open question", shown(BASE, records=OPEN_QUESTION, engine_runs=[run]),
+             ("owner", "waits on you", None)),
+        )
+        for label, got, expected in cases:
+            with self.subTest(label):
+                self.assertEqual(reading(got), expected)
+                self.assertTrue(got["now_text"].startswith("Building 1 issue"), got["now_text"])
+                self.assertEqual((got["now_until"], got["now_reason"]), (None, None))
+
     def test_the_turn_and_the_faults_line_of_an_ended_sprint_are_null(self):
         ended = dataclasses.replace(BASE, stopped_at=iso(R + MIN))
         got = shown(ended)
