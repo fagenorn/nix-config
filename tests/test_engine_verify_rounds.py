@@ -227,7 +227,7 @@ class ShapeTest(unittest.TestCase):
         for name in STOPS:
             with self.subTest(stop=name):
                 self.assertEqual(verify["stops"][name]["need"], "owner-decision")
-                self.assertEqual(deliver["stops"][name], {"need": "owner-decision", "reenter": "verification"})
+                self.assertEqual(deliver["stops"][name], {"need": "owner-decision", "reenter": "continue-sync"})
                 self.assertEqual(mapped[name], name)
 
     def test_no_verify_only_step_id_is_a_step_of_another_procedure(self):
