@@ -19,11 +19,20 @@ space above it, no stopping control lies beside Tell or within 24 px under it, t
 hides Tell and the third opens it with Tell shown. The links and the stopping controls are read again at 390 px (`PHONE_WIDTH`,
 `narrow`) whatever width the shot is, so a layout fault confined to a phone fails the run.
 
+`desk-lanes` (#1795) is three running sprints on `owner/web`, each with one task whose engine run has a ledger under the fixture's
+engine runs root (`fixture.engine_runs`, rebuilt with the fixture on every run): a run stopped for the owner's decision with an
+open check beside it, a run that waited in line to merge and then met a refused merge, and a run waiting on a usage limit. The lanes
+sit on the view's last 24 hours, so the biggest wait is the owner's seven. Its shot opens the first row, so the opened row's
+enlarged lane is drawn beside two closed lanes. A base console draws the same three rows without lanes: its before picture.
+
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
 from __future__ import annotations
 
+import json
+import os
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .console_screenshot_controls import END_FOLD, END_OPEN, PHONE_WIDTH, SPRINT_FOLD
@@ -34,6 +43,7 @@ if TYPE_CHECKING:
 MINUTE = 60.0  # console_screenshots' own constant: importing it at run time would be a cycle
 DESK_ROWS_STATE = "desk-rows"
 DESK_ROW_OPEN_STATE = "desk-row-open"
+DESK_LANES_STATE = "desk-lanes"
 SPRINT_COUNT = 7
 WAIT_AHEAD = 2 * 3600.0
 DESK_MILESTONES = {"Speed up the nightly build": "the cached build",
@@ -248,3 +258,55 @@ def seed_desk_row_open(seed: _Seed, web: str) -> None:
     seed.put(MINUTE, "fault.declared", web, {"sprint_id": sid, "goal": goal, "fault": {
         "issue": 21, "observed": "saving the settings form drops the billing address", "when": "12:10 UTC today",
         "proven": "a saved form read back from the production database"}})
+
+
+HOUR = 3600.0
+# The engine runs of the `desk-lanes` sprints, by the issue each owns: its events as (hours before now, event). Every
+# run has a live engine (this process holds its lock), so an open stop or wait runs to now.
+LANE_RUNS = {
+    21: [(10, {"event": "step_entered", "stage": "setup", "step": "claim", "visit": 1}),
+         (9, {"event": "step_entered", "stage": "building", "step": "build", "visit": 1}),
+         (7.5, {"event": "step_entered", "stage": "final review", "step": "review", "visit": 1}),
+         (7, {"event": "stop_reached", "need": "owner-decision", "step": "review", "stop": "claim-lost"})],
+    31: [(9, {"event": "step_entered", "stage": "building", "step": "build", "visit": 1}),
+         (5, {"event": "step_entered", "stage": "landing", "step": "land", "visit": 1}),
+         (4, {"event": "wait_started", "wait": "lock", "until": None}),
+         (2.5, {"event": "wait_ended", "wait": "lock"})],
+    51: [(8, {"event": "step_entered", "stage": "building", "step": "build", "visit": 1}),
+         (6, {"event": "step_entered", "stage": "verifying", "step": "verify", "visit": 1}),
+         (2, {"event": "wait_started", "wait": "usage-limit", "until": ("ahead", 1)})],
+}
+
+
+def _stamp(at: float) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def write_lane_runs(root: Path, project: str, now_s: float) -> None:
+    """One run ledger per `LANE_RUNS` issue under `root`: its `run.json`, its `events.jsonl` and a lock this process holds."""
+    root.mkdir(parents=True, exist_ok=True)
+    for issue, events in LANE_RUNS.items():
+        first = now_s - events[0][0] * HOUR
+        name = f"{issue}-{_stamp(first).replace('-', '').replace(':', '')}-ab12"
+        run = root / name
+        run.mkdir()
+        (run / "run.json").write_text(json.dumps({
+            "host": "x", "inputs": {}, "issue": issue, "platform_revision": "x", "procedure": "x", "project": project,
+            "run": name, "sequence": issue, "started": _stamp(first)}, separators=(",", ":")))
+        lines = []
+        for ago, event in events:
+            until = event.get("until")
+            if isinstance(until, tuple):
+                event = {**event, "until": _stamp(now_s + until[1] * HOUR)}
+            lines.append(json.dumps({"at": _stamp(now_s - ago * HOUR), **event}, sort_keys=True, separators=(",", ":")))
+        (run / "events.jsonl").write_text("\n".join(lines) + "\n")
+        (run / "lock").write_text(json.dumps({"pid": os.getpid(), "started": _stamp(first)}, separators=(",", ":")))
+
+
+def seed_desk_lanes(seed: _Seed, web: str) -> None:
+    """The three sprints, each reporting the one issue whose ledger `write_lane_runs` writes; the first has an open check of the owner's."""
+    seed.sprint(web, "Fix the settings page", started=11 * HOUR, report=6 * HOUR, issues=[{"issue": 21, "stage": "building"}])
+    seed.check(web, 21, 7 * HOUR)
+    seed.sprint(web, "Keep the importer fast", started=10 * HOUR, report=1.5 * HOUR,
+                report_extra={"status": _REFUSED}, issues=[{"issue": 31, "stage": "building"}])
+    seed.sprint(web, "Try a new cache", started=9 * HOUR, report=2 * HOUR, issues=[{"issue": 51, "stage": "building"}])
