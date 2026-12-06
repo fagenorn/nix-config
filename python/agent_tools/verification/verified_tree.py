@@ -90,11 +90,19 @@ that is not clean before (`git status --porcelain` prints anything) runs nothing
 closed and output captured: stdout carries only the one line, and each command's captured output goes to stderr
 after it ends. Exit 75 retries, `SLOT_ATTEMPTS` runs in all, then `fail` with `no_slot` and
 summary `no verify slot came free in <SLOT_ATTEMPTS> attempts`; a run past
-`COMMAND_TIMEOUT_SECONDS` is terminated and is `fail` with summary `timed out after <N> s`
+`COMMAND_TIMEOUT_SECONDS` is terminated and is `fail` with `bound_seconds` (that bound) and
+`elapsed_seconds` (the timed attempt, to 0.1 s), and a summary whose first line is
+`timed out after <elapsed> s (bound <bound> s)` and whose next lines are the last `SUMMARY_LINES`
+non-blank output lines, so the reader sees what was running
 (`verify-slot` runs in its own session: the timeout sends SIGTERM to that whole process group,
 then SIGKILL to it after `TERMINATE_GRACE_SECONDS`, so a command that ignores SIGTERM or leaves
 descendants cannot outlive it; output is captured in a file, never a pipe, so a descendant
-that outlives the command and keeps its stdout open delays nothing);
+that outlives the command and keeps its stdout open delays nothing; a group that refuses the signal,
+as macOS does one holding only zombies, is gone and not an error, and one that refuses both signals is
+followed by a SIGTERM and then a SIGKILL of `verify-slot` itself (so it ends its command first), each with a wait of
+at most `TERMINATE_GRACE_SECONDS` and a refusal of either as well not an error, never a wait without end);
+a short command `verify-slot` ended at its own bound (its exit 124 with `bound_seconds` in its report, which
+a command's own exit 124 does not carry) is the same `fail` with that bound and the slot's hold as `elapsed_seconds`;
 any other exit is the command's own (0 `pass`, else `fail` whose summary is the last
 `SUMMARY_LINES` non-blank output lines). Every id runs even after an earlier one failed.
 
@@ -271,6 +279,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 
 from agent_tools.project_contract import resolve_project
@@ -307,6 +316,7 @@ SLOT_ATTEMPTS = 12
 COMMAND_TIMEOUT_SECONDS = 3600
 SUMMARY_LINES = 20
 NO_SLOT_EXIT = 75
+SLOT_BOUND_EXIT = 124  # `verify-slot`'s exit for a short command it ended at its bound
 TIMINGS_SUBJECT = "Record the suite timings of the checks run"
 REPORT_SECONDS = 600
 SELECTION_ENV = "VERIFIED_TREE_SELECTION"  # the selector's name for it, which this package may not import
@@ -657,11 +667,21 @@ def _output_summary(output: str) -> str:
 
 
 def _signal_group(child: subprocess.Popen, number: int) -> None:
-    """Send `number` to the whole process group `child` leads (it was started in its own session)."""
+    """Send `number` to the whole process group `child` leads (it was started in its own session).
+    A group already gone is not an error, and neither is the refusal macOS answers a group of only zombies."""
     try:
         os.killpg(child.pid, number)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
+
+
+def _ended(child: subprocess.Popen) -> bool:
+    """Whether `child` has exited, waiting at most `TERMINATE_GRACE_SECONDS` for it."""
+    try:
+        child.wait(timeout=TERMINATE_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
 
 
 def _number(value: object) -> bool:
@@ -731,7 +751,16 @@ def _slotted(argv: Sequence[str], cwd: str, report: Path, selection: Path,
             except subprocess.TimeoutExpired:
                 pass
             _signal_group(child, signal.SIGKILL)  # whatever still holds the group, verify-slot included
-            child.wait()
+            if not _ended(child):
+                # The group refused both signals. The leader is asked first, so verify-slot ends its command
+                # and gives the slot back after it; only then is the leader itself killed.
+                for send in (child.terminate, child.kill):
+                    try:
+                        send()
+                    except OSError:
+                        pass  # refused as well; nothing more can be signalled
+                    if _ended(child):
+                        break
             code = None
         captured.seek(0)
         return code, os.fsdecode(captured.read())
@@ -781,10 +810,13 @@ def _run_command(verification_id: str, command: Mapping, changed: Sequence[str] 
     code: int | None = None
     reports: list[dict | None] = []
     selection: dict | None = None
+    elapsed = 0.0
     for _ in range(SLOT_ATTEMPTS):
         with tempfile.TemporaryDirectory() as scratch:
             report_path, selection_path = Path(scratch) / "report.json", Path(scratch) / "selection.json"
+            began = time.monotonic()
             code, output = _slotted(command["argv"], command["cwd"], report_path, selection_path, base, members)
+            elapsed = time.monotonic() - began
             reports.append(_read_report(report_path))
             selection = _read_json_object(selection_path)
         if output:
@@ -794,9 +826,15 @@ def _run_command(verification_id: str, command: Mapping, changed: Sequence[str] 
         if code != NO_SLOT_EXIT:
             break
     waited, held = _slot_seconds(reports)
-    if code is None:
-        result = {"id": verification_id, "status": "fail",
-                  "summary": f"timed out after {COMMAND_TIMEOUT_SECONDS} s"}
+    ended = reports[-1].get("bound_seconds") if reports and reports[-1] is not None else None
+    slot_bound = ended if code == SLOT_BOUND_EXIT and _number(ended) and ended > 0 else None
+    if code is None or slot_bound is not None:
+        # this attempt's wall time, or the slot's own hold when `verify-slot` ended the command at its bound
+        bound = COMMAND_TIMEOUT_SECONDS if slot_bound is None else slot_bound
+        elapsed = round(elapsed if slot_bound is None or held is None else held, 1)
+        headline = f"timed out after {elapsed} s (bound {bound} s)"
+        result = {"id": verification_id, "status": "fail", "bound_seconds": bound,
+                  "elapsed_seconds": elapsed, "summary": "\n".join(filter(None, [headline, _output_summary(output)]))}
     elif code == NO_SLOT_EXIT:
         result = {"id": verification_id, "status": "fail", "exit": code, "no_slot": True,
                   "summary": f"no verify slot came free in {SLOT_ATTEMPTS} attempts"}

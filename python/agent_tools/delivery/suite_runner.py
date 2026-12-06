@@ -78,10 +78,18 @@ the directory when the run ends, after the report, after an interrupted run has 
 its members, or on an error, and a failure to remove it is raised, never ignored. A
 descendant still running after the run ends may recreate part of the removed directory.
 
+Engine-stop token. `member_environment` drops an inherited `engine_stop.OWNER_ENV` from the
+copy every member gets, as `engine_batch` drops it for each engine it starts. A member that
+imports `engine_stop` mints a token of its own, so one member's `end_tree` orphan sweep (which
+takes the init-parented, own-session processes carrying its token) never takes a process
+another member started, such as a detached daemon a fake launcher leaves behind. The runner's
+own import of `engine_stop` sets a token in its `os.environ`; only `member_environment` copies
+reach members, so it stays the only environment a member is given.
+
 Jobs and order (issue 604). At most `--jobs N` members run at once. The default is
 `SUITE_RUNNER_JOBS` when that variable is set and non-empty, else the `suite_jobs` member of
 the host declaration (`~/.agents/share/host-declaration.json`, read through
-`agent_tools.delivery.host_admission`; eleven-m5 declares 16), else `min(8, CPUs - 2)` with a
+`agent_tools.delivery.host_admission`), else `min(8, CPUs - 2)` with a
 floor of 1 (also when the CPU count is unknown); an explicit `--jobs` wins over all of them,
 and a bad `SUITE_RUNNER_JOBS` is a usage error (exit 2); the hosted CI job sets it to 4, the
 vCPUs of the hosted CI job's shards. The declaration is read only when neither `--jobs` nor the
@@ -95,6 +103,20 @@ merges the run's per-test report into it, one sorted row per line, in the delive
 test file adds no line by hand. A member the file does not name is unrecorded: it starts first
 and weighs `default_estimate` in a shard until a checks run records it. A stale file only costs wall
 time.
+
+Alone. `python/agent_tools/delivery/suite_alone.json` is a committed, strict JSON list of member
+paths (`load_alone`; a file that is missing or is not such a list is a usage error), edited by hand and
+read on every run, like the timings, so every invocation honours it: the whole suite,
+`test-touched`, `test-files`, `test-proof` and each CI shard. In parallel mode the units of a listed
+member (every part of a split member, every case `<file>::...` of a listed file, matched by resolved
+file path, so `./tests/x.py` is `tests/x.py`) are held out of
+the pool; once every other unit has ended they
+run one at a time, in schedule order, with no other unit running. Their blocks, rows, report and
+results are those of any member. `--jobs 1` is unchanged, a sharded run applies the rule within its
+shard, and an entry that is not among the run's members is ignored, so a partial selection is
+unaffected. The list is for a file whose process waits a product time bound fixes under load, never
+for state shared with another test process (ADR-delivery-006 gives that test its own temporary
+location). `run_suite` also takes the list as `alone`, for tests.
 
 Shards. When `SUITE_RUNNER_SHARD` is set and non-empty it reads `<index>/<count>` with
 `1 <= index <= count`, both decimal numbers without a sign or a leading zero, and the runner
@@ -212,7 +234,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
 
-from agent_tools.delivery import host_admission
+from agent_tools.delivery import engine_stop, host_admission
+from agent_tools.delivery.local_suite import load_online_only
 from agent_tools.delivery.suite_part import FAILED_CLASSES, MEASURED_ENV
 from agent_tools.delivery.suite_patterns import directory_listing, expand, path_listing
 from agent_tools.system.siblings import sibling_argv
@@ -229,6 +252,7 @@ REPORT_VERSION = 1
 SHARD_ENV = "SUITE_RUNNER_SHARD"
 SHARD_PATTERN = re.compile(r"[1-9][0-9]*/[1-9][0-9]*")
 TIMINGS_FILE = Path(__file__).with_name("suite_timings.json")
+ALONE_FILE = Path(__file__).with_name("suite_alone.json")
 INTERRUPTED = f"{PREFIX} interrupted, waiting for running members"
 INTERRUPT_EXIT = 130
 # Where the members' temporary files go (issue 1283): unset picks MEMORY_ROOT when it is a
@@ -372,6 +396,24 @@ def load_timings(path: Path = TIMINGS_FILE) -> dict[str, float]:
         if math.isfinite(seconds):
             timings[key] = seconds
     return timings
+
+
+def load_alone(path: Path = ALONE_FILE) -> list[str]:
+    """The member paths of the committed run-alone list: a strict JSON list of strings. A file
+    that is missing, is not valid JSON or is not a list of strings is a `UsageError`, never an
+    empty list, so a damaged list cannot silently drop the hold-back."""
+    try:
+        return load_online_only(path)
+    except (OSError, ValueError) as error:
+        raise UsageError(f"{path}: cannot read the run-alone list: {error}") from error
+
+
+def is_alone(member: str, alone: Collection[str], cwd: Path) -> bool:
+    """True when the file `member` runs (a case `<file>::...` runs its file) is the file of an entry of
+    `alone`, both resolved against `cwd`, so `./tests/x.py` and `tests/x.py` are one member."""
+    file = member.partition(PART_SEPARATOR)[0]
+    held = {(cwd / entry).resolve() for entry in alone}
+    return (cwd / file).resolve() in held
 
 
 def schedule_order(members: Sequence[str], timings: Mapping[str, float]) -> list[int]:
@@ -583,8 +625,15 @@ def member_environment(parent: Mapping[str, str], cache: str) -> dict[str, str]:
 
     The three part variables a split member's parts get are dropped as well, so a nested
     runner's parts never read an outer run's.
+
+    An inherited `engine_stop.OWNER_ENV` token is dropped from the copy every member gets (a case,
+    a part or a file, serial or parallel). A member that imports `engine_stop` then mints a token
+    of its own, so one member's `end_tree` orphan sweep never takes a process another member
+    started: with the shared token it killed the detached daemon a wake proof's fake launcher
+    leaves to init, and the proof read an empty report.
     """
     environment = dict(parent)
+    environment.pop(engine_stop.OWNER_ENV, None)
     environment.pop("AGENT_PLATFORM_ROOT", None)
     environment.pop(REPORT_ENV, None)
     environment.pop(SHARD_ENV, None)
@@ -988,32 +1037,31 @@ def _run_serial(members: Sequence[str], environment: Mapping[str, str],
 
 def _run_parallel(units: Sequence[Unit], order: Sequence[int], jobs: int,
                   environments: Sequence[Mapping[str, str]], out: _Output,
-                  scratch: str | None = None
+                  scratch: str | None = None, alone: Collection[int] = frozenset()
                   ) -> tuple[list[MemberResult | None], list[str | None]]:
     """Run `units`, `jobs` at a time, in `order`: each one's result, and the `part_failure` of
     each (None for a whole member), indexed by unit. With `scratch`, a directory that exists,
     each unit runs with its own empty `TMPDIR` created in it and removed once the unit has
-    ended, however it ended; one that cannot be removed fails its unit."""
+    ended, however it ended; one that cannot be removed fails its unit. The units indexed in
+    `alone` are held out of the pool: once every other unit has ended they run one at a time,
+    in `order`, with no other unit running."""
     results: list[MemberResult | None] = [None] * len(units)
     failures: list[str | None] = [None] * len(units)
     stop = threading.Event()
-    next_index = 0
-    running = min(jobs, len(units))
     finished = threading.Condition()
 
-    def run_members() -> None:
-        nonlocal next_index
+    def run_members(phase: Sequence[int], cursor: list[int]) -> None:
         while True:
             # Taking a member, writing its start line and launching it share
             # the output lock: members start in `order`, and no start line
             # lands inside another member's block.
             with out.lock:
-                if stop.is_set() or next_index == len(units):
+                if stop.is_set() or cursor[0] == len(phase):
                     return
-                index = order[next_index]
+                index = phase[cursor[0]]
                 unit = units[index]
                 label = unit.label
-                next_index += 1
+                cursor[0] += 1
                 out.write(_line(f"{PREFIX} start {label}"))
                 started = time.monotonic()
                 env = environments[index]
@@ -1058,10 +1106,12 @@ def _run_parallel(units: Sequence[Unit], order: Sequence[int], jobs: int,
                           + _line(end_line(result)))
             results[index] = result
 
-    def worker() -> None:
+    running = 0
+
+    def worker(phase: Sequence[int], cursor: list[int]) -> None:
         nonlocal running
         try:
-            run_members()
+            run_members(phase, cursor)
         finally:
             with finished:
                 running -= 1
@@ -1075,22 +1125,29 @@ def _run_parallel(units: Sequence[Unit], order: Sequence[int], jobs: int,
             while running:
                 finished.wait()
 
-    # A SIGINT while the workers start is held, so `running` always equals
-    # the workers that will count themselves out (D14).
-    hold = _HeldSigint()
-    try:
+    def run_phase(phase: Sequence[int], width: int) -> None:
+        nonlocal running
+        cursor = [0]
+        # A SIGINT while the workers start is held, so `running` always equals
+        # the workers that will count themselves out (D14).
+        hold = _HeldSigint()
         try:
-            for _ in range(running):
-                threading.Thread(target=worker).start()
-        finally:
-            hold.release()
-        wait_for_workers()
-    except KeyboardInterrupt:
-        stop.set()
-        with out.lock:
-            out.write(_line(INTERRUPTED))
-        wait_for_workers()
-        raise
+            try:
+                running = min(width, len(phase))
+                for _ in range(running):
+                    threading.Thread(target=worker, args=(phase, cursor)).start()
+            finally:
+                hold.release()
+            wait_for_workers()
+        except KeyboardInterrupt:
+            stop.set()
+            with out.lock:
+                out.write(_line(INTERRUPTED))
+            wait_for_workers()
+            raise
+
+    run_phase([index for index in order if index not in alone], jobs)
+    run_phase([index for index in order if index in alone], 1)
     return results, failures
 
 
@@ -1153,7 +1210,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
               shard: tuple[int, int] | None = None,
               results_path: Path | None = None,
               untouched: Collection[str] = frozenset(),
-              texts: Mapping[str, str] | None = None) -> int:
+              texts: Mapping[str, str] | None = None,
+              alone: Collection[str] | None = None) -> int:
     """Run every member and write the report; 0 when all passed, else 1.
     Parallel runs start the units of `plan_units` (a long member's parts, else the member) in
     `unit_order`, serial runs start whole members in list order.
@@ -1173,7 +1231,9 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
     before the first member starts, and after the report lines `write_report` writes the
     timing report there, with `shard` recorded in it when given; an `OSError` propagates
     (issue 1385). With `results_path`, `results_form` of the members' results, with `untouched` marked, is written there
-    after the report (issue 2139).
+    after the report (issue 2139). A parallel run holds the units of every member named in `alone` (the
+    committed `load_alone()` when it is not given) back until every other unit has ended, then runs them
+    one at a time; an entry that is not among `members` is ignored, and a serial run is unchanged.
     """
     output = _Output(out)
     report_value = os.environ.get(REPORT_ENV, "")
@@ -1203,6 +1263,7 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
             cwd = Path.cwd()
             units = plan_units(members, timings or {},
                                lambda member: test_classes(member, environment, cwd))
+            held = list(load_alone() if alone is None else alone)
             parts_root = Path(stack.enter_context(
                 tempfile.TemporaryDirectory(prefix="suite-runner-parts-")))
             for unit in units:
@@ -1211,7 +1272,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
             environments = [unit_environment(environment, unit, parts_root, cwd)
                             for unit in units]
             unit_results, failures = _run_parallel(
-                units, unit_order(units), jobs, environments, output, scratch)
+                units, unit_order(units), jobs, environments, output, scratch,
+                {i for i, unit in enumerate(units) if is_alone(unit.member, held, cwd)})
             labels = [unit.label for unit in units]
             for unit, failure in zip(units, failures):
                 if failure is not None:
@@ -1366,6 +1428,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except UsageError as error:
         parser.error(str(error))
     timings = load_timings()
+    try:
+        alone = load_alone()
+    except UsageError as error:
+        parser.error(str(error))
     members = args.members
     if shard is not None:
         index, count = shard
@@ -1378,7 +1444,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return run_suite(members, jobs=args.jobs, out=sys.stdout.buffer,
                          timings=timings, shard=shard, results_path=results_path,
-                         untouched=untouched, texts=texts)
+                         untouched=untouched, texts=texts, alone=alone)
     except KeyboardInterrupt:
         return INTERRUPT_EXIT
 
