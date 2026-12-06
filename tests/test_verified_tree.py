@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ from unittest import mock
 
 from agent_tools.delivery import touched_tests
 from agent_tools.verification import suite_record, verified_tree
+from .process_liveness import process_alive
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = REPO_ROOT / "home/common/agent-skills/platform-manifest.json"
@@ -143,6 +145,32 @@ class VerifiedTreeTest(ProjectCase):
                   "suite-runner: failed part tests/test_a.py::AlphaTest\n")
         self.assertEqual(self.failed_result(output)["failed"], ["tests/test_a.py"])
         self.assertEqual(self.failed_result("suite-runner: failed part tests/test_b.py::BetaTest\n")["failed"], [])
+
+    def slot_ended_result(self, code, report):
+        """The result of a declared id whose `verify-slot` run exits `code` after writing `report` (a mapping)."""
+        command = {"argv": ["unused"], "cwd": str(self.repo), "env": []}
+
+        def slotted(argv, cwd, report_path, selection, base=None, members=None):
+            report_path.write_text(json.dumps(report))
+            return code, "building\nstill building\n"
+
+        with mock.patch.object(verified_tree, "_slotted", slotted), mock.patch("sys.stderr", StringIO()):
+            return verified_tree._run_command("lint", command, [], self.repo)
+
+    def test_a_short_command_verify_slot_ended_at_its_bound_is_a_timeout_with_the_bound_and_its_hold(self):
+        result = self.slot_ended_result(
+            124, {"waited_seconds": 0.0, "held_seconds": 31.4, "bound_seconds": 30})
+        self.assertEqual((result["status"], result["bound_seconds"], result["elapsed_seconds"]),
+                         ("fail", 30, 31.4))
+        self.assertEqual(result["summary"].splitlines(),
+                         ["timed out after 31.4 s (bound 30 s)", "building", "still building"])
+        self.assertNotIn("exit", result)
+
+    def test_a_commands_own_exit_124_is_an_ordinary_failure_without_a_bound(self):
+        result = self.slot_ended_result(124, {"waited_seconds": 0.0, "held_seconds": 2.0})
+        self.assertEqual((result["status"], result["exit"]), ("fail", 124))
+        self.assertNotIn("bound_seconds", result)
+        self.assertEqual(result["summary"].splitlines(), ["building", "still building"])
 
     # Issue 437 AC1: a change outside every listed path.
 
@@ -891,13 +919,105 @@ class RunTest(RunCase):
         return self.answer(subprocess.CompletedProcess([], status, out.getvalue(), "")), seconds
 
     def test_a_timed_out_command_that_ignores_sigterm_is_still_failed_as_timed_out(self):
-        ignore = "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(30)"
+        lines = [f"marker {n}" if n != 12 else "" for n in range(1, 26)]
+        ignore = ("import signal,time;"
+                  f"[print(line) for line in {lines!r}];"
+                  "signal.signal(signal.SIGTERM,signal.SIG_IGN);print('',flush=True);time.sleep(30)")
+        emitted = [line for line in lines if line]
+        self.assertIn("", lines[1:-1])
+        self.assertGreater(len(emitted), verified_tree.SUMMARY_LINES)
         self.declare({"lint": ignore, "test": ""})
-        answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+        real = os.killpg
+
+        def refused(pid, number):
+            real(pid, number)
+            raise PermissionError(1, "Operation not permitted")
+
+        with mock.patch.object(verified_tree.os, "killpg", refused):
+            answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+        self.assertEqual(answer["verdict"], "failed")
         lint, test = answer["results"]
-        self.assertEqual((lint["status"], lint["summary"]), ("fail", "timed out after 1 s"))
+        git_dir = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
+        stored = json.loads((git_dir / "verified-tree-last.json").read_text())["results"][0]
+        for result in (lint, stored):
+            self.assertEqual((result["status"], result["bound_seconds"]), ("fail", 1))
+            self.assertGreaterEqual(result["elapsed_seconds"], 1)
+            first, *tail = result["summary"].splitlines()
+            self.assertIn("timed out", first)
+            self.assertIn(f"{result['elapsed_seconds']} s", first)
+            self.assertIn("1 s", first)
+            self.assertEqual(tail, emitted[-verified_tree.SUMMARY_LINES:])
+            self.assertEqual(len(tail), verified_tree.SUMMARY_LINES)
+            self.assertEqual(tail[0], "marker 5")
         self.assertEqual(test["status"], "pass")
         self.assertLess(seconds, 20)
+
+    def test_a_timed_out_command_whose_group_refuses_both_signals_does_not_hang_the_run(self):
+        release = self.scratch / "release"  # the test creates it right after the run; the sleeper never signals
+        hold = ("import os,signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);end=time.monotonic()+30\n"
+                f"while not os.path.exists({str(release)!r}) and time.monotonic()<end: time.sleep(0.05)")
+        self.declare({"lint": hold, "test": ""})
+        refused = mock.Mock(side_effect=PermissionError(1, "Operation not permitted"))
+        with mock.patch.object(verified_tree.os, "killpg", refused):
+            try:
+                answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+            finally:
+                release.touch()
+        lint, _ = answer["results"]
+        self.assertEqual((answer["verdict"], lint["status"], lint["bound_seconds"]), ("failed", "fail", 1))
+        self.assertLess(seconds, 15)
+        self.assertTrue(lint["summary"].splitlines()[0].startswith("timed out after "))
+        # a failure outside the empty diff is rerun once, so each attempt refuses one SIGTERM and one SIGKILL
+        calls = refused.call_args_list
+        self.assertEqual([call.args[1] for call in calls], [signal.SIGTERM, signal.SIGKILL] * (len(calls) // 2))
+        self.assertGreaterEqual(len(calls), 2)
+        for attempt in range(0, len(calls), 2):
+            self.assertEqual(calls[attempt].args[0], calls[attempt + 1].args[0])
+
+    def test_a_timed_out_command_whose_group_and_leader_both_refuse_every_signal_still_returns_the_timeout(self):
+        release = self.scratch / "release"
+        hold = ("import os,signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);end=time.monotonic()+30\n"
+                f"while not os.path.exists({str(release)!r}) and time.monotonic()<end: time.sleep(0.05)")
+        self.declare({"lint": hold, "test": ""})
+
+        class Refusing(subprocess.Popen):
+            def kill(self):
+                raise PermissionError(1, "Operation not permitted")
+
+        refused = mock.Mock(side_effect=PermissionError(1, "Operation not permitted"))
+        with mock.patch.object(verified_tree.os, "killpg", refused), \
+                mock.patch.object(verified_tree.subprocess, "Popen", Refusing):
+            try:
+                answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+            finally:
+                release.touch()
+        lint, _ = answer["results"]
+        self.assertEqual((answer["verdict"], lint["status"], lint["bound_seconds"]), ("failed", "fail", 1))
+        self.assertTrue(lint["summary"].splitlines()[0].startswith("timed out after "))
+        self.assertLess(seconds, 20)
+
+    def test_a_timed_out_command_whose_group_refuses_both_signals_is_ended_before_another_check_starts(self):
+        pids, overlap, release = self.scratch / "pids", self.scratch / "overlap", self.scratch / "release"
+        watch = (f"import signal,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n"
+                 f"pids,overlap,release={str(pids)!r},{str(overlap)!r},{str(release)!r}\n"
+                 "for line in (open(pids).read().split() if os.path.exists(pids) else []):\n"
+                 "    try:\n        os.kill(int(line),0)\n        open(overlap,'w').close()\n"
+                 "    except ProcessLookupError:\n        pass\n"
+                 "open(pids,'a').write(str(os.getpid())+chr(10))\n"
+                 "end=time.monotonic()+90\n"
+                 "while not os.path.exists(release) and time.monotonic()<end: time.sleep(0.05)")
+        self.declare({"lint": watch, "test": ""})
+        refused = mock.Mock(side_effect=PermissionError(1, "Operation not permitted"))
+        with mock.patch.object(verified_tree.os, "killpg", refused):
+            try:
+                # verify-slot's own grace (5 s) for a command that ignores the forwarded signal is shorter than this
+                answer, _ = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=7)
+                survivors = [pid for pid in pids.read_text().split() if process_alive(int(pid))]
+            finally:
+                release.touch()
+        self.assertEqual(answer["results"][0]["status"], "fail")
+        self.assertEqual(survivors, [])
+        self.assertFalse(overlap.exists())
 
     def test_a_descendant_holding_the_output_does_not_turn_a_passing_command_into_a_timeout(self):
         leave = "import subprocess;subprocess.Popen(['sleep','30']);sys.exit(0)"
