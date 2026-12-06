@@ -57,12 +57,18 @@ RECIPES = {
     "test-touched": [],
 }
 UNSET = "<unset>"
+# The one query the commands step may send nix: every row of the command table's .NET list, newline-joined.
+QUERY = ("eval --raw .#packages.x86_64-linux.agent-platform.dotnetCommands "
+         '--apply rows: builtins.concatStringsSep "\\n" rows')
 
 
 def dotnet_rows():
     """The commands lib/agent-tools.nix maps to "dotnet", read from its command table."""
     table = (Path(__file__).resolve().parents[1] / "lib" / "agent-tools.nix").read_text(encoding="utf-8")
-    return re.findall(r'^    "([a-z0-9-]+)" = "dotnet";$', table, re.MULTILINE)
+    rows = re.findall(r'^\s*"([a-z0-9-]+)"\s*=\s*"dotnet"\s*;', table, re.MULTILINE)
+    # a row the pattern misses would drop out of every case: count every `"name" = "dotnet"` another way
+    assert len(rows) == len(re.findall(r'"\s*=\s*"dotnet"', table)), f"a dotnet row the pattern misses: {rows}"
+    return rows
 
 
 def stub(path: Path, script: str) -> None:
@@ -274,11 +280,13 @@ class DotnetCheck(unittest.TestCase):
             run,
         )
 
-    def commands_step(self, listing, status, rows=None):
+    def commands_step(self, listing, status, rows=None, edit=lambda script: script):
         """Run the commands step's script, as the runner's default `bash -e` shell does, against an executable
         that prints `listing` and exits `status`, and a `nix` that answers the command-table query with `rows`
-        (every `dotnet` row of lib/agent-tools.nix unless given); return the completed process."""
+        (every `dotnet` row of lib/agent-tools.nix unless given), after `edit` rewrites the script; return the completed
+        process."""
         script = "\n".join(line[10:] for line in owned(step_blocks(DOTNET_CHECK, WORKFLOW)["Print the executable's commands"])[2:])
+        script = edit(script)
         rows = dotnet_rows() if rows is None else rows
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "agent-tools"
@@ -286,10 +294,12 @@ class DotnetCheck(unittest.TestCase):
             (Path(tmp) / "scratch").mkdir()
             (Path(tmp) / "bin").mkdir()
             # The step reads the table through `nix eval --raw ... dotnetCommands --apply <join>`; the stand-in
-            # prints the rows newline-joined, as that join does, and refuses any other query.
+            # prints the rows newline-joined, as that join does, and refuses any other query (a different
+            # attribute or an expression that keeps fewer rows than all of them).
+            query = shlex.quote(QUERY)
             stub(Path(tmp) / "bin" / "nix",
-                 'case "$*" in *agent-platform.dotnetCommands*) printf \'%s\' ' + shlex.quote("\n".join(rows))
-                 + ';; *) echo "unexpected nix $*" >&2; exit 2;; esac\n')
+                 f'if [ "$*" = {query} ]; then printf \'%s\' ' + shlex.quote("\n".join(rows))
+                 + '; else echo "unexpected nix $*" >&2; exit 2; fi\n')
             return subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True, timeout=60, check=False,
                                   env={"PATH": f"{Path(tmp) / 'bin'}:/usr/bin:/bin", "RUNNER_TEMP": str(Path(tmp) / "scratch"),
                                        "AGENT_TOOLS_DOTNET": str(exe)})
@@ -328,6 +338,17 @@ class DotnetCheck(unittest.TestCase):
         done = self.commands_step("forge-issue", 0, rows=["forge-issue", "new-row"])
         self.assertNotEqual(0, done.returncode)
         self.assertIn("new-row", done.stderr)
+
+    def test_the_commands_step_fails_when_its_query_keeps_fewer_rows_than_the_table_has(self):
+        rows = dotnet_rows()
+        done = self.commands_step(" ".join(rows), 0)
+        self.assertEqual(0, done.returncode, done.stderr)
+        done = self.commands_step(
+            " ".join(rows), 0,
+            edit=lambda script: script.replace("builtins.concatStringsSep", "builtins.head").replace(
+                '"\\n" rows', "rows"))
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn("unexpected nix", done.stderr)
 
     def test_the_dotnet_shards_upload_under_their_own_prefix_the_plain_join_does_not_read(self):
         upload = step_blocks(DOTNET_CHECK, WORKFLOW)["Upload shard timing"]

@@ -12,7 +12,6 @@ tools-path integration test's own limits fit the timeout of the job that runs it
 
 import contextlib
 import importlib
-import os
 import re
 import shlex
 import shutil
@@ -26,6 +25,7 @@ from agent_tools.delivery.local_suite import local_members, online_only_entries
 from agent_tools.delivery.suite_patterns import directory_listing, expand
 from agent_tools.delivery.suite_runner import SUITE_RECIPE, suite_members
 from tests import test_dotnet_tools_path
+from tests.dotnet_replay_support import make_stand_ins, run_replay
 from tests.test_branch_protection import (
     REPO_ROOT,
     REQUIRED_CONTEXTS,
@@ -225,33 +225,6 @@ def cache_problems(nix_restore, dotnet_cache, consumer="nix-eval"):
     return problems
 
 
-def make_stand_ins(scratch, stand_ins):
-    """Write each stand-in command (name -> script text) into `scratch/bin`, runnable; return that directory."""
-    bin_dir = Path(scratch, "bin")
-    bin_dir.mkdir()
-    for name, text in stand_ins.items():
-        (bin_dir / name).write_text(text)
-        (bin_dir / name).chmod(0o755)
-    return bin_dir
-
-
-def run_replay(script, scratch, stand_ins):
-    """Run the replay `script` with `scratch/bin` ahead of the host PATH, after checking that every stand-in
-    name resolves on that PATH to its file there and so runs, never to a real tool of the host: a stand-in the
-    shell cannot run (a directory mounted without exec rights, a sandbox) fails the test naming it."""
-    bin_dir = Path(scratch, "bin")
-    path = f"{bin_dir}:{os.environ['PATH']}"
-    for name in stand_ins:
-        found = shutil.which(name, path=path)
-        if found != str(bin_dir / name):
-            raise AssertionError(
-                f"the stand-in {name} cannot run ({bin_dir / name} is not executable here), so the shell would "
-                f"run {found or 'no command'} instead")
-    return subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", script], cwd=scratch, capture_output=True, text=True,
-        env={"PATH": path, "RUNNER_TEMP": scratch}, timeout=60)
-
-
 class DotnetSolutionJobTest(unittest.TestCase):
     def test_the_dotnet_job_builds_tests_and_proves_the_formatter(self):
         jobs = required_jobs()
@@ -348,6 +321,7 @@ class DotnetSolutionJobTest(unittest.TestCase):
     def test_a_replay_stand_in_the_shell_cannot_run_fails_the_test_naming_it(self):
         script = "\n".join(line[10:] for line in owned(
             step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
+        script = 'echo started > "$RUNNER_TEMP/started"\n' + script  # the witness that the shell never started
         for broken in ("nix", "git", "python3"):
             with self.subTest(stand_in=broken), tempfile.TemporaryDirectory() as scratch:
                 stand_ins = {name: "#!/bin/sh\nexit 0\n" for name in ("nix", "git", "python3")}
@@ -355,7 +329,8 @@ class DotnetSolutionJobTest(unittest.TestCase):
                 (bin_dir / broken).chmod(0o644)
                 with self.assertRaisesRegex(AssertionError, f"the stand-in {broken} cannot run"):
                     run_replay(script, scratch, stand_ins)
-                self.assertFalse(Path(scratch, "git.log").exists())  # nothing ran, the real tool included
+                self.assertFalse(Path(scratch, "started").exists())  # the replay never started
+                self.assertFalse(Path(scratch, "git.log").exists())  # nor did the real tool run
 
     def test_the_rollback_replay_reads_the_previous_forge_claim_from_a_pinned_main_commit(self):
         sha = PREVIOUS_GENERATION
