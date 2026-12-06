@@ -51,6 +51,7 @@ only its argument, and any value may be `None` (a group member that sent no repl
   this is what sends a proof that still passes to the `prove-answer` step, once the owner has been told, and not to the
   stop again. `names` lists, for `stop`, the restated findings of the proof (`prove.named`), so the stop `test-passes` names
   each test that still passes. Issue 2318: from `task` it also answers an `error` verdict or a standing answer to `task`.
+- `verify-answered` (issue 2331): `run.answered` and `run.rounds` -> answer when it is a verify stop and no round is visible, else stop.
 - `prove-accepted` (issue 2318): `prove-fix`'s `accepted` -> accepted with `run.answered`, `notes` and `commit` equal to `start_head`, else refused.
 - `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and
   every slice carries a non-blank test and a non-blank assertion; else unproven.
@@ -514,6 +515,11 @@ def _prove_gate(results: Mapping[str, object]) -> str:
                         or (stopped == "task" and results.get("prove.verdict") == "error")) else "stop"
 
 
+def _verify_answered(results: Mapping[str, object]) -> str:
+    stops = ("verify", "verify-unrelated", "verify-fix", "verify-fix-review")
+    return "answer" if results.get("run.answered") in stops and not results.get("run.rounds") else "stop"
+
+
 def _prove_accepted(results: Mapping[str, object]) -> str:
     head = _suffixed(results, ".commit")
     held = results.get("run.answered") and not _blank(head) and head == _suffixed(results, ".start_head")
@@ -548,6 +554,7 @@ GRADERS: Mapping[str, Grader] = {
     "look-answer": Grader(("changes", "fix", "wordless", "unanswered"), _look_answer),
     "look-reviewed": Grader(("clear", "findings"), _look_reviewed),
     "prove-gate": Grader(("stop", "answer"), _prove_gate, names=_prove_names),
+    "verify-answered": Grader(("stop", "answer"), _verify_answered),
     "prove-accepted": Grader(("accepted", "refused"), _prove_accepted),
     "outline-mapped": Grader(("mapped", "unmapped"), _outline_mapped),
     "outline-proven": Grader(("proven", "unproven"), _outline_proven),

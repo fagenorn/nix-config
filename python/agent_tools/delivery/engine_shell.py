@@ -156,16 +156,14 @@ fresh run of the same host and sprint is handed it); a failed park is logged and
 step whose result reports a handover (`takeover.reason`) appends `claim_handover {claim, holder}` to the run walking it.
 The leftover rule, the start sweep and the process events a step leaves: see `engine_process_events`.
 
-A stop that declares `round` is continued by the engine itself, in the same walk (`engine_rounds`, which derives the
-ledger inputs `answers` and `rounds` from the run's ledger; they are never written to `run.json` nor given to a child).
+A stop that declares `round` is continued by the engine itself, in the same walk (`engine_rounds`, which derives the ledger inputs `answers` and `rounds`).
 
 An `answer` (`engine deliver --answer`) continues a run stopped at a stop whose recorded `need` is `owner-decision` and rides on
 the `run_continued` it appends, so a kill leaves both or neither; `engine_rounds.refuse_answer` refuses, under the creation lock
 and before anything is written, a call with no open run, one at another stop (a `retry` or `nothing` one or one recorded
 `answerable: false`) and one that replaces the run. A continue that appends no `run_continued` is a `Fault`; one that stops at `procedure-moved` says the answer is unrecorded.
 The standing answer, `answered: true` and `answer_unread` are `engine_rounds`' (its module docstring); a run whose unread answer
-has no reader on its route stops at `unread-answer` (`engine_rounds.route_reads`); a continue from a call whose one child
-stopped at `again` carries it (`engine_carry`).
+has no reader on its route stops at `unread-answer` (`engine_rounds.route_reads`); a continue from a call whose one child stopped at `again` carries it (`engine_carry`).
 
 A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets one
 `stop_reached` named `superseded` (need `nothing`) at its last entered step (`deliver` when it entered none) and one

@@ -1320,7 +1320,7 @@ class UsageTest(unittest.TestCase):
 
 PLAN_TASK = {"n": 1, "title": "t", "file": "task-1.md", "decided_in": "d", "extends": "none", "expensive_reason": ""}
 SHIPPED_INPUTS = {"holder": "h/41-20261122T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r", "root_dir": "/runs/r",
-                 "documents": [], "stopped": None, **ROUND_INPUTS}
+                 "documents": [], "stopped": None, "answered": None, **ROUND_INPUTS}
 
 CLEAN ={"findings": [], "acceptance": [{"id": "x", "met": True, "evidence": "e"}]}
 UNNAMED = {"findings": [{"severity": "critical", "file": "", "failing_input": "", "summary": "s", "kind": "other"}]}
@@ -1394,7 +1394,7 @@ UNREACHABLE_EXHAUSTED = {
         ("settled", ("lite", "escalated", "full"))) for route in routes),
     "verify": tuple((name, "exhausted") for name in (
         "early", "narrowed", "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
-        "narrowing-again", "rerun", "retested")),
+        "narrowing-again", "rerun", "retested")) + (("spent-gate", "answer"), ("spent-gate", "exhausted")),  # `SHIPPED_INPUTS` holds no answer
 }
 
 

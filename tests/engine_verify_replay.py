@@ -22,7 +22,7 @@ from tests.engine_look_support import edges_of, sessions_along
 from tests.test_verify_rounds import FAILED, FINDING, MINOR, LedgerCase
 
 VERIFY = json.loads((PROCEDURES / "verify.json").read_text("utf-8"))
-INPUTS = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r"}
+INPUTS = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r", "answered": None, "rounds": []}
 DECIDED = frozenset(step["id"] for step in VERIFY["steps"] if step["kind"] == "decide")
 
 WORKTREE = "/w"

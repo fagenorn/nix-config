@@ -469,6 +469,20 @@ class AnswerReadersTest(unittest.TestCase):
                 declared += spec.get("answerable") is False
         self.assertEqual(declared, 74)
 
+    def test_a_spent_round_at_a_verify_stop_goes_to_the_fix_through_the_answer_gate(self):
+        result = inventory(PROCEDURES)
+        for stop_name in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review"):
+            with self.subTest(stop=stop_name):
+                route = result[("verify", stop_name)]
+                self.assertEqual([each for each in route.exits if each[:3] == ("verify", "round", "spent")], [])
+                self.assertIn(("verify", "fix"), route.readers)
+
+    def test_no_step_of_verify_but_an_agent_lists_run_answers(self):
+        for step in _load(PROCEDURES)["verify"]["steps"]:
+            with self.subTest(step=step["id"]):
+                if "run.answers" in step.get("in", ()):
+                    self.assertEqual(step["kind"], "agent")
+
     def test_every_answerable_stop_of_the_shipped_procedures_has_a_reader_or_is_allowed(self):
         routes = inventory(PROCEDURES)
         new = sorted(key for key, route in routes.items() if route.unread and key not in ALLOWED)

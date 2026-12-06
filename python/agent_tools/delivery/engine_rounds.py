@@ -4,11 +4,10 @@ Round stop. A stop that declares `round`, a `<step>.<member>` path naming a step
 ends a run. When the walk reaches it the shell records no `stop_reached`, writes no history line and does
 not exit; `next_round` does this and the shell walks on:
 
-1. It appends `review_round {stop, findings}`, `findings` being the member the path names of the latest
-   stored result of its step (`results/<step>.<visit>.json`) keeping only its objects, or `[]` when that
-   member is not a list (the ledger holds a list of objects only, so a string or number is dropped). It
-   appends none when the ledger's last event already is a `review_round` of this stop, which a kill
-   between the two appends left.
+1. It appends `review_round {stop, findings}`, `findings` being the member the path names of the latest stored
+   result of its step (`results/<step>.<visit>.json`) keeping only its objects, or `[]` when that member is not a
+   list (the ledger holds a list of objects only, so a string or number is dropped). It appends none when the
+   ledger's last event already is a `review_round` of this stop, which a kill between the two appends left.
 2. It appends `run_continued {step: <reenter>, visit: <the visit of the reenter step's result the walk
    holds>}`, which rewinds the walk to that step and restores every visit count, so no `max_visits`
    counts rounds. A reenter step that holds no result is a fault.
@@ -25,8 +24,8 @@ to `run.json` or given to a child run:
   as `{"round", "findings"}`, so the decision that opened round k is re-graded, on a replay, on exactly the rounds
   it saw at its first visit, and a walk that restarts before the loop numbers its rounds from 1 again.
 - `answers`: `[{"stop", "text", "named"}]`, one per `run_continued` that carries an `answer`, oldest first, taken
-  from the run's root run (a child run follows its `run.json` `parent` up): the stop it answered (the last
-  `stop_reached` before it), the owner's text and the findings that stop named.
+  from the run's root run (a child run follows its `run.json` `parent` up): the stop it answered (the last `stop_reached`
+  before it), the owner's text and the findings that stop named.
 - `root_dir`: the absolute path of the root run's directory (a child run follows its `run.json` `parent` up).
 - `documents` (ADR-delivery-041): one `{"test", "behaviour"}` per test from the `documents` of every stored
   `prove-answer` result in the root run's family (the root run, then the child runs its `call` events name; within a run
@@ -41,9 +40,8 @@ to `run.json` or given to a child run:
 Answer. `engine deliver --answer` continues a run whose last event is a `stop_reached` whose recorded `need` is
 `owner-decision`, and `refuse_answer` refuses every other case under the creation lock (`Refused`, nothing written):
 no open run, a run this call replaces, and a run not at such a stop (a `retry` or `nothing` stop included, and a stop
-recorded `answerable: false`, which a continue without an answer takes). The answer
-rides on the `run_continued` the continue appends; a procedure that declares no `answers` input, or a step that never
-reads it, does not refuse it.
+recorded `answerable: false`, which a continue without an answer takes). The answer rides on the `run_continued` the
+continue appends; a procedure that declares no `answers` input, or a step that never reads it, does not refuse it.
 
 Standing answer. The answer of the root run's last answered `run_continued` stands until the root run's next
 `stop_reached` (an `engine-updated` stop, which a run continues by reload, excepted) or its `run_done`:
@@ -61,14 +59,12 @@ A procedure that declares no ledger input replays on its `run.json` inputs alone
 
 Named findings. A transition whose grader names restated findings (`Transition.named`) records them as
 `transition_taken.named`, and the stop it reaches records them as `stop_reached.named` and ends its detail with
-`named_sentence`. A stop reached through a `call` step names the findings of the last `stop_reached` of each
-child run that call visit started (`stop_names`), so the line printed at the root names the finding. A stop reached
-from a command step names the `named` list that step's stored result holds (`verify-rounds` stores the failures a
-round repeats), so the `verify` stop names a repeated failure once, in its `stop_reached.named`.
+`named_sentence`. A stop reached through a `call` step names the findings of the last `stop_reached` of each child run
+that call visit started (`stop_names`). A stop reached from a command step names the `named` list that step's stored
+result holds (`verify-rounds` stores the failures a round repeats), so the `verify` stop names a repeated failure once.
 
-Look (issue 2169). A stop reached from a command step whose stored result holds `look`, or through a `call` step
-whose last child stop carries one, records it as `stop_reached.look` (`stop_look`); a stop with none records no
-member, and a request-made stop never carries one.
+Look (issue 2169). A stop reached from a command step whose stored result holds `look`, or through a `call` step whose last
+child stop carries one, records it as `stop_reached.look` (`stop_look`); a stop with none records no member, and a request-made stop never carries one.
 
 Repeated stop (ADR-delivery-041). The root run's `stop_reached` for a build entry (a `call` step that runs one of the
 `BUILD_PROCEDURES`) is marked `repeated` (`repeated_stop`) when its need is `owner-decision`, the two `stop_reached`
