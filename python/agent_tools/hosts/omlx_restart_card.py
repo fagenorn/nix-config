@@ -16,6 +16,7 @@ again.
 """
 
 import json
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
@@ -28,6 +29,8 @@ from agent_tools.system import forge_api, siblings
 PROG = "omlx-restart-card"
 MARKER = "<!-- agent:omlx-restart-deferred v1 -->"
 HOLDER = "omlx-memory-watch/restart-card"
+# The .NET post retries after 20 s and 40 s; past this the watcher's 60 s sample must not stay blocked on a hung child.
+POST_TIMEOUT_SECONDS = 120
 TITLE = "The reactive oMLX restart keeps deferring"
 OPTIONS = ["I will restart oMLX myself.", "Leave the restart deferred."]
 BODY = (
@@ -62,8 +65,9 @@ def raise_card(repo: str, text: str) -> bool:
             found = land_lock_adapter.land([
                 *siblings.platform_argv(land_lock_adapter.NAME, land_lock_adapter.ROW), "owner-action", "post",
                 "--repo", repo, "--issue", str(number), "--reason", "decision", "--holder", HOLDER,
-                "--questions-file", str(questions)])
-    except (cleanup_issue.Refusal, forge_api.ForgeError, OSError, ValueError, siblings.DotnetToolUnset) as error:
+                "--questions-file", str(questions)], timeout=POST_TIMEOUT_SECONDS)
+    except (cleanup_issue.Refusal, forge_api.ForgeError, OSError, ValueError, siblings.DotnetToolUnset,
+            subprocess.TimeoutExpired) as error:
         print(f"{PROG}: the card was not raised ({error})", file=sys.stderr)
         return False
     if not isinstance(found, dict) or found.get("verdict") not in ("posted", "already_posted"):

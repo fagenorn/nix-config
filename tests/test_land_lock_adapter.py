@@ -35,7 +35,14 @@ class LandLockAdapterTest(unittest.TestCase):
         answer = land_lock_adapter.land(argv)
         self.assertEqual(line, answer)
         self.assertEqual([original], [call[0] for call in runner.calls])
-        self.assertEqual({"capture_output": True, "text": True, "check": False}, runner.calls[0][1])
+        self.assertEqual({"capture_output": True, "text": True, "check": False, "timeout": None}, runner.calls[0][1])
+
+    def test_a_caller_that_must_not_hang_bounds_the_child(self):
+        runner = RecordedRunner(json.dumps({"verdict": "posted"}) + "\n")
+        self.addCleanup(setattr, land_lock_adapter, "subprocess", land_lock_adapter.subprocess)
+        land_lock_adapter.subprocess = runner
+        land_lock_adapter.land(["forge-claim", "owner-action", "post"], timeout=120)
+        self.assertEqual(120, runner.calls[0][1]["timeout"])
 
     def test_the_row_is_the_forge_claim_row_of_the_command_table(self):
         table = (REPO_ROOT / "lib/agent-tools.nix").read_text(encoding="utf-8")

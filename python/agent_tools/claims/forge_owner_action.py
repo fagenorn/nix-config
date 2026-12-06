@@ -42,13 +42,6 @@ QUESTION_LINE = re.compile(r"\*\*Q(\d+)\.\*\* (.+)")
 BOX_LINE = re.compile(r"\s*[-*] \[( |x|X)\] (.+?)\s*")
 
 
-
-
-
-
-
-
-
 def render_questions(questions: list[dict]) -> str:
     """The prompt text after the sentence line: per question an empty line, its header and its boxes."""
     lines: list[str] = []
@@ -219,15 +212,3 @@ def reconcile(slug: str, issue: int | None = None) -> list[dict]:
         except forge_api.ForgeError:
             lines.append({**line, "state": "skipped", "reason": "forge_error"})
     return lines
-
-
-
-
-
-
-
-
-
-
-
-
