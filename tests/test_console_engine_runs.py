@@ -573,8 +573,8 @@ class NeedsYouTest(unittest.TestCase):
         projects = [view.ProjectState("acme/app", "/srv/app", 1, "2026-11-21T10:00:00Z", 0)]
         return view.derive_view(states=projects, now_ms=LAST_MS, engine_runs=list(states))
 
-    def test_a_stop_that_asks_for_the_owner_counts_nothing_and_stays_on_its_run_line(self):
-        for need in ("owner-decision", "owner-look", "retry"):
+    def test_a_stop_that_waits_on_a_look_or_a_retry_counts_nothing_and_stays_on_its_run_line(self):
+        for need in ("owner-look", "retry"):
             with self.subTest(need=need):
                 derived = self.derive(stopped_state(need), bare_state(run="42-20261121T160000Z-ab12", issue=42,
                                                                       stage="landing", last_event=LAST_AT,

@@ -30,7 +30,8 @@ needs a reading of the process table that a console poll does not take. The rule
 - P6. The newest root run of each (project, issue) is shown once it entered a step; a done run or one stopped
   with need `nothing` leaves the page a day after its last event.
 - P7. A fan-out reads `building task n of m` from the newest `call` event since the last step entered.
-- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; it shows on its project's run line only and is not counted in the heading (#2303, ADR-console-111).
+- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; it shows on its project's run line and is not counted in the heading (#2303, ADR-console-111), except that a stop of need
+  `owner-decision` also raises one `stopped_run` card for a day (`card_entries.stop_cards`).
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
   issues are its engine sessions. A run of the project whose `starter` (the session id in `run.json`) is the sprint's
@@ -143,13 +144,18 @@ def line_text(state: RunState) -> str:
     return f"{text}; {UNREAD_TEXT}" if state.answer_unread else text
 
 
+def stop_words(state: RunState) -> str:
+    """The stop's name in words: its `STOP_TEXT` words, else its name with hyphens as spaces."""
+    name = state.stop["name"]  # type: ignore[index]
+    return STOP_TEXT.get(name, name.replace("-", " "))
+
+
 def _line_reading(state: RunState) -> str:
     kind = reading(state)
     if kind == "done":
         return "done"
     if kind == "stopped":
-        name = STOP_TEXT.get(state.stop["name"], state.stop["name"].replace("-", " "))  # type: ignore[index]
-        return f"stopped at {name}, needs {NEED_TEXT[state.stop['need']]}"  # type: ignore[index]
+        return f"stopped at {stop_words(state)}, needs {NEED_TEXT[state.stop['need']]}"  # type: ignore[index]
     if kind == "not_running":
         return f"{stage_text(state)}, {NOT_RUNNING_TEXT}"
     if kind == "waiting":
