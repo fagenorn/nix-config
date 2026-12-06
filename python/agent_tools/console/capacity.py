@@ -117,7 +117,7 @@ phrases the strip, the promoted list, the account rows and the guest pool line s
 of them. `account` is the prefix of a named row; `out_until` and `out_unknown` say an account has no allowance
 left (with and without a known reset); `signed_out` and `excluded` say why an account is not counted;
 `every_excluded` is the strip's word when every account is excluded; `need_one` and `need_many` (whose `{n}`
-the page fills in) say how many accounts need signing in; `pool_out_until` and `pool_out_unknown` are the
+the page fills in) name how many accounts need signing in; `pool_out_until` and `pool_out_unknown` are the
 guest pool's line. The page appends only the reset time, which it formats in the browser's own zone, so
 `EMPTY` carries the table too and `guest.pool_view` passes it on as `pool.words`.
 
