@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Iterator, Mapping, Sequence
 
 from agent_tools import canonical
+from agent_tools.claims import forge_markers
 from agent_tools.guard import guard_policy
 from agent_tools.project_contract import adopt_inspection, adopt_verify
 from agent_tools.verification import verify_block
@@ -285,15 +286,18 @@ def expect_met(expect: Mapping | None, stdout: str) -> bool:
 
 def period_end(stdout: str) -> str | None:
     """The `until` member, as printed, of a not-yet answer that is one JSON object whose `until` is a time with a
-    UTC offset: the end of the period the check measures. None for anything else."""
+    UTC offset and written in the marker value grammar (the `T` form, no space or comma): the end of the period the
+    check measures. None for anything else, a document nested past the parser's depth included."""
     try:
         document = json.loads(stdout)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     until = document.get("until") if isinstance(document, dict) else None
+    if not isinstance(until, str) or not re.fullmatch(forge_markers.VALUE, until):
+        return None
     try:
         verify_block.parse_time(until)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     return until
 

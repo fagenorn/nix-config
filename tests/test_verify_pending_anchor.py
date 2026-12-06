@@ -219,3 +219,38 @@ class RunAgainAnchorTest(OwnerBase):
     def test_the_checks_read_the_variable_the_runner_sets(self):
         self.assertEqual({vx.ANCHOR_ENV, omlx_memory_day.ANCHOR_ENV, memory_floor_check.ANCHOR_ENV},
                          {"VERIFY_PENDING_ANCHOR"})
+
+    # --- an until the check prints is never trusted ----------------------------
+
+    def answer_not_yet(self, text):
+        return json.dumps({"verdict": "not_yet", "until": text})
+
+    def test_period_end_takes_only_a_time_the_marker_grammar_can_carry(self):
+        good = "2026-12-13T07:55:00+00:00"
+        self.assertEqual(vx.period_end(self.answer_not_yet(good)), good)
+        self.assertEqual(vx.period_end(self.answer_not_yet("2026-12-13T07:55:00Z")), "2026-12-13T07:55:00Z")
+        for bad in ("2026-12-13 07:55:00+00:00", "2026-12-13T07:55:00,5+00:00", "2026-12-13T07:55:00", 5, None):
+            with self.subTest(until=bad):
+                self.assertIsNone(vx.period_end(self.answer_not_yet(bad)))
+
+    def test_period_end_is_none_for_output_nested_past_the_parser(self):
+        self.assertIsNone(vx.period_end("[" * 16000 + "]" * 16000))
+
+    def not_yet_check(self, until):
+        self.stand_in("not-yet.py", f"#!{sys.executable}\nimport json, sys\n"
+                                    "print(json.dumps({'verdict': 'not_yet', 'until': sys.argv[1]}))\n"
+                                    "sys.exit(75)\n")
+        return check(run={"script": "checks/not-yet.py", "args": [until]})
+
+    def test_a_not_yet_until_outside_the_marker_grammar_writes_a_due_with_no_until(self):
+        self.hold(self.not_yet_check("2026-12-13 07:55:00+00:00"))
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
+        self.assertNotIn("until", self.due().fields)
+
+    def test_a_not_yet_until_in_the_far_future_does_not_stop_the_next_pass(self):
+        self.hold(self.not_yet_check("9999-12-31T23:59:59+00:00"))
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
+        self.assertEqual(self.due().fields["until"], "9999-12-31T23:59:59+00:00")
+        self.at("2026-12-07T00:00:00+00:00")
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
+        self.assertEqual(self.results(), [])

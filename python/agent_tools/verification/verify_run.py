@@ -1091,7 +1091,10 @@ class _Pass:
     def lapsed(self, check: Mapping, since: datetime) -> bool:
         """Whether a check that has waited since `since` is past its `expires_after_days`."""
         days = check.get("expires_after_days") or DEFAULT_EXPIRY_DAYS
-        return self.ctx.now() >= since + timedelta(days=days)
+        try:
+            return self.ctx.now() >= since + timedelta(days=days)
+        except OverflowError:  # a `since` so far ahead that its window has no end the clock can name
+            return False
 
     def consume(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
                 prev: str | None, due: verify_facts.Due, ticked: Marker, digest: str) -> None:
