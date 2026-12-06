@@ -3590,6 +3590,8 @@ class SigninViewTest(unittest.TestCase):
         self.assertEqual(shown["statement"]["inbox_items"], len(reasons))
         alone = derive_view([], release_items=[RELEASE_ITEM])
         self.assertEqual(alone["statement"]["inbox_items"], 1)
+        self.assertEqual(alone["statement"]["sentence"], view.RELEASE_SENTENCE)
+        self.assertNotIn("GitHub", view.RELEASE_SENTENCE)
 
     def test_an_adoption_item_sets_its_sentence_and_needs_no_registered_project(self):
         shown = derive_view([], adoption_items=[ADOPTION_ITEM])

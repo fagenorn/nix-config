@@ -144,6 +144,7 @@ can answer it), else
 `CHOOSE_SENTENCE` when an open item is a decision with questions (the page can answer it), else
 `ANSWER_SENTENCE` when an open item has answers (a verification prompt the page can answer), else
 `REGISTER_STEP_SENTENCE` when only plan questions with no offered answer are open, else
+`RELEASE_SENTENCE` when only release cards are open (their buttons answer here, no GitHub link), else
 `NEEDS_SENTENCE` when something is open (`card_entries.HELD_MIXED_SENTENCE` beside a held card), else, with no project registered, `ADOPTING_SENTENCE` ("An adoption is
 under way; nothing is waiting on you.") when the view's `registration` (below) is running or holds
 an adoption, else `inbox.done_sentence` (how many sprints are working). The
@@ -1138,6 +1139,7 @@ STALE_HEADLINE = "The tracker cannot be read"
 ALL_OUT_HEADLINE = "Every account has no allowance left"
 ALL_OUT_SENTENCE = "Everything resumes when the first account's allowance comes back; nothing is asked of you."
 NEEDS_SENTENCE = "Answer each one on GitHub: its card has the link."
+RELEASE_SENTENCE = "Approve or decline the release on its card."
 BRIEF_SENTENCE = "Press Enter to approve the brief, or write a reply to ask for changes."
 QUESTION_SENTENCE = "Choose an option with its number and press Enter, or answer in your own words."
 MANAGER_SENTENCE = "Try again to start a new manager, or drop the sprint."
@@ -2946,6 +2948,8 @@ def derive_view(
         sentence = ANSWER_SENTENCE
     elif registering and not open_items:
         sentence = REGISTER_STEP_SENTENCE
+    elif releases and open_count == len(releases):
+        sentence = RELEASE_SENTENCE
     elif open_count:
         sentence = card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE
     elif deaf:
