@@ -17,7 +17,12 @@ out:
 - a permission card gets all four.
 
 A card with no steps gets the steps line `NO_STEPS` (its text under the label `Your steps: `) and
-`steps_missing` true. The permission card's wait is `manager.PROMPT_HOLD_SECONDS`, never a number restated here.
+`steps_missing` true.
+
+`lacking(row)` takes a checked question row (the dict `sprints.checked_round` returns) and returns the parts its card
+lacks, as the names `steps`, `what`, `why_you` in that order (`after` is never lacking: the console always fills it). It
+uses the same written-or-filled rule as `question_parts`, which shares it, so a look card never lacks steps, and
+`service` names a question in its answer to a round (`no_steps`) only when `steps` is among them. The permission card's wait is `manager.PROMPT_HOLD_SECONDS`, never a number restated here.
 
 Imports. This module imports only `console.manager` and `console.sprints`.
 """
@@ -66,18 +71,35 @@ def _result(given: Mapping[str, str | None]) -> dict:
             "steps_missing": missing}
 
 
-def question_parts(question: Question, title: str) -> dict:
-    """The parts of a question card: the manager's own, else what the console knows (see the module docstring)."""
-    if question.look is not None:
+def _question_texts(look: bool, action: bool, owner_only: bool, written: Mapping[str, str | None]) -> dict[str, str]:
+    """The texts a question card has, by part: the manager's own, else what the console fills itself.
+
+    The one written-or-filled rule, shared by `question_parts` (a stored `Question`) and `lacking` (a checked row)."""
+    if look:
         known = dict(LOOK)
-    elif question.action is not None:
+    elif action:
         known = {"after": ACTION_AFTER}
     else:
         known = {"after": ANSWER_AFTER}
-    if question.owner_only and "why" not in known:
+    if owner_only and "why" not in known:
         known["why"] = OWNER_ONLY_WHY
+    return {part: text for part in PARTS if (text := written.get(part) or known.get(part))}
+
+
+def question_parts(question: Question, title: str) -> dict:
+    """The parts of a question card: the manager's own, else what the console knows (see the module docstring)."""
     written = {"what": question.what, "why": question.why_you, "steps": question.steps, "after": question.after}
-    return _result({part: written.get(part) or known.get(part) for part in PARTS})
+    return _result(_question_texts(question.look is not None, question.action is not None,
+                                   question.owner_only, written))
+
+
+def lacking(row: Mapping) -> tuple[str, ...]:
+    """The parts the card of a checked question row lacks (`steps`, `what`, `why_you`), empty when it lacks none."""
+    texts = _question_texts("look" in row, row.get("action") is not None, bool(row.get("owner_only")),
+                            {"what": row.get("what"), "why": row.get("why_you"),
+                             "steps": row.get("steps"), "after": row.get("after")})
+    return tuple(name for part, name in (("steps", "steps"), ("what", "what"), ("why", "why_you"))
+                 if part not in texts)
 
 
 def brief_parts(sprint: SprintState) -> dict:

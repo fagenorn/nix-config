@@ -522,7 +522,7 @@ class PictureRoundTest(PictureCase):
                            "round": {"questions": [{**self.Q, "question": "Judge the screenshots"}]}}
                           ).encode()
         status, _, answer = support.post_page(svc.address, "/api/ask", JSON, body)
-        self.assertEqual((status, json.loads(answer)), (200, {"questions": 1}))
+        self.assertEqual((status, json.loads(answer)), (200, {"questions": 1, "no_steps": [{"index": 0, "lacks": ["steps", "what", "why_you"]}]}))
 
     def test_a_dry_run_checks_a_round_and_writes_nothing(self):
         svc = self.open()
@@ -535,7 +535,7 @@ class PictureRoundTest(PictureCase):
                                "dry_run": True, **changes}).encode()
             return support.post_page(svc.address, "/api/ask", JSON, body)
         status, _, answer = dry(self.round_with({"picture": a, "line": "the header"}))
-        self.assertEqual((status, json.loads(answer)), (200, {"questions": 1}))
+        self.assertEqual((status, json.loads(answer)), (200, {"questions": 1, "no_steps": [{"index": 0, "lacks": ["steps", "what", "why_you"]}]}))
         status, _, answer = dry(self.round_with({"picture": "f" * 64, "line": "the header"}))
         self.assertEqual((status, answer.strip()),
                          (409, sprints.PICTURE_UNKNOWN.format(n=1, m=1).encode()))
