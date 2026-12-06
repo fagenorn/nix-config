@@ -13,6 +13,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from unittest import mock
 
+from tests.git_isolation import git_env
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = REPO_ROOT / "python/agent_tools"
@@ -162,26 +164,32 @@ CLAIMS_PORTS: dict[str, str] = {
 }
 
 
-PORT_ISSUES = frozenset(f"{_ISSUES}/{number}" for number in (1850, 1851))
+# The area whose port removes its last import of a Claims module, with that port's issue.
+AREA_PORT_ISSUES = {"verification": 1848, "delivery": 1849, "console": 1850, "hosts": 1851}
+PACKAGE_RETIREMENT_ISSUE = 1851
 
 
-def claims_ledger_findings(paths, ledger: Mapping[str, str]) -> list[str]:
-    """One finding per Python Claims file the ledger lacks or leaves without a port issue,
-    one per listed file absent from paths."""
+def claims_port_issue(module: str, importers: Mapping[str, frozenset[str]]) -> str:
+    """The issue that deletes a Claims module: that of the last-porting area that imports it,
+    else the one that retires the package."""
+    readers = [AREA_PORT_ISSUES[area] for area, targets in importers.items()
+               if area in AREA_PORT_ISSUES and f"agent_tools.claims.{Path(module).stem}" in targets]
+    return f"{_ISSUES}/{max(readers, default=PACKAGE_RETIREMENT_ISSUE)}"
+
+
+def claims_ledger_findings(paths, ledger: Mapping[str, str],
+                           importers: Mapping[str, frozenset[str]]) -> list[str]:
+    """One finding per Python Claims file the ledger lacks or pins to an issue other than the one
+    its last importing area's port gives, one per listed file absent from paths."""
     present = {Path(p).name: p for p in paths
                if Path(p).parent.as_posix() == CLAIMS_DIR and p.endswith(".py")}
     return ([f"{path} is not in CLAIMS_PORTS" for name, path in sorted(present.items())
              if name not in ledger]
             + [f"{CLAIMS_DIR}/{name} is in CLAIMS_PORTS but gone" for name in ledger
                if name not in present]
-            + [f"{CLAIMS_DIR}/{name} has no port issue" for name, issue in ledger.items()
-               if name in present and issue not in PORT_ISSUES])
-
-
-def git_env() -> dict[str, str]:
-    """The environment with every `GIT_*` variable removed, so no variable the caller exported
-    (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, ...) selects the repository a `git -C` acts on."""
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            + [f"{CLAIMS_DIR}/{name} is not pinned to {claims_port_issue(name, importers)}"
+               for name, issue in ledger.items()
+               if name in present and issue != claims_port_issue(name, importers)])
 
 
 def tracked_files(repo: Path, directory: str) -> list[str]:
@@ -198,8 +206,8 @@ def command_row_values(table: str) -> dict[str, str]:
     Any line of the attrset that is neither a row nor a comment raises, so no row is skipped, and
     a value holding a Nix interpolation raises, because this reader cannot evaluate it."""
     block = re.search(r"^  commands = \{\n(.*?)^  \};", table, re.M | re.S).group(1)
-    row = re.compile(r'^[ \t]*(?:"([^"]+)"|([A-Za-z_][\w\'-]*))\s*=\s*(?:"([^"]*)"|\'\'(.*?)\'\');',
-                     re.M | re.S)
+    row = re.compile(r'^[ \t]*(?:"([^"]+)"|([A-Za-z_][\w\'-]*))\s*=\s*'
+                     r'(?:"([^"]*)"|\'\'((?:(?!\'\').)*)\'\');', re.M | re.S)
     rest = row.sub("", block)
     unparsed = [line for line in rest.splitlines()
                 if line.strip() and not line.lstrip().startswith("#")]
@@ -394,14 +402,16 @@ class SyntheticLayoutTest(unittest.TestCase):
 
     def test_an_unlisted_claims_module_is_named(self):
         issue = f"{_ISSUES}/1850"
+        reads = {"console": frozenset({"agent_tools.claims.known", "agent_tools.claims.kept",
+                                       "agent_tools.claims.unassigned"})}
         ledger = {"known.py": issue, "kept.py": issue, "unassigned.py": "", "ghost.py": issue}
         paths = [f"{CLAIMS_DIR}/{name}" for name in ("known.py", "kept.py", "unassigned.py")]
         paths += [f"{CLAIMS_DIR}/widget.py", f"{CLAIMS_DIR}/README.md",
                   f"{CLAIMS_DIR}/data/other.py"]
-        self.assertEqual(claims_ledger_findings(paths, ledger),
+        self.assertEqual(claims_ledger_findings(paths, ledger, reads),
                          [f"{CLAIMS_DIR}/widget.py is not in CLAIMS_PORTS",
                           f"{CLAIMS_DIR}/ghost.py is in CLAIMS_PORTS but gone",
-                          f"{CLAIMS_DIR}/unassigned.py has no port issue"])
+                          f"{CLAIMS_DIR}/unassigned.py is not pinned to {issue}"])
 
     def test_a_non_ascii_tracked_path_is_listed_unquoted(self):
         repo = Path(tempfile.mkdtemp())
@@ -436,11 +446,19 @@ class SyntheticLayoutTest(unittest.TestCase):
             command_row_values('  commands = {\n    "a" = lib.mkDefault "claims.forge_markers";\n  };\n')
         with self.assertRaises(ValueError):
             command_row_values('  commands = {\n    forge-markers = "${area}.forge_markers";\n  };\n')
+        with self.assertRaises(ValueError):
+            command_row_values("  commands = {\n    forge-markers = \'\'claims\'\' + \'\'.forge_markers\'\';\n"
+                               "    other = \'\'x\'\';\n  };\n")
 
     def test_a_present_module_pinned_to_an_unrelated_issue_is_a_finding(self):
+        paths = [f"{CLAIMS_DIR}/known.py"]
         ledger = {"known.py": "https://github.com/fagenorn/nix-config/issues/1"}
-        self.assertEqual(claims_ledger_findings([f"{CLAIMS_DIR}/known.py"], ledger),
-                         [f"{CLAIMS_DIR}/known.py has no port issue"])
+        console_reads = {"console": frozenset({"agent_tools.claims.known"})}
+        self.assertEqual(claims_ledger_findings(paths, ledger, console_reads),
+                         [f"{CLAIMS_DIR}/known.py is not pinned to {_ISSUES}/1850"])
+        self.assertEqual(
+            claims_ledger_findings(paths, {"known.py": f"{_ISSUES}/1851"}, console_reads),
+            [f"{CLAIMS_DIR}/known.py is not pinned to {_ISSUES}/1850"])
 
     def test_a_planted_cross_area_import_is_refused(self):
         files = {**BASE, "beta/d.py": "from agent_tools.alpha import b\n"}
@@ -552,7 +570,7 @@ class LayoutTest(unittest.TestCase):
 
     def test_every_claims_module_is_pinned_to_its_port(self):
         self.assertEqual(claims_ledger_findings(tracked_files(REPO_ROOT, CLAIMS_DIR),
-                                                CLAIMS_PORTS), [])
+                                                CLAIMS_PORTS, ALLOWED_IMPORTS), [])
         rows = command_row_values((REPO_ROOT / "lib/agent-tools.nix").read_text())
         self.assertEqual({name: rows.get(name) for name in ("forge-claim", "forge-issue", "owner-actions")},
                          {"forge-claim": "dotnet", "forge-issue": "dotnet", "owner-actions": "dotnet"})
