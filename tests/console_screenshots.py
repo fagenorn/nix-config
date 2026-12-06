@@ -33,18 +33,18 @@ Contract:
   transcript whose `user` record is stamped after that hook (the 21 Nov reading: the manager's own
   hook refused the prompt at once and it went on working); on the branch's console the heading reads
   "You're done for now" and the session reads working after the first session poll, on the base
-  commit's the same seed reads "1 thing needs you" with the terminal sentence, the before picture
+  commit's the same seed reads "1 card needs you" with the terminal sentence, the before picture
   (#1424); `permission-card` is that sprint with its manager's held Bash prompt, `git worktree add
   ../.worktrees/issue-12` with the words "Create the delivery's worktree", posted to
   `/api/permission-prompt` by its literal path with the sprint's secret and kept held while shooting
   (a phase `wait` right before each width's shot), so the branch's console shows the card with Allow
-  once and Refuse under "1 thing needs you"; on a console that does not know the route (the base answers 405) the seed
+  once and Refuse under "1 card needs you"; on a console that does not know the route (the base answers 405) the seed
   is the `PermissionRequest` hook row only, which is the before picture; `permission-long` is the same sprint holding a
   long heredoc command (a python3 script that rewrites test names, a `cat` into `/tmp` and a `git diff` into `review/diff.txt`),
   so the card shows its summary of what it reads, runs and writes above the folded text, and the base console the raw text;
   `held-sprint` is a sprint whose last report, two hours old, says `HELD_STATUS` with issues still
   building and queued and nothing running or asked, so the branch's console shows its held-sprint card
-  under "1 thing needs you" and the base console only the quiet line, which is the before picture;
+  under "1 card needs you" and the base console only the quiet line, which is the before picture;
   `waiting-until` is the `stuck` sprint whose report states a wait until a time two hours
   ahead (#1380), so its line reads "waiting until" with that time and `WAIT_REASON`, and `paused` the same sprint whose
   report states a pause with `PAUSE_REASON`, so its line reads "paused: " and the reason (a base console

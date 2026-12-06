@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .console_desk_moments import moment_1, moment_2, moment_3, moment_4
 from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
 
 TIER = "fast"
@@ -243,3 +244,27 @@ class PageDeskRowsTest(unittest.TestCase):
         (axis,) = [n for n in nodes(snap["projects"]) if has_class(n, "lane-axis")]
         self.assertEqual([full(n) for n in axis["children"]], ["06:00", "12:00", "18:00", "00:00", "now"])
         self.assertEqual(full(still_paused), "until 09:30", "a pause running now names the deadline its report states")
+
+    def test_a_closed_row_with_deliveries_moving_shows_the_building_sentence_beside_its_label(self) -> None:
+        building = "Building 3 issues: \u201cResume the import\u201d, \u201cRetry on a crash\u201d and 1 more"
+        for name, derived, label in (("a stated wait", moment_1(), "moving on its own"),
+                                     ("two open cards", moment_2(), "waits on you")):
+            with self.subTest(name):
+                (snap,) = render([START, {"frame": derived}, {"snapshot": True}])
+                (line,) = sprint_lines(snap)
+                (shown_label,) = [full(n) for n in outside(line) if has_class(n, "sprint-ball")]
+                (sentence,) = [full(n) for n in outside(line) if has_class(n, "sp-now")]
+                self.assertEqual((shown_label, sentence), (label, building))
+
+    def test_a_stalled_closed_row_shows_nothing_is_running_beside_its_label(self) -> None:
+        (snap,) = render([START, {"frame": moment_3()}, {"snapshot": True}])
+        (line,) = sprint_lines(snap)
+        (label,) = [full(n) for n in outside(line) if has_class(n, "sprint-ball")]
+        (sentence,) = [full(n) for n in outside(line) if has_class(n, "sp-now")]
+        self.assertEqual((label, sentence), ("waits on you", "nothing is running"))
+
+    def test_a_desk_with_five_cards_and_stopped_runs_draws_the_headline_of_five_cards(self) -> None:
+        (snap,) = render([START, {"frame": moment_4()}, {"snapshot": True}])
+        (h1,) = [n for n in nodes(snap["statement"]) if n["tag"] == "h1"]
+        self.assertEqual(full(h1), "5 cards need you")
+        self.assertTrue(has_class(h1, "needs"))

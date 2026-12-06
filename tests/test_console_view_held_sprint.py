@@ -38,7 +38,7 @@ class HeldSprintViewTest(unittest.TestCase):
             "last_status": "the last slice waits on the lead's go", "answered": False,
             "waiting_since": self.since}])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
-        self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(shown["statement"]["headline"], "1 card needs you")
         self.assertEqual(shown["statement"]["sentence"], card_entries.HELD_SENTENCE)
         self.assertEqual(card_entries.HELD_SENTENCE,
                          "Tell the manager what to do from its sprint, or drop the sprint.")
@@ -123,13 +123,12 @@ class HeldSprintViewTest(unittest.TestCase):
         with self.subTest("quota outranks it"):
             self.assertIsNone(entry(line(case, R + 61 * MIN, capacity=out()))["now_reason"])
 
-    def test_a_stopped_engine_run_is_the_one_thing_that_needs_the_owner(self):
+    def test_a_stopped_engine_run_counts_nothing_beside_a_held_sprint(self):
         shown = line(self.held, R + 61 * MIN, engine_runs=[engine_state("stopped.jsonl", LIVE, issue=12)])
         self.assertEqual(self.cards(shown), [])
         self.assertIsNone(entry(shown)["held_since"])
         statement = shown["statement"]
-        self.assertEqual((statement["inbox_items"], statement["headline"], statement["sentence"]),
-                         (1, "1 thing needs you", view.ENGINE_SENTENCE))
+        self.assertEqual((statement["inbox_items"], statement["headline"]), (0, "You're done for now"))
 
     def test_an_owner_check_card_leaves_only_that_card_to_count(self):
         shown = line(self.held, R + 61 * MIN, {("p00", "k1"): check_item("p00", "k1", 13, [])})

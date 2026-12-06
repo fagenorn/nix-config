@@ -251,7 +251,7 @@ from agent_tools.delivery import look_marker
 from agent_tools.claims.issue_body import Criterion, ac_id, acceptance_criteria, body_lines
 from agent_tools.console import pictures, sprints
 from agent_tools.console.sprints import (
-    MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, NOW_WAIT_TEXT, SprintState, cut, ended_at, sprint_title)
+    MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, SprintState, cut, ended_at, sprint_title)
 from agent_tools.system import forge_api, github_remote
 from agent_tools.verification import verify_answer, verify_card, verify_issues, verify_owner, verify_wait
 
@@ -1278,15 +1278,15 @@ def done_sentence(working: int) -> str:
 
 
 def next_expected(projects: Iterable[Mapping], headline: str) -> str | None:
-    """The `now_until` with the earliest time among the sprints whose `now_text` is `NOW_WAIT_TEXT` (a wait the
-    sprint's report stated), copied as given; the engine's `later_until` is never read. The times are compared as
-    parsed at full precision (the report states microseconds), never truncated to the millisecond. None whenever
+    """The `stated_until` with the earliest time among the sprints (the wait their report stated and that is still
+    ahead, whatever sentence the row shows), copied as given; the engine's `later_until` is never read. The times are
+    compared as parsed at full precision (the report states microseconds), never truncated to the millisecond. None whenever
     `headline` is not `DONE_HEADLINE` and when no sprint states a wait; a member of the view, not of the statement."""
     if headline != DONE_HEADLINE:
         return None
     return min(
-        (sprint["now_until"] for sprint in _sprints(projects)
-         if sprint["now_text"] == NOW_WAIT_TEXT and isinstance(sprint["now_until"], str)),
+        (sprint["stated_until"] for sprint in _sprints(projects)
+         if isinstance(sprint.get("stated_until"), str)),
         key=datetime.fromisoformat, default=None)
 
 

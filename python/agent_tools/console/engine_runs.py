@@ -28,7 +28,7 @@ needs a reading of the process table that a console poll does not take. The rule
 - P6. The newest root run of each (project, issue) is shown once it entered a step; a done run or one stopped
   with need `nothing` leaves the page a day after its last event.
 - P7. A fan-out reads `building task n of m` from the newest `call` event since the last step entered.
-- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; a need but `nothing` counts in the heading.
+- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; it shows on its project's run line only and is not counted in the heading (#2303, ADR-console-111).
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
   issues are its engine sessions. A run of the project whose `starter` (the session id in `run.json`) is the sprint's
@@ -212,7 +212,8 @@ def project_lines(states: Iterable[RunState], now_ms: int | None,
 @dataclass(frozen=True)
 class SprintEngine:
     """What the engine runs of a sprint's issues say about the sprint: moving, open waits, sessions, issues shown,
-    and `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting."""
+    `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting, and `moving_issues`, the
+    issues whose shown run reads `moving`."""
 
     moving: bool = False
     waits: frozenset[str] = frozenset()
@@ -221,6 +222,7 @@ class SprintEngine:
     limit_until: str | None = None
     stages: tuple[tuple[int, str, str], ...] = ()
     stopped: bool = False
+    moving_issues: tuple[int, ...] = ()
 
     @property
     def moves(self) -> bool:
@@ -271,6 +273,7 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
                   now_ms: int | None, is_manager: Callable[[str], bool] | None = None) -> SprintEngine:
     """The reading of the runs of `project` whose issue is in `issues` or that `is_manager` admits the starter of; see P9."""
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
+    building: set[int] = set()
     for state in states:
         if state.project != project or (state.issue not in issues and not _started(state, is_manager)):
             continue
@@ -282,6 +285,8 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
         if kind in ("moving", "waiting"):
             stages.append((state.issue, state.stage, stage_text(state)))
         moving = moving or kind == "moving"
+        if kind == "moving":
+            building.add(state.issue)
         stopped = stopped or (kind == "stopped" and state.stop["need"] != "nothing")  # type: ignore[index]
         if kind == "waiting":
             waits.add(state.wait["wait"])  # type: ignore[index]
@@ -289,7 +294,7 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
                 limits.append(state.wait["until"])  # type: ignore[index]
     return SprintEngine(moving, frozenset(waits), frozenset(sessions), frozenset(shown),
                         min(limits, key=lambda until: parse_rfc3339_utc(until), default=None),
-                        tuple(sorted(stages)), stopped)
+                        tuple(sorted(stages)), stopped, tuple(sorted(building)))
 
 
 @dataclass(frozen=True)
