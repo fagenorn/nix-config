@@ -480,7 +480,7 @@ class SprintBallViewTest(unittest.TestCase):
         self.assertEqual((shown["ball"], shown["ball_text"]),
                          ("nobody", "nothing running, may be stuck"))
         self.assertNotEqual(shown["state_text"], "on track")
-        self.assertEqual(shown["now_text"], "last seen working on 2 issues.")
+        self.assertEqual(shown["now_text"], "nothing is running")
 
     def test_a_working_manager_session_reads_manager_working_past_the_threshold(self):
         s = reported(with_manager(started(A)), T0_MS)
@@ -547,7 +547,7 @@ class SprintBallViewTest(unittest.TestCase):
         self.assertEqual(NOW_WAIT_TEXT, "waiting until")
         got = self.shown(waiting, T0_MS + 120 * MIN, idle)
         self.assertEqual((got["now_text"], got["now_until"]),
-                         ("last seen working on 2 issues.", None))
+                         ("nothing is running", None))
         got = self.shown(paused, PAST, idle)
         self.assertEqual((got["now_text"], got["now_until"]),
                          ("paused: the lead freed the account", None))

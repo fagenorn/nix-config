@@ -63,6 +63,7 @@ class SprintTurnTest(unittest.TestCase):
         for label, got, expected in cases:
             with self.subTest(label):
                 self.assertEqual(reading(got), expected)
+        self.assertEqual(shown(BASE)["now_text"], "nothing is running", "the label stays, the sentence says no run moves")
 
     def test_a_moving_run_keeps_the_moving_label_under_a_stated_wait_a_stated_pause_and_a_usage_limit(self):
         run = engine_state("sprint-moving.jsonl", LIVE)

@@ -71,7 +71,7 @@ class SprintEngineMovementTest(unittest.TestCase):
         self.assertEqual(alive["state"], "on_track")
         self.assertEqual((got["state"], got["state_text"], got["ball"]),
                          ("quiet", "quiet for 40 min — may be stuck", "nobody"))
-        self.assertTrue(got["now_text"].startswith("last seen "))
+        self.assertEqual(got["now_text"], "nothing is running")
 
     def test_a_gone_engines_call_step_sessions_in_a_child_run_do_not_move_its_sprint(self):
         movement = session_movement(SessionMovement("c1", A, NOW - MIN, NOW - MIN, None, read_ms=NOW - MIN))

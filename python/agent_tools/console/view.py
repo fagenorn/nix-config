@@ -748,7 +748,7 @@ smallest `ProjectMovement.positions` is known), where an open engine wait of CI 
 with the same words, then a usage limit and a free session slot on this host in the words of the run line
 (`engine_runs.wait_text`), a usage limit with `now_until` the earliest end time its runs' lines show (`SprintEngine.later_until`); no report, `NOW_STARTING_TEXT`; else a shown merge refusal (`sprints.merge_refused`),
 `NOW_REFUSED_TEXT` with its reason; else the work sentence (`deliveries.work_sentence`, see the report rules above); prefixed by `NOW_QUIET_TEXT` when the
-ball is `nobody`. The sentence is never the status line but for a merge refusal, and never shortened (the page holds it to two lines).
+ball is `nobody`. With work queued, no run moving and the sprint quiet (#2303, `sprint_quiet_for`), `NOW_IDLE_TEXT` writes an open question, a waiting item and the quiet work sentence (the card-wait rules keep `owner`). The sentence is never the status line but for a merge refusal, and never shortened (the page holds it to two lines).
 `turn`, `turn_text`, `turn_until` and `faults_text` (#1806) are null for an ended sprint. `turn` is whose turn it is, decided
 by the rule that wrote `now_text` (`sprint_reading` returns the rule beside the sentence; `turns.sprint_turn` maps it, so the label
 and the sentence never disagree): `owner` ("waits on you") for an owner rule, `paused` for the manager's quota (its sentence or
@@ -998,6 +998,7 @@ from agent_tools.console.sprints import (
     NOW_PAUSED_TEXT,
     NOW_PERMISSION_TEXT,
     NOW_QUESTION_TEXT,
+    NOW_IDLE_TEXT,
     NOW_QUIET_TEXT,
     NOW_QUOTA_TEXT,
     NOW_REFUSED_TEXT,
@@ -1869,14 +1870,15 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
                    wait: str | None = None, failed_start: bool = False,
                    deaf: bool = False, prompted: bool = False,
                    hold: tuple[str, str] | None = None, work: str | None = None,
-                   moving: str | None = None) -> tuple[str | None, str | None]:
+                   moving: str | None = None, idle: bool = False) -> tuple[str | None, str | None]:
     """The rule that wrote a running sprint's now-sentence and the sentence, `(None, None)` once it has ended. The one
     place the order of the rules lives (the view docstring gives it); `turns.sprint_turn` maps the rule to whose turn it
     is, so the label and the sentence never disagree. The rule is a `turns.RULE_*` name: the owner's rules `owner`, a
     stop `stopping`, the quota sentence `quota`, a stated pause `paused`, a stated wait `wait_until`, a merge refusal
     `refused`, every other `other` (the wait sentence, the usage limit's `later` told apart by the entry). `moving` is the
     moving sentence (`deliveries.moving_sentence`): once the sprint is not stopping, drafting or waiting on its brief it
-    stands in every sentence below the brief's, whatever rule's label it keeps."""
+    stands in every sentence below the brief's, whatever rule's label it keeps. `idle` (work queued, no run moving, the
+    sprint quiet, #2303) writes `NOW_IDLE_TEXT` for a card wait and for the last quiet fallback, the rule unchanged."""
     if ended_at(state) is not None:
         return None, None
     brief, report = state.brief, state.report
@@ -1896,15 +1898,15 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     if brief.decision == NONE:
         return RULE_OWNER, NOW_BRIEF_TEXT
     if questions := open_questions(state):
-        return RULE_OWNER, moving or NOW_QUESTION_TEXT.format(question=questions[0].question)
+        return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_QUESTION_TEXT.format(question=questions[0].question))
     if waiting > 0:
         # An approval the console holds is the owner's Retry on the page (#1260), never an answer on the tracker.
         looks = pending_looks(state)
         if any(question.look_state == LOOK_FAILED for question in looks):
-            return RULE_OWNER, moving or NOW_LOOK_RETRY_TEXT
+            return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_LOOK_RETRY_TEXT)
         if looks:
-            return RULE_OWNER, moving or NOW_LOOK_RECORDING_TEXT
-        return RULE_OWNER, moving or NOW_DECISION_TEXT
+            return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_LOOK_RECORDING_TEXT)
+        return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
     if state.stalled is not None:
         return RULE_OWNER, moving or NOW_STALLED_TEXT
     if state.no_progress_at is not None:
@@ -1928,6 +1930,8 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
         phrase = NOW_REFUSED_TEXT.format(reason=reason)
         return RULE_REFUSED, NOW_QUIET_TEXT.format(phrase=phrase) if ball == BALL_NOBODY else phrase
     if work is not None and ball == BALL_NOBODY:
+        if idle:
+            return RULE_OTHER, NOW_IDLE_TEXT
         return RULE_OTHER, NOW_QUIET_TEXT.format(phrase=work[0].lower() + work[1:])
     return RULE_OTHER, work
 
@@ -2148,12 +2152,14 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     hold = stated_hold(state, now_ms)
     work = (None if report is None
             else work_words.work_sentence(groups, report.finished, titles, sprint_title(state)))
+    idle = (any(group in ("delivery", QUEUED) for _, group in groups) and not engine.moving_issues
+            and sprint_quiet_for(state, now_ms, listed, waits) is not None)
     building = (work_words.moving_sentence(engine.moving_issues, titles, sprint_title(state))
                 if engine.moving_issues else None)
     rule, now_text = ((RULE_QUOTA, building if building and shows_moving(state) else move.text)
                       if move is not None else sprint_reading(
         state, quota, listed, waiting, stages, ball, sprint_wait(state, now_ms, listed, waits),
-        failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building))
+        failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building, idle=idle))
     limit = rule == RULE_OTHER and "usage-limit" in engine.waits and now_text == engine.later
     first_wait = state.brief is None and state.manager is not None and state.manager.state == WAITING
     until = (quota.until if quota is not None else state.manager.until if first_wait else None) if rule == RULE_QUOTA else (

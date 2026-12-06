@@ -2132,7 +2132,7 @@ class SprintMovementViewTest(unittest.TestCase):
                 shown = entry(line(s, now, sessions=sessions))
                 quiet = shown["state"] == "quiet"
                 nobody = shown["ball"] == "nobody"
-                prefixed = shown["now_text"].startswith("last seen ")
+                prefixed = shown["now_text"] == "nothing is running"
                 self.assertEqual(quiet, nobody)
                 self.assertEqual(nobody, prefixed)
                 self.assertEqual(quiet, not any(flags))
@@ -2147,7 +2147,7 @@ class SprintMovementViewTest(unittest.TestCase):
                          ("quiet", "quiet for 20 min \u2014 may be stuck"))
         self.assertEqual((shown["ball"], shown["ball_text"]),
                          ("nobody", "nothing running, may be stuck"))
-        self.assertEqual(shown["now_text"], "last seen working on 2 issues.")
+        self.assertEqual(shown["now_text"], "nothing is running")
 
     def test_a_failed_launch_drops_only_the_goals_freshness(self):
         now = R + 20 * MIN
@@ -2168,7 +2168,7 @@ class SprintMovementViewTest(unittest.TestCase):
             self.assertEqual((shown["state"], shown["state_text"]),
                              ("quiet", "quiet for 20 min \u2014 may be stuck"))
             self.assertEqual(shown["ball"], "nobody")
-            self.assertEqual(shown["now_text"], "last seen working on 2 issues.")
+            self.assertEqual(shown["now_text"], "nothing is running")
         with self.subTest("drafting, a failed start is the owner's card"):
             fresh = failed_at(sprint(A), T0_MS)
             at = T0_MS + MIN
@@ -2216,7 +2216,7 @@ class SprintWaitViewTest(unittest.TestCase):
             shown = self.shown(movement, sprint_state=other)
             self.assertEqual(shown["state"], "quiet")
             self.assertEqual(shown["ball"], "nobody")
-            self.assertTrue(shown["now_text"].startswith("last seen "))
+            self.assertEqual(shown["now_text"], "nothing is running")
 
     def test_a_commit_five_minutes_ago_reads_a_delivery_is_committing(self):
         now = self.now
@@ -2259,7 +2259,7 @@ class SprintWaitViewTest(unittest.TestCase):
         with self.subTest("not the sprint's issue"):
             shown = self.shown(moving(locks=((99, now - MIN),)))
             self.assertEqual(shown["state"], "quiet")
-            self.assertTrue(shown["now_text"].startswith("last seen "))
+            self.assertEqual(shown["now_text"], "nothing is running")
         with self.subTest("an open question is read first"):
             text = self.shown(moving(locks=((4, now - MIN),)),
                               sprint_state=asked(self.base))["now_text"]
@@ -2279,8 +2279,7 @@ class SprintWaitViewTest(unittest.TestCase):
                     self.assertEqual((shown["state"], shown["state_text"]),
                                      ("quiet", "quiet for 16 min \u2014 may be stuck"))
                     self.assertEqual(shown["ball"], "nobody")
-                    self.assertEqual(shown["now_text"],
-                                     "last seen working on 2 issues.")
+                    self.assertEqual(shown["now_text"], "nothing is running")
                 else:
                     self.assertEqual(shown["ball"], "manager")
                     self.assertEqual(shown["now_text"], "waiting its turn to merge")
@@ -2313,8 +2312,7 @@ class SprintWaitViewTest(unittest.TestCase):
                     self.assertEqual((shown["state"], shown["state_text"]),
                                      ("quiet", "quiet for 20 min \u2014 may be stuck"))
                     self.assertEqual(shown["ball_text"], "nothing running, may be stuck")
-                    self.assertEqual(shown["now_text"],
-                                     "last seen working on 2 issues.")
+                    self.assertEqual(shown["now_text"], "nothing is running")
 
     def test_the_wait_sentence_follows_ci_then_committing_then_release_then_the_land_lock(self):
         now = self.now
@@ -2935,7 +2933,7 @@ class SprintViewTest(unittest.TestCase):
             "title": "make the importer resumable", "goal": "make the importer resumable",
             "state": "drafting", "state_text": "drafting the brief",
             "ball": "manager", "ball_text": "manager working", "held_since": None, "now_text": "drafting the brief",
-            "now_until": None, "now_reason": None,
+            "now_until": None, "now_reason": None, "stated_until": None,
             "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "faults_text": None, "lane": None,
             "stated_at": T0, "started_by": None, "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
             "manager_state": "none", "manager_until": None, "retry": True, "move": False,

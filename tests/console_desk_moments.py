@@ -3,7 +3,7 @@ import dataclasses
 
 from agent_tools.console.view import derive_view
 
-from .test_console_engine_runs import LIVE
+from .test_console_engine_runs import LAST_AT, LIVE, bare_state
 from .test_console_sprint_engine import engine_state
 from .test_console_view import A, MIN, R, iso, open_item, reported, started, state, with_manager
 
@@ -33,3 +33,12 @@ def moment_2(**extra) -> dict:
     """Two open owner cards while three runs move."""
     records = {("p00", "k1"): open_item("p00", "k1", 4), ("p00", "k2"): open_item("p00", "k2", 5)}
     return _view(reported(with_manager(started(A)), R), records=records, **extra)
+
+
+def moment_3(answered=False, **extra) -> dict:
+    """One owner card open, the first-priority run stopped at code unmet, nothing moving, the manager quiet two hours."""
+    stopped = bare_state(project="p00", issue=4, stage="landing", last_event=LAST_AT,
+                         stop={"name": "code-unmet", "need": "retry"})
+    records = {("p00", "k1"): open_item("p00", "k1", 4, answered=answered)}
+    return derive_view([state("p00", 1)], sprints={A: reported(with_manager(started(A)), R)}, now_ms=R + 120 * MIN,
+                       issue_titles=TITLES, engine_runs=[stopped], records=records, **extra)

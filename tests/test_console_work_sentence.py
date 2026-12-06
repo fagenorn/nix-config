@@ -137,7 +137,7 @@ class SprintWorkSentenceTest(unittest.TestCase):
         it = reported(with_manager(started(A)), R, issues=((1, "building"), (2, "queued"), (3, "queued")))
         got = view_of(it, R + 40 * MIN, sessions=[idle_session],
                       engine_runs=[engine_state("sprint-moving.jsonl", DEAD, issue=2)])
-        self.assertEqual(got["now_text"], "last seen working on: \u201cTitle A\u201d\nNext: \u201cTitle B\u201d")
+        self.assertEqual(got["now_text"], "nothing is running")
         self.assertEqual({row["group"]: row["count"] for row in got["legend"]}, {"delivery": 1, "queued": 2})
         self.assertEqual({row["issue"]: row["stage"] for row in got["issues"]}[2], "queued")
 
@@ -150,14 +150,14 @@ class SprintWorkSentenceTest(unittest.TestCase):
         self.assertEqual(it.report.finished, ())
         self.assertEqual([row["text"] for row in got["legend"]], ["1 in work", "1 waiting to start"])
 
-    def test_a_quiet_sprint_reads_last_seen_and_its_work(self):
+    def test_a_quiet_sprint_reads_nothing_is_running_and_keeps_its_work(self):
         it = folded(FIRST, SECOND)
         got = view_of(it, ms(5) + 20 * MIN, TITLES)
-        self.assertEqual(got["now_text"], "last seen working on: \u201cResume a broken upload\u201d\n"
+        self.assertEqual(got["now_text"], "nothing is running")
+        self.assertIs(got["now_titled"], False)
+        self.assertEqual(got["work_text"], "Working on: \u201cResume a broken upload\u201d\n"
                          "Just finished: \u201cSave a checkpoint per part\u201d\n"
                          "Next: \u201cShow the retry button\u201d")
-        self.assertIs(got["now_titled"], True)
-        self.assertIsNone(got["work_text"])
 
     def test_a_wait_keeps_its_words_and_the_work_moves_to_work_text(self):
         it = folded(FIRST, SECOND)

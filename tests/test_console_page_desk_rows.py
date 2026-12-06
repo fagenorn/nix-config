@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .console_desk_moments import moment_1, moment_2
+from .console_desk_moments import moment_1, moment_2, moment_3
 from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
 
 TIER = "fast"
@@ -255,3 +255,10 @@ class PageDeskRowsTest(unittest.TestCase):
                 (shown_label,) = [full(n) for n in outside(line) if has_class(n, "sprint-ball")]
                 (sentence,) = [full(n) for n in outside(line) if has_class(n, "sp-now")]
                 self.assertEqual((shown_label, sentence), (label, building))
+
+    def test_a_stalled_closed_row_shows_nothing_is_running_beside_its_label(self) -> None:
+        (snap,) = render([START, {"frame": moment_3()}, {"snapshot": True}])
+        (line,) = sprint_lines(snap)
+        (label,) = [full(n) for n in outside(line) if has_class(n, "sprint-ball")]
+        (sentence,) = [full(n) for n in outside(line) if has_class(n, "sp-now")]
+        self.assertEqual((label, sentence), ("waits on you", "nothing is running"))
