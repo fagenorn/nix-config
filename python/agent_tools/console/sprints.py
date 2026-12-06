@@ -263,7 +263,8 @@ plus that. The legend under a sprint's grid is `deliveries.progress_text`. The v
 `DONE` and their `_TEXT`; `CLOSED_OUT` is the view's stage for a run's `done` (not a report stage).
 A running sprint's ball (#1086) is `BALL_MANAGER`, `BALL_OWNER`, `BALL_NOBODY`, or, while its report
 states a wait or a pause that holds (#1380), `BALL_WAITING` or `BALL_PAUSED`, worded by
-`BALL_TEXT`, and its now-sentence is one of the `NOW_*_TEXT` constants (among them the wait sentences
+`BALL_TEXT` (the manager's ball by `ball_words`, #1799: "manager working" only while a manager session works,
+else the wait sentence or `BALL_MOVING_TEXT`), and its now-sentence is one of the `NOW_*_TEXT` constants (among them the wait sentences
 `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` (#1110) and `NOW_LOCK_TEXT` (#1184), which reads `NOW_LOCK_POSITION_TEXT` when the sprint's place in the queue is known, #1679)) or
 the work sentence (`deliveries.work_sentence`, prefixed by `NOW_QUIET_TEXT` when nobody has the ball), never the report's status
 line and never shortened. A sprint's check line (#1111) reads `CHECK_LINE_TEXT`. The now-sentence of a report whose status marks a refused merge
@@ -341,7 +342,8 @@ console did about a look card's approval:
 
     questions.asked   {"sprint_id", "goal": <str>, "blocker": <bool>, "pictures"?: [<id>],
                        "look_repo"?: <str> (the project's repository when a question has a look),
-                       "questions": [{"question", "context"?, "blocks", "options": [<str>],
+                       "questions": [{"question", "context"?, "what"?, "why_you"?, "steps"?, "after"?,
+                                      "blocks", "options": [<str>],
                                       "recommended", "needs_words"?: [<option text>],
                                       "owner_only"?: true, "consequential"?: true,
                                       "action"?: {"command": <str>, "approve": <str>},
@@ -365,6 +367,8 @@ console did about a look card's approval:
 The round the manager sends (inside the ask request) and the owner's answer (the page's write) are
 
     {"questions": [{"question": "<the ask>", "context": "<why, optional>",
+                    "what": "<one line>", "why_you": "<one line>", "steps": "<may span lines>",
+                    "after": "<one line>",             (the four card parts, each optional)
                     "blocks": "<one line>", "options": ["<one line>", ...],
                     "recommended": "<exact text of one option>",
                     "look": {"issue": <int >= 1>, "pr": <int >= 1>, "head": "<40 lowercase hex>",
@@ -382,13 +386,17 @@ The round the manager sends (inside the ask request) and the owner's answer (the
 
 A round has one to `MAX_ROUND_QUESTIONS` questions, each with `MIN_OPTIONS` to `MAX_OPTIONS` options. A question's
 `question` is its ask, at most `MAX_ASK_CHARS`; its optional `context`, at most `MAX_CONTEXT_CHARS` and free to span
-lines, is the why; each option is at most `MAX_OPTION_CHARS`. `checked_round(round, limits=True)` refuses with
+lines, is the why; its four optional card parts (#1798) are `what`, one line of at most `MAX_WHAT_CHARS`, `why_you`,
+one line of at most `MAX_WHY_YOU_CHARS`, `steps`, at most `MAX_STEPS_CHARS` and free to span lines, and `after`, one
+line of at most `MAX_AFTER_CHARS`; each option is at most `MAX_OPTION_CHARS`. `checked_round(round, limits=True)` refuses with
 `Refused` the first failure, in this order: `NO_QUESTIONS` (`questions` not a list, or empty), `TOO_MANY_QUESTIONS`,
 `BAD_BLOCKER` (`blocker` present and not a bool); then, per question (`n` counts from 1): `QUESTION_SHAPE` (not an
-object, or a key outside `question, context, blocks, options, recommended, needs_words, owner_only, consequential,
-pictures, look, replaces, action, need`), `QUESTION_MEMBER` for `question` (not a string non-empty after stripping),
+object, or a key outside `question, context, what, why_you, steps, after, blocks, options, recommended, needs_words,
+owner_only, consequential, pictures, look, replaces, action, need`), `QUESTION_MEMBER` for `question` (not a string non-empty after stripping),
 `ASK_TOO_LONG`, `QUESTION_MEMBER` for `context` (present and not a string non-empty after stripping),
-`CONTEXT_TOO_LONG`, `QUESTION_MEMBER` for `blocks` (one line), (#2175) `NEED_SHAPE` (`need` present and not an object of `issue`, an int that is not a bool
+`CONTEXT_TOO_LONG`, `QUESTION_MEMBER` for `blocks` (one line), then (#1798) for each of `what`, `why_you`, `steps` and
+`after` in that order `QUESTION_MEMBER` (present and not a string non-empty after stripping, or, for all but `steps`,
+holding a line break) and `WHAT_TOO_LONG`, `WHY_TOO_LONG`, `STEPS_TOO_LONG` or `AFTER_TOO_LONG` (over its limit), (#2175) `NEED_SHAPE` (`need` present and not an object of `issue`, an int that is not a bool
 and at least 1, and optionally `credential` and `start`, each `true`) and `CREDENTIAL_WORDS` (a `need` with
 `credential` on a question that has `needs_words`), `OPTION_COUNT` (two to four options, exactly one when the need is a
 credential), `QUESTION_MEMBER` for `options` (an
@@ -420,7 +428,7 @@ names the first question whose `replaces` equals an earlier question's (also wit
 `REPLACES_REFUSED` is the service's refusal of a mark that names no open question of the sprint, and
 `REPLACES_UNCHANGED` (#2332) its refusal, after `REPEATS_OPEN`, of a replacing question for which
 `unchanged(asked, old, blocker)` holds: the checked question and its round's `blocker` equal the open `Question` it names in its question,
-context, blocks, options, recommended, `needs_words`, `need`, the look's issue, pr, head and approve, and
+context, blocks, options, recommended, `needs_words`, `need`, `what`, `why_you`, `steps`, `after`, the look's issue, pr, head and approve, and
 its pictures' picture, line and pair in order; every other member is left out of the comparison. `PICTURE_UNKNOWN`
 and `PICTURE_FOREIGN` name the service's refusals of a picture it does not hold or another sprint sent. A brief and
 a report check their picture list with the same loop (#1091): `checked_pictures(owner, pictures, *, limits=True)`
@@ -428,10 +436,10 @@ with `owner` `"brief"` or `"report"` takes the same steps in the same order and 
 `PART_TOO_MANY_PICTURES`, `PART_PICTURE_SHAPE`, `PART_PICTURE_MEMBER`, `PART_LINE_TOO_LONG` and `PART_PAIR_TWICE`
 (each formatted with `owner`, and `m` or `pair` as above), and `PART_PICTURE_UNKNOWN` and `PART_PICTURE_FOREIGN`
 name the service's refusals. `picture_ids(members)` is the unique `picture` values of checked members in first-seen
-order. With `limits=False` the three limit steps are replaced by today's caps: a `QUESTION_MEMBER` for a `question`
-or `context` over `MAX_QUESTION_CHARS` (an option's cap is `MAX_LINE_CHARS`), and a picture's line over
+order. With `limits=False` the three limit steps are replaced by today's caps: a `QUESTION_MEMBER` for a `question`,
+`context` or one of the four card parts over `MAX_QUESTION_CHARS` (an option's cap is `MAX_LINE_CHARS`), and a picture's line over
 `MAX_LINE_CHARS`; the picture count cap stays. It returns a new `{"blocker": <bool>, "questions": [{"question",
-"blocks", "options", "recommended"}]}` with every text stripped, a question carrying `"context"` only when the round
+"blocks", "options", "recommended"}]}` with every text stripped, a question carrying `"context"` (and likewise `"what"`, `"why_you"`, `"steps"` and `"after"`, stripped) only when the round
 gave one, `"needs_words"` (the stripped option texts, in the given order) only when it gave one, `"owner_only"`
 (`true`) only when it gave it, `"consequential"` (`true`) only when it gave it, `"action"` (`action_card`) only when
 it gave one, `"look"` (`{"issue", "pr", "head", "approve"}`, `approve` stripped) only when it gave one, and
@@ -820,6 +828,10 @@ MAX_QUESTION_CHARS = 1000
 MAX_TITLE_CHARS = 60
 MAX_ASK_CHARS = 140
 MAX_CONTEXT_CHARS = 400
+MAX_WHAT_CHARS = 140
+MAX_WHY_YOU_CHARS = 200
+MAX_STEPS_CHARS = 400
+MAX_AFTER_CHARS = 200
 MAX_OPTION_CHARS = 80
 MAX_PICTURES = 8
 MAX_PICTURE_LINE_CHARS = 140
@@ -854,6 +866,19 @@ BALL_PAUSED = "paused"
 BALL_TEXT = {BALL_MANAGER: "manager working", BALL_OWNER: "waiting on you",
              BALL_NOBODY: "nothing running, may be stuck",
              BALL_WAITING: "waiting", BALL_PAUSED: "paused"}
+BALL_MOVING_TEXT = "moving on its own"
+
+
+def ball_words(ball: str, manager_working: bool, wait: str | None) -> str:
+    """The words of a sprint's ball (#1799). `BALL_TEXT[ball]` for every ball but the manager's. The manager's reads
+    "manager working" only when `manager_working` (one of the sprint's own manager sessions is listed working), else
+    the wait sentence when one is given, else `BALL_MOVING_TEXT`: a sprint moved by a release step or CI is not
+    a manager at work."""
+    if ball != BALL_MANAGER or manager_working:
+        return BALL_TEXT[ball]
+    return wait if wait else BALL_MOVING_TEXT
+
+
 NOW_STOPPING_TEXT = "finishing what is mid-merge, then stopping"
 NOW_PERMISSION_TEXT = "waiting for you to allow or refuse a command on its card"
 NOW_DEAF_TEXT = "the manager cannot hear the console: bring it back or drop the sprint"
@@ -962,6 +987,10 @@ TITLE_TOO_LONG = f"the brief's title is at most {MAX_TITLE_CHARS} characters"
 ASK_TOO_LONG = (f"question {{n}}'s ask is over {MAX_ASK_CHARS} characters: keep it to the question "
                 "the owner answers and move the rest into context")
 CONTEXT_TOO_LONG = f"question {{n}}'s context is over {MAX_CONTEXT_CHARS} characters"
+WHAT_TOO_LONG = f"question {{n}}'s what is over {MAX_WHAT_CHARS} characters"
+WHY_TOO_LONG = f"question {{n}}'s why you is over {MAX_WHY_YOU_CHARS} characters"
+STEPS_TOO_LONG = f"question {{n}}'s steps is over {MAX_STEPS_CHARS} characters"
+AFTER_TOO_LONG = f"question {{n}}'s after is over {MAX_AFTER_CHARS} characters"
 OPTION_TOO_LONG = f"question {{n}} has an option over {MAX_OPTION_CHARS} characters"
 QUESTION_MEMBER = "question {n} has no valid {member}"
 OPTION_COUNT = "question {n} needs two to four options"
@@ -1235,6 +1264,10 @@ class Question:
     action_used_at: str | None = None
     need: dict | None = None
     first_asked: str | None = None
+    what: str | None = None
+    why_you: str | None = None
+    steps: str | None = None
+    after: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1793,13 +1826,20 @@ LOOK_WORDS = re.compile(r"\bscreen ?shots?\b|\.png\b|(?:^|[/\\])screenshots(?:[/
                         re.IGNORECASE)
 
 
+# A question's four optional card parts (#1798), each `(one line, limit, refusal)`, in the order they are checked.
+CARD_PARTS = {"what": (True, MAX_WHAT_CHARS, WHAT_TOO_LONG),
+              "why_you": (True, MAX_WHY_YOU_CHARS, WHY_TOO_LONG),
+              "steps": (False, MAX_STEPS_CHARS, STEPS_TOO_LONG),
+              "after": (True, MAX_AFTER_CHARS, AFTER_TOO_LONG)}
+
+
 def _checked_question(n: int, question: object, limits: bool, files_withheld: bool) -> dict:
     if not isinstance(question, dict) or not set(question) <= {"question", "context", "blocks",
                                                                 "options", "recommended",
                                                                 "needs_words", "owner_only",
                                                                 "consequential", "pictures",
                                                                 "look", "replaces", "action",
-                                                                "need"}:
+                                                                "need", *CARD_PARTS}:
         raise Refused(QUESTION_SHAPE.format(n=n))
     text, blocks = question.get("question"), question.get("blocks")
     if not _text(text):
@@ -1818,6 +1858,16 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
             raise Refused(QUESTION_MEMBER.format(n=n, member="context"))
     if not _line(blocks):
         raise Refused(QUESTION_MEMBER.format(n=n, member="blocks"))
+    for member, (one_line, limit, too_long) in CARD_PARTS.items():
+        if member not in question:
+            continue
+        part = question[member]
+        if not _text(part) or (one_line and ("\n" in part or "\r" in part)):
+            raise Refused(QUESTION_MEMBER.format(n=n, member=member))
+        if limits and len(part.strip()) > limit:
+            raise Refused(too_long.format(n=n))
+        if not limits and len(part.strip()) > MAX_QUESTION_CHARS:
+            raise Refused(QUESTION_MEMBER.format(n=n, member=member))
     need = question.get("need")
     if "need" in question and not _need_mark(need):
         raise Refused(NEED_SHAPE.format(n=n))
@@ -1876,6 +1926,9 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
                "recommended": recommended.strip()}
     if "context" in question:
         checked["context"] = context.strip()
+    for member in CARD_PARTS:
+        if member in question:
+            checked[member] = question[member].strip()
     if "needs_words" in question:
         checked["needs_words"] = kept
     if "owner_only" in question:
@@ -2013,6 +2066,7 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
     `blocker` is the checked round's flag, which the card shows as "stops all work". It compares only
     the members a manager can change on a card: the round's `blocker`, the ask, context, blocks, options,
     recommendation, `needs_words` (as a set: the card only asks whether an option is in it), `need`,
+    the four card parts `what`, `why_you`, `steps` and `after`,
     `owner_only`, whether the card is consequential (the mark, or a look, an action or a before/after
     pair: the card shows the same either way), the `action`, the look's issue, pr, head and approve, and the
     pictures' picture, line and pair in order."""
@@ -2023,6 +2077,7 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
             and asked["recommended"] == old.recommended
             and set(asked.get("needs_words", ())) == set(old.needs_words)
             and asked.get("need") == old.need
+            and all(asked.get(part) == getattr(old, part) for part in CARD_PARTS)
             and asked.get("owner_only", False) == old.owner_only
             and (asked.get("consequential", False) or look is not None or asked.get("action") is not None
                  or is_look(p.get("pair") for p in asked.get("pictures", ())))
@@ -2901,6 +2956,8 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
                                consequential=row.get("consequential", False) is True,
                                action=QuestionAction(**row["action"]) if "action" in row else None,
                                need=row.get("need"),
+                               what=row.get("what"), why_you=row.get("why_you"),
+                               steps=row.get("steps"), after=row.get("after"),
                                first_asked=_first_asked(gone, row.get("replaces")),
                                pictures=tuple(QuestionPicture(p["picture"], p["line"],
                                                               p.get("pair"))

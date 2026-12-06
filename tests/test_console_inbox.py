@@ -133,7 +133,8 @@ def expected(issue, comment_id, reason, **fields):
             "comment_id": comment_id, "url": f"https://github.com/{SLUG}/issues/{issue}#issuecomment-{comment_id}",
             "reason": reason, "kind": reason, "question": OWNER_ACTION_SENTENCES.get(reason), "detail": "",
             "questions": [], "items": [], "answers": [], "paid": False, "confirm": "",
-            "answered": False, "blocking": [], "blocked_by": [], "blocked_elsewhere": [], **fields}
+            "answered": False, "blocking": [], "blocked_by": [], "blocked_elsewhere": [],
+            "holds_text": "holds back this task", **fields}
 
 
 MERGE = "a" * 40
@@ -179,7 +180,8 @@ class MarkerTableTest(unittest.TestCase):
                 {"question": QUESTIONS[1]["question"], "options": QUESTIONS[1]["options"], "chosen": None,
                  "recommended": None}]),
             expected(8, C2, "conflict", held_work=1, items=["Merge conflict in flake.lock"]),
-            expected(9, C3, "needs-label", held_work=1, items=["needs the agent:human-required label"]),
+            expected(9, C3, "needs-label", held_work=1, items=["needs the agent:human-required label"],
+                     holds_text="holds back this proposed change"),
         ]
         self.assertEqual(len(items), 3)
         for item, want in zip(items, table):
@@ -679,7 +681,8 @@ class HeldReviewTest(unittest.TestCase):
                 "detail": text,
                 "check_id": "", "reading": "", "questions": [], "items": [], "answers": ["passed", "note"],
                 "paid": False, "confirm": "", "answered": False, "held_work": held_work, "blocking": [],
-                "blocked_by": [], "blocked_elsewhere": [], "version": canonical.telemetry_digest({"issue": issue, "index": index, "kind": "human",
+                "blocked_by": [], "blocked_elsewhere": [], "holds_text": "holds back this task",
+                "version": canonical.telemetry_digest({"issue": issue, "index": index, "kind": "human",
                                                        "text": text}),
                 "criterion": index}
 
@@ -1114,7 +1117,7 @@ class WaitingCheckTest(unittest.TestCase):
             "url": f"https://github.com/{SLUG}/issues/7#issuecomment-10", "reason": "verify-wait",
             "kind": "waiting", "question": "Read the hourly rows.", "detail": "", "questions": [], "items": [],
             "answers": [], "paid": False, "confirm": "", "answered": False, "held_work": 1,
-            "blocking": [], "blocked_by": [], "blocked_elsewhere": [],
+            "blocking": [], "blocked_by": [], "blocked_elsewhere": [], "holds_text": "holds back this task",
             "wait": {"reason": "not_before", "until": "2026-11-18T10:00:00+00:00", "what": "Read the hourly rows."}})
 
     def test_a_live_command_with_no_text_waits_for_approval(self):
@@ -1249,6 +1252,35 @@ class WaitingCheckTest(unittest.TestCase):
                 with self.assertRaises(ForgeError) as raised:
                     read(page([node]), now=lambda: NOW)
                 self.assertEqual(raised.exception.code, "payload_invalid")
+
+
+class HoldsTextTest(unittest.TestCase):
+    """Every tracker item says by title what it holds back (#1799)."""
+
+    def blocked(self, number, state="OPEN", title=None):
+        return {"number": number, "state": state, "repository": {"nameWithOwner": SLUG},
+                **({"title": title} if title is not None else {})}
+
+    def test_an_item_says_what_it_holds_back_by_title(self):
+        node = {**issue_node(7, [comment_node(C1, decision_body())], blocking=3), "title": "Importer",
+                "blocking": {"totalCount": 3, "nodes": [self.blocked(8, title="Exporter"), self.blocked(9),
+                                                        self.blocked(10, "CLOSED", "Done already")]}}
+        (item,) = inbox.items_from_node(PROJECT, SLUG, node)
+        self.assertEqual(item["holds_text"], 'holds back "Importer" and "Exporter" and 1 other task')
+        pull = {**pr_node(12, [comment_node(C1, decision_body())]), "title": "Add the importer"}
+        (item,) = inbox.items_from_node(PROJECT, SLUG, pull)
+        self.assertEqual(item["holds_text"], 'holds back "Add the importer"')
+
+    def test_an_untitled_item_and_several_untitled_blocked_tasks_are_worded(self):
+        node = {**issue_node(7, [comment_node(C1, decision_body())], blocking=2), "title": " ",
+                "blocking": {"totalCount": 2, "nodes": [self.blocked(8), self.blocked(9)]}}
+        (item,) = inbox.items_from_node(PROJECT, SLUG, node)
+        self.assertEqual(item["holds_text"], 'holds back this task and 2 other tasks')
+        (item,) = inbox.items_from_node(PROJECT, SLUG, pr_node(12, [comment_node(C1, decision_body())]))
+        self.assertEqual(item["holds_text"], "holds back this proposed change")
+
+    def test_the_query_reads_a_pull_requests_title(self):
+        self.assertRegex(inbox.QUERY.split("... on PullRequest {")[1], r"\btitle\b")
 
 
 class ItemsFromNodeTest(unittest.TestCase):

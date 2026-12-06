@@ -38,7 +38,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 # a per-title check tells them apart (#1806).
 DESK_READINGS: dict[str, tuple[str, str, str]] = {
     "Add resumable uploads.": ("owner", "waits on you", "waiting for you: the manager failed to start"),
-    "Fix the settings page": ("lead", "waits on the lead", "merge refused: the checks failed on the pull request"),
+    "Fix the settings page": ("lead", "waits on the lead", "merge refused: the checks failed"),
     "Keep the importer fast": ("moving", "moving on its own", "Working on 1 issue."),
     "Retire the old exporter": ("moving", "moving on its own", "waiting its turn to merge, position 1"),
     "Try a new cache": ("moving", "may be stuck", "nothing is running"),
@@ -1135,8 +1135,8 @@ class ScreenshotsTest(unittest.TestCase):
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_seventy_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 70)
+    def test_the_set_is_seventy_one_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 71)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))

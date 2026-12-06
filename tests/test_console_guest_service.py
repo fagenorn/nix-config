@@ -576,8 +576,8 @@ class ScopedReadTest(GuestCase):
         after = svc.store_picture(sid, self.secret(sid), WIDE)
         question = {"question": "Does the settings page look right?",
                     "blocks": "the merge of the settings change",
-                    "options": ["Approve this head", "Ask for changes"],
-                    "recommended": "Approve this head", "pictures": [
+                    "options": ["Approve this version", "Ask for changes"],
+                    "recommended": "Approve this version", "pictures": [
                         {"picture": before, "line": "The settings page before", "pair": "before"},
                         {"picture": after, "line": "The settings page now", "pair": "after"}]}
         status, _, answer = support.post_page(svc.address, "/api/ask", JSON, json.dumps(
