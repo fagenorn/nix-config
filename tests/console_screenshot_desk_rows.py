@@ -56,19 +56,29 @@ _REFUSED = "merge refused: the checks failed on the pull request"
 _QUIET = 45 * MINUTE
 LONG_AGO = 10 * 3600.0  # past the digest's eight hours
 
-# Each running row's top and bottom in the page, how many folds are open and where the last owner card ends.
+# Each running row's top and bottom in the page, how many folds are open and where the last owner card ends. Each row also
+# reads its turn label: its text, its drawn lines (the distinct tops of a Range over the label) and its right edge against the row's.
 FIT_READING = """() => {
   const rect = (node) => {
     const r = node.getBoundingClientRect();
     const style = getComputedStyle(node);
     return { top: r.top, bottom: r.bottom, width: r.width, shown: style.display !== 'none' && style.visibility === 'visible' };
   };
+  const label = (row) => {
+    const node = row.querySelector('.sp-head .sprint-ball');
+    if (!node) return null;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const tops = new Set([...range.getClientRects()].filter((q) => q.width > 0).map((q) => Math.round(q.top)));
+    return { text: node.textContent, lines: tops.size, right: range.getBoundingClientRect().right,
+             row_right: row.getBoundingClientRect().right };
+  };
   const cards = [...document.querySelectorAll('#inbox article.card, #inbox li.row')].filter((n) => n.getClientRects().length > 0);
   return {
     scroll: window.scrollY,
     open_folds: document.querySelectorAll('li.sprint details[open]').length,
     owner_bottom: Math.max(0, ...cards.map((n) => n.getBoundingClientRect().bottom)),
-    rows: [...document.querySelectorAll('li.sprint')].map(rect),
+    rows: [...document.querySelectorAll('li.sprint')].map((row) => ({ ...rect(row), label: label(row) })),
   };
 }"""
 

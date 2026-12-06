@@ -264,7 +264,7 @@ summary { min-height: 24px; }
 .sprint .title-line { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
 .sprint-goal-full { color: var(--text); overflow-wrap: anywhere; }
 .sprint .age, .sprint .manager, .sprint .until, .sprint .status-age { color: var(--ov2); }
-.sp-head { cursor: pointer; flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) fit-content(40%); column-gap: 12px; row-gap: 2px; align-items: start; }
+.sp-head { cursor: pointer; flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) max-content; column-gap: 12px; row-gap: 2px; align-items: start; }
 .sp-status { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 0 8px; }
 .sp-prog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; font-size: .8125rem; color: var(--sub0); }
 .pips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; padding-top: 3px; }
@@ -275,7 +275,7 @@ summary { min-height: 24px; }
 .pip.pip-delivery { border: 1.5px solid var(--green); background: var(--green); box-shadow: inset 0 0 0 1.5px var(--base); }
 .pip.pip-queued { border: 1.5px solid var(--s2); }
 .pip.pip-held { background: linear-gradient(90deg, var(--yellow) 0 3.5px, transparent 3.5px 5.5px, var(--yellow) 5.5px 9px); border-radius: 1.5px; }
-.sprint-ball { font-weight: 600; }
+.sprint-ball { font-weight: 600; white-space: nowrap; }
 .sp-faults { grid-column: 2 / -1; margin: 0; color: var(--red); }
 .st-go { color: var(--green); }
 .st-wait { color: var(--yellow); }

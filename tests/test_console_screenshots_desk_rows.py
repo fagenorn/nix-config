@@ -13,8 +13,15 @@ SCREEN = 900
 
 
 class DeskRowsFitTest(unittest.TestCase):
+    readings: dict[int, dict] = {}  # per width, for this process only: the fixture and Chromium launch are shared by the tests
+
     def read(self, width: int) -> dict:
         """The seeded console's rows, folds and owner cards as Chromium lays them out at `width`, scroll 0."""
+        if width not in self.readings:
+            self.readings[width] = self.measure(width)
+        return self.readings[width]
+
+    def measure(self, width: int) -> dict:
         from playwright.sync_api import sync_playwright
 
         fixture = shots.build_fixture(own_tempdir(self) / f"fixture-{width}", DESK_ROWS_STATE, shot_clock.READING)
@@ -41,6 +48,14 @@ class DeskRowsFitTest(unittest.TestCase):
         self.assertGreaterEqual(len(whole_rows(wide["rows"], 0, SCREEN)), 4, wide["rows"])
         self.assertGreater(phone["owner_bottom"], 0, "the seeded failed start is an owner card above the rows")
         self.assertGreaterEqual(len(whole_rows(phone["rows"], phone["owner_bottom"], SCREEN)), 1, phone)
+
+    def test_the_paused_until_label_stays_on_one_line_inside_its_row_at_390(self) -> None:
+        chromium_or_skip(self)
+        labels = [row["label"] for row in self.read(390)["rows"] if row["label"] and row["label"]["text"].startswith("paused until")]
+        self.assertEqual(len(labels), 1, labels)
+        label = labels[0]
+        self.assertEqual(label["lines"], 1, label)
+        self.assertLessEqual(label["right"], label["row_right"], label)
 
     def test_a_row_that_is_not_drawn_never_counts_as_a_whole_row(self) -> None:
         hidden = {"top": 0, "bottom": 0, "width": 0, "shown": False}
