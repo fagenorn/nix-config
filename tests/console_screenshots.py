@@ -74,7 +74,7 @@ Contract:
   sprint, open, with its three options and the before and after pictures every look card carries (#1260); `look-moved` is that card after an approval found
   the pull request at another head, so its line says nothing was recorded and that the manager will send the new pictures, the options still there;
   `look-failed` is that card answered with the approval and its tracker post failed, so the card holds the headline, the reason and a Retry button and no options;
-  `look-words-refused` is `look-card` with Approve this head picked, `LOOK_WORDS` typed in the words box and the one send clicked
+  `look-words-refused` is `look-card` with Approve this version picked, `LOOK_WORDS` typed in the words box and the one send clicked
   (`LOOK_REFUSED_CARD`: the picked option, the words kept, the send enabled and the card's own refusal); on a console without the refusal
   the card sends, which is the before picture, and nothing is read; `accounts-panel` is the accounts panel opened over
   two signed-in profiles, `work-main` and `work-spare`, each with one capacity reading;
@@ -340,7 +340,7 @@ PAUSE_REASON, WAIT_REASON = "the lead freed its account for a release", "the dai
 HELD_STATUS = "the last slice waits on the lead's go to grant its deploy key"
 PROJECTS = ("owner/web", "owner/api", "owner/docs")
 TRACKER_URL = "https://github.com/owner/web/issues"
-LOOK_APPROVE = "Approve this head"
+LOOK_APPROVE = "Approve this version"
 LOOK_HEAD = "3f9c1d27a05be84c61d9f0273b8e5a14c7d0962e"
 LOOK_FOUND = "8e41b0a6d2c7f35918ae04b7c6d1259f3e0a7b84"
 TAILNET = "desk.invented-tailnet.ts.net"

@@ -50,7 +50,7 @@ class CardPartsShotTest(unittest.TestCase):
 
         (look,) = [c for c in cards.values() if c["look"] is not None]
         self.assertEqual(look["card_parts"][-1],
-                         {"part": "after", "text": "After you answer: The change merges once you approve this head"})
+                         {"part": "after", "text": "After you answer: The change merges once you approve this version"})
         self.assertEqual([p["pair"] for p in look["pictures"]], ["before", "after"])
 
 

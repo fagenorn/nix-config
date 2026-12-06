@@ -55,10 +55,10 @@ class CardPartsTest(unittest.TestCase):
         looked = entry_of(QUESTION, look=look)
         self.assertEqual(names(looked), ORDER)
         self.assertEqual(looked["card_parts"][2]["text"],
-                         "Your steps: Compare the before and after, then approve this head, "
+                         "Your steps: Compare the before and after, then approve this version, "
                          "approve with one fix, or ask for changes")
         self.assertEqual(looked["card_parts"][3]["text"],
-                         "After you answer: The change merges once you approve this head")
+                         "After you answer: The change merges once you approve this version")
         self.assertIs(looked["steps_missing"], False)
 
         action = entry_of(QUESTION, action=QuestionAction("just deploy", "sqlite"))

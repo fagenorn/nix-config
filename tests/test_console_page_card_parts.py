@@ -23,8 +23,8 @@ BARE = [
 LOOK_PARTS = [
     {"part": "what", "text": "What this is: A change that has to be looked at before it merges"},
     {"part": "why", "text": "Why you: Only you can judge how it looks"},
-    {"part": "steps", "text": "Your steps: Compare the before and after, then approve this head, approve with one fix, or ask for changes"},
-    {"part": "after", "text": "After you answer: The change merges once you approve this head"},
+    {"part": "steps", "text": "Your steps: Compare the before and after, then approve this version, approve with one fix, or ask for changes"},
+    {"part": "after", "text": "After you answer: The change merges once you approve this version"},
 ]
 BRIEF_PARTS = [
     {"part": "what", "text": "What this is: The plan for the importer"},

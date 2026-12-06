@@ -10,7 +10,7 @@ entry carries `card_parts`, a list of `{"part", "text"}` in the fixed order `PAR
 out:
 
 - a brief gets all four;
-- a look card gets what, why you, steps and after (the change merges once the owner approves this head);
+- a look card gets what, why you, steps and after (the change merges once the owner approves this version);
 - an action card gets its after (only the approve option with no words runs the one command);
 - an `owner_only` question gets its why;
 - any other question gets its after only (the answer goes to the sprint's manager);
@@ -42,8 +42,8 @@ BRIEF = {
 LOOK = {
     "what": "A change that has to be looked at before it merges",
     "why": "Only you can judge how it looks",
-    "steps": "Compare the before and after, then approve this head, approve with one fix, or ask for changes",
-    "after": "The change merges once you approve this head",
+    "steps": "Compare the before and after, then approve this version, approve with one fix, or ask for changes",
+    "after": "The change merges once you approve this version",
 }
 ACTION_AFTER = "Only the approve option with no words beside it lets the manager run the one command, once; any other answer does not"
 OWNER_ONLY_WHY = "The manager marked this for you alone"

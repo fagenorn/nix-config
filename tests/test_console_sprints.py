@@ -3379,13 +3379,13 @@ class NoticeParseTest(unittest.TestCase):
                     sprints.parse_withdraw_notice_request(bad)
 
 
-LOOK = {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this head"}
+LOOK = {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this version"}
 PAIR = [{"picture": "1" * 64, "line": "before", "pair": "before"},
         {"picture": "2" * 64, "line": "after", "pair": "after"}]
 LOOK_QUESTION = {"question": "Does the settings page look right?",
                  "blocks": "the settings slice",
-                 "options": ["Approve this head", "Ask for changes"],
-                 "recommended": "Approve this head", "look": LOOK, "pictures": PAIR}
+                 "options": ["Approve this version", "Ask for changes"],
+                 "recommended": "Approve this version", "look": LOOK, "pictures": PAIR}
 LOOKED = {"issue": 7, "pr": 12, "head": "a" * 40, "repo": "owner/p00"}
 
 
@@ -3396,8 +3396,8 @@ def row(seq, kind, payload):
 
 def look_answer(seq, **changes):
     payload = {"goal": "one", "round": 5, "index": 0, "question": LOOK_QUESTION["question"],
-               "answer": "Approve this head", "chosen": "Approve this head",
-               "recommended": "Approve this head", "differs": False, "look": LOOKED}
+               "answer": "Approve this version", "chosen": "Approve this version",
+               "recommended": "Approve this version", "differs": False, "look": LOOKED}
     payload.update(changes)
     return row(seq, event_log.QUESTION_ANSWERED,
                {key: value for key, value in payload.items() if value is not ...})
@@ -3425,7 +3425,7 @@ class LookCardTest(unittest.TestCase):
         return question
 
     def test_a_look_member_is_checked_and_kept(self):
-        padded = dict(LOOK_QUESTION, look=dict(LOOK, approve=" Approve this head "))
+        padded = dict(LOOK_QUESTION, look=dict(LOOK, approve=" Approve this version "))
         for limits in (True, False):
             with self.subTest(limits=limits):
                 result = sprints.checked_round({"questions": [padded]}, limits=limits)
@@ -3445,7 +3445,7 @@ class LookCardTest(unittest.TestCase):
         self.assertEqual(str(caught.exception), sprints.LOOK_APPROVE.format(n=1))
 
     def test_a_look_card_whose_approving_option_needs_words_is_refused(self):
-        for needs in (["Approve this head"], [" Approve this head ", "Ask for changes"]):
+        for needs in (["Approve this version"], [" Approve this version ", "Ask for changes"]):
             with self.subTest(needs=needs), self.assertRaises(sprints.Refused) as caught:
                 sprints.checked_round({"questions": [dict(LOOK_QUESTION, needs_words=needs)]})
             self.assertEqual(str(caught.exception), sprints.LOOK_APPROVE_WORDS.format(n=1))
@@ -3516,7 +3516,7 @@ class LookCardTest(unittest.TestCase):
 
     def test_a_folded_question_keeps_its_look(self):
         self.assertEqual(self.look_question(self.state()).look,
-                         sprints.QuestionLook(7, 12, "a" * 40, "Approve this head"))
+                         sprints.QuestionLook(7, 12, "a" * 40, "Approve this version"))
 
     def test_an_approving_answer_is_held_until_the_look_is_posted(self):
         state = self.state(look_answer(6))
