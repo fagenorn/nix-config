@@ -17,10 +17,12 @@ worktree's git, and returns one of three results, each a dict with a `verdict`:
   - a start or an end that names no commit: it resolves only when it is a string of 40 lowercase hex digits that
     `git rev-parse --verify --quiet <value>^{commit}` prints back (a short sha or an invented tail never resolves); the
     value is shown cut to its first 80 characters, or as `a blank value` when it is not a non-blank string;
-  - a resolved start that is neither `began_from`, the head the fix began from, nor a commit between it and the end
-    (one `began_from` is an ancestor of and, when the end resolved, an ancestor of the end): a fix a continue
-    re-entered begins on the commits its earlier attempt made (issue 2313), and the range still starts at
-    `began_from`, so it covers every attempt's commits;
+  - a resolved start that is neither `began_from`, the head the fix began from, nor a commit strictly between it and
+    the end (one `began_from` is an ancestor of and, when the end resolved, a proper ancestor of the end): a fix a
+    continue re-entered begins on the commits its earlier attempt made (issue 2313), and the range still starts at
+    `began_from`, so it covers every attempt's commits. A start equal to the end that is not `began_from` stays refused
+    (a first attempt that committed and reported its own commit as its start), though a continued attempt that
+    committed nothing is refused with it, the judge being unable to tell the two apart;
   - a resolved end that is not `refs/heads/<branch>`, the branch's live head (so a same-commit range on a branch that
     moved is refused too), unless the live head follows the end on the branch's first-parent line through merge commits
     alone (the fail proof's sync merges the integration branch in after the fix; such a range is filled or empty over
@@ -137,7 +139,7 @@ def judge(worktree: str, branch: str, began_from: object, start_head: object, co
     named: list[dict] = []
     if start is None:
         named.append({"finding": START, "restates": f"a revision that names no commit ({_shown(start_head)})"})
-    elif start != began and (not _descends(worktree, began, start)
+    elif start != began and (start == end or not _descends(worktree, began, start)
                              or (end is not None and not _descends(worktree, start, end))):
         named.append({"finding": START, "restates": f"a commit the fix did not begin from ({start}; "
                                                     f"it began from {began})"})

@@ -104,6 +104,16 @@ class JudgeTest(BriefWorld):
         self.assertEqual(result["named"], [{"finding": START, "restates":
                                             f"a commit the fix did not begin from ({side}; it began from {began})"}])
 
+    def test_a_start_equal_to_the_end_that_is_not_the_head_the_fix_began_from_is_unfillable(self):
+        began = self.reviewed
+        first = self.commit("b.txt")
+
+        result = self.judge(first, first)
+
+        self.assertEqual(result["verdict"], "unfillable")
+        self.assertEqual(result["named"], [{"finding": START, "restates":
+                                            f"a commit the fix did not begin from ({first}; it began from {began})"}])
+
     def test_a_fix_that_began_ahead_of_origin_is_filled_over_its_own_commits_or_empty_when_it_committed_nothing(self):
         timings = self.commit("timings.txt")  # the review group's checks commit after the publish push
         self.assertNotEqual(timings, self.world.git(self.root, "rev-parse", f"origin/{BRANCH}").strip())
@@ -264,7 +274,13 @@ class ContinuedFixTest(BriefWorld):
                                    + walk.reported("escalated", "findings", full_findings())),
                      "full": outline.to_the_review(dict(outline.BUILT, sensitive=True)) + outline.group(
                          ("full-review", full_findings()), ("full-independent", outline.INDEPENDENT))}
-        return load(PROCEDURES, procedure), inputs, parts[route]
+        return load(PROCEDURES, procedure), inputs, [self.preflighted(event) for event in parts[route]]
+
+    def preflighted(self, event: dict) -> dict:
+        """The preflight's outcome event naming this test's checkout and branch, any other event as it is."""
+        if event["type"] != "outcome" or event["step"] != "preflight":
+            return event
+        return {**event, "result": {**event["result"], "worktree_path": str(self.root), "branch": BRANCH}}
 
     def fix_and_judge(self, route: str, events: list[dict], reply: dict, *, procedure: dict, inputs: dict):
         """A fix's reply, its repush and reprove, then the brief the replay asks for run through the real judge."""
@@ -275,8 +291,8 @@ class ContinuedFixTest(BriefWorld):
         self.assertIsInstance(action, engine_core.RunCommand)
         self.assertEqual(action.step, f"{route}-brief")
         args = dict(action.args)
-        result = judge(str(self.root), BRANCH, args[f"{route}-mark.began_from"], args[f"{route}-fix.start_head"],
-                       args[f"{route}-fix.commit"], args[f"{route}-fix.notes"])
+        result = judge(args["preflight.worktree_path"], args["preflight.branch"], args[f"{route}-mark.began_from"],
+                       args[f"{route}-fix.start_head"], args[f"{route}-fix.commit"], args[f"{route}-fix.notes"])
         events += walk.reported(f"{route}-brief", result["verdict"], result)
         return args, result
 
