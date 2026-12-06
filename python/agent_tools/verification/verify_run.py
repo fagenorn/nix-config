@@ -74,7 +74,13 @@ as failed or ran out of time, whatever `on_fail` and `on_expire` say: it is post
 held issue at a time, covers every such check with its output or its numbers and is settled only once every check
 it covers is accounted (`verify_owner.settle_reason`). The runner never edits a card: a card that must show more
 becomes the next round and the old one ends `revised`, and a live unticked legacy decision of a carded check ends
-`carded`. A check whose latest result is `fail` or `expired` gets no new approval round (`pending on_card`). A pass records that a host looked at the issue in a `verify-seen` report
+`carded`. A check whose latest result is `fail` or `expired` gets no new approval round (`pending on_card`). Run
+again (the card's `Run it again` box, alone) is honoured by `verify_card_flow.answer_card` right after the retirement
+step: each carded check gets one `rerun` result naming the card (`owner=<card id>`) under its lease, after its live
+`verify-due` is ended `rerun`, so the expiry window restarts; the check then runs again in the same pass, a failure
+right after it counts at once, and an ask or act prompt is posted afresh. The card ends `answered` only once every
+check it covers has its result, so a check whose lease was lost is finished by a later pass; with `Accept as it is`
+also ticked nothing is recorded (`pending owner_ambiguous`). A pass records that a host looked at the issue in a `verify-seen` report
 marker, which is what stale-check reads, and sweeps the prompts the freshly read held block no
 longer needs, keeping the `owner-action` label on the issue exactly while one `owner-action` marker
 stands. Every writing pass also keeps `owner-answered` in step with the live decision prompts
@@ -438,6 +444,7 @@ class _Pass:
         self.states = [None] * len(checks)
         if not self.report:
             self.retire()
+            verify_card_flow.answer_card(self)
         for index, check in enumerate(checks):
             self.check(index, check)
         if not self.report:
@@ -636,7 +643,7 @@ class _Pass:
             return self.line(index, ac, state, "unchanged")
         if state != "fail":
             self.clear_fail_runs(ac, key)
-        if state == "fail" and not approved:
+        if state == "fail" and not approved and prev != "rerun":  # a person asked for the run again: it counts at once
             seen = self.fail_runs(key) + 1
             if seen < verify_issues.FAIL_RUNS:
                 if waiting is None:
@@ -798,11 +805,18 @@ class _Pass:
 
     # --- owner prompts (issue 631) ---------------------------------------------
 
+    def rerun_at(self, index: int) -> int:
+        """The comment id of the newest live `rerun` result of the check in this block, else 0."""
+        return max((m.comment_id for m in self.markers if m.kind == verify_issues.RESULT
+                    and m.fields.get("block") == self.block_key and m.fields.get("check") == str(index)
+                    and m.fields.get("state") == "rerun" and forge_markers.is_live(m, self.markers)), default=0)
+
     def prompt(self, reason: str, index: int, fields: Mapping[str, str], sentence: str, extra: str,
-               match_keys: Sequence[str] = (), *, identity: Sequence[str] | None = None) -> bool:
+               match_keys: Sequence[str] = (), *, identity: Sequence[str] | None = None, after: int = 0) -> bool:
         """Post one prompt unless one of its identity was ever posted, ended ones included.
 
         The identity is `reason`, `block` and `check` plus `match_keys`, or exactly the keys of `identity` when given.
+        Only a prompt with a comment id greater than `after` counts: run again asks a check afresh.
 
         The prompt is posted first and the comments re-read after; the smallest comment of the
         identity wins and a loser deletes its own, so racing runners and a pass holding an old
@@ -813,7 +827,7 @@ class _Pass:
         body = forge_markers.render(verify_owner.KIND, all_fields, sentence, extra)
         own = forge_markers.post(self.slug, self.number, body)
         reread = forge_markers.list_markers(self.slug, self.number, TRUSTED)
-        first = min([m.comment_id for m in verify_owner.same_identity(reread, match)] + [own])
+        first = min([m.comment_id for m in verify_owner.same_identity(reread, match) if m.comment_id > after] + [own])
         if first != own:
             forge_markers.delete(self.slug, own)
             return False
@@ -884,16 +898,19 @@ class _Pass:
         """Ask the owner once, with `text` and the fired trigger above the boxes, then wait.
 
         An unanswered ask lapses like an approval (`expire_waiting`) and `answer` settles it."""
-        asked = verify_owner.prompts(self.markers, verify_owner.ASK, self.block_key, index)
+        start = self.rerun_at(index)  # run again asks afresh: only the prompts after its result count
+        asked = [p for p in verify_owner.prompts(self.markers, verify_owner.ASK, self.block_key, index)
+                 if p.comment_id > start]
         if asked:
-            waiting = verify_owner.live_prompts(self.markers, (verify_owner.ASK,), self.block_key, index)
+            waiting = [p for p in verify_owner.live_prompts(self.markers, (verify_owner.ASK,), self.block_key, index)
+                       if p.comment_id > start]
             if self.expire_waiting(index, check, ac, key, previous, waiting):
                 return
             return self.line(index, ac, "pending", "owner_waiting")
         trigger = f"Trigger fired: {verify_owner.trigger_words(check['when'])}."
         won = self.prompt(verify_owner.ASK, index, {"host": self.host}, verify_owner.ask_sentence(ac),
                           f"{text}\n\n{trigger}\n\n{verify_owner.box(verify_owner.ACCEPT)}\n"
-                          f"{verify_owner.box(verify_owner.REJECT)}")
+                          f"{verify_owner.box(verify_owner.REJECT)}", after=start)
         self.line(index, ac, "pending", "owner_asked" if won else "owner_waiting")
 
     def ask_command(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
@@ -914,10 +931,13 @@ class _Pass:
             prev: str | None, due: verify_facts.Due) -> None:
         """A due act check: ask the owner once to act, and only on a later pass run its `then`."""
         run = check["run"]
-        if not verify_owner.prompts(self.markers, verify_owner.ACT, self.block_key, index):
+        start = self.rerun_at(index)  # run again asks afresh: only the prompts after its result count
+        if not [p for p in verify_owner.prompts(self.markers, verify_owner.ACT, self.block_key, index)
+                if p.comment_id > start]:
             won = self.prompt(verify_owner.ACT, index, {"host": self.host},
                               f"{ac} needs the owner to act on {self.host}; the runner then checks it.",
-                              f"{verify_card.fence(run['act'])}\n\nThen: {self.command_text(run['then'])}")
+                              f"{verify_card.fence(run['act'])}\n\nThen: {self.command_text(run['then'])}",
+                              after=start)
             return self.line(index, ac, "pending", "owner_asked" if won else "owner_waiting")
         then_check = {**check, "kind": "evidence", "run": run["then"]}
         gate = verify_exec.gate(then_check, self.project.bindings["workflow"]["verification"])

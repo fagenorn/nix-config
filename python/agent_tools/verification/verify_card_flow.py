@@ -41,6 +41,64 @@ def accounted(markers: Sequence[Marker], block_key: str, card: Marker, index: in
     return named or latest is None or latest.fields.get("state") not in verify_card.OPEN_STATES
 
 
+def candidates(markers: Sequence[Marker], block_key: str) -> list[Marker]:
+    """The cards of the block whose answer is still honoured: the live ones and those ended `revised`, which the
+    owner may have answered just before the next round replaced them, ascending id."""
+    markers = list(markers)
+    revised = {int(m.fields["of"]) for m in markers if m.kind == forge_markers.END_KIND
+               and m.fields.get("reason") == "revised" and m.fields.get("of", "").isdigit()}
+    return [card for card in verify_owner.same_identity(markers, {"reason": verify_owner.FAILURE, "block": block_key})
+            if forge_markers.is_live(card, markers) or card.comment_id in revised]
+
+
+def answer_card(run) -> None:
+    """Honour the answer ticked on a card of the block, once per carded check; no report line of its own for a
+    check it recorded (the check loop writes that line)."""
+    checks = run.block["checks"]
+    for card in candidates(run.markers, run.block_key):
+        covered = verify_owner.card_checks(card)
+        if not covered or covered[0] >= len(checks):
+            continue
+        rerun = verify_card.ticked(card.body, verify_owner.RERUN)
+        if rerun and verify_card.ticked(card.body, verify_owner.ACCEPT_AS_IS):
+            run.line(covered[0], checks[covered[0]]["ac"], "pending", "owner_ambiguous")
+        elif rerun:
+            settle_card(run, card, "rerun")
+
+
+def settle_card(run, card: Marker, state: str, words: str = "") -> bool:
+    """Record `state` for each check of `card` not yet accounted, under the check's lease; True when every check
+    of the card is accounted afterwards. It never ends the card: the pass's sweep ends it once all are accounted,
+    and a check whose lease was lost is finished by a later pass. `words` is the owner's reason an accepted result
+    carries."""
+    key, checks = run.block_key, run.block["checks"]
+    recorded = False
+    for index in verify_owner.card_checks(card):
+        if index >= len(checks) or accounted(run.markers, key, card, index):
+            continue
+        ac, match = checks[index]["ac"], {"block": key, "check": str(index)}
+        previous = verify_issues.latest_result(run.markers, key, index)
+        lease = run.take_lease(ac, match)
+        if lease is None:
+            run.line(index, ac, "pending", "lost_contest")
+            continue
+        try:
+            if not run.unchanged_since(index, previous):
+                run.line(index, ac, "pending", "lost_contest")
+                continue
+            if state == "rerun":  # the expiry window restarts: its due marker goes before the result lands
+                for due in forge_markers.contest(run.markers, verify_issues.DUE, match):
+                    forge_markers.end(run.slug, run.number, due.comment_id, "rerun")
+            run.record(index, ac, state, None, {}, "", "", owner=str(card.comment_id))
+            recorded = True
+        finally:
+            forge_markers.delete(run.slug, lease)
+    if recorded:
+        run.markers = verify_issues.visible(
+            forge_markers.list_markers(run.slug, run.number, verify_issues.TRUSTED), run.block_id)
+    return all(accounted(run.markers, key, card, i) for i in verify_owner.card_checks(card) if i < len(checks))
+
+
 def _round(card: Marker) -> int:
     """The round of a failure card; a card with no readable round is the oldest."""
     value = card.fields.get("round", "")
