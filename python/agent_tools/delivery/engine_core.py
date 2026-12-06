@@ -6,39 +6,34 @@ core reads and writes nothing: the shell performs every side effect.
 
 Inputs
     procedure  the parsed procedure document (never mutated).
-    inputs     the run inputs, one value per name the procedure declares; a
-               `run.<n>` path reads `inputs[n]` (never mutated).
-    events     the ledger so far, oldest first, each a dict of one of three types
-               (`EVENT_TYPES`):
+    inputs     the run inputs, one value per name the procedure declares; a `run.<n>` path reads `inputs[n]`
+               (never mutated).
+    events     the ledger so far, oldest first, each a dict of one of three types (`EVENT_TYPES`):
                  {"type": "entered", "step": <id>}
                      the shell began the pending step.
                  {"type": "outcome", "step": <id>, "outcome": <name>,
                   "result": {...}, "head": <str>}
-                     the pending step finished; `result` (default `{}`) is the
-                     step's reply members or command result. An `<X>.<m>` path
-                     reads member `m` of the latest `outcome` result of step X.
-                     The optional `head` is the repository head the result was
-                     produced at; `reentry` compares it with the current one.
+                     the pending step finished; `result` (default `{}`) is the step's reply members or command
+                     result. An `<X>.<m>` path reads member `m` of the latest `outcome` result of step X. The
+                     optional `head` is the repository head the result was produced at; `reentry` compares it
+                     with the current one.
                  {"type": "continued", "step": <id>, "visit": <int> | None}
                      the run was continued at step X (see Continuing).
                  {"type": "reentered", "step": <id>, "visits": {<step>: <int>}}
                      the run's procedure was replaced by one the earlier events no longer replay through; the
                      walk starts again at step X (see Re-entry).
-               A `decide` step publishes `{"verdict": <outcome>}` as its result
-               each time it grades, so `<decide step>.verdict` is readable.
-               Shell outcomes such as `no-reply`, `out-of-bounds` and `refused`
-               are ordinary outcomes: they are followed through the step's `on`.
+               A `decide` step publishes `{"verdict": <outcome>}` as its result each time it grades, so
+               `<decide step>.verdict` is readable. Shell outcomes such as `no-reply`, `out-of-bounds` and
+               `refused` are ordinary outcomes: they are followed through the step's `on`.
 
 Actions (`Action`)
     RunCommand    run a `command` step (`visit` is the 1-based entry count); `model` names its `in` paths read from an
                   `agent` step, the model text a command line must not carry (issue 2165).
     StartSession  start an `agent` step's session.
-    RunGroup      run a `group` step's members beside each other: `members` are
-                  the `RunCommand`/`StartSession` of every member with no
-                  outcome yet this visit, in the group's `members` order.
-    RunCall       run a `call` step's child procedure: `procedure`, `items`
-                  (the resolved `each` list as a tuple, `None` for a call
-                  without `each`), `parallel` (default 1) and `args`.
+    RunGroup      run a `group` step's members beside each other: `members` are the `RunCommand`/`StartSession` of
+                  every member with no outcome yet this visit, in the group's `members` order.
+    RunCall       run a `call` step's child procedure: `procedure`, `items` (the resolved `each` list as a tuple,
+                  `None` for a call without `each`), `parallel` (default 1) and `args`.
     Stop          the run stopped at a named stop with its `need` and `reenter`.
     Done          the run finished.
     Every action that runs a step carries `args`: one `(path, value)` pair per entry of the step's
@@ -98,8 +93,8 @@ Re-entry
     again from the re-entry, as after a continue that rewinds to the first arrival. The walk then starts at the event's
     step, which must be a step of the procedure. A mutating `command` step or a `call` step the walk starts at (or
     reaches through `decide` steps) owes its check, as after a rewind (`recheck`), and so does each mutating `command`
-    member of a group it opens. Past that start, a non-mutating `command` step reads `""` for an `in` path of a mark
-    (a `branch-head` command step) with no result, one a newer copy added before the step re-entered at; no other read.
+    member of a group it opens. Past that start, a non-mutating `command` step reads `""` for the `began_from` of a
+    mark (a `branch-head` step) with no result, and a `rereview-brief` step for a `head` its result lacks; no other.
 
 Calls
     A call's items are the list `each` reads: every item is a string or a non-boolean integer (a child run input),
@@ -116,7 +111,7 @@ group itself, then a waiting member), or a second `entered` for the same visit; 
 pending one, or before its `entered`; an `outcome` naming a pending group; any event once the run ended in a stop or
 `done`; an `outcome` reporting `exhausted`; any outcome (reported, graded or `exhausted`) the step's `on` does not map;
 a member outcome that is not a string; a `result` that is not a dict; an `in` path with no value when the walk reaches
-the step (a decide's read of a group member's result and a command's read of a mark a re-entry skipped excepted); entry
+the step (a decide's read of a group member's result and the two command reads named above excepted); entry
 `max_visits + 2` of a step (a loop through `exhausted`); an `each` that is not a list or holds an item that is not a
 string or an integer; a call outcome that disagrees with its ends or a call result without one entry per item; a group
 member that is a `call` step; a `continued` after `done`, naming no step of the procedure or no step at all, naming an
@@ -252,9 +247,14 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
         return target
 
     def args_of(step: Mapping) -> tuple[tuple[str, object], ...]:
-        blank = reentered and step["kind"] == "command" and step.get("mutates") is not True
-        return tuple((path, "" if blank and path.partition(".")[0] in marks - results.keys() else value(path))
-                     for path in step.get("in", []))
+        quiet = step["kind"] == "command" and step.get("mutates") is not True
+
+        def read(path: str) -> object:
+            source, _, member = path.partition(".")
+            skipped = reentered and member == "began_from" and source in marks - results.keys()
+            gap = member == "head" and step.get("subcommand") == "rereview-brief" and member not in results.get(source, {})
+            return "" if quiet and (skipped or gap) else value(path)
+        return tuple((path, read(path)) for path in step.get("in", []))
 
     def grade_decide(step: Mapping) -> tuple[str, tuple[dict, ...], tuple[dict, ...]]:
         grader = engine_graders.GRADERS[step["grader"]]

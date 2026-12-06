@@ -224,11 +224,11 @@ or `..` segment). A missing or malformed file declares no lane paths, so every i
 branch (`rereview_brief.branch_head`), read before a fix starts. A worktree that is not a repository, or a branch it
 does not hold, is `error` `git_failed`.
 
-`rereview-brief --worktree-path <p> --branch <b> --began-from <h> --start-head <s> --commit <c> --notes <text>` (all
-six required) prints the verdict of `rereview_brief.judge` on a fix's reported start head, commit and notes against the
-head it began from: `filled`, `empty` or `unfillable`, whose result shapes and causes are that module's contract. A
-blank `--began-from` (no head was recorded) is filled from `--start-head`, or is `unfillable` naming the missing head
-when `--start-head` names no commit. A worktree that is not a repository, a branch it does not hold, or a non-blank
+`rereview-brief --worktree-path <p> --branch <b> --began-from <h> --start-head <s> --commit <c> --notes <text>
+[--head <r>]` (the first six required) prints the verdict of `rereview_brief.judge` on a fix's reported start head,
+commit and notes against the head it began from: `filled`, `empty` or `unfillable`, whose result shapes and causes are
+that module's contract. A blank `--began-from` (no head was recorded) is filled from `--start-head`, else from `--head`
+(the head the review's checks ran on), or is `unfillable` naming the missing head when neither names a commit. A worktree that is not a repository, a branch it does not hold, or a non-blank
 `--began-from` that names no commit is `error` `git_failed`. It only reads git.
 """
 
@@ -675,7 +675,7 @@ def lane(args: argparse.Namespace) -> dict:
 def rereview_brief_check(args: argparse.Namespace) -> dict:
     try:
         return rereview_brief.judge(args.worktree_path, args.branch, args.began_from, args.start_head, args.commit,
-                                    args.notes)
+                                    args.notes, args.head)
     except rereview_brief.Unreadable as error:
         raise Failure("git_failed", str(error)) from None
 
@@ -1486,6 +1486,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = commands.add_parser("rereview-brief")
     for option in ("--worktree-path", "--branch", "--began-from", "--start-head", "--commit", "--notes"):
         sub.add_argument(option, required=True)
+    sub.add_argument("--head", default="")
     sub = commands.add_parser("branch-head")
     for option in ("--worktree-path", "--branch"):
         sub.add_argument(option, required=True)

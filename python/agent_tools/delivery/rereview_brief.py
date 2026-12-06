@@ -4,12 +4,14 @@
 a fix starts: the fix's true starting point, which can be ahead of `origin/<branch>` (the review group's checks can
 commit after the publish push). A worktree that is not a repository, or a branch with no such ref, raises `Unreadable`.
 
-`judge(worktree, branch, began_from, start_head, commit, notes)` reads the three values a fix reported (the head it began
-from, the commit it ended at and its notes) against the head the engine recorded before the fix (`began_from`) and the
-worktree's git, and returns one of three results, each a dict with a `verdict`. A `began_from` that is not a string or is
-blank means no head was recorded (its route's mark step did not run before the fix): the range then starts at the start
-head the fix reported, and the `diff` and `detail` of a `filled` or `empty` result begin with `UNMARKED_RANGE`, which
-says that the range leaves out any commit an earlier attempt made before that start head.
+`judge(worktree, branch, began_from, start_head, commit, notes, reviewed_head="")` reads the three values a fix reported
+(the head it began from, the commit it ended at and its notes) against the head the engine recorded before the fix
+(`began_from`) and the worktree's git, and returns one of three results, each a dict with a `verdict`. A `began_from`
+that is not a string or is blank means no head was recorded (its route's mark step did not run before the fix): the
+range then starts at the start head the fix reported, and the `diff` and `detail` of a `filled` or `empty` result begin
+with `UNMARKED_RANGE`, which says that the range leaves out any commit an earlier attempt made before that start head.
+When that start head names no commit, the range starts at `reviewed_head` (the head the review's checks ran on) when it
+names one, and the `diff` and `detail` begin with `REVIEWED_RANGE` instead; the start comparison is then skipped.
 
 - `filled`: `{verdict, diff: "git diff <S>..<C>", start_head: S, commit: C, detail}`, S and C being the full shas as
   resolved, S different from C.
@@ -17,7 +19,7 @@ says that the range leaves out any commit an earlier attempt made before that st
   branch's live head", start_head: C, commit: C, detail}`: the deliberate empty fix, S equal to C.
 - `unfillable`: `{verdict, named: [{finding, restates}, ...], detail}` with `detail` "The re-review brief cannot be
   filled: " then each `<finding>: <restates>` joined by "; ". The causes, named in the order mark or start, end, notes:
-  - no recorded `began_from` and a start that names no commit: the missing head is named (`MARK`, restating
+  - no recorded `began_from`, a start that names no commit and no `reviewed_head` that names one: the missing head is named (`MARK`, restating
     `UNMARKED`) in place of a start entry, and the end's comparison with `began_from` is skipped;
   - a start or an end that names no commit: it resolves only when it is a string of 40 lowercase hex digits that
     `git rev-parse --verify --quiet <value>^{commit}` prints back (a short sha or an invented tail never resolves); the
@@ -52,10 +54,12 @@ START = "the diff range's start"
 END = "the diff range's end"
 NOTES = "the implementer notes"
 PLACEHOLDER_TEXT = "blank or placeholder text"
-UNMARKED = ("no recorded head (the route's mark step did not run before this fix, and the fix reported no start head "
-            "that names a commit)")
+UNMARKED = ("no recorded head (the route's mark step did not run before this fix, and neither the fix's start head "
+            "nor the head the review's checks ran on names a commit)")
 UNMARKED_RANGE = ("No head was recorded before the fix (its route's mark step did not run), so the range starts at the "
                   "start head the fix reported and leaves out any commit an earlier attempt made before it. ")
+REVIEWED_RANGE = ("No head was recorded before the fix (its route's mark step did not run) and the fix reported no "
+                  "start head that names a commit, so the range starts at the head the review's checks ran on. ")
 
 GIT_SECONDS = 60
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -135,13 +139,19 @@ def _merged_after(worktree: str, end: str, live: str) -> bool:
     return bool(rows) and all(len(row) >= 3 for row in rows) and rows[-1][1] == end
 
 
-def judge(worktree: str, branch: str, began_from: object, start_head: object, commit: object, notes: object) -> dict:
+def judge(worktree: str, branch: str, began_from: object, start_head: object, commit: object, notes: object,
+          reviewed_head: object = "") -> dict:
     """The verdict on a brief of `start_head`, `commit` and `notes` for `branch` in `worktree`, the fix having begun
-    from `began_from`."""
+    from `began_from` (`reviewed_head`, the head the review's checks ran on, stands in for a start that names no commit
+    when `began_from` is blank)."""
     live = _live(worktree, branch)
     unmarked = not isinstance(began_from, str) or not began_from.strip()
     start = _resolve(worktree, start_head)
     began = start if unmarked else _resolve(worktree, began_from)
+    reviewed = unmarked and began is None
+    if reviewed:
+        began = _resolve(worktree, reviewed_head)
+        reviewed = began is not None
     if began is None and not unmarked:
         raise Unreadable(f"the head the fix began from ({_shown(began_from)}) names no commit in {worktree!r}")
 
@@ -149,6 +159,8 @@ def judge(worktree: str, branch: str, began_from: object, start_head: object, co
     named: list[dict] = []
     if began is None:
         named.append({"finding": MARK, "restates": UNMARKED})
+    elif reviewed:
+        pass  # the range starts at the reviewed head: the fix reported no start that names a commit
     elif start is None:
         named.append({"finding": START, "restates": f"a revision that names no commit ({_shown(start_head)})"})
     elif start != began and (not _descends(worktree, began, start)
@@ -169,7 +181,7 @@ def judge(worktree: str, branch: str, began_from: object, start_head: object, co
         detail = "The re-review brief cannot be filled: " + "; ".join(
             f"{entry['finding']}: {entry['restates']}" for entry in named)
         return {"verdict": "unfillable", "named": named, "detail": detail}
-    lead = UNMARKED_RANGE if unmarked else ""
+    lead = REVIEWED_RANGE if reviewed else UNMARKED_RANGE if unmarked else ""
     if end != live:
         synced = f"{branch} has since moved to {live} by merges alone"
         if began == end:
