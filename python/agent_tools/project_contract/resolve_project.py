@@ -1360,6 +1360,19 @@ def validate_bindings(source: dict, violations: list[dict], *,
             **({"members": PATHS_LIST_MEMBERS} if three else {}))
     if commands is not None:
         validate_commands(commands, violations)
+    if three and isinstance(commands, dict):
+        # Schema 3 does not author `workflow.verification`; the platform fills
+        # it with a constant list that runs each command bare, so the bare-run
+        # rule `check_command_id` applies to an authored list is applied here to
+        # the constant one, at the command that declares the parameters.
+        for command_id in schema_three.CONSTANTS["/bindings/workflow/verification"]:
+            entry = commands.get(command_id)
+            if isinstance(entry, dict) and "parameters" in entry:
+                violations.append(violation(
+                    f"/bindings/commands/{command_id}/parameters",
+                    "is declared on a command the platform's verification list "
+                    "runs with no arguments",
+                    "contract.commands.command_needs_arguments"))
     if "workflow" in present:
         validate_workflow(
             present["workflow"], known, violations,
