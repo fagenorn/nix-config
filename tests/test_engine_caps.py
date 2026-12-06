@@ -460,6 +460,14 @@ def grow(path: Path, target: int) -> None:
     assert size_caps.physical_lines(path) == target
 
 
+def grow_package_past_cap(d: Path, ledger: Path) -> int:
+    """Pad the ledger so the package is over 12,000 lines; returns the size, which a tree already past the cap keeps."""
+    total = sum(size_caps.physical_lines(p) for p in size_caps.engine_modules(d))
+    target = max(total, 12001)
+    grow(ledger, size_caps.physical_lines(ledger) + target - total)
+    return target
+
+
 def run_copy(root: Path, *args: str, extra_env: dict[str, str] | None = None) -> tuple[int, str, str]:
     done = subprocess.run(
         [sys.executable, "-m", "agent_tools.delivery.engine", "check", *args],
@@ -504,16 +512,34 @@ class CheckListsTest(unittest.TestCase):
         self.assertNotIn("refusals", document)
 
     def test_check_lists_an_engine_package_over_12000_lines(self):
+        target = []
+
         def edit(d: Path) -> None:
-            total = sum(size_caps.physical_lines(p) for p in size_caps.engine_modules(d))
-            ledger = d / "engine_ledger.py"
-            grow(ledger, size_caps.physical_lines(ledger) + 12001 - total)
+            target.append(grow_package_past_cap(d, d / "engine_ledger.py"))
 
         code, out, _ = run_copy(package_copy(edit))
         document = json.loads(out)
         self.assertEqual(code, 0)
-        self.assertIn({"cap": 12000, "size": 12001, "thing": "engine package", "unit": "lines"}, document["breaches"])
+        self.assertIn({"cap": 12000, "size": target[0], "thing": "engine package", "unit": "lines"}, document["breaches"])
         self.assertNotIn("core", [b["thing"] for b in document["breaches"]])
+
+    def test_the_package_fixture_keeps_a_package_already_past_the_cap(self):
+        # a tree already at 12,002 lines must not ask grow() to shrink the ledger
+        target = []
+
+        def edit(d: Path) -> None:
+            ledger = d / "engine_ledger.py"
+            total = sum(size_caps.physical_lines(p) for p in size_caps.engine_modules(d))
+            grow(ledger, size_caps.physical_lines(ledger) + max(0, 12002 - total))
+            target.append(grow_package_past_cap(d, ledger))
+
+        code, out, _ = run_copy(package_copy(edit))
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(target[0], 12002)
+        self.assertIn(
+            {"cap": 12000, "size": target[0], "thing": "engine package", "unit": "lines"},
+            json.loads(out)["breaches"],
+        )
 
     def test_check_lists_a_61st_step_naming_the_procedure(self):
         copy = procedures_copy()
@@ -586,8 +612,7 @@ class CheckListsTest(unittest.TestCase):
             ledger = d / "engine_ledger.py"
             held = ledger.read_text(encoding="utf-8")  # the ledger's prose makes room, so the shipped count never matters
             ledger.write_text('"""The ledger."""\n' + held[held.index('"""', 3) + 3:].lstrip("\n"), encoding="utf-8")
-            total = sum(size_caps.physical_lines(p) for p in size_caps.engine_modules(d))
-            grow(ledger, size_caps.physical_lines(ledger) + 12001 - total)
+            grow_package_past_cap(d, ledger)
             write_json(d / "procedures", "chain", chain(61))
             review = d / "procedures" / "toy-review.md"
             current = review.read_bytes()
