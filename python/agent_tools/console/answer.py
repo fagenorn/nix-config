@@ -117,7 +117,8 @@ and returns `(project_id, key, answer, version, note, confirm)`, where `note` an
 It accepts only a UTF-8 JSON object whose keys include `project_id`, `key` and `answer` and lie within
 those five, so a key that is a list, or any further member, is refused: no body answers more than one
 item. `project_id`, `key` and `version` are non-empty strings and `answer` is one of `CHECK_ANSWERS`. `note` is present
-exactly when `answer` is `note`, a string that is not blank and has at most
+exactly when `answer` is in `verify_answer.WORDS_ANSWERS` (`note`, or `accept` on a failure card, whose
+`fix` and `rerun` carry none), a string that is not blank and has at most
 `verify_answer.MAX_NOTE_CHARS` characters; `confirm` is optional, a string of at most `MAX_CONFIRM_CHARS`
 characters. Anything else, a repeated key included, raises `ValueError`.
 """
@@ -147,7 +148,7 @@ CONFIRM = "type the issue reference exactly to approve this check"
 REVIEW_GONE = "this criterion is no longer an open owner review on the tracker"
 REVIEW_EDITED = "the criterion changed on the tracker since you read it"
 REVIEW_ALREADY = "the criterion is already ticked on the tracker"
-CHECK_ANSWERS = ("passed", "failed", "note", "approve", "keep", "drop")
+CHECK_ANSWERS = ("passed", "failed", "note", "approve", "keep", "drop", "fix", "rerun", "accept")
 MAX_CONFIRM_CHARS = 200
 T = TypeVar("T")
 RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0, 10.0)
@@ -278,8 +279,8 @@ def parse_check_request(body: bytes) -> tuple[str, str, str, str, str | None, st
     if word not in CHECK_ANSWERS:
         raise ValueError("answer is not one of " + ", ".join(CHECK_ANSWERS))
     note, confirm = value.get("note"), value.get("confirm")
-    if (word == "note") != ("note" in value):
-        raise ValueError("a note is given exactly when the answer is note")
+    if (word in verify_answer.WORDS_ANSWERS) != ("note" in value):
+        raise ValueError("a note is given exactly when the answer is note or accept")
     if "note" in value and (not isinstance(note, str) or not note.strip()
                             or len(note) > verify_answer.MAX_NOTE_CHARS):
         raise ValueError(f"note must be a non-blank string of at most {verify_answer.MAX_NOTE_CHARS} characters")

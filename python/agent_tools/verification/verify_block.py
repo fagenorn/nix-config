@@ -33,8 +33,9 @@ grammar is refused `unknown_field`, a missing required one `missing_field`, a ma
 `invalid_value`. The optional fields default as follows, and the defaults are documented, not
 enforced by the lint (the runner applies them): `effects: none` (the others are `live` and
 `paid`), `mode: assert` (`observe` reports a metric instead of gating), `on_fail: label` (or
-`ask`), `expires_after_days: 21` counted from when the check became due (an integer of at least
-1), `on_expire: close` (closed as not verified; or `ask`).
+`ask`; it chooses only whether the `verification-failed` label is added), `expires_after_days: 21` counted from
+when the check became due (an integer of at least 1), `on_expire: close` (or `ask`; an expiry no longer closes the
+issue as not verified: either value raises the failure card).
 
 `when`. A non-empty object of these members: `deployed_includes` and `released_includes` (a sha),
 `ci_run_includes` (`{workflow, branch, sha}`, all three required), `not_before` (an ISO 8601 time
