@@ -1,9 +1,12 @@
 """The desk page draws each running sprint as one closed calm row (#1806)."""
 import copy
+import re
 import unittest
+from datetime import datetime, timezone
+from pathlib import Path
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_page import REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
+from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
 
 TIER = "fast"
 
@@ -34,6 +37,39 @@ SEVEN = (
     row("f", "paused", "paused until", "waiting until", turn_until=THRESHOLD, now_until=THRESHOLD),
     row("g", "paused", "paused", "paused: the lead paused it", faults_text="2 problems users are hitting"),
 )
+
+# The lanes (#1795): a clock at 13:00, so the shared axis runs from 03:00 and each hour is a tenth of a lane.
+CLOCK = int(datetime(2026, 11, 12, 13, 0, tzinfo=timezone.utc).timestamp() * 1000)
+LANE_START = {"start": {"focused": False, "clock": CLOCK}}
+WORDS = [("working-build", "building"), ("working-review", "in review"), ("working-checks", "checking"),
+         ("merge-line", "in line to merge"), ("owner", "waiting on you"), ("lead", "waiting on the lead"),
+         ("idle", "idle or stuck"), ("pause", "paused")]
+TIME = {"legend": [{"bucket": b, "words": w} for b, w in WORDS], "text": "7 hours went on waiting for you, mostly p00's Sprint a"}
+
+
+def stretch(bucket, start, end, label=None):
+    """One stretch as the view writes it: ISO times on the day of the clock."""
+    words = dict(WORDS)[bucket]
+    return {"bucket": bucket, "from": f"2026-11-12T{start}:00+00:00", "to": f"2026-11-12T{end}:00+00:00",
+            "words": words, "label": label}
+
+
+LANES = {
+    "a": [stretch("working-build", "02:00", "04:00", "building 2 h 00"), stretch("working-review", "04:00", "05:00"),
+          stretch("working-checks", "06:00", "06:30"), stretch("owner", "06:30", "13:00", "waiting on you 6 h 30")],
+    "b": [stretch("working-build", "00:30", "02:00"), stretch("merge-line", "07:00", "09:00"),
+          stretch("lead", "09:00", "13:00")],
+    "c": [stretch("idle", "03:00", "05:00"), stretch("pause", "05:00", "08:00"), stretch("working-build", "08:00", "13:00")],
+}
+
+
+def laned(sprint):
+    key = sprint["title"][-1]
+    return {**sprint, "lane": {"stretches": LANES[key]} if key in LANES else None}
+
+
+def lane_nodes(snap):
+    return [n for n in nodes(snap["projects"]) if any(c.startswith(("lane-", "sp-lane")) or c == "lane" for c in n["cls"].split())]
 
 
 def outside(line):
@@ -129,3 +165,64 @@ class PageDeskRowsTest(unittest.TestCase):
         snap, titles = drawn(with_sprints([by[n] for n in "fcdaebg"]))
         self.assertEqual(titles, list("fcdaebg"))
         self.assertEqual([n for n in nodes(snap["projects"]) if has_class(n, "turn-count")], [])
+
+    def test_closed_rows_draw_lanes_in_four_colour_families_only_when_figures_exist(self) -> None:
+        rows = [laned(s) for s in SEVEN[:4]]
+        (snap,) = render([LANE_START, {"frame": {**with_sprints(rows), "time": TIME}}, {"snapshot": True}])
+        everything = nodes(snap["projects"])
+        lines = sprint_lines(snap)
+        self.assertEqual(len(lines), 4)
+
+        def lane_of(line):
+            return [n for n in nodes(line) if has_class(n, "sp-lane")]
+
+        def stretches_of(line):
+            return [n for n in nodes(line) if has_class(n, "lane-stretch")]
+
+        self.assertEqual([len(lane_of(line)) for line in lines], [1, 1, 1, 0], "one lane per closed row with figures")
+        self.assertEqual([len(stretches_of(line)) for line in lines], [4, 2, 3, 0],
+                         "unplaced time and a stretch before the axis have no stretch node")
+        family = lambda n: [c for c in n["cls"].split() if c not in ("lane-stretch",)]
+        self.assertEqual([family(n) for n in stretches_of(lines[0])],
+                         [["lane-work", "lane-build"], ["lane-work", "lane-review"], ["lane-work", "lane-checks"], ["lane-owner"]])
+        self.assertEqual([family(n) for n in stretches_of(lines[1])], [["lane-merge"], ["lane-lead"]])
+        self.assertEqual([family(n) for n in stretches_of(lines[2])], [["lane-idle"], ["lane-pause"], ["lane-work", "lane-build"]])
+        self.assertEqual([[n["width"] for n in stretches_of(line)] for line in lines[:3]],
+                         [["10%", "10%", "5%", "65%"], ["20%", "40%"], ["20%", "30%", "50%"]])
+        owner = [(i, j) for i, line in enumerate(lines) for j, n in enumerate(stretches_of(line)) if has_class(n, "lane-owner")]
+        self.assertEqual(owner, [(0, 3)], "the owner's colour is only on the owner's stretch")
+        self.assertEqual([n["title"] for n in stretches_of(lines[0])], [
+            "building, 02:00 to 04:00", "in review, 04:00 to 05:00", "checking, 06:00 to 06:30",
+            "waiting on you, 06:30 to 13:00"])
+        (pause,) = [n for n in stretches_of(lines[2]) if has_class(n, "lane-pause")]
+        self.assertEqual(full(pause), "until 08:00", "a pause names its end")
+        self.assertEqual([full(n) for n in stretches_of(lines[0]) + stretches_of(lines[1])], [""] * 6)
+
+        css = PAGE.read_text(encoding="utf-8")
+        peach = re.findall(r"(?m)^([^{\n]*lane[^{\n]*)\{[^}\n]*var\(--peach\)", css)
+        self.assertTrue(peach and all("lane-owner" in r for r in peach), "orange is for the owner's stretches alone")
+        self.assertRegex(css, r"(?m)^\.lane-stretch\.lane-pause[^{\n]*\{[^}\n]*repeating-linear-gradient")
+
+        (legend,) = [n for n in everything if has_class(n, "lane-legend")]
+        self.assertEqual([full(n) for n in legend["children"]], [w for _, w in WORDS])
+        self.assertEqual([[c for c in n["children"][0]["cls"].split() if c != "lane-swatch"] for n in legend["children"]],
+                         [["lane-work", "lane-build"], ["lane-work", "lane-review"], ["lane-work", "lane-checks"],
+                          ["lane-merge"], ["lane-owner"], ["lane-lead"], ["lane-idle"], ["lane-pause"]])
+        (axis,) = [n for n in everything if has_class(n, "lane-axis")]
+        self.assertEqual([full(n) for n in axis["children"]], ["03:00", "06:00", "09:00", "12:00", "now"])
+        (sentence,) = [n for n in everything if has_class(n, "lane-sentence")]
+        self.assertEqual(full(sentence), TIME["text"])
+        (blocks,) = [n for n in everything if n["tag"] == "ul" and has_class(n, "sprint-blocks")]
+        for above in (legend, axis, sentence):
+            self.assertLess(everything.index(above), everything.index(blocks), "the key sits above the sprint list")
+
+        (tapped,) = render([LANE_START, {"frame": {**with_sprints(rows), "time": TIME}}, {"click": "lane-stretch"},
+                            {"snapshot": True}])
+        (note,) = [n for n in nodes(tapped["projects"]) if has_class(n, "lane-note")]
+        self.assertEqual(full(note), "building, 02:00 to 04:00", "a tap shows the stretch's words with its times")
+
+        (bare,) = render([LANE_START, {"frame": with_sprints([laned(s) for s in SEVEN[:4]])}, {"snapshot": True}])
+        self.assertEqual(lane_nodes(bare), [], "a view with no figures draws no lane, legend or axis")
+        (unlaned,) = render([LANE_START, {"frame": {**with_sprints(list(SEVEN[:4])), "time": TIME}}, {"snapshot": True}])
+        self.assertEqual([n for n in lane_nodes(unlaned) if has_class(n, "sp-lane") or has_class(n, "lane-stretch")], [],
+                         "a row with no lane draws none")
