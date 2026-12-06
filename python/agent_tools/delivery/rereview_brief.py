@@ -1,8 +1,12 @@
 """The judge of a re-review brief: can it be filled from what git holds (issue 2294)?
 
-`judge(worktree, branch, start_head, commit, notes)` reads the three values a fix reported (the head it began from, the
-commit it ended at and its notes) against the worktree's git, and returns one of three results, each a dict with a
-`verdict`:
+`branch_head(worktree, branch)` reads the local head of `refs/heads/<branch>` (a full sha) for the step that runs before
+a fix starts: the fix's true starting point, which can be ahead of `origin/<branch>` (the review group's checks can
+commit after the publish push). A worktree that is not a repository, or a branch with no such ref, raises `Unreadable`.
+
+`judge(worktree, branch, began_from, start_head, commit, notes)` reads the three values a fix reported (the head it began
+from, the commit it ended at and its notes) against the head the engine recorded before the fix (`began_from`) and the
+worktree's git, and returns one of three results, each a dict with a `verdict`:
 
 - `filled`: `{verdict, diff: "git diff <S>..<C>", start_head: S, commit: C, detail}`, S and C being the full shas as
   resolved, S different from C.
@@ -13,15 +17,15 @@ commit it ended at and its notes) against the worktree's git, and returns one of
   - a start or an end that names no commit: it resolves only when it is a string of 40 lowercase hex digits that
     `git rev-parse --verify --quiet <value>^{commit}` prints back (a short sha or an invented tail never resolves); the
     value is shown cut to its first 80 characters, or as `a blank value` when it is not a non-blank string;
-  - a resolved start that is not `refs/remotes/origin/<branch>`, the head the fix began from (last moved by the
-    publish push), or that has no such ref;
+  - a resolved start that is not `began_from`, the head the fix began from;
   - a resolved end that is not `refs/heads/<branch>`, the branch's live head (so a same-commit range on a branch that
-    moved is refused too); the comparison is skipped for an end that did not resolve;
-  - notes for which `is_placeholder` holds: not a string, blank, one of a few placeholder words (case-folded), or fully
-    an angle-bracket or double-brace template. Prose that only mentions such a word is not a placeholder.
+    moved is refused too), or one that does not descend from `began_from` (a branch rewound or rewritten during the
+    fix); the comparisons are skipped for an end that did not resolve;
+  - notes for which `is_placeholder` holds: not a string, blank, or text made only of placeholder words (case-folded)
+    and angle-bracket or double-brace templates. Prose that only mentions such a word is not a placeholder.
 
-The judge only reads git: no fetch and no ref change. A worktree that is not a repository, or a branch with no
-`refs/heads/<branch>` in it, raises `Unreadable`.
+The judge only reads git: no fetch and no ref change. A worktree that is not a repository, a branch with no
+`refs/heads/<branch>` in it, or a `began_from` that names no commit raises `Unreadable`.
 """
 
 from __future__ import annotations
@@ -45,7 +49,7 @@ TEMPLATE = re.compile(r"<[^<>]*>|\{\{[^{}]*\}\}")
 
 
 class Unreadable(Exception):
-    """The worktree, or `refs/heads/<branch>` in it, could not be read."""
+    """The worktree, `refs/heads/<branch>` in it, or the head the fix began from could not be read."""
 
 
 def _git(worktree: str, *args: str) -> subprocess.CompletedProcess:
@@ -66,13 +70,11 @@ def _rev(worktree: str, ref: str) -> str | None:
 
 
 def is_placeholder(notes: object) -> bool:
-    """Whether `notes` is no real text: not a string, blank, a placeholder word, or a template."""
+    """Whether `notes` is no real text: not a string, blank, or only placeholder words and templates."""
     if not isinstance(notes, str):
         return True
-    text = notes.strip()
-    if not text or text.casefold() in PLACEHOLDER_WORDS:
-        return True
-    return TEMPLATE.fullmatch(text) is not None
+    words = TEMPLATE.sub(" ", notes).split()
+    return all(word.casefold() in PLACEHOLDER_WORDS for word in words)
 
 
 def _shown(value: object) -> str:
@@ -85,39 +87,62 @@ def _resolve(worktree: str, value: object) -> str | None:
     return value if _rev(worktree, f"{value}^{{commit}}") == value else None
 
 
-def judge(worktree: str, branch: str, start_head: object, commit: object, notes: object) -> dict:
-    """The verdict on a brief of `start_head`, `commit` and `notes` for `branch` in `worktree`."""
+def _live(worktree: str, branch: str) -> str:
     git_dir = _git(worktree, "rev-parse", "--git-dir")
     if git_dir.returncode != 0:
         raise Unreadable((git_dir.stderr or git_dir.stdout).strip() or f"{worktree!r} is not a repository")
     live = _rev(worktree, f"refs/heads/{branch}")
     if live is None:
         raise Unreadable(f"{worktree!r} has no branch {branch} (refs/heads/{branch})")
-    origin = _rev(worktree, f"refs/remotes/origin/{branch}")
+    return live
+
+
+def branch_head(worktree: str, branch: str) -> dict:
+    """`{verdict: "read", began_from: <the full sha of refs/heads/<branch>>}`."""
+    return {"verdict": "read", "began_from": _live(worktree, branch)}
+
+
+def _descends(worktree: str, ancestor: str, commit: str) -> bool:
+    done = _git(worktree, "merge-base", "--is-ancestor", ancestor, commit)
+    if done.returncode not in (0, 1):
+        raise Unreadable((done.stderr or done.stdout).strip() or f"git merge-base failed in {worktree!r}")
+    return done.returncode == 0
+
+
+def judge(worktree: str, branch: str, began_from: object, start_head: object, commit: object, notes: object) -> dict:
+    """The verdict on a brief of `start_head`, `commit` and `notes` for `branch` in `worktree`, the fix having begun
+    from `began_from`."""
+    live = _live(worktree, branch)
+    began = _resolve(worktree, began_from)
+    if began is None:
+        raise Unreadable(f"the head the fix began from ({_shown(began_from)}) names no commit in {worktree!r}")
 
     start = _resolve(worktree, start_head)
     end = _resolve(worktree, commit)
     named: list[dict] = []
     if start is None:
         named.append({"finding": START, "restates": f"a revision that names no commit ({_shown(start_head)})"})
-    elif start != origin:
+    elif start != began:
         named.append({"finding": START, "restates": f"a commit the fix did not begin from ({start}; "
-                                                    f"origin/{branch} is at {origin or 'no commit'})"})
+                                                    f"it began from {began})"})
     if end is None:
         named.append({"finding": END, "restates": f"a revision that names no commit ({_shown(commit)})"})
     elif end != live:
         named.append({"finding": END, "restates": f"a commit that is not the branch's live head ({end}; "
                                                   f"{branch} is at {live})"})
+    elif not _descends(worktree, began, end):
+        named.append({"finding": END, "restates": f"a commit that does not descend from the head the fix began "
+                                                  f"from ({end}; it began from {began})"})
     if is_placeholder(notes):
         named.append({"finding": NOTES, "restates": PLACEHOLDER_TEXT})
     if named:
         detail = "The re-review brief cannot be filled: " + "; ".join(
             f"{entry['finding']}: {entry['restates']}" for entry in named)
         return {"verdict": "unfillable", "named": named, "detail": detail}
-    if start == end:
+    if began == end:
         return {"verdict": "empty", "start_head": end, "commit": end,
                 "diff": f"no diff: the fix committed nothing, and its start head and its commit are both {end}, "
                         f"the branch's live head",
                 "detail": f"The fix committed nothing: its start head and its commit are both {end}, the live head of {branch}."}
-    return {"verdict": "filled", "start_head": start, "commit": end, "diff": f"git diff {start}..{end}",
-            "detail": f"The fix ran from {start} to {end}, the live head of {branch}."}
+    return {"verdict": "filled", "start_head": began, "commit": end, "diff": f"git diff {began}..{end}",
+            "detail": f"The fix ran from {began} to {end}, the live head of {branch}."}

@@ -1311,6 +1311,7 @@ SHIPPED_MEMBERS = {
     "escalated": ({}, CLEAN, UNNAMED),
     "early": ({"head": "h", "commit": "c", "digest": "d"},),
     **{f"{route}-brief": ({"diff": "git diff s..c"},) for route in ("lite", "escalated", "full")},
+    **{f"{route}-mark": ({"began_from": "s"},) for route in ("lite", "escalated", "full")},
     "lite-independent": ({"findings": []},),
     "full-independent": ({"findings": []},),
     **{f"{route}-rereview": ({}, {"findings": []}, UNNAMED, *ROUND_REPLIES) for route in ("lite", "escalated", "full")},

@@ -24,8 +24,8 @@ from agent_tools.delivery import engine_core, engine_rounds, rereview_brief
 from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import (BRIEF_FILLED, FINDING, FULL_CLEAN, LITE_CLEAN, PREFLIGHT, REREVIEW_CLEAN, SHA, UNMEASURED,
-                                     DirectWalk, edges_of, fixed, reported)
+from tests.engine_route_walk import (FINDING, FULL_CLEAN, LITE_CLEAN, PREFLIGHT, REREVIEW_CLEAN, SHA, UNMEASURED,
+                                     DirectWalk, Replayed, edges_of, fixed, reported)
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import CLEAN_REREVIEW, Scenario, committing, full_findings, lite_findings
 from tests.engine_stubbed_world import CLEAN_LITE, IMPLEMENTED
@@ -57,7 +57,7 @@ JUDGED = ("preflight", "implement", "implemented", "lite-group", "lite-review", 
           "escalated-fix", "full-fix", "lite-fixed", "escalated-fixed", "full-fixed", "lite-rereview",
           "escalated-rereview", "full-rereview", "lite-settled", "escalated-settled", "full-settled",
           "escalated-repush", "full-repush", "escalated-reprove", "full-reprove", "lite-brief", "escalated-brief",
-          "full-brief")
+          "full-brief", "lite-mark", "escalated-mark", "full-mark")
 STEPS = StepCoverage(PROCEDURES, ("direct",), only=JUDGED)
 
 
@@ -119,26 +119,31 @@ class ReviewFixesTest(DirectWalk):
         built = self.built(sensitive=True)
         findings = dict(FULL_CLEAN, verdict="findings", findings=[FINDING])
 
-        at_the_fix = self.direct(built, self.full_group(findings))
-        at_the_brief = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()))
-        at_the_repush = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()),
-                                    reported("full-brief", "filled", BRIEF_FILLED))
-        at_the_rereview = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()),
-                                      self.repushed("full"))
-        replay = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()),
+        at_the_mark = self.direct(built, self.full_group(findings))
+        at_the_fix = self.direct(built, self.full_group(findings), self.marked("full"))
+        at_the_repush = self.direct(built, self.full_group(findings), self.marked("full"),
+                                    reported("full-fix", "done", fixed()))
+        at_the_brief = self.direct(built, self.full_group(findings), self.marked("full"),
+                                   reported("full-fix", "done", fixed()), reported("full-repush", "done",
+                                                                                    Replayed.ended("done")),
+                                   reported("full-reprove", "unmeasured", UNMEASURED))
+        at_the_rereview = self.direct(built, self.full_group(findings), self.marked("full"),
+                                      reported("full-fix", "done", fixed()), self.repushed("full"))
+        replay = self.direct(built, self.full_group(findings), self.marked("full"),
+                             reported("full-fix", "done", fixed()),
                              self.repushed("full"), reported("full-rereview", "pass", REREVIEW_CLEAN))
 
+        self.assertEqual((type(at_the_mark.action), at_the_mark.action.step), (engine_core.RunCommand, "full-mark"))
         self.assertEqual((type(at_the_fix.action), at_the_fix.action.step, at_the_fix.action.role),
                          (engine_core.StartSession, "full-fix", "implementer"))
-        self.assertEqual((type(at_the_brief.action), at_the_brief.action.step),
-                         (engine_core.RunCommand, "full-brief"))
         self.assertEqual((type(at_the_repush.action), at_the_repush.action.step, at_the_repush.action.procedure),
                          (engine_core.RunCall, "full-repush", "publish"))
+        self.assertEqual((type(at_the_brief.action), at_the_brief.action.step),
+                         (engine_core.RunCommand, "full-brief"))
         self.assertEqual((at_the_rereview.action.step, at_the_rereview.action.role), ("full-rereview", "reviewer-lite"))
         edges = edges_of(replay)
-        for edge in (("implemented", "full"), ("full-tally", "findings"), ("full-fixed", "done"),
-                     ("full-brief", "filled"),
-                     ("full-repush", "done"), ("full-settled", "clean")):
+        for edge in (("implemented", "full"), ("full-tally", "findings"), ("full-mark", "read"), ("full-fixed", "done"),
+                     ("full-repush", "done"), ("full-brief", "filled"), ("full-settled", "clean")):
             self.assertIn(edge, edges)
         self.assertNotIn("lite-group", {step for step, _ in edges})
         self.assertEqual([step for step, _ in edges].count("full-fix"), 1)
@@ -148,7 +153,8 @@ class ReviewFixesTest(DirectWalk):
         findings = dict(LITE_CLEAN, verdict="findings", findings=[FINDING])
         restating = {"verdict": "findings", "findings": [dict(FINDING, restates="lite-review:1")]}
 
-        replay = self.direct(self.built(), self.lite_group(findings), reported("lite-fix", "done", fixed()),
+        replay = self.direct(self.built(), self.lite_group(findings), self.marked("lite"),
+                             reported("lite-fix", "done", fixed()),
                              self.repushed("lite"), reported("lite-rereview", "findings", restating))
 
         self.assertEqual(replay.action, Stop("direct-review", "owner-decision", "implemented"))
@@ -193,6 +199,19 @@ class BriefTest(Scenario):
                                               "restates": rereview_brief.PLACEHOLDER_TEXT}])
         self.assertNotIn("lite-rereview", self.keys(run))
         self.assertFalse(prompt.exists())
+
+    def test_a_completed_fix_reply_with_no_commit_stops_with_a_card_naming_the_blank_end_of_the_range(self):
+        run = self.stubbed(replies={"lite-review": lite_findings(),
+                                    "lite-fix": {"status": "done", "start_head": "", "commit": "",
+                                                 "notes": "Fixed farewell('') with a regression test.",
+                                                 "tests": [], "declines": []}})
+
+        line = self.finish(run, "direct-fix", "owner-decision")
+
+        direct = self.child(run, "direct")
+        self.assertEqual(self.stored(direct, "lite-brief")["verdict"], "unfillable")
+        self.assertIn(f" {rereview_brief.END} restates a revision that names no commit (a blank value)", line["detail"])
+        self.assertNotIn("lite-rereview", self.keys(run))
 
     def test_a_fix_of_two_commits_is_re_reviewed_over_exactly_those_commits_with_its_stored_notes(self):
         notes = "Fixed farewell('') in two commits, each with its regression test."

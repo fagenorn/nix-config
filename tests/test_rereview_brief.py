@@ -13,7 +13,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery.rereview_brief import (END, NOTES, PLACEHOLDER_TEXT, START, is_placeholder, judge)
+from agent_tools.delivery.rereview_brief import (END, NOTES, PLACEHOLDER_TEXT, START, Unreadable, branch_head,
+                                                 is_placeholder, judge)
 
 from .guard_policy_world import GuardPolicyWorld, install_platform_manifest_in_environ
 
@@ -41,8 +42,8 @@ class BriefWorld(unittest.TestCase):
         self.world.git(self.root, "commit", "--quiet", "-m", f"add {name}")
         return self.world.git(self.root, "rev-parse", "HEAD").strip()
 
-    def judge(self, start, end, notes=NOTES_TEXT) -> dict:
-        return judge(str(self.root), BRANCH, start, end, notes)
+    def judge(self, start, end, notes=NOTES_TEXT, began=None) -> dict:
+        return judge(str(self.root), BRANCH, self.reviewed if began is None else began, start, end, notes)
 
 
 class JudgeTest(BriefWorld):
@@ -77,11 +78,41 @@ class JudgeTest(BriefWorld):
         self.world.git(self.root, "push", "--quiet", "origin", BRANCH)
         c2 = self.commit("c.txt")
 
-        result = self.judge(self.reviewed, c2)
+        result = self.judge(self.reviewed, c2, began=c1)
 
         self.assertEqual(result["verdict"], "unfillable")
         self.assertEqual(result["named"], [{"finding": START, "restates":
-                                            f"a commit the fix did not begin from ({self.reviewed}; origin/{BRANCH} is at {c1})"}])
+                                            f"a commit the fix did not begin from ({self.reviewed}; it began from {c1})"}])
+
+    def test_a_fix_that_began_ahead_of_origin_is_filled_over_its_own_commits_or_empty_when_it_committed_nothing(self):
+        timings = self.commit("timings.txt")  # the review group's checks commit after the publish push
+        self.assertNotEqual(timings, self.world.git(self.root, "rev-parse", f"origin/{BRANCH}").strip())
+
+        nothing = self.judge(timings, timings, began=timings)
+        fix = self.commit("b.txt")
+        filled = self.judge(timings, fix, began=timings)
+
+        self.assertEqual(nothing["verdict"], "empty")
+        self.assertEqual((nothing["start_head"], nothing["commit"]), (timings, timings))
+        self.assertEqual(filled["verdict"], "filled")
+        self.assertEqual(filled["diff"], f"git diff {timings}..{fix}")
+        self.assertEqual(self.world.git(self.root, "rev-list", f"{timings}..{fix}").split(), [fix])
+
+    def test_a_branch_rewound_during_the_fix_is_unfillable_even_when_both_ends_are_reported_correctly(self):
+        parent = self.world.git(self.root, "rev-parse", f"{self.reviewed}~1").strip()
+        self.world.git(self.root, "reset", "--hard", "--quiet", parent)
+
+        result = self.judge(self.reviewed, parent)
+
+        self.assertEqual(result["verdict"], "unfillable")
+        self.assertEqual(result["named"], [{"finding": END, "restates":
+                                            f"a commit that does not descend from the head the fix began from "
+                                            f"({parent}; it began from {self.reviewed})"}])
+        self.assertNotIn("diff", result)
+
+    def test_a_head_the_fix_began_from_that_names_no_commit_is_unreadable(self):
+        with self.assertRaises(Unreadable):
+            self.judge(self.reviewed, self.reviewed, began="f" * 40)
 
     def test_an_end_that_is_not_the_branch_live_head_is_unfillable_even_when_start_equals_end(self):
         c1 = self.commit("b.txt")
@@ -103,7 +134,14 @@ class JudgeTest(BriefWorld):
                 self.assertTrue(is_placeholder(notes))
                 self.assertEqual(result["verdict"], "unfillable")
                 self.assertEqual(result["named"], [{"finding": NOTES, "restates": PLACEHOLDER_TEXT}])
-        for notes in ("The brief's notes were a PLACEHOLDER last round; nothing changed.", "n"):
+        for notes in ("{{summary}} {{tests}}", "<a> <b>", "<notes> TBD", "{{lite-fix.notes}}\n<tests>"):
+            with self.subTest(notes=notes):
+                result = self.judge(self.reviewed, second, notes)
+
+                self.assertTrue(is_placeholder(notes))
+                self.assertEqual(result["named"], [{"finding": NOTES, "restates": PLACEHOLDER_TEXT}])
+        for notes in ("The brief's notes were a PLACEHOLDER last round; nothing changed.", "n",
+                      "{{summary}} was left unfilled in the old brief"):
             with self.subTest(notes=notes):
                 self.assertFalse(is_placeholder(notes))
                 self.assertEqual(self.judge(self.reviewed, second, notes)["verdict"], "filled")
@@ -125,9 +163,18 @@ class JudgeTest(BriefWorld):
         self.assertEqual((result["start_head"], result["commit"]), (self.reviewed, self.reviewed))
 
 
+class BranchHeadTest(BriefWorld):
+    def test_the_head_read_before_a_fix_is_the_local_branch_even_when_ahead_of_origin(self):
+        local = self.commit("timings.txt")
+
+        self.assertEqual(branch_head(str(self.root), BRANCH), {"verdict": "read", "began_from": local})
+        with self.assertRaises(Unreadable):
+            branch_head(str(self.root), "no-such-branch")
+
+
 class SubcommandTest(BriefWorld):
-    def run_it(self, *args: str, stdin: str | None = None):
-        done = subprocess.run([sys.executable, "-m", "agent_tools.delivery.issue_setup", "rereview-brief", *args],
+    def run_it(self, *args: str, stdin: str | None = None, command: str = "rereview-brief"):
+        done = subprocess.run([sys.executable, "-m", "agent_tools.delivery.issue_setup", command, *args],
                               capture_output=True, text=True, timeout=120, env=self.world.env,
                               cwd=self.world.home, input=stdin)
         lines = done.stdout.splitlines()
@@ -135,11 +182,20 @@ class SubcommandTest(BriefWorld):
         return done.returncode, json.loads(lines[0])
 
     def pairs(self, path, second) -> list[list[str]]:
-        return [["--worktree-path", str(path)], ["--branch", BRANCH], ["--start-head", self.reviewed],
-                ["--commit", second], ["--notes", NOTES_TEXT]]
+        return [["--worktree-path", str(path)], ["--branch", BRANCH], ["--began-from", self.reviewed],
+                ["--start-head", self.reviewed], ["--commit", second], ["--notes", NOTES_TEXT]]
 
     def argv(self, path, second) -> list[str]:
         return [word for pair in self.pairs(path, second) for word in pair]
+
+    def test_the_branch_head_subcommand_prints_the_local_head_and_reports_a_missing_branch_as_an_error(self):
+        local = self.commit("timings.txt")
+
+        code, printed = self.run_it("--worktree-path", str(self.root), "--branch", BRANCH, command="branch-head")
+        self.assertEqual((code, printed), (0, {"verdict": "read", "began_from": local}))
+
+        code, failed = self.run_it("--worktree-path", str(self.root), "--branch", "missing", command="branch-head")
+        self.assertEqual((code, failed["verdict"], failed["error"]), (1, "error", "git_failed"))
 
     def test_the_subcommand_prints_the_verdict_and_reports_an_unreadable_worktree_as_an_error(self):
         second = self.commit("b.txt")

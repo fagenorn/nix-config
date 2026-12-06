@@ -99,6 +99,10 @@
   "issue-branch": null,
   "issue-setup": {
     "subcommands": {
+      "branch-head": [
+        "read",
+        "error"
+      ],
       "criteria-form": [
         "clear",
         "plain",

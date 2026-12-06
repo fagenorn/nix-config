@@ -207,10 +207,15 @@ read by `look_marker`, and the repository's `.github/lane-paths.json`. That file
 each set is a non-empty list of path entries (a directory ends in `/`; no leading `/`, no `.`
 or `..` segment). A missing or malformed file declares no lane paths, so every issue is standard.
 
-`rereview-brief --worktree-path <p> --branch <b> --start-head <s> --commit <c> --notes <text>` (all five required)
-prints the verdict of `rereview_brief.judge` on a fix's reported start head, commit and notes: `filled`, `empty` or
-`unfillable`, whose result shapes and causes are that module's contract. A worktree that is not a repository, or a
-branch it does not hold, is `error` `git_failed`. It only reads git.
+`branch-head --worktree-path <p> --branch <b>` prints `{verdict: "read", began_from}`, the full sha of the local
+branch (`rereview_brief.branch_head`), read before a fix starts. A worktree that is not a repository, or a branch it
+does not hold, is `error` `git_failed`.
+
+`rereview-brief --worktree-path <p> --branch <b> --began-from <h> --start-head <s> --commit <c> --notes <text>` (all
+six required) prints the verdict of `rereview_brief.judge` on a fix's reported start head, commit and notes against the
+head it began from: `filled`, `empty` or `unfillable`, whose result shapes and causes are that module's contract. A
+worktree that is not a repository, a branch it does not hold, or a `--began-from` that names no commit is `error`
+`git_failed`. It only reads git.
 """
 
 from __future__ import annotations
@@ -605,7 +610,15 @@ def lane(args: argparse.Namespace) -> dict:
 
 def rereview_brief_check(args: argparse.Namespace) -> dict:
     try:
-        return rereview_brief.judge(args.worktree_path, args.branch, args.start_head, args.commit, args.notes)
+        return rereview_brief.judge(args.worktree_path, args.branch, args.began_from, args.start_head, args.commit,
+                                    args.notes)
+    except rereview_brief.Unreadable as error:
+        raise Failure("git_failed", str(error)) from None
+
+
+def branch_head(args: argparse.Namespace) -> dict:
+    try:
+        return rereview_brief.branch_head(args.worktree_path, args.branch)
     except rereview_brief.Unreadable as error:
         raise Failure("git_failed", str(error)) from None
 
@@ -1405,7 +1418,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--issue", required=True, type=number)
     sub = commands.add_parser("rereview-brief")
-    for option in ("--worktree-path", "--branch", "--start-head", "--commit", "--notes"):
+    for option in ("--worktree-path", "--branch", "--began-from", "--start-head", "--commit", "--notes"):
+        sub.add_argument(option, required=True)
+    sub = commands.add_parser("branch-head")
+    for option in ("--worktree-path", "--branch"):
         sub.add_argument(option, required=True)
     return parser
 
@@ -1416,7 +1432,8 @@ COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-syn
             "outline-note": outline_note, "outline-note-check": outline_note_check,
             "outline-preflight": outline_preflight, "open-findings": open_findings,
             "outline-lanes": outline_lane_worktrees, "outline-lane": outline_lane, "outline-slice": outline_slice,
-            "outline-merge": outline_merge, "outline-built": outline_built, "rereview-brief": rereview_brief_check}
+            "outline-merge": outline_merge, "outline-built": outline_built, "rereview-brief": rereview_brief_check,
+            "branch-head": branch_head}
 
 
 def main(argv: list[str] | None = None) -> int:
