@@ -78,7 +78,7 @@ internal static class OwnerActionKit
     public static async Task<(int Exit, JsonObject Line, string Text)> Run(IGh gh, Func<TimeSpan, CancellationToken, Task>? sleep, params string[] argv)
     {
         var forge = new Forge(gh, NullLogger<Forge>.Instance);
-        var command = new ForgeClaimCommand(new ForgeClaim(forge, new ClaimHost(_ => null)), NullLogger<ForgeClaimCommand>.Instance, sleep);
+        var command = new ForgeClaimCommand(new ForgeClaim(forge, new ClaimHost(_ => null, new StubLiveness())), NullLogger<ForgeClaimCommand>.Instance, sleep);
         var output = new StringWriter();
 
         var exit = await command.RunAsync(argv, output, Token);

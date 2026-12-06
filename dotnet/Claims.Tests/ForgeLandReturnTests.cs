@@ -86,7 +86,7 @@ public sealed class ForgeLandReturnTests
     {
         var forge = new Forge(gh, NullLogger<Forge>.Instance);
         var command = new ForgeClaimCommand(
-            new ForgeClaim(forge, new ClaimHost(_ => null)),
+            new ForgeClaim(forge, new ClaimHost(_ => null, new StubLiveness())),
             NullLogger<ForgeClaimCommand>.Instance,
             (_, _) => Task.CompletedTask,
             new ForgeLand(forge, new FakeLandClock(), keepers));
