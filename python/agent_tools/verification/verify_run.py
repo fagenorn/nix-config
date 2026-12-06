@@ -17,8 +17,9 @@ ends a retired host's live prompts and due markers with reason `host_retired`, e
 prompt a retired host posted for a check others can answer: that is renamed in place to the successor,
 its boxes kept; seen and stale follow the effective host, and a taken check
 goes stale only after its successor has reported on the block. A due command check the unattended
-gate stops at `command_not_verification`, a declared command outside `workflow.verification` (a live or paid one
-too: the approval of its effects would never run it), is asked of the
+gate stops at `command_not_verification`, a declared command outside `workflow.verification` that declares no
+parameters (a live or paid one too: the approval of its effects would never run it; a command declaring
+`parameters` is not stopped, and runs with the block's arguments as its own argv members), is asked of the
 owner like an `ask` check (issue 2183, ADR-verification-011): one `verify-ask` prompt names the command and the
 fired trigger and says no host runs it unattended, an accept records `pass` and a reject `fail` with nothing
 run, and it waits and lapses like an `ask` check. The runner asks for `ASKED_GATES`, the `OWNER_GATES` and that
@@ -537,9 +538,9 @@ class _Pass:
         if not (bound == self.host or bound == "any" or (isinstance(bound, list) and self.host in bound)):
             return self.line(index, ac, "pending", "not_this_host")
         if check.get("over") and "command" in check["run"] \
-                and check["run"]["command"] not in self.project.bindings["workflow"]["verification"]:
+                and check["run"]["command"] not in verify_exec.unattended_commands(self.project.bindings):
             return self.line(index, ac, "pending", "command_not_verification")  # no judge runs it: never asked
-        gate = verify_exec.gate(check, self.project.bindings["workflow"]["verification"])
+        gate = verify_exec.gate(check, verify_exec.unattended_commands(self.project.bindings))
         if not gate.runnable and (self.report or gate.reason not in ASKED_GATES):
             return self.line(index, ac, "pending", gate.reason)
         merge = self.block["merge"]
@@ -561,7 +562,7 @@ class _Pass:
         """Whether a successor may take `check` from a retired host: the unattended gate would run it, or
         stops it only at `command_not_verification` (the successor asks it of the owner), and, for a
         script, the script at the commit it runs at is readable and names nothing Linux-only."""
-        gate = verify_exec.gate(check, self.project.bindings["workflow"]["verification"])
+        gate = verify_exec.gate(check, verify_exec.unattended_commands(self.project.bindings))
         run = check.get("run") or {}
         return (gate.runnable or gate.reason == "command_not_verification") \
             and ("script" not in run or self.portable(run) is True)
@@ -571,7 +572,7 @@ class _Pass:
         whether it is portable is unknown here, so no prompt of it is ended on this host's word."""
         run = check.get("run") or {}
         return "script" in run and self.portable(run) is None \
-            and verify_exec.gate(check, self.project.bindings["workflow"]["verification"]).runnable
+            and verify_exec.gate(check, verify_exec.unattended_commands(self.project.bindings)).runnable
 
     def portable(self, run: Mapping) -> bool | None:
         """Whether the script of `run` names nothing only Linux has; None when it cannot be read here
@@ -1115,7 +1116,7 @@ class _Pass:
                               after=start)
             return self.line(index, ac, "pending", "owner_asked" if won else "owner_waiting")
         then_check = {**check, "kind": "evidence", "run": run["then"]}
-        gate = verify_exec.gate(then_check, self.project.bindings["workflow"]["verification"])
+        gate = verify_exec.gate(then_check, verify_exec.unattended_commands(self.project.bindings))
         if not gate.runnable and gate.reason in ("effects_live", "effects_paid"):
             return self.approve(index, then_check, ac, key, previous, prev, due)  # the `then` is approved like any live check
         if not gate.runnable and gate.reason == "command_not_verification":
@@ -1143,7 +1144,7 @@ class _Pass:
     def command_text(self, run: Mapping) -> str:
         """The command line an approve prompt shows for `run`."""
         if "command" in run:
-            return json.dumps(list(self.command_entry(run)["argv"]))
+            return json.dumps(verify_exec.command_argv(run, self.command_entry(run)))
         if "script" in run:
             return json.dumps([run["script"], *run.get("args", [])]) + f" at {run.get('at') or self.block['merge']}"
         return f"probe {run['probe']}"
@@ -1156,7 +1157,7 @@ class _Pass:
         contract edited after the prompt needs a new prompt and a new tick. A tick is consumed
         by a `verify-run` marker its winner never deletes, under the check's lease; later passes
         run the check again under that consumed approval (`run_standing`) while its digest stands."""
-        rest = verify_exec.gate({**check, "effects": "none"}, self.project.bindings["workflow"]["verification"])
+        rest = verify_exec.gate({**check, "effects": "none"}, verify_exec.unattended_commands(self.project.bindings))
         if rest.reason == "command_not_verification":
             return self.ask_command(index, check, ac, key, previous, check["run"])  # no tick runs it: a person does
         if not rest.runnable:

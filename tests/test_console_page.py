@@ -365,8 +365,10 @@ class PageTest(unittest.TestCase):
             [n for n in nodes(snap["inbox"]) if n["tag"] in ("input", "textarea")], [])
 
     def test_the_tracker_sign_in_and_spend_links_are_the_only_hrefs(self) -> None:
-        # Seven: the tracker, the sign-in, the spend links, and the report's small issue links.
-        self.assertEqual(len(re.findall(r"\.href\s*=", self.text)), 7)
+        # Eight: the tracker, the sign-in, the spend links, the report's small issue links and
+        # a stopped run's issue link.
+        self.assertEqual(len(re.findall(r"\.href\s*=", self.text)), 8)
+        self.assertEqual(self.text.count("named.href = item.url;"), 1)
         self.assertEqual(
             self.text.count('link.href = "/spend#" + kind + "=" + encodeURIComponent(id);'), 1)
         lines = self.text.splitlines()

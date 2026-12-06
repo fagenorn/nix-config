@@ -132,6 +132,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     }),
     "verification": frozenset({
         "agent_tools.project_contract.resolve_project",  # verified_tree, verify_pending
+        "agent_tools.project_contract.command_parameters",  # verify_block
         "agent_tools.console.permission",  # console_production_rerun
         "agent_tools.console.service",  # console_absent_check
         "agent_tools.project_contract.agent_platform",  # verify_checks, verify_pending, adopt_hook_check

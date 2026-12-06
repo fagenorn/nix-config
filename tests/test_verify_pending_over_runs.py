@@ -7,6 +7,7 @@ sprint or engine state read. A paid check asks for approval once its window is c
 bounded by its expiry, never by the stale-check waiver.
 Run: just agent-workflow-tests
 """
+import dataclasses
 import json
 import os
 import sys
@@ -213,6 +214,21 @@ class OverRunsTest(OwnerBase):
                 self.assertEqual(self.prompts(), [])
                 self.assertEqual(self.results(), [])
                 self.assertEqual(self.world.issue()["state"], "open")
+
+    def test_an_over_check_naming_a_parameterized_command_counts_the_runs_and_runs_it_with_its_arguments(self):
+        bindings = {**self.project.bindings, "commands": {**self.project.bindings["commands"], "readonly-query": {
+            "argv": ["verify-ok"], "cwd": str(self.world.checkout), "env": [],
+            "parameters": [{"name": "query", "kind": "choice", "values": ["relay-outcomes"]},
+                           {"name": "hours", "kind": "integer", "min": 1, "max": 168}]}}}
+        self.project = dataclasses.replace(self.project, bindings=bindings)
+        self.world.respond("verify-ok", ["relay-outcomes", "24"], exit=0, stdout="verify-ok ran\n")
+        self.hold(check(run={"command": "readonly-query", "args": ["relay-outcomes", "24"]}, over=OVER_MEMBER,
+                        expires_after_days=30))
+        self.answer(run(101, "2026-11-06T10:05:00Z"))
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
+        self.answer(*AFTER_HOLD)
+        self.assertEqual(self.run_pass()[0], line(0, "AC1", "pass", "changed"))
+        self.assertEqual(self.world.argvs("verify-ok"), [["relay-outcomes", "24"]])
 
     def test_a_paid_check_over_the_next_runs_asks_for_approval_only_once_its_window_is_complete(self):
         self.hold(check(effects="paid", run={"script": "checks/judge.py"}, over=OVER_MEMBER, expires_after_days=30))
