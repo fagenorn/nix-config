@@ -866,7 +866,7 @@ function sprintDetail(sprint, lead = [], thread = []) {
   if (reported) notes.push(el("p", "report-status", sprint.status));
   if (typeof sprint.next === "string") notes.push(el("p", "next", "Next: " + sprint.next));
   if (typeof sprint.milestone === "string") notes.push(el("p", "milestone", "Task list: " + sprint.milestone));
-  if (grouped !== null && notes.length > 0) fold.appendChild(el("p", "report-notes", "The manager's notes"));
+  if (grouped !== null && sprint.report_groups.length > 0 && notes.length > 0) fold.appendChild(el("p", "report-notes", "The manager's notes"));
   for (const note of notes) fold.appendChild(note);
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
   const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);

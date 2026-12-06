@@ -180,6 +180,13 @@ class PageOpenedRowTest(unittest.TestCase):
         (line,) = sprint_lines(snap)
         self.assertEqual([n for n in nodes(line) if has_class(n, "report-notes")], [])
 
+    def test_a_report_with_no_groups_draws_the_note_lines_without_a_label(self) -> None:
+        empty = {**FIXTURE, "report_groups": []}
+        (snap,) = render([START, {"frame": with_sprints([empty])}, {"open": "sprint:" + ID}, {"snapshot": True}])
+        (line,) = sprint_lines(snap)
+        self.assertEqual([n for n in nodes(line) if has_class(n, "report-notes")], [], "no group, so no label")
+        self.assertEqual([full(n) for n in visible(detail(line)) if has_class(n, "report-status")], [FIXTURE["status"]])
+
     def test_a_tap_on_the_rows_head_opens_the_row_and_a_second_tap_on_it_closes_it(self) -> None:
         frame = {"frame": with_sprints([FIXTURE])}
         shut, opened_row, closed_again = render([
