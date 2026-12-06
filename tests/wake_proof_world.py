@@ -297,6 +297,8 @@ def hang(reason, relay, deadline):
 """ % HANG_BOUND
 RUN_TIMEOUT = 2 * PROCESS_WAIT_SECONDS  # real seconds `WakeProofWorld.run` waits for the proof child: above `SAFETY` and `HANG_BOUND`, so a hung run ends in the launcher's diagnostic, not in `TimeoutExpired`
 
+LATE_LAUNCHER_LIFETIME = RUN_TIMEOUT  # real seconds the fake late-registration launcher stays alive: above `HANG_BOUND`, derived from the allowance
+
 FAKE_GIT = """#!{python}
 import json
 import os
@@ -433,7 +435,7 @@ if argv[:2] == ["run", "--bg"] and os.environ.get("FAKE_CLIENT_LATE_REGISTER") a
     subprocess.Popen([sys.argv[0], "__bg", os.environ["FAKE_CLIENT_LATE_REGISTER"], *argv],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
-    time.sleep(60)
+    time.sleep({launcher_lifetime})  # outlives the child's wait for the cut (`HANG_BOUND`), so the child's request is not left without a launcher
     sys.exit(1)
 
 if argv[:2] == ["run", "--bg"]:
@@ -600,7 +602,7 @@ class WakeProofWorld:
         _executable(self.bin / "git", FAKE_GIT.format(python=sys.executable, real=real_git, hang=HANG))
         _executable(self.bin / "claude-account", FAKE_CLIENT.format(
             python=sys.executable, profile=PROFILE, session_id=SESSION_ID,
-            source=str(REPO_ROOT / "python"), hang=HANG))
+            source=str(REPO_ROOT / "python"), hang=HANG, launcher_lifetime=LATE_LAUNCHER_LIFETIME))
         self.env = {**os.environ, "HOME": str(self.home),
                     "CLAUDE_ACCOUNTS_DIR": str(self.accounts), "TMPDIR": str(self.scratch),
                     "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",

@@ -88,7 +88,13 @@ def unbounded_waits(source: str, name: str) -> list[str]:
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
         called, owner = node.func.attr, node.func.value
-        if called == "run" and isinstance(owner, ast.Name) and owner.id == "subprocess":
+        if children and called == "addCleanup" and node.args and isinstance(node.args[0], ast.Attribute) \
+                and node.args[0].attr in {"wait", "communicate"}:
+            # A child's `wait` or `communicate` handed to a cleanup as a callable: it is called with no timeout
+            # unless the cleanup is given the allowance, and a descendant holding the pipe then blocks teardown.
+            passed = [k.value for k in node.keywords] + node.args[1:]
+            called = f"addCleanup({node.args[0].attr})"
+        elif called == "run" and isinstance(owner, ast.Name) and owner.id == "subprocess":
             passed = [k.value for k in node.keywords if k.arg == "timeout"]
         elif children and called in {"wait", "communicate"}:
             passed = [k.value for k in node.keywords if k.arg == "timeout"] + node.args[:1]
@@ -140,6 +146,16 @@ class ProcessWaitAllowanceTest(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertTrue(any(n >= 10 for n in sleeps), "the scan found no fixture")
 
+    def test_a_generated_fake_that_waits_for_a_cut_outlives_the_allowance(self):
+        # The fakes run as generated text, which the AST scan reads as a string: the late-registration launcher must
+        # stay alive past the child's wait for the cut (`HANG_BOUND`), or the failure the wake proof sees changes.
+        from . import wake_proof_world
+
+        self.assertGreater(wake_proof_world.LATE_LAUNCHER_LIFETIME, wake_proof_world.HANG_BOUND)
+        self.assertIn("time.sleep({launcher_lifetime})", wake_proof_world.FAKE_CLIENT)
+        sleeps = [int(n) for n in re.findall(r"time\.sleep\((\d+)\)", wake_proof_world.FAKE_CLIENT)]
+        self.assertEqual([n for n in sleeps if n <= PROCESS_WAIT_SECONDS], [])
+
     def test_the_scan_finds_a_literal_wait(self):
         # The scan is only as good as what it can see: one planted source with each shape of literal.
         planted = ("until(self, ready, 10)\nwait_until(t, ready, seconds=3)\ngone(t, 1, seconds=2.5)\n"
@@ -153,8 +169,10 @@ class ProcessWaitAllowanceTest(unittest.TestCase):
         planted = ("subprocess.run(argv)\nsubprocess.run(argv, timeout=60)\nproc.communicate()\n"
                    "proc.wait(timeout=5)\nproc.communicate(timeout=OTHER)\n"
                    "subprocess.run(argv, timeout=PROCESS_WAIT_SECONDS)\nproc.wait(PROCESS_WAIT_SECONDS)\n"
-                   "proc.communicate(timeout=2 * SAFETY)\nsubprocess.run(argv, timeout=RUN_TIMEOUT)\n")
-        self.assertEqual(len(unbounded_waits(planted, "test_planted.py")), 5)
+                   "proc.communicate(timeout=2 * SAFETY)\nsubprocess.run(argv, timeout=RUN_TIMEOUT)\n"
+                   "self.addCleanup(proc.communicate)\nself.addCleanup(proc.wait)\n"
+                   "self.addCleanup(proc.wait, PROCESS_WAIT_SECONDS)\nself.addCleanup(reap_run, proc)\n")
+        self.assertEqual(len(unbounded_waits(planted, "test_planted.py")), 7)
 
 
 if __name__ == "__main__":

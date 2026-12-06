@@ -59,6 +59,15 @@ def sleeper(test: unittest.TestCase, cwd: Path) -> int:
     return pid
 
 
+def reap_run(running: subprocess.Popen) -> None:
+    """End a run's process at teardown inside the allowance: a descendant that holds its pipe must not block it."""
+    try:
+        running.communicate(timeout=PROCESS_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        running.kill()
+        running.wait(timeout=PROCESS_WAIT_SECONDS)
+
+
 class WorktreeRunTest(unittest.TestCase):
     def started_run(self, **env: str) -> tuple[WorktreeProject, subprocess.Popen, Path]:
         """A run of an implementer step in a worktree, its stub session started and holding (`env` goes to the stub)."""
@@ -82,7 +91,7 @@ class WorktreeRunTest(unittest.TestCase):
         argv, options = project.command("deliver", "2224", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         running = subprocess.Popen(argv, **options)
-        self.addCleanup(running.communicate)
+        self.addCleanup(reap_run, running)
         self.addCleanup(reap_recorded, project)
         self.addCleanup(running.kill)
         until(self, lambda: any(e["event"] == "process_started" and e["step"] == "draft"
@@ -171,7 +180,7 @@ class SessionEndedFromOutsideTest(WorktreeRunTest):
         argv, options = project.command("deliver", "2224", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         running = subprocess.Popen(argv, **options)
-        self.addCleanup(running.communicate)
+        self.addCleanup(reap_run, running)
         self.addCleanup(running.kill)
         until(self, lambda: pid_in(project.trap_hold) and len(project.trap_hold.read_text().split()) == 3)
         leader, in_session, in_group = (int(word) for word in project.trap_hold.read_text().split())
