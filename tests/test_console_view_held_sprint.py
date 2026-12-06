@@ -81,7 +81,7 @@ class HeldSprintViewTest(unittest.TestCase):
                            now), ["manager"]),
             "owner check card": (line(self.held, now, {("p00", "k1"): check_item("p00", "k1", 13, [])}),
                                  None),
-            "stopped engine run": (line(self.held, now, engine_runs=[stopped_run]), None),
+            "stopped engine run": (line(self.held, now, engine_runs=[stopped_run]), []),
         }
         for name, (shown, reasons) in cases.items():
             with self.subTest(name):
