@@ -155,6 +155,9 @@ internal sealed class ScriptedLiveness : StubLiveness
     /// <summary>How many times the session was read.</summary>
     public int Reads { get; private set; }
 
+    /// <summary>The session and recorded process each reading was asked about, in order.</summary>
+    public List<(string? Session, long? Pid)> Asked { get; } = [];
+
     public void Read(string session, Verdict reading) => sessions[session] = reading;
 
     public void ReadPid(long pid, Verdict reading) => processes[pid] = reading;
@@ -170,6 +173,7 @@ internal sealed class ScriptedLiveness : StubLiveness
     public override Verdict SessionReading(string? session, string caller, long? pid, string? start)
     {
         Reads++;
+        Asked.Add((session, pid));
         if (change is { } later && Reads > later.Reads)
         {
             return later.To;
