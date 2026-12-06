@@ -132,8 +132,7 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "stop_reached": frozenset(("named", "look", "head", "repeated", "fault")),
     "run_continued": frozenset(("step", "visit", "answer", "carry")),
 }
-# Members `append_event` requires beyond what a reader requires, so a ledger
-# written before them stays readable.
+# Members `append_event` requires beyond what a reader requires, so a ledger written before them stays readable.
 APPEND_REQUIRED: Mapping[str, frozenset[str]] = {
     "run_continued": frozenset(("step",)),
 }

@@ -565,7 +565,7 @@ class GoalRouteTest(Case):
             "title": "make the importer resumable", "goal": "make the importer resumable",
             "state": "drafting",
             "state_text": "drafting the brief",
-            "ball": "manager", "ball_text": "manager working", "held_since": None,
+            "ball": "manager", "ball_text": "moving on its own", "held_since": None,
             "now_text": "drafting the brief",
             "now_until": None, "now_reason": None, "stated_until": None,
             "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "faults_text": None, "lane": None,

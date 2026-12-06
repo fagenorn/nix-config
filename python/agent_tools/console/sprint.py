@@ -135,8 +135,11 @@ each picture's id in place (the console takes at most 65536 bytes): a refusal is
 refused before sending: <reason>` and exit 1. It then reads every file before it uploads any: a file that
 cannot be read, or one over 2 MiB, is exit 2 and nothing is uploaded or sent. Whether a picture
 belongs to the sprint, and the sprint's state, stay the console's to decide: before it uploads
-anything it asks the console to check the round with its `file` members left out (`"dry_run":
-true`, which writes nothing), and a refusal there is exit 1 with nothing uploaded.
+anything it asks the console to check the round (`"dry_run": true`, which writes nothing), naming
+each held-back `file` by its content hash (the sha256 of its bytes, which is its id) and listing
+those ids in `"uploading"`, so a refusal there, an unchanged `replaces` included, is exit 1 with
+nothing uploaded. The size check runs twice: on the round with placeholder ids before any file is read, and
+on the dry-run body as sent, the larger of the two.
 
 On success it prints `sprint: round <id> sent, <n> questions` (`1 question` when n is 1) and exit
 0; a 200 answer without integer `round` and `questions` is `sprint: refused 200: unreadable
@@ -336,6 +339,7 @@ two patterns of a row both find is one word. `WORD_SEPARATORS`, `WORD_MAIN`, `WO
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import http.client
 import json
@@ -1078,15 +1082,6 @@ def with_ids(round_: dict, ids: dict[int, str]) -> dict:
         for question in round_["questions"]]}
 
 
-def without_files(round_: dict) -> dict:
-    """A copy of `round_` keeping only the picture members that already name a picture id."""
-    return {**round_, "questions": [
-        {**question, "pictures": [m for m in question["pictures"]
-                                  if not (isinstance(m, dict) and isinstance(m.get("file"), str))]}
-        if isinstance(question, dict) and isinstance(question.get("pictures"), list) else question
-        for question in round_["questions"]]}
-
-
 def send_round(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     round_ = read_object(args.round_file, "round")
@@ -1097,18 +1092,25 @@ def send_round(args: argparse.Namespace, sprint: str) -> str:
             sprints.checked_round(named)
         except sprints.Refused as error:
             raise Refused(f"sprint: refused before sending: {error}") from error
-        # An id is as long as its placeholder, so the whole request's size is known before an upload.
+        # An id is as long as its placeholder, so the whole request's size is known before a file is read.
         if len(json.dumps({"sprint_id": sprint, "secret": secret, "round": named}).encode()
                ) > service.MAX_ASK_BYTES:
             raise Refused("sprint: refused before sending: the round is larger than "
                           f"{service.MAX_ASK_BYTES} bytes")
         check_header_secret(secret)
         files = [read_picture(Path(m["file"])) for m in members]
-        # The console judges the named pictures and the sprint's state now, so a refusal leaves
-        # nothing uploaded; the uploads are the first write.
-        ask(args.port, "POST", service.ASK_PATH, json.dumps(
-            {"sprint_id": sprint, "secret": secret, "round": without_files(round_),
-             "dry_run": True}).encode())
+        # A picture's id is the sha256 of its bytes, so the console judges the whole round now, an
+        # unchanged `replaces` included, and a refusal leaves nothing uploaded; the uploads are
+        # the first write. An id is as long as the one it names, so the dry run, the larger of the
+        # two bodies, is measured as sent: one id per distinct content, not per file.
+        local = {id(m): hashlib.sha256(data).hexdigest() for m, data in zip(members, files)}
+        dry_run = json.dumps(
+            {"sprint_id": sprint, "secret": secret, "round": with_ids(round_, local),
+             "dry_run": True, "uploading": sorted(set(local.values()))}).encode()
+        if len(dry_run) > service.MAX_ASK_BYTES:
+            raise Refused("sprint: refused before sending: the round is larger than "
+                          f"{service.MAX_ASK_BYTES} bytes")
+        ask(args.port, "POST", service.ASK_PATH, dry_run)
         ids = {id(m): upload(args.port, sprint, secret, data) for m, data in zip(members, files)}
         round_ = with_ids(round_, ids)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "round": round_}).encode()

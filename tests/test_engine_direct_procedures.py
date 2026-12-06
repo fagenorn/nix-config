@@ -560,7 +560,8 @@ class DirectProcedureTest(unittest.TestCase):
                         "id": f"{route}-brief", "stage": "final review", "kind": "command", "command": "issue-setup",
                         "subcommand": "rereview-brief", "holds": "run",
                         "in": ["preflight.worktree_path", "preflight.branch", f"{route}-mark.began_from",
-                               f"{route}-fix.start_head", f"{route}-fix.commit", f"{route}-fix.notes"],
+                               f"{route}-fix.start_head", f"{route}-fix.commit", f"{route}-fix.notes",
+                               f"{'full' if route == 'full' else 'lite'}-checks.head"],
                         "on": {"filled": f"{route}-rereview", "empty": f"{route}-rereview", "unfillable": "direct-fix",
                                "error": "direct-fix", "refused": "direct-fix"}})
                     entering = {s["id"] for s in steps.values()
