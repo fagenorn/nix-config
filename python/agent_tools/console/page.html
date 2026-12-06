@@ -1908,6 +1908,21 @@ function heldSprintCard(item) {
   card.appendChild(phrase("p", "meta", "nothing has moved since ", timeEl("since", item.waiting_since, "")));
   return card;
 }
+function isStoppedRun(item) { return item.reason === "stopped_run"; }
+function stoppedRunCard(item) {
+  const card = el("article", "card stopped-run");
+  card.appendChild(el("p", "q", item.headline));
+  const linked = isHttps(item.url);
+  const named = el(linked ? "a" : "span", "issue", item.issue_text);
+  if (linked) {
+    named.href = item.url;
+    named.rel = "noreferrer";
+  }
+  card.appendChild(named);
+  card.appendChild(el("span", "reason", item.stop_text));
+  card.appendChild(el("p", "meta", item.release_text));
+  return card;
+}
 function signinWords(s) {
   if (s === null || typeof s !== "object") return "";
   if (s.state === "signed_out") return "signed out";
@@ -5596,6 +5611,7 @@ function drawInbox(view, guest = null) {
   const starts = open.filter(isFailedStart);
   const progress = open.filter(isProgress);
   const heldSprints = open.filter(isHeldSprint);
+  const stoppedRuns = open.filter(isStoppedRun);
   // A sign-in stays the owner's: the colleague's page draws none.
   const signins = guest === null ? open.filter(isSignin) : [];
   const signinRuns = guest === null && view.signin_runs !== null && typeof view.signin_runs === "object" ? view.signin_runs : {};
@@ -5607,7 +5623,7 @@ function drawInbox(view, guest = null) {
     signins.push({ type: "inbox_item", reason: "signin", key: "signin/" + profile, project_id: null, profile,
       headline: "Sign in to " + profile, action: "signin", run, signin: null, answered: false, waiting_since: null });
   }
-  const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isHeldSprint(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
+  const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isHeldSprint(item) && !isStoppedRun(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
   const looks = open.filter(isLookCard);
   for (const [key, state] of [...stallPosts]) {
     const id = key.split("\n")[1];
@@ -5708,6 +5724,7 @@ function drawInbox(view, guest = null) {
   for (const item of starts) seat(item, failedStartCard(item));
   for (const item of progress) seat(item, progressCard(item));
   for (const item of heldSprints) seat(item, heldSprintCard(item));
+  for (const item of stoppedRuns) seat(item, stoppedRunCard(item));
   for (const item of signins) section.appendChild(signinCard(item));
   for (const [id, state] of answers) {
     if (present.has(id) || !keptWords(state)) continue;
