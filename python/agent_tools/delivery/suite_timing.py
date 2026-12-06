@@ -2,8 +2,8 @@
 
 Usage: `python -m agent_tools.delivery.suite_timing compare --head <path> --base <path>
 --base-label <label> [--threshold <seconds>]`, or `python -m agent_tools.delivery.suite_timing
-join --workflow <path> --shard-job <job> --shards-dir <dir> --out <path> --needs-result
-<result>`, or `python -m agent_tools.delivery.suite_timing observed --repo <slug>
+join --workflow <path> --shard-job <job> --shards-dir <dir> [--artifact-prefix <prefix>]
+--out <path> --needs-result <result>`, or `python -m agent_tools.delivery.suite_timing observed --repo <slug>
 --branch <branch> --merge <sha> --runs <n> --before-seconds <b> --target-seconds <t>`
 
 CI runs this module from source (it has no command-table row, after
@@ -55,7 +55,9 @@ Exits. 0 whether the suite grew or not, and with no baseline. 2 for a usage erro
 
 Join. CI runs the suite as shards, each uploading its runner report as the artifact
 `suite-timing-shard-<n>-attempt-<a>-<success|failure>` (`<a>` the run attempt, the last
-word the job's status when it uploaded) holding `suite-timing.json`; `join` makes one
+word the job's status when it uploaded) holding `suite-timing.json` (the prefix
+`suite-timing-shard-` is `--artifact-prefix`'s default; the .NET shards' join names its own,
+`suite-timing-dotnet-shard-`, so neither join reads the other's artifacts); `join` makes one
 report of them, a verdict on each shard and an exit status. Every line goes to stdout,
 prefixed `suite-timing: `.
 
@@ -140,8 +142,15 @@ SHARD_JOB_PREFIX = "Agent Workflow Tests Shard "
 NOT_YET_EXIT = 75
 _SLUG_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
-SHARD_ARTIFACT_RE = re.compile(
-    r"suite-timing-shard-([1-9][0-9]*)-attempt-([1-9][0-9]*)-(success|failure)")
+SHARD_ARTIFACT_PREFIX = "suite-timing-shard-"
+
+
+def shard_artifact_re(prefix: str) -> re.Pattern[str]:
+    """The artifact name `<prefix><n>-attempt-<a>-<success|failure>`."""
+    return re.compile(re.escape(prefix) + r"([1-9][0-9]*)-attempt-([1-9][0-9]*)-(success|failure)")
+
+
+SHARD_ARTIFACT_RE = shard_artifact_re(SHARD_ARTIFACT_PREFIX)
 _MATRIX_LINE_RE = re.compile(r"        shard: \[([1-9][0-9]*(?:, [1-9][0-9]*)*)\]")
 
 
@@ -331,16 +340,18 @@ def load_shard_report(path: Path) -> dict:
     return report
 
 
-def pick_artifacts(names: Iterable[str]) -> dict[int, tuple[int, str, str]]:
+def pick_artifacts(names: Iterable[str], prefix: str = SHARD_ARTIFACT_PREFIX
+                   ) -> dict[int, tuple[int, str, str]]:
     """Each shard's `(attempt, status, name)` of its highest attempt among the artifact
     `names`; raise `ReportError` for a name of another form or a shard attempt named twice."""
+    artifact_re = shard_artifact_re(prefix)
     picked: dict[int, tuple[int, str, str]] = {}
     seen: dict[tuple[int, int], str] = {}
     for name in sorted(names):
-        match = SHARD_ARTIFACT_RE.fullmatch(name)
+        match = artifact_re.fullmatch(name)
         if match is None:
             raise ReportError(f"artifact {name} is not "
-                              "suite-timing-shard-<n>-attempt-<a>-<success|failure>")
+                              f"{prefix}<n>-attempt-<a>-<success|failure>")
         shard, attempt, status = int(match[1]), int(match[2]), match[3]
         if (shard, attempt) in seen:
             raise ReportError(f"artifacts {seen[shard, attempt]} and {name} are both "
@@ -398,12 +409,13 @@ def _say(text: str) -> None:
     print(f"suite-timing: {text}")
 
 
-def _shard_verdicts(shards_dir: Path, count: int) -> tuple[dict[int, dict], list[str], list[int]]:
+def _shard_verdicts(shards_dir: Path, count: int, prefix: str = SHARD_ARTIFACT_PREFIX
+                    ) -> tuple[dict[int, dict], list[str], list[int]]:
     """The valid report of each shard that has one, the line of each shard 1 to `count` and
     the numbers of the shards that failed; raise `ReportError` for the artifact set."""
     names = sorted(entry.name for entry in shards_dir.iterdir()
                    if entry.is_dir()) if shards_dir.is_dir() else []
-    picked = pick_artifacts(names)
+    picked = pick_artifacts(names, prefix)
     for shard in sorted(picked):
         if shard > count:
             raise ReportError(f"artifact {picked[shard][2]} is shard {shard}, "
@@ -453,7 +465,7 @@ def _join(args: argparse.Namespace) -> int:
         _say(f"{args.workflow}: {error}")
         return 1
     try:
-        reports, lines, failed = _shard_verdicts(args.shards_dir, count)
+        reports, lines, failed = _shard_verdicts(args.shards_dir, count, args.artifact_prefix)
     except ReportError as error:
         _say(str(error))
         return 1
@@ -626,6 +638,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     join_parser.add_argument("--workflow", type=Path, required=True)
     join_parser.add_argument("--shard-job", required=True)
     join_parser.add_argument("--shards-dir", type=Path, required=True)
+    join_parser.add_argument("--artifact-prefix", default=SHARD_ARTIFACT_PREFIX)
     join_parser.add_argument("--out", type=Path, required=True)
     join_parser.add_argument("--needs-result", required=True)
     observed_parser = commands.add_parser("observed")

@@ -15,7 +15,7 @@ from agent_tools.delivery.touched_cases import cases, proof_cases, proof_selecti
 TIER = "fast"
 
 REPO = Path(__file__).resolve().parents[1]
-STUBBED_RUN = "tests/test_engine_stubbed_run.py"
+STUBBED_RUN = "tests/test_engine_stubbed_run_on_dotnet.py"
 STEP_MAP = "python/agent_tools/delivery/step_covers.json"
 VERIFY_SOURCE = "python/agent_tools/delivery/verify_rounds.py"
 ENGINE_SOURCE = "python/agent_tools/delivery/engine.py"
@@ -184,8 +184,8 @@ class StepMap(unittest.TestCase):
     def test_a_changed_step_source_names_that_steps_members_and_a_catch_all_source_names_none(self):
         verify_members = [
             "tests/test_engine_verify_checks_continue.py", "tests/test_engine_verify_continue.py", "tests/test_engine_verify_fix_review.py",
-            "tests/test_engine_verify_retest.py", "tests/test_engine_verify_rounds.py",
-            "tests/test_engine_verify_rounds_stops.py", "tests/test_engine_verify_selection.py"]
+            "tests/test_engine_verify_retest_on_dotnet.py", "tests/test_engine_verify_rounds.py",
+            "tests/test_engine_verify_rounds_stops_on_dotnet.py", "tests/test_engine_verify_selection.py"]
         with tempfile.TemporaryDirectory() as scratch:
             root = self.step_repo(scratch)
             (root / VERIFY_SOURCE).write_text("VALUE = 2\n", encoding="utf-8")

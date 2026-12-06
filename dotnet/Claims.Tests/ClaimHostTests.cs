@@ -5,7 +5,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>The production <see cref="ClaimHost"/>: its identity, its takeover end to end over a liveness that proves the holder gone,
-/// and its worktree report over a script for the programs it runs. Of the <c>ReadingTest</c> of tests/test_forge_claims_takeover.py it ports
+/// and its worktree report over a script for the programs it runs. Of the <c>ReadingTest</c> of the removed Python test_forge_claims_takeover it ports
 /// <c>test_this_host_is_the_short_hostname</c> (ThisHostIsTheShortHostname) and <c>test_identity_fields_take_the_session_and_sprint_only</c>
 /// (IdentityTakesTheSessionAndSprintOnly, with its three subtests as the rows of IdentityLeavesOutWhatIsOutsideItsForm and AnEmptyEnvironmentHasNoIdentity);
 /// ClaimTakeoverTests ports <c>test_the_sprint_pattern_is_the_consoles</c> and <c>test_qualifies_needs_every_condition</c>.</summary>

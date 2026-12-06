@@ -5,7 +5,7 @@ budget: 200 lines
 
 # Claims
 
-Claims keeps concurrent deliveries from colliding. It holds the race-safe state written as comments on forge issues: who is delivering an issue, who may land, what the owner is asked, and which issues block which.
+Claims keeps concurrent deliveries from colliding. It holds the race-safe state written as comments on forge issues: who is delivering an issue, who may land, what the owner is asked, and which issues block which. `forge-claim` (the claim, land-lock and owner-action commands) is a .NET command: its `"dotnet"` row in `lib/agent-tools.nix` runs the platform's .NET `agent-tools` executable, as do the engine, the batch runner and the land-lock adapter.
 
 ## Language
 

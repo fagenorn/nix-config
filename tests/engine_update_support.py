@@ -1,4 +1,4 @@
-"""The helpers the engine-update modules share (`tests/test_engine_update_continue.py`, `tests/test_engine_update_reload.py`):
+"""The helpers the engine-update modules share (`tests/test_engine_update_continue_on_dotnet.py`, `tests/test_engine_update_reload_on_dotnet.py`):
 the digests of a copy of the procedures and the stamp their hand-written events carry."""
 
 from __future__ import annotations

@@ -5,7 +5,7 @@ namespace AgentTools.Claims.Tests;
 
 /// <summary>The production land processes outside replay: the beater and the keeper start <c>forge-claim</c> through the one
 /// detached start, owned by the session ps finds. Ports <c>_spawn</c> and <c>_start_keeper</c> of
-/// <c>python/agent_tools/claims/forge_land_lock.py</c>: the keeper swallows a failed start, the beater does not.</summary>
+/// the removed Python <c>forge_land_lock</c>: the keeper swallows a failed start, the beater does not.</summary>
 public sealed class LandProcessesTests
 {
     private const string Started = "Thu Nov 26 07:28:26 2026";

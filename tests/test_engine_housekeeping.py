@@ -27,7 +27,7 @@ from agent_tools.delivery.engine_housekeeping import (
 )
 from agent_tools.system import forge_api
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_engine_deliver import EngineProject, step
+from tests.test_engine_deliver_on_dotnet import EngineProject, step
 from tests.test_engine_session import (
     DRAFT_REPLY, agent_step, canned_result, copy_roles, install_stub, write_procedures,
 )

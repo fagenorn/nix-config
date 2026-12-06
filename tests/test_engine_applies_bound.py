@@ -16,7 +16,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine_session, engine_shell
 from tests.test_engine_cut_spend import LAUNCHER
-from tests.test_engine_deliver import EngineProject
+from tests.test_engine_deliver_on_dotnet import EngineProject
 from tests.test_engine_session import agent_step, copy_roles, write_procedures
 
 TIER = "integration"  # the case runs the engine over a launcher child process held past its wall bound

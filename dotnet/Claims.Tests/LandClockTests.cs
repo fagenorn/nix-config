@@ -3,7 +3,7 @@ using Xunit;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>The land lock's clock under the parity harness's contract (tests/claims_parity.py module docstring, tests/claims_parity_clock.py):
+/// <summary>The land lock's clock under the parity harness's contract (tests/claims_parity.py module docstring, the removed Python launcher claims_parity_clock):
 /// <c>CLAIMS_PARITY_CLOCK</c> is where it starts, in seconds, and a sleep advances it without waiting.</summary>
 public sealed class LandClockTests
 {

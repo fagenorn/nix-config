@@ -1,6 +1,6 @@
 """The stubbed world's pull-request forge and the real guard on the fixture's confirmed row.
 
-The cases ran in tests/test_engine_stubbed_run.py; they live here to keep that module under the size budget
+The cases ran in tests/test_engine_stubbed_run_on_dotnet.py; they live here to keep that module under the size budget
 (rule B17). They run no `deliver` procedure, so the module's coverage scope is empty and its runs take their
 fixtures from its own `FIXTURES`.
 """

@@ -8,8 +8,8 @@ names is walked here and run at step level where its verdict decides the branch:
 `landing pull` and `landing checks` run here through `landing.main` with the arguments the shipped step's own `in` list
 names, over a `LedgerMaker` ledger of the steps before them and the fake forge (`landing`'s other commands in
 `tests/test_landing.py`: `merge-of` over a merge that is no merge of the base in `MergeOfTest`). The route the engine's
-shell takes between the steps stays with the whole stubbed deliveries of `tests/test_engine_land_red_check.py` and
-`tests/test_engine_stubbed_landing.py`."""
+shell takes between the steps stays with the whole stubbed deliveries of `tests/test_engine_land_red_check_on_dotnet.py` and
+`tests/test_engine_stubbed_landing_on_dotnet.py`."""
 
 from __future__ import annotations
 
