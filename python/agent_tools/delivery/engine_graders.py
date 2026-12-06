@@ -50,6 +50,8 @@ only its argument, and any value may be `None` (a group member that sent no repl
   this is what sends a proof that still passes to the `prove-answer` step, once the owner has been told, and not to the
   stop again. `names` lists, for `stop`, the restated findings of the proof (`prove.named`), so the stop `test-passes` names
   each test that still passes. Issue 2318: from `task` it also answers an `error` verdict or a standing answer to `task`.
+  Issue 2339: an `error` whose `prove.named` is not empty (the proof's sync conflict) is resolve where it would be stop,
+  named the same way.
 - `verify-answered` (issue 2331): `run.answered` and `run.rounds` -> answer when it is a verify stop and no round is visible, else stop. `names` lists, for `stop`, the restated findings of the spent round (`round.named`).
 - `prove-accepted` (issue 2318): `prove-fix`'s `accepted` -> accepted with `run.answered`, `notes` and `commit` equal to `start_head`, else refused.
 - `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and
@@ -509,9 +511,10 @@ PROVE_STOPS = ("test-passes", "prove-unresolved")
 
 
 def _prove_gate(results: Mapping[str, object]) -> str:
-    stopped = results.get("run.stopped")
-    return "answer" if (stopped in PROVE_STOPS or results.get("run.answered") == "task"
-                        or (stopped == "task" and results.get("prove.verdict") == "error")) else "stop"
+    stopped, verdict = results.get("run.stopped"), results.get("prove.verdict")
+    if stopped in PROVE_STOPS or results.get("run.answered") == "task" or (stopped == "task" and verdict == "error"):
+        return "answer"
+    return "resolve" if verdict == "error" and results.get("prove.named") else "stop"
 
 
 def _verify_answered(results: Mapping[str, object]) -> str:
@@ -526,10 +529,10 @@ def _prove_accepted(results: Mapping[str, object]) -> str:
 
 
 def _stop_names(grade: Callable[[Mapping[str, object]], str]) -> Callable[[Mapping[str, object]], tuple[dict, ...]]:
-    """`names` of a gate whose one `.named` input (`prove.named`, `round.named`) holds restated findings, named for `stop`."""
+    """`names` of a gate whose one `.named` input (`prove.named`, `round.named`) holds restated findings, named for `stop` and `resolve`."""
     def names(results: Mapping[str, object]) -> tuple[dict, ...]:
         named = next((v for k, v in results.items() if k.endswith(".named")), None)
-        return tuple(o for o in named if isinstance(o, dict) and set(o) == {"finding", "restates"}) if grade(results) == "stop" and isinstance(named, list) else ()
+        return tuple(o for o in named if isinstance(o, dict) and set(o) == {"finding", "restates"}) if grade(results) in ("stop", "resolve") and isinstance(named, list) else ()
     return names
 
 
@@ -553,7 +556,7 @@ GRADERS: Mapping[str, Grader] = {
     "look-marked": Grader(("marked", "unmarked"), _look_marked),
     "look-answer": Grader(("changes", "fix", "wordless", "unanswered"), _look_answer),
     "look-reviewed": Grader(("clear", "findings"), _look_reviewed),
-    "prove-gate": Grader(("stop", "answer"), _prove_gate, names=_stop_names(_prove_gate)),
+    "prove-gate": Grader(("stop", "answer", "resolve"), _prove_gate, names=_stop_names(_prove_gate)),
     "verify-answered": Grader(("stop", "answer"), _verify_answered, names=_stop_names(_verify_answered)),
     "prove-accepted": Grader(("accepted", "refused"), _prove_accepted),
     "outline-mapped": Grader(("mapped", "unmapped"), _outline_mapped),
