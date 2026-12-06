@@ -1356,6 +1356,19 @@ class PictureAskTest(PictureCase):
         spare = service.MAX_ASK_BYTES - sent(0) - 40
         self.assertTrue(0 < spare <= 4000, spare)
         self.assertTrue(0 <= service.MAX_ASK_BYTES - sent(spare) < 68)
+        # A few bytes more and the dry run sent no longer fits, though the round alone, which the
+        # command used to measure, still does: it is refused before sending, nothing uploaded.
+        over = next(n for n in range(spare, spare + 400) if sent(n) > service.MAX_ASK_BYTES)
+        self.assertTrue(over <= 4000, over)
+        alone = len(json.dumps({"sprint_id": sid, "secret": secret,
+                                "round": round_(over, named=True)}).encode())
+        self.assertLessEqual(alone, service.MAX_ASK_BYTES)
+        got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, round_(over)))
+        self.assertEqual((got.returncode, got.stdout), (1, ""))
+        self.assertEqual(got.stderr, "sprint: refused before sending: the round is larger than "
+                                     f"{service.MAX_ASK_BYTES} bytes\n")
+        self.assertEqual(self.rows("picture.stored"), [])
+        self.assertEqual(self.rows("questions.asked"), [])
         got = self.ask(svc, sid, round_(spare))
         self.assertEqual((got.returncode, got.stderr), (0, ""))
         self.assertEqual(len(self.rows("questions.asked")), 1)
