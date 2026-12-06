@@ -258,13 +258,14 @@ summary { min-height: 24px; }
 .report-group { margin: 4px 0 0; }
 .report-label, .report-task { display: block; }
 .report-label { color: var(--ov2); }
+.sprint-detail .report-notes { margin: 4px 0 0; color: var(--ov2); }
 .report-issue { color: var(--lav); font-size: .75rem; text-underline-offset: 3px; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; }
 .work-line { display: flex; min-width: 0; white-space: pre; }
 .work-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .sprint .title-line { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
 .sprint-goal-full { color: var(--text); overflow-wrap: anywhere; }
 .sprint .age, .sprint .manager, .sprint .until, .sprint .status-age { color: var(--ov2); }
-.sp-head { cursor: pointer; flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) fit-content(40%); column-gap: 12px; row-gap: 2px; align-items: start; }
+.sp-head { cursor: pointer; flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) max-content; column-gap: 12px; row-gap: 2px; align-items: start; }
 .sp-status { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 0 8px; }
 .sp-prog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; font-size: .8125rem; color: var(--sub0); }
 .pips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; padding-top: 3px; }
@@ -275,7 +276,7 @@ summary { min-height: 24px; }
 .pip.pip-delivery { border: 1.5px solid var(--green); background: var(--green); box-shadow: inset 0 0 0 1.5px var(--base); }
 .pip.pip-queued { border: 1.5px solid var(--s2); }
 .pip.pip-held { background: linear-gradient(90deg, var(--yellow) 0 3.5px, transparent 3.5px 5.5px, var(--yellow) 5.5px 9px); border-radius: 1.5px; }
-.sprint-ball { font-weight: 600; }
+.sprint-ball { font-weight: 600; white-space: nowrap; }
 .sp-faults { grid-column: 2 / -1; margin: 0; color: var(--red); }
 .st-go { color: var(--green); }
 .st-wait { color: var(--yellow); }
@@ -859,8 +860,13 @@ function sprintDetail(sprint, lead = [], thread = []) {
   fold.appendChild(el("summary", "", reported || closed ? "Show the report" : "Show the goal"));
   for (const node of lead) fold.appendChild(node);
   const grouped = Array.isArray(sprint.report_groups) ? reportGroups(sprint.report_groups) : null;
-  if (grouped !== null) fold.appendChild(grouped);
-  if (reported) fold.appendChild(el("p", "report-status", sprint.status));
+  // The manager's note lines (status, Next, Task list) sit together under their own label; the report's pictures follow Next, or the whole block.
+  const task = typeof sprint.milestone === "string" ? el("p", "milestone", "Task list: " + sprint.milestone) : null;
+  const notes = [reported ? el("p", "report-status", sprint.status) : null, typeof sprint.next === "string" ? el("p", "next", "Next: " + sprint.next) : null];
+  const labelled = grouped !== null && sprint.report_groups.length > 0 && (task !== null || notes.some((n) => n !== null));
+  const pics = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
+  const label = labelled ? el("p", "report-notes", "The manager's notes") : null;
+  for (const node of [grouped, label, ...notes, ...(labelled ? [task, pics] : [pics, task])]) if (node !== null) fold.appendChild(node);
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
   const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
   if (goalPictures !== null) fold.appendChild(goalPictures);
@@ -886,12 +892,6 @@ function sprintDetail(sprint, lead = [], thread = []) {
       list.appendChild(row);
     }
     fold.appendChild(list);
-  }
-  if (typeof sprint.next === "string") fold.appendChild(el("p", "next", "Next: " + sprint.next));
-  const reportPictures = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
-  if (reportPictures !== null) fold.appendChild(reportPictures);
-  if (typeof sprint.milestone === "string") {
-    fold.appendChild(el("p", "milestone", "Task list: " + sprint.milestone));
   }
   for (const node of thread) fold.appendChild(node);
   if (closed) {
