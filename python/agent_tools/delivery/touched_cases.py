@@ -55,10 +55,11 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import hashlib
 import os
 import re
 import subprocess
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
@@ -128,9 +129,11 @@ class Selection(NamedTuple):
 
 
 class ProofSelection(NamedTuple):
-    """The fail proof's targets, and those of them the change neither adds nor edits."""
+    """The fail proof's targets, those of them the change neither adds nor edits, and the digest of each target's own
+    text (`target_text`)."""
     targets: list[str]
     untouched: frozenset[str]
+    texts: Mapping[str, str]
 
 
 class Ranges(NamedTuple):
@@ -593,6 +596,57 @@ def touched_target(tree: ast.Module, name: str, edited: frozenset[str]) -> bool:
     return any(edit.partition(".")[0] in order for edit in edited)
 
 
+def _first_line(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    return min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
+
+
+def target_text(tree: ast.Module | None, source: bytes, name: str) -> str:
+    """The sha256 digest (hex) of the text of the case `name` of a file whose bytes are `source` and whose parsed module is
+    `tree` (None when it did not parse). A `Class.method` is the source of every class of `in_file_mro(tree, Class)` in
+    order, each without its own test methods, then the copy of `method` that order reaches first, decorators included:
+    a sibling test leaves it unchanged, while the method, an in-file parent's copy it inherits or a line of a class of the
+    order outside its test methods changes it. A `Class` is the whole source of every class of that order. A name with no
+    class (`""` for a whole file), a file that does not parse and a class or method the order cannot resolve give the
+    digest of the whole file."""
+    whole = hashlib.sha256(source).hexdigest()
+    if tree is None:
+        return whole
+    try:
+        text = source.decode("utf-8")
+    except UnicodeDecodeError:
+        return whole
+    owner, _, method = name.partition(".")
+    order = in_file_mro(tree, owner)
+    if order is None:
+        return whole
+    lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+", text)
+    classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+
+    def segment(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, cut: Collection[ast.AST] = ()) -> str:
+        """The lines of `node` from its first decorator, without the lines of each node of `cut`."""
+        skipped = {number for gone in cut for number in range(_first_line(gone), gone.end_lineno + 1)}
+        return "".join(line for number, line in enumerate(lines, 1)
+                       if _first_line(node) <= number <= node.end_lineno and number not in skipped)
+
+    def own_tests(node: ast.ClassDef) -> list[ast.AST]:
+        return [member for member in node.body
+                if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef) and member.name.startswith("test")]
+
+    if method:
+        copy = next((member for found in order for member in reversed(classes[found].body)
+                     if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef) and member.name == method), None)
+        if copy is None:
+            return whole
+        pieces = [segment(classes[found], own_tests(classes[found])) for found in order] + [segment(copy)]
+    else:
+        pieces = [segment(classes[found]) for found in order]
+    digest = hashlib.sha256()
+    for piece in pieces:
+        digest.update(piece.encode("utf-8"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def proof_selection(root: Path, base: str, paths: Collection[str]) -> ProofSelection:
     """`proof_cases` and, of its targets, those the change neither adds nor edits (issue 2251, ADR-delivery-039): in a
     file whose lines `select_cases` read for edited test methods, a `<file>::<Class>.<method>` target is untouched
@@ -600,9 +654,10 @@ def proof_selection(root: Path, base: str, paths: Collection[str]) -> ProofSelec
     or a class of that order is added or has its own lines changed, and a `<file>::<Class>` target unless an edited
     test belongs to a class of its order or such a class is added or changed. A target of a file new at the
     base, of a file that does not parse, a file as it is, and every target of a path that is not a `.py` file is never
-    untouched."""
+    untouched. `texts` gives each target its `target_text` digest, over the file's bytes at the work tree."""
     targets: list[str] = []
     trees: dict[str, ast.Module] = {}
+    sources: dict[str, bytes] = {}
     selection = select_cases(root, base, paths)
     entries = selection.entries
     for path in sorted({*paths}):
@@ -611,7 +666,8 @@ def proof_selection(root: Path, base: str, paths: Collection[str]) -> ProofSelec
             continue
         mine = [entry for entry in entries if (entry if isinstance(entry, str) else entry["target"]).partition("::")[0] == path]
         try:
-            tree = ast.parse((root / path).read_text(encoding="utf-8"))
+            sources[path] = (root / path).read_bytes()
+            tree = ast.parse(sources[path].decode("utf-8"))
             tests = class_tests(tree)
         except (OSError, ValueError, SyntaxError):
             targets += [path] if mine else []
@@ -647,4 +703,13 @@ def proof_selection(root: Path, base: str, paths: Collection[str]) -> ProofSelec
         edited = selection.edited.get(path)
         if separator and edited is not None and path in trees and not touched_target(trees[path], name, edited):
             untouched.add(target)
-    return ProofSelection(found, frozenset(untouched))
+    texts: dict[str, str] = {}
+    for target in found:
+        path, _separator, name = target.partition("::")
+        if path not in sources:
+            try:
+                sources[path] = (root / path).read_bytes()
+            except OSError:
+                sources[path] = b""
+        texts[target] = target_text(trees.get(path), sources[path], name)
+    return ProofSelection(found, frozenset(untouched), texts)
