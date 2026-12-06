@@ -35,6 +35,9 @@ LITE_CLEAN = {"verdict": "pass", "findings": [], "acceptance": GRADING, "escalat
 FULL_CLEAN = {"verdict": "pass", "findings": [], "acceptance": GRADING}
 UNMEASURED = {"verdict": "unmeasured", "measured": False, "reason": "no tests declaration", "tests": [], "passing": []}
 REREVIEW_CLEAN = {"verdict": "pass", "findings": []}
+BRIEF_FILLED = {"verdict": "filled", "diff": f"git diff {SHA}..{FIXED_SHA}", "start_head": SHA, "commit": FIXED_SHA,
+                "detail": "d"}
+MARKED = {"verdict": "read", "began_from": SHA}
 INDEPENDENT = {"verdict": "pass", "findings": []}
 NO_INDEPENDENT = {"verdict": "none", "findings": []}
 
@@ -124,10 +127,16 @@ class DirectWalk(Replayed):
 
     @staticmethod
     def repushed(name: str) -> list[dict]:
-        """The `publish` call that pushes the fix of the `name` route to the draft pull request, and the proof of the
-        fixed head (a project that declares no tests), before its re-review."""
+        """The `publish` call that pushes the `name` route's fix to the draft pull request, the proof of the fixed head
+        (a project that declares no tests) and the check of its re-review brief, before its re-review."""
         return (reported(f"{name}-repush", "done", Replayed.ended("done"))
-                + reported(f"{name}-reprove", "unmeasured", UNMEASURED))
+                + reported(f"{name}-reprove", "unmeasured", UNMEASURED)
+                + reported(f"{name}-brief", "filled", BRIEF_FILLED))
+
+    @staticmethod
+    def marked(name: str) -> list[dict]:
+        """The head of the branch the `name` route records before its fix starts."""
+        return reported(f"{name}-mark", "read", MARKED)
 
     @classmethod
     def lite_group(cls, review: dict, independent: dict | None = INDEPENDENT) -> list[dict]:
