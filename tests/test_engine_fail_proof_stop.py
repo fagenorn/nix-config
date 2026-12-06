@@ -18,7 +18,7 @@ from agent_tools.delivery import engine_ledger, engine_shell
 from agent_tools.delivery.engine_core import RunCommand, StartSession, Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import (FINDING, FULL_CLEAN, IMPLEMENTED as WALKED, LITE_CLEAN, PREFLIGHT, SHA, UNMEASURED, DirectWalk,
+from tests.engine_route_walk import (BRIEF_FILLED, FINDING, FULL_CLEAN, IMPLEMENTED as WALKED, LITE_CLEAN, PREFLIGHT, SHA, UNMEASURED, DirectWalk,
                                      Replayed, edges_of, fixed, reported)
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Landing
@@ -215,13 +215,14 @@ class ReproveRouteTests(DirectWalk):
 
     ERRORED = {"verdict": "error", "measured": False, "reason": "no results", "tests": [], "passing": []}
 
-    def after_fix(self, route: str, outcome: str, result: dict):
+    def after_fix(self, route: str, outcome: str, result: dict, briefed: bool = False):
         if route == "lite":
             before = self.built() + self.lite_group({**LITE_CLEAN, "verdict": "findings", "findings": [FINDING]})
         else:
             before = self.built(sensitive=True) + self.full_group({**FULL_CLEAN, "verdict": "findings", "findings": [FINDING]})
-        return self.direct(before, reported(f"{route}-fix", "done", fixed()), self.published_again(route),
-                           reported(f"{route}-reprove", outcome, result))
+        return self.direct(before, self.marked(route), reported(f"{route}-fix", "done", fixed()),
+                           self.published_again(route), reported(f"{route}-reprove", outcome, result),
+                           reported(f"{route}-brief", "filled", BRIEF_FILLED) if briefed else [])
 
     @staticmethod
     def published_again(route: str) -> list[dict]:
@@ -231,14 +232,16 @@ class ReproveRouteTests(DirectWalk):
         for route in ("lite", "full"):
             for outcome, result in (("proved", PROVED), ("unmeasured", UNMEASURED)):
                 with self.subTest(route=route, outcome=outcome):
-                    replay = self.after_fix(route, outcome, result)
+                    self.assertEqual(self.after_fix(route, outcome, result).action.step, f"{route}-brief")
+                    replay = self.after_fix(route, outcome, result, briefed=True)
                     self.assertEqual(replay.action.step, f"{route}-rereview")
                     args = dict(replay.action.args)
                     self.assertEqual(args[f"{route}-reprove.tests"], result["tests"])
                     self.assertEqual(args[f"{route}-reprove.reason"], result["reason"])
                     self.assertFalse([path for path in args if path.startswith("prove.")], sorted(args))
-                    self.assertEqual(edges_of(replay)[-3:], [(f"{route}-fixed", "done"), (f"{route}-repush", "done"),
-                                                             (f"{route}-reprove", outcome)])
+                    self.assertEqual(edges_of(replay)[-4:], [(f"{route}-fixed", "done"), (f"{route}-repush", "done"),
+                                                             (f"{route}-reprove", outcome),
+                                                             (f"{route}-brief", "filled")])
 
     def test_a_proof_after_the_fix_that_still_passes_or_fails_ends_at_prove_unresolved(self):
         for route in ("lite", "full"):
@@ -257,7 +260,7 @@ class ReproveRouteTests(DirectWalk):
                                                                       "exhausted": f"{route}-reprove"})
                     self.assertEqual(steps[f"{route}-reprove"]["command"], "fail-proof")
                     self.assertEqual(steps[f"{route}-reprove"]["in"], steps["prove"]["in"])
-                    self.assertEqual(steps[f"{route}-reprove"]["on"]["proved"], f"{route}-rereview")
+                    self.assertEqual(steps[f"{route}-reprove"]["on"]["proved"], f"{route}-brief")
                     self.assertEqual({steps[f"{route}-reprove"]["on"][outcome]
                                       for outcome in ("passing", "error", "refused", "exhausted")}, {"prove-unresolved"})
                     self.assertTrue({f"{route}-reprove.tests", f"{route}-reprove.measured", f"{route}-reprove.reason"}
