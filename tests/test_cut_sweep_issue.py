@@ -17,10 +17,11 @@ from agent_tools.delivery.cleanup_issue import Issue
 from agent_tools.delivery.cut_sweep_issue import MARKER, Outcome
 from tests.test_branch_protection import (
     CLEANUP_WORKFLOW,
-    _top_level_block,
     job_blocks,
     job_if_expression,
+    job_permission_lines,
     step_blocks,
+    workflow_permissions,
 )
 
 TIER = "fast"
@@ -164,9 +165,9 @@ class CutSweepReportWorkflowTest(unittest.TestCase):
             if line.strip():
                 permissions.append(line.strip())
         self.assertEqual(["contents: read", "issues: write"], permissions)
-        self.assertEqual([], [line for line in jobs["cut-sweep"] if ": write" in line])
-        self.assertEqual(
-            [], [line for line in _top_level_block("permissions", path) if ": write" in line])
+        self.assertEqual({"contents": "read"}, workflow_permissions(path))
+        self.assertEqual([], job_permission_lines(jobs["cut-sweep"]))
+        self.assertEqual(["permissions:"], job_permission_lines(report))
         steps = step_blocks("report", path)
         self.assertEqual(
             ["Checkout", "Store the workflow token for gh", "File the red Cut Sweep issue"],

@@ -51,8 +51,9 @@ class Resumed:
 def resumed(run_dir: Path, ledger: list[dict], name: str, visit: int) -> Resumed | None:
     """The interrupted visit's session to launch again, or None when the visit is to be entered (again): it was never
     entered or never recorded a session, stored a result (graded or not), or ended at a recorded stop after its entry,
-    or whose last launch ended with its record stored (a `Fault` ends at its `engine-fault` stop, so the record's `attempt`
-    is what tells a launch that ended from one a killed engine cut short)."""
+    or whose last launch was all-out (a `Fault` ends at its `engine-fault` stop, so the record's `attempt` is what tells
+    a launch that ended from one a killed engine cut short; a launch that answered and stored its record, cut before its
+    result was stored, resumes its session)."""
     here = [e for e in ledger if e.get("step") == name and e.get("visit") == visit]
     entered = [i for i, e in enumerate(ledger) if e["event"] == "step_entered"
                and (e["step"], e["visit"]) == (name, visit)]
@@ -65,11 +66,11 @@ def resumed(run_dir: Path, ledger: list[dict], name: str, visit: int) -> Resumed
     records = [_recorded(path) for path in (run_dir / "sessions").glob(f"{name}.{visit}.*json")]
     ended = [document for document in records if document.get("attempt") == max(launched, default=1)]
     retry = next((document["retry"] for document in ended if isinstance(document.get("retry"), str)), None)
-    if ended and retry is None:
-        if (not any(document.get("denials") for document in ended)
-                or any(document.get("exit_code") == engine_session.ALL_OUT_EXIT for document in ended)):
-            return None  # an all-out launch ends at `quota-wait` whatever it reported, so its visit is entered again
-        # the launch ended with a refusal it was not asked about again, and was cut before its stop was recorded
+    if any(document.get("exit_code") == engine_session.ALL_OUT_EXIT for document in ended) and retry is None:
+        return None  # an all-out launch ends at `quota-wait` whatever it reported, so its visit is entered again
+    if ended and retry is None and any(document.get("denials") for document in ended):
+        # the launch ended with a refusal it was not asked about again, and was cut before its stop was recorded;
+        # one with none, cut before its result was stored, resumes its session below, so no builder is launched fresh
         refused = [document for document in sorted(records, key=lambda d: d.get("attempt") or 0)
                    if isinstance(document.get("denials"), list)]
         calls = tuple(dict.fromkeys(call for document in refused

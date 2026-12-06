@@ -1067,5 +1067,33 @@ class DeniedRecordTest(unittest.TestCase):
         self.assertIsNone(self.resumed(engine_session.ALL_OUT_EXIT))
 
 
+class AnsweredRecordTest(unittest.TestCase):
+    """`engine_resume.resumed` over a launch that answered and stored its record, cut before its result was stored."""
+
+    LEDGER = [{"event": "step_entered", "step": "build", "visit": 1},
+              {"event": "session_starting", "step": "build", "visit": 1, "session": "s-1"},
+              {"event": "process_started", "step": "build", "visit": 1},
+              {"event": "session_answered", "step": "build", "visit": 1, "session": "s-1", "attempt": 1}]
+
+    def resumed(self, ledger: list[dict], **record):
+        with tempfile.TemporaryDirectory() as scratch:
+            run = Path(scratch)
+            (run / "sessions").mkdir()
+            (run / "sessions/build.1.json").write_text(json.dumps(
+                {"attempt": 1, "denials": [], "exit_code": 0, **record}), encoding="utf-8")
+            return engine_resume.resumed(run, ledger, "build", 1)
+
+    def test_a_visit_cut_after_its_answered_launch_stored_its_record_resumes_that_session(self):
+        resumed = self.resumed(self.LEDGER)
+
+        self.assertIsNotNone(resumed)
+        self.assertEqual((resumed.session, resumed.resume, resumed.attempt), ("s-1", True, 2))
+
+    def test_a_visit_whose_answered_launch_stored_its_record_and_whose_stop_was_recorded_is_entered_again(self):
+        stopped = [*self.LEDGER, {"event": "stop_reached", "step": "build", "visit": 1, "stop": "engine-fault"}]
+
+        self.assertIsNone(self.resumed(stopped))
+
+
 if __name__ == "__main__":
     unittest.main()
