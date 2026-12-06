@@ -514,6 +514,17 @@ class SpendItemTest(unittest.TestCase):
         self.assertEqual(find(during, "h2", "")[0]["text"], "Run wf_1")
         self.assertEqual(after["children"], [])
 
+    def test_jumping_to_time_keeps_the_opened_item(self) -> None:
+        shots = render_spend([
+            {"start_hash": "#run=wf_1"}, {"frame": spend_view_fixture()}, {"snapshot": True},
+            {"hash": "#time"}, {"snapshot": True}, {"frame": spend_view_fixture()},
+            {"snapshot": True}, {"hash": ""}, {"snapshot": True}])["snapshots"]
+        opened, jumped, redrawn, closed = (s["item"] for s in shots)
+        self.assertEqual(find(opened, "h2", "")[0]["text"], "Run wf_1")
+        self.assertEqual(jumped, opened, "the Time link leaves the opened run in place")
+        self.assertEqual(redrawn, opened, "a new frame under #time keeps it too")
+        self.assertEqual(closed["children"], [], "leaving the fragment still closes it")
+
     def test_an_item_without_spend_reads_a_sentence(self) -> None:
         (snap,) = render_spend([
             {"start_hash": "#sprint=ffffffffffffffff"}, {"frame": spend_view_fixture()},
@@ -599,10 +610,12 @@ class SpendStaticTest(unittest.TestCase):
         self.assertNotIn("hidden", time_links[0])
         self.assertEqual(len(re.findall(r'\sid="time"', self.text.split("<script>", 1)[0])), 1)
         rules = re.findall(r"([^{}]*)\{([^{}]*)\}", self.text.split("</style>", 1)[0])
-        margins = [body for selector, body in rules
-                   if "#time" in selector or ".time" in selector.replace(".time-", "")
-                   if "scroll-margin-top" in body]
-        self.assertTrue(margins, "the time section's rule sets scroll-margin-top")
+        section = re.search(r'<section\b[^>]*\sid="time"[^>]*>', self.text).group(0)
+        classes = re.search(r'\sclass="([^"]*)"', section).group(1).split()
+        margins = [body for selector, body in rules if "scroll-margin-top" in body
+                   and any(part.strip() in ["#time"] + ["." + c for c in classes]
+                           for part in selector.split(","))]
+        self.assertTrue(margins, "the time section's own rule sets scroll-margin-top")
 
     def test_the_spend_page_never_parses_view_text_as_html(self) -> None:
         for word in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",

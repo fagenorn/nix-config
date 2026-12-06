@@ -100,7 +100,8 @@ class SpendTimeRenderTest(unittest.TestCase):
         markup = spend_page.SPEND.read_text(encoding="utf-8").split("<script>", 1)[0]
         inside = ids_inside(markup)
         self.assertIn(governed, inside)
-        self.assertTrue({"summary", "trend", "breakdowns"} <= inside[governed], inside[governed])
+        self.assertTrue({"spend-heading", "spans", "note", "item", "summary", "trend", "breakdowns"}
+                        <= inside[governed], inside[governed])
         self.assertNotIn("time", inside[governed])
         self.assertNotEqual(governed, "time")
         self.assertEqual(month["time"], week["time"], "pressing 30 days leaves Time as it was")

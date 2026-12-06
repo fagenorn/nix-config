@@ -132,7 +132,7 @@ const ASPECTS = {
   questions: "Questions", keepalive: "Keepalive pings", unattributed: "unattributed",
 };
 const NOT_KNOWN = "not known";
-const state = {span: 7, view: null};
+const state = {span: 7, view: null, opened: null};
 
 function zero() {
   return {input: 0, cache_write: 0, cache_read: 0, output: 0, dollars: 0, approximate: false};
@@ -367,7 +367,9 @@ function render(view) {
   const trend = document.getElementById("trend");
   const breakdowns = document.getElementById("breakdowns");
   const item = document.getElementById("item");
-  const opened = itemOf(window.location.hash);
+  // The top bar's Time link sets the fragment to #time; the item it replaced stays open.
+  if (window.location.hash !== "#time") state.opened = itemOf(window.location.hash);
+  const opened = state.opened;
   if (view.spend === null || view.spend === undefined) {
     note.textContent = "";
     item.replaceChildren();
