@@ -101,7 +101,12 @@ batch is attended. With `--unattended` the batch runs `forge-claim owner-action 
 its holder `<host>/<batch id>` and its items the conflict (`#<issue>: <the stop's detail>`): the verb posts no second
 marker while a live one of that issue and reason exists, so a continue posts nothing more (`already_posted`); a post
 that fails adds its error to the row's detail. Without the flag nothing is posted and the row carries `owner_ask`,
-`{"reason": "conflict", "items": [...]}` (kept in the `ended` event, so a continued batch returns it too)."""
+`{"reason": "conflict", "items": [...]}` (kept in the `ended` event, so a continued batch returns it too).
+
+A child whose result line carries `repeated` (`engine_rounds.repeated_stop`) returns `owner_ask`
+`{"reason": "repeated", "items": [...]}` in both modes (`repeated` is no owner-action reason). With `--unattended` the
+batch also posts one `forge-claim owner-action post --reason decision` for the issue: one question, the stop's detail,
+with the two `REPEATED_OPTIONS`; a post that fails adds its error to the row's detail."""
 
 from __future__ import annotations
 
@@ -144,6 +149,9 @@ PULL_STEPS = ("find-pull", "opened")
 SYNC = "sync"
 UNLANDED = "blocker-unlanded"
 CONFLICT = "conflict"
+REPEATED = "repeated"
+DECISION = "decision"
+REPEATED_OPTIONS = ["I will answer the stop and continue the run.", "Leave the issue stopped."]
 NO_SPRINT = "no sprint in the environment: CONSOLE_SPRINT_ID is not set"
 OVERFLOW = "past the ten questions one round takes"
 CUT_OFF = "the batch was cut off while the round was sent: look in the sprint's open questions before asking these"
@@ -372,7 +380,8 @@ def _ended(issue: int, child: Child) -> tuple[dict, int]:
     run = line.get("run") if isinstance(line.get("run"), str) else None
     if code in (EXIT_DONE, EXIT_STOP):
         detail = re.sub(r" after \d+ step visits?\.", ".", str(line.get("detail", "")), count=1)
-        return _row(issue, line.get("end"), line.get("need"), detail, run, _pull_request(run)), code
+        row = _row(issue, line.get("end"), line.get("need"), detail, run, _pull_request(run))
+        return (_repeated(issue, row) if line.get("repeated") is not None else row), code
     if code == EXIT_RUNNING:
         return _row(issue, None, None, str(line.get("detail", "")), run, _pull_request(run)), code
     reason = (f"engine deliver was killed by signal {-code}" if code < 0
@@ -485,12 +494,14 @@ def _post_owner_action(slug: str, issue: int, reason: str, holder: str, items: l
     """Post the owner-action prompt of `issue` through `forge-claim`; None once it stands, else why it could not."""
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch) / "items.json"
-        path.write_text(json.dumps(items), encoding="utf-8")
+        decision = reason == DECISION
+        path.write_text(json.dumps([{"question": items[0], "options": REPEATED_OPTIONS}] if decision else items),
+                        encoding="utf-8")
         try:
             done = subprocess.run(
                 [*platform_argv("forge-claim", engine_commands.PLATFORM_MODULES["forge-claim"]),
                  "owner-action", "post", "--repo", slug, "--issue", str(issue),
-                 "--reason", reason, "--holder", holder, "--items-file", str(path)],
+                 "--reason", reason, "--holder", holder, "--questions-file" if decision else "--items-file", str(path)],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True)
         except (DotnetToolUnset, OSError) as error:
             return " ".join(str(error).split())
@@ -511,6 +522,19 @@ def _conflict(issue: int, row: dict, directory: Path, slug: str, unattended: boo
     if why is not None:
         return {**row, "detail": f"{row['detail']} (the owner-action prompt could not be posted: {why})"}
     return row
+
+
+def _repeated(issue: int, row: dict) -> dict:
+    """The row of a child that ended at a repeated stop: it carries the ask, in both modes."""
+    items = [f"#{issue}: {' '.join(str(row['detail']).split()) or 'the run reached the same stop three build entries in a row'}"]
+    return {**row, "owner_ask": {"reason": REPEATED, "items": items}}
+
+
+def _card(issue: int, row: dict, directory: Path, slug: str,
+          post: Callable[[str, int, str, str, list[str]], str | None] = _post_owner_action) -> dict:
+    """The row of a repeated stop once its card is posted through `post`; a post that fails adds its error to the detail."""
+    why = post(slug, issue, DECISION, f"{engine_shell._host()}/{directory.name}", row["owner_ask"]["items"][:1])
+    return row if why is None else {**row, "detail": f"{row['detail']} (the owner-action prompt could not be posted: {why})"}
 
 
 def _start_entries(project: str, issues: list[int], facts: dict[int, IssueFacts], needs: Sequence[Entry],
@@ -604,8 +628,10 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
         for issue, child in list(running.items()):
             if child.process.poll() is not None:
                 row, code = _ended(issue, child)
-                if row["end"] == SYNC and row["need"] == engine_shell.OWNER_DECISION:
+                if row["end"] == SYNC and row["need"] == engine_shell.OWNER_DECISION and "owner_ask" not in row:
                     row = _conflict(issue, row, directory, slug, unattended, post)
+                elif unattended and row.get("owner_ask", {}).get("reason") == REPEATED:
+                    row = _card(issue, row, directory, slug, post)
                 ledger.append("ended", exit=code, **row)
                 del running[issue]
                 if row["end"] == UNLANDED:  # not final: back to waiting with its run kept

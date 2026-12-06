@@ -200,7 +200,8 @@ A run that writes it sets `SUITE_PART_MEASURED=1` for its members, so a case in 
 A `.py` member that exited 5 (no test ran) carries one more member, `"ran": false`, which the proof records as unmeasured,
 naming the member, never as a passing or a failing test; it is written only when false, so every other entry keeps exactly those three.
 With `--proof-base`, an entry that the selection marks as a case the change neither adds nor edits (issue 2251) carries
-`"untouched": true` too, written only when true.
+`"untouched": true` too, written only when true. Every entry of a `--proof-base` run also carries `"text"`, the sha256
+digest of its case's own text (`touched_cases.target_text`), which a sibling test's edit leaves unchanged.
 Each run replaces the file whole, parent directories created; a run that selects no member (`--changed-since`
 with nothing changed) writes `{"tests": []}`; an interrupted run writes none.
 
@@ -1176,12 +1177,15 @@ def timing_report(results: Sequence[MemberResult], *, jobs: int,
     return report
 
 
-def results_form(results: Sequence[MemberResult], untouched: Collection[str] = frozenset()) -> dict:
+def results_form(results: Sequence[MemberResult], untouched: Collection[str] = frozenset(),
+                 texts: Mapping[str, str] | None = None) -> dict:
     """The common results form of the fail proof (issue 2139): one entry per member, in member order, `"untouched": true`
-    on a member of `untouched` (issue 2251)."""
+    on a member of `untouched` (issue 2251) and `"text": <digest>` on a member of `texts`."""
+    texts = texts or {}
     return {"tests": [{"name": result.member, "passed": result.passed, "seconds": result.seconds,
                        **({} if result.ran else {"ran": False}),
-                       **({"untouched": True} if result.member in untouched else {})}
+                       **({"untouched": True} if result.member in untouched else {}),
+                       **({"text": texts[result.member]} if result.member in texts else {})}
                       for result in sorted(results, key=lambda result: result.index)]}
 
 
@@ -1206,6 +1210,7 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
               shard: tuple[int, int] | None = None,
               results_path: Path | None = None,
               untouched: Collection[str] = frozenset(),
+              texts: Mapping[str, str] | None = None,
               alone: Collection[str] | None = None) -> int:
     """Run every member and write the report; 0 when all passed, else 1.
     Parallel runs start the units of `plan_units` (a long member's parts, else the member) in
@@ -1287,7 +1292,7 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
             write_report(report_path, timing_report(
                 results, jobs=jobs, wall_seconds=wall, shard=shard))
         if results_path is not None:
-            write_report(results_path, results_form(results, untouched))
+            write_report(results_path, results_form(results, untouched, texts))
         return 0 if all(result.passed for result in results) else 1
 
 
@@ -1356,9 +1361,9 @@ def changed_targets(cwd: Path, ref: str, out: BinaryIO) -> list[str]:
     return targets
 
 
-def proof_targets(cwd: Path, ref: str, paths: Sequence[str]) -> tuple[list[str], frozenset[str]]:
+def proof_targets(cwd: Path, ref: str, paths: Sequence[str]) -> tuple[list[str], frozenset[str], Mapping[str, str]]:
     """The suite runner targets of `touched_cases.proof_selection(cwd, ref, paths)`: one per test case of the named test
-    paths, and those of them the change neither adds nor edits. A git failure raises `UsageError`."""
+    paths, those of them the change neither adds nor edits, and the digest of each target's own text. A git failure raises `UsageError`."""
     from agent_tools.delivery import touched_cases  # imports this module: a top-level import would cycle
 
     try:
@@ -1393,9 +1398,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.proof_base is not None and args.changed_since is not None:
         parser.error("--proof-base and --changed-since are not given together")
     untouched: frozenset[str] = frozenset()
+    texts: Mapping[str, str] = {}
     try:
         if args.proof_base is not None:
-            args.members, untouched = proof_targets(Path.cwd(), args.proof_base, args.members)
+            args.members, untouched, texts = proof_targets(Path.cwd(), args.proof_base, args.members)
             if not args.members:
                 sys.stdout.buffer.write(_line(f"{PREFIX} no test case changed since {args.proof_base}"))
                 sys.stdout.buffer.flush()
@@ -1438,7 +1444,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return run_suite(members, jobs=args.jobs, out=sys.stdout.buffer,
                          timings=timings, shard=shard, results_path=results_path,
-                         untouched=untouched, alone=alone)
+                         untouched=untouched, texts=texts, alone=alone)
     except KeyboardInterrupt:
         return INTERRUPT_EXIT
 
