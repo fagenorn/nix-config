@@ -336,12 +336,19 @@ class AgentToolsLauncherTest(unittest.TestCase):
                         done.stdout[:200])
 
     def test_the_dotnet_owner_actions_statusline_is_blank_on_an_empty_state_root(self):
+        # The checkout has a GitHub origin, so the statusline reaches the fleet registry, which the empty
+        # state root lacks: an absent registry is the empty fleet, and nothing is printed.
         with tempfile.TemporaryDirectory() as raw:
             home = Path(raw) / "home"
-            home.mkdir()
+            checkout = Path(raw) / "checkout"
+            (checkout / ".git").mkdir(parents=True)
+            (checkout / ".git" / "config").write_text(
+                '[remote "origin"]\n\turl = https://github.com/octo/widgets.git\n', encoding="utf-8")
+            (home / ".agents").mkdir(parents=True)
+            self.assertEqual(list((home / ".agents").iterdir()), [])
             env = dict(self.hostile_env(), HOME=str(home))
             done = subprocess.run([str(self.root / ".agents/bin/owner-actions"), "statusline"], env=env,
-                                  cwd=self.hostile, input=json.dumps({"cwd": str(home)}),
+                                  cwd=self.hostile, input=json.dumps({"cwd": str(checkout)}),
                                   capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))  # blank: the corpus records "" for an empty state root
 

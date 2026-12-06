@@ -77,6 +77,16 @@ def previous(line="owner 2", code=0):
     return f"import sys\nprint({line!r})\nsys.exit({code})\n"
 
 
+# A stand-in previous `owner-actions` that reads the cache the refresh left under its HOME and prints `owner <count>`:
+# run before the refresh, or under another HOME, it finds no cache and fails.
+READS_THE_CACHE = '''\
+import json, os
+from pathlib import Path
+path = Path(os.environ["HOME"], ".agents", "state", "owner-actions", "octo", "widgets.json")
+print("owner", json.loads(path.read_text())["count"])
+'''
+
+
 
 # The wording of Python 3.11's argparse, whose output the recorded 3.13 corpus must still match.
 OLD_CHOICES = ('{"detail": "argument command: invalid choice: \'steal\' (choose from \'acquire\', \'renew\', '
@@ -165,10 +175,28 @@ class ClaimsParityTest(unittest.TestCase):
             (Path(tmp) / "forge-claim.json").write_text(json.dumps(document), encoding="utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                code = module.replay(Path(tmp), {"forge-claim": []}, "acquire,usage")
+                code = module.replay(module.select_cases(Path(tmp), "acquire,usage"), {"forge-claim": []})
         self.assertEqual(code, 0)
         self.assertEqual(out.getvalue().splitlines(),
                          ["acquire/one: same", "acquire/two: same", "usage/one: same", "parity: 3 cases, 0 differ"])
+
+    def test_a_replay_reads_the_corpus_once(self):
+        module = harness()
+        module.run_case = lambda case, prefix, previous=None: case["result"]
+        reads = []
+        load = module.load_corpus
+        module.load_corpus = lambda directory: reads.append(directory) or load(directory)
+        with tempfile.TemporaryDirectory() as tmp:
+            result = {"exit": 0, "stdout": "", "gh": []}
+            document = {"command": "forge-claim", "cases": [{"name": "acquire/one", "result": result}]}
+            (Path(tmp) / "forge-claim.json").write_text(json.dumps(document), encoding="utf-8")
+            argv, sys.argv = sys.argv, ["claims_parity.py", "--corpus", tmp, "--only", "acquire"]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = module.main()
+            finally:
+                sys.argv = argv
+        self.assertEqual((code, len(reads)), (0, 1))
 
     def test_only_refuses_an_empty_prefix_instead_of_selecting_every_case(self):
         code, out = replay("--only", "acquire,")
@@ -197,7 +225,7 @@ class ClaimsParityTest(unittest.TestCase):
                 module.REAL_LIMIT = limit
                 started = time.monotonic()
                 with contextlib.redirect_stdout(out):
-                    code = module.replay(corpus, prefixes)
+                    code = module.replay(module.select_cases(corpus), prefixes)
                 return code, out.getvalue(), time.monotonic() - started
 
             code, out, took = run_replay(LIMIT)
@@ -271,6 +299,13 @@ class ClaimsParityTest(unittest.TestCase):
             self.assertEqual((code, out.splitlines()), (1, ["owner-actions/rollback/planted: differs (cache)",
                                                             "parity: 1 cases, 1 differ"]))
 
+    def test_the_then_step_reads_the_cache_the_refresh_left_in_the_shared_home(self):
+        for count, expected in ((2, "same"), (3, "differs (cache, then stdout)")):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as tmp:
+                code, out = planted_replay(tmp, PLANTED_CASE, "--owner-actions", refresher(count=count),
+                                           "--previous-owner-actions", READS_THE_CACHE)
+            self.assertEqual(out.splitlines()[0], f"owner-actions/rollback/planted: {expected}", out)
+
     def test_a_then_step_that_prints_or_exits_differently_differs(self):
         for stand_in, part in ((previous(line="another line"), "then stdout"), (previous(code=3), "then exit")):
             with self.subTest(part=part), tempfile.TemporaryDirectory() as tmp:
@@ -289,6 +324,9 @@ class ClaimsParityTest(unittest.TestCase):
                 ((), "--owner-actions"),
                 (("--only", "owner-actions/rollback/", "--owner-actions", f"{sys.executable} {stand_in}"),
                  "--previous-owner-actions"),
+                (("--only", "owner-actions/", "--owner-actions", "   "), "--owner-actions"),
+                (("--only", "owner-actions/rollback/", "--owner-actions", f"{sys.executable} {stand_in}",
+                  "--previous-owner-actions", ""), "--previous-owner-actions"),
             ):
                 with self.subTest(args=args):
                     code, out, err = replay_with_stderr(*args)

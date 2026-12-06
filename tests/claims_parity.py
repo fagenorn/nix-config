@@ -316,9 +316,13 @@ def missing_options(cases: list[tuple[str, dict]], prefixes: dict[str, list[str]
     return [OPTIONS[key] for key, needed in needs.items() if needed and prefixes.get(key) is None]
 
 
-def replay(directory: Path, prefixes: dict[str, list[str]], only: str = "") -> int:
+def select_cases(directory: Path, only: str = "") -> list[tuple[str, dict]]:
+    """The cases of the corpus under `directory` whose names start with one of the `only` prefixes."""
     starts = only_prefixes(only)
-    cases = [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(starts)]
+    return [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(starts)]
+
+
+def replay(cases: list[tuple[str, dict]], prefixes: dict[str, list[str]]) -> int:
     differing = 0
     for command, case in cases:
         try:
@@ -1006,6 +1010,10 @@ def main() -> int:
     parser.add_argument("--previous-owner-actions", help="the argv prefix of the owner-actions that runs a case's "
                         "`then` step, one string")
     args = parser.parse_args()
+    for flag, option in (("--forge-claim", args.forge_claim), ("--owner-actions", args.owner_actions),
+                         ("--previous-owner-actions", args.previous_owner_actions)):
+        if option is not None and not shlex.split(option):
+            parser.error(f"{flag} names no command")
     prefixes = {"forge-claim": prefix_of(args.forge_claim, "forge-claim"),
                 "owner-actions": prefix_of(args.owner_actions, "owner-actions"),
                 "previous-owner-actions": prefix_of(args.previous_owner_actions, "owner-actions")}
@@ -1018,15 +1026,13 @@ def main() -> int:
         print(f"no corpus under {args.corpus}", file=sys.stderr)
         return 2
     try:
-        only_prefixes(args.only)
+        selected = select_cases(args.corpus, args.only)
     except ValueError as error:
         parser.error(str(error))
-    selected = [(command, case) for command, case in load_corpus(args.corpus)
-                if case["name"].startswith(only_prefixes(args.only))]
     absent = missing_options(selected, prefixes)
     if absent:
         parser.error(f"the selected cases need {' and '.join(absent)}: no Python entry runs them")
-    return replay(args.corpus, prefixes, args.only)
+    return replay(selected, prefixes)
 
 
 if __name__ == "__main__":
