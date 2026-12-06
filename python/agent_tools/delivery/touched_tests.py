@@ -97,7 +97,7 @@ just before the first run; a non-zero exit is the result with no suite run, and 
 variable. A NAME already in the environment is kept and its CMD does not run. The same NAME twice is a
 usage error (exit 2).
 
-.NET executable (issue 2360): `--dotnet-build-command CMD` names a build that prints the Nix store path of the
+The .NET executable: `--dotnet-build-command CMD` names a build that prints the Nix store path of the
 `agent-tools-dotnet` package (`nix build --no-link --print-out-paths`, which Nix serves from the store when `dotnet/` is
 unchanged). When the selection holds a `tests/test_*_on_dotnet.py` member (`DOTNET_MEMBERS`) and `AGENT_TOOLS_DOTNET` is not
 in the environment, CMD runs from the root once the build step is over, before the first run, whether or not a build input

@@ -743,7 +743,7 @@ class TouchedTestsTest(FixtureRepoCase):
 
 
 class DotnetExecutableTest(FixtureRepoCase):
-    """The step builds the .NET executable for a selected `_on_dotnet` member that has none (issue 2360)."""
+    """The step builds the .NET executable for a selected `_on_dotnet` member that has none."""
 
     BUILD = ("--dotnet-build-command", "nix build --no-link --print-out-paths .#agent-tools-dotnet")
     MEMBER = "tests/test_gamma_on_dotnet.py"
@@ -758,6 +758,7 @@ class DotnetExecutableTest(FixtureRepoCase):
                    "pathlib.Path('seen.txt').write_text(os.environ.get('AGENT_TOOLS_DOTNET', 'UNSET'))\n")
         self.commit("third")
         self.builds = 0
+        self.lookups = 0
         without = {k: v for k, v in os.environ.items() if k != "AGENT_TOOLS_DOTNET"}
         patcher = mock.patch.dict(os.environ, without, clear=True)
         patcher.start()
@@ -776,6 +777,9 @@ class DotnetExecutableTest(FixtureRepoCase):
             if argv[:2] == ["nix", "build"]:
                 self.builds += 1
                 return code, store
+            if argv[:1] == ["lookup-stale"]:
+                self.lookups += 1
+                return 0, "/stale/result/bin/agent-tools\n"
             return 0, ""
         return capture
 
@@ -803,13 +807,26 @@ class DotnetExecutableTest(FixtureRepoCase):
                          [["tests/test_alpha.py"]])
         self.assertEqual(self.builds, 0)
 
-    def test_a_failed_build_names_itself_as_the_reason_and_runs_no_member(self):
-        code, _, err = self.run_main("--base", "HEAD~1", *self.BUILD, capture=self.building("", 1),
-                                     execute=self.stub())
-        self.assertEqual(code, 1)
-        self.assertIn("nix build --no-link --print-out-paths .#agent-tools-dotnet", err)
-        self.assertNotIn("AGENT_TOOLS_DOTNET", err)
+    def failing_build(self, store, code):
+        result, _, err = self.run_main("--base", "HEAD~1", *self.BUILD, capture=self.building(store, code),
+                                       execute=self.stub())
+        self.assertEqual(result, code or 1)
+        self.assertIn(f"test-touched: the .NET executable build failed: {self.BUILD[1]} (exit {code or 1})", err)
+        self.assertEqual(self.builds, 1)
         self.assertEqual([argv for argv, _ in self.calls if argv[:3] == RUNNER], [])
+
+    def test_a_failed_build_names_itself_as_the_reason_and_runs_no_member_even_with_a_path_printed(self):
+        self.failing_build("/nix/store/x-agent-tools-dotnet\n", 1)
+
+    def test_a_build_that_prints_no_path_names_itself_as_the_reason_and_runs_no_member(self):
+        self.failing_build(" \n\n", 0)
+
+    def test_the_built_executable_takes_the_place_of_the_lookup_after_the_build(self):
+        self.run_main("--base", "HEAD~1", *self.BUILD, "--env-after-build", "AGENT_TOOLS_DOTNET=lookup-stale",
+                      capture=self.building(), execute=self.running_the_member)
+        self.assertEqual((self.root / "seen.txt").read_text(encoding="utf-8"),
+                         "/nix/store/x-agent-tools-dotnet/bin/agent-tools")
+        self.assertEqual(self.lookups, 0)
 
 
 class ResultsTest(FixtureRepoCase):
@@ -1566,7 +1583,7 @@ class RecipeTest(unittest.TestCase):
         words = shlex.split(self.recipe.splitlines()[-1])
         command = words[words.index("--dotnet-build-command") + 1]
         self.assertTrue(command.startswith("nix build --no-link --print-out-paths "), command)
-        self.assertTrue(command.endswith("#agent-tools-dotnet"), command)
+        self.assertEqual(command, "nix build --no-link --print-out-paths .#agent-tools-dotnet")
 
     def test_the_recipe_runs_the_guard_test_with_the_variables_a_fresh_build_gives(self):
         guard_test = "tests/test_claude_permission_guard.py"
