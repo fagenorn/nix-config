@@ -309,8 +309,19 @@ def _stamps(ctx: Context, run: Mapping) -> list[str]:
         return [item["published_at"] for page in pages for item in page
                 if isinstance(item, dict) and not item.get("draft")
                 and isinstance(item.get("published_at"), str)]
-    workflow = quote(run["workflow"], safe="")
-    pages = forge_api.api_pages(f"repos/{ctx.slug}/actions/workflows/{workflow}/runs?" + _run_query(run))
+    runs = workflow_runs(ctx, run["workflow"], run.get("branch"), run["since"])
+    return [item["created_at"] for item in runs if isinstance(item.get("created_at"), str)]
+
+
+def workflow_runs(ctx: Context, workflow: str, branch: str | None, since: str) -> list[dict]:
+    """Every run of `workflow` created at or after `since` (on `branch` when given), across every page.
+
+    Runs are listed from the workflow's own endpoint, so other workflows cannot crowd its runs out of a capped
+    search. A listing shorter than its `total_count` was truncated by the forge and is refused rather than
+    counted low."""
+    name = quote(workflow, safe="")
+    query = _run_query({"since": since, "branch": branch})
+    pages = forge_api.api_pages(f"repos/{ctx.slug}/actions/workflows/{name}/runs?" + query)
     runs, total = [], 0
     for page in pages:
         listed = page.get("workflow_runs") if isinstance(page, dict) else None
@@ -323,7 +334,7 @@ def _stamps(ctx: Context, run: Mapping) -> list[str]:
         total = max(total, count)
     if len(runs) < total:
         raise ForgeError("payload_invalid", f"run listing truncated: {len(runs)} of {total} runs listed")
-    return [item["created_at"] for item in runs if isinstance(item.get("created_at"), str)]
+    return runs
 
 
 def _run_query(run: Mapping) -> str:
@@ -332,7 +343,7 @@ def _run_query(run: Mapping) -> str:
         since = verify_block.parse_time(run["since"]).astimezone(timezone.utc)
     except ValueError as error:
         raise ForgeError("payload_invalid", str(error)) from None
-    query = "per_page=100" + (f"&branch={run['branch']}" if run.get("branch") else "")
+    query = "per_page=100" + (f"&branch={quote(run['branch'], safe='')}" if run.get("branch") else "")
     return query + "&created=" + quote(f">={since:%Y-%m-%dT%H:%M:%SZ}", safe="")
 
 

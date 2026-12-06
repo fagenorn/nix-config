@@ -136,6 +136,7 @@
 | Routed set | Delivery |
 | Router | Delivery |
 | Row check | Guard |
+| Run count check | Verification |
 | Session | Console |
 | Sign-in state | Console |
 | Spend | Console |

@@ -21,7 +21,8 @@ The prompted rule (P1). A check is prompted when it has a live `ask`, `act` or `
 (`ASKING`); a `stale` or `decision` prompt is a card of its own that asks the owner something else
 and never makes the check prompted. The runner prompts a check only once `evaluate_when` reads it due,
 and a met `not_before` or a dated window stays met (both date from fixed times), so a prompt means
-due. A prompted check is never evaluated: no clock read, no forge read. It goes straight to the
+due. A check with a standing approval (`verify_owner.standing`: a consumed approve prompt) reads as prompted: the
+runner reruns it with no new question, or asks afresh when its command changed. A prompted check is never evaluated: no clock read, no forge read. It goes straight to the
 wording rule.
 
 The reading of an unprompted check (P9) is `verify_facts.evaluate_wait`, which reads every member
@@ -134,7 +135,7 @@ def _wait(index: int, check: dict, held: verify_issues.Held, ctx: verify_facts.C
     when = check["when"]
     if states_wait(text) and "not_before" not in when and "days_after" not in when:
         return Wait(index, check["ac"], "no_when", None, prompted, text)
-    if prompted:
+    if prompted or verify_owner.standing(held.markers, held.key, index) is not None:
         return None
     try:
         due = verify_facts.evaluate_wait(when, held.block["merge"], ctx)
