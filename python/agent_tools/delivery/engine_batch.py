@@ -126,7 +126,6 @@ from pathlib import Path
 from typing import IO
 from urllib.parse import quote
 
-from agent_tools.console import sprints
 from agent_tools.delivery import (
     engine_batch_intake, engine_commands, engine_guard, engine_housekeeping, engine_ledger, engine_needs, engine_runs,
     engine_shell, engine_stop, issue_reads, stacked_branch)
@@ -154,7 +153,7 @@ REPEATED = "repeated"
 DECISION = "decision"
 REPEATED_OPTIONS = ["I will answer the stop and continue the run.", "Leave the issue stopped."]
 NO_SPRINT = "no sprint in the environment: CONSOLE_SPRINT_ID is not set"
-OVERFLOW = "past the ten questions one round takes"
+OVERFLOW = "past the questions one round takes"
 CUT_OFF = "the batch was cut off while the round was sent: look in the sprint's open questions before asking these"
 START_NEEDS = "start_needs: "
 ROUND_SENT = re.compile(r"sprint: round (\d+) sent")
@@ -414,7 +413,9 @@ def _start_needs(events: list[dict]) -> list[dict]:
         return []
     if found["error"] is not None:
         return [{**entry, "reason": found["error"]} for entry in found["entries"]]
-    return [{**entry, "reason": OVERFLOW} for entry in found["entries"][sprints.MAX_ROUND_QUESTIONS:]]
+    rows = found["entries"]
+    kept = engine_needs.start_round([Entry(e["issue"], e["text"], e["credential"], e.get("late", False)) for e in rows])
+    return [{**entry, "reason": OVERFLOW} for entry in rows[len(rows) - len(kept.overflow):]]
 
 
 def _table(batch_id: str, issues: list[int], rows: dict[int, dict],

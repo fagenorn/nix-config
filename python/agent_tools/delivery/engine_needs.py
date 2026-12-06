@@ -14,7 +14,7 @@ non-empty after the same tag rule; anything else, or a file that cannot be read,
 
 `start_round(entries)` returns a `Start`: `round`, the one round of `sprint ask` (None for no entry) of at most
 `sprints.MAX_ROUND_QUESTIONS` questions, one per entry in order and not marked as a blocker, and `overflow`,
-the entries past that cap. Each question carries the need mark `{issue, credential?, start?: true}`, `start` unless
+the entries past that cap or past what one request takes (`card_parts.fitting`). Each question carries the need mark `{issue, credential?, start?: true}`, `start` unless
 the entry is `late` (the issue ran in an earlier batch, so its need is one the start missed); its ask
 names the issue (`#<n>`) and what is needed, cut to `sprints.MAX_ASK_CHARS`; the text read into the question has each
 `.png` and screenshot word of `sprints.LOOK_WORDS` respelled, so the console never takes the card for a look at a
@@ -177,6 +177,6 @@ def _question(entry: Entry) -> dict:
 
 
 def start_round(entries: list[Entry]) -> Start:
-    asked = entries[:sprints.MAX_ROUND_QUESTIONS]
-    overflow = list(entries[sprints.MAX_ROUND_QUESTIONS:])
-    return Start({"questions": [_question(e) for e in asked]} if asked else None, overflow)
+    questions = [_question(e) for e in entries[:sprints.MAX_ROUND_QUESTIONS]]
+    count = card_parts.fitting(questions)
+    return Start({"questions": questions[:count]} if count else None, list(entries[count:]))

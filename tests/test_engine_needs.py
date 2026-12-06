@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from agent_tools.console import card_parts, sprints
-from agent_tools.delivery import engine_needs
+from agent_tools.delivery import engine_batch, engine_needs
 from agent_tools.delivery.engine_runs import Refused
 
 TIER = "fast"  # the pure parser and round builder: a temp file at most, no process, no repository
@@ -199,6 +199,19 @@ class EngineNeedsTest(unittest.TestCase):
                 self.assertIn(want, question["steps"])
                 if not entry.credential:
                     self.assertIn(engine_needs.ANSWER, question["steps"])
+
+    def test_a_round_too_large_for_one_request_asks_what_fits_and_names_the_rest_unsent(self) -> None:
+        wide = "\U0001F600" * 400  # four bytes as one character, twelve as the JSON the request sends
+        entries = [engine_needs.Entry(10 + n, wide, False) for n in range(10)]
+        start = engine_needs.start_round(entries)
+        asked = len(start.round["questions"])
+        self.assertTrue(0 < asked < len(entries))
+        self.assertEqual(start.overflow, entries[asked:])
+        request = json.dumps({"sprint_id": "0123456789abcdef", "secret": "s" * 43, "round": start.round})
+        self.assertLessEqual(len(request.encode()), 65536)
+        rows = [{"credential": e.credential, "issue": e.issue, "source": "body", "text": e.text} for e in entries]
+        unsent = engine_batch._start_needs([{"event": "needs", "error": None, "entries": rows}])
+        self.assertEqual(unsent, [{**row, "reason": engine_batch.OVERFLOW} for row in rows[asked:]])
 
     def test_a_late_entry_is_asked_without_the_start_mark(self) -> None:
         late = engine_needs.Entry(12, "the DNS token", True, late=True)

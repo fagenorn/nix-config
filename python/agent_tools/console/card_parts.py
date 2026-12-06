@@ -24,11 +24,16 @@ lacks, as the names `steps`, `what`, `why_you` in that order (`after` is never l
 uses the same written-or-filled rule as `question_parts`, which shares it, so a look card never lacks steps, and
 `service` names a question in its answer to a round (`no_steps`) only when `steps` is among them. The permission card's wait is `manager.PROMPT_HOLD_SECONDS`, never a number restated here.
 
+`fitting(questions)` returns how many leading questions of a round one `sprint ask` request takes (#2343): the longest
+prefix whose JSON, as `sprint ask` sends it, leaves `ASK_FRAME_BYTES` of `MAX_ASK_BYTES` to the request around it, and one
+at least when there is one, so a round adding `steps` to a question never grows past what the console takes.
+
 Imports. This module imports only `console.manager` and `console.sprints`.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
 
 from agent_tools.console import manager
@@ -37,6 +42,8 @@ from agent_tools.console.sprints import Question, SprintState, sprint_title
 PARTS = ("what", "why", "steps", "after")
 LABELS = {"what": "What this is: ", "why": "Why you: ", "steps": "Your steps: ", "after": "After you answer: "}
 NO_STEPS = "No steps given: ask the manager"
+MAX_ASK_BYTES = 65536  # what `POST /api/ask` takes: `service.MAX_ASK_BYTES`
+ASK_FRAME_BYTES = 512  # the sprint id, the secret and the keys around a round in that request
 
 BRIEF = {
     "what": "The plan for {title}",
@@ -100,6 +107,14 @@ def start_steps(credential: bool, options: list[str]) -> str:
         return f'1. Put the key in place as the context says\n2. Pick "{options[0]}"'
     return (f'1. Do what the context says is needed\n2. Pick "{options[0]}", '
             f'or pick "{options[1]}" and write the answer')
+
+
+def fitting(questions: list[dict]) -> int:
+    """How many leading `questions` go in one `sprint ask` request: all that fit `MAX_ASK_BYTES` less `ASK_FRAME_BYTES`."""
+    count = len(questions)
+    while count > 1 and len(json.dumps(questions[:count]).encode()) > MAX_ASK_BYTES - ASK_FRAME_BYTES:
+        count -= 1
+    return count
 
 
 def lacking(row: Mapping) -> tuple[str, ...]:
