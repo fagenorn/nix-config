@@ -142,6 +142,42 @@ class LocalRunner(unittest.TestCase):
                     self.assertIn("expected exactly one agent-tools-dotnet path", done.stderr)
                     self.assertIsNone(ran)
 
+    def test_test_files_builds_the_tool_for_a_named_on_dotnet_member(self):
+        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py::T.test_x", "tests/test_plain.py"])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(ran["dotnet"].endswith("/out/bin/agent-tools"), ran)
+        self.assertTrue(ran["argv"].endswith("tests/test_a_on_dotnet.py::T.test_x tests/test_plain.py"), ran)
+
+    def test_test_files_skips_named_on_dotnet_members_when_the_build_fails(self):
+        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py", "tests/test_plain.py"],
+                                    dotnet_build_status=1)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("test-files: skipped tests/test_a_on_dotnet.py: the .NET build (agent-tools-dotnet-build) failed",
+                      done.stderr)
+        self.assertEqual(ran["argv"], "-m agent_tools.delivery.suite_runner tests/test_plain.py")
+        self.assertEqual(ran["dotnet"], UNSET)
+
+    def test_test_files_with_only_skipped_members_runs_nothing_and_passes(self):
+        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py"], dotnet_build_status=1)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("test-files: nothing left to run", done.stdout)
+        self.assertIsNone(ran)
+
+    def test_test_files_keeps_a_given_tool_for_an_on_dotnet_member(self):
+        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py"],
+                                    env={"AGENT_TOOLS_DOTNET": "/given/agent-tools"}, dotnet_build_status=1)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(ran["dotnet"], "/given/agent-tools")
+        # just echoes the recipe text, which holds the word `skipped`: look for the printed line.
+        self.assertNotIn("test-files: skipped tests/test_a_on_dotnet.py", done.stderr)
+
+    def test_test_files_prefers_the_saved_build_for_an_on_dotnet_member(self):
+        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py"], requisites=[SAVED_PACKAGE],
+                                    dotnet_build_status=1)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(ran["dotnet"], SAVED_EXECUTABLE)
+        self.assertNotIn("test-files: skipped tests/test_a_on_dotnet.py", done.stderr)
+
     def test_the_build_recipe_prints_the_executable_of_the_built_package(self):
         done, _ = self.run_recipe(BUILD_RECIPE, [])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
