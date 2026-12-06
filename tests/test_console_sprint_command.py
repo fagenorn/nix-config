@@ -1473,6 +1473,7 @@ class ManagerContractTest(unittest.TestCase):
                        "kind `answer`"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, questions)
+        self.assertNotIn("a round of questions is already open", questions)
         self.assertIn("`answer`", text.partition("## Every turn")[2].partition("\n## ")[0])
 
     def test_the_contract_says_to_replace_a_question_rather_than_ask_it_again(self):
