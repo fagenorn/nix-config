@@ -1,7 +1,8 @@
 """Contract tests for the re-review brief judge (`agent_tools.delivery.rereview_brief`) and its subcommand.
 
 The judge reads a real git project with a bare origin; the subcommand runs as a child process
-(`python -m agent_tools.delivery.issue_setup rereview-brief`).
+(`python -m agent_tools.delivery.issue_setup rereview-brief`). `ContinuedFixTest` replays the shipped `direct` and
+`outline-build` procedures in this process and hands each re-review brief's arguments to the real judge.
 """
 
 from __future__ import annotations
@@ -13,8 +14,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from agent_tools.delivery import engine_core
 from agent_tools.delivery.rereview_brief import (END, NOTES, PLACEHOLDER_TEXT, START, Unreadable, branch_head,
                                                  is_placeholder, judge)
+from tests import engine_route_walk as walk
+from tests import test_engine_outline_route_steps as outline
+from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_stubbed_scenario import full_findings
+from tests.test_engine_check import SHIPPED_INPUTS, load
 
 from .guard_policy_world import GuardPolicyWorld, install_platform_manifest_in_environ
 
@@ -83,6 +90,29 @@ class JudgeTest(BriefWorld):
         self.assertEqual(result["verdict"], "unfillable")
         self.assertEqual(result["named"], [{"finding": START, "restates":
                                             f"a commit the fix did not begin from ({self.reviewed}; it began from {c1})"}])
+
+    def test_a_start_the_end_does_not_descend_from_is_unfillable_even_when_it_descends_from_the_head_the_fix_began_from(self):
+        began = self.reviewed
+        self.world.git(self.root, "switch", "--quiet", "-c", "side")
+        side = self.commit("side.txt")
+        self.world.git(self.root, "switch", "--quiet", BRANCH)
+        end = self.commit("c.txt")
+
+        result = self.judge(side, end)
+
+        self.assertEqual(result["verdict"], "unfillable")
+        self.assertEqual(result["named"], [{"finding": START, "restates":
+                                            f"a commit the fix did not begin from ({side}; it began from {began})"}])
+
+    def test_a_start_equal_to_the_end_that_is_not_the_head_the_fix_began_from_is_filled_over_the_range_from_the_head_the_fix_began_from(self):
+        began = self.reviewed
+        first = self.commit("b.txt")
+
+        result = self.judge(first, first)
+
+        self.assertEqual(result["verdict"], "filled")
+        self.assertEqual((result["start_head"], result["commit"], result["diff"]),
+                         (began, first, f"git diff {began}..{first}"))
 
     def test_a_fix_that_began_ahead_of_origin_is_filled_over_its_own_commits_or_empty_when_it_committed_nothing(self):
         timings = self.commit("timings.txt")  # the review group's checks commit after the publish push
@@ -219,6 +249,120 @@ class JudgeTest(BriefWorld):
         self.assertEqual(result["diff"], f"no diff: the fix committed nothing, and its start head and its commit are "
                                          f"both {self.reviewed}, the branch's live head")
         self.assertEqual((result["start_head"], result["commit"]), (self.reviewed, self.reviewed))
+
+
+class ContinuedFixTest(BriefWorld):
+    def review_events(self, procedure: str, route: str) -> tuple[dict, dict, list[dict]]:
+        """The shipped `procedure`, its inputs and the events up to the route's mark (the review's findings)."""
+        finding = dict(walk.FULL_CLEAN, verdict="findings", findings=[walk.FINDING])
+        if procedure == "direct":
+            inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": []}
+            parts = {"lite": walk.DirectWalk.built() + walk.DirectWalk.lite_group(
+                         dict(walk.LITE_CLEAN, verdict="findings", findings=[walk.FINDING])),
+                     "escalated": (walk.DirectWalk.built()
+                                   + walk.DirectWalk.lite_group(dict(walk.LITE_CLEAN, escalate=True))
+                                   + walk.reported("escalated", "findings", finding)),
+                     "full": walk.DirectWalk.built(sensitive=True) + walk.DirectWalk.full_group(finding)}
+        else:
+            inputs = outline.BUILD_INPUTS
+            lite_group = outline.group(("lite-review", outline.review("pass", [], escalate=True)),
+                                       ("lite-independent", outline.INDEPENDENT))
+            parts = {"lite": outline.to_the_review() + outline.group(
+                         ("lite-review", outline.review("findings", [outline.FINDING])),
+                         ("lite-independent", outline.INDEPENDENT)),
+                     "escalated": (outline.to_the_review() + lite_group
+                                   + walk.reported("escalated", "findings", full_findings())),
+                     "full": outline.to_the_review(dict(outline.BUILT, sensitive=True)) + outline.group(
+                         ("full-review", full_findings()), ("full-independent", outline.INDEPENDENT))}
+        return load(PROCEDURES, procedure), inputs, [self.preflighted(event) for event in parts[route]]
+
+    def preflighted(self, event: dict) -> dict:
+        """The preflight's outcome event naming this test's checkout and branch, any other event as it is."""
+        if event["type"] != "outcome" or event["step"] != "preflight":
+            return event
+        return {**event, "result": {**event["result"], "worktree_path": str(self.root), "branch": BRANCH}}
+
+    def fix_and_judge(self, route: str, events: list[dict], reply: dict, *, procedure: dict, inputs: dict):
+        """A fix's reply, its repush and reprove, then the brief the replay asks for run through the real judge."""
+        events += (walk.reported(f"{route}-fix", "done", reply) + walk.reported(f"{route}-repush", "done",
+                                                                                 walk.Replayed.ended("done"))
+                   + walk.reported(f"{route}-reprove", "unmeasured", walk.UNMEASURED))
+        action = engine_core.replay(procedure, inputs, events).action
+        self.assertIsInstance(action, engine_core.RunCommand)
+        self.assertEqual(action.step, f"{route}-brief")
+        args = dict(action.args)
+        result = judge(args["preflight.worktree_path"], args["preflight.branch"], args[f"{route}-mark.began_from"],
+                       args[f"{route}-fix.start_head"], args[f"{route}-fix.commit"], args[f"{route}-fix.notes"])
+        events += walk.reported(f"{route}-brief", result["verdict"], result)
+        return args, result
+
+    def test_a_continue_at_direct_fix_after_a_committed_first_attempt_re_reviews_from_the_mark_on_every_route(self):
+        for name in ("direct", "outline-build"):
+            for route in ("lite", "escalated", "full"):
+                with self.subTest(procedure=name, route=route):
+                    procedure, inputs, events = self.review_events(name, route)
+                    began = branch_head(str(self.root), BRANCH)["began_from"]
+                    events += walk.reported(f"{route}-mark", "read", branch_head(str(self.root), BRANCH))
+                    first = self.commit(f"{name}-{route}-first.txt")
+
+                    _, stopped = self.fix_and_judge(
+                        route, events, {"status": "done", "start_head": began, "commit": first, "notes": "TBD",
+                                        "tests": [], "declines": []}, procedure=procedure, inputs=inputs)
+                    self.assertEqual(stopped["verdict"], "unfillable")
+                    self.assertEqual(stopped["named"], [{"finding": NOTES, "restates": PLACEHOLDER_TEXT}])
+                    self.assertEqual(engine_core.replay(procedure, inputs, events).action,
+                                     engine_core.Stop("direct-fix", "owner-decision", "implemented"))
+
+                    point = engine_core.again(procedure, inputs, events)
+                    self.assertEqual(point, engine_core.Reentry(f"{route}-fix", 1, ()))
+                    events.append({"type": "continued", "step": point.step, "visit": point.visit})
+                    action = engine_core.next_action(procedure, inputs, events)
+                    self.assertIsInstance(action, engine_core.StartSession)
+                    self.assertEqual((action.step, action.visit), (f"{route}-fix", 2))
+
+                    second = self.commit(f"{name}-{route}-second.txt")
+                    args, result = self.fix_and_judge(
+                        route, events, {"status": "done", "start_head": first, "commit": second,
+                                        "notes": "Fixed the finding with a regression test.", "tests": [],
+                                        "declines": []}, procedure=procedure, inputs=inputs)
+
+                    self.assertEqual((args[f"{route}-mark.began_from"], args[f"{route}-fix.start_head"],
+                                      args[f"{route}-fix.commit"]), (began, first, second))
+                    self.assertEqual(result, {"verdict": "filled", "diff": f"git diff {began}..{second}",
+                                              "start_head": began, "commit": second, "detail": result["detail"]})
+                    after = engine_core.replay(procedure, inputs, events).action
+                    self.assertIsInstance(after, engine_core.StartSession)
+                    self.assertEqual(after.step, f"{route}-rereview")
+
+    def test_a_continue_whose_second_attempt_commits_nothing_re_reviews_from_the_mark_on_every_route(self):
+        for name in ("direct", "outline-build"):
+            for route in ("lite", "escalated", "full"):
+                with self.subTest(procedure=name, route=route):
+                    procedure, inputs, events = self.review_events(name, route)
+                    began = branch_head(str(self.root), BRANCH)["began_from"]
+                    events += walk.reported(f"{route}-mark", "read", branch_head(str(self.root), BRANCH))
+                    first = self.commit(f"{name}-{route}-first.txt")
+
+                    _, stopped = self.fix_and_judge(
+                        route, events, {"status": "done", "start_head": began, "commit": first, "notes": "TBD",
+                                        "tests": [], "declines": []}, procedure=procedure, inputs=inputs)
+                    self.assertEqual(stopped["verdict"], "unfillable")
+                    point = engine_core.again(procedure, inputs, events)
+                    self.assertEqual(point, engine_core.Reentry(f"{route}-fix", 1, ()))
+                    events.append({"type": "continued", "step": point.step, "visit": point.visit})
+
+                    args, result = self.fix_and_judge(
+                        route, events, {"status": "done", "start_head": first, "commit": first,
+                                        "notes": "The work was already committed; wrote the real notes.",
+                                        "tests": [], "declines": []}, procedure=procedure, inputs=inputs)
+
+                    self.assertEqual((args[f"{route}-mark.began_from"], args[f"{route}-fix.start_head"],
+                                      args[f"{route}-fix.commit"]), (began, first, first))
+                    self.assertEqual(result, {"verdict": "filled", "diff": f"git diff {began}..{first}",
+                                              "start_head": began, "commit": first, "detail": result["detail"]})
+                    after = engine_core.replay(procedure, inputs, events).action
+                    self.assertIsInstance(after, engine_core.StartSession)
+                    self.assertEqual(after.step, f"{route}-rereview")
 
 
 class BranchHeadTest(BriefWorld):
