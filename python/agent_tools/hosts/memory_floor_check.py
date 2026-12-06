@@ -27,6 +27,15 @@ or the watcher's state carries it: else the answer is not yet with the same memb
 the sorted uncovered days, so a stopped watcher never reads as a quiet week. A met or not met
 anchored answer carries `since`, `until`, `panics` and `jetsam_exits`.
 
+`week --activated SHA [--log FILE] [--repo-root DIR]` starts the week at the activation of the merge SHA
+(40 lowercase hex digits, else exit 2): the earliest ok `activation.finished` row of the console event
+store (default `<state root>/console/events.sqlite3`) whose commit has SHA as an ancestor in the
+repository at `--repo-root` (default `.`); a not-ok row and a row whose commit lacks SHA never anchor.
+The start of the week is, in order, the environment variable, `--anchor`, `--activated`, then the
+record's `since`; only the last reads the record. With `--activated` and no earlier start, a merge with no
+activation yet is not yet (`{"verdict": "not_yet", "since": null}`), else the week counts as for an
+anchor, with `since` the activation time's ISO text. A store that cannot be read or a git failure is exit 2.
+
 `priority`: not yet when the record is missing, `omlx_pid` is null or `omlx_priority_reads` is
 under 2 (no read yet after the first sample's set). Met when `omlx_kernel_priority` is at least
 `declared_priority` and `omlx_priority_resets` is 0, so a value launchd or the kernel puts back
@@ -57,6 +66,10 @@ import re
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+
+from agent_tools.project_contract import agent_platform
+from agent_tools.verification.forge_issue_runtime import activation_anchor
+from agent_tools.verification.verify_checks import GitError, ToolError
 
 RECORD = Path("/var/db/memory-watch/floor.json")
 REPORTS = Path("/Library/Logs/DiagnosticReports")
@@ -150,9 +163,22 @@ def _anchored_week(args: argparse.Namespace, text: str, start: datetime, now: da
     }
 
 
+def _activation(args: argparse.Namespace) -> datetime | None:
+    """The time of the first activation of the merge `--activated` names, None when it has none yet."""
+    if not re.fullmatch(r"[0-9a-f]{40}", args.activated):
+        raise ValueError(f"--activated {args.activated!r} is not a 40-digit commit SHA")
+    log = args.log or agent_platform.state_root() / "console" / "events.sqlite3"
+    return activation_anchor(args.activated, log=log, repo_root=args.repo_root)
+
+
 def week(args: argparse.Namespace) -> tuple[int, dict]:
     text = os.environ.get(ANCHOR_ENV) or args.anchor
     anchor = _anchor(text)
+    if anchor is None and args.activated:
+        anchor = _activation(args)
+        if anchor is None:
+            return NOT_YET, {"verdict": "not_yet", "since": None}
+        text = anchor.isoformat()
     if anchor is not None:
         now = datetime.fromisoformat(args.now) if args.now else datetime.now(timezone.utc)
         return _anchored_week(args, text, anchor, now)
@@ -243,12 +269,15 @@ def main(argv=None) -> int:
     weekly.add_argument("--days", type=int, default=7)
     weekly.add_argument("--now", default=None)
     weekly.add_argument("--anchor", default=None)
+    weekly.add_argument("--activated", default=None)
+    weekly.add_argument("--log", type=Path, default=None)
+    weekly.add_argument("--repo-root", type=Path, default=Path("."))
     args = parser.parse_args(argv)
     try:
         code, answer = {
             "week": week, "priority": priority, "session-kill": session_kill, "ci-order": ci_order,
         }[args.check](args)
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, ToolError, GitError) as error:
         print(f"memory-floor: {error}", file=sys.stderr)
         return UNREADABLE
     print(json.dumps(answer))

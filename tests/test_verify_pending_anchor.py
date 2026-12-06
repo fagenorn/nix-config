@@ -20,6 +20,7 @@ from agent_tools.hosts import memory_floor_check, omlx_memory_day
 from agent_tools.verification import verify_card, verify_issues, verify_owner
 from agent_tools.verification import verify_exec as vx
 
+from .test_memory_floor_activation import finished, make_store
 from .test_omlx_memory_day import LINE, RUN, dump
 from .test_verify_pending import bkey, check, line, result, stored_comment
 from .test_verify_pending_failure_card import SENTENCE_TAIL
@@ -41,7 +42,9 @@ def day_lines(first, last):
     return [(start + timedelta(days=offset)).isoformat() for offset in range((end - start).days + 1)]
 
 
-class RunAgainAnchorTest(OwnerBase):
+class AnchorBase(OwnerBase):
+    """The scratch directories, the stand-in checks and the clocks the anchored passes share."""
+
     def setUp(self):
         super().setUp()
         patch = mock.patch.dict(os.environ, {"TZ": "UTC", "VERIFY_PENDING_ANCHOR": STALE})
@@ -94,6 +97,8 @@ class RunAgainAnchorTest(OwnerBase):
         stored = [m for m in (fm.parse(c) for c in self.world.stored()) if m]  # the ends too, which retire a due
         return verify_issues.live_one(stored, "verify-due", {"check": "0"})
 
+
+class RunAgainAnchorTest(AnchorBase):
     # --- the omlx memory day ---------------------------------------------------
 
     def day_check(self, *args):
@@ -254,3 +259,66 @@ class RunAgainAnchorTest(OwnerBase):
         self.at("2026-12-07T00:00:00+00:00")
         self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
         self.assertEqual(self.results(), [])
+
+
+class HoldAnchorTest(AnchorBase):
+    """A hold whose week is counted from the activation of a merge (`--activated`)."""
+
+    ACTIVATED = "d" * 40
+    DEPLOYED = "e" * 40
+    ACTIVATION_AT = "2026-12-05T23:16:36.785421+00:00"
+    ACTIVATION_END = "2026-12-12T23:16:36.785421+00:00"
+
+    def activation_check(self, **over):
+        self.store = self.scratch / "events.sqlite3"
+        make_store(self.store, [finished(self.ACTIVATION_AT, self.DEPLOYED)])
+        self.world.respond("git", ["-C", str(self.world.checkout), "merge-base", "--is-ancestor",
+                                   self.ACTIVATED, self.DEPLOYED], exit=0)
+        return check(run={"script": "checks/memory-floor", "args": [
+            "week", "--record", str(self.record), "--state-dir", str(self.state), "--reports-dir", str(self.reports),
+            "--activated", self.ACTIVATED, "--log", str(self.store), "--repo-root", str(self.world.checkout)]}, **over)
+
+    def arrange_activation(self, panic_day="2026-12-02"):
+        self.record.write_text(json.dumps({"since": "2026-11-24T09:29:38-08:00"}))
+        jetsam = {"2026-12-02": 7}
+        days = ["2026-12-02", *day_lines("2026-12-05", "2026-12-12")]
+        (self.state / "memory-peaks.jsonl").write_text("".join(
+            json.dumps({"day": day, "jetsam_exits": jetsam.get(day, 0)}) + "\n" for day in days))
+        (self.state / "memory-watch.json").write_text(json.dumps({"day": "2026-12-13", "jetsam_exits": 0}))
+        panic = self.reports / PANIC
+        panic.write_text("panic")
+        stamp = datetime.fromisoformat(f"{panic_day}T12:00:00+00:00").timestamp()
+        os.utime(panic, (stamp, stamp))
+
+    def test_a_hold_anchored_at_an_activation_counts_the_week_from_it(self):
+        self.arrange_activation()
+        self.hold(self.activation_check())
+        self.at("2026-12-13T00:00:00+00:00")
+        self.assertEqual(self.run_pass()[0], line(0, "AC1", "pass", "changed"))
+        self.assertEqual(self.output("pass"), {
+            "verdict": "met", "since": self.ACTIVATION_AT, "until": self.ACTIVATION_END,
+            "panics": [], "jetsam_exits": 0})
+
+    def test_run_again_on_an_activation_anchored_week_measures_a_fresh_week_before_it_can_expire(self):
+        self.arrange_activation(panic_day="2026-12-08")
+        self.hold(self.activation_check(expires_after_days=3))
+        self.at("2026-12-13T00:00:00+00:00")
+        self.earlier_fails()
+        self.run_pass()
+        card, = self.prompts("verify-failure")
+        self.at("2026-12-13T08:00:00+00:00")
+        self.tick(card.comment_id, "Run it again")
+        self.run_pass()
+        self.assertEqual(self.results(), ["fail", "rerun"])
+        self.assertEqual(self.due().fields["until"], "2026-12-20T08:00:00+00:00")
+        self.at("2026-12-17T09:00:00+00:00")
+        self.run_pass()
+        self.assertEqual(self.results(), ["fail", "rerun"])
+        peaks = self.state / "memory-peaks.jsonl"
+        peaks.write_text(peaks.read_text() + "".join(
+            json.dumps({"day": day, "jetsam_exits": 0}) + "\n" for day in day_lines("2026-12-13", "2026-12-19")))
+        (self.state / "memory-watch.json").write_text(json.dumps({"day": "2026-12-20", "jetsam_exits": 0}))
+        self.at("2026-12-20T09:00:00+00:00")
+        self.run_pass()
+        self.assertEqual(self.results(), ["fail", "rerun", "pass"])
+        self.assertEqual(self.output("pass")["since"], "2026-12-13T08:00:00+00:00")
