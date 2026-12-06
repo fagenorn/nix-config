@@ -258,7 +258,7 @@ summary { min-height: 24px; }
 .report-group { margin: 4px 0 0; }
 .report-label, .report-task { display: block; }
 .report-label { color: var(--ov2); }
-.report-notes { margin: 4px 0 0; color: var(--ov2); }
+.sprint-detail .report-notes { margin: 4px 0 0; color: var(--ov2); }
 .report-issue { color: var(--lav); font-size: .75rem; text-underline-offset: 3px; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; }
 .work-line { display: flex; min-width: 0; white-space: pre; }
 .work-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
@@ -861,11 +861,13 @@ function sprintDetail(sprint, lead = [], thread = []) {
   for (const node of lead) fold.appendChild(node);
   const grouped = Array.isArray(sprint.report_groups) ? reportGroups(sprint.report_groups) : null;
   if (grouped !== null) fold.appendChild(grouped);
-  // The manager's note lines (status, Next, Task list) get their own label so none reads as the last group's task.
-  if (grouped !== null && (reported || typeof sprint.next === "string" || typeof sprint.milestone === "string")) {
-    fold.appendChild(el("p", "report-notes", "The manager's notes"));
-  }
-  if (reported) fold.appendChild(el("p", "report-status", sprint.status));
+  // The manager's note lines (status, Next, Task list) sit together under their own label so none reads as the last group's task.
+  const notes = [];
+  if (reported) notes.push(el("p", "report-status", sprint.status));
+  if (typeof sprint.next === "string") notes.push(el("p", "next", "Next: " + sprint.next));
+  if (typeof sprint.milestone === "string") notes.push(el("p", "milestone", "Task list: " + sprint.milestone));
+  if (grouped !== null && notes.length > 0) fold.appendChild(el("p", "report-notes", "The manager's notes"));
+  for (const note of notes) fold.appendChild(note);
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
   const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
   if (goalPictures !== null) fold.appendChild(goalPictures);
@@ -892,12 +894,8 @@ function sprintDetail(sprint, lead = [], thread = []) {
     }
     fold.appendChild(list);
   }
-  if (typeof sprint.next === "string") fold.appendChild(el("p", "next", "Next: " + sprint.next));
   const reportPictures = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
   if (reportPictures !== null) fold.appendChild(reportPictures);
-  if (typeof sprint.milestone === "string") {
-    fold.appendChild(el("p", "milestone", "Task list: " + sprint.milestone));
-  }
   for (const node of thread) fold.appendChild(node);
   if (closed) {
     fold.appendChild(closingReport(sprint));

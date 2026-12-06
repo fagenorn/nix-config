@@ -144,7 +144,7 @@ class PageDeskRowsTest(unittest.TestCase):
         by["g"] = {**by["g"], "turn": "moving", "turn_text": "moving on its own", "now_text": "starting up",
                    "faults_text": None}
         ids = {n: by[n]["sprint_id"] for n in by}
-        turns = {"text": "1 waits on you, 1 on the lead, 4 moving on their own, 1 paused until",
+        turns = {"text": "1 waits on you, 1 on the lead, 3 moving on their own, 1 may be stuck, 1 paused until",
                  "until": THRESHOLD, "order": [ids[n] for n in "abcdegf"]}
         frame = {**with_sprints([by[n] for n in "fcdaebg"]), "turns": turns}
 
@@ -156,7 +156,7 @@ class PageDeskRowsTest(unittest.TestCase):
         self.assertEqual(titles, list("abcdegf"))
         everything = nodes(snap["projects"])
         (count,) = [n for n in everything if has_class(n, "turn-count")]
-        self.assertEqual(full(count), "1 waits on you, 1 on the lead, 4 moving on their own, 1 paused until Thu 04:30")
+        self.assertEqual(full(count), "1 waits on you, 1 on the lead, 3 moving on their own, 1 may be stuck, 1 paused until Thu 04:30")
         (blocks,) = [n for n in everything if n["tag"] == "ul" and has_class(n, "sprint-blocks")]
         self.assertLess(everything.index(count), everything.index(blocks))
         labels = [[full(n) for n in nodes(line) if has_class(n, "sprint-ball")] for line in sprint_lines(snap)]

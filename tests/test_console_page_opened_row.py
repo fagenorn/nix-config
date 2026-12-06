@@ -160,17 +160,20 @@ class PageOpenedRowTest(unittest.TestCase):
 
     def test_the_managers_note_lines_sit_under_their_own_label_after_the_last_report_group(self) -> None:
         fold = detail(opened())
-        shown = visible(fold)
-        (report,) = [n for n in shown if has_class(n, "sprint-report")]
-        after = shown[shown.index(report) + len(visible(report)):]
-        self.assertTrue(has_class(after[0], "report-notes"), [n["cls"] for n in after[:3]])
-        self.assertEqual(full(after[0]), "The manager's notes")
-        notes = [n for n in after if has_class(n, "report-status") or has_class(n, "next") or has_class(n, "milestone")]
-        self.assertEqual([full(n) for n in notes],
-                         [FIXTURE["status"], "Next: " + FIXTURE["next"], "Task list: " + FIXTURE["milestone"]])
-        self.assertEqual([n["tag"] for n in after if has_class(n, "report-notes")], ["p"], "one label, and a paragraph")
-        for note in notes:
-            self.assertIn(note, fold["children"], "a note line stays a direct child of the fold")
+        children = fold["children"]
+        (report,) = [c for c in children if has_class(c, "sprint-report")]
+        start = children.index(report) + 1
+        self.assertEqual([c["tag"] for c in children[start:start + 4]], ["p"] * 4)
+        self.assertEqual([full(c) for c in children[start:start + 4]],
+                         ["The manager's notes", FIXTURE["status"], "Next: " + FIXTURE["next"],
+                          "Task list: " + FIXTURE["milestone"]],
+                         "the label and the three note lines follow the report together, with nothing between them")
+        self.assertEqual([[k for k in ("report-notes", "report-status", "next", "milestone") if has_class(c, k)]
+                          for c in children[start:start + 4]],
+                         [["report-notes"], ["report-status"], ["next"], ["milestone"]])
+        self.assertEqual(len([n for n in visible(fold) if has_class(n, "report-notes")]), 1, "one label")
+        self.assertRegex(PAGE.read_text(encoding="utf-8"), r"(?m)^\.sprint-detail \.report-notes \{[^}\n]*color: var\(--ov2\)",
+                         "the label's colour outranks `.sprint-detail p`")
         # An ungrouped report draws no label.
         ungrouped = {k: v for k, v in FIXTURE.items() if k != "report_groups"}
         (snap,) = render([START, {"frame": with_sprints([ungrouped])}, {"open": "sprint:" + ID}, {"snapshot": True}])

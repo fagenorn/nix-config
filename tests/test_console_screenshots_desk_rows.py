@@ -54,6 +54,7 @@ class DeskRowsFitTest(unittest.TestCase):
         labels = [row["label"] for row in self.read(390)["rows"] if row["label"] and row["label"]["text"].startswith("paused until")]
         self.assertEqual(len(labels), 1, labels)
         label = labels[0]
+        self.assertEqual(label["text"], "paused until Fri 11:30", "the deadline is part of the label that is measured")
         self.assertEqual(label["lines"], 1, label)
         self.assertLessEqual(label["right"], label["row_right"], label)
 
