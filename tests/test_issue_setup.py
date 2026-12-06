@@ -880,18 +880,29 @@ class CriteriaFormTest(unittest.TestCase):
 
 
     def test_an_issue_with_no_checkbox_criteria_answers_no_criteria_naming_the_reason(self):
-        for body in ("Add a greeting.\n",
-                     "Add a greeting.\n\n## Acceptance criteria\n\nThe greeting prints.\n",
-                     "Add a greeting.\n\n## Acceptance criteria\n\n```\n- [ ] [code] The greeting prints.\n```\n"):
+        anywhere = ("the close-out criteria check, which finds no checkbox line under an Acceptance "
+                    "criteria heading outside a fence")
+        first = ("the close-out criteria check, which finds no checkbox line under the first Acceptance "
+                 "criteria heading (line 3) outside a fence")
+        two_sections = ("Add a greeting.\n\n## Acceptance criteria\n\nThe greeting prints.\n\n## Notes\n\nNone.\n\n"
+                        "## Acceptance criteria\n\n- [ ] [code] The greeting prints.\n")
+        for body, restates in (
+                ("Add a greeting.\n", anywhere),
+                ("Add a greeting.\n\n## Acceptance criteria\n\nThe greeting prints.\n", first),
+                ("Add a greeting.\n\n## Acceptance criteria\n\n```\n- [ ] [code] The greeting prints.\n```\n", first),
+                ("Add a greeting.\n\n```\n## Acceptance criteria\n```\n", anywhere),
+                (two_sections, first)):
             with self.subTest(body=body):
                 code, answer = self.criteria_form(body)
                 self.assertEqual((code, answer["verdict"]), (0, "no-criteria"), answer)
                 self.assertIn("no acceptance criteria", answer["detail"])
                 self.assertIn(issue_setup.CRITERIA_FORM, answer["detail"])
-                self.assertEqual(answer["named"], [{
-                    "finding": "no acceptance criteria",
-                    "restates": "the close-out criteria check, which finds no checkbox line under an Acceptance "
-                                "criteria heading outside a fence"}])
+                self.assertEqual(answer["named"], [{"finding": "no acceptance criteria", "restates": restates}])
+                if restates == first:
+                    self.assertIn("the first `Acceptance criteria` heading (line 3)", answer["detail"])
+                    self.assertIn("reads only that first section", answer["detail"])
+                else:
+                    self.assertNotIn("first", answer["detail"])
         code, plain = self.criteria_form("Add a greeting.\n\n## Acceptance criteria\n\n- AC1: The greeting prints.\n")
         self.assertEqual((code, plain["verdict"]), (0, "plain"), plain)
         self.assertNotIn("named", plain)

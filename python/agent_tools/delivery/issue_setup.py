@@ -177,8 +177,9 @@ naming the refusal. A plan-refused stop re-enters this step.
 names each criterion and id and says to fix the id, name a declared command, or write the check in prose for a person
 (a prose command is `clear`: the hold asks for it later, issue 2183); `no-criteria` when the body holds no checkbox
 criterion as `holding.criteria` reads it (the reader close-out's `hold-facts` grades by: the first `Acceptance criteria`
-section, outside fences), checked after `plain`, whose `detail` says the issue has no acceptance criteria and names the
-checkbox form and whose `named` (`NO_CRITERIA_NAMED`, finding `no acceptance criteria`) the stop line names (issue 2305);
+section, outside fences), checked after `plain`, whose `detail` says the issue has no acceptance criteria, names the first `Acceptance criteria` heading's line
+(`issue_body.first_acceptance_heading`) when there is one, so the owner fixes that section, and names the
+checkbox form and whose `named` (finding `no acceptance criteria`) the stop line names (issue 2305);
 a refused contract is `refused` or `error`; otherwise `clear`.
 
 `outline-built --holder <h> --issue <n>` prints the build result of all slices, `{verdict: "built", status: "done",
@@ -567,9 +568,19 @@ def _entry(entry: object) -> bool:
 
 
 CRITERIA_FORM = "- [ ] [code|evidence|human|note] ... \u2014 measured: ..."
-NO_CRITERIA_NAMED = {"finding": "no acceptance criteria",
-                     "restates": "the close-out criteria check, which finds no checkbox line under an Acceptance criteria "
-                                 "heading outside a fence"}
+def _no_criteria(first: int | None) -> tuple[str, dict]:
+    """The `detail` and `named` of the `no-criteria` answer: `first` is the line of the first `Acceptance criteria`
+    heading outside a fence, the only section close-out reads, or None when the body has none."""
+    if first is None:
+        place, restates = ("no checkbox line stands under an `Acceptance criteria` heading outside a fence",
+                           "no checkbox line under an Acceptance criteria heading outside a fence")
+    else:
+        place = (f"no checkbox line stands under the first `Acceptance criteria` heading (line {first}), outside a "
+                 "fence, and the close-out reads only that first section")
+        restates = (f"no checkbox line under the first Acceptance criteria heading (line {first}) outside a fence")
+    detail = (f"the issue has no acceptance criteria: {place}, so nothing could grade the change at close-out. Add each "
+              f"as a checkbox line of the form `{CRITERIA_FORM}`")
+    return detail, {"finding": "no acceptance criteria", "restates": f"the close-out criteria check, which finds {restates}"}
 
 
 def criteria_form(args: argparse.Namespace) -> dict:
@@ -584,11 +595,8 @@ def criteria_form(args: argparse.Namespace) -> dict:
                 "detail": f"the acceptance criteria {', '.join(plain)} are plain lines, which the outline route does not read; "
                           f"write each as a checkbox line of the form `{CRITERIA_FORM}`"}
     if not criteria:
-        return {"verdict": "no-criteria",
-                "detail": "the issue has no acceptance criteria: no checkbox line stands under an `Acceptance criteria` "
-                          "heading outside a fence, so nothing could grade the change at close-out. Add each as a "
-                          f"checkbox line of the form `{CRITERIA_FORM}`",
-                "named": [dict(NO_CRITERIA_NAMED)]}
+        detail, named = _no_criteria(issue_body.first_acceptance_heading(body))
+        return {"verdict": "no-criteria", "detail": detail, "named": [named]}
     undeclared = _undeclared_commands(args.repo_root, body)
     if undeclared:
         named = "; ".join(f"{ac} names `{command}`" for ac, command in undeclared)

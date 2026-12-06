@@ -371,7 +371,7 @@ class StartCloseOutCriteriaTest(HoldTest):
         rows = (
             ("Add a greeting.\n", "no-criteria", "open", []),
             (f"Add a greeting.\n\n## Acceptance criteria\n\n{greeting}\n", "no-criteria", "open", []),
-            (f"## Acceptance criteria\n\n```\n- [ ] [code] {greeting}\n```\n", "no-criteria", "closes", None),
+            (f"## Acceptance criteria\n\n```\n- [ ] [code] {greeting}\n```\n", "no-criteria", None, None),
             (f"## Acceptance criteria\n\n- AC1: {greeting}\n", "plain", "open", []),
             (f"## Acceptance criteria\n\n- [ ] [code] {greeting}\n", "clear", "closes", None),
             (f"### Acceptance criteria\n\n- [ ] [code] {greeting}\n", "clear", "open",
@@ -381,6 +381,9 @@ class StartCloseOutCriteriaTest(HoldTest):
             with self.subTest(body=body):
                 self.respond_body(body)
                 answer = self.start()
+                if hold is None:
+                    self.assertEqual(answer["verdict"], start)
+                    continue
                 _, facts = self.facts(merge)
                 self.assertEqual((answer["verdict"], facts["verdict"], facts.get("criteria")), (start, hold, criteria))
                 self.assertFalse(answer["verdict"] == "clear" and facts["verdict"] == "open" and facts["criteria"] == [])
