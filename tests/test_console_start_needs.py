@@ -1,4 +1,4 @@
-"""A question's `need` mark (#2175): what it accepts, what the fold keeps and the one-open-round rule.
+"""A question's `need` mark (#2175): what it accepts, what the fold keeps and that it is taken beside an open round.
 
 Run: just agent-workflow-tests
 """
@@ -10,7 +10,7 @@ from .test_console_page import START, frame, has_class, nodes, question, render
 from .test_console_questions import ROUND, QuestionRoutes
 from .test_console_sprints import QUESTION, SID, asked, question_state
 
-TIER = "integration"  # the one-open-round case starts the console service
+TIER = "integration"  # the open-round case starts the console service
 
 IN_PLACE = {"question": "Is the registrar key for #12 in place?", "blocks": "the deploy step of #12",
             "options": ["It is in place"], "recommended": "It is in place",
@@ -45,9 +45,8 @@ class StartNeedsRoundTest(QuestionRoutes):
 
         svc = self.open()
         sid, _ = self.asked(svc, ROUND)
-        got = self.assert_unchanged(svc, lambda: self.ask(
-            svc, sid, self.secret(sid), {"questions": [IN_PLACE]}))
-        self.assertEqual((got[0], got[2]), (409, sprints.ROUND_OPEN.encode() + b"\n"))
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [IN_PLACE]})
+        self.assertEqual(status, 200, body)
 
     def test_a_credential_need_is_answered_by_its_one_option_and_never_by_typed_words(self):
         svc = self.open()

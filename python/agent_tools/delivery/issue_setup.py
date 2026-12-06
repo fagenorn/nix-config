@@ -64,6 +64,15 @@ blocker's `tip`. Its blocker has landed (`stacked_branch.blocker_state`) and HEA
 aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dropped`, naming `#<blocker>`; a git failure is
 `error`.
 
+`integration-sync --holder <h> --issue <n> --branch <b> --worktree-path <p>` is the re-entry sync of a continued verification
+(issue 2301): it takes `origin/<integration>` into the branch when the branch is behind it. A stacked run is `stacked`, with its
+`blocker`, read before any fetch and left to `stack-sync`. A worktree not on `<b>` is `error`, before any fetch. Else the
+integration branch is fetched by an explicit refspec (a failed fetch is `error`, never `current`); HEAD already holding
+`origin/<integration>` is `current`; else `fail_proof.sync_branch` merges it in (`--no-ff --commit`, its result checked):
+`merged` with `head`, and `behind`, the commits the branch was behind. A conflict is aborted, leaving HEAD, the index and the
+tree as they were; a merge in progress is left untouched; an ignored local file at a path main adds is never overwritten; each
+is `behind`, with `files` (empty unless a conflict) and one `named` entry (`finding` the gap, `restates` the reason).
+
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
 `absent` there, so a recheck runs `worktree`, which reattaches it.
@@ -239,6 +248,7 @@ from pathlib import Path
 from agent_tools.claims import issue_body
 from agent_tools.delivery import (engine_graders, engine_ledger, holding, issue_branch,issue_reads, lane_rule, look_marker, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, stacked_branch, stdin_args)
+from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
 
@@ -465,6 +475,38 @@ def stack_landed(args: argparse.Namespace) -> dict:
     if _git(path, "merge-base", "--is-ancestor", target, "HEAD", check=False).returncode == 0:
         return {**out, "verdict": "landed", "detail": f"#{stack.blocker} landed and HEAD holds {target}"}
     return {**out, **_merge_in(path, target, f"Merge {target} into {{here}}", f"{target}, which holds #{stack.blocker}")}
+
+
+def integration_sync(args: argparse.Namespace) -> dict:
+    """Take `origin/<integration>` into the worktree's branch when it is behind (see `integration-sync`)."""
+    stack = run_stack(args.holder)
+    if stack is not None:
+        return {"verdict": "stacked", "blocker": stack.blocker,
+                "detail": f"the run is stacked on #{stack.blocker}: its blocker sync takes the integration branch in"}
+    path = args.worktree_path
+    integration = _resolve(path)["bindings"]["vcs"]["integration_branch"]
+    if _git(path, "branch", "--show-current").stdout.strip() != args.branch:
+        raise Failure("git_failed", f"{path} is not checked out on the branch {args.branch}")
+    target = f"origin/{integration}"
+    try:  # an explicit refspec: a restricted `remote.origin.fetch` leaves the tracking ref stale
+        proof.fetch_integration(Path(path), integration)
+    except proof.ProofError as error:
+        raise Failure("git_failed", str(error)) from None
+    behind = int(_git(path, "rev-list", "--count", f"HEAD..{target}").stdout.strip())
+    if behind == 0:
+        return {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
+    gap = f"the branch is {behind} {'commit' if behind == 1 else 'commits'} behind {target}"
+    files: list[str] = []
+    try:
+        head = proof.sync_branch(Path(path), args.branch, integration)
+    except proof.SyncConflict as conflict:
+        files, reason = conflict.files, f"merging {target} conflicts in {', '.join(conflict.files)}"
+    except proof.ProofError as error:
+        reason = str(error)
+    else:
+        return {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
+    return {"verdict": "behind", "behind": behind, "files": files, "detail": f"{gap}; {reason}",
+            "named": [{"finding": gap, "restates": reason}]}
 
 
 def own_base(holder: str | None, repo_root: str, integration: str) -> str:
@@ -1388,11 +1430,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--branch", required=True)
     sub.add_argument("--worktree-path", required=True)
     sub.add_argument("--holder")
-    for name in ("stack-sync", "stack-landed"):
+    for name in ("stack-sync", "stack-landed", "integration-sync"):
         sub = commands.add_parser(name)
         sub.add_argument("--holder", required=True)
         sub.add_argument("--issue", required=True, type=number)
         sub.add_argument("--worktree-path", required=True)
+        if name == "integration-sync":
+            sub.add_argument("--branch", required=True)
     for name in ("worktree", "worktree-check"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo-root", required=True)
@@ -1447,7 +1491,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-sync": stack_sync, "stack-landed": stack_landed, "worktree": worktree,
+COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-sync": stack_sync, "stack-landed": stack_landed, "integration-sync": integration_sync,
+            "worktree": worktree,
             "worktree-check": worktree_check, "note": note, "plan-read": plan_read,
             "plan-note": plan_note, "read": read, "lane": lane, "criteria-form": criteria_form, "outline-read": outline_read,
             "outline-note": outline_note, "outline-note-check": outline_note_check,
