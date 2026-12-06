@@ -31,6 +31,7 @@ public sealed class ForgeClaimWorld : IGh
     private readonly List<IReadOnlyList<string>> calls = [];
     private readonly List<(IReadOnlyList<string> Argv, ProcessResult Result)> replies = [];
     private readonly List<(Func<IReadOnlyList<string>, bool> Match, string Stderr)> failures = [];
+    private readonly List<(Func<IReadOnlyList<string>, bool> Match, string Stderr)> lostReplies = [];
     private Func<IReadOnlyList<string>, bool>? hookMatch;
     private Func<Task>? hookAction;
     private int hookAfter;
@@ -98,6 +99,9 @@ public sealed class ForgeClaimWorld : IGh
     /// <summary>The next call matching <paramref name="match"/> fails once with <paramref name="stderr"/>.</summary>
     public void FailNext(Func<IReadOnlyList<string>, bool> match, string stderr) => failures.Add((match, stderr));
 
+    /// <summary>The next call matching <paramref name="match"/> makes its change and then loses its reply: it answers <paramref name="stderr"/> as a failure.</summary>
+    public void LoseReplyNext(Func<IReadOnlyList<string>, bool> match, string stderr) => lostReplies.Add((match, stderr));
+
     /// <summary>Runs <paramref name="action"/> once, right after the <paramref name="nth"/> call matching <paramref name="match"/> returns:
     /// another caller's whole command lands between that read and the caller's next write.</summary>
     public void After(Func<IReadOnlyList<string>, bool> match, int nth, Func<Task> action)
@@ -125,6 +129,13 @@ public sealed class ForgeClaimWorld : IGh
         Func<Task>? action = null;
         lock (gate)
         {
+            var lost = lostReplies.FindIndex(entry => entry.Match(argv));
+            if (lost >= 0)
+            {
+                result = new ProcessResult(1, "", lostReplies[lost].Stderr, false);
+                lostReplies.RemoveAt(lost);
+            }
+
             if (hookMatch is not null && hookMatch(argv) && --hookAfter == 0)
             {
                 action = hookAction;

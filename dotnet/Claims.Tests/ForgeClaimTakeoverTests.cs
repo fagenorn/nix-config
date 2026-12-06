@@ -7,7 +7,11 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>The handover (D12), the early takeover and the in-place own takeover (D6) of <c>acquire</c>, driven by a fake
-/// <see cref="IClaimHost"/> that reads what each test needs; ClaimHostTests drives the production host through a takeover.</summary>
+/// <see cref="IClaimHost"/> that reads what each test needs; ClaimHostTests drives the production host through a takeover.
+/// <see cref="AClaimOfTheCallersHolderRecordingAnotherGoneSessionIsTakenOverInPlace"/> is also the port of
+/// <c>test_a_new_session_of_the_same_holder_takes_over_a_gone_session</c> of <c>TakeoverRecoveryTest</c> in
+/// tests/test_forge_claims_takeover.py, with its second call the "after the handoff" row of
+/// <c>test_the_same_session_of_the_same_holder_stays_already_held</c>; ForgeClaimTakeoverRecoveryTests ports the rest of that class.</summary>
 public sealed class ForgeClaimTakeoverTests
 {
     private const string Sprint = "0123456789abcdef";
