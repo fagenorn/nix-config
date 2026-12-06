@@ -15,9 +15,10 @@ own question (#1046). The answers each reason takes (`ANSWERS`): a manual check 
 takes `passed` or `failed`; an approval (APPROVE) takes `approve`; a stale check (STALE) takes `keep` or
 `drop`; an act prompt (ACT) has no box and takes none; a failure card (FAILURE, issue 2290) takes `fix`,
 `rerun` or `accept`, through `answers_of`: only those whose box the card carries, and not `fix` while a live
-`verify-fix-filed` marker of its block stands. The card's boxes and words are read and written only in its
-answer section (`verify_card`), never in the runner's output above it. `rerun` ticks `Run it again`, `fix`
-ticks `File a fix` (the card stays open, `OPEN_ANSWERS`), and `accept` carries the owner's words
+`verify-fix-filed` marker of its block stands, and not `rerun` while `Accept as it is` is ticked without
+`Run it again` (a second tick would leave the card ambiguous: the owner adds the words, or unticks it). The
+card's boxes and words are read and written only in its answer section (`verify_card`), never in the
+runner's output above it. `rerun` ticks `Run it again`, `fix` ticks `File a fix` (the card stays open, `OPEN_ANSWERS`), and `accept` carries the owner's words
 (`WORDS_ANSWERS`: `note` and `accept`): it ticks `Accept as it is` and writes the words as a quoted reason
 block above the boxes, in the one edit. The card is answered when `Run it again` is ticked, or `Accept as it
 is` is ticked with a reason; both ticked is ambiguous.
@@ -200,13 +201,17 @@ def held_settled(comments: Sequence[tuple[int, str, str]]) -> bool:
 
 def answers_of(prompt: Marker, markers: Sequence[Marker]) -> tuple[str, ...]:
     """The answers `prompt` takes now: for a failure card those whose box it carries, less `fix` while a live
-    `verify-fix-filed` marker of its block stands in `markers`; for any other reason `ANSWERS[reason]`."""
+    `verify-fix-filed` marker of its block stands in `markers`, and less `rerun` while `Accept as it is` is ticked
+    (and `Run it again` is not), which a second tick would leave ambiguous; for any other reason `ANSWERS[reason]`."""
     reason = prompt.fields["reason"]
     if reason != FAILURE:
         return ANSWERS[reason]
     boxes = labels(prompt)
     filed = verify_issues.live_one(list(markers), verify_issues.FIX_FILED, {"block": prompt.fields.get("block", "")})
-    return tuple(a for a in ANSWERS[FAILURE] if CARD_LABEL[a] in boxes and not (a == "fix" and filed is not None))
+    # `Run it again` beside a ticked `Accept as it is` that has no reason yet would tick both boxes.
+    accepting = _card_ticked(prompt, verify_owner.ACCEPT_AS_IS) and not _card_ticked(prompt, verify_owner.RERUN)
+    withheld = ("fix",) * (filed is not None) + ("rerun",) * accepting
+    return tuple(a for a in ANSWERS[FAILURE] if CARD_LABEL[a] in boxes and a not in withheld)
 
 
 def _card_ticked(card: Marker, label: str) -> bool:

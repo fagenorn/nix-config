@@ -341,6 +341,21 @@ class FailureCardAnswerTest(Base):
         self.assertIsNone(va.answer_prompt(SLUG, ISSUE, C, "accept", version=ver(accepted), note="Slow host."))
         self.assertEqual(writes(self.world), [])
 
+    def test_rerun_on_a_card_accepted_without_words_is_not_an_answer_and_writes_nothing(self):
+        # The owner ticked "Accept as it is" on GitHub and has not yet given the words: a second tick would
+        # leave both boxes ticked, an ambiguous card the runner keeps pending and the console refuses.
+        ticked = vcard.tick(card(), vcard.ACCEPT_AS_IS)
+        self.store(ticked)
+        marker = parsed(ticked)
+        self.assertFalse(va.answered(marker, [marker]))
+        self.assertEqual(va.answers_of(marker, [marker]), ("fix", "accept"))
+        with self.assertRaises(va.Refused) as caught:
+            va.answer_prompt(SLUG, ISSUE, C, "rerun", version=ver(ticked))
+        self.assertEqual(str(caught.exception), va.NOT_AN_ANSWER)
+        self.assertEqual(writes(self.world), [])
+        va.answer_prompt(SLUG, ISSUE, C, "accept", version=ver(ticked), note="Slow host.")
+        self.assertFalse(va.ambiguous(parsed(stored_body(self.world))))
+
     def test_fix_on_a_card_whose_fix_is_filed_is_not_an_answer(self):
         body = card()
         filed = fm.render("verify-fix-filed", {**BASE, "fix": "500", "host": "mbp"}, "Fix filed as #500: x.")
