@@ -472,6 +472,26 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         migrated = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "procedure_migrated"]
         self.assertEqual([(e["from"], e["to"]) for e in migrated], [(from_digest, sums_digest(source))])
 
+    def test_a_copy_that_checks_and_lags_is_kept_when_its_ledger_reaches_another_stop_through_the_source(self):
+        def older_and_diverged(directory: Path) -> None:
+            self.before_continue_sync_edit(directory)
+            path = directory / "deliver.json"
+            document = json.loads(path.read_text(encoding="utf-8"))
+            for item in document["steps"]:
+                if item["id"] == "verification":
+                    item["on"]["verify"] = "verify-unrelated"  # an older mapping of the same outcome to another stop
+            path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+        older, source = self.procedures("older-diverged", older_and_diverged), self.procedures("source")
+        run = self.stopped_at_verify(older)
+        before = snapshot(run)
+        self.assertEqual(engine_check.verdict(run / "procedure", self.table.project_ids(), caps=False)[0], 0)
+        self.assertTrue(engine_migrate.lags(run / "procedure", source, "deliver"))
+
+        for _ in range(2):  # a later continue is judged the same: the run is never held
+            self.assertEqual(engine_migrate.migrate(run, source, self.table), engine_migrate.Kept())
+            self.assertEqual(snapshot(run), before)
+
     def test_a_copy_that_re_enters_elsewhere_is_kept_when_the_source_lacks_its_procedure(self):
         run = self.stopped_at_verify(self.procedures("before-continue-sync", self.before_continue_sync_edit))
         source = self.procedures("source", lambda directory: (directory / "deliver.json").unlink())

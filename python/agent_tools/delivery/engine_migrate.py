@@ -4,9 +4,9 @@
 `Moved` (nothing is changed: the source lacks the run's procedure, the ledger reaches another pending action through it, or
 the ledger does not replay through it and no step of it survives); a source that is not a runnable set, as a new run's is
 judged, is refused. A copy that checks but has a stop re-entering another step than the source's `lags` and is migrated too
-(issue 2301): the stop's re-entry is the source's. A migration appends `procedure_migrated {from, to, changed}` (the sha256
-of each `SHA256SUMS`; the `<procedure>/<step>`s whose `on` differs), renames the copy to `procedure-<from>/` and the staged
-`.procedure-next/` to `procedure/`; `finish` completes a swap cut after its event or between its renames.
+(issue 2301), else `Kept` where that would be `Moved`: the run continues on its copy. A migration appends
+`procedure_migrated {from, to, changed}` (the sha256 of each `SHA256SUMS`; the `<procedure>/<step>`s whose `on` differs), renames
+the copy to `procedure-<from>/` and the staged `.procedure-next/` to `procedure/`; `finish` completes a swap cut after its event or between renames.
 
 A ledger that does not replay through the source (a step it recorded is renamed or gone) does not stop the run while the
 source still has its procedure: the migration commits and appends `procedure_reentered {from, to, step, stood}` after
@@ -129,7 +129,7 @@ def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated
     finish(run_dir)
     run, copy, staged = engine_ledger.read_run(run_dir), run_dir / "procedure", run_dir / STAGED
     name, reentered = run["procedure"], None
-    if not engine_check.verdict(copy, table.project_ids(), caps=False)[1].get("refusals") and not lags(copy, source, name):
+    if (checks := not engine_check.verdict(copy, table.project_ids(), caps=False)[1].get("refusals")) and not lags(copy, source, name):
         return Kept()
     try:
         load(copy / f"{name}.json")
@@ -156,7 +156,7 @@ def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated
     except BaseException as error:
         shutil.rmtree(staged, ignore_errors=True)
         if isinstance(error, (engine_core.CoreError, KeyError)):  # KeyError: a grade the source's groups do not hold
-            return Moved(f"the ledger does not replay through the source ({error})" if isinstance(error, KeyError) else str(error))
+            return Kept() if checks else Moved(f"the ledger does not replay through the source ({error})" if isinstance(error, KeyError) else str(error))
         raise
     old, new = _on(copy), _on(staged)
     changed = sorted(step for step in old.keys() | new.keys() if old.get(step) != new.get(step))

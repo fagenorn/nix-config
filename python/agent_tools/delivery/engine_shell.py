@@ -522,7 +522,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                         raise ProcedureRefused("a stop of the run's copy re-enters another step than the active procedures'", {})
                 except ProcedureRefused:  # the copy it records is checked
                     moved = engine_migrate.migrate(run_dir, procedures_dir, table)
-                    if isinstance(moved, engine_migrate.Kept):
+                    if isinstance(moved, engine_migrate.Kept) and not engine_migrate.lags(run_dir / "procedure", procedures_dir, recorded["procedure"]):
                         raise
                     moved = moved if isinstance(moved, engine_migrate.Moved) else None
                 inputs = recorded["inputs"]
