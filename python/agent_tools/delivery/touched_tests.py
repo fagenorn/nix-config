@@ -3,7 +3,7 @@
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
 [--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--online-only GLOB]... [--online-only-file PATH]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
-[--env-after-build NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
+[--env-after-build NAME=CMD]... [--member-env GLOB=NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
 `agent_tools.delivery.verification_command`). It reads no project policy: the base, the
@@ -96,6 +96,23 @@ Variable after the build: `--env-after-build NAME=CMD` gives every run NAME, set
 just before the first run; a non-zero exit is the result with no suite run, and nothing printed sets no
 variable. A NAME already in the environment is kept and its CMD does not run. The same NAME twice is a
 usage error (exit 2).
+
+Member variable: `--member-env GLOB=NAME=CMD` (repeatable) gives NAME to the selected members (a pair target
+included) that `fnmatch.fnmatch` matches against GLOB, and to no other member. The value splits on its first `=`
+into GLOB and the rest, the rest on its first `=` into NAME and CMD; a value with no `=`, an empty GLOB, an empty
+CMD or a NAME that is not an identifier is a usage error (exit 2), and so is the same NAME in two values. After the
+`--env-from` preparation and before the `--env-after-build` lookups, only when some selected member matches, CMD runs
+once from the root; a NAME already in the environment is kept, its CMD does not run and the members inherit it. CMD
+exiting 0 with non-blank stdout gives NAME that output, trimmed. CMD exiting non-zero, or 0 with blank stdout, removes
+every matching member from the run and says on stderr, `<members>` being space-separated in selection order:
+`test-touched: skipped <n>: <NAME> is unavailable (<CMD> exited <code>): <members>` or
+`test-touched: skipped <n>: <NAME> is unavailable (<CMD> printed nothing): <members>`, <CMD> as given on the command
+line. A skip adds no result code, never hides another run's failure, and the `running <n>` line lists only the
+members that run. A member's own variables are the `--env-after-build` ones plus the values of every `--member-env`
+entry it matches, then its `--env-from` ones; members of equal variables share one launch, in order of their first
+member, and a launch with none has no extra environment. When every selected member is skipped and no .NET target
+remains, no run starts, `--results` writes `{"tests": []}`, the `no suite member is touched` line is not printed and
+the result is 0.
 
 Selection file: when the environment variable `VERIFIED_TREE_SELECTION` (`SELECTION_ENV`)
 names a path, the selection is written there before anything runs, as one line of JSON with
@@ -812,6 +829,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
     parser.add_argument("--env-after-build", action="append", default=[])
+    parser.add_argument("--member-env", action="append", default=[])
     parser.add_argument("--results", default=None)
     parser.add_argument("--dotnet-tests", action="store_true")
     parser.add_argument("--dotnet-input", action="append", default=[])
@@ -833,6 +851,15 @@ def main(argv: Sequence[str] | None = None, *,
     for name, commands in after_build.items():
         if len(commands) > 1:
             parser.error(f"--env-after-build names {name!r} twice")
+    member_envs: list[tuple[str, str, str]] = []
+    for value in args.member_env:
+        glob, _, rest = value.partition("=")
+        name, separator, command = rest.partition("=")
+        if not glob or not separator or not command or not name.isidentifier():
+            parser.error(f"--member-env {value!r}: expected GLOB=NAME=CMD")
+        if any(name == earlier for _, earlier, _ in member_envs):
+            parser.error(f"--member-env names {name!r} twice")
+        member_envs.append((glob, name, command))
     run = execute or default_execute
     capture_output = capture or default_capture
     root = Path(args.root) if args.root else Path.cwd()
@@ -946,6 +973,26 @@ def main(argv: Sequence[str] | None = None, *,
         except ValueError as error:
             _say(sys.stderr, f"test-touched: {env_commands[member][0]}: {error}")
             return 2
+    member_values: dict[int, str] = {}
+    skipped: set[str] = set()
+    for index, (glob, name, command) in enumerate(member_envs):
+        matching = [m for m in selected if m not in skipped and fnmatch.fnmatch(m, glob)]
+        if not matching or name in os.environ:
+            continue
+        code, output = capture_output(shlex.split(command), root)
+        if code == 0 and output.strip():
+            member_values[index] = output.strip()
+            continue
+        reason = f"exited {code}" if code else "printed nothing"
+        _say(sys.stderr, f"test-touched: skipped {len(matching)}: {name} is unavailable "
+                         f"({command} {reason}): {' '.join(matching)}")
+        skipped.update(matching)
+    selected = [m for m in selected if m not in skipped]  # all skipped: no run starts and the results stay empty
+
+    def member_variables(member: str) -> dict[str, str]:
+        return {member_envs[index][1]: value for index, value in member_values.items()
+                if fnmatch.fnmatch(member, member_envs[index][0])}
+
     shared: dict[str, str] = {}
     if selected:
         # After the build, which can create or replace what these commands read; a variable already set is kept.
@@ -959,11 +1006,14 @@ def main(argv: Sequence[str] | None = None, *,
                 shared[name] = output.strip()
         _say(sys.stderr, f"test-touched: running {len(selected)}: {' '.join(selected)}")
     runner = [sys.executable, "-m", "agent_tools.delivery.suite_runner"]
-    plain = [m for m in selected if m not in prepared]
-    launches: list[tuple[list[str], dict[str, str] | None]] = []
-    if plain:
-        launches.append((plain, shared or None))
-    launches.extend(([member], {**shared, **prepared[member]}) for member in selected if member in prepared)
+    groups: dict[tuple[tuple[str, str], ...], list[str]] = {}
+    for member in selected:
+        if member not in prepared:
+            groups.setdefault(tuple(sorted({**shared, **member_variables(member)}.items())), []).append(member)
+    launches: list[tuple[list[str], dict[str, str] | None]] = [
+        (members_run, dict(extra) or None) for extra, members_run in groups.items()]
+    launches.extend(([member], {**shared, **member_variables(member), **prepared[member]})
+                    for member in selected if member in prepared)
     report_value = os.environ.get(REPORT_ENV, "")
     merging = bool(report_value) and len(launches) > 1
     results: list[int] = []
