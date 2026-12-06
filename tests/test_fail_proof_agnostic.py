@@ -15,7 +15,8 @@ from agent_tools.delivery import fail_proof
 TIER = "fast"  # reads a few source files and scans text; standard library only
 
 PROCEDURES = Path(fail_proof.__file__).parent / "procedures"
-SOURCES = (Path(fail_proof.__file__), PROCEDURES / "prove.md", PROCEDURES / "prove-answer.md")
+SOURCES = (Path(fail_proof.__file__), PROCEDURES / "prove.md", PROCEDURES / "prove-answer.md",
+           PROCEDURES / "prove-fix.md")
 
 WORDS = ("python", "pytest", "unittest", "dotnet", "xunit", "nunit", "jest", "vitest", "node",
          "npm", "cargo", "go test", "rspec", "test-files", "suite-runner")  # the last two: this repository's own commands

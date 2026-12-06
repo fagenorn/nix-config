@@ -209,6 +209,41 @@ class CarryTest(unittest.TestCase):
         self.assertEqual(self.inputs_of(self.child, self.build)["stopped"], "test-passes")
         self.assertEqual(self.inputs_of(self.root, {"inputs": ["stopped"]})["stopped"], "direct-fix")
 
+    def stopped_and_called(self, *, answer: str | None, stop: str = "task") -> list[dict]:
+        """The root stopped at `stop`, continued (with `answer` when given) and called the child."""
+        return [{"event": "stop_reached", "at": at(1), "step": "build", "stop": stop, "need": "owner-decision"},
+                {"event": "run_continued", "at": at(2), "step": "route", **({} if answer is None else {"answer": answer})},
+                {"event": "step_entered", "at": at(3), "step": "build", "visit": 2, "stage": "building"},
+                {"event": "call", "at": at(3), "step": "build", "visit": 2, "child": self.child.name, "index": 0, "items": 1}]
+
+    def test_a_child_reads_the_stop_its_roots_standing_answer_answered_when_it_was_called(self):
+        self.append(self.root, *self.stopped_and_called(answer="A\n"))
+
+        self.assertEqual(self.inputs_of(self.child, self.build)["answered"], "task")
+
+    def test_a_child_reads_no_answered_stop_after_a_plain_continue(self):
+        self.append(self.root, *self.stopped_and_called(answer=None))
+
+        self.assertIsNone(self.inputs_of(self.child, self.build)["answered"])
+
+    def test_an_answer_that_a_later_stop_ended_does_not_stand_for_a_child_called_after_a_plain_continue(self):
+        self.append(self.root,
+                    {"event": "stop_reached", "at": at(1), "step": "build", "stop": "task", "need": "owner-decision"},
+                    {"event": "run_continued", "at": at(2), "step": "route", "answer": "A\n"},
+                    *self.stopped_and_called(answer=None, stop="direct-review"))
+
+        self.assertIsNone(self.inputs_of(self.child, self.build)["answered"])
+
+    def test_a_carried_child_replays_with_the_answer_standing_when_its_root_first_called_it(self):
+        self.append(self.root, *self.stopped_and_called(answer="A\n"),
+                    {"event": "stop_reached", "at": at(4), "step": "build", "stop": "direct-fix", "need": "owner-decision"},
+                    {"event": "run_continued", "at": at(5), "step": "route", "answer": "B\n",
+                     "carry": {"step": "build", "child": self.child.name, "seen": 0}},
+                    {"event": "call", "at": at(6), "step": "build", "visit": 3, "child": self.child.name, "index": 0,
+                     "items": 1})
+
+        self.assertEqual(self.inputs_of(self.child, self.build)["answered"], "task")
+
     def test_a_child_that_no_call_event_names_reads_the_last_stop_of_its_root(self):
         self.append(self.root, {"event": "stop_reached", "at": at(1), "step": "verification", "stop": "test-passes",
                                 "need": "owner-decision"})
