@@ -21,8 +21,8 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from tests.engine_cut_sweep import (BROKEN_CUT, OUTLINE_SAMPLE, RECIPE, RECORD_OUTLINE, SAMPLE, STATE_KEYS, CutPoint,
-                                    CutSweep, Outcome, OutlineCutSweep, again, contained, cut_at, judge, outcome, read_record,
+from tests.engine_cut_sweep import (BROKEN_CUT, OUTLINE_ANSWERED, OUTLINE_SAMPLE, RECIPE, RECORD_OUTLINE, SAMPLE,
+                                    STATE_KEYS, CutPoint, CutSweep, Outcome, OutlineCutSweep, again, contained, cut_at, judge, outcome, read_record,
                                     reading, record_problems, select, write_record)
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
@@ -125,6 +125,25 @@ class OutlineCutSweepTest(OutlineCutSweep):
 
         with self.subTest(cut=", ".join(p.name() for p in OUTLINE_SAMPLE)):
             name, failures = self.cut_and_continue(OUTLINE_SAMPLE, expected)
+
+            self.assertEqual(failures, [],
+                             f"if the uninterrupted run changed on purpose, rewrite the record with {RECIPE}")
+
+    def test_an_outline_build_cut_after_its_builder_answered_continued_launches_the_builder_as_often_as_uninterrupted(self):
+        expected = read_record(RECORD_OUTLINE)
+
+        for point in OUTLINE_ANSWERED[:2]:
+            with self.subTest(cut=point.name()):
+                name, failures = self.cut_and_continue([point], expected)
+
+                self.assertEqual(failures, [],
+                                 f"if the uninterrupted run changed on purpose, rewrite the record with {RECIPE}")
+
+    def test_an_outline_build_cut_after_its_result_file_continued_launches_the_builder_as_often_as_uninterrupted(self):
+        expected = read_record(RECORD_OUTLINE)
+
+        with self.subTest(cut=OUTLINE_ANSWERED[2].name()):
+            name, failures = self.cut_and_continue([OUTLINE_ANSWERED[2]], expected)
 
             self.assertEqual(failures, [],
                              f"if the uninterrupted run changed on purpose, rewrite the record with {RECIPE}")
