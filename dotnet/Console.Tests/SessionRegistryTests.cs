@@ -10,7 +10,7 @@ namespace AgentTools.Console.Tests;
 /// <c>test_a_dangling_symlink_or_a_fifo_in_the_registry_reads_unreadable</c> (ARegistryEntryThatIsASymlinkProvesNothing) and three rows of
 /// <c>test_inconclusive_evidence_reads_unreadable</c> (ARegistryThatCannotBeReadWholeProvesNothing, ARecordOfAnotherPidDomainIsUnreadable);
 /// SessionReadingTests ports the rest of that class, and <c>test_the_runner_is_the_nearest_ancestor_with_a_running_record</c> of
-/// <c>RunnerProcessTest</c> of tests/test_claim_takeover_old_shape.py is ABatchsClaimRecordsTheNearestAncestorARecordShowsRunning and its sibling.</summary>
+/// <c>RunnerProcessTest</c> of tests/test_claim_takeover_old_shape.py is ABatchsClaimRecordsTheNearestAncestorARecordShowsRunning and its sibling; SessionRunnerTests ports the other tests of that class.</summary>
 public sealed class SessionRegistryTests : IDisposable
 {
     private const string Caller = "caller-1";
