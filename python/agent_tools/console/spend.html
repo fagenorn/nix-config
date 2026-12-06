@@ -81,8 +81,8 @@ main.spend h1 { font: 600 1.375rem/1.3 var(--display); color: var(--text); }
 .row-name { overflow-wrap: anywhere; min-width: 0; }
 .row .usd, .row .approx { grid-column: 2; text-align: right; }
 .row .tokens { grid-column: 1 / -1; }
-.time { margin-top: 48px; }
-.time h2 { font-size: 1.0625rem; font-weight: 600; line-height: 1.4; color: var(--text); }
+.time { margin-top: 64px; padding-top: 32px; border-top: 1px solid var(--hair); }
+.time h2 { font: 600 1.375rem/1.3 var(--display); color: var(--text); }
 .time-lead { margin-top: 8px; color: var(--text); overflow-wrap: anywhere; }
 .time-lead + .time-lead { margin-top: 2px; color: var(--sub0); }
 .time-note { margin-top: 8px; color: var(--ov2); font-size: .8125rem; }
@@ -95,7 +95,7 @@ main.spend h1 { font: 600 1.375rem/1.3 var(--display); color: var(--text); }
 .time-sprint-title { overflow-wrap: anywhere; min-width: 0; }
 .time-sprint p { color: var(--sub0); font-size: .8125rem; overflow-wrap: anywhere; }
 @media (max-width: 480px) {
-  .time { margin-top: 36px; }
+  .time { margin-top: 48px; padding-top: 24px; }
   .time-head, .time-bucket { grid-template-columns: minmax(0, 1fr) 4.5rem 4.5rem; gap: 0 8px; }
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
   main.spend { padding: 24px 16px 48px; }
@@ -108,13 +108,15 @@ main.spend h1 { font: 600 1.375rem/1.3 var(--display); color: var(--text); }
 <body>
 <header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" href="/">Desk</a><span class="conn" id="conn" role="status">Reconnecting…</span></div></header>
 <main class="spend">
-<h1>Spend</h1>
-<div class="spans" id="spans" role="group" aria-label="Span"></div>
+<section id="spend" aria-labelledby="spend-heading">
+<h1 id="spend-heading">Spend</h1>
+<div class="spans" id="spans" role="group" aria-label="Spend span"></div>
 <p class="estimate-note" id="note"></p>
 <section id="item" aria-label="Opened item"></section>
 <section id="summary" aria-label="Total"></section>
 <section id="trend" aria-label="Per day"></section>
 <section id="breakdowns" aria-label="Breakdowns"></section>
+</section>
 <section class="time" id="time" aria-label="Time"></section>
 </main>
 <script>
@@ -266,7 +268,8 @@ function timeParts(span, key, legend) {
   return parts.length ? parts.join(" · ") : "nothing";
 }
 function timeSection(host) {
-  const section = [el("h2", "", "Time")];
+  const section = [el("h2", "", "Time"),
+    el("p", "time-note", "Time always covers today and the last 7 days, whatever span Spend shows.")];
   if (host === null || host === undefined) {
     section.push(el("p", "time-lead", "Time shows once the console has read the engine's runs."));
     return section;
@@ -391,6 +394,7 @@ for (const [text, span] of SPANS) {
   const button = el("button", "span btn-quiet", text);
   button.setAttribute("type", "button");
   button.dataset.span = String(span);
+  button.setAttribute("aria-controls", "spend");
   button.addEventListener("click", () => {
     state.span = span;
     if (state.view) render(state.view); else showPressed();
