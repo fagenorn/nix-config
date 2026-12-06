@@ -101,6 +101,10 @@ class StructuralReferences:
     def command(self, command_id: str) -> str:
         return "present"
 
+    def parameters(self, command_id: str):
+        """None: no declaration is visible, so only the shape of the arguments is judged."""
+        return None
+
     def script(self, path: str, sha: str) -> tuple[str, str]:
         return "present", "present"
 
