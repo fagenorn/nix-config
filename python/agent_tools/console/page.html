@@ -4073,6 +4073,10 @@ function renderPromoted(view) {
 function holdsText(item) {
   return typeof item.holds_text === "string" && item.holds_text !== "" ? item.holds_text : null;
 }
+// What a check holds back, unless its blocks part already says it by title: it is not said twice.
+function shownHoldsText(item) {
+  return Array.isArray(item.held_check) && item.held_check.some((p) => p.part === "blocks") ? null : holdsText(item);
+}
 function answerLink(item, cls) {
   const a = el("a", cls || "answer", "Answer on the tracker");
   a.href = item.url;
@@ -4154,12 +4158,11 @@ function heldLine(item) {
     return typeof item.refusal === "string" ? el("p", "held fail", item.refusal) : null;
   }
   if (isQuestion(item)) return el("p", "held blocks", "Blocks: " + item.blocks + (item.blocker ? " \u00b7 stops all work" : ""));
-  const words = holdsText(item);
-  // A check that already says what it holds back by title in its blocks part does not say it twice.
-  if (words === null || (Array.isArray(item.held_check) && item.held_check.some((p) => p.part === "blocks"))) return null;
+  const words = shownHoldsText(item);
+  if (words === null && !item.stale) return null;
   const line = phrase("p", "held", words);
   if (item.stale) {
-    line.appendChild(el("span", "", " \u00b7 "));
+    if (words !== null) line.appendChild(el("span", "", " \u00b7 "));
     line.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
   }
   return line;
@@ -5446,7 +5449,7 @@ function itemLine(item) {
     const head = el("p", "row-head");
     head.appendChild(kindWords(item));
     head.appendChild(el("b", "", item.headline));
-    const lmWords = isQuestion(item) ? item.title : holdsText(item);
+    const lmWords = isQuestion(item) ? item.title : shownHoldsText(item);
     const lm = pathWords(el("span", "lm"), item.project_id + (lmWords === null ? "" : " \u00b7 " + lmWords));
     if (item.stale) {
       lm.appendChild(el("span", "", " \u00b7 "));

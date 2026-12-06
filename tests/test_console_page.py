@@ -9622,6 +9622,24 @@ class PageCheckHeadingTest(unittest.TestCase):
             self.assertNotIn("holds ", full(card).replace("holds back", ""))
             self.assertNotIn("issue", full(card))
 
+    def test_a_stale_check_card_keeps_its_last_read_time_when_the_held_words_are_left_out(self) -> None:
+        stamp = {"stale": True, "read_at": "2026-11-10T09:00:00+00:00"}
+        named = check_item("A", "manual-check", holds_text='holds back "Importer"',
+                           held_check=[{"part": "blocks", "text": 'It holds back "Importer"'}], **stamp)
+        stored = check_item("B", "manual-check", **stamp)
+        for card_item in (named, stored):
+            snap = render([START, {"frame": frame([card_item])}, {"snapshot": True}])[-1]
+            card = snap["inbox"]["children"][0]
+            self.assertEqual(len([n for n in nodes(card) if has_class(n, "read-at")]), 1)
+            self.assertNotIn("holds back", "".join(full(n) for n in nodes(card) if has_class(n, "held")))
+
+    def test_a_row_does_not_repeat_the_titles_its_blocks_part_names(self) -> None:
+        named = check_item("B", "manual-check", headline=DEMO_QUESTION, check_id="AC4", holds_text='holds back "Exporter"',
+                           held_check=[{"part": "blocks", "text": 'It holds back "Exporter"'}])
+        snap = render([START, {"frame": frame([ANSWERABLE, named])}, {"snapshot": True}])[-1]
+        (row,) = [n for n in nodes(snap["inbox"]) if n["tag"] == "li" and has_class(n, "row")]
+        self.assertEqual(full(row).count("holds back"), 1)
+
 PIC_CHECK = check_item("P", "manual-check", headline=DEMO_QUESTION, check_id="A3", pictures=[
     {"id": A, "line": "before-1440.png", "pair": None},
     {"id": B, "line": "after-1440.png", "pair": None}], missing_pictures=[], reading="")
