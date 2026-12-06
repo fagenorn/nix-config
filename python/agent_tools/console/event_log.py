@@ -197,7 +197,11 @@ non-empty `blocked_by` or a non-empty `blocked_elsewhere` list of strings, as th
 `project.unregistered` row of its project is newer. An idle project is polled only while it holds
 such a wait or card, and an unchanged one appends no row, so removing the row would end the polling and the
 waiting line or Coming up line with it, and the item would never become a card once its time came or its blocker closed. A gone row, a
-superseded row and every other inbox row go like any other.
+superseded row and every other inbox row go like any other, except (#2276) that the pass also leaves, whatever its age, every
+`seen` and `changed` row of an item (the project and the payload's `key`) whose newest `seen`, `changed` or `gone` row is a
+`seen` or `changed` row that is not answered and whose `kind` is in `PERSON_CHECK_KINDS` (a check that needs a person), when no
+`project.unregistered` row of its project is newer: the first row that made it answerable (`ready_since`) is what its three-day
+handoff to the owner counts from, so a fold after a pass or a restart gives the same time.
 
 Another is kept in part (#1011): a session's profile is assigned by its `SESSION_SEEN` and
 `SESSION_PROFILE` rows, and a profile's last use is read from the session's later `SESSION_HOOK` rows
@@ -240,6 +244,8 @@ SCHEMA_VERSION = 13
 LOGIN_MAX = 254
 _LOGIN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+")
 RETENTION = timedelta(days=90)
+# The inbox kinds of a check that needs a person; `held_checks.PERSON_KINDS` is the same tuple (a test pins it).
+PERSON_CHECK_KINDS = ("manual-check", "verdict", "owner-review")
 
 GOAL_STATED = "goal.stated"
 GOAL_WITHDRAWN = "goal.withdrawn"
@@ -567,7 +573,7 @@ class EventLog:
             return self._transaction(remove)
 
     def retain(self) -> int:
-        """Remove the rows older than the retention window, keeping each profile's newest sign-in reading, exclusion in force and the pin in force, and the newest activation started and finished rows, and the access list in force, and every question key receipt, and the registry rows that say who owned a root; return how many."""
+        """Remove the rows older than the retention window, keeping each profile's newest sign-in reading, exclusion in force and the pin in force, and the newest activation started and finished rows, and the access list in force, and every question key receipt, and the registry rows that say who owned a root, and every inbox row of an open check that needs a person; return how many."""
         with self._lock:
             now = datetime.fromisoformat(self._clock())
             cutoff = (now - RETENTION).astimezone(timezone.utc).isoformat(
@@ -578,6 +584,7 @@ class EventLog:
                     "UPDATE retention SET cutoff = ? WHERE id = 1 AND cutoff < ?",
                     (cutoff, cutoff))
                 marks = ", ".join("?" * len(KEPT_KINDS))
+                person_marks = ", ".join("?" * len(PERSON_CHECK_KINDS))
                 return self._connection.execute(
                     f"DELETE FROM events WHERE at < ? AND kind NOT IN ({marks}) "
                     "AND NOT (kind = ? AND seq = (SELECT MAX(newer.seq) FROM events AS newer "
@@ -621,6 +628,16 @@ class EventLog:
                     "AND json_extract(newer.payload, '$.key') IS json_extract(events.payload, '$.key')) "
                     "AND NOT EXISTS (SELECT 1 FROM events AS ended WHERE ended.kind = ? "
                     "AND ended.project IS events.project AND ended.seq > events.seq)) "
+                    "AND NOT (kind IN (?, ?) AND EXISTS (SELECT 1 FROM events AS latest "
+                    "WHERE latest.kind IN (?, ?) AND latest.project IS events.project "
+                    "AND json_extract(latest.payload, '$.key') IS json_extract(events.payload, '$.key') "
+                    "AND json_type(latest.payload, '$.answered') IS NOT 'true' "
+                    f"AND json_extract(latest.payload, '$.kind') IN ({person_marks}) "
+                    "AND latest.seq = (SELECT MAX(newer.seq) FROM events AS newer "
+                    "WHERE newer.kind IN (?, ?, ?) AND newer.project IS events.project "
+                    "AND json_extract(newer.payload, '$.key') IS json_extract(events.payload, '$.key'))) "
+                    "AND NOT EXISTS (SELECT 1 FROM events AS ended WHERE ended.kind = ? "
+                    "AND ended.project IS events.project AND ended.seq > events.seq)) "
                     "AND NOT (kind IN (?, ?) AND seq = (SELECT MAX(owner.seq) FROM events AS owner "
                     "WHERE owner.kind IN (?, ?) AND owner.at < ? AND "
                     "json_extract(owner.payload, '$.session_id') "
@@ -651,6 +668,8 @@ class EventLog:
                     (cutoff, *sorted(KEPT_KINDS), SIGNIN_READING, SIGNIN_READING, PROFILE_EXCLUSION,
                      PROFILE_PIN,
                      INBOX_SEEN, INBOX_CHANGED, INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, PROJECT_UNREGISTERED,
+                     INBOX_SEEN, INBOX_CHANGED, INBOX_SEEN, INBOX_CHANGED, *PERSON_CHECK_KINDS,
+                     INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, PROJECT_UNREGISTERED,
                      SESSION_SEEN, SESSION_PROFILE, SESSION_SEEN, SESSION_PROFILE, cutoff,
                      SESSION_HOOK, cutoff, ACTIVATION_STARTED, ACTIVATION_FINISHED, SHARING_TAILNET,
                      SHARING_COLLEAGUE, SHARING_COLLEAGUE, SHARING_REMOVED,

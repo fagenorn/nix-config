@@ -32,7 +32,10 @@ when the item turns answered and a later change of any other member keeps it; an
 `answered_by` (the login of the colleague who answered it, absent for the owner's answer) is kept by `inbox_changes`
 while a later read gives the same prompt (its `comment_id`) answered again, and ends when the item is gone; `inbox.gone`
 (payload `{"key"}`) removes the item; `project.unregistered` removes every item of that
-project; an inbox event whose payload has no string `key` is ignored. `inbox.health`
+project; an inbox event whose payload has no string `key` is ignored. A record also carries `ready_since`
+(#2276), the time of the first `inbox.seen` or `inbox.changed` whose item was open, had no open blocker and no
+`wait` member, kept once set (null before): the clock of a check's handoff to the owner (`held_checks`), which
+the event log's retention keeps by keeping the rows of an open person check. `inbox.health`
 (payload `{"ok": true}` or `{"ok": false, "read_at": <time of the last good read> | null}`)
 is logged only when a project's tracker read changes between good and failed: `ok` true
 folds to a read at the event's time, `ok` false to a failed read at `read_at`, a payload
@@ -1215,6 +1218,13 @@ class InboxRecord:
     waiting_since: str
     updated_at: str
     answered_at: str | None = None
+    ready_since: str | None = None
+
+
+def _became_ready(payload: Mapping) -> bool:
+    """Whether the item `payload` is open, has no open blocker and does not wait: it can be answered."""
+    return (payload.get("answered") is not True and not inbox.is_not_ready(payload)
+            and not isinstance(payload.get("wait"), Mapping))
 
 
 def is_waiting(item: Mapping) -> bool:
@@ -1267,11 +1277,16 @@ def inbox_records(
             else:
                 answered_at = event.at
             result[key] = replace(
-                record, item=event.payload, updated_at=event.at, answered_at=answered_at)
+                record, item=event.payload, updated_at=event.at, answered_at=answered_at,
+                ready_since=record.ready_since
+                or (event.at if _became_ready(event.payload) else None))
         else:
             answered = event.payload.get("answered") is True
+            before = result.get(key)
             result[key] = InboxRecord(
-                event.payload, event.at, event.at, event.at if answered else None)
+                event.payload, event.at, event.at, event.at if answered else None,
+                (before.ready_since if before is not None else None)
+                or (event.at if _became_ready(event.payload) else None))
     return result
 
 
