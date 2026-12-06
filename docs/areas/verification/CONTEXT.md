@@ -26,7 +26,7 @@ An issue kept open after its change merged because an evidence criterion is stil
 _Avoid_: pending issue
 
 **Owner prompt**:
-A comment asking the owner to approve, act on, decide or look at a stale check, or to say what to happen to a failed or expired one (the **Failure card**). Each prompt is an owner-action marker with tick boxes, posted once per identity.
+A comment asking the owner to approve, act on or decide a check, or to say what to happen to a failed or expired one (the **Failure card**). Each prompt is an owner-action marker with tick boxes, posted once per identity. A check bound to one host that has not reported for seven days runs out of time and gets the failure card, not a prompt.
 
 **Probe**:
 A read-only observation a check makes of the live system, such as a forge setting or a log window. A probe never changes state.
