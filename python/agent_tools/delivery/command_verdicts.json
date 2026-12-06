@@ -182,6 +182,12 @@
         "read",
         "error"
       ],
+      "rereview-brief": [
+        "filled",
+        "empty",
+        "unfillable",
+        "error"
+      ],
       "stack-landed": [
         "free",
         "waiting",

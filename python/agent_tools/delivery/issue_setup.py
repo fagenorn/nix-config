@@ -206,6 +206,11 @@ read by `look_marker`, and the repository's `.github/lane-paths.json`. That file
 `{"version": 1, "sets": {<name>: [<entry>, ...]}}`: each name matches `[a-z0-9][a-z0-9-]*`,
 each set is a non-empty list of path entries (a directory ends in `/`; no leading `/`, no `.`
 or `..` segment). A missing or malformed file declares no lane paths, so every issue is standard.
+
+`rereview-brief --worktree-path <p> --branch <b> --start-head <s> --commit <c> --notes <text>` (all five required)
+prints the verdict of `rereview_brief.judge` on a fix's reported start head, commit and notes: `filled`, `empty` or
+`unfillable`, whose result shapes and causes are that module's contract. A worktree that is not a repository, or a
+branch it does not hold, is `error` `git_failed`. It only reads git.
 """
 
 from __future__ import annotations
@@ -224,7 +229,7 @@ from pathlib import Path
 
 from agent_tools.claims import issue_body
 from agent_tools.delivery import (engine_graders, engine_ledger, issue_branch, issue_reads, lane_rule, look_marker, outline_lanes,
-                                  outline_record, planner_reads, router, stacked_branch, stdin_args)
+                                  outline_record, planner_reads, rereview_brief, router, stacked_branch, stdin_args)
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
 
@@ -596,6 +601,13 @@ def lane(args: argparse.Namespace) -> dict:
     chosen = lane_rule.choose(body, marked=look_marker.read_look(body).marked,
                               lane_paths=lane_paths(args.repo_root))
     return {"verdict": chosen.lane, "reason": chosen.reason}
+
+
+def rereview_brief_check(args: argparse.Namespace) -> dict:
+    try:
+        return rereview_brief.judge(args.worktree_path, args.branch, args.start_head, args.commit, args.notes)
+    except rereview_brief.Unreadable as error:
+        raise Failure("git_failed", str(error)) from None
 
 
 def _post(repo: str, issue: int, body: str) -> dict:
@@ -1392,6 +1404,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
     sub.add_argument("--issue", required=True, type=number)
+    sub = commands.add_parser("rereview-brief")
+    for option in ("--worktree-path", "--branch", "--start-head", "--commit", "--notes"):
+        sub.add_argument(option, required=True)
     return parser
 
 
@@ -1401,7 +1416,7 @@ COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-syn
             "outline-note": outline_note, "outline-note-check": outline_note_check,
             "outline-preflight": outline_preflight, "open-findings": open_findings,
             "outline-lanes": outline_lane_worktrees, "outline-lane": outline_lane, "outline-slice": outline_slice,
-            "outline-merge": outline_merge, "outline-built": outline_built}
+            "outline-merge": outline_merge, "outline-built": outline_built, "rereview-brief": rereview_brief_check}
 
 
 def main(argv: list[str] | None = None) -> int:
