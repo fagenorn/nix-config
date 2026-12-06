@@ -63,7 +63,7 @@ class CardPartsTest(unittest.TestCase):
 
         action = entry_of(QUESTION, action=QuestionAction("just deploy", "sqlite"))
         self.assertEqual(action["card_parts"][-1]["text"],
-                         "After you answer: The manager runs the one command once")
+                         "After you answer: Only the approve option with no words beside it lets the manager run the one command, once; any other answer does not")
         self.assertIs(action["steps_missing"], True)
 
         sprint = question_state([asked(4, SID, [QUESTION])])
@@ -73,7 +73,7 @@ class CardPartsTest(unittest.TestCase):
             "What this is: The plan for " + sprints.sprint_title(sprint),
             "Why you: You approve a plan before the manager starts any work",
             "Your steps: Read the brief, then approve it or ask for changes",
-            "After you answer: The manager then cuts the work into issues and starts it"])
+            "After you answer: Approve and the manager cuts the work into issues and starts it; ask for changes and it revises the brief first"])
         self.assertIs(brief["steps_missing"], False)
 
         prompt = prompt_card.prompts([prompt_asked(5, description="Make the worktree")])[5]

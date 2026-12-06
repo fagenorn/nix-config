@@ -11,7 +11,7 @@ out:
 
 - a brief gets all four;
 - a look card gets what, why you, steps and after (the change merges once the owner approves this head);
-- an action card gets its after (the manager runs the one command once);
+- an action card gets its after (only the approve option with no words runs the one command);
 - an `owner_only` question gets its why;
 - any other question gets its after only (the answer goes to the sprint's manager);
 - a permission card gets all four.
@@ -37,7 +37,7 @@ BRIEF = {
     "what": "The plan for {title}",
     "why": "You approve a plan before the manager starts any work",
     "steps": "Read the brief, then approve it or ask for changes",
-    "after": "The manager then cuts the work into issues and starts it",
+    "after": "Approve and the manager cuts the work into issues and starts it; ask for changes and it revises the brief first",
 }
 LOOK = {
     "what": "A change that has to be looked at before it merges",
@@ -45,7 +45,7 @@ LOOK = {
     "steps": "Compare the before and after, then approve this head, approve with one fix, or ask for changes",
     "after": "The change merges once you approve this head",
 }
-ACTION_AFTER = "The manager runs the one command once"
+ACTION_AFTER = "Only the approve option with no words beside it lets the manager run the one command, once; any other answer does not"
 OWNER_ONLY_WHY = "The manager marked this for you alone"
 ANSWER_AFTER = "Your answer goes to the manager of the sprint"
 PERMISSION = {

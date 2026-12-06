@@ -29,7 +29,7 @@ BRIEF_CARD_PARTS = {"card_parts": [
     {"part": "what", "text": "What this is: The plan for " + PARTS["title"]},
     {"part": "why", "text": "Why you: You approve a plan before the manager starts any work"},
     {"part": "steps", "text": "Your steps: Read the brief, then approve it or ask for changes"},
-    {"part": "after", "text": "After you answer: The manager then cuts the work into issues and starts it"}],
+    {"part": "after", "text": "After you answer: Approve and the manager cuts the work into issues and starts it; ask for changes and it revises the brief first"}],
     "steps_missing": False}
 
 

@@ -1125,8 +1125,7 @@ class BriefViewTest(unittest.TestCase):
                 {"part": "what", "text": "What this is: The plan for Ship the importer"},
                 {"part": "why", "text": "Why you: You approve a plan before the manager starts any work"},
                 {"part": "steps", "text": "Your steps: Read the brief, then approve it or ask for changes"},
-                {"part": "after", "text": "After you answer: The manager then cuts the work into issues "
-                                          "and starts it"}]}])
+                {"part": "after", "text": "After you answer: " + "Approve and the manager cuts the work into issues and starts it; ask for changes and it revises the brief first"}]}])
         self.assertEqual(view["statement"]["inbox_items"], 1)
         self.assertEqual(view["statement"]["headline"], "1 card needs you")
         self.assertEqual(view["statement"]["sentence"], BRIEF_SENTENCE)
