@@ -187,7 +187,12 @@ counts in `inbox_items` and the headline. Its entry is
      "risks", "asks"}, "pictures": [{"id", "line", "pair"}], "answered": false,
      "waiting_since": "<time the brief was sent>", "started_by": "<login>" | null}
 
-`started_by` is the login of the guest who stated the sprint's goal, null for the owner (#1263).
+`started_by` is the login of the guest who stated the sprint's goal, null for the owner (#1263). The entry
+also carries `card_parts`, a list of `{"part": "what" | "why" | "steps" | "after", "text"}` in that order, and
+`steps_missing` (a bool), from `card_parts.brief_parts` (#1798); a question entry and a permission entry carry
+the same two members, from `card_parts.question_parts` and `prompt_card.inbox_entries`: a part the manager wrote
+wins, else the console fills what it knows, and a card with no steps shows "No steps given: ask the manager"
+with `steps_missing` true.
 
 A sprint entry's `goal_pictures` is one `{id, line, pair}` per id of `SprintState.goal_pictures`, in order: the
 line is `Picture <n> of the goal` (`GOAL_PICTURE_LINE`, n from 1) and `pair` is null; it is `[]` for a goal with none.
@@ -915,7 +920,7 @@ from pathlib import PurePosixPath
 from types import MappingProxyType
 
 from agent_tools.console import (
-    card_entries, contract_draft, engine_runs as engine_runs_module, inbox,
+    card_entries, card_parts, contract_draft, engine_runs as engine_runs_module, inbox,
     project_question, question_records, spend as spend_module)
 from agent_tools.console import deliveries as work_words
 from agent_tools.console.activation import Activation
@@ -2563,7 +2568,7 @@ def _brief_entry(sprint: SprintState) -> dict:
             "title": sprint_title(sprint), "version": brief.version, "brief": brief.parts,
             "pictures": _picture_entries(brief.pictures),
             "answered": False, "waiting_since": brief.sent_at,
-            "started_by": sprint.started_by}
+            "started_by": sprint.started_by, **card_parts.brief_parts(sprint)}
 
 
 def _question_entry(sprint: SprintState, question: Question) -> dict:
@@ -2590,7 +2595,7 @@ def _question_entry(sprint: SprintState, question: Question) -> dict:
             "pictures": _picture_entries(question.pictures), "look": card_entries.look_entry(question),
             "items": [], "answers": [], "answered": answered,
             "waiting_since": question.first_asked or question.at,
-            "started_by": sprint.started_by}
+            "started_by": sprint.started_by, **card_parts.question_parts(question, sprint_title(sprint))}
     if answered:
         entry["answered_by"] = question.answered_by
     if question.owner_only:

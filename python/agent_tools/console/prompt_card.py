@@ -39,7 +39,8 @@ known, keyed `permission/<id>`, with the sprint's title, the `HEADLINE`, `words`
 of the manager's own description, cut to `MAX_WORDS_CHARS`, else `NO_WORDS`, which now only
 renders an asked row recorded before #1622) and the command verbatim. A long command's entry also
 carries `summary`, what `command_summary` reads from its text against the project's root in
-`roots` (None for a short command).
+`roots` (None for a short command). Each entry also carries `card_parts` and `steps_missing`
+(`card_parts.permission_parts`, #1798).
 
 An `ALLOWED` or `REFUSED` prompt given to `inbox_entries` is an answered card: `answered` true and `answered_by`, the
 folded `Prompt.by` (the login of the colleague who answered, None for the owner's answer; #2157). `CLOSED` prompts
@@ -73,7 +74,7 @@ Constants live here except the hold, the poll and the hook's timeout, which `man
 (`PROMPT_HOLD_SECONDS`, `PROMPT_POLL_SECONDS`, `PROMPT_TIMEOUT`): `sprints` and `sprint` import
 `manager`, so `manager` must never import this module, which imports `sprints`.
 
-Imports. This module imports only `canonical`, `console.command_summary`,
+Imports. This module imports only `canonical`, `console.card_parts`, `console.command_summary`,
 `console.event_log`, `console.manager`, `console.sessions` and `console.sprints`.
 """
 
@@ -87,7 +88,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import command_summary, event_log, manager
+from agent_tools.console import card_parts, command_summary, event_log, manager
 from agent_tools.console import sprints as sprint_module
 from agent_tools.console.event_log import Event
 from agent_tools.console.sessions import ENDED, SessionState, at_ms
@@ -358,6 +359,7 @@ def inbox_entries(open: Sequence[Prompt], sprints: Mapping[str, SprintState],
             "words": words(prompt.description), "command": prompt.command,
             "summary": command_summary.summarize(prompt.command, roots.get(prompt.project_id)),
             "answered": prompt.state != OPEN, "waiting_since": prompt.at,
+            **card_parts.permission_parts(prompt, title),
             **({"answered_by": prompt.by} if prompt.state != OPEN else {})})
     return entries
 

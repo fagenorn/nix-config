@@ -25,6 +25,14 @@ PARTS = {"title": "Importer resumes after a crash",
 JSON = {"Content-Type": "application/json"}
 
 
+BRIEF_CARD_PARTS = {"card_parts": [
+    {"part": "what", "text": "What this is: The plan for " + PARTS["title"]},
+    {"part": "why", "text": "Why you: You approve a plan before the manager starts any work"},
+    {"part": "steps", "text": "Your steps: Read the brief, then approve it or ask for changes"},
+    {"part": "after", "text": "After you answer: The manager then cuts the work into issues and starts it"}],
+    "steps_missing": False}
+
+
 class BriefRouteTest(Case):
     def open(self):
         support.write_registry(self.registry, support.entries(2))
@@ -97,7 +105,7 @@ class BriefRouteTest(Case):
             "type": "inbox_item", "reason": "brief", "key": f"brief/{sid}",
             "project_id": "owner/p01", "sprint_id": sid, "title": PARTS["title"], "version": 1,
             "brief": PARTS, "pictures": [], "answered": False, "waiting_since": at,
-            "started_by": None}])
+            "started_by": None, **BRIEF_CARD_PARTS}])
 
     def test_a_brief_with_empty_excluded_risks_or_asks_is_recorded(self):
         svc = self.open()

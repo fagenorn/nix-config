@@ -1121,7 +1121,12 @@ class BriefViewTest(unittest.TestCase):
             "type": "inbox_item", "reason": "brief", "key": "brief/" + sid,
             "project_id": "p00", "sprint_id": sid, "title": "Ship the importer",
             "version": 2, "brief": PARTS, "pictures": [], "answered": False,
-            "waiting_since": "t9", "started_by": None}])
+            "waiting_since": "t9", "started_by": None, "steps_missing": False, "card_parts": [
+                {"part": "what", "text": "What this is: The plan for Ship the importer"},
+                {"part": "why", "text": "Why you: You approve a plan before the manager starts any work"},
+                {"part": "steps", "text": "Your steps: Read the brief, then approve it or ask for changes"},
+                {"part": "after", "text": "After you answer: The manager then cuts the work into issues "
+                                          "and starts it"}]}])
         self.assertEqual(view["statement"]["inbox_items"], 1)
         self.assertEqual(view["statement"]["headline"], "1 card needs you")
         self.assertEqual(view["statement"]["sentence"], BRIEF_SENTENCE)
@@ -1894,7 +1899,10 @@ def question_entry(index, text, options, recommended, blocks, sid=A):
                            "needs_words_index": []}],
             "pictures": [], "look": None,
             "items": [], "answers": [], "answered": False, "waiting_since": T0,
-            "started_by": None}
+            "started_by": None, "steps_missing": True, "card_parts": [
+                {"part": "steps", "text": "Your steps: No steps given: ask the manager"},
+                {"part": "after",
+                 "text": "After you answer: Your answer goes to the manager of the sprint"}]}
 
 
 FIRST = question_entry(0, "Which store keeps the checkpoints?", ["sqlite", "files"], "files",
