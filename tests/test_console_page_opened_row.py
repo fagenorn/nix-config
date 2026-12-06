@@ -181,11 +181,19 @@ class PageOpenedRowTest(unittest.TestCase):
         self.assertEqual([n for n in nodes(line) if has_class(n, "report-notes")], [])
 
     def test_a_report_with_no_groups_draws_the_note_lines_without_a_label(self) -> None:
-        empty = {**FIXTURE, "report_groups": []}
+        picture = {"id": "d" * 64, "line": "the upload bar at 1440", "pair": None}
+        empty = {**FIXTURE, "report_groups": [], "pictures": [picture]}
         (snap,) = render([START, {"frame": with_sprints([empty])}, {"open": "sprint:" + ID}, {"snapshot": True}])
         (line,) = sprint_lines(snap)
         self.assertEqual([n for n in nodes(line) if has_class(n, "report-notes")], [], "no group, so no label")
-        self.assertEqual([full(n) for n in visible(detail(line)) if has_class(n, "report-status")], [FIXTURE["status"]])
+        children = detail(line)["children"]
+        (status,) = [i for i, c in enumerate(children) if has_class(c, "report-status")]
+        kinds = [[k for k in ("report-status", "next", "pics", "milestone") if has_class(c, k)]
+                 for c in children[status:status + 4]]
+        self.assertEqual(kinds, [["report-status"], ["next"], ["pics"], ["milestone"]],
+                         "the note lines run together, the report's pictures right after the Next line")
+        self.assertEqual([full(c) for c in children[status:status + 2]],
+                         [FIXTURE["status"], "Next: " + FIXTURE["next"]])
 
     def test_a_tap_on_the_rows_head_opens_the_row_and_a_second_tap_on_it_closes_it(self) -> None:
         frame = {"frame": with_sprints([FIXTURE])}
