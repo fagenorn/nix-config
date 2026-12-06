@@ -175,14 +175,14 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
         if (result.Status is { } status)
         {
             members.Add(KeyValuePair.Create("released_by_owner", Numbers(status.ReleasedByOwner)));
+            members.Add(KeyValuePair.Create("released_abandoned", Numbers(status.ReleasedAbandoned)));
             members.Add(KeyValuePair.Create("activity_at", Text(status.ActivityAt)));
-            members.Add(KeyValuePair.Create("owner_action_comment_id", Number(status.OwnerActionCommentId)));
-            members.Add(KeyValuePair.Create("owner_action_posted", Flag(status.OwnerActionPosted)));
         }
 
         if (result.Acquire is { } acquire)
         {
             members.Add(KeyValuePair.Create("released_by_owner", Numbers(acquire.ReleasedByOwner)));
+            members.Add(KeyValuePair.Create("released_abandoned", Numbers(acquire.ReleasedAbandoned)));
             members.Add(KeyValuePair.Create("takeover", Takeover(acquire.Takeover)));
         }
 

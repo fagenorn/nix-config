@@ -71,10 +71,10 @@ export const meta = {
 // A not-converging row (the child stopped at fix-wave-review marked diverging) is final and reported in owner_actions
 // with the file, the waves, the worktree, the branch, the PR when one exists, the findings left open, the claim holder
 // and the child's cont. The worktree, the branch and the claim stay: a released claim would leave nothing on the
-// tracker, and a later batch would plan the issue afresh with its wave count at zero. A claim never lapses on its own:
+// tracker, and a later batch would plan the issue afresh with its wave count at zero. A claim lapses only when idle:
 
-// after 24h idle the status command posts a stale-claim owner action, and the owner or the finisher releases it with
-// the holder the entry names.
+// the status command posts no owner action for a stale one (24h idle); after 72h idle the next status or acquire
+// releases it, or the finisher releases it sooner with the holder the entry names.
 
 // A questions row is {issue, outcome: 'questions', lane?, questions, marker}: marker is the box prompt's comment id
 // when an unattended run posted it, else null (a session-launched run returns the questions to its session, and its

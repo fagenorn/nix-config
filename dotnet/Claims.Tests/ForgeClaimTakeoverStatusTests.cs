@@ -36,10 +36,36 @@ public sealed class ForgeClaimTakeoverStatusTests
         var (exit, line) = await world.StatusAsync(Token);
 
         Assert.Equal((0, "takeover-eligible", 5, DeadHolder), (exit, (string?)line["verdict"], (int?)line["comment_id"], (string?)line["by"]));
-        Assert.Equal((null, null, false), ((string?)line["activity_at"], (int?)line["owner_action_comment_id"], (bool?)line["owner_action_posted"]));
+        Assert.Equal(ForgeMarkersWorld.T0, (string?)line["activity_at"]);
+        Assert.Empty(line["released_abandoned"]!.AsArray());
         Assert.Empty(world.Gh.Mutations());
-        Assert.Equal([ForgeMarkersWorld.List], world.Gh.Calls);
+        Assert.Equal([ForgeMarkersWorld.List, Push, Prs, Now], world.Gh.Calls);
         Assert.False(line.ContainsKey("takeover"));
+        Assert.False(line.ContainsKey("owner_action_comment_id"));
+    }
+
+    [Fact]
+    public async Task ATakeoverEligibleClaimWithAPostedPromptIsWithdrawnAt48AndReleasedAt72Hours()
+    {
+        var early = World(Stamped(5, DeadClaim(), StaleOnly), Stamped(30, OwnerActionBody(5, DeadHolder)));
+
+        var (earlyExit, earlyLine) = await early.StatusAsync(Token);
+
+        Assert.Equal((0, "takeover-eligible"), (earlyExit, (string?)earlyLine["verdict"]));
+        Assert.Empty(earlyLine["released_abandoned"]!.AsArray());
+        Assert.Equal([Post(EndBody(30, "withdrawn")), OwnerActionRemove], early.Gh.Mutations());
+        Assert.Equal<global::System.Numerics.BigInteger>([5], early.Gh.Live().Select(marker => marker.CommentId));
+
+        var late = World(Stamped(5, DeadClaim(), "2026-11-03T10:00:00Z"), Stamped(30, OwnerActionBody(5, DeadHolder)));
+
+        var (lateExit, lateLine) = await late.StatusAsync(Token);
+
+        Assert.Equal((0, "free"), (lateExit, (string?)lateLine["verdict"]));
+        Assert.Equal([5], lateLine["released_abandoned"]!.AsArray().Select(id => (int)id!));
+        Assert.Contains(late.Gh.Mutations(), argv => argv.SequenceEqual(Post(EndBody(5, "abandoned"))));
+        Assert.Contains(late.Gh.Mutations(), argv => argv.SequenceEqual(Post(EndBody(30, "released"))));
+        Assert.Empty(late.Gh.Live());
+        Assert.Empty(late.Gh.Live("owner-action"));
     }
 
     [Theory]
@@ -50,16 +76,21 @@ public sealed class ForgeClaimTakeoverStatusTests
     {
         JsonObject[] comments = label switch
         {
-            "no prompt yet" => [Stamped(5, DeadClaim(), Old)],
-            "its own prompt" => [Stamped(5, DeadClaim(), Old), Stamped(30, OwnerActionBody(5, DeadHolder))],
-            _ => [Stamped(3, ClaimBody("x/y", F("released", "done"))), Stamped(29, OwnerActionBody(3, "x/y")), Stamped(5, DeadClaim(), Old)],
+            "no prompt yet" => [Stamped(5, DeadClaim(), StaleOnly)],
+            "its own prompt" => [Stamped(5, DeadClaim(), StaleOnly), Stamped(30, OwnerActionBody(5, DeadHolder))],
+            _ => [Stamped(3, ClaimBody("x/y", F("released", "done"))), Stamped(29, OwnerActionBody(3, "x/y")), Stamped(5, DeadClaim(), StaleOnly)],
         };
         var world = World(comments);
 
         var (exit, line) = await world.StatusAsync(Token);
 
         Assert.Equal((0, "takeover-eligible"), (exit, (string?)line["verdict"]));
-        IReadOnlyList<IReadOnlyList<string>> expected = label == "an obsolete prompt of an older claim" ? [Post(EndBody(29, "released")), OwnerActionRemove] : [];
+        IReadOnlyList<IReadOnlyList<string>> expected = label switch
+        {
+            "its own prompt" => [Post(EndBody(30, "withdrawn")), OwnerActionRemove],
+            "an obsolete prompt of an older claim" => [Post(EndBody(29, "released")), OwnerActionRemove],
+            _ => [],
+        };
         Assert.Equal(expected, world.Gh.Mutations());
     }
 
@@ -75,7 +106,7 @@ public sealed class ForgeClaimTakeoverStatusTests
         var changed = ClaimBody(DeadHolder, F("branch", Branch), F("session", Dead), F("sprint", Sprint), F("pid", "2166"), F("pstart", "976"));
         var world = label switch
         {
-            "other host" => World(Stamped(5, otherHost, Old), Stamped(30, OwnerActionBody(5, "x/y"))),
+            "other host" => World(Stamped(5, otherHost, StaleOnly), Stamped(30, OwnerActionBody(5, "x/y"))),
             "holder's session id changed in place" => World(Stamped(5, changed)),
             _ => World(Stamped(5, DeadClaim())),
         };
@@ -97,8 +128,9 @@ public sealed class ForgeClaimTakeoverStatusTests
 
         var (exit, line) = await world.StatusAsync(Token);
 
-        var (verdict, prompt) = label == "other host" ? ("stale", 30) : ("held_by", (int?)null);
-        Assert.Equal((0, verdict, prompt), (exit, (string?)line["verdict"], (int?)line["owner_action_comment_id"]));
+        Assert.Equal((0, label == "other host" ? "stale" : "held_by"), (exit, (string?)line["verdict"]));
+        Assert.False(line.ContainsKey("owner_action_comment_id"));
+        Assert.DoesNotContain(world.Gh.Mutations(), argv => argv.SequenceEqual(OwnerActionAdd)); // a stale verdict posts no prompt
     }
 
     [Fact]

@@ -38,7 +38,7 @@ public sealed class ForgeClaimWorld : IGh
 
     public ForgeClaimWorld(params JsonObject[] comments)
     {
-        Store = new ForgeMarkersWorld(comments, nextId: 40);
+        Store = new ForgeMarkersWorld(comments, nextId: 40) { PostedAssociation = "OWNER" }; // the end a run posts is a trusted one, as a trusted listing reads
         Forge = new Forge(this, NullLogger<Forge>.Instance);
     }
 

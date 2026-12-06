@@ -83,7 +83,7 @@ def view_of(svc):
 
 
 def open_keys(svc):
-    return [i["key"] for i in view_of(svc)["inbox"]["open"]]
+    return [c["key"] for i in view_of(svc)["inbox"]["open"] for c in i.get("checks", [i])]
 
 
 class RestartTest(Case):
@@ -375,7 +375,8 @@ class OwnerCheckPictureTest(Case):
         self.fail("condition not reached: the check carries no pictures")
 
     def the_check(self, svc):
-        return next((i for i in view_of(svc)["inbox"]["open"] if i["key"] == CHECK["key"]), None)
+        return next((c for i in view_of(svc)["inbox"]["open"] for c in i.get("checks", [i])
+                     if c["key"] == CHECK["key"]), None)
 
     def fetch(self, svc, picture_id):
         token = (self.store.parent / "page-token").read_text().strip()
@@ -399,7 +400,8 @@ class OwnerCheckPictureTest(Case):
         self.assertEqual(len(items), 1)
         svc = self.opened(Scripted(items))
         svc.poll_tracker()
-        card = next((i for i in view_of(svc)["inbox"]["open"] if i["key"] == "octo/p00#5/ac1"), None)
+        card = next((c for i in view_of(svc)["inbox"]["open"] for c in i.get("checks", [i])
+                     if c["key"] == "octo/p00#5/ac1"), None)
         self.assertIsNotNone(card)
         self.assertEqual([p["line"] for p in card["pictures"]], ["before.png", "after.png"])
         self.assertEqual(card["missing_pictures"], [])
