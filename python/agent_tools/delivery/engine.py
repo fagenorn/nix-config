@@ -21,7 +21,8 @@ graders or a prompt file exceeds; a breach is reported, never refused, and the c
 prints one line of compact sorted-key JSON, the state one fold of the run's `events.jsonl` derives, with the lock holder
 and whether it lives. It writes nothing and creates no directory:
 
-- exit 0: the folded state (`engine_ledger.RunState.as_json()`) and `strays`, a list of `{pid, cwd}` (`engine_strays`):
+- exit 0: the folded state (`engine_ledger.RunState.as_json()` as `read_state` reads it: no end and no held lock is
+  `no-record`) and `strays`, a list of `{pid, cwd}` (`engine_strays`):
   the live processes with no controlling tty in a worktree the run recorded, empty when there are none or the run's lock
   has a live holder;
 - exit 1: `{"issue": <n>, "run": null}`, no run of that issue (and project);
@@ -60,7 +61,7 @@ one faults; `engine status` reads the root run, never a child:
   `stopped-by-request` (need `retry`), when `engine stop` ended the step in progress;
 - exit 4: `{"detail", "end": null, "need": null, "process": {"pid", "started"}, "run"}`,
   another deliver of the issue holds its run's lock; nothing is written;
-- exit 1, stdout empty and one stderr line: a fault during the run;
+- exit 1, stdout empty and one stderr line: a fault; the ledger records the stop `engine-fault` (need `retry`);
 - exit 2, stdout empty and one stderr line: a usage error, a host whose settings load no
   lifecycle guard hook, a host declaration that does not admit the engine route (printed with its
   reason code first), or a refusal before any run is created or continued (two open runs of the
@@ -104,10 +105,10 @@ entry that no card was asked for is named with its `reason` (no sprint in the en
 the entries past the round's ten questions) on stderr as `start_needs: <JSON list>` before the first issue starts, and
 again in the table's `start_needs`, only when there is one (`engine_batch` is the contract).
 
-`--answer <file>` continues a run stopped at any stop whose recorded need is `owner-decision` with the owner's binding answer,
+`--answer <file>` continues a run stopped at any stop whose recorded need is `owner-decision` and that is not recorded `answerable: false`, with the owner's binding answer,
 the file's UTF-8 text: the continue records it with the one `run_continued` it appends, and the steps that list `run.answers`
 among their `in` (a plan-refused run's `open-findings` then revise step, a split-slice run's planner, the fix and re-review steps) read it. An answer no step reads is allowed: a continue whose route has no reader stops at `unread-answer` first, and a plain continue goes on. An unreadable or blank file, an issue with no open run, a run not at such a stop (a run an answered
-continue already left, and a run at a `retry` or `nothing` stop, included) and a call that replaces the open run
+continue already left, a run at a `retry` or `nothing` stop and a stop recorded `answerable: false`, which a continue without `--answer` takes, included) and a call that replaces the open run
 are exit 2 with nothing written (`engine_shell` is the contract).
 
 `engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host to stop: it writes the
@@ -129,9 +130,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from agent_tools.delivery import (
-    engine_batch, engine_check, engine_ledger, engine_shell, engine_strays, procedure_terms,
-)
+from agent_tools.delivery import engine_batch, engine_check, engine_ledger, engine_shell, engine_strays, procedure_terms
 
 PROCEDURES_DIR = Path(__file__).with_name("procedures")
 PLAN_ENTRIES = {"blueprint": "deliver", "outline": "outline"}
@@ -208,11 +207,10 @@ def _status(issue: int, project: str | None) -> int:
                 sys.stdout.write(compact({"issue": issue, "run": None}))
                 return 1
             try:
-                state = engine_ledger.fold(
-                    engine_ledger.read_run(run_dir),
-                    engine_ledger.replay(run_dir / "events.jsonl"),
-                    engine_ledger.process_alive,
-                    engine_ledger.read_holder(run_dir))
+                events = engine_ledger.replay(run_dir / "events.jsonl")
+                state = engine_ledger.read_state(engine_ledger.fold(
+                    engine_ledger.read_run(run_dir), events, engine_ledger.process_alive,
+                    engine_ledger.read_holder(run_dir)), events, engine_ledger.lock_holder(run_dir) is not None)
             except (engine_ledger.LedgerError, OSError):
                 if run_dir.exists():
                     raise
