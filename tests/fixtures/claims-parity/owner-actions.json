@@ -2539,6 +2539,85 @@
     "stdout": "usage: owner-actions statusline [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
     "gh": []
    }
+  },
+  {
+   "name": "owner-actions/rollback/net-refresh-then-previous-statusline",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 3, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2999-01-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}, {\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 0, \"nodes\": []}}, {\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-answered\"}]}, \"timelineItems\": {\"totalCount\": 0, \"nodes\": []}}]}}}"
+     }
+    ],
+    "record_cache": true,
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ]
+   },
+   "then": {
+    "argv": [
+     "statusline"
+    ],
+    "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\"}",
+    "cwd": "<ROOT>/checkouts/widgets"
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 1, \"count\": 2, \"oldest\": \"2999-01-01T00:00:00Z\", \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    },
+    "then": {
+     "exit": 0,
+     "stdout": "owner 2 (oldest 0d), answered 1\n"
+    }
+   }
   }
  ]
 }

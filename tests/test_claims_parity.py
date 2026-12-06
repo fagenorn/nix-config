@@ -71,6 +71,11 @@ for path in Path(os.environ["HOME"], ".agents", "state", "owner-actions").rglob(
 sys.exit(done.returncode)
 '''
 
+# A previous statusline that prints another line than the one recorded.
+PREVIOUS_OTHER_LINE = '''\
+print("another line")
+'''
+
 
 # The wording of Python 3.11's argparse, whose output the recorded 3.13 corpus must still match.
 OLD_CHOICES = ('{"detail": "argument command: invalid choice: \'steal\' (choose from \'acquire\', \'renew\', '
@@ -133,7 +138,7 @@ class ClaimsParityTest(unittest.TestCase):
 
     def test_only_accepts_several_prefixes(self):
         module = harness()
-        module.run_case = lambda case, prefix: case["result"]  # every case replays same, with no subprocess
+        module.run_case = lambda case, prefix, previous=None: case["result"]  # every case replays same, with no subprocess
         result = {"exit": 0, "stdout": "", "gh": []}
         with tempfile.TemporaryDirectory() as tmp:
             names = ["acquire/one", "acquire/two", "usage/one", "status/one"]
@@ -240,13 +245,43 @@ class ClaimsParityTest(unittest.TestCase):
             code, out = replay("--only", "owner-actions/", "--owner-actions", f"{sys.executable} {stand_in}")
         lines = out.splitlines()
         self.assertEqual(code, 1, out)
-        differing = [line for line in lines[:-1] if line.endswith(": differs (cache)")]
+        differing = [line for line in lines[:-1] if ": differs (cache" in line]
         self.assertTrue(differing, out)
+        # The rollback case's statusline reads the cache the stand-in rewrote, so its line differs too.
+        self.assertIn("owner-actions/rollback/net-refresh-then-previous-statusline: differs (cache, then stdout)",
+                      differing)
         self.assertEqual(lines[-1], f"parity: {count} cases, {len(differing)} differ")
         rest = [line for line in lines[:-1] if line not in differing]
         self.assertEqual([line for line in rest if line.endswith(": same")], rest)
-        self.assertTrue(all(line.startswith("owner-actions/refresh/") or line.startswith("owner-actions/fleet-refresh/")
+        self.assertTrue(all(line.startswith(("owner-actions/refresh/", "owner-actions/fleet-refresh/", "owner-actions/rollback/"))
                             for line in differing), out)
+
+    def test_a_rollback_case_replays_the_previous_statusline_after_the_refresh(self):
+        recorded = json.loads((CORPUS / "owner-actions.json").read_text(encoding="utf-8"))["cases"]
+        rollback = [case for case in recorded if case["name"].startswith("owner-actions/rollback/")]
+        self.assertEqual([case["name"] for case in rollback],
+                         ["owner-actions/rollback/net-refresh-then-previous-statusline"])
+        case = rollback[0]
+        self.assertEqual(case["argv"], ["refresh", "--repo", "octo/widgets"])
+        self.assertEqual(case["then"]["argv"], ["statusline"])
+        # The line the statusline prints for a refreshed entry of two waiting items and one answered, read from
+        # the module's documented `owner <count> (oldest <days>d), answered <n>` shape (the label is dated in
+        # the future, so its age is the zero days of a stable line).
+        self.assertEqual(case["result"]["then"], {"exit": 0, "stdout": "owner 2 (oldest 0d), answered 1\n"})
+
+        code, out = replay("--only", "owner-actions/rollback/")
+        self.assertEqual(out.splitlines(), ["owner-actions/rollback/net-refresh-then-previous-statusline: same",
+                                            "parity: 1 cases, 0 differ"])
+        self.assertEqual(code, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stand_in = Path(tmp) / "stand_in.py"
+            stand_in.write_text(PREVIOUS_OTHER_LINE, encoding="utf-8")
+            code, out = replay("--only", "owner-actions/rollback/", "--previous-owner-actions",
+                               f"{sys.executable} {stand_in}")
+        self.assertEqual(out.splitlines(), ["owner-actions/rollback/net-refresh-then-previous-statusline: "
+                                            "differs (then stdout)", "parity: 1 cases, 1 differ"])
+        self.assertEqual(code, 1)
 
     def test_argparse_wording_that_differs_between_pythons_is_not_a_difference(self):
         differences = harness().differences

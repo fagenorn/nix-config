@@ -113,10 +113,12 @@ DOTNET_RUNS = {
         "          code=0",
         "          python3 tests/claims_parity.py "
         "--only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/ "
-        "--forge-claim \"$exe forge-claim\" --owner-actions \"$exe owner-actions\" > \"$RUNNER_TEMP/parity.txt\" || code=$?",
+        "--forge-claim \"$exe forge-claim\" --owner-actions \"$exe owner-actions\" "
+        "--previous-owner-actions \"$(command -v python3) -m agent_tools.claims.owner_actions\" "
+        "> \"$RUNNER_TEMP/parity.txt\" || code=$?",
         '          cat "$RUNNER_TEMP/parity.txt"',
         '          test "$code" = 0',
-        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 184 cases, 0 differ"',
+        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 185 cases, 0 differ"',
         "          code=0",
         "          python3 tests/claims_parity.py --only owner-action/ "
         "--forge-claim \"$exe forge-claim\" > \"$RUNNER_TEMP/parity-owner-action.txt\" || code=$?",
@@ -257,14 +259,14 @@ class DotnetSolutionJobTest(unittest.TestCase):
             step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
         # (last line and exit of the claim run, last line and exit of the owner-action run, whether the step passes)
         for claims, owner, passes in (
-            (("parity: 184 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
-            (("parity: 183 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 184 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 184 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 184 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
-            (("parity: 184 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
-            (("parity: 184 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
-            (("parity: 184 cases, 0 differ", 0), ("parity: 184 cases, 0 differ", 0), False),
+            (("parity: 185 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
+            (("parity: 184 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 185 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 185 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 185 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
+            (("parity: 185 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
+            (("parity: 185 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
+            (("parity: 185 cases, 0 differ", 0), ("parity: 185 cases, 0 differ", 0), False),
         ):
             with self.subTest(claims=claims, owner=owner), tempfile.TemporaryDirectory() as scratch:
                 bin_dir = Path(scratch, "bin")
