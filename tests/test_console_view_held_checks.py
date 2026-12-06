@@ -211,6 +211,29 @@ class HeldChecksViewTest(unittest.TestCase):
         (start, end) = owner_stretches(by_key(waiting))[0]
         self.assertEqual((start, end), (lanes.shown(handoff_hours), lanes.shown(0)))
 
+    def test_a_colleagues_check_answered_or_gone_draws_owner_time_only_after_the_handoff(self):
+        sprints = {**lanes.SPRINTS, lanes.IDS["a"]: dataclasses.replace(lanes.SPRINTS[lanes.IDS["a"]], started_by=ONE)}
+        ready = lanes.shown(10)  # ready 10 h ago: its handoff is three days on, so the colleague holds it all along
+        base = check("p00", "k1", 10, ready)
+        answered = dataclasses.replace(base, item={**base.item, "answered": True}, answered_at=lanes.shown(1))
+        handoff_ready = lanes.shown(73)  # ready 73 h ago: handed over 1 h ago
+        late_base = check("p00", "k2", 10, handoff_ready)
+        late = dataclasses.replace(late_base, item={**late_base.item, "answered": True}, waiting_since=lanes.shown(96),
+                                   answered_at=lanes.shown(0.5))
+
+        def owner_stretches(records, past=None):
+            view = derive_view([state("p00", 1)], records, sprints=sprints, now_ms=lanes.NOW,
+                               engine_runs=lanes.RUNS, engine_events=lanes.EVENTS, past_records=past)
+            return [(s[1], s[2]) for s in lanes.lane_of(lanes.sprints_of(view)[lanes.IDS["a"]]) if s[0] == "owner"]
+
+        self.assertEqual(owner_stretches(by_key(answered)), owner_stretches({}), "answered inside its three days")
+        self.assertEqual(owner_stretches({}, {("p00", "k1", lanes.shown(1)): answered}), owner_stretches({}),
+                         "gone inside its three days")
+        self.assertEqual(owner_stretches(by_key(late)), [(lanes.shown(1), lanes.shown(0.5))],
+                         "answered after the handoff, it is the owner's from the handoff to the answer")
+        self.assertEqual(owner_stretches({}, {("p00", "k2", lanes.shown(0.5)): late}),
+                         [(lanes.shown(1), lanes.shown(0.5))], "gone after the handoff")
+
     def test_owner_starter_and_second_colleague_before_and_after_handoff(self):
         keys = frozenset({("p00", "p00/k7")})
 

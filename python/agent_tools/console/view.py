@@ -178,7 +178,8 @@ every card in `inbox.open` and `guest.mark_steer` adds each colleague's own Acce
 the sprints, except that in the owner view a check a colleague holds is not the owner's turn: it is left out of
 the sprint's `waiting`, `checks` ("Your check" lines) and `ball`, and of the lane's owner time, but it still counts as
 asked (`card_entries.held_since`, whatever its issue's stage), so a quiet sprint holding it is not one that has asked nobody;
-once it comes to the owner its lane time starts at the handoff (`held_checks.handoff_ms`), never at its earlier `waiting_since`.
+once it comes to the owner its lane time starts at the handoff (`held_checks.handoff_ms`), never at its earlier `waiting_since`,
+and a colleague's check answered (or gone) at or before its handoff draws no owner time at all.
 Answered and not-ready checks stay single items as before.
 
 A waiting check (#1129) is an open inbox item of a shown project whose `wait` member is a mapping
@@ -2846,23 +2847,32 @@ def derive_view(
     gone = [r for r in (past_records or {}).values() if r.item.get("project_id") in registered]
     # An open card the tracker blocks is not the owner's yet (`coming_up`), so it draws no owner time in a lane.
     # Nor does a check a colleague holds (`held_away`) draw the owner's time.
-    # A check that came to the owner at its handoff is the owner's from then: its earlier days were a colleague's.
+    # A check that came to the owner at its handoff is the owner's from then: its earlier days were a colleague's,
+    # open or answered (`owner_time`); one a colleague answered before the handoff drew none.
     handed_over = {id(m.record): at for card in check_cards for m in card.members if m.to is None and owner_view
                    if (at := held_checks.handoff_ms(m.record, check_sprint)) is not None}
 
-    def owner_time(record: InboxRecord) -> InboxRecord:
+    def owner_time(record: InboxRecord) -> InboxRecord | None:
+        """`record` as far as it drew owner time: from the handoff on, or None when a colleague answered it first."""
         at = handed_over.get(id(record))
+        if at is None and owner_view and record.answered_at is not None and held_checks.person_check(record.item):
+            at = held_checks.handoff_ms(record, check_sprint)
         if at is None:
             return record
         try:
             since = _millis(record.waiting_since)
+            answered = None if record.answered_at is None else _millis(record.answered_at)
         except ValueError:
             return record
+        if answered is not None and answered <= at:
+            return None
         return record if since >= at else replace(record, waiting_since=_utc(at))
 
-    owned_records = [owner_time(r) for r in shown if (r.item["answered"] or not inbox.is_not_ready(r.item))
-                     and (r.item["project_id"], r.item["key"]) not in held_away]
-    sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*owned_records, *gone],
+    owned_records = [r for r in (owner_time(r) for r in shown
+                                 if (r.item["answered"] or not inbox.is_not_ready(r.item))
+                                 and (r.item["project_id"], r.item["key"]) not in held_away) if r is not None]
+    owned_gone = [r for r in (owner_time(r) for r in gone) if r is not None]
+    sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*owned_records, *owned_gone],
                                      engine_states, engine_events or {}, now_ms, engine_roots or {})
     active = _order(s for s in states if is_active(s))
     quiet = _order(s for s in states if not is_active(s))

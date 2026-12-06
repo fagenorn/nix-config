@@ -44,11 +44,15 @@ KIND = "held-checks"
 UNDATED = "undated"
 
 
+def person_check(item: Mapping) -> bool:
+    """Whether `item` is the kind of check that needs a person, open or answered: its kind and an `ACCEPT` answer."""
+    answers = item.get("answers")
+    return item.get("kind") in PERSON_KINDS and isinstance(answers, (list, tuple)) and ACCEPT in answers
+
+
 def eligible(item: Mapping) -> bool:
     """Whether `item` is a check that needs a person: open, ready, not waiting and acceptable (D1)."""
-    answers = item.get("answers")
-    return (item.get("kind") in PERSON_KINDS and item.get("answered") is not True
-            and isinstance(answers, (list, tuple)) and ACCEPT in answers
+    return (person_check(item) and item.get("answered") is not True
             and not inbox.is_not_ready(item) and not isinstance(item.get("wait"), Mapping))
 
 
