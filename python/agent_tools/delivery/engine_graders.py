@@ -57,9 +57,8 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   `prove-unresolved`, the stops of the fail proof, else stop. A continued run walks its steps again from the start, so
   this is what sends a proof that still passes to the `prove-answer` step, once the owner has been told, and not to the
   stop again. `names` lists, for `stop`, the restated findings of the proof (`prove.named`), so the stop `test-passes` names
-  each test that still passes. Also answer when it is `task` and `prove.verdict` is `error`: the `outline-build` step
-  `prove-failed` reads the verdict, so an erring proof of a run continued from `task` goes to `prove-fix` (issue 2318);
-  the `prove-gate` step reads no verdict.
+  each test that still passes. Issue 2318: from `task` it also answers an `error` verdict or a standing answer to `task`.
+- `prove-accepted` (issue 2318): `prove-fix`'s `accepted` -> accepted with `run.answered`, `notes` and `commit` equal to `start_head`, else refused.
 - `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and
   every slice carries a non-blank test and a non-blank assertion; else unproven.
 - `outline-tested`: an outline's slices (read by the suffix `.slices`) -> untested when a slice lacks a non-blank
@@ -518,7 +517,14 @@ PROVE_STOPS = ("test-passes", "prove-unresolved")
 
 def _prove_gate(results: Mapping[str, object]) -> str:
     stopped = results.get("run.stopped")
-    return "answer" if stopped in PROVE_STOPS or (stopped == "task" and results.get("prove.verdict") == "error") else "stop"
+    return "answer" if (stopped in PROVE_STOPS or results.get("run.answered") == "task"
+                        or (stopped == "task" and results.get("prove.verdict") == "error")) else "stop"
+
+
+def _prove_accepted(results: Mapping[str, object]) -> str:
+    head = _suffixed(results, ".commit")
+    held = results.get("run.answered") and not _blank(head) and head == _suffixed(results, ".start_head")
+    return "accepted" if held and not _blank(_suffixed(results, ".notes")) else "refused"
 
 
 def _prove_names(results: Mapping[str, object]) -> tuple[dict, ...]:
@@ -553,6 +559,7 @@ GRADERS: Mapping[str, Grader] = {
     "look-answer": Grader(("changes", "fix", "wordless", "unanswered"), _look_answer),
     "look-reviewed": Grader(("clear", "findings"), _look_reviewed),
     "prove-gate": Grader(("stop", "answer"), _prove_gate, names=_prove_names),
+    "prove-accepted": Grader(("accepted", "refused"), _prove_accepted),
     "outline-mapped": Grader(("mapped", "unmapped"), _outline_mapped),
     "outline-proven": Grader(("proven", "unproven"), _outline_proven),
     "outline-tested": Grader(("tested", "untested"), _outline_tested),

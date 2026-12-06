@@ -28,7 +28,7 @@ from tests.test_engine_outline_route_steps import BUILD_INPUTS, BUILT, SHA, to_t
 TIER = "integration"  # the stubbed delivery builds a repository and runs the engine as a child process
 
 FIXTURES = AdoptedFixtures()
-STEPS = StepCoverage(PROCEDURES, ("outline-build",), only=("prove-failed", "prove-fix"))
+STEPS = StepCoverage(PROCEDURES, ("outline-build",), only=("prove-failed", "prove-fix", "prove-accepted"))
 
 NEW_TEST = "checks/check_farewell.py"
 ANSWER = "Fix the failing test file and go on. Do not rebuild the slices.\n"
@@ -98,9 +98,9 @@ class ProveErrorAnswerTest(OutlineScenario):
 class ProveFailedRouteTests(Replayed):
     """The routes out of `prove`, `prove-failed` and `prove-fix` of the outline build, replayed."""
 
-    def walk(self, stopped: str | None, *events: list[dict]):
-        return self.replay("outline-build", {**BUILD_INPUTS, "stopped": stopped}, to_the_implement(),
-                           reported("implement", "built", BUILT), *events)
+    def walk(self, stopped: str | None, *events: list[dict], answered: str | None = None):
+        return self.replay("outline-build", {**BUILD_INPUTS, "stopped": stopped, "answered": answered},
+                           to_the_implement(), reported("implement", "built", BUILT), *events)
 
     def test_an_uninterrupted_build_whose_proof_errs_still_stops_at_task_naming_what_the_proof_named(self):
         replay = self.walk(None, reported("prove", "error", CONFLICTED))
@@ -146,12 +146,45 @@ class ProveFailedRouteTests(Replayed):
         self.assertEqual(blocked.action, Stop("prove-unresolved", "owner-decision", "implemented"))
         self.assertEqual(silent.action, Stop("task", "owner-decision", "lanes"))
 
-    def test_a_prove_fix_that_accepts_the_tests_goes_on_to_implemented_without_proving_again(self):
-        replay = self.walk("task", reported("prove", "error", ERRORED), reported("prove-fix", "accepted", ACCEPTED))
+    def test_a_prove_fix_that_accepts_the_tests_on_a_standing_answer_goes_on_to_implemented_without_proving_again(self):
+        replay = self.walk("task", reported("prove", "error", ERRORED), reported("prove-fix", "accepted", ACCEPTED),
+                           answered="task")
 
         edges = edges_of(replay)
-        self.assertEqual(edges[-2:], [("prove-fix", "accepted"), ("implemented", "lite")])
+        self.assertEqual(edges[-3:], [("prove-fix", "accepted"), ("prove-accepted", "accepted"), ("implemented", "lite")])
         self.assertEqual([edge for edge in edges if edge[0] == "prove"], [("prove", "error")])
+
+    def test_an_acceptance_with_no_standing_answer_a_blank_reason_or_a_moved_head_ends_at_prove_unresolved(self):
+        cases = {"no standing answer": (None, ACCEPTED), "blank reason": ("task", {**ACCEPTED, "notes": "  "}),
+                 "moved head": ("task", {**ACCEPTED, "commit": "b" * 40}),
+                 "no head": ("task", {**ACCEPTED, "start_head": "", "commit": ""})}
+        for label, (answered, reply) in cases.items():
+            with self.subTest(label):
+                replay = self.walk("task", reported("prove", "error", ERRORED), reported("prove-fix", "accepted", reply),
+                                   answered=answered)
+
+                self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "implemented"))
+                self.assertEqual(edges_of(replay)[-2:], [("prove-fix", "accepted"), ("prove-accepted", "refused")])
+
+    def test_a_passing_proof_of_a_build_continued_with_an_answer_to_task_goes_to_prove_answer_and_a_plain_continue_stops(self):
+        passing = reported("prove", "passing", PASSING)
+
+        answered = self.walk("task", passing, answered="task")
+        plain = self.walk("task", passing)
+
+        self.assertIsInstance(answered.action, StartSession)
+        self.assertEqual(answered.action.step, "prove-answer")
+        self.assertEqual(edges_of(answered)[-1], ("prove-gate", "answer"))
+        self.assertEqual(plain.action, Stop("test-passes", "owner-decision", "prove-answer"))
+
+    def test_a_repair_after_an_answered_proof_is_proved_again_before_the_visits_run_out(self):
+        steps = (reported("prove", "passing", PASSING) + reported("prove-answer", "done", {**FIXED, "documents": []})
+                 + reported("prove", "error", ERRORED) + reported("prove-fix", "done", FIXED))
+
+        replay = self.walk("test-passes", steps)
+
+        self.assertIsInstance(replay.action, RunCommand)
+        self.assertEqual((replay.action.step, replay.action.visit), ("prove", 3))
 
     def test_a_proof_that_passes_after_prove_fix_still_stops_at_test_passes(self):
         replay = self.walk("task", reported("prove", "error", ERRORED), reported("prove-fix", "done", FIXED),

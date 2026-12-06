@@ -19,6 +19,6 @@ Run only the test cases you changed in this answer, once for each piece, after t
 
 The engine proves the tests again after a reply of done, and a proof that still fails stops the run for the owner.
 
-Reply accepted, committing nothing, only when the answer accepts the named tests as they are, as documented or as unmeasurable. Put the answer's reason in notes, never blank: the behaviour the tests cover, or why they cannot be measured. The run then goes on to review with the proof recorded as not measured. Reply blocked, with the reason in notes, when the answer asks for something neither a commit nor an acceptance can do.
+Reply accepted, committing nothing, only when the answer accepts the named tests as they are, as documented or as unmeasurable. Put the answer's reason in notes, never blank: the behaviour the tests cover, or why they cannot be measured. Commit nothing, so commit equals start_head. The engine accepts only with an owner's answer standing, a non-blank reason and an unchanged head, and any other acceptance ends the run at a stop for the owner. The run then goes on to review with the proof recorded as not measured. Reply blocked, with the reason in notes, when the answer asks for something neither a commit nor an acceptance can do.
 
 Return status (done, accepted or blocked), notes, tests (the tests you ran), start_head (git -C <worktree> rev-parse HEAD before you change anything) and commit (the full sha of that HEAD after your last commit; equal to start_head when you committed nothing). Both are full shas.

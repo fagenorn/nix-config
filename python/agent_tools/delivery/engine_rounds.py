@@ -36,7 +36,7 @@ to `run.json` or given to a child run:
 - `stopped`: the `stop` of the root run's last `stop_reached` other than `engine-updated`, or `None` when it has none.
   A run is continued only from a stop, so inside a continued run it names the stop the owner continued from. A child run
   reads the last such stop before the first `call` event of the root that names it (or its ancestor), so a carried child
-  (`engine_carry`) replays its recorded transitions on the value they were graded with.
+  (`engine_carry`) replays its recorded transitions on the value they were graded with. `answered` (2318): the stop the standing answer answered then.
 
 Answer. `engine deliver --answer` continues a run whose last event is a `stop_reached` whose recorded `need` is
 `owner-decision`, and `refuse_answer` refuses every other case under the creation lock (`Refused`, nothing written):
@@ -84,7 +84,7 @@ from agent_tools.delivery import engine_core, engine_ledger, engine_runs
 from agent_tools.delivery.engine_ledger import now as _now
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE
 
-LEDGER_INPUTS = ("answers", "documents", "root_dir", "rounds", "stopped")
+LEDGER_INPUTS = ("answered", "answers", "documents", "root_dir", "rounds", "stopped")
 ANSWER_STEP = "prove-answer"
 PROVE_STEP = "prove"
 BUILD_PROCEDURES = ("direct", "outline-build")
@@ -178,13 +178,13 @@ def _root_ledger(run_dir: Path) -> list[dict]:
     return engine_ledger.replay(_lineage(run_dir)[-1] / "events.jsonl")
 
 
-def _stopped_for(run_dir: Path) -> str | None:
-    """`stopped` for `run_dir`: the root's own last stop; for a child, the root's last stop before the `call` that started it."""
+def _called_from(run_dir: Path) -> list[dict]:
+    """The root's events `stopped` and `answered` read: all of them for the root, those before the `call` that started a child."""
     lineage = _lineage(run_dir)
     ledger = engine_ledger.replay(lineage[-1] / "events.jsonl")
     names = [one.name for one in lineage[-2:-1]]  # the root's own child on the way down; none for the root itself
     started = next((i for i, e in enumerate(ledger) if e["event"] == "call" and e["child"] in names), len(ledger))
-    return _stopped(ledger[:started])
+    return ledger[:started]
 
 
 def _answers(ledger: Sequence[Mapping]) -> list[dict]:
@@ -201,12 +201,12 @@ def _answers(ledger: Sequence[Mapping]) -> list[dict]:
     return found
 
 
-def standing_answer(run_dir: Path) -> dict | None:
+def standing_answer(run_dir: Path, ledger: Sequence[Mapping] | None = None) -> dict | None:
     """`{"stop", "text"}` of the root run's last answered `run_continued` when no `stop_reached` (other than
     `engine-updated`) and no `run_done` follows it, else None; a child run's `run_dir` reads its root run's ledger."""
     standing: dict | None = None
     stop: str | None = None
-    for event in _root_ledger(run_dir):
+    for event in _root_ledger(run_dir) if ledger is None else ledger:
         if event["event"] == "stop_reached":
             if event["stop"] != ENGINE_UPDATED:
                 standing, stop = None, event["stop"]
@@ -361,7 +361,8 @@ def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
         values = {"rounds": lambda: _visible_rounds(ledger),
                   "answers": lambda: _answers(_root_ledger(Path(run_dir))),
                   "documents": lambda: _documents(Path(run_dir)),
-                  "stopped": lambda: _stopped_for(Path(run_dir)),
+                  "stopped": lambda: _stopped(_called_from(Path(run_dir))),
+                  "answered": lambda: (standing_answer(Path(run_dir), _called_from(Path(run_dir))) or {}).get("stop"),
                   "root_dir": lambda: str(_lineage(Path(run_dir))[-1].resolve())}
         inputs.update({name: values[name]() for name in declared})
     return inputs
