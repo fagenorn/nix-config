@@ -688,8 +688,9 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     action = engine_core.replay(procedure, inputs, events).action
     if isinstance(action, engine_core.Done):
         return
-    if isinstance(action, engine_core.Stop) and (engine_ledger.last_decisive(ledger) or {}).get("event") != "stop_reached":
-        return  # the owner never saw this stop: the walk reports it before anything is re-entered
+    last = engine_ledger.last_decisive(ledger) or {}
+    if isinstance(action, engine_core.Stop) and (last.get("event") != "stop_reached" or last["stop"] in procedure_terms.WALKED_ON):
+        return  # the owner never saw this stop (an engine stop the walk recorded in its place is not it): the walk reports it
     point = engine_core.reentry(procedure, inputs, events, read_head(table.root))
 
     def same_read(stale: tuple[str, ...]) -> bool:
@@ -1003,8 +1004,8 @@ def _stopped(run_dir: Path, step: str) -> tuple[int, dict]:
 def request_stop(run_dir: Path) -> dict | None:
     """Publish a stop request for the holder of `run_dir`'s lock; its `{"pid", "started"}`, or None.
 
-    None when no process holds the lock or the run ended (`stop_reached` or `run_done`). The `engine-updated`
-    stop is no end while a process holds the lock: the holder is the old engine before its exec or the reloaded one."""
+    None when no process holds the lock or the run ended (`stop_reached` or `run_done`). A stop in `WALKED_ON` (`engine-updated`,
+    `engine-fault`) is no end while a process holds the lock: the holder is the old engine before its exec or the reloaded one."""
     with engine_stop.publication(run_dir):
         holder = lock_holder(run_dir)
         if holder is None:
@@ -1012,7 +1013,7 @@ def request_stop(run_dir: Path) -> dict | None:
         events = engine_ledger.replay(run_dir / "events.jsonl")
         last = engine_ledger.last_decisive(events) or {}
         if last.get("event") == "run_done" or (
-                last.get("event") == "stop_reached" and last["stop"] != procedure_terms.ENGINE_UPDATED):
+                last.get("event") == "stop_reached" and last["stop"] not in procedure_terms.WALKED_ON):
             return None
         engine_stop.write_request(run_dir, holder)
         return holder

@@ -13,11 +13,12 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import (
-    engine, engine_core, engine_housekeeping, engine_ledger, engine_resume, engine_session, engine_shell, engine_stop,
+    engine, engine_core, engine_housekeeping, engine_ledger, engine_resume, engine_rounds, engine_session, engine_shell,
+    engine_stop,
 )
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver import EngineProject, step
-from tests.test_engine_ledger import FIXTURES, sibling_run
+from tests.test_engine_ledger import FIXTURES, RUN, sibling_run
 
 setUpModule = install_platform_manifest_in_environ
 
@@ -144,6 +145,82 @@ class FaultStopTest(unittest.TestCase):
                     engine_shell._walk_recorded(run_dir, None, None,
                                                 lambda: datetime(2026, 11, 21, tzinfo=timezone.utc))
                 self.assertEqual(engine_ledger.replay(run_dir / "events.jsonl"), before)
+
+
+T = "2026-11-21T16:00:00Z"
+
+
+def stop_event(stop: str, step: str = "scope", need: str = "owner-decision") -> dict:
+    return {"at": T, "event": "stop_reached", "step": step, "stop": stop, "need": need}
+
+
+class WalkedOnTest(unittest.TestCase):
+    def test_a_call_whose_child_faulted_keeps_its_child_run(self):
+        ledger = [{"at": T, "event": "step_entered", "stage": "building", "step": "build", "visit": 1},
+                  {"at": T, "event": "call", "step": "build", "visit": 1, "child": "41-20261121T160000Z-c0a1",
+                   "index": 0, "items": 1},
+                  {**stop_event("engine-fault", "build", "retry"), "fault": "boom"}]
+        self.assertEqual(engine_resume.named_children(ledger, "build", 1), {0: "41-20261121T160000Z-c0a1"})
+
+    def test_the_standing_answer_stands_past_an_engine_fault(self):
+        ledger = [stop_event("needs-owner"),
+                  {"at": T, "event": "run_continued", "step": "scope", "answer": "use the blue one"},
+                  stop_event("engine-fault", "scope", "retry")]
+        self.assertEqual(engine_rounds.standing_answer(Path("/nonexistent"), ledger),
+                         {"stop": "needs-owner", "text": "use the blue one"})
+
+    def test_stopped_names_the_stop_before_an_engine_fault(self):
+        self.assertEqual(engine_rounds._stopped([stop_event("needs-owner"), stop_event("engine-fault", "scope", "retry")]),
+                         "needs-owner")
+
+    def test_an_engine_fault_between_two_entries_does_not_break_a_repeated_stop(self):
+        ledger = [stop_event("S", "build"), stop_event("S", "build"), stop_event("engine-fault", "build", "retry")]
+        self.assertIs(engine_rounds.repeated_stop(ledger, "S", "owner-decision", [], "build"), True)
+
+    def test_a_stop_request_is_taken_while_a_process_walks_on_past_an_engine_fault(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = sibling_run(tmp, RUN_NAME, events="crashed.jsonl")
+            engine_ledger.record_fault(run_dir, RuntimeError("boom"))
+            held = engine_ledger.take_run_lock(run_dir, T)
+            try:
+                self.assertEqual(engine_shell.request_stop(run_dir), {"pid": os.getpid(), "started": T})
+                self.assertTrue((run_dir / "stop-request").exists())
+            finally:
+                os.close(held)
+
+    def test_a_procedure_stop_that_faulted_before_it_was_recorded_is_recorded_on_the_retry_not_passed_over(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-fail", "done")])
+        with project.inside(), mock.patch.object(engine_rounds, "stop_look", side_effect=RuntimeError("boom at stop")), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
+            code = engine.main(["deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint"])
+        self.assertEqual(code, 1)
+        run = project.runs()[0]
+        before = project.events(run)
+        self.assertEqual((before[-1]["event"], before[-1]["step"], before[-1]["stop"], before[-1]["fault"]),
+                         ("stop_reached", "a", "engine-fault", "boom at stop"))
+        retry = project.deliver(procedures)
+        self.assertEqual(retry.returncode, 3, retry.stderr)
+        after = project.events(run)[len(before):]
+        self.assertEqual([e["event"] for e in after if e["event"] in ("run_continued", "step_entered")], [])
+        self.assertEqual((after[-1]["event"], after[-1]["step"], after[-1]["stop"], after[-1]["need"]),
+                         ("stop_reached", "a", "needs-owner", "owner-decision"))
+
+    def test_the_folded_engine_fault_stop_ends_at_the_next_decisive_event(self):
+        base = engine_ledger.replay(FIXTURES / "crashed.jsonl")
+        fault = {**stop_event("engine-fault", "full-reprove", "retry"), "fault": "boom"}
+        entered = {"at": T, "event": "step_entered", "stage": "building", "step": "full-brief", "visit": 1}
+        swept = {"at": T, "event": "process_stopped", "step": "full-reprove", "visit": 1, "cause": "stray", "ended": []}
+
+        def fold(*more: dict):
+            return engine_ledger.fold(RUN, [*base, *more], lambda pid, started: False)
+
+        self.assertEqual(fold(fault).stop["name"], "engine-fault")
+        self.assertIsNone(fold(fault, entered).stop)
+        self.assertEqual(fold(fault, swept).stop["name"], "engine-fault")
+        owner = stop_event("needs-owner")
+        self.assertEqual(fold(owner, entered).stop, {"name": "needs-owner", "need": "owner-decision"})
 
 
 if __name__ == "__main__":
