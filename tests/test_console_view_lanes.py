@@ -4,7 +4,9 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from agent_tools.console import sprint_time
-from agent_tools.console.event_log import INBOX_CHANGED, INBOX_GONE, INBOX_SEEN, Event
+from agent_tools.console.event_log import (
+    BRIEF_APPROVED, BRIEF_SENT, GOAL_STATED, INBOX_CHANGED, INBOX_GONE, INBOX_SEEN, SPRINT_CLOSED, SPRINT_REPORTED, Event)
+from agent_tools.console.sprints import sprint_states
 from agent_tools.console.view import InboxRecord, derive_view, inbox_past, inbox_records
 from agent_tools.delivery.engine_ledger import RunState
 
@@ -64,7 +66,7 @@ SPRINTS = {
     IDS["d"]: running(IDS["d"], 1, 13),
 }
 SPRINTS[IDS["b"]] = dataclasses.replace(SPRINTS[IDS["b"]], report=dataclasses.replace(
-    SPRINTS[IDS["b"]].report, at=shown(3)))
+    SPRINTS[IDS["b"]].report, at=shown(3)), holds=(sprint_time.Hold(sprint_time.REFUSED, shown(3), None),))
 RUNS = [run_of(10, "final review"), run_of(11, "building"),
         run_of(12, "building", {"wait": "host-slot", "until": None}),
         run_of(13, "building", {"wait": "usage-limit", "until": shown(-3)})]
@@ -170,6 +172,39 @@ class ViewLanesTest(unittest.TestCase):
                            engine_runs=RUNS, engine_events=EVENTS)
         self.assertNotEqual(lane_of(sprints_of(bare)[IDS["b"]])[:3], lane_of(sprints_of(whole)[IDS["b"]])[:3],
                             "without the past records the answered check's owner minutes revert to building")
+
+    def test_a_later_report_neither_erases_an_earlier_pause_or_refusal_nor_moves_one_it_repeats(self):
+        sid, goal = "e" * 16, "make the importer resumable"
+        row = {"sprint_id": sid, "goal": goal}
+        report = {"status": "one slice is building", "phase": "running", "milestone": "Importer resumes",
+                  "tracker_url": "https://github.com/owner/p00/milestone/3", "issues": [{"issue": 14, "stage": "building"}],
+                  "inbox": [], "next": "start the resume slice"}
+
+        def sent(seq: int, hours: float, **members) -> Event:
+            return Event(seq, at(hours), SPRINT_REPORTED, "p00", {**row, "report": {**report, **members}})
+
+        events = [Event(1, at(13), GOAL_STATED, "p00", row),
+                  Event(2, at(13), BRIEF_SENT, "p00", {**row, "version": 1, "brief": {
+                      "done": "d", "excluded": ["x"], "slices": ["a"], "risks": ["r"], "asks": ["q"]}}),
+                  Event(3, at(13), BRIEF_APPROVED, "p00", {**row, "version": 1}),
+                  sent(4, 12), sent(5, 10, paused="the lead paused it"),
+                  sent(6, 8, paused="the lead paused it", next="still paused"),
+                  sent(7, 6, status="merge refused: the branch is behind main"),
+                  sent(8, 5, status="merge refused: the branch is behind main", next="try again")]
+        held = sprint_states(events)[sid].holds
+        self.assertEqual(held, (sprint_time.Hold(sprint_time.PAUSED, at(10), at(6)),
+                                sprint_time.Hold(sprint_time.REFUSED, at(6), None)),
+                         "the pause runs from the first report that stated it to the one that dropped it")
+        closed = sprint_states([*events, Event(9, at(4), SPRINT_CLOSED, "p00", {**row, "closing": {
+            "summary": "done", "issues": [{"issue": 14, "stage": "landed"}], "differently": "x"}})])[sid].holds
+        self.assertEqual(closed[1], sprint_time.Hold(sprint_time.REFUSED, at(6), at(4)), "a closing ends the refusal")
+
+        sprints = sprint_states(events)
+        view = derive_view([state("p00", 1)], {}, sprints=sprints, now_ms=NOW, engine_runs=[run_of(14, "building")],
+                           engine_events={run_of(14, "building").run: (entered(12, "building"),)})
+        (stretches,) = [s["lane"]["stretches"] for s in sprints_of(view).values()]
+        self.assertEqual([(p["bucket"], p["from"], p["to"]) for p in stretches], [
+            ("working-build", shown(12), shown(10)), ("pause", shown(10), shown(6)), ("lead", shown(6), shown(0))])
 
 
 if __name__ == "__main__":

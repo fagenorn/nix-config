@@ -763,8 +763,7 @@ and `order` the running sprints' ids by rank owner, lead, moving, paused, in the
 `lane` (#1795) is `{"stretches": [{"bucket", "from", "to", "words", "label", "until"}, ...]}` for a running sprint with a placed minute in the
 last 24 hours, else null (an ended sprint, no ledger kept for its issues, a guest's view, or no `now_ms`). Its stretches come from
 `sprint_time.sprint_lane` over the sprint's tasks (each shown engine run of its issues, with the events `derive_view`'s `engine_events`
-holds for the run id (its child runs' included; only `engine_roots`' own events, when it has the run, end the task), the issue's owner inbox records outside the sprint's check lines, and the report's stated pause or wait and shown
-merge refusal), in time order, clipped to the 24 hours before `now_ms`: `bucket` is one of `sprint_time.BUCKETS`, `from` and `to` ISO times,
+holds for the run id (its child runs' included; only `engine_roots`' own events, when it has the run, end the task), the issue's owner inbox records outside the sprint's check lines, and the sprint's hold history (`SprintState.holds`: each pause, stated wait and merge refusal its reports stated, from the report that first stated it, a repeat never moving it), in time order, clipped to the 24 hours before `now_ms`: `bucket` is one of `sprint_time.BUCKETS`, `from` and `to` ISO times,
 `words` the bucket's words for hover (`LANE_WORDS`) and `label` the words with the length ("waiting on you 9 h 50") for a stretch of at
 least `LABEL_MINUTES` minutes, else null, and `until` the ISO deadline a pause stretch states (a stated wait's time or a usage limit's) when it lies past `to`, else null. A minute no signal places has no stretch (ADR-console-110). The last stretch's bucket agrees with
 `turn`: `owner` to owner, `lead` to lead, `paused` to pause, `moving` to a working, merge-line or idle bucket.
@@ -2033,13 +2032,9 @@ def _sprint_tasks(sprint: SprintState, records: Sequence[InboxRecord], runs: Ite
                   events: Mapping[str, Sequence[Mapping]], now_ms: int,
                   roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> list[sprint_time.TaskTime]:
     """The time of each task of a running sprint over the 24 hours before `now_ms`: its shown engine runs with kept events."""
-    named, report = sprint_issue_numbers(sprint), sprint.report
+    named = sprint_issue_numbers(sprint)
     window_end = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
     window = (window_end - timedelta(hours=LANE_HOURS), window_end)
-    holds = [] if report is None else [
-        *([sprint_time.Hold(sprint_time.PAUSED, report.at, None)] if report.paused is not None else []),
-        *([sprint_time.Hold(sprint_time.PAUSED, report.at, report.wait_until)] if report.wait_until is not None else []),
-        *([sprint_time.Hold(sprint_time.REFUSED, report.at, None)] if merge_refused(sprint) is not None else [])]
     lines = {id(r) for r in sprint_checks(sprint, records)}
     tasks = []
     for run in sorted(runs, key=lambda r: (r.issue, r.run)):
@@ -2049,7 +2044,7 @@ def _sprint_tasks(sprint: SprintState, records: Sequence[InboxRecord], runs: Ite
         owned = [{"waiting_since": r.waiting_since, "answered_at": r.answered_at} for r in records
                  if r.item.get("issue") == run.issue and id(r) not in lines
                  and (r.answered_at is not None or not r.item["answered"])]
-        tasks.append(sprint_time.place_task(events[run.run], owned, holds, run.engine_alive, window, roots.get(run.run)))
+        tasks.append(sprint_time.place_task(events[run.run], owned, sprint.holds, run.engine_alive, window, roots.get(run.run)))
     return tasks
 
 
