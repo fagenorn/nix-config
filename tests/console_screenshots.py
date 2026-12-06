@@ -3,12 +3,12 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 Contract:
-- `STATES` names the seventy-one screens the sprint block, the finished list, the message life, the
+- `STATES` names the seventy-two screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
   the sprint block with its fold opened (`SPRINT_FOLD`, where Tell now sits) and its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
   sprint opens beside Tell the manager, the before picture; `owner-check` is the sprint block with a held
-  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `card-parts` is one approved sprint with three open question cards: one carrying its what, why you, steps and after in a round of its own, one carrying none (the console says no steps were given) and a look card with its before and after pair, shot at 1440 and 480 px (`console_screenshot_card_parts`, #1798; a base console drops the first card's round and draws the other two, the before picture); `coming-up` is a ready check beside a check and a decision that are not ready (`console_screenshot_coming_up`), the decision's line opened and its second option clicked after the style reads, and the run fails (as a page style) when the focus is not on that option after the redraw, or the page draws no such line on a console that lists Coming up (#2260); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault; after its picture the run reads the report links (`ROW_OPEN_LINKS`) and fails the shot when one of the five is missing or under 24 by 24 px, an untitled task's included, then opens End the sprint, asks a stop, taps the report fold twice and the row's head twice, and fails it when a stopping control sits above the row's last part before the End fold or beside or under Tell, the fold's rule has under 12 px of clear space, or the second tap on either does not close the row and hide Tell; the links and stopping controls are read again at 390 px whatever width the shot is, so a phone-only fault fails the run (#1794); `spend-page` is the `/spend` page over seeded transcripts: a
+  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `card-parts` is one approved sprint with three open question cards: one carrying its what, why you, steps and after in a round of its own, one carrying none (the console says no steps were given) and a look card with its before and after pair, shot at 1440 and 480 px (`console_screenshot_card_parts`, #1798; a base console drops the first card's round and draws the other two, the before picture); `coming-up` is a ready check beside a check and a decision that are not ready (`console_screenshot_coming_up`), the decision's line opened and its second option clicked after the style reads, and the run fails (as a page style) when the focus is not on that option after the redraw, or the page draws no such line on a console that lists Coming up (#2260); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault; after its picture the run reads the report links (`ROW_OPEN_LINKS`) and fails the shot when one of the five is missing or under 24 by 24 px, an untitled task's included, then opens End the sprint, asks a stop, taps the report fold twice and the row's head twice, and fails it when a stopping control sits above the row's last part before the End fold or beside or under Tell, the fold's rule has under 12 px of clear space, or the second tap on either does not close the row and hide Tell; the links and stopping controls are read again at 390 px whatever width the shot is, so a phone-only fault fails the run (#1794); `stopped-runs` (#2357) is the first project with three runs stopped for the owner's decision under `fixture.engine_runs` (`STOPPED_RUNS`): the stand-in tracker reads one issue closed, one open and does not know the third (`console_screenshot_stand_ins`), so the console draws run lines for the open and the unknown issue only and no stop card, and a base console, which has no issue states read, draws a card for each, the before picture; `spend-page` is the `/spend` page over seeded transcripts: a
   running sprint's manager session, an outside-sprint session and one workflow run, with spend on
   at least four of the last seven days, and a second sprint, each sprint's one engine run with a ledger under `fixture.engine_runs` (`SPEND_RUNS`, #1796), so the page's Time section has a sentence and two rows (a base console draws the page without the section: the before picture); `notices-fold` is `owner/web`'s open Notices fold
   over two sprints whose live-fault claims name one file: on the branch's console the sprint blocks
@@ -307,18 +307,23 @@ from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, ho
 from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnection, door_connection as _door_connection
 from .console_test_support import hook_body, write_registry
 
+STOPPED_RUNS_STATE = "stopped-runs"
 STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-open", "sprint-fold-open", "sprint-goal-picture",
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
           "owner-check", "owner-check-steps", CARD_PARTS_STATE, "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, "spend-page", "notices-fold",
-          "notice-post-open", "live-fault", "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
+          "notice-post-open", "live-fault", STOPPED_RUNS_STATE, "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
           "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", "register-apply",
           "register-draft", "register-reconcile-apply", "register-reconcile-draft", "adoption-merge", "adoption-moved", "adoption-failed", "sharing-panel",
           "sharing-off", "sharing-unreadable", "sharing-reached", "guest-page", "guest-steer", "owner-actors",
           "owner-accounts", "host-alerts-panel")
+STOPPED_RUNS = {  # three runs of the first project, each stopped needing the owner's decision (`stand_ins`: closed, open, unknown issue)
+    issue: [(5, {"event": "step_entered", "stage": "final review", "step": "review", "visit": 1}),
+            (4, {"event": "stop_reached", "need": "owner-decision", "step": "review", "stop": "claim-lost"})]
+    for issue in (stand_ins.CLOSED_ISSUE, stand_ins.OPEN_ISSUE, stand_ins.UNKNOWN_ISSUE)}
 WIDTHS = (1440, 480)
 # The widths in between a row may also name: they take no picture, a row at one is read in the
 # 1440 shot's page after its own rows, with the viewport resized to it.
@@ -670,6 +675,7 @@ class Fixture:
     refusing: bool = False
     prompting: str = ""
     titled: bool = False
+    stopping: bool = False  # the stand-in tracker reads the issues of the stopped runs
     engine_runs: Path | None = None  # the engine runs root the service reads, where a state writes run ledgers
 
 
@@ -2680,7 +2686,7 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
             "session_id": DESK_OUTSIDE, "cwd": web_root, "repo": web_root,
             "state": "working", "name": "importer run"})
         return running, ended
-    elif state not in ("nothing-running", alert_shot.STATE, *ACTIVATION_PATHS):
+    elif state not in ("nothing-running", STOPPED_RUNS_STATE, alert_shot.STATE, *ACTIVATION_PATHS):
         raise ValueError(f"unknown state {state!r}")
     return ()
 
@@ -2822,7 +2828,8 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         holding=(12,) if state in ("waiting-its-turn", DESK_ROWS_STATE) else (), deaf=state == "manager-cannot-hear",
         activating=ACTIVATION_PATHS.get(state, ()), registering=state in REGISTER_STATES,
         adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE, DESK_LANES_STATE),
-        engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, SPEND_PAGE_STATE) else None)
+        stopping=state == STOPPED_RUNS_STATE,
+        engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, SPEND_PAGE_STATE, STOPPED_RUNS_STATE) else None)
     write_registry(fixture.registry, [
         {"project_id": name, "root": str(path)} for name, path in zip(PROJECTS, projects)])
     at = [_iso(now_s)]
@@ -2845,6 +2852,8 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s)
     elif state == SPEND_PAGE_STATE:
         write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s, SPEND_RUNS, MINUTE)
+    elif state == STOPPED_RUNS_STATE:
+        write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s, STOPPED_RUNS)
     if state == "manager-cannot-hear":
         _write_held_manager(fixture, now_s)
     if state == "permission-stale":
@@ -3010,12 +3019,12 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         profile_dirs=lambda: sorted((fixture.accounts / "profiles").glob("*")), token_path=fixture.token, sprint_secrets=fixture.secrets,
         session_poll_seconds=3600, nudger=lambda nudge: None, launcher=launcher,
         activity=lambda root: None,
-        slug_of=(lambda root: "owner/web") if fixture.holding or fixture.titled else (lambda root: None),
+        slug_of=(lambda root: "owner/web") if fixture.holding or fixture.titled or fixture.stopping else (lambda root: None),
         branch_pattern_of=lambda repo: "issue-<num>-<slug>" if fixture.holding else None,
         dispatch=lambda job: job(),
         repo_of=lambda cwd: cwd, ping_log=lambda: None,
         **({} if guest_dir is None else guest_door_kwargs(ConsoleService, guest_dir)),
-        **_tailnet_kwargs(guest_dir, tailnet_readable, bound), **(stand_ins.title_kwargs(ConsoleService) if fixture.titled else {}), **stand_ins.host_kwargs(ConsoleService),
+        **_tailnet_kwargs(guest_dir, tailnet_readable, bound), **(stand_ins.title_kwargs(ConsoleService) if fixture.titled else {}), **(stand_ins.state_kwargs(ConsoleService) if fixture.stopping else {}), **stand_ins.host_kwargs(ConsoleService),
         **({} if telegram is None else alert_shot.service_kwargs(ConsoleService, fixture.root, telegram)),
         **({"engine_runs_root": fixture.engine_runs} if fixture.engine_runs is not None
            and "engine_runs_root" in inspect.signature(ConsoleService).parameters else {}),
@@ -3029,6 +3038,8 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         stand_ins.poll_titles(service)
     if fixture.engine_runs is not None:
         service.poll_engine_runs()
+    if fixture.stopping:
+        stand_ins.poll_issue_states(service)
     if fixture.activating:
         service.poll_activation()
     if fixture.holding:
