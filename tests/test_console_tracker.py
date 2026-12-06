@@ -127,7 +127,7 @@ class RestartTest(Case):
                         self.assertEqual(open_keys(second), [A["key"]])
                         self.assertTrue(shown["inbox"]["open"][0]["stale"])
                         self.assertEqual(shown["inbox"]["open"][0]["read_at"], read_at)
-                        self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
+                        self.assertEqual(shown["statement"]["headline"], "1 card needs you")
                     second.poll_tracker()
                 self.assertEqual(tracker.calls, [])
                 second.close()
@@ -147,7 +147,7 @@ class SharedSlugTest(Case):
             self.assertEqual(support.log_rows(self.store), rows)
         shown = view_of(svc)["inbox"]["open"]
         self.assertEqual(sorted(i["project_id"] for i in shown), ["owner/p00", "owner/p01"])
-        self.assertEqual(view_of(svc)["statement"]["headline"], "2 things need you")
+        self.assertEqual(view_of(svc)["statement"]["headline"], "2 cards need you")
 
 
 class StaleTest(Case):
@@ -165,7 +165,7 @@ class StaleTest(Case):
         self.assertEqual(open_keys(svc), [A["key"]])
         self.assertTrue(shown["inbox"]["open"][0]["stale"])
         self.assertEqual(shown["inbox"]["open"][0]["read_at"], read_at)
-        self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(shown["statement"]["headline"], "1 card needs you")
         self.assertTrue(shown["statement"]["stale"])
         self.assertEqual(errors.getvalue(), "console: tracker_failed owner/p00 ForgeError: gh_failed: down\n")
         after = support.log_rows(self.store)

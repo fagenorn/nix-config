@@ -242,7 +242,7 @@ class SprintEngineTest(unittest.TestCase):
     def test_a_moving_run_of_the_sprints_issue_moves_it_and_names_its_sessions(self):
         self.assertEqual(self.read("sprint-moving.jsonl", LIVE), SprintEngine(
             moving=True, waits=frozenset(), sessions=frozenset({"eng-s1"}), issues=frozenset({41}),
-            stages=((41, "building", "building"),)))
+            stages=((41, "building", "building"),), moving_issues=(41,)))
 
     def test_a_waiting_run_gives_its_wait_kind_and_does_not_read_moving(self):
         self.assertEqual(self.read("sprint-checks.jsonl", LIVE), SprintEngine(
@@ -541,25 +541,21 @@ def stopped_state(need):
 
 
 class NeedsYouTest(unittest.TestCase):
-    """A stopped run that asks for the owner counts in the heading, so the page never disagrees with its line."""
+    """A stopped run shows on its project's run line only and counts nothing in the heading (#2303, ADR-console-111)."""
 
     def derive(self, *states):
         projects = [view.ProjectState("acme/app", "/srv/app", 1, "2026-11-21T10:00:00Z", 0)]
         return view.derive_view(states=projects, now_ms=LAST_MS, engine_runs=list(states))
 
-    def test_each_stop_that_asks_for_the_owner_counts_once_and_names_a_sentence(self):
+    def test_a_stop_that_asks_for_the_owner_counts_nothing_and_stays_on_its_run_line(self):
         for need in ("owner-decision", "owner-look", "retry"):
             with self.subTest(need=need):
-                statement = self.derive(stopped_state(need))["statement"]
-                self.assertEqual((statement["inbox_items"], statement["headline"]),
-                                 (1, "1 thing needs you"))
-                self.assertEqual(statement["sentence"], view.ENGINE_SENTENCE)
-
-    def test_stops_of_two_issues_count_twice(self):
-        statement = self.derive(stopped_state("owner-decision"),
-                                bare_state(run="42-20261121T160000Z-ab12", issue=42, stage="landing",
-                                           stop={"name": "claim-lost", "need": "retry"}))["statement"]
-        self.assertEqual((statement["inbox_items"], statement["headline"]), (2, "2 things need you"))
+                derived = self.derive(stopped_state(need), bare_state(run="42-20261121T160000Z-ab12", issue=42,
+                                                                      stage="landing", last_event=LAST_AT,
+                                                                      stop={"name": "claim-lost", "need": need}))
+                statement = derived["statement"]
+                self.assertEqual((statement["inbox_items"], statement["headline"]), (0, inbox.DONE_HEADLINE))
+                self.assertEqual([r["need"] for r in derived["entries"][0]["engine_runs"]], [need, need])
 
     def test_a_run_that_asks_nothing_of_the_owner_counts_none(self):
         states = (stopped_state("nothing"), live_state(), bare_state(stage="landing", done=True, last_event=LAST_AT),

@@ -372,7 +372,7 @@ class CapacityViewTest(unittest.TestCase):
         self.assertEqual(view["capacity"]["resumes_at"], iso(T + 50))
         self.assertEqual(view["statement"]["sentence"], ALL_OUT_SENTENCE)
         self.assertEqual(view["statement"]["inbox_items"], 1)
-        self.assertEqual(view["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(view["statement"]["headline"], "1 card needs you")
         stale = derive_view([project], {}, {"p": ReadState(False, None)}, capacity=view_of)
         self.assertEqual(stale["statement"]["headline"], ALL_OUT_HEADLINE)
         self.assertEqual(stale["statement"]["sentence"], ALL_OUT_SENTENCE)

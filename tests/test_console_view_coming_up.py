@@ -32,7 +32,7 @@ class ComingUpViewTest(unittest.TestCase):
     def test_a_card_waiting_on_another_sprint_adds_nothing_to_the_heading(self):
         view = self.view(READY, blocked_item("later", 22, [BLOCKER]))
         self.assertEqual(view["statement"]["inbox_items"], 1)
-        self.assertEqual(view["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(view["statement"]["headline"], "1 card needs you")
         self.assertEqual([e["key"] for e in view["inbox"]["open"]], ["ready"])
         self.assertEqual([e["key"] for e in view["inbox"]["coming_up"]], ["later"])
         self.assertEqual(view["inbox"]["coming_up"][0]["not_ready"],
@@ -116,7 +116,7 @@ class ComingUpViewTest(unittest.TestCase):
         records = inbox_records([Event(2, "t2", kind, project, payload)], records)
         view = self.view(*records.values())
         self.assertEqual(view["statement"]["inbox_items"], 1)
-        self.assertEqual(view["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(view["statement"]["headline"], "1 card needs you")
         self.assertEqual([e["key"] for e in view["inbox"]["open"]], ["later"])
         self.assertEqual(view["inbox"]["coming_up"], [])
 

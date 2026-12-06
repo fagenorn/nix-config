@@ -263,7 +263,7 @@ class PageTest(unittest.TestCase):
     def test_the_page_renders_the_inbox(self) -> None:
         view = {
             "project_count": 0, "entries": [], "unmanaged": [],
-            "statement": {"inbox_items": 2, "headline": "2 things need you",
+            "statement": {"inbox_items": 2, "headline": "2 cards need you",
                           "sentence": "s", "stale": True},
             "inbox": {
                 "open": [
@@ -283,7 +283,7 @@ class PageTest(unittest.TestCase):
         result = render_page(view)
         self.assertIsNotNone(result["inbox"])
         h1 = next(n for n in walk(result["statement"]) if n["tag"] == "h1")
-        self.assertEqual((h1["text"], h1["cls"]), ("2 things need you", "needs"))
+        self.assertEqual((h1["text"], h1["cls"]), ("2 cards need you", "needs"))
         text = result["inbox"]["text"]
         for expected in ("Question X?", "Which database?", "Which port?",
                          "chosen: postgres", "holds 3 issues", "waiting ",
@@ -299,7 +299,7 @@ class PageTest(unittest.TestCase):
     def test_later_rows_keep_their_questions_and_project(self) -> None:
         view = {
             "project_count": 0, "entries": [], "unmanaged": [],
-            "statement": {"inbox_items": 3, "headline": "3 things need you",
+            "statement": {"inbox_items": 3, "headline": "3 cards need you",
                           "sentence": "s", "stale": False},
             "inbox": {
                 "open": [
@@ -4977,7 +4977,7 @@ class PageMessageLifeTest(unittest.TestCase):
 
     def test_a_new_reply_is_announced_under_the_statement_and_not_counted(self) -> None:
         said = "New reply from the manager of " + TITLE
-        statement = {"inbox_items": 1, "headline": "1 thing needs you",
+        statement = {"inbox_items": 1, "headline": "1 card needs you",
                      "sentence": "One question is waiting."}
         full_view = {**with_sprints([LIFE_SPRINT]), "statement": {**view([])["statement"], **statement},
                      "new_replies_text": said}
@@ -4988,7 +4988,7 @@ class PageMessageLifeTest(unittest.TestCase):
         ])
         statement_node = told["statement"]
         (h1,) = [n for n in nodes(statement_node) if n["tag"] == "h1"]
-        self.assertEqual(full(h1), "1 thing needs you")
+        self.assertEqual(full(h1), "1 card needs you")
         self.assertTrue(has_class(h1, "needs"))
         kids = [c for c in statement_node["children"] if c["tag"] in ("h1", "p")]
         (note,) = [c for c in kids if has_class(c, "new-replies")]
@@ -8396,7 +8396,7 @@ class SigninPageTest(unittest.TestCase):
 
     def test_a_sign_in_ask_is_a_card_with_the_sign_in_action(self) -> None:
         f = frame([SIGNIN])
-        f["statement"]["headline"] = "1 thing needs you"
+        f["statement"]["headline"] = "1 card needs you"
         (snap,) = render([START, {"frame": f}, {"snapshot": True}])
         (card,) = [n for n in nodes(snap["inbox"]) if n["tag"] == "article" and has_class(n, "signin")]
         self.assertTrue(has_class(card, "card"))
@@ -8410,7 +8410,7 @@ class SigninPageTest(unittest.TestCase):
         self.assertEqual([n for n in nodes(card) if has_class(n, "signin-cancel")], [])
         self.assertNotIn("CLAUDE_ACCOUNT", full(card))
         self.assertEqual([n for n in nodes(snap["inbox"]) if has_class(n, "answer")], [])
-        self.assertIn("1 thing needs you", full(snap["statement"]))
+        self.assertIn("1 card needs you", full(snap["statement"]))
 
     def test_the_action_reads_sign_in_again_only_for_a_profile_once_signed_in(self) -> None:
         first = frame([{**SIGNIN, "signin": si("signed_out", None, ask=True, ever=False)}])
