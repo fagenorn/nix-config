@@ -109,6 +109,18 @@ class ViewHostTimeTest(unittest.TestCase):
         self.assertEqual(today["buckets"], {b: sum(r["buckets"][b] for r in today["rows"]) for b in sprint_time.BUCKETS})
         self.assertEqual(today["text"], "Most waiting today: CI, 6 h across 2 sprints")
 
+    def test_a_run_goes_to_the_sprint_whose_life_covers_it_not_to_an_ended_one_with_an_earlier_id(self):
+        old, now = "1" * 16, "9" * 16
+        ended = dataclasses.replace(running(old, 2, 40), stated_at=at(100), stopped_at=at(72))
+        live = dataclasses.replace(running(now, 1, 40), stated_at=at(7))
+        run = run_of(40)
+        events = {run.run: (entered(6, "building"), *checks(5, 1))}
+        today = view_of(sprints={old: ended, now: live}, runs=[run], events=events, records={})["host_time"]["today"]
+        self.assertEqual([(r["sprint_id"], r["buckets"]["working-checks"]) for r in today["rows"]], [(now, 240.0)])
+        later = dataclasses.replace(live, stopped_at=at(1))
+        today = view_of(sprints={old: ended, now: later}, runs=[run], events=events, records={})["host_time"]["today"]
+        self.assertEqual([r["sprint_id"] for r in today["rows"]], [now], "two ended sprints: the one alive at the run's start")
+
     def test_there_is_no_host_time_without_a_clock_or_ledgers_and_a_guests_view_has_none(self):
         self.assertIsNone(view_of(events={})["host_time"])
         self.assertIsNone(derive_view([state("p00", 1)], RECORDS, sprints=SPRINTS, engine_runs=RUNS,

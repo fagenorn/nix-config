@@ -933,6 +933,7 @@ from agent_tools.console.event_log import (
     PROJECT_UNREGISTERED as UNREGISTERED)
 from agent_tools.console.manager import Wait, is_manager_session, plain_reason, quota_wait, session_name
 from agent_tools.console.movement import NUDGE_REPLY_MS, ProjectMovement, SessionMovement
+from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import sprint_time
 from agent_tools.console.suite_time import SuiteTime, wire as suite_time_wire
 from agent_tools.console.turns import (
@@ -2148,26 +2149,39 @@ def _host_span(rows: list[dict], label: str) -> dict:
     return {"buckets": buckets, "unknown": sum(r["unknown"] for r in shown), "rows": shown, "text": text}
 
 
+def _claim_order(sprint: SprintState, first: datetime | None) -> tuple[bool, bool, str]:
+    """The order among the sprints that show one run: the one alive at the run's first event, a running one, then the id."""
+    ended = ended_at(sprint)
+    alive = (first is not None and datetime.fromisoformat(sprint.stated_at) <= first
+             and (ended is None or first <= datetime.fromisoformat(ended)))
+    return (not alive, ended is not None, sprint.sprint_id)
+
+
 def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: Sequence[engine_runs_module.RunState],
               events: Mapping[str, Sequence[Mapping]], now_ms: int | None, registered: Collection[str],
               roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> dict | None:
     """The host's minutes over today (UTC midnight to now) and the last 7 days (UTC midnight six days ago to now): None with no clock
-    or no kept ledger. Each engine run is placed once, for the first sprint (by id) that shows it; a run no sprint shows is the
-    outside-a-sprint row."""
+    or no kept ledger. Each engine run is placed once, for the sprint that shows it and was alive at its first event, else a running
+    one, else the first by id; a run no sprint shows is the outside-a-sprint row."""
     if now_ms is None or not events:
         return None
-    records = list(records)
+    records, sprints = list(records), list(sprints)
     end = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
     midnight = end.replace(hour=0, minute=0, second=0, microsecond=0)
     windows = {"today": (midnight, end), "week": (midnight - timedelta(days=HOST_WEEK_DAYS), end)}
-    taken: set[str] = set()
-    owners: list[tuple[SprintState | None, list[engine_runs_module.RunState]]] = []
-    for sprint in sorted(sprints, key=lambda s: s.sprint_id):
-        mine = [run for run in _claimed_runs(sprint, runs, events) if run.run not in taken]
-        taken.update(run.run for run in mine)
-        owners.append((sprint, mine))
+    claimants: dict[str, list[SprintState]] = {}
+    for sprint in sprints:
+        for run in _claimed_runs(sprint, runs, events):
+            claimants.setdefault(run.run, []).append(sprint)
+    owned: dict[str, list[engine_runs_module.RunState]] = {}
+    for run in sorted(runs, key=lambda r: (r.issue, r.run)):
+        if run.run in claimants:
+            first = min((parse_rfc3339_utc(e["at"]) for e in events[run.run]), default=None)
+            owned.setdefault(min(claimants[run.run], key=lambda s: _claim_order(s, first)).sprint_id, []).append(run)
+    owners: list[tuple[SprintState | None, list[engine_runs_module.RunState]]] = [
+        (sprint, owned.get(sprint.sprint_id, [])) for sprint in sorted(sprints, key=lambda s: s.sprint_id)]
     owners.append((None, [run for run in sorted(runs, key=lambda r: (r.issue, r.run))
-                          if run.project in registered and run.run in events and run.run not in taken]))
+                          if run.project in registered and run.run in events and run.run not in claimants]))
     spans = {}
     for name, window in windows.items():
         rows = []
