@@ -85,7 +85,7 @@ PLATFORM_MODULES: Mapping[str, str] = MappingProxyType({
     "closing": "delivery.closing",
     "diff-scope": "delivery.diff_scope",
     "fail-proof": "delivery.fail_proof",
-    "forge-claim": "claims.forge_claim",
+    "forge-claim": "dotnet",
     "independent-review": "delivery.independent_review",
     "issue-setup": "delivery.issue_setup",
     "landing": "delivery.landing",

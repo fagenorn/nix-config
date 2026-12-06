@@ -14,7 +14,7 @@ import json
 import subprocess
 
 NAME = "forge-claim"
-ROW = "claims.forge_claim"
+ROW = "dotnet"
 LOCK_PREFIX = "refs/agent-locks/land/"
 BEAT_PREFIX = "refs/agent-locks/land-beat/"
 WAIT_PREFIX = "refs/agent-locks/land-wait/"

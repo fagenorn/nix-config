@@ -7,8 +7,8 @@
 # engine procedure may run, and tests/test_engine_commands.py pins the mirror to these rows.
 # The revision record is the flake revision a project's lock pins (adoption's lock entry).
 # The package links the .NET solution's agent-tools executable at libexec/agent-platform/agent-tools, on no
-# PATH. A row whose value is "dotnet" (today forge-issue) is a launcher that execs it with the row's name as
-# its subcommand (ADR-system-007); lib/agent-platform-check.nix pins the link and that its `commands` lists
+# PATH. A row whose value is "dotnet" (today forge-issue and forge-claim) is a launcher that execs it with the
+# row's name as its subcommand (ADR-system-007); lib/agent-platform-check.nix pins the link and that its `commands` lists
 # every such row.
 {
   pkgs,
@@ -99,7 +99,7 @@ let
     "fallback-audit" = "project_contract.fallback_audit";
     "fleet-preflight" = "project_contract.fleet_preflight";
     "folder-trust" = "console.folder_trust";
-    "forge-claim" = "claims.forge_claim";
+    "forge-claim" = "dotnet";
     "forge-issue" = "dotnet";
     "guard-policy" = "guard.guard_policy";
     "host-readiness" = "project_contract.host_readiness";
