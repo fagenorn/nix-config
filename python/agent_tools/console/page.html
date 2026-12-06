@@ -4134,9 +4134,16 @@ function checkPictures(node, item) {
 function readingLine(item) {
   return typeof item.reading === "string" && item.reading !== "" ? el("p", "reading", "Reading: " + item.reading) : null;
 }
+// The lines of a card's parts (#1791, #1798): one `p.check-part check-<part>` each; the missing-steps line also reads `check-missing`.
+const NO_STEPS_LINE = "Your steps: No steps given: ask the manager";
+function partLines(node, parts) {
+  if (!Array.isArray(parts)) return;
+  for (const p of parts) node.appendChild(el("p", "check-part check-" + p.part + (p.text === NO_STEPS_LINE ? " check-missing" : ""), p.text));
+}
 function checkHead(node, item) {
-  const parts = [readingLine(item), ...(Array.isArray(item.held_check) ? item.held_check.map((p) => el("p", "check-part check-" + p.part, p.text)) : [])];
-  for (const part of parts) if (part !== null) node.appendChild(part);
+  const reading = readingLine(item);
+  if (reading !== null) node.appendChild(reading);
+  partLines(node, item.held_check);
   checkPictures(node, item);
 }
 function headLine(item) {
@@ -5411,6 +5418,7 @@ function leadItem(item) {
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", isRegister(item) ? "q reg" : "q"), item.headline));
   if (isOwnerCheck(item)) checkHead(card, item);
+  if (isQuestion(item)) partLines(card, item.card_parts);
   if (isQuestion(item) && typeof item.context === "string") card.appendChild(el("p", "context", item.context));
   lookLine(card, item);
   if (isQuestion(item)) {
@@ -5454,6 +5462,7 @@ function itemLine(item) {
     line.appendChild(head);
   }
   if (isOwnerCheck(item)) checkHead(line, item);
+  if (isQuestion(item)) partLines(line, item.card_parts);
   if (isQuestion(item) && typeof item.context === "string") line.appendChild(el("p", "context", item.context));
   lookLine(line, item);
   if (isQuestion(item)) {
