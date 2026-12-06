@@ -203,6 +203,30 @@ class ReadingTest(unittest.TestCase):
 
 
 class EngineRunsTest(unittest.TestCase):
+    def test_a_poll_carries_each_shown_runs_events_with_its_child_runs_in_time_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            older, shown, child = "41-20261121T150000Z-aa11", RUN_ID, "41-20261121T160100Z-cd34"
+            make_run(root, older, "moving.jsonl", sequence=1)
+            make_run(root, shown, None, sequence=2)
+            make_run(root, child, None, sequence=3, parent=shown, holder=None)
+            root_events = [dict(at="2026-11-21T16:00:00Z", event="step_entered", stage="landing", step="land", visit=1),
+                           dict(at="2026-11-21T16:03:00Z", event="step_entered", stage="landing", step="land", visit=2)]
+            child_events = [dict(at="2026-11-21T16:01:00Z", event="step_entered", stage="landing", step="lock", visit=1),
+                            dict(at="2026-11-21T16:02:00Z", event="wait_started", wait="lock", until=None)]
+            (root / shown / "events.jsonl").write_bytes(b"".join(line(**e) for e in root_events))
+            (root / child / "events.jsonl").write_bytes(b"".join(line(**e) for e in child_events))
+            reader = EngineRuns(root, alive=LIVE)
+            polled = reader.poll()
+            self.assertEqual([state.run for state in polled.states], [shown])
+            self.assertEqual(list(polled.events), [shown])
+            self.assertEqual([event["at"] for event in polled.events[shown]],
+                             ["2026-11-21T16:00:00Z", "2026-11-21T16:01:00Z", "2026-11-21T16:02:00Z", "2026-11-21T16:03:00Z"])
+            self.assertEqual(list(polled.events[shown]), sorted(root_events + child_events, key=lambda e: e["at"]))
+            with (root / child / "events.jsonl").open("ab") as handle:
+                handle.write(line(at="2026-11-21T16:02:30Z", event="wait_ended", wait="lock"))
+            self.assertEqual([event["at"] for event in reader.poll().events[shown]][3], "2026-11-21T16:02:30Z")
+
     def test_a_slice_conflict_stop_reads_as_work_overlapping_other_work_or_main(self):
         state = bare_state(stage="building", stop={"name": "slice-conflict", "need": "owner-decision"},
                            last_event=LAST_AT)

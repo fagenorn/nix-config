@@ -54,12 +54,16 @@ needs a reading of the process table that a console poll does not take. The rule
   last child by name, its highest visit), null while none is stored; a result that cannot be read is reported as
   unreadable and skipped. The entry carries both, and the page shows `tests not measured: <reason>` for a false one.
 
+- P14. A poll carries, on `EnginePoll.events`, each shown run's family events by run id (issue 1795): the shown root run's events and
+  those of the child runs descending from it, merged in `at` order (a tie keeps the root first, then the children by name), from the
+  tails already kept; a run no longer shown has none, and a child that cannot be read adds none. They are the time of the sprint lanes.
+
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
 
 import json
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, NamedTuple
 
@@ -293,6 +297,7 @@ class EnginePoll:
 
     states: tuple[RunState, ...]
     unreadable: tuple[tuple[str, str], ...]
+    events: Mapping[str, tuple[dict, ...]] = field(default_factory=dict)  # by shown run id: its family's events in `at` order (P14)
 
 
 @dataclass(frozen=True)
@@ -370,6 +375,7 @@ class EngineRuns:
         for name in sorted(chosen):
             self._fold(name, unreadable)
         child_sessions: dict[str, list[str]] = {}
+        family: dict[str, list[tuple[dict, ...]]] = {}
         delivered: dict[str, list[DeliveryRerun]] = {}
         proofs: dict[str, tuple[bool, str]] = {}
         for name in sorted(chosen):
@@ -379,6 +385,7 @@ class EngineRuns:
         for name, root in sorted(descendants.items()):
             events = self._child_events(name, unreadable)
             if root in chosen:
+                family.setdefault(root, []).append(events)
                 child_sessions.setdefault(root, []).extend(
                     event["session"] for event in events
                     if event["event"] in ("session_starting", "session_resuming", "session_answered"))
@@ -401,7 +408,10 @@ class EngineRuns:
                         session for session in child_sessions.get(name, ()) if session not in known)))
         states = sorted((self._states[name] for name in chosen if name in self._states),
                         key=lambda state: (state.project, state.issue))
-        return EnginePoll(tuple(states), tuple(sorted(unreadable)))
+        shown = {state.run: tuple(sorted((event for part in (self._tails[state.run].events, *family.get(state.run, ()))
+                                          for event in part), key=lambda event: parse_rfc3339_utc(event["at"])))
+                 for state in states if state.run in self._tails}
+        return EnginePoll(tuple(states), tuple(sorted(unreadable)), shown)
 
     def _names(self) -> list[str]:
         try:
