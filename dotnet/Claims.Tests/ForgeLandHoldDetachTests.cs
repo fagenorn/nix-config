@@ -52,7 +52,7 @@ public sealed class ForgeLandHoldDetachTests
     private static async Task<(int Exit, string Output)> Run(ForgeLandWorld world, ILandProcesses processes, params string[] action)
     {
         var command = new ForgeClaimCommand(
-            new ForgeClaim(world.Forge, new ClaimHost(_ => null)),
+            new ForgeClaim(world.Forge, new ClaimHost(_ => null, new StubLiveness())),
             NullLogger<ForgeClaimCommand>.Instance,
             land: new ForgeLand(world.Forge, new FakeLandClock(), processes));
         var output = new StringWriter();
@@ -132,7 +132,7 @@ public sealed class ForgeLandHoldDetachTests
         var world = Leased();
         var beaters = new Beaters { Failure = new ProcessNotStarted("forge-claim: not found or not executable") };
         var command = new ForgeClaimCommand(
-            new ForgeClaim(world.Forge, new ClaimHost(_ => null)),
+            new ForgeClaim(world.Forge, new ClaimHost(_ => null, new StubLiveness())),
             NullLogger<ForgeClaimCommand>.Instance,
             land: new ForgeLand(world.Forge, new FakeLandClock(), beaters));
         var output = new StringWriter();

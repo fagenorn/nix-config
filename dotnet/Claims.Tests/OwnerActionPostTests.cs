@@ -80,7 +80,7 @@ public sealed class OwnerActionPostTests : IDisposable
     private async Task<(int Exit, JsonObject Line)> Run(IGh gh, params string[] argv)
     {
         var forge = new Forge(gh, NullLogger<Forge>.Instance);
-        var command = new ForgeClaimCommand(new ForgeClaim(forge, new ClaimHost(_ => null)), NullLogger<ForgeClaimCommand>.Instance);
+        var command = new ForgeClaimCommand(new ForgeClaim(forge, new ClaimHost(_ => null, new StubLiveness())), NullLogger<ForgeClaimCommand>.Instance);
         var output = new StringWriter();
 
         var exit = await command.RunAsync(argv, output, Token);

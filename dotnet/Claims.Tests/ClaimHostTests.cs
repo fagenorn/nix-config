@@ -41,7 +41,10 @@ public sealed class ClaimHostTests : IDisposable
     private ClaimHost Host(Func<string, IReadOnlyList<string>, string?>? run = null, int ownPid = 600, Func<int, ProcessState>? probe = null) =>
         new(
             name => environment.GetValueOrDefault(name),
-            new HostSystem { Home = Home, Proc = Proc, MachineId = MachineId, OwnPid = ownPid, Run = run ?? ((_, _) => null), Probe = probe ?? (_ => ProcessState.Missing) });
+            new SessionRegistry(
+                new HostSystem { Home = Home, Proc = Proc, MachineId = MachineId, OwnPid = ownPid, Probe = probe ?? (_ => ProcessState.Missing) },
+                name => environment.GetValueOrDefault(name)),
+            run ?? ((_, _) => null));
 
     private void Register(string file, string session, string cwd, int pid, string? start, string? domain = Domain, string directory = ".claude/sessions")
     {
@@ -78,6 +81,23 @@ public sealed class ClaimHostTests : IDisposable
 
     private static Marker Recording(string host, string pid = "4242", string start = "99") =>
         Claim(host, KeyValuePair.Create("pid", pid), KeyValuePair.Create("pstart", start));
+
+    [Fact]
+    public void TheHostAnswersHolderLivenessFromTheLivenessItWasGiven()
+    {
+        var liveness = new StubLiveness
+        {
+            Session = SessionReading.Gone,
+            Fields = new Dictionary<string, string> { ["pid"] = "7" },
+            Held = true,
+        };
+        Directory.Delete(Path.Combine(Home, ".claude"), recursive: true); // no registry tree under any home
+        var host = new ClaimHost(name => environment.GetValueOrDefault(name), liveness);
+
+        Assert.Equal(SessionReading.Gone, host.SessionReading("other-1", Caller, 4242, "99"));
+        Assert.Equal(new Dictionary<string, string> { ["pid"] = "7" }, host.ProcessFields("mbp/session-caller"));
+        Assert.True(host.WorktreeHeld("/w/topic", Caller));
+    }
 
     [Fact]
     public void AHolderWhoseRecordedProcessIsGoneIsTakenOverThroughTheProductionHost()

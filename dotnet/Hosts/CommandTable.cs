@@ -23,7 +23,7 @@ public static class CommandTable
                 var forge = new Forge(gh, loggers.CreateLogger<Forge>());
                 var runner = new ProcessRunner(loggers.CreateLogger<ProcessRunner>());
                 return new ForgeClaimCommand(
-                    new ForgeClaim(forge, new ClaimHost()),
+                    new ForgeClaim(forge, new ClaimHost(environment, new SessionRegistry(new HostSystem(), environment))),
                     loggers.CreateLogger<ForgeClaimCommand>(),
                     clock.SleepAsync,
                     new ForgeLand(forge, clock, new LandProcesses(

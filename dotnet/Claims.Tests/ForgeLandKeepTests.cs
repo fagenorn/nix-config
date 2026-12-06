@@ -51,7 +51,7 @@ public sealed class ForgeLandKeepTests
     private static async Task<(int Exit, JsonObject Out)> Run(Forge forge, FakeLandClock clock, params string[] argv)
     {
         var command = new ForgeClaimCommand(
-            new ForgeClaim(forge, new ClaimHost(_ => null)),
+            new ForgeClaim(forge, new ClaimHost(_ => null, new StubLiveness())),
             NullLogger<ForgeClaimCommand>.Instance,
             land: new ForgeLand(forge, clock));
         var output = new StringWriter();
@@ -110,7 +110,7 @@ public sealed class ForgeLandKeepTests
         var world = Kept();
         ServerAt(world, 0);
         var command = new ForgeClaimCommand(
-            new ForgeClaim(world.Forge, new ClaimHost(_ => null)),
+            new ForgeClaim(world.Forge, new ClaimHost(_ => null, new StubLiveness())),
             NullLogger<ForgeClaimCommand>.Instance,
             land: new ForgeLand(world.Forge, new FakeLandClock(), new NoProcess()));
         var output = new StringWriter();
