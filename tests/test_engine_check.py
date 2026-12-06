@@ -388,6 +388,10 @@ def _superseded_stop(toy: dict) -> None:
     toy["stops"]["superseded"] = {"need": "retry", "reenter": "draft"}
 
 
+def _engine_fault_stop(toy: dict) -> None:
+    toy["stops"]["engine-fault"] = {"need": "retry", "reenter": "draft"}
+
+
 def _unread_answer_stop(toy: dict) -> None:
     toy["stops"]["unread-answer"] = toy["stops"].pop("needs-owner")
     for item in toy["steps"]:
@@ -644,6 +648,8 @@ CASES = [
     Case("stop_named_superseded",editing("toy", _superseded_stop),
          [("toy", None, "invalid_field")]),
     Case("stop_named_unread_answer", editing("toy", _unread_answer_stop),
+         [("toy", None, "invalid_field")]),
+    Case("stop_named_engine_fault", editing("toy", _engine_fault_stop),
          [("toy", None, "invalid_field")]),
     Case("no_reply_to_a_reader_of_the_reply", editing("toy", _no_reply_to_review),
          [("toy", "children", "unproduced_input"), ("toy", "review-a", "unproduced_input"),

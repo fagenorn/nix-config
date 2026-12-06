@@ -144,7 +144,7 @@ from agent_tools.delivery import engine_graders, size_caps
 from agent_tools.delivery.engine_graders import GRADERS
 from agent_tools.delivery.engine_reply import schema_problem
 from agent_tools.delivery.procedure_terms import (
-    CLAIM_LOST, ENGINE_UPDATED, EXHAUSTED, FORMAT, INPUT_RE, NAME_RE, NEEDS, NO_REPLY, OUT_OF_BOUNDS, PLACEHOLDER_RE, PROCEDURE_MOVED,
+    CLAIM_LOST, ENGINE_FAULT, ENGINE_UPDATED, EXHAUSTED, FORMAT, INPUT_RE, NAME_RE, NEEDS, NO_REPLY, OUT_OF_BOUNDS, PLACEHOLDER_RE, PROCEDURE_MOVED,
     QUOTA_WAIT, REFUSAL_MEMBERS, ROLES, STAGES, SUPERSEDED, TOOL_DENIED, UNREAD_ANSWER, WAITS, WHOLE_SHELL_ROLES, CommandDeclaration, DeclarationError, _inside, _strict_load, load_commands,
     readable_format)
 
@@ -318,10 +318,10 @@ def _stops(doc: dict, ids: set[str], found: _Findings) -> None:
     for name, stop in stops.items():
         if not NAME_RE.fullmatch(name):
             found.add("invalid_field", f"stop name {name!r} must match {NAME_RE.pattern}.")
-        elif name in ("done", EXHAUSTED, OUT_OF_BOUNDS, QUOTA_WAIT, TOOL_DENIED, PROCEDURE_MOVED, ENGINE_UPDATED, UNREAD_ANSWER, SUPERSEDED) or name in ids:
+        elif name in ("done", EXHAUSTED, OUT_OF_BOUNDS, QUOTA_WAIT, TOOL_DENIED, PROCEDURE_MOVED, ENGINE_UPDATED, ENGINE_FAULT, UNREAD_ANSWER, SUPERSEDED) or name in ids:
             found.add("invalid_field",
                       f"stop name {name!r} is `done`, `{EXHAUSTED}`, `{OUT_OF_BOUNDS}`, `{QUOTA_WAIT}`, `{TOOL_DENIED}`, "
-                      f"`{PROCEDURE_MOVED}`, `{ENGINE_UPDATED}`, `{UNREAD_ANSWER}`, `{SUPERSEDED}` or a step id.")
+                      f"`{PROCEDURE_MOVED}`, `{ENGINE_UPDATED}`, `{ENGINE_FAULT}`, `{UNREAD_ANSWER}`, `{SUPERSEDED}` or a step id.")
         if not isinstance(stop, dict):
             found.add("invalid_field", f"stop {name!r} must be an object.")
             continue
