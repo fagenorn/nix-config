@@ -11,7 +11,7 @@ import time
 import unittest
 
 from agent_tools.delivery.engine_ledger import creation_lock_path
-from tests.test_engine_deliver import (
+from tests.test_engine_deliver_on_dotnet import (
     LAUNCH, EngineProject, run_continued, start_deliver, step, wait_for_process_started,
 )
 from tests.test_engine_check import Verdict

@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_session, engine_shell, engine_stop
-from tests.test_engine_deliver import EngineProject, shape
+from tests.test_engine_deliver_on_dotnet import EngineProject, shape
 from tests.test_engine_session import (
     REVIEW_REPLY, RESULT_API_ERROR, RESULT_LIMIT, RESULT_NORMAL, ROLE_NAMES, after, agent_step,
     canned_result, copy_roles, install_answers, install_stub, one_step, write_procedures,

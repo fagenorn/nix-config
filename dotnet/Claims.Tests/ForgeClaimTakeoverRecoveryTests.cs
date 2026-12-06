@@ -7,7 +7,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary><c>TakeoverRecoveryTest</c> of tests/test_forge_claims_takeover.py, through the whole command over the production
+/// <summary><c>TakeoverRecoveryTest</c> of the removed Python test_forge_claims_takeover, through the whole command over the production
 /// <see cref="ClaimHost"/> (<see cref="ForgeClaimTakeoverWorld"/>): a takeover or handoff interrupted part-way, finished by its
 /// successor and only by it, and the report an already-held acquire gives of it. Its ports, one per Python test:
 /// <c>test_a_retried_takeover_still_reports_it</c>, <c>test_a_retry_reports_the_worktree_read_before_the_end</c>,

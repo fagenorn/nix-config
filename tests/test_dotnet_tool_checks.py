@@ -18,7 +18,12 @@ from pathlib import Path
 
 from agent_tools.delivery import suite_runner
 from tests.test_branch_protection import (
+    DOTNET_FINAL_JOB,
+    DOTNET_SHARD_ARTIFACT,
+    DOTNET_SHARD_JOB,
+    DOTNET_SHARD_JOB_NAME,
     REQUIRED_CONTEXTS,
+    SHARD_ENV,
     SHARD_JOB,
     WORKFLOW,
     job_blocks,
@@ -186,7 +191,7 @@ class LocalRunner(unittest.TestCase):
         self.assertIsNone(ran)
 
 
-DOTNET_CHECK = "agent-workflow-tests-dotnet"
+DOTNET_CHECK = DOTNET_SHARD_JOB
 DOTNET_CHECK_NAME = "Agent Workflow Tests .NET"
 EXCLUSION = "'!tests/test_*_on_dotnet.py'"
 CHECK_STEPS = [
@@ -196,7 +201,7 @@ CHECK_STEPS = [
     "Build the .NET executable",
     "Print the executable's commands",
     "Run the .NET-driven agent workflow tests",
-    "Upload .NET timing",
+    "Upload shard timing",
 ]
 TIMING_REPORT = "suite-timing/suite-timing.json"
 
@@ -254,7 +259,8 @@ class DotnetCheck(unittest.TestCase):
         self.assertIn("/bin/agent-tools", build)
 
         run = steps["Run the .NET-driven agent workflow tests"]
-        self.assertEqual(['SUITE_RUNNER_JOBS: "4"', f"SUITE_RUNNER_REPORT: {TIMING_REPORT}"], step_env(run))
+        self.assertEqual(SHARD_ENV, step_env(run))
+        self.assertEqual(["SUITE_RUNNER_JOBS: \"4\"", f"SUITE_RUNNER_REPORT: {TIMING_REPORT}"], SHARD_ENV[:2])
         self.assertIn(
             "        run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just "
             f"nixpkgs#nodejs --command just {ON_DOTNET_RECIPE}",
@@ -283,38 +289,40 @@ class DotnetCheck(unittest.TestCase):
                 done = self.commands_step(listing, status)
                 self.assertNotEqual(done.returncode, 0, done.stdout)
 
-    def test_the_dotnet_timing_is_uploaded_on_its_own_and_the_required_check_does_not_wait_for_it(self):
-        upload = step_blocks(DOTNET_CHECK, WORKFLOW)["Upload .NET timing"]
+    def test_the_dotnet_shards_upload_under_their_own_prefix_the_plain_join_does_not_read(self):
+        upload = step_blocks(DOTNET_CHECK, WORKFLOW)["Upload shard timing"]
         self.assertIn("        if: ${{ !cancelled() }}", upload)
         self.assertIn("        uses: actions/upload-artifact@v4", upload)
         self.assertEqual(TIMING_REPORT, with_value(upload, "path"))
-        self.assertEqual("ignore", with_value(upload, "if-no-files-found"))
+        self.assertEqual("error", with_value(upload, "if-no-files-found"))
         name = with_value(upload, "name")
-        self.assertEqual("suite-timing-dotnet-attempt-${{ github.run_attempt }}-${{ job.status }}", name)
+        self.assertEqual(DOTNET_SHARD_ARTIFACT, name)
         self.assertFalse(name.startswith("suite-timing-shard-"))
         join = "\n".join(job_blocks(WORKFLOW)["agent-workflow-tests"])
         self.assertIn("pattern: suite-timing-shard-*", join)
         self.assertNotIn(DOTNET_CHECK, join)
 
-    def test_the_dotnet_check_is_not_a_required_context(self):
+    def test_the_dotnet_check_is_a_required_context_joined_over_its_shards(self):
         attributes = [
             line for line in job_blocks(WORKFLOW)[DOTNET_CHECK]
             if line.startswith("    ") and not line.startswith("     ")
         ]
         self.assertEqual(
             [
-                f"    name: {DOTNET_CHECK_NAME}",
+                f"    name: {DOTNET_SHARD_JOB_NAME}",
                 "    if: github.event_name != 'schedule'",
                 "    runs-on: ubuntu-24.04",
-                "    timeout-minutes: 20",
+                "    timeout-minutes: 30",
+                "    strategy:",
                 "    steps:",
             ],
             attributes,
         )
         self.assertEqual("github.event_name != 'schedule'", job_if_expression(DOTNET_CHECK, WORKFLOW))
-        self.assertEqual(DOTNET_CHECK, job_names(WORKFLOW)[DOTNET_CHECK_NAME])
-        self.assertNotIn(DOTNET_CHECK_NAME, REQUIRED_CONTEXTS)
-
+        self.assertEqual(DOTNET_CHECK, job_names(WORKFLOW)[DOTNET_SHARD_JOB_NAME])
+        self.assertEqual(DOTNET_FINAL_JOB, job_names(WORKFLOW)[DOTNET_CHECK_NAME])
+        self.assertIn(DOTNET_CHECK_NAME, REQUIRED_CONTEXTS)
+        self.assertNotIn(DOTNET_SHARD_JOB_NAME, REQUIRED_CONTEXTS)
 
 if __name__ == "__main__":
     unittest.main()

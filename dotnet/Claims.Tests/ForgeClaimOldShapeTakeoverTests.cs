@@ -6,7 +6,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary><c>OldShapeTakeoverTest</c>, <c>WorktreeHolderTest</c> and <c>RenewalDuringReadTest</c> of tests/test_claim_takeover_old_shape.py,
+/// <summary><c>OldShapeTakeoverTest</c>, <c>WorktreeHolderTest</c> and <c>RenewalDuringReadTest</c> of the removed Python test_claim_takeover_old_shape,
 /// through the whole command over the production <see cref="ClaimHost"/> (<see cref="ForgeClaimTakeoverWorld"/>): a claim written before
 /// processes were recorded (a session, no pid) is read the old way, stale for a day and its worktree held by no other session. Its ports,
 /// one per Python test: <c>test_a_stale_claim_with_no_process_and_no_live_holder_is_taken_over_at_once</c>,

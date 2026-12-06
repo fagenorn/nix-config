@@ -23,7 +23,6 @@ SHARED = "system"
 # this table.
 ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "claims": frozenset({
-        "agent_tools.console.sessions",  # claim_takeover
     }),
     "console": frozenset({
         "agent_tools.project_contract.agent_platform",  # service, permission
@@ -92,7 +91,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.project_contract.agent_platform",  # memory_floor_check
         "agent_tools.verification.forge_issue_runtime",  # memory_floor_check
         "agent_tools.verification.verify_checks",  # memory_floor_check
-        "agent_tools.claims.forge_owner_action",  # omlx_restart_card
+        "agent_tools.claims.land_lock_adapter",  # omlx_restart_card
         "agent_tools.delivery.cleanup_issue",  # omlx_restart_card
         "agent_tools.delivery.verify_history",  # omlx_memory_day
         "agent_tools.delivery.verify_queue",  # memory_floor
@@ -417,9 +416,9 @@ class LayoutRuleTest(unittest.TestCase):
 
 class LayoutTest(unittest.TestCase):
     def test_no_module_outside_claims_imports_a_claims_command(self):
-        """Unchanged rule, kept as a regression guard. Its list drops agent_tools.claims.owner_actions only because
-        this change deletes that module; no module outside claims imports forge_claim before or after."""
-        commands = ("agent_tools.claims.forge_claim",)
+        """Unchanged rule, kept as a regression guard: both commands' Python modules are deleted (each runs on .NET),
+        and no module outside claims imports either name before or after."""
+        commands = ("agent_tools.claims.forge_claim", "agent_tools.claims.owner_actions")
         reaching = []
         for source in sorted(PACKAGE.rglob("*.py")):
             relative = source.relative_to(PACKAGE)

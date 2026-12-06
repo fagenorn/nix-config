@@ -21,7 +21,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine_ledger, engine_process_events, engine_session, engine_strays
 from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
-from tests.test_engine_deliver import STANDIN, EngineProject, step
+from tests.test_engine_deliver_on_dotnet import STANDIN, EngineProject, step
 from tests.test_engine_session import (
     RESULT_NORMAL, agent_step, copy_roles, install_stub, write_procedures,
 )

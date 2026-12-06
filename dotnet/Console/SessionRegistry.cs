@@ -7,7 +7,7 @@ using Verdict = AgentTools.Claims.SessionReading;
 
 namespace AgentTools.Console;
 
-/// <summary>The readings of <c>agent_tools.claims.claim_takeover</c> over this host's Claude Code session registry (the default
+/// <summary>The readings of the removed Python <c>claim_takeover</c> over this host's Claude Code session registry (the default
 /// config's <c>sessions</c> directory and each account profile's) and its process file system. A session reads
 /// <see cref="Verdict.Gone"/> only when the registry was read whole without an error, the caller's own session has a
 /// running record, and both the process its claim records and each record naming the session are conclusively dead; every

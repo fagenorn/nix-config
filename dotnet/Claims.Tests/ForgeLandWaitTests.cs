@@ -9,7 +9,7 @@ namespace AgentTools.Claims.Tests;
 
 /// <summary>forge-claim <c>land acquire --wait</c> without the queue (D4, D8, D11, issues 740 and 1018): the polls, the bound, the
 /// idle takeover and its watch, the failed polls. Ports WaitTest, WaitFirstReadTest, the idle-watch cases of RefreshTest, IdleRaceTest
-/// and the wait case of TransientRetryTest of tests/test_forge_land_lock.py, on a <see cref="FakeLandClock"/>. The lock holds no
+/// and the wait case of TransientRetryTest of the removed Python test_forge_land_lock, on a <see cref="FakeLandClock"/>. The lock holds no
 /// queue here, so every answer's <c>position</c> is null and its <c>ahead</c> empty.</summary>
 public sealed class ForgeLandWaitTests
 {

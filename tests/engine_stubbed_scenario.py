@@ -2,7 +2,7 @@
 and close-out runs, and the replies and checks several modules use.
 
 Each scenario module (`tests/test_engine_stubbed_*.py`, `tests/test_engine_land_*.py`, `tests/test_engine_verify_*.py`,
-`tests/test_engine_outline.py` and the cut and tool-denied modules) builds a run through `Scenario.stubbed`, which takes
+`tests/test_engine_outline_on_dotnet.py` and the cut and tool-denied modules) builds a run through `Scenario.stubbed`, which takes
 its fixtures from the module of the test's own class, so each module defines `FIXTURES` and `STEPS`.
 """
 

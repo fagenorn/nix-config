@@ -8,7 +8,7 @@ namespace AgentTools.Claims.Tests;
 /// <summary>One-shot land <c>acquire</c> for and against a release pull request (issue 875, ADR-claims-009: the pull request
 /// headed by the locked branch, based on the default branch, holds the branch's lock) and for a sync pull request whose head
 /// is on the default branch (issue 905). Ports the one-shot tests of ReleaseHolderTest and SyncHolderTest of
-/// tests/test_forge_land_lock.py; the <c>release</c> action and <c>--wait</c> parts of those tests belong to later slices.</summary>
+/// the removed Python test_forge_land_lock; the <c>release</c> action and <c>--wait</c> parts of those tests belong to later slices.</summary>
 public sealed class ForgeLandReleaseHolderTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;

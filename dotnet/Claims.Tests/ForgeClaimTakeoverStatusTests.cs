@@ -6,7 +6,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary><c>TakeoverStatusTest</c> of tests/test_forge_claims_takeover.py, through the whole command over the production
+/// <summary><c>TakeoverStatusTest</c> of the removed Python test_forge_claims_takeover, through the whole command over the production
 /// <see cref="ClaimHost"/> (<see cref="ForgeClaimTakeoverWorld"/>): what <c>status</c> answers for a claim whose holder the host
 /// reads gone, and what it never does then. Its ports, one per Python test: <c>test_status_reports_a_takeover_eligible_claim</c>,
 /// <c>test_a_stale_takeover_eligible_claim_posts_no_owner_prompt</c>, <c>test_status_keeps_its_verdicts_when_the_claim_does_not_qualify</c>,

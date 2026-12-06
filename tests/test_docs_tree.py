@@ -487,7 +487,11 @@ class DocsTreeTest(unittest.TestCase):
             "Engine run files `events.jsonl`, `run.json`",
             "Claude profile `.claude.json`, created by `claude-account add`",
             "Claude trust files, updated after creation", "`needs-verification` label",
-            "`<!-- agent:... -->` markers", "Issue-body acceptance criteria",
+            "`claim` markers, and the `end` markers that end a claim or a Claims owner action",
+            "Verification and Console `end` markers", "The remaining `agent:` marker kinds other than `owner-action`",
+            "Claims `owner-action` markers (`decision`, `conflict`, `needs-label`)",
+            "Verification `owner-action` markers (`verify-*`)", "Land refs `refs/agent-locks/land*/`",
+            "Issue-body acceptance criteria",
             "Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json`",
             "Fleet registry `registry.json`, `.agents/state` root", "`.agents/project.json`",
             "Release profile grammar and adapter catalog", "Memory-watch files, cache-proxy log",
@@ -503,7 +507,16 @@ class DocsTreeTest(unittest.TestCase):
             "Claims · `OwnerActionsCache`")
         self.assertIn("jq", writers["Claude profile `.claude.json`, created by `claude-account add`"])
         self.assertEqual(writers["Claude trust files, updated after creation"], "Python")
+        dotnet = {name for name, writer in writers.items() if writer == ".NET"}
+        self.assertEqual(dotnet, {
+            "`claim` markers, and the `end` markers that end a claim or a Claims owner action",
+            "Claims `owner-action` markers (`decision`, `conflict`, `needs-label`)",
+            "Land refs `refs/agent-locks/land*/`",
+            "Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json`"})
         self.assertEqual(writers["Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json`"], ".NET")
+        for name in ("Verification and Console `end` markers", "The remaining `agent:` marker kinds other than `owner-action`",
+                     "Verification `owner-action` markers (`verify-*`)"):
+            self.assertEqual(writers[name], "Python", name)
 
     def test_no_living_file_names_a_working_artifact_outside_a_pinned_link(self):
         archived = archived_files()
