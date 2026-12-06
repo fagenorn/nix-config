@@ -16,7 +16,7 @@ import unittest
 from agent_tools.delivery.engine_core import RunCommand, StartSession, Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import (FINDING, FULL_CLEAN, IMPLEMENTED as WALKED, LITE_CLEAN, PREFLIGHT, SHA, UNMEASURED, DirectWalk,
+from tests.engine_route_walk import (BRIEF_FILLED, FINDING, FULL_CLEAN, IMPLEMENTED as WALKED, LITE_CLEAN, PREFLIGHT, SHA, UNMEASURED, DirectWalk,
                                      Replayed, edges_of, fixed, reported)
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Landing
@@ -191,7 +191,8 @@ class ReproveRouteTests(DirectWalk):
 
     @staticmethod
     def published_again(route: str) -> list[dict]:
-        return reported(f"{route}-repush", "done", Replayed.ended("done"))
+        return (reported(f"{route}-brief", "filled", BRIEF_FILLED)
+                + reported(f"{route}-repush", "done", Replayed.ended("done")))
 
     def test_the_re_review_reads_the_proof_taken_after_the_fix(self):
         for route in ("lite", "full"):
@@ -203,7 +204,8 @@ class ReproveRouteTests(DirectWalk):
                     self.assertEqual(args[f"{route}-reprove.tests"], result["tests"])
                     self.assertEqual(args[f"{route}-reprove.reason"], result["reason"])
                     self.assertFalse([path for path in args if path.startswith("prove.")], sorted(args))
-                    self.assertEqual(edges_of(replay)[-3:], [(f"{route}-fixed", "done"), (f"{route}-repush", "done"),
+                    self.assertEqual(edges_of(replay)[-4:], [(f"{route}-fixed", "done"), (f"{route}-brief", "filled"),
+                                                             (f"{route}-repush", "done"),
                                                              (f"{route}-reprove", outcome)])
 
     def test_a_proof_after_the_fix_that_still_passes_or_fails_ends_at_prove_unresolved(self):

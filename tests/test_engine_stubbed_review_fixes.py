@@ -20,14 +20,14 @@ import sys
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import engine_core, engine_rounds
+from agent_tools.delivery import engine_core, engine_rounds, rereview_brief
 from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import (FINDING, FULL_CLEAN, LITE_CLEAN, PREFLIGHT, REREVIEW_CLEAN, SHA, UNMEASURED,
+from tests.engine_route_walk import (BRIEF_FILLED, FINDING, FULL_CLEAN, LITE_CLEAN, PREFLIGHT, REREVIEW_CLEAN, SHA, UNMEASURED,
                                      DirectWalk, edges_of, fixed, reported)
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import CLEAN_REREVIEW, Scenario, committing, full_findings
+from tests.engine_stubbed_scenario import CLEAN_REREVIEW, Scenario, committing, full_findings, lite_findings
 from tests.engine_stubbed_world import CLEAN_LITE, IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -56,7 +56,8 @@ JUDGED = ("preflight", "implement", "implemented", "lite-group", "lite-review", 
           "full-review", "full-independent", "lite-tally", "escalated", "escalated-tally", "full-tally", "lite-fix",
           "escalated-fix", "full-fix", "lite-fixed", "escalated-fixed", "full-fixed", "lite-rereview",
           "escalated-rereview", "full-rereview", "lite-settled", "escalated-settled", "full-settled",
-          "escalated-repush", "full-repush", "escalated-reprove", "full-reprove")
+          "escalated-repush", "full-repush", "escalated-reprove", "full-reprove", "lite-brief", "escalated-brief",
+          "full-brief")
 STEPS = StepCoverage(PROCEDURES, ("direct",), only=JUDGED)
 
 
@@ -119,7 +120,9 @@ class ReviewFixesTest(DirectWalk):
         findings = dict(FULL_CLEAN, verdict="findings", findings=[FINDING])
 
         at_the_fix = self.direct(built, self.full_group(findings))
-        at_the_repush = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()))
+        at_the_brief = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()))
+        at_the_repush = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()),
+                                    reported("full-brief", "filled", BRIEF_FILLED))
         at_the_rereview = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()),
                                       self.repushed("full"))
         replay = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()),
@@ -127,11 +130,14 @@ class ReviewFixesTest(DirectWalk):
 
         self.assertEqual((type(at_the_fix.action), at_the_fix.action.step, at_the_fix.action.role),
                          (engine_core.StartSession, "full-fix", "implementer"))
+        self.assertEqual((type(at_the_brief.action), at_the_brief.action.step),
+                         (engine_core.RunCommand, "full-brief"))
         self.assertEqual((type(at_the_repush.action), at_the_repush.action.step, at_the_repush.action.procedure),
                          (engine_core.RunCall, "full-repush", "publish"))
         self.assertEqual((at_the_rereview.action.step, at_the_rereview.action.role), ("full-rereview", "reviewer-lite"))
         edges = edges_of(replay)
         for edge in (("implemented", "full"), ("full-tally", "findings"), ("full-fixed", "done"),
+                     ("full-brief", "filled"),
                      ("full-repush", "done"), ("full-settled", "clean")):
             self.assertIn(edge, edges)
         self.assertNotIn("lite-group", {step for step, _ in edges})
@@ -165,6 +171,72 @@ class ReviewFixesTest(DirectWalk):
         steps = {step for step, _ in edges_of(replay)}
         self.assertEqual(steps, {"preflight", "implement", "prove", "implemented"})
         self.assertIn(("implemented", "ineligible"), edges_of(replay))
+
+
+class BriefTest(Scenario):
+    """The brief of a re-review (issue 2294): the engine checks it against git before the re-review is sent."""
+
+    def test_a_fix_reply_with_placeholder_notes_stops_with_one_card_naming_the_notes_and_sends_no_re_review(self):
+        run = self.stubbed(replies={"lite-review": lite_findings(),
+                                    "lite-fix": {"reply": {"status": "done", "notes": "PLACEHOLDER", "tests": [],
+                                                           "declines": []}, "same_head": {}}})
+
+        line = self.finish(run, "direct-fix", "owner-decision")
+
+        direct = self.child(run, "direct")
+        prompt = direct / "sessions" / "lite-rereview.1.prompt.md"
+        self.assertEqual(self.stored(direct, "lite-brief")["verdict"], "unfillable")
+        self.assertIn(f" {rereview_brief.NOTES} restates {rereview_brief.PLACEHOLDER_TEXT}.", line["detail"])
+        stops = [event for event in run.events(run.runs()[0]) if event["event"] == "stop_reached"]
+        self.assertEqual(len(stops), 1)
+        self.assertEqual(stops[0]["named"], [{"finding": rereview_brief.NOTES,
+                                              "restates": rereview_brief.PLACEHOLDER_TEXT}])
+        self.assertNotIn("lite-rereview", self.keys(run))
+        self.assertFalse(prompt.exists())
+
+    def test_a_fix_of_two_commits_is_re_reviewed_over_exactly_those_commits_with_its_stored_notes(self):
+        notes = "Fixed farewell('') in two commits, each with its regression test."
+        run = self.stubbed(replies={
+            "lite-review": lite_findings(),
+            "lite-fix": {**committing("fixture/second.py", "SECOND = 2\n", notes=notes),
+                         "commit_again": {"path": "fixture/third.py", "text": "THIRD = 3\n"}},
+            "lite-rereview": CLEAN_REREVIEW})
+
+        self.finish(run, "done")
+
+        direct = self.child(run, "direct")
+        text = (direct / "sessions" / "lite-rereview.1.prompt.md").read_text(encoding="utf-8")
+        fix = self.stored(direct, "lite-fix")
+        brief = self.stored(direct, "lite-brief")
+        self.assertEqual(fix["start_head"], self.stored(direct, "implement")["commit"])
+        self.assertEqual(brief["verdict"], "filled")
+        self.assertEqual(brief["diff"], f"git diff {fix['start_head']}..{fix['commit']}")
+        self.assertIn(brief["diff"], text)
+        commits = run.world.git(run.fixture.root, "--git-dir", run.bare, "rev-list",
+                                f"{fix['start_head']}..{fix['commit']}").split()
+        self.assertEqual(len(commits), 2)
+        self.assertIn(fix["notes"], text)
+        self.assertNotIn("{{", text)
+        self.assertNotIn("PLACEHOLDER", text)
+
+    def test_a_fix_that_committed_nothing_on_the_live_head_is_re_reviewed_with_a_brief_naming_that_one_commit(self):
+        declined = {"status": "done", "notes": "Declined lite-review:1: farewell('') already returns the greeting.",
+                    "tests": [], "declines": [{"finding": "lite-review:1",
+                                               "reason": "farewell('') already returns the greeting"}]}
+        run = self.stubbed(replies={"lite-review": lite_findings(), "lite-fix": {"reply": declined, "same_head": {}},
+                                    "lite-rereview": CLEAN_REREVIEW})
+
+        self.finish(run, "done")
+
+        direct = self.child(run, "direct")
+        text = (direct / "sessions" / "lite-rereview.1.prompt.md").read_text(encoding="utf-8")
+        head = self.stored(direct, "lite-fix")["commit"]
+        self.assertEqual(self.stored(direct, "lite-brief")["verdict"], "empty")
+        self.assertIn("the fix committed nothing", text)
+        self.assertIn(head, text)
+        self.assertNotIn(f"git diff {head}..{head}", text)
+        self.assertNotIn("{{", text)
+        self.assertNotIn("PLACEHOLDER", text)
 
 
 if __name__ == "__main__":

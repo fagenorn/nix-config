@@ -41,7 +41,7 @@ from tests.engine_outline_fixtures import (CARRIES, CARRIES_FINDINGS, DESIGN_FIN
                                            SLICE_TWO, STATED, TWO_SLICES, UNPROVEN, UNSTATED, UNTESTED)
 from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import UNMEASURED
+from tests.engine_route_walk import BRIEF_FILLED, UNMEASURED
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import full_findings
 from tests.forge_world import ForgeWorld
@@ -60,7 +60,8 @@ JUDGED = ("outline.open-findings", "outline.outline-revise", "outline.revise-map
           "outline-build.lite-rereview", "outline-build.escalated-rereview", "outline-build.full-rereview",
           "outline-build.lite-settled", "outline-build.escalated-settled", "outline-build.full-settled",
           "outline-build.lite-repush", "outline-build.escalated-repush", "outline-build.full-repush",
-          "outline-build.lite-reprove", "outline-build.escalated-reprove", "outline-build.full-reprove")
+          "outline-build.lite-reprove", "outline-build.escalated-reprove", "outline-build.full-reprove",
+          "outline-build.lite-brief", "outline-build.escalated-brief", "outline-build.full-brief")
 STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
@@ -262,7 +263,8 @@ def group(*members: tuple[str, dict]) -> list[dict]:
 
 
 def fixed_and_rereviewed(route: str, rereview: dict = CLEAN_REREVIEW) -> list[dict]:
-    return (reported(f"{route}-fix", "done", FIXED) + called(f"{route}-repush", "done")
+    return (reported(f"{route}-fix", "done", FIXED) + reported(f"{route}-brief", "filled", BRIEF_FILLED)
+            + called(f"{route}-repush", "done")
             + reported(f"{route}-reprove", "unmeasured", UNMEASURED) + reported(f"{route}-rereview", rereview["verdict"], rereview))
 
 
@@ -275,8 +277,9 @@ class OutlineBuildRouteTest(Replayed):
                                                    ("lite-independent", INDEPENDENT)),
                             fixed_and_rereviewed("lite"))
 
-        self.assertEqual(self.edges(replay)[-7:], [("lite-tally", "findings"), ("lite-fix", "done"),
-                                                   ("lite-fixed", "done"), ("lite-repush", "done"),
+        self.assertEqual(self.edges(replay)[-8:], [("lite-tally", "findings"), ("lite-fix", "done"),
+                                                   ("lite-fixed", "done"), ("lite-brief", "filled"),
+                                                   ("lite-repush", "done"),
                                                    ("lite-reprove", "unmeasured"), ("lite-rereview", "pass"),
                                                    ("lite-settled", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
@@ -286,9 +289,10 @@ class OutlineBuildRouteTest(Replayed):
                             group(("full-review", full_findings()), ("full-independent", INDEPENDENT)),
                             fixed_and_rereviewed("full"))
 
-        self.assertEqual(self.edges(replay)[-10:], [
+        self.assertEqual(self.edges(replay)[-11:], [
             ("implemented", "full"), ("full-publish", "done"), ("full-group", "pass"), ("full-tally", "findings"),
-            ("full-fix", "done"), ("full-fixed", "done"), ("full-repush", "done"), ("full-reprove", "unmeasured"),
+            ("full-fix", "done"), ("full-fixed", "done"), ("full-brief", "filled"), ("full-repush", "done"),
+            ("full-reprove", "unmeasured"),
             ("full-rereview", "pass"), ("full-settled", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
 

@@ -14,7 +14,7 @@ from agent_tools.delivery import (brief_evidence, engine_core, engine_reply, eng
 from agent_tools.delivery.engine_core import RunGroup, Stop
 from agent_tools.delivery.engine_graders import GRADERS, dropped
 from tests.engine_round_fixtures import F, G, H
-from tests.engine_route_walk import UNMEASURED
+from tests.engine_route_walk import BRIEF_FILLED, UNMEASURED
 from tests.test_engine_check import PROCEDURES, REPO_ROOT, SHIPPED_INPUTS, UNNAMED, load, save, step
 
 TIER = "fast"
@@ -80,8 +80,9 @@ def fix(n: int) -> dict:
 
 
 def repushed() -> list[dict]:
-    """The re-push of the lite route's fix and the proof of the fixed head, which a project without tests leaves unmeasured."""
-    return called("lite-repush") + reported("lite-reprove", "unmeasured", UNMEASURED)
+    """The brief check, the re-push of the lite route's fix and the proof of the fixed head, which a project without
+    tests leaves unmeasured."""
+    return reported("lite-brief", "filled", BRIEF_FILLED) + called("lite-repush") + reported("lite-reprove", "unmeasured", UNMEASURED)
 
 
 def rereview(findings: list[dict]) -> list[dict]:
@@ -286,6 +287,7 @@ class DirectProcedureTest(unittest.TestCase):
             for route, (review, independent, fix) in producers.items():
                 text = (PROCEDURES / f"direct-{kind}-{route}.md").read_text(encoding="utf-8")
                 texts.add(text.replace(fix, "FIX").replace(independent, "INDEPENDENT").replace(f"{route}-reprove", "REPROVE")
+                          .replace(f"{route}-brief", "BRIEF")
                           .replace(review, "REVIEW"))
             self.assertEqual(len(texts), 1, kind)
 
@@ -501,6 +503,47 @@ class DirectProcedureTest(unittest.TestCase):
         self.assertEqual(second.action.name, "direct-review")
         usable = replayed(events + lite_round(lite_review("pass", []), independent=False))
         self.assertIsInstance(usable.action, engine_core.Done)
+
+    def test_an_unfillable_brief_or_a_check_that_could_not_run_stops_direct_fix_before_the_re_review(self):
+        for outcome in ("unfillable", "error", "refused"):
+            with self.subTest(outcome=outcome):
+                replay = replayed(to_the_lite_group() + lite_round(lite_review("findings", NAMED))
+                                  + reported("lite-fix", "done", fix(1))
+                                  + reported("lite-brief", outcome, {"verdict": outcome}))
+
+                transitions = [(t.step, t.outcome) for t in replay.transitions]
+                self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "implemented"))
+                self.assertIn(("lite-brief", outcome), transitions)
+                self.assertFalse({"lite-repush", "lite-rereview"} & {step for step, _ in transitions})
+
+    def test_a_filled_or_empty_brief_goes_on_to_the_repush(self):
+        for outcome in ("filled", "empty"):
+            with self.subTest(outcome=outcome):
+                replay = replayed(to_the_lite_group() + lite_round(lite_review("findings", NAMED))
+                                  + reported("lite-fix", "done", fix(1))
+                                  + reported("lite-brief", outcome, {"verdict": outcome, "diff": "git diff a..b"}))
+
+                self.assertEqual((type(replay.action), replay.action.step), (engine_core.RunCall, "lite-repush"))
+
+    def test_every_route_checks_its_re_review_brief_between_the_fix_and_the_repush(self):
+        for name in ("direct", "outline-build"):
+            steps = {s["id"]: s for s in load(PROCEDURES, name)["steps"]}
+            for route in ("lite", "escalated", "full"):
+                with self.subTest(procedure=name, route=route):
+                    self.assertEqual(steps[f"{route}-fixed"]["on"]["done"], f"{route}-brief")
+                    self.assertEqual(steps[f"{route}-brief"], {
+                        "id": f"{route}-brief", "stage": "final review", "kind": "command", "command": "issue-setup",
+                        "subcommand": "rereview-brief", "holds": "run",
+                        "in": ["preflight.worktree_path", "preflight.branch", f"{route}-fix.start_head",
+                               f"{route}-fix.commit", f"{route}-fix.notes"],
+                        "on": {"filled": f"{route}-repush", "empty": f"{route}-repush", "unfillable": "direct-fix",
+                               "error": "direct-fix", "refused": "direct-fix"}})
+                    reads = steps[f"{route}-rereview"]["in"]
+                    self.assertIn(f"{route}-brief.diff", reads)
+                    self.assertFalse({f"{route}-fix.start_head", f"{route}-fix.commit"} & set(reads))
+                    prompt = (PROCEDURES / f"direct-rereview-{route}.md").read_text(encoding="utf-8")
+                    self.assertIn("{{" + route + "-brief.diff}}", prompt)
+                    self.assertNotIn("{{" + route + "-fix.start_head}}", prompt)
 
     def test_an_unusable_escalated_or_re_review_reply_is_asked_once_more(self):
         unnamed = UNNAMED["findings"]
