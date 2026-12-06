@@ -254,6 +254,23 @@ class ShortLaneTest(SlotHarness, unittest.TestCase):
         self.assertGreaterEqual(line["held_seconds"], 1.0)
         self.assertEqual(verify_queue.read_holders(self.slots, verify_queue.SHORT_LANE), [])
 
+    def test_the_report_of_a_short_command_ended_at_its_bound_names_the_bound_and_its_own_124_does_not(self):
+        own = [*self.short("own"), "124"]
+        self.declare(verify_short_lane={
+            "slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [self.short("lint"), own]}})
+        alpha = self.worktree("alpha")
+        report = self.marks / "bound-report.json"
+        code, err = self.finish(
+            self.start("lint", "--report", str(report), argv=self.short("lint"), cwd=alpha), timeout=20)
+        self.assertEqual(code, verify_slot.BOUND_EXIT, err)
+        self.assertEqual(json.loads(report.read_text())["bound_seconds"], 1)
+        self.release("own")
+        report = self.marks / "own-report.json"
+        code, err = self.finish(
+            self.start("own", "--report", str(report), argv=own, cwd=alpha), timeout=20)
+        self.assertEqual(code, verify_slot.BOUND_EXIT, err)
+        self.assertNotIn("bound_seconds", json.loads(report.read_text()))
+
     def test_a_short_command_with_its_own_bound_is_ended_at_that_bound_not_the_lane_bound(self):
         self.declare(verify_short_lane={
             "slots": 1, "bound_seconds": 30,
