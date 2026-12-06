@@ -158,6 +158,52 @@ class PageOpenedRowTest(unittest.TestCase):
         head = {**FIXTURE, "now_text": FIXTURE["now_text"].split("\n")[0]}
         desk_rows.PageDeskRowsTest.closed_row(self, closed_line, head)
 
+    def test_the_managers_note_lines_sit_under_their_own_label_after_the_last_report_group(self) -> None:
+        fold = detail(opened())
+        children = fold["children"]
+        (report,) = [c for c in children if has_class(c, "sprint-report")]
+        start = children.index(report) + 1
+        self.assertEqual([c["tag"] for c in children[start:start + 4]], ["p"] * 4)
+        self.assertEqual([full(c) for c in children[start:start + 4]],
+                         ["The manager's notes", FIXTURE["status"], "Next: " + FIXTURE["next"],
+                          "Task list: " + FIXTURE["milestone"]],
+                         "the label and the three note lines follow the report together, with nothing between them")
+        self.assertEqual([[k for k in ("report-notes", "report-status", "next", "milestone") if has_class(c, k)]
+                          for c in children[start:start + 4]],
+                         [["report-notes"], ["report-status"], ["next"], ["milestone"]])
+        self.assertEqual(len([n for n in visible(fold) if has_class(n, "report-notes")]), 1, "one label")
+        self.assertRegex(PAGE.read_text(encoding="utf-8"), r"(?m)^\.sprint-detail \.report-notes \{[^}\n]*color: var\(--ov2\)",
+                         "the label's colour outranks `.sprint-detail p`")
+        # A grouped report's picture is drawn once, after the Task list line.
+        picture = {"id": "e" * 64, "line": "the upload bar at 390", "pair": None}
+        (pictured,) = render([START, {"frame": with_sprints([{**FIXTURE, "pictures": [picture]}])},
+                              {"open": "sprint:" + ID}, {"snapshot": True}])
+        (pictured_line,) = sprint_lines(pictured)
+        kids = detail(pictured_line)["children"]
+        task = next(i for i, c in enumerate(kids) if has_class(c, "milestone"))
+        self.assertEqual([i for i, c in enumerate(kids) if has_class(c, "pics")], [task + 1],
+                         "one gallery, right after the Task list line")
+        # An ungrouped report draws no label.
+        ungrouped = {k: v for k, v in FIXTURE.items() if k != "report_groups"}
+        (snap,) = render([START, {"frame": with_sprints([ungrouped])}, {"open": "sprint:" + ID}, {"snapshot": True}])
+        (line,) = sprint_lines(snap)
+        self.assertEqual([n for n in nodes(line) if has_class(n, "report-notes")], [])
+
+    def test_a_report_with_no_groups_draws_the_note_lines_without_a_label(self) -> None:
+        picture = {"id": "d" * 64, "line": "the upload bar at 1440", "pair": None}
+        empty = {**FIXTURE, "report_groups": [], "pictures": [picture]}
+        (snap,) = render([START, {"frame": with_sprints([empty])}, {"open": "sprint:" + ID}, {"snapshot": True}])
+        (line,) = sprint_lines(snap)
+        self.assertEqual([n for n in nodes(line) if has_class(n, "report-notes")], [], "no group, so no label")
+        children = detail(line)["children"]
+        (status,) = [i for i, c in enumerate(children) if has_class(c, "report-status")]
+        kinds = [[k for k in ("report-status", "next", "pics", "milestone") if has_class(c, k)]
+                 for c in children[status:status + 4]]
+        self.assertEqual(kinds, [["report-status"], ["next"], ["pics"], ["milestone"]],
+                         "the note lines run together, the report's pictures right after the Next line")
+        self.assertEqual([full(c) for c in children[status:status + 2]],
+                         [FIXTURE["status"], "Next: " + FIXTURE["next"]])
+
     def test_a_tap_on_the_rows_head_opens_the_row_and_a_second_tap_on_it_closes_it(self) -> None:
         frame = {"frame": with_sprints([FIXTURE])}
         shut, opened_row, closed_again = render([
