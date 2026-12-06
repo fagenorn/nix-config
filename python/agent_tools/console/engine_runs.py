@@ -28,7 +28,7 @@ needs a reading of the process table that a console poll does not take. The rule
 - P6. The newest root run of each (project, issue) is shown once it entered a step; a done run or one stopped
   with need `nothing` leaves the page a day after its last event.
 - P7. A fan-out reads `building task n of m` from the newest `call` event since the last step entered.
-- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; a need but `nothing` counts in the heading.
+- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; it shows on its project's run line only and is not counted in the heading (#2303, ADR-console-111).
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
   issues are its engine sessions. A run of the project whose `starter` (the session id in `run.json`) is the sprint's

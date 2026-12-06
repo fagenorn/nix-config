@@ -548,7 +548,7 @@ class GuestPageTest(unittest.TestCase):
             frame = {**base, "statement": {**statement, **changes}}
             return page_of(GUEST, [START, {"frame": frame}])["statement"]
 
-        (h1,) = [n for n in drawn(inbox_items=1, headline="1 thing needs you")["children"] if n["tag"] == "h1"]
+        (h1,) = [n for n in drawn(inbox_items=1, headline="1 card needs you")["children"] if n["tag"] == "h1"]
         self.assertEqual(full(h1), "1 thing waits on the owner")
         self.assertFalse(has_class(h1, "needs"))
         stale = consoleview.STALE_SENTENCE.format(projects="owner/p01")

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .console_desk_moments import moment_1, moment_2, moment_3
+from .console_desk_moments import moment_1, moment_2, moment_3, moment_4
 from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
 
 TIER = "fast"
@@ -262,3 +262,9 @@ class PageDeskRowsTest(unittest.TestCase):
         (label,) = [full(n) for n in outside(line) if has_class(n, "sprint-ball")]
         (sentence,) = [full(n) for n in outside(line) if has_class(n, "sp-now")]
         self.assertEqual((label, sentence), ("waits on you", "nothing is running"))
+
+    def test_a_desk_with_five_cards_and_stopped_runs_draws_the_headline_of_five_cards(self) -> None:
+        (snap,) = render([START, {"frame": moment_4()}, {"snapshot": True}])
+        (h1,) = [n for n in nodes(snap["statement"]) if n["tag"] == "h1"]
+        self.assertEqual(full(h1), "5 cards need you")
+        self.assertTrue(has_class(h1, "needs"))

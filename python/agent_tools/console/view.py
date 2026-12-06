@@ -114,15 +114,15 @@ it is a reading beside the statement, never counted in `inbox_items` (#1134).
 "earlier": [<moment>, ...], "omitted": <int>}` with a moment `{"at", "kind", "sentence"}`; it is
 null when `derive_view` is given none.
 
-The headline is "1 thing needs you" or "<n> things need you" for open items (a waiting brief is one,
+The headline is "1 card needs you" or "<n> cards need you", `inbox_items` being the length of `inbox.open` (a waiting brief is one,
 and so is each open question of the registration's plan, and each retry, apply, confirm,
-failure or trust card, see below, and each running sprint whose `ball` is `owner` and that no item
-above already counts: its manager cannot hear the console, #1229; it has no card, so the heading
-and its `DEAF_SENTENCE` are all that name it, #1247; and each open permission card, below, counts
-once, and each held sprint card (`held_sprint`). A manager's waiting state alone (a session waiting for an answer or a permission)
-counts nothing, #1424: only an open permission card does), else
+failure or trust card, see below, and each open permission card, and each held sprint card (`held_sprint`);
+a run stopped with a need and a sprint whose manager cannot hear the console count nothing, #2303, ADR-console-111. A manager's
+waiting state alone (a session waiting for an answer or a permission) counts nothing, #1424: only an open permission card does), else
 `ALL_OUT_HEADLINE` when every profile is out of usage, else `STALE_HEADLINE` when a registered
-project's tracker cannot be read, else `inbox.DONE_HEADLINE` when a project is registered, else "Nothing needs you".
+project's tracker cannot be read, else `DEAF_HEADLINE` ("A sprint's manager cannot hear the console", `DEAF_HEADLINE_MANY` for several,
+#1247) with `DEAF_SENTENCE` when a running sprint whose `ball` is `owner` has no card and no item above counts it, else
+`inbox.DONE_HEADLINE` when a project is registered, else "Nothing needs you".
 A tracker item that is not ready (`inbox.is_not_ready`) counts nowhere and is listed in `inbox.coming_up`, a waiting check
 (`is_waiting`) that is also not ready included: its `not_ready` then carries `wait`, the whole wait entry (`_wait_entry`: key, issue, url, until, text), which the
 page draws as the ordinary dated wait line. Its `not_ready` is `{"text", "issues", "elsewhere"}`: `issues` this repository's open blockers,
@@ -135,8 +135,7 @@ when a manager stopped making progress, else `SIGNIN_SENTENCE`
 when a profile's sign-in asks, else `ADOPTION_SENTENCE` when an adoption's pull request is ready to
 merge, else `QUESTION_SENTENCE` when any manager question is open, else `PERMISSION_SENTENCE` when any permission card is open (a
 held prompt is refused when its ten minutes run out, so it outranks every item below, a tracker
-item that waits included), else, when only sprints whose managers cannot hear the console are
-counted, `DEAF_SENTENCE`, else `card_entries.HELD_SENTENCE` when only held sprint cards are counted, else
+item that waits included), else `card_entries.HELD_SENTENCE` when only held sprint cards are counted, else
 `REGISTER_SENTENCE` when a plan question, a retry, apply, confirm, failure or trust item offers an option (the page
 can answer it), else
 `REGISTER_TYPE_SENTENCE` when a plan question takes a typed answer (`text`), else
@@ -526,7 +525,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
 
     `engine_runs` is the `engine_runs` argument's runs of this project as `engine_runs.project_lines` gives them (each with
     its `spend`), in issue order; it is empty without the argument, a run of an unregistered project shows nowhere, and a project with one is active.
-    A run stopped with a `need` other than `nothing` counts once in `inbox_items` and the headline; alone, it sets `ENGINE_SENTENCE`.
+    A run stopped with a `need` other than `nothing` shows on its project's run line only and counts nowhere in `inbox_items` or the headline (#2303).
     With `engine_lines` false (a guest's view) no engine run line is shown or counted, while the states still feed each sprint's movement.
 
     `suite_time` is present only with a reading (`suite_time.py`): the project's suite seconds over the last weeks, oldest
@@ -1132,7 +1131,8 @@ SIGNIN_HEADLINE = "Sign in to {profile} again"
 SIGNIN_FIRST_HEADLINE = "Sign in to {profile}"
 SIGNIN_SENTENCE = "Press Sign in, then finish signing in in your browser."
 DEAF_SENTENCE = "Bring the manager back, or drop the sprint."
-ENGINE_SENTENCE = "A run has stopped and needs you; its project line says which."
+DEAF_HEADLINE = "A sprint's manager cannot hear the console"
+DEAF_HEADLINE_MANY = "{n} sprints' managers cannot hear the console"
 PERMISSION_SENTENCE = "Allow the command once or refuse it on its card."
 ADOPTION_SENTENCE = "Merge the adoption from its card; when it cannot be merged there, the card says why."
 REGISTER_TITLE = "Register {name}"
@@ -2585,14 +2585,18 @@ def _shown_registration(registration: Mapping | None, states: list[ProjectState]
     return dict(registration)
 
 
-def _headline(open_count: int, stale: bool, all_out: bool, registered: int) -> str:
+def _headline(open_count: int, stale: bool, all_out: bool, registered: int, deaf: int = 0) -> str:
     if open_count == 1:
-        return "1 thing needs you"
+        return "1 card needs you"
     if open_count > 1:
-        return f"{open_count} things need you"
+        return f"{open_count} cards need you"
     if all_out:
         return ALL_OUT_HEADLINE
-    return STALE_HEADLINE if stale else inbox.DONE_HEADLINE if registered else HEADLINE
+    if stale:
+        return STALE_HEADLINE
+    if deaf:
+        return DEAF_HEADLINE if deaf == 1 else DEAF_HEADLINE_MANY.format(n=deaf)
+    return inbox.DONE_HEADLINE if registered else HEADLINE
 
 
 def derive_view(
@@ -2777,12 +2781,11 @@ def derive_view(
     deaf = [sprint["sprint_id"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
             if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["sprint_id"] not in counted]
     held = card_entries.held_cards(entries, SENTENCE_STOPS)
-    stopped_runs = [run for project in entries for run in project["engine_runs"] if run["need"] not in (None, "nothing")]
     open_count = (len(briefs) + len(stalls) + len(starts) + len(unprogressed) + len(signins) + len(adoptions)
                   + len(releases) + len(prompts) + len(asked) + len(retries) + len(registering) + len(applies) + len(confirms)
-                  + len(failures) + len(trusts) + len(open_items) + len(deaf) + len(held) + len(stopped_runs))
+                  + len(failures) + len(trusts) + len(open_items) + len(held))
     all_out = bool(capacity["all_out"])
-    headline = _headline(open_count, bool(stale_projects), all_out, len(states))
+    headline = _headline(open_count, bool(stale_projects), all_out, len(states), len(deaf))
     next_expected = inbox.next_expected(entries + quiet_entries, headline)
     if all_out:
         sentence = ALL_OUT_SENTENCE
@@ -2804,12 +2807,8 @@ def derive_view(
         sentence = QUESTION_SENTENCE
     elif prompts:
         sentence = PERMISSION_SENTENCE
-    elif deaf and open_count == len(deaf):
-        sentence = DEAF_SENTENCE
     elif held and open_count == len(held):
         sentence = card_entries.HELD_SENTENCE
-    elif stopped_runs and open_count == len(stopped_runs):
-        sentence = ENGINE_SENTENCE
     elif retries or applies or confirms or failures or trusts or any(e["questions"] for e in registering):
         sentence = REGISTER_SENTENCE
     elif any(e["text"] for e in registering):
@@ -2822,6 +2821,8 @@ def derive_view(
         sentence = REGISTER_STEP_SENTENCE
     elif open_count:
         sentence = card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE
+    elif deaf:
+        sentence = DEAF_SENTENCE
     else:
         sentence = _sentence(len(states), adopting, inbox.working(entries + quiet_entries))
     new_replies = sorted(
