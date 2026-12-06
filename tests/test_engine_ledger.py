@@ -348,6 +348,23 @@ class EventShapeTest(unittest.TestCase):
             with self.assertRaises(LedgerError):
                 engine_ledger.append_event(run, {**stop, "repeated": "3"})
 
+    def test_stop_reached_takes_answerable_only_as_false(self):
+        stop = EXAMPLES["stop_reached"]
+        self.assertEqual(engine_ledger.validate_event({**stop, "answerable": False}), {**stop, "answerable": False})
+        for refused in (True, "no", 0, None):
+            with self.subTest(refused=refused), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**stop, "answerable": refused})
+        with self.assertRaises(LedgerError):
+            engine_ledger.validate_event({**EXAMPLES["outcome_graded"], "answerable": False})
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            engine_ledger.append_event(run, {**stop, "answerable": False})
+            (replayed,) = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "stop_reached"]
+            self.assertIs(replayed["answerable"], False)
+            for refused in (True, "no"):
+                with self.assertRaises(LedgerError):
+                    engine_ledger.append_event(run, {**stop, "answerable": refused})
+
     def test_optional_members_round_trip_and_are_checked(self):
         validate = engine_ledger.validate_event
         stored, continued = EXAMPLES["result_stored"], EXAMPLES["run_continued"]
@@ -777,6 +794,14 @@ class ReplayTest(unittest.TestCase):
         folded = state("stopped.jsonl", never,
                        extra=b'{"at":"2026-11-21T16:09:00Z","event":"run_continued"}')
         self.assertEqual(folded.stop, STOP)
+
+    def test_the_fold_puts_answerable_false_on_the_stop(self):
+        lines = fixture_lines("stopped.jsonl")
+        declared = [*lines[:-1], b'{"answerable":false,"at":"2026-11-21T16:02:41Z","event":"stop_reached",'
+                    b'"need":"owner-decision","step":"scope","stop":"needs-owner"}\n']
+
+        self.assertEqual(state("stopped.jsonl", never, lines=declared).stop, {**STOP, "answerable": False})
+        self.assertEqual(state("stopped.jsonl", never).stop, STOP)
 
     def test_a_malformed_middle_line_is_refused(self):
         first, second = fixture_lines("stopped.jsonl")[:2]

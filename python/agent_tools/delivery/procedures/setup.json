@@ -3,12 +3,12 @@
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
   "inputs": ["holder", "issue", "repo", "repo_root"],
   "stops": {
-    "setup": {"need": "owner-decision", "reenter": "contract"},
-    "review-blocked": {"need": "owner-decision", "reenter": "contract"},
-    "claimed": {"need": "owner-decision", "reenter": "contract"},
+    "setup": {"need": "owner-decision", "reenter": "contract", "answerable": false},
+    "review-blocked": {"need": "owner-decision", "reenter": "contract", "answerable": false},
+    "claimed": {"need": "owner-decision", "reenter": "contract", "answerable": false},
     "claim": {"need": "retry", "reenter": "acquire"},
-    "claim-lost": {"need": "owner-decision", "reenter": "contract"},
-    "dirty": {"need": "owner-decision", "reenter": "worktree"}
+    "claim-lost": {"need": "owner-decision", "reenter": "contract", "answerable": false},
+    "dirty": {"need": "owner-decision", "reenter": "worktree", "answerable": false}
   },
   "steps": [
     {"id": "contract", "stage": "setup", "kind": "command", "command": "resolve-project", "subcommand": "resolve",
