@@ -1475,10 +1475,10 @@ class ShippedProcedureTest(unittest.TestCase):
         self.assertEqual(graded["in"], ["regrade.verdict", "regrade.code_unmet", "regrade.acceptance",
                                          "hold-facts.criteria"])
         self.assertEqual(close_out["stops"]["code-unmet"],
-                         {"need": "owner-decision", "reenter": "read"})
+                         {"need": "owner-decision", "reenter": "read", "answerable": False})
         self.assertEqual(step(deliver, "closing")["on"]["code-unmet"], "code-unmet")
         self.assertEqual(deliver["stops"]["code-unmet"],
-                         {"need": "owner-decision", "reenter": "closing", "pinned": True})
+                         {"need": "owner-decision", "reenter": "closing", "answerable": False, "pinned": True})
 
     def test_the_close_step_closes_by_the_criteria_the_hold_read_not_the_first_read(self):
         close = step(load(PROCEDURES, "close-out"), "close")
