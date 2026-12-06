@@ -97,21 +97,22 @@ class SprintTimeTest(unittest.TestCase):
         lock_stop, retry = place(LOCK_STOP_AND_REFUSAL), place(RETRY_AND_REFUSAL)
         self.assertEqual(stretches(lock_stop), [
             ("working-build", "00:00", "01:00"), ("merge-line", "01:00", "02:00"),
-            ("working-build", "02:00", "02:50"), ("owner", "02:50", "03:45"), ("lead", "03:45", "04:00")])
-        self.assertEqual(lock_stop.minutes, minutes(working_build=110, merge_line=60, owner=55, lead=15))
+            ("working-build", "02:00", "02:50"), ("owner", "02:50", "03:40"), ("idle", "03:40", "03:45"),
+            ("lead", "03:45", "04:00")])
+        self.assertEqual(lock_stop.minutes, minutes(working_build=110, merge_line=60, owner=50, idle=5, lead=15))
         self.assertEqual(lock_stop.unplaced, 240)
         self.assertEqual(stretches(retry), [
-            ("working-build", "00:00", "01:00"), ("owner", "01:00", "02:00"),
+            ("working-build", "00:00", "01:00"), ("idle", "01:00", "02:00"),
             ("working-build", "02:00", "03:45"), ("lead", "03:45", "08:00")])
-        self.assertEqual(retry.minutes, minutes(working_build=165, owner=60, lead=255))
+        self.assertEqual(retry.minutes, minutes(working_build=165, idle=60, lead=255))
         self.assertEqual(retry.unplaced, 0)
 
         usage, dead, nothing = place(USAGE_HOST_PAUSE), place(DEAD_ENGINE), place(NOTHING_STOP)
         self.assertEqual(stretches(usage), [
             ("working-build", "00:00", "01:00"), ("pause", "01:00", "03:00"),
             ("working-build", "03:00", "05:00"), ("idle", "05:00", "06:00"),
-            ("working-build", "06:00", "07:00"), ("pause", "07:00", "08:00")])
-        self.assertEqual(usage.minutes, minutes(working_build=240, pause=180, idle=60))
+            ("working-build", "06:00", "08:00")])
+        self.assertEqual(usage.minutes, minutes(working_build=300, pause=120, idle=60))
         self.assertEqual(usage.unplaced, 0)
         self.assertEqual(stretches(dead), [
             ("working-build", "02:00", "03:00"), ("working-review", "03:00", "05:00"), ("idle", "05:00", "08:00")])
@@ -126,18 +127,19 @@ class SprintTimeTest(unittest.TestCase):
             self.assertEqual(sum(task.minutes.values()) + task.unplaced, WINDOW_MINUTES)
 
         sprint_b, unplaced_b = st.sprint_minutes([lock_stop, retry])
-        self.assertEqual(sprint_b, minutes(working_build=275, merge_line=60, owner=115, lead=270))
+        self.assertEqual(sprint_b, minutes(working_build=275, merge_line=60, owner=50, idle=65, lead=270))
         self.assertEqual(unplaced_b, 240)
         sprint_c, unplaced_c = st.sprint_minutes([usage, dead, nothing])
-        self.assertEqual(sprint_c, minutes(working_build=660, working_review=120, pause=180, idle=240))
+        self.assertEqual(sprint_c, minutes(working_build=720, working_review=120, pause=120, idle=240))
         self.assertEqual(unplaced_c, 240)
         self.assertEqual(st.sprint_minutes([build]), (build.minutes, build.unplaced))
 
     def test_a_sprints_lane_takes_the_highest_ranked_bucket_of_its_tasks_each_minute(self):
         lane = st.sprint_lane([place(LOCK_STOP_AND_REFUSAL), place(RETRY_AND_REFUSAL)])
         self.assertEqual([(s.bucket, s.start.strftime("%H:%M"), s.end.strftime("%H:%M")) for s in lane], [
-            ("working-build", "00:00", "01:00"), ("owner", "01:00", "02:00"),
-            ("working-build", "02:00", "02:50"), ("owner", "02:50", "03:45"), ("lead", "03:45", "08:00")])
+            ("working-build", "00:00", "01:00"), ("merge-line", "01:00", "02:00"),
+            ("working-build", "02:00", "02:50"), ("owner", "02:50", "03:40"), ("working-build", "03:40", "03:45"),
+            ("lead", "03:45", "08:00")])
         self.assertEqual(st.sprint_lane([place(NOTHING_STOP)]), [
             st.Stretch(st.WORKING_BUILD, START, START + timedelta(hours=6))])
         self.assertEqual(st.sprint_lane([]), [])
@@ -153,14 +155,35 @@ class SprintTimeTest(unittest.TestCase):
         self.assertEqual(stretches(st.place_task(family, [], [], True, WINDOW)),
                          [("working-build", "00:00", "01:00"), ("working-checks", "01:00", "03:00")])
 
+    def test_a_stop_with_no_open_card_is_idle_and_a_refusal_and_a_moving_step_outrank_a_stated_hold(self):
+        card = [{"waiting_since": hm(1), "answered_at": None}]
+        for need in ("owner-decision", "retry"):
+            stop = [entered(hm(0), "building"), ev("stop_reached", hm(1), step="verify", stop="verify", need=need)]
+            with self.subTest(need=need):
+                self.assertEqual(stretches(place((stop, [], [], True))),
+                                 [("working-build", "00:00", "01:00"), ("idle", "01:00", "08:00")],
+                                 "a stop with no open record is idle, though its engine lives")
+                self.assertEqual(stretches(place((stop, card, [], True))),
+                                 [("working-build", "00:00", "01:00"), ("owner", "01:00", "08:00")])
+        building = [entered(hm(0), "building")]
+        refusal = st.Hold(st.REFUSED, hm(4), None)
+        self.assertEqual(stretches(place((building, [], [st.Hold(st.PAUSED, hm(2), hm(6)), refusal], True))), [
+            ("working-build", "00:00", "04:00"), ("lead", "04:00", "08:00")])
+        usage = building + [ev("wait_started", hm(1), wait="usage-limit", until=hm(5))]
+        self.assertEqual(stretches(place((usage, [], [refusal], True))), [
+            ("working-build", "00:00", "01:00"), ("pause", "01:00", "04:00"), ("lead", "04:00", "08:00")])
+        self.assertEqual(stretches(place((building, [], [st.Hold(st.PAUSED, hm(2), hm(6))], True))),
+                         [("working-build", "00:00", "08:00")], "a moving step outranks a stated hold")
+
     def test_a_pause_still_running_keeps_the_deadline_the_window_clips(self):
-        stated = place(([entered(hm(0), "building")], [], [st.Hold(st.PAUSED, hm(6), hm(11))], True))
+        stated = place(([entered(hm(0), "building"), ev("result_stored", hm(5))], [],
+                        [st.Hold(st.PAUSED, hm(6), hm(11))], False))
         self.assertEqual([(s.bucket, s.start.hour, s.end.hour, s.until) for s in stated.stretches],
-                         [("working-build", 0, 6, None), ("pause", 6, 8, START + timedelta(hours=11))])
+                         [("working-build", 0, 5, None), ("idle", 5, 6, None), ("pause", 6, 8, START + timedelta(hours=11))])
         usage = place(([entered(hm(0), "building"), ev("wait_started", hm(5), wait="usage-limit", until=hm(9))], [], [], True))
         self.assertEqual([(s.bucket, s.until) for s in usage.stretches],
                          [("working-build", None), ("pause", START + timedelta(hours=9))])
-        self.assertEqual([s.until for s in st.sprint_lane([stated])], [None, START + timedelta(hours=11)])
+        self.assertEqual([s.until for s in st.sprint_lane([stated])], [None, None, START + timedelta(hours=11)])
 
 
 if __name__ == "__main__":
