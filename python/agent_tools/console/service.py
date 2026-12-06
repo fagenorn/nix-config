@@ -5584,7 +5584,7 @@ class ConsoleService(ActionPermit):
         finally:
             with self._ingest:
                 self._sending.discard(slot)
-                if sent and answer_word != "note" and not self._stop.is_set():
+                if sent and answer_word not in verify_answer.OPEN_ANSWERS and not self._stop.is_set():
                     self._answer_generation += 1
                     self._mark_check_answered(slot, item["comment_id"], by)
 

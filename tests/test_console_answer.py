@@ -671,6 +671,20 @@ class CheckAnswerServiceTest(unittest.TestCase):
                 self.assertEqual(str(caught.exception), reason)
         self.assertEqual(self.calls, [])
 
+    def test_a_fix_leaves_the_card_open_and_run_again_closes_it(self):
+        failure = {**ASK7, "reason": "verify-failure", "kind": "failed-check",
+                   "answers": ["fix", "rerun", "accept"]}
+        svc = self.open(Scripted([failure]))
+        svc.poll_tracker()
+        svc.answer_check(P, failure["key"], "fix", failure["version"])
+        self.assertEqual([args[3] for args, _ in self.calls], ["fix"])
+        self.assertEqual(self.keys(svc, "open"), [failure["key"]])
+        self.assertEqual(self.keys(svc, "answered"), [])
+        svc.answer_check(P, failure["key"], "rerun", failure["version"])
+        self.assertEqual([args[3] for args, _ in self.calls], ["fix", "rerun"])
+        self.assertEqual(self.keys(svc, "open"), [])
+        self.assertEqual(self.keys(svc, "answered"), [failure["key"]])
+
     def test_a_sent_answer_leaves_the_count_and_a_note_does_not(self):
         svc = self.open(Scripted([ASK7, ASK8]))
         svc.poll_tracker()
