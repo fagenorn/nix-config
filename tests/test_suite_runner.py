@@ -13,6 +13,7 @@ no assertion depends on how long anything took (D9). The one exception is
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import math
@@ -1312,8 +1313,21 @@ class ForeignOrphanSweepTest(RunnerCase):
             [sys.executable, "-m", "agent_tools.delivery.suite_runner", "daemon.sh"],
             cwd=self.work, env=self.environment(1, 1, {}), stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        self.addCleanup(runner.kill)
-        self.addCleanup(runner.wait)
+
+        def teardown() -> None:
+            # The member waits for `release`: free it first, so a failed assertion above leaves it no runner to hold,
+            # then end the runner inside the allowance and whatever orphan the member published.
+            release.touch()
+            if runner.poll() is None:
+                try:
+                    runner.communicate(timeout=PROCESS_WAIT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    runner.kill()
+                    runner.wait(timeout=PROCESS_WAIT_SECONDS)
+            with contextlib.suppress(OSError, ValueError):
+                subprocess.run(["kill", "-9", str(int(pidfile.read_text()))], capture_output=True, check=False)
+
+        self.addCleanup(teardown)
         deadline = time.monotonic() + PROCESS_WAIT_SECONDS
         while not ready.exists():
             self.assertLess(time.monotonic(), deadline, "the member did not start")
@@ -1322,23 +1336,34 @@ class ForeignOrphanSweepTest(RunnerCase):
         root = subprocess.Popen(["sleep", "3600"], start_new_session=True, stdin=subprocess.DEVNULL)
         self.addCleanup(lambda: subprocess.run(["kill", "-9", str(root.pid)], capture_output=True, check=False))
         threading.Thread(target=root.wait, daemon=True).start()  # the root leaves the table once it ends
-        launched: list[tuple[int, str]] = []
         real_walk = engine_stop._walk
         walks: list[int] = []
+        seen: list[bool] = []
 
         def walk():
+            # At the second walk the member is released and the walk returns the table that shows its orphan under
+            # init, so the sweep of that walk sees it as new. The wait is for the orphan alone, inside the time
+            # `end_tree` itself waits; the runner's output is read after `end_tree` returns, outside the poller.
             walks.append(1)
-            if len(walks) == 2:
-                release.touch()
-                output, _ = runner.communicate(timeout=PROCESS_WAIT_SECONDS)
-                launched.append((runner.returncode, output))
+            if len(walks) != 2:
+                return real_walk()
+            release.touch()
+            stop = time.monotonic() + engine_stop.END_SECONDS
+            while time.monotonic() < stop:
+                table = real_walk()
+                with contextlib.suppress(OSError, ValueError):
+                    if table is not None and table.get(int(pidfile.read_text()), (None,))[0] == 1:
+                        seen.append(True)
+                        return table
+                time.sleep(0.01)
             return real_walk()
 
         with mock.patch.object(engine_stop, "_walk", walk):
             engine_stop.end_tree(root.pid)
-        self.assertEqual([code for code, _ in launched], [0], launched[0][1] if launched else "")
+        self.assertEqual(seen, [True], "the orphan never appeared under init during the second walk")
+        output, _ = runner.communicate(timeout=PROCESS_WAIT_SECONDS)
+        self.assertEqual(runner.returncode, 0, output)
         orphan = int(pidfile.read_text())
-        self.addCleanup(lambda: subprocess.run(["kill", "-9", str(orphan)], capture_output=True, check=False))
         self.assertEqual(engine_stop._owned({orphan}), set())
         self.assertTrue(process_alive(orphan))
 
