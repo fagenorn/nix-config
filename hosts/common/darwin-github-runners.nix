@@ -25,14 +25,35 @@ let
   stateDirOf = e: "/var/lib/github-runners/${hostname}-${e.name}";
   install = lib.getExe' pkgs.coreutils "install";
 
-  # Root-owned and not writable by the runner's account, so a job (which may run pull-request
+  userOf = e: if e.account == null then "_github-runner" else e.account.name;
+  rm = lib.getExe' pkgs.coreutils "rm";
+  mv = lib.getExe' pkgs.coreutils "mv";
+  # Root-built and not writable by the runner's account, so a job (which may run pull-request
   # code) cannot rewrite its host declaration. The declaration sits at the path the agent
-  # tools read under HOME. Residual: the state dir itself belongs to the runner (nix-darwin
-  # chowns it on every start), so a job could still swap the whole `.agents` directory.
+  # tools read under HOME. The state dir belongs to the runner (nix-darwin chowns it on every
+  # start), so root never acts through a path the runner could have redirected: the tree is
+  # built under `declarationStaging`, which only root can write, and moved into place by one
+  # `mv -T` (a rename, which never follows a symlink at its target) after whatever the runner left
+  # at `.agents` (a symlink, a directory of its own) is removed (`rm -rf` follows no symlink). The
+  # `uchg` flag then keeps the runner, which owns the parent, from renaming or deleting the
+  # directory. The state dir is made first with nix-darwin's own mode: an `install -d` on a
+  # descendant would create it as a 0755 parent, and nix-darwin's later `mkdir -m` leaves an
+  # existing directory's mode alone.
+  declarationStaging = "/var/lib/github-runner-host-declarations";
   hostDeclarations = lib.concatMapStrings (e: ''
-    ${install} -d -m 0755 -o root -g wheel ${stateDirOf e}/.agents
-    ${install} -d -m 0755 -o root -g wheel ${stateDirOf e}/.agents/share
-    ${install} -m 0644 -o root -g wheel ${e.hostDeclaration} ${stateDirOf e}/.agents/share/host-declaration.json
+    ${install} -d -m 0755 -o root -g wheel ${declarationStaging}
+    ${rm} -rf ${declarationStaging}/${hostname}-${e.name}
+    ${install} -d -m 0755 -o root -g wheel ${declarationStaging}/${hostname}-${e.name}
+    ${install} -d -m 0755 -o root -g wheel ${declarationStaging}/${hostname}-${e.name}/.agents
+    ${install} -d -m 0755 -o root -g wheel ${declarationStaging}/${hostname}-${e.name}/.agents/share
+    ${install} -m 0644 -o root -g wheel ${e.hostDeclaration} ${declarationStaging}/${hostname}-${e.name}/.agents/share/host-declaration.json
+    ${install} -d -m 0750 -o ${userOf e} -g ${tokenGroupOf e} ${stateDirOf e}
+    if [ -e ${stateDirOf e}/.agents ] || [ -L ${stateDirOf e}/.agents ]; then
+      /usr/bin/chflags -RP nouchg ${stateDirOf e}/.agents
+      ${rm} -rf ${stateDirOf e}/.agents
+    fi
+    ${mv} -T ${declarationStaging}/${hostname}-${e.name}/.agents ${stateDirOf e}/.agents
+    /usr/bin/chflags -h uchg ${stateDirOf e}/.agents
   '') (lib.filter (e: e.hostDeclaration != null) config.githubRunners.repos);
 in
 {
