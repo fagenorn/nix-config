@@ -2,7 +2,7 @@
 
 A release pull request's head is the integration branch itself, so every landing there moves
 the release head and restarts its required checks. The release therefore holds the land lock
-of the integration branch (`forge_land_lock`, ADR-claims-009) from the moment its head is
+of the integration branch (the .NET `forge-claim land`, ADR-claims-009) from the moment its head is
 fixed until it has merged. The caller of the driver acquires the lock, with a wait, before the
 first preview; the driver's preview takes it one-shot when it is free (issue 1376,
 ADR-release-008), and `run` re-checks and releases it, through the two calls here.
@@ -26,7 +26,7 @@ connection failure) once more, after its 20 s first backoff, as `forge-claim` re
 is stale. `call` never raises: a lock that cannot be released must not fail a published release,
 and a child that cannot start or prints a line that is no answer, or an `already_held` or `acquired` that does not
 name `sha` as the lock's, is an `error` verdict. A lock
-left behind is taken over by the staleness rules of `forge_land_lock` (D3 once the release pull
+left behind is taken over by the staleness rules of the .NET land lock (D3 once the release pull
 request is merged or closed, D4 after 45 minutes idle).
 """
 

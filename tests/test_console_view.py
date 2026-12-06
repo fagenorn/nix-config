@@ -11,7 +11,6 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_markers as fm
-from agent_tools.claims import forge_owner_action as foa
 from agent_tools.console import digest
 from agent_tools.console import contract_draft
 from agent_tools.console import approve, card_entries, folder_trust, inbox, register, release_card
@@ -120,6 +119,7 @@ from .test_console_inbox import (
     PROJECT as WAIT_PROJECT, SLUG as WAIT_SLUG, MERGE as WAIT_MERGE, block_of, dated_comment, held_node as held_issue,
     hold_body, human, page as tracker_page, prompt_body, window_body)
 from .test_console_register import plan_doc
+from .test_forge_owner_action import SENTENCES
 
 
 def state(pid, seq, work=0):
@@ -729,7 +729,7 @@ class InboxStatementTest(unittest.TestCase):
             "headline": "Which one?", "more_questions": 0, "answered_at": None})
 
     def test_an_items_headline_is_its_first_question_with_a_count(self):
-        boiler = foa.SENTENCES["decision"]
+        boiler = SENTENCES["decision"]
 
         def q(text):
             return {"question": text, "options": ["a", "b"], "chosen": None,
@@ -756,7 +756,7 @@ class InboxStatementTest(unittest.TestCase):
             self.assertNotIn("question", entry)
 
     def test_the_decision_boilerplate_is_nowhere_in_the_view(self):
-        boiler = foa.SENTENCES["decision"]
+        boiler = SENTENCES["decision"]
         asked = {"question": "Which one?", "options": ["a", "b"], "chosen": None,
                  "recommended": None}
         base = {**item("p", "kd"), "reason": "decision", "question": boiler,

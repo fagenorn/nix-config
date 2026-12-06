@@ -26,7 +26,7 @@ from tests.test_suite_tiers import REPO_ROOT, justfile_text
 TIER = "fast"  # reads the shipped procedure files and the justfile, copies a few small files
 
 VERIFY = "tests.test_engine_verify"
-LAND_RECOVERY = "tests.test_engine_land_recovery"
+LAND_RECOVERY = "tests.test_engine_land_recovery_on_dotnet"
 VERIFY_ROUNDS = "tests.test_engine_verify_rounds"
 
 T_A = "fake_cov.T.test_a"

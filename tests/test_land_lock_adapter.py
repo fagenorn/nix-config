@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from agent_tools.claims import forge_land_lock, land_lock_adapter
+from agent_tools.claims import land_lock_adapter
 
 TIER = "fast"
 
@@ -35,13 +35,20 @@ class LandLockAdapterTest(unittest.TestCase):
         answer = land_lock_adapter.land(argv)
         self.assertEqual(line, answer)
         self.assertEqual([original], [call[0] for call in runner.calls])
-        self.assertEqual({"capture_output": True, "text": True, "check": False}, runner.calls[0][1])
+        self.assertEqual({"capture_output": True, "text": True, "check": False, "timeout": None}, runner.calls[0][1])
+
+    def test_a_caller_that_must_not_hang_bounds_the_child(self):
+        runner = RecordedRunner(json.dumps({"verdict": "posted"}) + "\n")
+        self.addCleanup(setattr, land_lock_adapter, "subprocess", land_lock_adapter.subprocess)
+        land_lock_adapter.subprocess = runner
+        land_lock_adapter.land(["forge-claim", "owner-action", "post"], timeout=120)
+        self.assertEqual(120, runner.calls[0][1]["timeout"])
 
     def test_the_row_is_the_forge_claim_row_of_the_command_table(self):
         table = (REPO_ROOT / "lib/agent-tools.nix").read_text(encoding="utf-8")
         row = re.search(rf'^\s*"{re.escape(land_lock_adapter.NAME)}" = "([^"]+)";', table, re.M)
         self.assertEqual("forge-claim", land_lock_adapter.NAME)
-        self.assertEqual("claims.forge_claim", land_lock_adapter.ROW)
+        self.assertEqual("dotnet", land_lock_adapter.ROW)
         self.assertIsNotNone(row)
         self.assertEqual(row.group(1), land_lock_adapter.ROW)
 
@@ -55,19 +62,6 @@ class LandLockAdapterTest(unittest.TestCase):
         self.assertEqual(r"freed-(\d+)-(\d+)", land_lock_adapter.FREED_PATTERN)
         self.assertEqual(390, land_lock_adapter.QUEUE_LIVE)
         self.assertEqual(60, land_lock_adapter.QUEUE_SKEW)
-
-    def test_the_land_lock_takes_its_formats_from_the_adapter(self):
-        lock = forge_land_lock
-        self.assertEqual(3 * lock.POLL + 30, land_lock_adapter.QUEUE_LIVE)
-        self.assertEqual(land_lock_adapter.QUEUE_LIVE, lock.QUEUE_LIVE)
-        self.assertEqual(land_lock_adapter.QUEUE_SKEW, lock.QUEUE_SKEW)
-        self.assertEqual(land_lock_adapter.LOCK_PREFIX, lock.LOCK_PREFIX)
-        self.assertEqual(land_lock_adapter.BEAT_PREFIX, lock.BEAT_PREFIX)
-        self.assertEqual(land_lock_adapter.WAIT_PREFIX, lock.WAIT_PREFIX)
-        self.assertEqual(land_lock_adapter.RETURN_PREFIX, lock.RETURN_PREFIX)
-        self.assertEqual(land_lock_adapter.LEASE_PREFIX, lock.LEASE_PREFIX)
-        self.assertEqual(land_lock_adapter.WAITER_PATTERN, lock.WAITER.pattern)
-        self.assertEqual(land_lock_adapter.FREED_PATTERN, lock.FREED.pattern)
 
 
 if __name__ == "__main__":

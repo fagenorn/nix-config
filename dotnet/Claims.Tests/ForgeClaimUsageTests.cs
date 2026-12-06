@@ -7,7 +7,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>AcquireTest's usage test of tests/test_forge_claim.py, and the help and usage cases of the recorded parity corpus
+/// <summary>AcquireTest's usage test of the removed Python test_forge_claim, and the help and usage cases of the recorded parity corpus
 /// (tests/fixtures/claims-parity/forge-claim.json) as the Python printed them: the expected texts are the Python's.</summary>
 public sealed class ForgeClaimUsageTests
 {

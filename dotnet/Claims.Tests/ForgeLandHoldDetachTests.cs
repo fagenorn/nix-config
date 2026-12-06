@@ -9,7 +9,7 @@ using static AgentTools.Claims.Tests.ForgeLandWorld;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>forge-claim <c>land hold --detach</c> (D13): one beat, then one background <c>hold</c> beater. Ports the detach tests of
-/// tests/test_forge_land_lease.py, and the uncaught <c>OSError</c> of <c>spawn_beater</c> in <c>_detach</c>.</summary>
+/// the removed Python test_forge_land_lease, and the uncaught <c>OSError</c> of <c>spawn_beater</c> in <c>_detach</c>.</summary>
 public sealed class ForgeLandHoldDetachTests
 {
     private const string Leases = "refs/agent-locks/land-lease/main/";

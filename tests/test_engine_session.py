@@ -31,7 +31,7 @@ from agent_tools.delivery.engine_session import (
     launch_argv, read_answer, read_result, read_role, render_prompt,
 )
 from tests.engine_fixture import narrowed_subprocess
-from tests.test_engine_deliver import EngineProject, shape
+from tests.test_engine_deliver_on_dotnet import EngineProject, shape
 
 TIER = "integration"
 

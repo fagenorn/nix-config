@@ -12,7 +12,7 @@ another outline or stopped built again, the slices summed with the commit that h
 `outline-slice` and `outline-built`; the session id of a launch and the resume of a cut session are
 `tests/test_engine_session.py`'s and `tests/test_engine_resume.py`'s, and a sequential call that admits no item after a
 child that stops is `tests/test_engine_fanout.py`'s. The whole delivery of the outline route is the one of
-`tests/test_engine_default_entry.py`."""
+`tests/test_engine_default_entry_on_dotnet.py`."""
 
 from __future__ import annotations
 

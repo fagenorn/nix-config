@@ -560,7 +560,7 @@ class CommittedSplitTest(unittest.TestCase):
     def test_a_real_engine_listing_recorded_over_the_split_bound_runs_as_parts_that_hold_each_class_once(self):
         environment = {**os.environ, "PYTHONPATH": os.pathsep.join(
             [PYTHON_PATH, *([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])])}
-        for member in ("tests/test_engine_stubbed_run.py", "tests/test_engine_land_recovery.py"):
+        for member in ("tests/test_engine_stubbed_run_on_dotnet.py", "tests/test_engine_land_recovery_on_dotnet.py"):
             with self.subTest(member=member):
                 listing = suite_runner.test_classes(member, environment, REPO_ROOT)
                 timings = {member: 3 * suite_runner.SPLIT_SECONDS}
