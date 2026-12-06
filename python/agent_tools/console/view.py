@@ -738,24 +738,24 @@ to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDIN
 `NOW_DECISION_TEXT`; a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; with a run
 that reads `moving` (`SprintEngine.moving_issues`, #2303), the moving sentence (`deliveries.moving_sentence`, "Building 3 issues:
 \u201cA\u201d, \u201cB\u201d and 1 more") in place of every sentence above it that is not a stop, a draft or the brief's, and of every
-one below it; a stated pause (`sprints.stated_hold`, #1380), `NOW_PAUSED_TEXT` with its reason; a stated wait whose time is ahead
+one below it, followed by `; ` and the refusal when the merge was refused; else a shown merge refusal (`sprints.merge_refused`),
+`NOW_REFUSED_TEXT` with its reason, below the quota and above every stated hold (#2303; `NOW_QUIET_TEXT` prefixes it when the ball is `nobody`); a stated pause (`sprints.stated_hold`, #1380), `NOW_PAUSED_TEXT` with its reason; a stated wait whose time is ahead
 (or with no clock), `NOW_WAIT_TEXT`, with `now_until` its time and `now_reason` its reason (null for a wait stated without one, and
 under the moving sentence; `stated_until` is the time of that wait whatever sentence shows, which `inbox.next_expected` reads); an unread message the console delivered
-(`sprints.unread`, `delivered_at` set, #1379), `NOW_UNREAD_TEXT`; with no merge refusal shown, a wait signal that alone moves
+(`sprints.unread`, `delivered_at` set, #1379), `NOW_UNREAD_TEXT`; a wait signal that alone moves
 the sprint (`sprint_wait`), the first of `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` and `NOW_LOCK_TEXT` whose
 signal is inside the window (`NOW_LOCK_POSITION_TEXT`, the place in the queue, in place of `NOW_LOCK_TEXT` when the sprint's
 smallest `ProjectMovement.positions` is known), where an open engine wait of CI or the lock counts as fresh in the same place
 with the same words, then a usage limit and a free session slot on this host in the words of the run line
-(`engine_runs.wait_text`), a usage limit with `now_until` the earliest end time its runs' lines show (`SprintEngine.later_until`); no report, `NOW_STARTING_TEXT`; else a shown merge refusal (`sprints.merge_refused`),
-`NOW_REFUSED_TEXT` with its reason; else the work sentence (`deliveries.work_sentence`, see the report rules above); prefixed by `NOW_QUIET_TEXT` when the
+(`engine_runs.wait_text`), a usage limit with `now_until` the earliest end time its runs' lines show (`SprintEngine.later_until`); no report, `NOW_STARTING_TEXT`; else the work sentence (`deliveries.work_sentence`, see the report rules above); prefixed by `NOW_QUIET_TEXT` when the
 ball is `nobody`. With work queued, no run moving and the sprint quiet (#2303, `sprint_quiet_for`), `NOW_IDLE_TEXT` writes an open question, a waiting item and the quiet work sentence (the card-wait rules keep `owner`). The sentence is never the status line but for a merge refusal, and never shortened (the page holds it to two lines).
 `turn`, `turn_text`, `turn_until` and `faults_text` (#1806) are null for an ended sprint. `turn` is whose turn it is, decided
 by the rule that wrote `now_text` (`sprint_reading` returns the rule beside the sentence; `turns.sprint_turn` maps it, so the label
 and the sentence never disagree): `owner` ("waits on you") for an owner rule, `paused` for the manager's quota (its sentence or
 move note, or the moving sentence in their place; `turn_until` is the quota's end), a stated pause (no time) or a stated wait still
 ahead (`turn_until` is its time) when no run moves, and the usage-limit sentence (`turn_until` is its end, `SprintEngine.later_until`),
-`lead` ("waits on the lead") for a shown merge refusal (`sprints.merge_refused`; a refusal under a quota reads paused, a refusal
-beside a usage limit reads lead, as the sentence does), else `moving`; a moving run keeps a stated wait, a stated pause and a usage limit from labelling it. `turn_text` is "waits on you", "waits on the lead", "moving on its own" ("may be stuck" when the ball is `nobody`),
+`lead` ("waits on the lead") for a shown merge refusal (`sprints.merge_refused`; ranked above a stated pause, a stated wait and a usage limit, below the manager's quota,
+which a refusal does not change: it reads paused until its end), else `moving`; a moving run keeps a stated wait, a stated pause and a usage limit from labelling it. `turn_text` is "waits on you", "waits on the lead", "moving on its own" ("may be stuck" when the ball is `nobody`),
 "paused" or, with a `turn_until`, "paused until". A host-slot wait, CI, the land lock and an idle sprint are all moving.
 `turns` (#1806) is null with no running sprint; else over the running sprints of every project entry, quiet groups included,
 `text` is the count line (`turns.count_line`: the sprints by turn in rank order, an empty turn left out, "1 waits on you",
@@ -1865,6 +1865,12 @@ def shows_moving(state: SprintState) -> bool:
     return state.stop_at is None and state.brief is not None and state.brief.decision == APPROVED
 
 
+def with_refusal(state: SprintState, moving: str | None) -> str | None:
+    """The moving sentence followed by `; ` and the merge refusal the sprint shows (#2303), the sentence itself with none."""
+    reason = merge_refused(state)
+    return moving if moving is None or reason is None else f"{moving}; {NOW_REFUSED_TEXT.format(reason=reason)}"
+
+
 def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[str], waiting: int,
                    stages: Sequence[tuple[int, str, str]], ball: str | None,
                    wait: str | None = None, failed_start: bool = False,
@@ -1884,7 +1890,7 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     brief, report = state.brief, state.report
     if state.stop_at is not None:
         return RULE_STOPPING, NOW_STOPPING_TEXT
-    moving = moving if shows_moving(state) else None
+    moving = with_refusal(state, moving if shows_moving(state) else None)
     if deaf:
         return RULE_OWNER, moving or NOW_DEAF_TEXT
     if prompted:
@@ -1913,22 +1919,22 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
         return RULE_OWNER, moving or NOW_NO_PROGRESS_TEXT
     if quota is not None:
         return RULE_QUOTA, moving or NOW_QUOTA_TEXT
+    reason = merge_refused(state)
     if moving is not None:
-        return RULE_OTHER, moving
+        return (RULE_OTHER if reason is None else RULE_REFUSED), moving
+    if reason is not None:
+        phrase = NOW_REFUSED_TEXT.format(reason=reason)
+        return RULE_REFUSED, NOW_QUIET_TEXT.format(phrase=phrase) if ball == BALL_NOBODY else phrase
     if hold is not None:
         if hold[0] == PAUSED:
             return RULE_PAUSED, NOW_PAUSED_TEXT.format(reason=hold[1])
         return RULE_WAIT_UNTIL, NOW_WAIT_TEXT
     if any(m.delivered_at is not None and m.kind != MESSAGE_STEPS for m in unread(state)):
         return RULE_OTHER, NOW_UNREAD_TEXT
-    reason = merge_refused(state)
-    if wait is not None and reason is None:
+    if wait is not None:
         return RULE_OTHER, wait
     if report is None:
         return RULE_OTHER, NOW_STARTING_TEXT
-    if reason is not None:
-        phrase = NOW_REFUSED_TEXT.format(reason=reason)
-        return RULE_REFUSED, NOW_QUIET_TEXT.format(phrase=phrase) if ball == BALL_NOBODY else phrase
     if work is not None and ball == BALL_NOBODY:
         if idle:
             return RULE_OTHER, NOW_IDLE_TEXT
@@ -2156,7 +2162,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
             and sprint_quiet_for(state, now_ms, listed, waits) is not None)
     building = (work_words.moving_sentence(engine.moving_issues, titles, sprint_title(state))
                 if engine.moving_issues else None)
-    rule, now_text = ((RULE_QUOTA, building if building and shows_moving(state) else move.text)
+    rule, now_text = ((RULE_QUOTA, with_refusal(state, building) if building and shows_moving(state) else move.text)
                       if move is not None else sprint_reading(
         state, quota, listed, waiting, stages, ball, sprint_wait(state, now_ms, listed, waits),
         failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building, idle=idle))

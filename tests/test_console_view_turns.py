@@ -82,6 +82,31 @@ class SprintTurnTest(unittest.TestCase):
                 self.assertTrue(got["now_text"].startswith("Building 1 issue"), got["now_text"])
                 self.assertEqual((got["now_until"], got["now_reason"]), (None, None))
 
+    def test_a_refused_merge_waits_on_the_lead_over_a_stated_pause_and_beside_moving_work(self):
+        refusal = "merge refused: the checks failed on the pull request"
+        run = engine_state("sprint-moving.jsonl", LIVE)
+        limit = engine_state("sprint-usage-limit.jsonl", LIVE, issue=5)
+
+        def stated(**changes):
+            return dataclasses.replace(REFUSED, report=dataclasses.replace(REFUSED.report, **changes))
+        lead = ("lead", "waits on the lead", None)
+        cases = (
+            ("a stated pause", shown(stated(paused="the lead paused it")), lead, refusal),
+            ("a stated wait", shown(stated(wait_until=iso(R + 120 * MIN))), lead, refusal),
+            ("a moving run", shown(REFUSED, engine_runs=[run]), lead, "Building 1 issue; " + refusal),
+            ("a moving run and a stated wait", shown(stated(wait_until=iso(R + 120 * MIN)), engine_runs=[run]), lead,
+             "Building 1 issue; " + refusal),
+            ("a manager out of quota", shown(REFUSED, capacity=out()), ("paused", "paused until", U), None),
+            ("a manager out of quota and a moving run", shown(REFUSED, capacity=out(), engine_runs=[run]),
+             ("paused", "paused until", U), "Building 1 issue; " + refusal),
+            ("a usage limit", shown(REFUSED, engine_runs=[limit]), lead, refusal),
+        )
+        for label, got, expected, sentence in cases:
+            with self.subTest(label):
+                self.assertEqual(reading(got), expected)
+                if sentence is not None:
+                    self.assertEqual(got["now_text"], sentence)
+
     def test_the_turn_and_the_faults_line_of_an_ended_sprint_are_null(self):
         ended = dataclasses.replace(BASE, stopped_at=iso(R + MIN))
         got = shown(ended)
