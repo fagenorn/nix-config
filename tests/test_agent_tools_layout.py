@@ -50,7 +50,9 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.verification.suite_record",  # suite_time
         "agent_tools.verification.verify_checks",  # live_fault_check
         "agent_tools.verification.verify_answer",  # answer, inbox, service
-        "agent_tools.verification.verify_owner",  # view
+        "agent_tools.verification.verify_card",  # inbox
+        "agent_tools.verification.verify_issues",  # inbox
+        "agent_tools.verification.verify_owner",  # view, inbox
         "agent_tools.verification.verify_wait",  # inbox
         "agent_tools.hosts.host_alerts",  # console
         "agent_tools.hosts.host_alerts_panel",  # console, service

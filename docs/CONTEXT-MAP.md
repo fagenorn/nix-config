@@ -60,6 +60,7 @@
 | Fleet registry | Project contract |
 | Folder trust | Console |
 | Fail proof | Delivery |
+| Failure card | Verification |
 | Fix change | Delivery |
 | Goal | Console |
 | Grader | Delivery |

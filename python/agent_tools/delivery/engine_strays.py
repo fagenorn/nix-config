@@ -50,11 +50,11 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
 from agent_tools.delivery import engine_ledger, engine_stop
+from agent_tools.delivery.engine_ledger import now as _now
 
 LSOF_SECONDS = 20
 LSOF_CHUNK = 200
@@ -384,10 +384,6 @@ def _found(listed: list[str], read: dict[int, str]) -> dict[int, dict]:
         for stray in strays_of:
             found.setdefault(stray["pid"], stray)
     return found
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _lock(run_dir: Path) -> int | None:
