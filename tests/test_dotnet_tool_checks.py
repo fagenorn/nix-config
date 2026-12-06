@@ -69,13 +69,15 @@ def stub(path: Path, script: str) -> None:
 
 class LocalRunner(unittest.TestCase):
     def run_recipe(self, recipe, arguments, *, requisites=None, env=None, store_status=0, runner_status=0, members=(),
-                   dotnet_build_status=0):
+                   dotnet_build_status=0, platform_build_status=0):
         """Run `recipe` through just in a scratch directory whose name has a space; return the completed
-        process and what the stubbed runner saw (`tools`, `dotnet`, `argv`), or None when it never ran.
+        process and what the stubbed runner saw (`tools`, `dotnet`, `member_env`, `argv`, `slot`: which
+        verify-slot ran it), or None when it never ran.
         `requisites` creates `./result` and is what the stubbed `nix-store` lists for it, before it exits
         with `store_status`; the stubbed runner exits with `runner_status`; `members` are files created
         in the directory; a `nix` call naming agent-tools-dotnet exits with `dotnet_build_status` when
-        it is non-zero, after an error line on stderr."""
+        it is non-zero, after an error line on stderr. The platform package contains the .NET package
+        (lib/agent-tools.nix), so a `nix` call building it also fails then, and with `platform_build_status`."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / "a checkout"
             work.mkdir()
@@ -86,15 +88,22 @@ class LocalRunner(unittest.TestCase):
             (work / "out" / "bin").mkdir(parents=True)
             stub(work / "bin" / "nix",
                  f'case "$*" in *agent-tools-dotnet*) if [ {dotnet_build_status} -ne 0 ]; then '
-                 f'echo "error: cannot build agent-tools-dotnet" >&2; exit {dotnet_build_status}; fi;; esac\n'
+                 f'echo "error: cannot build agent-tools-dotnet" >&2; exit {dotnet_build_status}; fi;;\n'
+                 f'*"#agent-platform") if [ {platform_build_status or dotnet_build_status} -ne 0 ]; then '
+                 f'echo "error: cannot build agent-platform" >&2; exit 1; fi;; esac\n'
                  f"echo {work}/out\n")
-            stub(work / "out" / "bin" / "verify-slot", 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n')
+            stub(work / "out" / "bin" / "verify-slot",
+                 f'echo platform > "{work}/slot"\nwhile [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n')
             stub(work / "bin" / "nix-store", f'cat "{work}/requisites.txt"\nexit {store_status}\n')
             # The saved build is looked up in the justfile's own directory, so the recipe runs from a copy there.
             shutil.copy(JUSTFILE, work / "justfile")
             seen = work / "seen"
+            # `-m agent_tools.delivery.verify_slot` is the source tree's slot: it runs what follows `--`.
             stub(work / "bin" / "python3",
-                 f'printf "tools=%s\\ndotnet=%s\\nargv=%s\\n" "$AGENT_PLATFORM_TOOLS" "${{AGENT_TOOLS_DOTNET-{UNSET}}}" "$*" > "{seen}"\n'
+                 f'if [ "$2" = agent_tools.delivery.verify_slot ]; then echo source > "{work}/slot"; '
+                 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"; fi\n'
+                 f'printf "tools=%s\\ndotnet=%s\\nmember_env=%s\\nargv=%s\\n" "$AGENT_PLATFORM_TOOLS" '
+                 f'"${{AGENT_TOOLS_DOTNET-{UNSET}}}" "${{SUITE_RUNNER_MEMBER_ENV-{UNSET}}}" "$*" > "{seen}"\n'
                  f'exit {runner_status}\n')
             if requisites is not None:
                 (work / "result").write_text("", encoding="utf-8")
@@ -104,6 +113,8 @@ class LocalRunner(unittest.TestCase):
                 cwd=work, capture_output=True, text=True, timeout=120, check=False,
                 env={"PATH": f"{work}/bin:{Path(JUST).parent}:/usr/bin:/bin", "HOME": str(work), **(env or {})})
             ran = dict(line.split("=", 1) for line in seen.read_text().splitlines()) if seen.exists() else None
+            if ran is not None:
+                ran["slot"] = (work / "slot").read_text().strip() if (work / "slot").exists() else "none"
             return done, ran
 
     def test_each_runner_recipe_sets_the_tool_from_the_saved_build(self):
@@ -142,41 +153,38 @@ class LocalRunner(unittest.TestCase):
                     self.assertIn("expected exactly one agent-tools-dotnet path", done.stderr)
                     self.assertIsNone(ran)
 
-    def test_test_files_builds_the_tool_for_a_named_on_dotnet_member(self):
+    def test_test_files_hands_the_runner_the_on_dotnet_build_for_those_members_only(self):
+        # The runner, not the recipe, picks the members (a `--changed-since` case included) and scopes the variable.
         done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py::T.test_x", "tests/test_plain.py"])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertTrue(ran["dotnet"].endswith("/out/bin/agent-tools"), ran)
+        self.assertEqual(ran["dotnet"], UNSET)
+        self.assertRegex(ran["member_env"], r"^tests/test_\*_on_dotnet\.py=AGENT_TOOLS_DOTNET='.*' --justfile '.*' "
+                                            r"agent-tools-dotnet-build$")
         self.assertTrue(ran["argv"].endswith("tests/test_a_on_dotnet.py::T.test_x tests/test_plain.py"), ran)
+        self.assertEqual(ran["slot"], "platform")
 
-    def test_test_files_skips_named_on_dotnet_members_when_the_build_fails(self):
+    def test_test_files_with_a_failed_dotnet_build_still_runs_the_other_members(self):
+        # The platform package contains the .NET package, so the failed build also leaves no platform verify-slot.
         done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py", "tests/test_plain.py"],
                                     dotnet_build_status=1)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("test-files: skipped tests/test_a_on_dotnet.py: the .NET build (agent-tools-dotnet-build) failed",
-                      done.stderr)
-        self.assertEqual(ran["argv"], "-m agent_tools.delivery.suite_runner tests/test_plain.py")
+        self.assertIn("test-files: the .NET build failed, so the platform package did not build", done.stderr)
+        self.assertEqual(ran["slot"], "source")
+        self.assertEqual(ran["argv"], "-m agent_tools.delivery.suite_runner tests/test_a_on_dotnet.py tests/test_plain.py")
         self.assertEqual(ran["dotnet"], UNSET)
+        self.assertTrue(ran["member_env"].endswith("AGENT_TOOLS_DOTNET=false"), ran)
 
-    def test_test_files_with_only_skipped_members_runs_nothing_and_passes(self):
-        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py"], dotnet_build_status=1)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("test-files: nothing left to run", done.stdout)
+    def test_test_files_stops_when_the_platform_does_not_build_for_another_reason(self):
+        done, ran = self.run_recipe("test-files", ["tests/test_plain.py"], platform_build_status=1)
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIsNone(ran)
 
-    def test_test_files_keeps_a_given_tool_for_an_on_dotnet_member(self):
-        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py"],
-                                    env={"AGENT_TOOLS_DOTNET": "/given/agent-tools"}, dotnet_build_status=1)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(ran["dotnet"], "/given/agent-tools")
-        # just echoes the recipe text, which holds the word `skipped`: look for the printed line.
-        self.assertNotIn("test-files: skipped tests/test_a_on_dotnet.py", done.stderr)
-
-    def test_test_files_prefers_the_saved_build_for_an_on_dotnet_member(self):
-        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py"], requisites=[SAVED_PACKAGE],
-                                    dotnet_build_status=1)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(ran["dotnet"], SAVED_EXECUTABLE)
-        self.assertNotIn("test-files: skipped tests/test_a_on_dotnet.py", done.stderr)
+    def test_test_files_keeps_a_given_tool_and_the_saved_build_for_every_member(self):
+        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py", "tests/test_plain.py"],
+                                    env={"AGENT_TOOLS_DOTNET": "/given/agent-tools"})
+        self.assertEqual((done.returncode, ran["dotnet"]), (0, "/given/agent-tools"))
+        done, ran = self.run_recipe("test-files", ["tests/test_a_on_dotnet.py"], requisites=[SAVED_PACKAGE])
+        self.assertEqual((done.returncode, ran["dotnet"]), (0, SAVED_EXECUTABLE))
 
     def test_the_build_recipe_prints_the_executable_of_the_built_package(self):
         done, _ = self.run_recipe(BUILD_RECIPE, [])

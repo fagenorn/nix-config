@@ -102,12 +102,12 @@ included) that `fnmatch.fnmatch` matches against GLOB, and to no other member. T
 into GLOB and the rest, the rest on its first `=` into NAME and CMD; a value with no `=`, an empty GLOB, an empty
 CMD or a NAME that is not an identifier is a usage error (exit 2), and so is the same NAME in two values. After the
 `--env-from` preparation and before the `--env-after-build` lookups, only when some selected member matches, CMD runs
-once from the root; a NAME already in the environment is kept, its CMD does not run and the members inherit it. CMD
-exiting 0 with non-blank stdout gives NAME that output, trimmed. CMD exiting non-zero, or 0 with blank stdout, removes
-every matching member from the run and says on stderr, `<members>` being space-separated in selection order:
-`test-touched: skipped <n>: <NAME> is unavailable (<CMD> exited <code>): <members>` or
-`test-touched: skipped <n>: <NAME> is unavailable (<CMD> printed nothing): <members>`, <CMD> as given on the command
-line. A skip adds no result code, never hides another run's failure, and the `running <n>` line lists only the
+once from the root; a NAME already in the environment with a non-empty value is kept, its CMD does not run and the
+members inherit it (an empty value counts as none). CMD exiting 0 with non-blank stdout gives NAME that output,
+trimmed. CMD exiting non-zero, printing blank stdout or failing to start (a missing or non-executable program)
+removes every matching member from the run and says on stderr, `<members>` being space-separated in selection order:
+`test-touched: skipped <n>: <NAME> is unavailable (<CMD> exited <code>): <members>`, `... (<CMD> printed nothing)...`
+or `... (<CMD> could not start: <error>)...`, <CMD> as given on the command line. A skip adds no result code, never hides another run's failure, and the `running <n>` line lists only the
 members that run. A member's own variables are the `--env-after-build` ones plus the values of every `--member-env`
 entry it matches, then its `--env-from` ones; members of equal variables share one launch, in order of their first
 member, and a launch with none has no extra environment. When every selected member is skipped and no .NET target
@@ -977,13 +977,18 @@ def main(argv: Sequence[str] | None = None, *,
     skipped: set[str] = set()
     for index, (glob, name, command) in enumerate(member_envs):
         matching = [m for m in selected if m not in skipped and fnmatch.fnmatch(m, glob)]
-        if not matching or name in os.environ:
+        if not matching or os.environ.get(name):  # an empty value is no value: the dispatcher rejects it
             continue
-        code, output = capture_output(shlex.split(command), root)
+        try:
+            code, output = capture_output(shlex.split(command), root)
+        except OSError as error:  # a missing or non-executable program: skip, never abort the other members
+            code, output, launch_error = 1, "", f"could not start: {error}"
+        else:
+            launch_error = ""
         if code == 0 and output.strip():
             member_values[index] = output.strip()
             continue
-        reason = f"exited {code}" if code else "printed nothing"
+        reason = launch_error or (f"exited {code}" if code else "printed nothing")
         _say(sys.stderr, f"test-touched: skipped {len(matching)}: {name} is unavailable "
                          f"({command} {reason}): {' '.join(matching)}")
         skipped.update(matching)

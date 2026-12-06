@@ -133,7 +133,7 @@ class TestFilesRecipe(unittest.TestCase):
 
     def test_the_comment_above_the_files_environment_fits_the_comment_line_limit(self):
         lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
-        at = next(n for n, line in enumerate(lines) if line.startswith("dotnet_files_env :="))
+        at = next(n for n, line in enumerate(lines) if line.startswith("dotnet_member_env :="))
         comment = []
         for line in reversed(lines[:at]):
             if not line.startswith("#"):

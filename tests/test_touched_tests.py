@@ -794,6 +794,28 @@ class MemberEnvTest(FixtureRepoCase):
         self.assertEqual(self.runs(), [([*RUNNER, "tests/test_alpha.py", "tests/test_beta.py"], None)])
         self.assertNotIn("skipped", err)
 
+    def test_an_empty_variable_counts_as_none_and_is_made(self):
+        with mock.patch.dict(os.environ, {"TOOL": ""}):
+            code, _, _ = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                       capture=self.making(0, "/built/tool\n"))
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls].count(["just", "tool"]), 1)
+        self.assertEqual(self.runs(), [([*RUNNER, "tests/test_alpha.py"], {"TOOL": "/built/tool"}),
+                                       ([*RUNNER, "tests/test_beta.py"], None)])
+
+    def test_a_command_that_cannot_start_skips_its_members_and_the_rest_run(self):
+        def capture(argv, cwd):
+            self.calls.append((argv, cwd))
+            self.environments.append(None)
+            if argv == ["just", "tool"]:
+                raise FileNotFoundError(2, "No such file or directory", "just")
+            return 0, ""
+        code, _, err = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY, capture=capture)
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.runs()], [[*RUNNER, "tests/test_beta.py"]])
+        self.assertIn("test-touched: skipped 1: TOOL is unavailable (just tool could not start: ", err)
+        self.assertIn("tests/test_alpha.py\n", err)
+
     def test_no_matching_member_runs_no_command(self):
         self.run_main("--base", "HEAD~1", "--source-root", "python",
                       "--member-env", "tests/test_b*.py=TOOL=just tool", capture=self.making(0, "/built/tool\n"))
