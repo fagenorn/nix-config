@@ -3,10 +3,10 @@
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
   "inputs": ["holder", "issue", "repo", "repo_root"],
   "stops": {
-    "land": {"need": "owner-decision", "reenter": "renew"},
-    "claim-lost": {"need": "owner-decision", "reenter": "renew"},
+    "land": {"need": "owner-decision", "reenter": "renew", "answerable": false},
+    "claim-lost": {"need": "owner-decision", "reenter": "renew", "answerable": false},
     "claim": {"need": "retry", "reenter": "renew"},
-    "head-moved": {"need": "owner-decision", "reenter": "renew"},
+    "head-moved": {"need": "owner-decision", "reenter": "renew", "answerable": false},
     "checks": {"need": "owner-decision", "reenter": "renew"},
     "checks-fix": {"need": "owner-decision", "reenter": "renew"},
     "checks-fix-review": {"need": "owner-decision", "reenter": "renew"},
@@ -16,8 +16,8 @@
     "sync-review": {"need": "owner-decision", "reenter": "renew"},
     "sync-fix": {"need": "owner-decision", "reenter": "renew"},
     "land-contended": {"need": "retry", "reenter": "renew"},
-    "merge": {"need": "owner-decision", "reenter": "renew"},
-    "unreleased-lock": {"need": "owner-decision", "reenter": "renew"},
+    "merge": {"need": "owner-decision", "reenter": "renew", "answerable": false},
+    "unreleased-lock": {"need": "owner-decision", "reenter": "renew", "answerable": false},
     "awaiting-look": {"need": "owner-look", "reenter": "renew"}, "main-red": {"need": "retry", "reenter": "renew"}
   },
   "steps": [

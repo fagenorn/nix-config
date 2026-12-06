@@ -20,16 +20,10 @@ from unittest import mock
 
 from agent_tools.delivery.verification_command import Member, members
 from agent_tools.system.siblings import sibling_argv
+from tests.git_isolation import git_env
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REAL_JUST = shutil.which("just")
-
-
-def git_env() -> dict[str, str]:
-    """The environment with every `GIT_*` variable removed, so no variable the caller
-    exported (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, ...) selects the repository a
-    `git -C <dir>` command acts on."""
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
 def child_env(**extra: str) -> dict[str, str]:
@@ -668,7 +662,16 @@ DOTNET_CHECK_DEMO = "\n".join([
     'commands="$(HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 '
     '"$AGENT_TOOLS_DOTNET" commands)"',
     "printf '%s\\n' \"$commands\"",
-    "printf '%s\\n' \"$commands\" | grep -qx forge-issue",
+    "# Every command the command table maps to .NET is read from the table, never listed here.",
+    "rows=\"$(nix eval --raw '.#packages.x86_64-linux.agent-platform.dotnetCommands' "
+    "--apply 'rows: builtins.concatStringsSep \"\\n\" rows')\"",
+    'test -n "$rows"',
+    "missing=0",
+    "for row in $rows; do",
+    "  printf '%s\\n' \"$commands\" | grep -qx \"$row\" || "
+    "{ echo \"the executable does not list the .NET command $row\" >&2; missing=1; }",
+    "done",
+    'test "$missing" = 0',
 ])
 DOTNET_PARITY_REPLAY = "\n".join([
     "exe=\"$(nix build --no-link --print-out-paths "
@@ -730,7 +733,7 @@ CI_STEP_CLASSES = {
     ("ci.yaml", DOTNET_CHECK, DOTNET_CHECK_BUILD):
         ("not-lint", "builds the .NET package and exports its executable as AGENT_TOOLS_DOTNET"),
     ("ci.yaml", DOTNET_CHECK, DOTNET_CHECK_DEMO):
-        ("not-lint", "prints the built executable's commands and requires forge-issue"),
+        ("not-lint", "prints the built executable's commands and requires every command the command table maps to .NET"),
     ("ci.yaml", DOTNET_CHECK,
      "WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs "
      "--command just agent-workflow-tests-on-dotnet"):

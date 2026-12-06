@@ -29,7 +29,8 @@ step reported is model text, which never rides this command's line.
 2. The paths changed between the merge base of the integration branch (`origin/<name>` when the
    remote-tracking ref exists, else the local branch) and `--head` are listed without rename
    detection and split by the `paths` globs, matched as the resolver matches every contract glob.
-   A deleted path is never a test to run.
+   A deleted path is never a test to run, and neither is a path git's exact rename detection (similarity 100)
+   finds renamed with no content change; a renamed file whose content also changed is one (issue 2340).
    A `--branch` call whose change holds a changed test first syncs the branch: with an `origin` remote it fetches the
    integration branch into `refs/remotes/origin/<name>`, and when the integration tip is not an ancestor of the branch
    tip it runs `git merge --no-ff --commit -m 'Merge <ref> into <branch>' <tip>` in the worktree the branch is checked out in, after
@@ -58,6 +59,8 @@ step reported is model text, which never rides this command's line.
    each test's `seconds` and whether it passes with the change. The non-test part is then removed with git alone:
    `git checkout <base> -- <path>` for a path the base had, `git rm` for a path the change added.
    Run two is the same command on a second, clean checkout of the head, so nothing run one built or edited reaches it.
+   Each run may take `FILE_SECONDS` per test path, at least `FLOOR_SECONDS`, and a set that needs more than
+   `RUN_SECONDS` is an `error` naming its count before any sync or checkout (issue 2340).
 5. A run whose results cannot be read as the common form (no file, no tests, a malformed entry, a duplicate name),
    whatever its exit status, a run that reports no tests but exits otherwise than 0, or whose run without the change
    does (the error names the test paths the run was given), a test that does not pass with the change, and a test of
@@ -105,7 +108,9 @@ from agent_tools.delivery import issue_branch, never_rise, stacked_branch, stdin
 from agent_tools.project_contract import resolve_project
 from agent_tools.verification import suite_record
 
-RUN_SECONDS = 1500
+RUN_SECONDS = 1500  # the ceiling of one run, however many test paths it is given
+FILE_SECONDS = 15
+FLOOR_SECONDS = 300
 GIT_SECONDS = 120
 KEPT_ENV = ("PATH", "HOME", "LANG", "TMPDIR")
 MAX_FORM_BYTES = 4 * 1024 * 1024
@@ -127,14 +132,28 @@ class NoTestsSelected(ProofError):
     """A run that exited 0 and reported an empty list of tests: it selected no test case of the paths it was given."""
 
 
+def run_limit(count: int) -> int:
+    """The seconds one run of `count` test paths may take: FILE_SECONDS each, never under FLOOR_SECONDS. A set that
+    needs more than RUN_SECONDS is a ProofError naming its count."""
+    needed = count * FILE_SECONDS
+    if needed > RUN_SECONDS:
+        raise ProofError(f"{count} test files to prove need {needed} s at {FILE_SECONDS} s each, over the "
+                         f"{RUN_SECONDS} s ceiling (at most {RUN_SECONDS // FILE_SECONDS} files): split the change")
+    return max(FLOOR_SECONDS, needed)
+
+
 def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    """Run git; its output is read as bytes and decoded with `os.fsdecode`, never in text mode: text mode turns a
+    carriage return into a line feed even in NUL-delimited output, so two paths that differ only by one of them would
+    read as one, and `os.fsdecode` round-trips every path git can name."""
     env = {key: value for key, value in os.environ.items()
            if key not in never_rise.SELECTION_VARIABLES}
     try:
-        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                              timeout=GIT_SECONDS, env=env, check=False)
+        raw = subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                             timeout=GIT_SECONDS, env=env, check=False)
     except (OSError, subprocess.SubprocessError) as error:
         raise ProofError(f"git {args[0]}: {error}") from None
+    done = subprocess.CompletedProcess(raw.args, raw.returncode, os.fsdecode(raw.stdout), os.fsdecode(raw.stderr))
     if check and done.returncode != 0:
         raise ProofError(f"git {args[0]}: {done.stderr.strip() or done.returncode}")
     return done
@@ -288,6 +307,23 @@ def changed_paths(root: Path, base: str, head: str) -> list[tuple[str, str]]:
     return [(fields[index][0], fields[index + 1]) for index in range(0, len(fields) - 1, 2)]
 
 
+def pure_renames(root: Path, base: str, head: str) -> set[str]:
+    """The new paths of the files renamed from `base` to `head` with no content change."""
+    done = git(root, "--literal-pathspecs", "diff", "--name-only", "-z", "--find-renames=100%",
+               "--diff-filter=R", base, head)
+    return {name for name in done.stdout.split("\0") if name}
+
+
+def select_tests(root: Path, base: str, head: str, globs: list[str]
+                 ) -> tuple[list[tuple[str, str]], dict[str, bool], list[str]]:
+    """(changed paths, whether each is a test, the test paths to run): a deleted or purely renamed path is not run."""
+    changed = changed_paths(root, base, head)
+    is_test = {path: resolve_project.any_path_matches([path], globs) for _status, path in changed}
+    renamed = pure_renames(root, base, head)
+    return changed, is_test, sorted(path for status, path in changed
+                                    if is_test[path] and status != "D" and path not in renamed)
+
+
 def add_checkout(root: Path, checkout: Path, head: str) -> None:
     git(root, "worktree", "add", "--detach", "--force", str(checkout), head)
 
@@ -334,15 +370,15 @@ def command_env(entry: dict) -> dict[str, str]:
 
 
 def run_command(checkout: Path, root: Path, entry: dict, extra: list[str],
-                what: str) -> tuple[bytes, int]:
+                what: str, seconds: int = RUN_SECONDS) -> tuple[bytes, int]:
     """Run a contract command in the checkout; its stdout and exit status. The status is not judged here."""
     cwd = checkout / Path(entry["cwd"]).relative_to(root)
     try:
         done = subprocess.run([*entry["argv"], *extra], cwd=cwd, env=command_env(entry),
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=RUN_SECONDS,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds,
                               check=False)
     except subprocess.TimeoutExpired:
-        raise ProofError(f"{what} timed out after {RUN_SECONDS} s") from None
+        raise ProofError(f"{what} timed out after {seconds} s") from None
     except OSError as error:
         raise ProofError(f"{what} could not start: {error}") from None
     return done.stdout, done.returncode
@@ -456,12 +492,10 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         head = local_tip(root, branch or "")
         keep_for = branch
     base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
-    changed = changed_paths(root, base, head)
-    is_test = {path: resolve_project.any_path_matches([path], declared["paths"])
-               for _status, path in changed}
-    test_paths = sorted(path for status, path in changed if is_test[path] and status != "D")
+    changed, is_test, test_paths = select_tests(root, base, head, declared["paths"])
     if not test_paths:
         return unmeasured(NO_CHANGED_TEST)
+    limit = run_limit(len(test_paths))
     if keep_for is not None:
         try:
             stacked = stacked_branch.read(Path(run_dir))
@@ -471,12 +505,10 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         if stacked is None:  # the fetch may have moved the integration tip even where nothing was merged
             head = synced or head
             base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
-            changed = changed_paths(root, base, head)
-            is_test = {path: resolve_project.any_path_matches([path], declared["paths"])
-                       for _status, path in changed}
-            test_paths = sorted(path for status, path in changed if is_test[path] and status != "D")
+            changed, is_test, test_paths = select_tests(root, base, head, declared["paths"])
             if not test_paths:
                 return unmeasured(NO_CHANGED_TEST)
+            limit = run_limit(len(test_paths))
     non_test = [(status, path) for status, path in changed if not is_test[path]]
     documented = read_documents([] if documents is None else documents)
     entry = snapshot["bindings"]["commands"][declared["run"]]
@@ -486,7 +518,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         add_checkout(root, checkout, head)
         clear_results_file(checkout, declared, "the run with the change")
         _out, code = run_command(checkout, root, entry, [base, *test_paths],
-                                 "the run with the change")
+                                 "the run with the change", seconds=limit)
         try:
             with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code, test_paths)
         except NoTestsSelected:
@@ -504,7 +536,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         remove_change(checkout, base, non_test)
         clear_results_file(checkout, declared, "the run without the change")
         _out, code = run_command(checkout, root, entry, [base, *test_paths],
-                                 "the run without the change")
+                                 "the run without the change", seconds=limit)
         without = results_of(checkout, root, snapshot, declared, "the run without the change", code, test_paths)
         unreported = sorted(set(with_change) - set(without))
         if unreported:
