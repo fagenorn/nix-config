@@ -284,8 +284,11 @@ def sprint_started(states: Iterable[RunState], project: str, is_manager: Callabl
 
 
 def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[int],
-                  now_ms: int | None, is_manager: Callable[[str], bool] | None = None) -> SprintEngine:
-    """The reading of the runs of `project` whose issue is in `issues` or that `is_manager` admits the starter of; see P9."""
+                  now_ms: int | None, is_manager: Callable[[str], bool] | None = None,
+                  closed: Collection[int] = ()) -> SprintEngine:
+    """The reading of the runs of `project` whose issue is in `issues` or that `is_manager` admits the starter of; see P9.
+    A stopped run of an issue in `closed` (the tracker reads it closed, #2357) is no stop and shows nowhere, but its
+    sessions stay the engine's, so its child sessions' output is never the sprint's movement."""
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
     building: set[int] = set()
     for state in states:
@@ -294,8 +297,10 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
         sessions.update(state.sessions)
         if engine_entry(state, now_ms) is None:
             continue
-        shown.add(state.issue)
         kind = reading(state)
+        if kind == "stopped" and state.issue in closed:
+            continue
+        shown.add(state.issue)
         if kind in ("moving", "waiting"):
             stages.append((state.issue, state.stage, stage_text(state)))
         moving = moving or kind == "moving"

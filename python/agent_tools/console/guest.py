@@ -89,7 +89,7 @@ hold only those projects: `states`, `records`, `health`, `movement`, `owner_noti
 kept project's root (so no unmanaged entry, no other repository); `deliveries` keep only those of a
 kept session; `prompted_sprints` (the ids of sprints with an open permission card, never the card) keeps
 the ids of a kept sprint, so a guest's view raises no held-sprint card for a sprint the owner already has a
-card for; `engine_runs` keeps the runs of a listed project, and `engine_lines` and `closed_issues` (the issues the tracker reads closed, which only the run lines use) are reset so a guest
+card for; `engine_runs` keeps the runs of a listed project and `closed_issues` (the issues the tracker reads closed, which a stopped run's sprint also reads) those of a listed project, and `engine_lines` is reset so a guest
 sees no engine run line while its sprint reads their movement, and `past_records` (the owner's gone check records a lane keeps, #1795) is reset so a guest's view has no lane. `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
 empty value whether or not it was given, except `prompt_items`: the permission cards of a listed project whose
 `sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other. The input set is closed: a key of none of the three sets
@@ -271,11 +271,11 @@ OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
     "pin_launches": (), "registration": None, "adoption_items": (), "release_items": (), "prompt_items": (), "retry_items": (),
     "apply_items": (), "confirm_items": (), "trust_items": (), "failure_items": (),
     "project_questions": None, "sharing": None, "engine_lines": False,
-    "moves": None, "host_alerts": None, "past_records": None, "closed_issues": None})
+    "moves": None, "host_alerts": None, "past_records": None})
 PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
                              "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
-                             "issue_repos", "prompted_sprints", "suite_time"})
+                             "issue_repos", "prompted_sprints", "suite_time", "closed_issues"})
 SERVE_TIMEOUT_SECONDS = 15.0
 SERVE_STATES = ("off", "unreadable", "unchecked", "not_proxying", "serving")
 DOOR_WIDER = "door_wider"
@@ -677,6 +677,7 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
     keep("issue_titles", lambda key, _: key in projects)
     keep("issue_repos", lambda key, _: key in projects)
     keep("suite_time", lambda key, _: key in projects)
+    keep("closed_issues", lambda key, _: key in projects)
     keep("sprints", lambda _, value: value.project_id in projects)
     keep("pending", lambda _, value: value.project_id in projects)
     keep("deliveries", lambda _, value: value.session_id in session_ids)

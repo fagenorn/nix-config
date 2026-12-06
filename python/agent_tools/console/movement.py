@@ -579,6 +579,19 @@ def read_issue_states(slug: str, numbers: Iterable[int], *,
                          states_from_answer, call, cancelled)
 
 
+def tracker_slug(identity: str | None) -> str | None:
+    """The `owner/name` a run's recorded tracker identity (`github:<slug>`, or `github:<host>/<slug>` for a host other
+    than github.com, as the engine's `tracker_identity` writes it) names, when the forge CLI targets that host
+    (`GH_HOST`, else github.com); None for no identity, another kind of tracker or another host."""
+    kind, _, rest = (identity or "").partition(":")
+    parts = rest.split("/")
+    host, slug = ("github.com", rest) if len(parts) == 2 else (parts[0], "/".join(parts[1:]))
+    if (kind != "github" or host != (os.environ.get("GH_HOST") or "github.com").casefold()
+            or not github_remote.SLUG_PATTERN.fullmatch(slug)):
+        return None
+    return slug
+
+
 def states_batch(asked: Sequence[int], after: int) -> tuple[list[int], int]:
     """The numbers of `asked` (askable, ascending) to read states of next, and the cursor to pass the next time: the
     first `MAX_TITLES_PER_CALL` numbers above `after`, wrapping to the smallest, so every number is asked in turn;

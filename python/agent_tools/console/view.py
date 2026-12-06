@@ -2398,6 +2398,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    waits: Sequence[Mapping] = (), read: ReadState | None = None,
                    questions: Mapping | None = None, prompted: Collection[str] = (),
                    engine_runs: Sequence[Mapping] = (), engine_states: Sequence[engine_runs_module.RunState] = (),
+                   closed_issues: Collection[int] = (),
                    moves: Mapping[str, MoveNote] | None = None, titles: Mapping[int, str] = EMPTY,
                    repo: str | None = None, associated: Mapping[str, Sequence[str]] | None = None,
                    permission_held: Collection[str] = (), suite_time: SuiteTime | None = None,
@@ -2424,7 +2425,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               prompted=s.sprint_id in prompted,
                               engine=engine_runs_module.sprint_engine(
                                   engine_states, s.project_id, sprint_issue_numbers(s), now_ms,
-                                  lambda session, sprint=s: is_manager_session(sprint, session)),
+                                  lambda session, sprint=s: is_manager_session(sprint, session),
+                                  closed_issues),
                               move=(moves or {}).get(s.sprint_id), titles=titles,
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held, repo=repo,
@@ -2782,9 +2784,6 @@ def derive_view(
             lines[project_id] = kept
         else:
             lines.pop(project_id, None)
-    # A stopped run of a closed issue is also no stop of its sprint, so it does not hold back the sprint's held card.
-    sprint_states = [s for s in engine_states if not (engine_runs_module.reading(s) == "stopped"
-                                                      and s.issue in (closed_issues or {}).get(s.project, ()))]
     drafted: dict[str, list[SprintState]] = {}
     finished: dict[str, list[SprintState]] = {}
     for sprint in sorted((sprints or {}).values(), key=lambda s: (-s.stated_seq, s.sprint_id)):
@@ -2904,7 +2903,8 @@ def derive_view(
                               notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
                               sprint_waits=sprint_waits, waits=project_waits.get(s.project_id, ()),
                               read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
-                              engine_runs=lines.get(s.project_id, ()), engine_states=sprint_states, moves=moves,
+                              engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves,
+                              closed_issues=(closed_issues or {}).get(s.project_id, ()),
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
                               repo=(issue_repos or {}).get(s.project_id),
                               associated=associated, permission_held=permission_held,

@@ -137,6 +137,24 @@ class HeldSprintViewTest(unittest.TestCase):
                 shown = line(self.held, R + 61 * MIN, engine_runs=stopped, closed_issues=closed)
                 self.assertEqual(len(self.cards(shown)), cards)
 
+    def test_a_session_of_a_closed_issues_stopped_run_is_still_the_engines_and_never_the_sprints_movement(self):
+        now = R + 61 * MIN
+        stopped = dataclasses.replace(engine_state("stopped.jsonl", LIVE, issue=12), sessions=("child-1",))
+        output = {"p00": view.ProjectMovement(sessions=(
+            view.SessionMovement("child-1", A, now - MIN, None, None),))}
+        for name, closed, cards in (("closed", {"p00": {12}}, 1), ("open", {"p00": set()}, 0)):
+            with self.subTest(name):
+                shown = line(self.held, now, engine_runs=[stopped], closed_issues=closed, movement=output)
+                self.assertEqual(len(self.cards(shown)), cards)
+
+    def test_a_guest_view_keeps_a_closed_issues_stopped_run_from_holding_back_the_card(self):
+        stopped = [engine_state("stopped.jsonl", LIVE, issue=12)]
+        inputs = dict(states=[state("p00", 1)], sprints={A: self.held}, now_ms=R + 61 * MIN,
+                      engine_runs=stopped, closed_issues={"p00": {12}, "p01": {3}})
+        scoped = guest.scoped(inputs, frozenset({"p00"}))
+        self.assertEqual(scoped["closed_issues"], {"p00": {12}})
+        self.assertEqual(len(self.cards(derive_view(**scoped))), 1)
+
     def test_an_owner_check_card_leaves_only_that_card_to_count(self):
         shown = line(self.held, R + 61 * MIN, {("p00", "k1"): check_item("p00", "k1", 13, [])})
         self.assertEqual(self.cards(shown), [])
