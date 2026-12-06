@@ -890,65 +890,45 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
         if (now := installed_fingerprint()) != scope.installed:
             return _engine_updated(run_dir, action.step, scope, now)
         action = _forced(action, steps, recheck)
-        if renew_first and "keep_alive" in procedure:
-            renew_first = False
-            try:
+        mutable = ([member["step"] for member in steps[action.step]["members"]]
+                   if isinstance(action, engine_core.RunGroup)
+                   else [action.step] if isinstance(action, (engine_core.StartSession, engine_core.RunCommand)) else [])
+        try:
+            if renew_first and "keep_alive" in procedure:
+                renew_first = False
                 _unpark(run_dir, table, procedure, inputs, action.step, action.visit, stop)
-            except engine_stop.Stopped:
-                return _stopped(run_dir, action.step)
-        if isinstance(action, engine_core.StartSession):
-            try:
-                if steps[action.step].get("mutates") is True and "keep_alive" in procedure:
-                    lost = _renew(run_dir, table, procedure, inputs, action.step, action.visit,
-                                  stop)
-                    if lost is not None:
-                        return lost
-                stopped = _visit_session(
-                    run_dir, table.root, steps[action.step], action, scope,
-                    resumed=engine_resume.resumed(run_dir, ledger, action.step, action.visit))
-            except engine_stop.Stopped:
-                return _stopped(run_dir, action.step)
-            if stopped is not None:
-                return stopped
-            ran += 1
-        elif isinstance(action, engine_core.RunCommand):
-            try:
-                if steps[action.step].get("mutates") is True and "keep_alive" in procedure:
-                    lost = _renew(run_dir, table, procedure, inputs, action.step, action.visit,
-                                  stop)
-                    if lost is not None:
-                        return lost
+            if "keep_alive" in procedure and any(steps[each].get("mutates") is True for each in mutable):
+                lost = _renew(run_dir, table, procedure, inputs, action.step, action.visit, stop)
+                if lost is not None:
+                    return lost
+            if isinstance(action, engine_core.StartSession):
+                stopped = _visit_session(run_dir, table.root, steps[action.step], action, scope,
+                                         resumed=engine_resume.resumed(run_dir, ledger, action.step, action.visit))
+                if stopped is not None:
+                    return stopped
+                ran += 1
+            elif isinstance(action, engine_core.RunCommand):
                 _visit(run_dir, table, steps[action.step], action, stop, installed=scope.installed)
-            except engine_stop.Stopped:
-                return _stopped(run_dir, action.step)
-            except _Updated as changed:
-                return _engine_updated(run_dir, action.step, scope, changed.now)
-            ran += 1
-        elif isinstance(action, engine_core.RunGroup):
-            try:
-                if "keep_alive" in procedure and any(
-                        steps[member["step"]].get("mutates") is True
-                        for member in steps[action.step]["members"]):
-                    lost = _renew(run_dir, table, procedure, inputs, action.step, action.visit,
-                                  stop)
-                    if lost is not None:
-                        return lost
+                ran += 1
+            elif isinstance(action, engine_core.RunGroup):
                 _group(run_dir, table, steps, action, scope)
-            except engine_stop.Stopped:
-                return _stopped(run_dir, action.step)
-            except engine_session.EngineStop as ended:
-                return _engine_stop_ended(run_dir, action.step, ended, stop)
-            ran += len(action.members)
-        elif isinstance(action, engine_core.RunCall):
-            try:
+                ran += len(action.members)
+            elif isinstance(action, engine_core.RunCall):
                 _call(run_dir, table, run, steps[action.step], action, scope)
-            except engine_stop.Stopped:
-                return _stopped(run_dir, action.step)
-            except engine_session.EngineStop as ended:
-                return _engine_stop_ended(run_dir, action.step, ended, stop)
-        else:
-            raise Fault(f"step {action.step} needs {type(action).__name__}, "
-                        "which the engine does not run yet")
+            else:
+                raise Fault(f"step {action.step} needs {type(action).__name__}, which the engine does not run yet")
+        except engine_stop.Stopped:
+            return _stopped(run_dir, action.step)
+        except _Updated as changed:
+            if not isinstance(action, engine_core.RunCommand):
+                raise
+            return _engine_updated(run_dir, action.step, scope, changed.now)
+        except engine_session.EngineStop as ended:
+            if not isinstance(action, (engine_core.RunGroup, engine_core.RunCall)):
+                raise
+            # the engine's own stop of a group or call, recorded once its members or children ended: a member's
+            # step names it, else the group's or call's
+            return _stop(run_dir, ended.step or action.step, ended.name, ended.need, ended.detail, stop)
 
 
 def _engine_updated(run_dir: Path, step: str, scope: _Scope, now: Mapping[str, str | None]) -> tuple[int, dict]:
@@ -1413,13 +1393,6 @@ def _call(run_dir: Path, table: CommandTable, run: dict, step: dict,
                                wall_seconds=time.monotonic() - started, turns=0,
                                tokens=dict(NO_TOKENS), spend_usd=0, outcome=outcome)
     _graded(run_dir, step, action.visit, outcome)
-
-
-def _engine_stop_ended(run_dir: Path, step: str, ended: engine_session.EngineStop,
-                       stop: Callable[[], bool]) -> tuple[int, dict]:
-    """The engine's own stop of a group or a call, recorded once its members or children have
-    ended, so it is the run's last event; a member's step names it, else the group's or call's."""
-    return _stop(run_dir, ended.step or step, ended.name, ended.need, ended.detail, stop)
 
 
 def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.StartSession,
