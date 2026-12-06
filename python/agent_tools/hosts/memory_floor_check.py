@@ -20,11 +20,15 @@ with the same members.
 and not empty) measures the week that starts at the anchor, whose text must carry a UTC offset (`Z`
 counts) else it is exit 2, and does not read the record. The window is `[anchor, anchor + days)`: not
 yet (`{"verdict": "not_yet", "since", "until"}`, `since` the text as given and `until` the window's
-end) while `now` is before its end. Panics count only with an mtime inside the window, and jetsam
-exits only on the local days from the anchor's date through the end's date (the opening day counts
-whole). The watcher must have covered every one of those days, a day being covered when a peaks line
-or the watcher's state carries it: else the answer is not yet with the same members and `unwatched`,
-the sorted uncovered days, so a stopped watcher never reads as a quiet week. A met or not met
+end) while `now` is before its end. Panics count only with an mtime inside the window. Jetsam exits count
+for every local day strictly between the anchor's date and the end's date, and on those two boundary days only
+the exits whose time (`jetsam_exit_ats` of the peaks line or the watcher's state) is inside the window; a
+boundary day whose exits are not all dated (written by an older watcher) counts whole, which can only fail the
+week. The watcher must have covered every day from the anchor's date through the end's date, a day being
+covered when a peaks line or the watcher's state carries it: else the answer is not yet with the same members
+and `unwatched`, the sorted uncovered days, so a stopped watcher never reads as a quiet week. It must also have
+sampled at or after the end (`last_sample.line.at` of the watcher's state): else the answer is not yet with
+`observed_until`, that time (null when the state names none). A met or not met
 anchored answer carries `since`, `until`, `panics` and `jetsam_exits`.
 
 `week --activated SHA [--log FILE] [--repo-root DIR]` starts the week at the activation of the merge SHA
@@ -103,28 +107,53 @@ def _read_json(path: Path) -> dict | None:
     return value
 
 
-def _watched(directory: Path) -> list[tuple[str, int]]:
-    """The `(day, jetsam_exits)` of every peaks line and then of the watcher's state."""
+def _moment(text) -> datetime:
+    """The moment `text` names; a time with no offset is the host's local time, as the watcher's days are."""
+    moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return moment.astimezone() if moment.tzinfo is None else moment
+
+
+def _watched(directory: Path) -> tuple[list[tuple[str, int, list | None]], str | None]:
+    """The `(day, jetsam_exits, jetsam_exit_ats)` of every peaks line and then of the watcher's state, and the time of
+    the watcher's last sample (None when its state names none). The times are None for a day that carries none."""
     days = []
     text = (directory / PEAKS_NAME).read_text(encoding="utf-8")
     for piece in text.splitlines():
         if not piece.strip():
             continue
         line = json.loads(piece)
-        days.append((line["day"], line["jetsam_exits"]))
+        days.append((line["day"], line["jetsam_exits"], line.get("jetsam_exit_ats")))
     state = _read_json(directory / STATE_NAME)
     if state is None:
         raise FileNotFoundError(f"{directory / STATE_NAME} does not exist")
-    days.append((state["day"], state["jetsam_exits"]))
-    return days
+    days.append((state["day"], state["jetsam_exits"], state.get("jetsam_exit_ats")))
+    last = state.get("last_sample")
+    observed = last["line"]["at"] if isinstance(last, dict) and isinstance(last.get("line"), dict) else None
+    return days, observed
 
 
-def _exits_between(days: list[tuple[str, int]], first_day: str, last_day: str | None = None) -> int:
-    return sum(exits for day, exits in days if day >= first_day and (last_day is None or day <= last_day))
+def _exits_between(days: list[tuple[str, int, list | None]], first_day: str, last_day: str | None = None) -> int:
+    return sum(exits for day, exits, _ in days if day >= first_day and (last_day is None or day <= last_day))
+
+
+def _exits_in_window(days: list[tuple[str, int, list | None]], start: datetime, end: datetime,
+                     first_day: str, last_day: str) -> int:
+    """The jetsam exits inside `[start, end)`: every exit of a day strictly between the first and the last day, and
+    on those two days the exits whose time is inside the window. A boundary day whose exits are not all dated (an
+    older watcher wrote it) counts whole: its total cannot place an exit, so it can only fail the week."""
+    total = 0
+    for day, exits, ats in days:
+        if day < first_day or day > last_day:
+            continue
+        if first_day < day < last_day or not isinstance(ats, list) or len(ats) != exits:
+            total += exits
+        else:
+            total += sum(1 for at in ats if start <= _moment(at) < end)
+    return total
 
 
 def _jetsam_exits(directory: Path, first_day: str, last_day: str | None = None) -> int:
-    return _exits_between(_watched(directory), first_day, last_day)
+    return _exits_between(_watched(directory)[0], first_day, last_day)
 
 
 def _anchor(text: str | None) -> datetime | None:
@@ -143,20 +172,22 @@ def _anchored_week(args: argparse.Namespace, text: str, start: datetime, now: da
     answer = {"since": text, "until": end.isoformat()}
     if now < end:
         return NOT_YET, {"verdict": "not_yet", **answer}
-    watched = _watched(args.state_dir)
-    covered = {day for day, _ in watched}
+    watched, observed = _watched(args.state_dir)
+    covered = {day for day, _, _ in watched}
     window = (date.fromisoformat(first_day) + timedelta(days=offset)
               for offset in range((date.fromisoformat(last_day) - date.fromisoformat(first_day)).days + 1))
     unwatched = sorted(day.isoformat() for day in window if day.isoformat() not in covered)
     if unwatched:
         return NOT_YET, {"verdict": "not_yet", **answer, "unwatched": unwatched}
+    if observed is None or _moment(observed) < end:  # a sample on the closing day says nothing of the rest of it
+        return NOT_YET, {"verdict": "not_yet", **answer, "observed_until": observed}
     with os.scandir(args.reports_dir) as listing:
         panics = sorted(
             entry.name for entry in listing
             if fnmatch.fnmatchcase(entry.name, "panic-full-*.panic")
             and start.timestamp() <= entry.stat().st_mtime < end.timestamp()
         )
-    exits = _exits_between(watched, first_day, last_day)
+    exits = _exits_in_window(watched, start, end, first_day, last_day)
     met = not panics and exits == 0
     return (MET if met else NOT_MET), {
         "verdict": "met" if met else "not_met", **answer, "panics": panics, "jetsam_exits": exits,

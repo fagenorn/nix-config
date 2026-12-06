@@ -99,6 +99,7 @@
 | Outside sprints | Console |
 | Owner prompt | Verification |
 | Owner-action marker | Claims |
+| Period anchor | Verification |
 | Permission card | Console |
 | Picture | Console |
 | Pinned profile | Console |

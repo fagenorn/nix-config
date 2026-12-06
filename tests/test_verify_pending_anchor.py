@@ -21,6 +21,7 @@ from agent_tools.verification import verify_card, verify_issues, verify_owner
 from agent_tools.verification import verify_exec as vx
 
 from .test_memory_floor_activation import finished, make_store
+from .test_memory_floor_check import watcher_state
 from .test_omlx_memory_day import LINE, RUN, dump
 from .test_verify_pending import bkey, check, line, result, stored_comment
 from .test_verify_pending_failure_card import SENTENCE_TAIL
@@ -123,6 +124,17 @@ class RunAgainAnchorTest(AnchorBase):
         passed = self.output("pass")
         self.assertEqual((passed["day"], passed["anchor"]), ("2026-12-07", ANSWER))
 
+    def test_a_run_again_measures_from_the_time_of_the_answer_not_of_the_pass_that_honours_it(self):
+        self.arrange_days([LINE("2026-11-25", jetsam=1), LINE("2026-12-07")], self.ANSWERING_RUNS)
+        card = self.counting_card(self.day_check())
+        self.at(ANSWER)
+        self.tick(card.comment_id, "Run it again")
+        self.at("2026-12-07T09:00:00+00:00")  # the runner resumes the next day
+        self.run_pass()
+        self.assertEqual(self.results(), ["fail", "rerun", "pass"])
+        self.assertEqual(self.rerun_marker().fields["anchor"], ANSWER)
+        self.assertEqual(self.output("pass")["day"], "2026-12-07")
+
     def test_the_anchor_stays_while_the_check_run_again_is_not_yet(self):
         lines = [LINE("2026-11-25", jetsam=1)]
         self.arrange_days(lines, [])
@@ -185,7 +197,7 @@ class RunAgainAnchorTest(AnchorBase):
         self.assertEqual(self.results(), ["fail", "rerun"])
         (self.state / "memory-peaks.jsonl").write_text((self.state / "memory-peaks.jsonl").read_text() + "".join(
             json.dumps({"day": day, "jetsam_exits": 0}) + "\n" for day in day_lines("2026-12-06", "2026-12-12")))
-        (self.state / "memory-watch.json").write_text(json.dumps({"day": "2026-12-13", "jetsam_exits": 0}))
+        (self.state / "memory-watch.json").write_text(json.dumps(watcher_state("2026-12-13")))
         self.at("2026-12-13T08:00:00+00:00")
         self.run_pass()
         self.assertEqual(self.results(), ["fail", "rerun", "pass"])
@@ -241,11 +253,22 @@ class RunAgainAnchorTest(AnchorBase):
     def test_period_end_is_none_for_output_nested_past_the_parser(self):
         self.assertIsNone(vx.period_end("[" * 16000 + "]" * 16000))
 
-    def not_yet_check(self, until):
+    def not_yet_check(self, until, **over):
         self.stand_in("not-yet.py", f"#!{sys.executable}\nimport json, sys\n"
                                     "print(json.dumps({'verdict': 'not_yet', 'until': sys.argv[1]}))\n"
                                     "sys.exit(75)\n")
-        return check(run={"script": "checks/not-yet.py", "args": [until]})
+        return check(run={"script": "checks/not-yet.py", "args": [until]}, **over)
+
+    def test_a_deadline_far_in_the_future_holds_the_expiry_only_as_far_as_the_runner_allows(self):
+        self.hold(self.not_yet_check("9999-12-31T23:59:59+00:00", expires_after_days=3))
+        self.run_pass()
+        start = self.due().updated_at
+        self.at((start + timedelta(days=32)).isoformat())  # the runner allows 30 days, then the 3 days of the hold
+        self.run_pass()
+        self.assertEqual(self.results(), [])
+        self.at((start + timedelta(days=34)).isoformat())
+        self.run_pass()
+        self.assertEqual(self.results(), ["expired"])
 
     def test_a_not_yet_until_outside_the_marker_grammar_writes_a_due_with_no_until(self):
         self.hold(self.not_yet_check("2026-12-13 07:55:00+00:00"))
@@ -284,7 +307,7 @@ class HoldAnchorTest(AnchorBase):
         days = ["2026-12-02", *day_lines("2026-12-05", "2026-12-12")]
         (self.state / "memory-peaks.jsonl").write_text("".join(
             json.dumps({"day": day, "jetsam_exits": jetsam.get(day, 0)}) + "\n" for day in days))
-        (self.state / "memory-watch.json").write_text(json.dumps({"day": "2026-12-13", "jetsam_exits": 0}))
+        (self.state / "memory-watch.json").write_text(json.dumps(watcher_state("2026-12-13")))
         panic = self.reports / PANIC
         panic.write_text("panic")
         stamp = datetime.fromisoformat(f"{panic_day}T12:00:00+00:00").timestamp()
@@ -298,6 +321,23 @@ class HoldAnchorTest(AnchorBase):
         self.assertEqual(self.output("pass"), {
             "verdict": "met", "since": self.ACTIVATION_AT, "until": self.ACTIVATION_END,
             "panics": [], "jetsam_exits": 0})
+
+    def test_a_week_found_after_the_first_wait_still_holds_the_expiry_until_it_ends(self):
+        self.arrange_activation()
+        self.hold(self.activation_check(expires_after_days=3))
+        self.store.unlink()
+        make_store(self.store, [])  # no activation yet
+        self.at("2026-12-05T12:00:00+00:00")
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
+        self.assertNotIn("until", self.due().fields)
+        self.store.unlink()
+        make_store(self.store, [finished(self.ACTIVATION_AT, self.DEPLOYED)])
+        self.at("2026-12-06T00:00:00+00:00")
+        self.run_pass()
+        self.assertEqual(self.due().fields["until"], self.ACTIVATION_END)
+        self.at("2026-12-10T00:00:00+00:00")  # past three days from the first wait, inside the week
+        self.run_pass()
+        self.assertEqual(self.results(), [])
 
     def test_run_again_on_an_activation_anchored_week_measures_a_fresh_week_before_it_can_expire(self):
         self.arrange_activation(panic_day="2026-12-08")
@@ -317,7 +357,7 @@ class HoldAnchorTest(AnchorBase):
         peaks = self.state / "memory-peaks.jsonl"
         peaks.write_text(peaks.read_text() + "".join(
             json.dumps({"day": day, "jetsam_exits": 0}) + "\n" for day in day_lines("2026-12-13", "2026-12-19")))
-        (self.state / "memory-watch.json").write_text(json.dumps({"day": "2026-12-20", "jetsam_exits": 0}))
+        (self.state / "memory-watch.json").write_text(json.dumps(watcher_state("2026-12-20")))
         self.at("2026-12-20T09:00:00+00:00")
         self.run_pass()
         self.assertEqual(self.results(), ["fail", "rerun", "pass"])

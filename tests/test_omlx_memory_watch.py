@@ -90,6 +90,7 @@ OLD_DAY = dict(
 DAY_LINE = {
     "day": "2026-11-23", "peak_used_gib": 230.0, "peak_others_gib": 50.0, "peak_omlx_gib": 180.0,
     "min_available_gib": 26.0, "others_budget_gib": 46, "over_budget": True, "jetsam_exits": 1,
+    "jetsam_exit_ats": [],
     "peak_ci_jobs": 2, "samples": 1440, "loaded_samples": 1400, "min_loaded_available_gib": 28.0,
     "floor_gib": 16, "omlx_jetsam_priority": 100, "declared_jetsam_priority": 100,
     "peak_fseventsd_gib": None, "fseventsd_restarts": 0,
@@ -216,6 +217,14 @@ class SampleTest(WatchCase):
         self.assertIn("Memory budget", text)
         saved = self.read_state()
         self.assertEqual((saved["pending"], saved["omlx_runs"], saved["jetsam_exits"]), ([], 7, 1))
+        self.assertEqual(saved["jetsam_exit_ats"], ["2026-11-24T12:00:00"])
+
+    def test_the_finished_day_line_names_the_time_of_each_jetsam_exit(self):
+        self.put_state(state(**OLD_DAY, jetsam_exit_ats=["2026-11-23T09:30:00"]))
+        self.assertEqual(self.sample(now="2026-11-24T00:01:00").returncode, 0)
+        line, = self.log_json_at(self.peaks_file)
+        self.assertEqual((line["jetsam_exits"], line["jetsam_exit_ats"]), (1, ["2026-11-23T09:30:00"]))
+        self.assertEqual(self.read_state()["jetsam_exit_ats"], [])
 
     def test_the_first_sample_records_a_baseline_without_alerting(self):
         self.launchctl(launchctl(7, "OS_REASON_JETSAM"))

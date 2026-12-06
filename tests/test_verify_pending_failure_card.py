@@ -5,12 +5,13 @@ Run: just agent-workflow-tests
 """
 import json
 import unittest
+from unittest import mock
 
 from agent_tools.claims import forge_markers as fm
-from agent_tools.verification import verify_card, verify_owner, verify_run as vr
+from agent_tools.verification import verify_card, verify_exec as vx, verify_owner, verify_run as vr
 
 from .test_console_inbox import comment_node, held_issue, page, read
-from .test_verify_pending import ISSUE, RETIRED, SLUG, T0, bkey, check, line, marker, ok_check, result, stored_comment
+from .test_verify_pending import ISSUE, RETIRED, REV, SLUG, T0, TIP, bkey, check, line, marker, ok_check, result, stored_comment
 from .test_verify_pending_owner import OwnerBase, post_end
 
 TIER = "integration"  # its cases run PassBase passes against ForgeWorld and spawn real children
@@ -347,6 +348,30 @@ class FixedPeriodCardTest(FailureCardBase):
                 self.assertEqual(verify_card.box_labels(card.body),
                                  verify_card.BOXES if offered else NO_RERUN)
                 self.assertEqual(ONE_CHECK_LINE in card.body.split("\n"), not offered)
+
+    def pinned_before_the_mark(self, mark, **run):
+        """A failed script held at the older revision `REV`, whose text has no mark, while the runner's own tip `TIP`
+        carries `mark`; the card the pass posts."""
+        self.fixed_script("old.sh", "")
+        texts = {TIP: f"#!/bin/sh\n{mark}\nexit 1\n"}
+        with mock.patch.object(vx, "script_text", lambda root, commit, path: texts.get(commit, "#!/bin/sh\nexit 1\n")):
+            self.hold(check(run={"script": "scripts/old.sh", "at": REV, **run}))
+            self.earlier_fails()
+            self.run_pass()
+        card, = self.cards()
+        return card
+
+    def test_a_hold_pinned_before_the_mark_gets_no_run_it_again(self):
+        card = self.pinned_before_the_mark("# verify-period: fixed")
+        self.assertEqual(verify_card.box_labels(card.body), NO_RERUN)
+        self.assertEqual(verify_card.evidence(card.body).split("\n")[-1], ONE_CHECK_LINE)
+
+    def test_a_hold_pinned_before_a_mark_for_one_first_argument_keeps_run_it_again_for_the_others(self):
+        for args, offered in ((["week"], True), (["priority"], False)):
+            with self.subTest(args=args):
+                self.setUp()
+                card = self.pinned_before_the_mark("# verify-period: fixed priority", args=args)
+                self.assertEqual(verify_card.box_labels(card.body), verify_card.BOXES if offered else NO_RERUN)
 
     def test_a_fixed_period_act_then_gets_no_run_again(self):
         self.fixed_script("fixed.sh", "# verify-period: fixed")

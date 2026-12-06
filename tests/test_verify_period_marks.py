@@ -21,6 +21,9 @@ WHOLE = (
     "engine-deliver-past-setup", "engine-direct-past-implement", "land-queue-ci-runs", "land-queue-syncs",
     "live-fault-first-use", "lock-bump-merged", "omlx-memory-census-day", "omlx-memory-verify-day",
     "omlx-reactive-restart-day", "proof-run-green",
+    # a window fixed at the activation of `--since`: once it is over, its answer cannot change
+    "console-approved-action", "console-manager-merge", "console-production-rerun", "console-release-rerun",
+    "console-takeover-merge", "engine-direct-delivered",
 )
 EXPECTED = {name: [""] for name in WHOLE} | {"memory-floor": ["ci-order", "priority"]}
 

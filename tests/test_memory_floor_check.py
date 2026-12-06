@@ -39,13 +39,23 @@ def stamp(day):
     return datetime.fromisoformat(f"{day}T12:00:00+00:00").timestamp()
 
 
+def peaks_line(day, exits=0, ats=None):
+    """One finished day of the watcher's peaks file: its exits and, when known, the time of each."""
+    return {"day": day, "jetsam_exits": exits, **({} if ats is None else {"jetsam_exit_ats": ats})}
+
+
+def watcher_state(day, exits=0, ats=None, observed=None):
+    """The watcher's state for `day`: its exits and the time of its last sample (by default noon of `day`)."""
+    return {**peaks_line(day, exits, ats),
+            "last_sample": {"day": day, "line": {"at": observed or f"{day}T12:00:00+00:00"}}}
+
+
 def write_week(scratch, jetsam=None, state_jetsam=0, panics=None, days=DAYS, state_day="2026-12-02"):
     """A record, a peaks file over `days`, a watcher state at `state_day` and panic reports in `scratch`."""
     scratch.record.write_text(json.dumps({"since": SINCE}))
-    lines = [{"day": day, "jetsam_exits": (jetsam or {}).get(day, 0)} for day in days]
+    lines = [peaks_line(day, (jetsam or {}).get(day, 0)) for day in days]
     (scratch.state / "memory-peaks.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
-    (scratch.state / "memory-watch.json").write_text(
-        json.dumps({"day": state_day, "jetsam_exits": state_jetsam}))
+    (scratch.state / "memory-watch.json").write_text(json.dumps(watcher_state(state_day, state_jetsam)))
     for name, day in {PANIC: "2026-11-24", **(panics or {})}.items():
         path = scratch.reports / name
         path.write_text("panic")
@@ -132,6 +142,67 @@ class WeekTest(Scratch):
                 answer = json.loads(result.stdout)
                 self.assertEqual(answer["panics"], found)
                 self.assertEqual(answer["jetsam_exits"], exits)
+
+    # The anchor is 2026-11-29T12:00 here, so the week is [11-29T12:00, 12-06T12:00): an exit the watcher dated is
+    # placed in it by its time, on the opening and the closing day alike.
+    NOON = "2026-11-29T12:00:00+00:00"
+    CLOSE = "2026-12-06T12:00:00+00:00"
+
+    def arrange_timed(self, opening=(), closing=(), observed=None):
+        """Peaks lines through 12-05 (the opening day's carrying `opening`, exits dated) and the watcher's state for the
+        closing day carrying `closing`; every other day is quiet."""
+        lines = [peaks_line(day, len(opening) if day == "2026-11-29" else 0,
+                            list(opening) if day == "2026-11-29" else None) for day in THROUGH_DEC_5]
+        (self.state / "memory-peaks.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+        (self.state / "memory-watch.json").write_text(json.dumps(
+            watcher_state("2026-12-06", len(closing), list(closing), observed or "2026-12-06T15:00:00+00:00")))
+        panic = self.reports / PANIC
+        panic.write_text("panic")
+        os.utime(panic, (stamp("2026-11-24"), stamp("2026-11-24")))
+
+    def timed_week(self, **more):
+        self.arrange_timed(**more)
+        result = self.anchored(anchor=self.NOON, now="2026-12-07T13:00:00+00:00")
+        return result.returncode, json.loads(result.stdout)
+
+    def test_an_exit_before_the_anchor_on_its_own_day_is_not_counted(self):
+        code, answer = self.timed_week(opening=["2026-11-29T09:00:00+00:00"])
+        self.assertEqual((code, answer["verdict"], answer["jetsam_exits"]), (0, "met", 0))
+
+    def test_an_exit_after_the_anchor_on_its_own_day_counts(self):
+        code, answer = self.timed_week(opening=["2026-11-29T09:00:00+00:00", "2026-11-29T15:00:00+00:00"])
+        self.assertEqual((code, answer["verdict"], answer["jetsam_exits"]), (1, "not_met", 1))
+
+    def test_an_exit_at_or_after_the_end_on_the_closing_day_is_not_counted(self):
+        code, answer = self.timed_week(closing=[self.CLOSE, "2026-12-06T13:00:00+00:00"])
+        self.assertEqual((code, answer["verdict"], answer["jetsam_exits"]), (0, "met", 0))
+
+    def test_an_exit_just_before_the_end_on_the_closing_day_counts(self):
+        code, answer = self.timed_week(closing=["2026-12-06T11:59:59+00:00"])
+        self.assertEqual((code, answer["verdict"], answer["jetsam_exits"]), (1, "not_met", 1))
+
+    def test_a_day_whose_exits_are_not_all_dated_counts_whole(self):
+        lines = [peaks_line(day, 1 if day == "2026-11-29" else 0, [] if day == "2026-11-29" else None)
+                 for day in THROUGH_DEC_5]
+        self.arrange_timed()
+        (self.state / "memory-peaks.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+        result = self.anchored(anchor=self.NOON, now="2026-12-07T13:00:00+00:00")
+        self.assertEqual((result.returncode, json.loads(result.stdout)["jetsam_exits"]), (1, 1))
+
+    def test_a_watcher_that_stopped_before_the_end_never_certifies_the_week(self):
+        self.arrange_timed(observed="2026-12-06T01:00:00+00:00")
+        result = self.anchored(anchor=self.NOON, now="2026-12-07T13:00:00+00:00")
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "verdict": "not_yet", "since": self.NOON, "until": self.CLOSE,
+            "observed_until": "2026-12-06T01:00:00+00:00"})
+
+    def test_a_watcher_state_that_names_no_last_sample_never_certifies_the_week(self):
+        self.arrange_timed()
+        (self.state / "memory-watch.json").write_text(json.dumps(peaks_line("2026-12-06")))
+        result = self.anchored(anchor=self.NOON, now="2026-12-07T13:00:00+00:00")
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertIsNone(json.loads(result.stdout)["observed_until"])
 
     def test_a_stale_watcher_never_reads_as_a_quiet_week(self):
         self.arrange()

@@ -87,7 +87,9 @@ step: each carded check gets one `rerun` result naming the card (`owner=<card id
 `verify-due` is ended `rerun`, so the expiry window restarts; the rerun result carries `anchor`, the forge's time of
 the answer, and every run of that check while the rerun is its latest result gets it as `VERIFY_PENDING_ANCHOR`, so a
 check that measures a period measures the one starting there (when a not-yet answer names the end of that period, as
-`until`, the new `verify-due` carries it and the expiry window waits for it); the check then runs again in the same pass, a failure
+`until`, the new `verify-due` carries it and the expiry window waits for it, at most `MAX_PERIOD` after the marker; a
+`verify-due` written before that end was known is ended `until` and replaced by one that carries it); the check then
+runs again in the same pass, a failure
 right after it counts at once, and an ask or act prompt is posted afresh. The card ends `answered` only once every
 check it covers has its result, so a check whose lease was lost is finished by a later pass; with `Accept as it is`
 also ticked nothing is recorded (`pending owner_ambiguous`). `Accept as it is` is honoured the same way only with
@@ -198,6 +200,9 @@ OWNER_GATES = ("owner_check", "effects_live", "effects_paid")
 # `verify_wait` reuses `OWNER_GATES` alone, so the console never mistakes a command check for an owner wait.
 ASKED_GATES = (*OWNER_GATES, "command_not_verification")
 DEFAULT_EXPIRY_DAYS = verify_card.DEFAULT_EXPIRY_DAYS
+# The longest a check's own `until` can hold its expiry window open from the time its `verify-due` marker was written:
+# a check names the end of its period, but the runner decides how long it waits for one.
+MAX_PERIOD = timedelta(days=30)
 LEASE = timedelta(minutes=30)
 TRUSTED = verify_issues.TRUSTED
 
@@ -559,11 +564,11 @@ class _Pass:
             self.scripts[commit, path] = None if text is None else LINUX_ONLY.search(text) is None
         return self.scripts[commit, path]
 
-    def script_body(self, run: Mapping) -> str | None:
-        """The text of the script of `run` at the commit it runs at, None when it cannot be read here or is not
-        UTF-8 (`verify_exec` decodes strictly and its reader catches only `OSError` and `SubprocessError`); read
-        once per pass."""
-        path, commit = run["script"], run.get("at") or self.block["merge"]
+    def script_body(self, run: Mapping, commit: str | None = None) -> str | None:
+        """The text of the script of `run` at `commit` (default: the commit it runs at), None when it cannot be read
+        here or is not UTF-8 (`verify_exec` decodes strictly and its reader catches only `OSError` and
+        `SubprocessError`); read once per pass."""
+        path, commit = run["script"], commit or run.get("at") or self.block["merge"]
         if (commit, path) not in self.bodies:
             try:
                 self.bodies[commit, path] = verify_exec.script_text(self.project.root, commit, path)
@@ -572,12 +577,18 @@ class _Pass:
         return self.bodies[commit, path]
 
     def fixed_period(self, check: Mapping) -> bool:
-        """Whether `check` runs a script that declares a fixed period; an unreadable script is never fixed."""
+        """Whether `check` runs a script that declares a fixed period, at the commit it runs at or at the runner's own
+        commit (a hold pinned before the script was marked still measures the period the mark names); an unreadable
+        script is never fixed."""
         run = effective_run(check)
         if "script" not in run:
             return False
-        body = self.script_body(run)
-        return body is not None and fixed_period_of(body, run.get("args", []))
+        args = run.get("args", [])
+        for commit in (None, self.project.commit):
+            body = self.script_body(run, commit)
+            if body is not None and fixed_period_of(body, args):
+                return True
+        return False
 
     def bound(self, check: Mapping) -> str | list[str] | None:
         """The check's effective host (`effective_host` over the check's `host`), None when no host can take it."""
@@ -691,6 +702,11 @@ class _Pass:
         outcome, code, output, command, facts = self.run_interruptible(index, check, ac, self.rerun_anchor(index))
         if outcome in PENDING_OUTCOMES or outcome in COULD_NOT_RUN:
             could_not = outcome in COULD_NOT_RUN
+            if waiting is not None and "until" in facts and "until" not in waiting.fields:
+                # the period's end is found only now (a week that waited for its activation): the marker that
+                # carries it replaces the one that does not, so the expiry window cannot cut the period short
+                forge_markers.end(self.slug, self.number, waiting.comment_id, "until")
+                waiting = None
             if waiting is None:
                 until = {"until": facts["until"]} if "until" in facts else {}
                 self.write(verify_issues.DUE, {**key, "host": self.host, **until},
@@ -766,8 +782,8 @@ class _Pass:
         until = due.fields.get("until")
         if until is not None:
             try:
-                return max(due.updated_at, verify_block.parse_time(until))
-            except ValueError:
+                return max(due.updated_at, min(verify_block.parse_time(until), due.updated_at + MAX_PERIOD))
+            except (ValueError, OverflowError):
                 pass
         return due.updated_at
 
