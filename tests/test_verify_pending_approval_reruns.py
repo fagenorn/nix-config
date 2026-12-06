@@ -130,6 +130,34 @@ class ApprovalCoversRerunsTest(OwnerBase):
                                            line(1, "AC2", "pending", "owner_waiting")])
         self.assertEqual(self.spawned("verify-later"), 2)
 
+    def edit_prompt(self, prompt, old, new):
+        body = next(c["body"] for c in self.world.stored() if c["id"] == prompt.comment_id)
+        edited = body.replace(old, new)
+        self.assertNotEqual(edited, body)
+        fm.edit(SLUG, prompt.comment_id, edited)  # an owner's edit of a comment stays trusted
+
+    def test_a_prompt_edited_to_name_another_check_moves_its_approval_nowhere(self):
+        self.hold(paid_later(), paid_later(ac="AC2"))
+        self.run_pass()
+        zero, one = self.prompts("verify-approve")
+        self.tick(zero.comment_id, "Run it")
+        self.run_pass()
+        self.assertEqual(self.spawned("verify-later"), 1)
+        self.edit_prompt(zero, " check=0 ", " check=1 ")
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked"),
+                                           line(1, "AC2", "pending", "owner_waiting")])
+        self.assertEqual(self.spawned("verify-later"), 1)
+        self.assertIn(one.comment_id, [p.comment_id for p in self.live_prompts()])
+
+    def test_a_prompt_edited_to_name_a_new_block_version_approves_nothing(self):
+        self.approved_then_not_yet()
+        first, = self.prompts("verify-approve")
+        fm.edit(SLUG, 10, hold(block(paid_later(expires_after_days=30))))
+        new_key = vi.block_key(10, block(paid_later(expires_after_days=30)))
+        self.edit_prompt(first, first.fields["block"], new_key)
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+        self.assertEqual(self.spawned("verify-later"), 1)
+
     def test_an_untrusted_consumption_marker_approves_nothing(self):
         self.hold(paid_later())
         self.run_pass()
@@ -169,7 +197,8 @@ class ApprovalWaitTest(unittest.TestCase):
         nodes = [gnode(10, hold(blk)),
                  gnode(20, marker("owner-action", {"reason": "verify-approve", "block": key, "check": "0",
                                                    "host": "mbp", "effects": "paid", "round": "1", "run": "d1"})),
-                 gnode(21, marker("verify-run", {"consumed": "20", "host": "mbp", "run": run})),
+                 gnode(21, marker("verify-run", {"consumed": "20", "host": "mbp", "run": run,
+                                                 "of_block": key, "of_check": "0"})),
                  gnode(22, fm.end_body(20, "consumed"))]
         return verify_wait.held_waits(nodes, SLUG, "main", lambda: NOW)[1]
 

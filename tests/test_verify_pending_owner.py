@@ -297,7 +297,8 @@ class ApproveConsumeTest(OwnerBase):
         self.assertEqual(self.run_pass("mbp")[0], line(0, "AC1", "pass", "changed"))
         self.assertEqual(self.spawned("verify-ok"), 1)
         self.assertEqual([m.fields for m in self.consumptions()],
-                         [{"consumed": str(prompt.comment_id), "host": "mbp", "run": prompt.fields["run"]}])
+                         [{"consumed": str(prompt.comment_id), "host": "mbp", "run": prompt.fields["run"],
+                           "of_block": prompt.fields["block"], "of_check": "0"}])
         self.assertEqual(self.world.issue()["state"], "closed")
 
     def test_two_runs_of_the_named_host_consume_one_tick_once_and_its_rerun_needs_no_new_tick(self):
@@ -397,7 +398,8 @@ class ApproveConsumeTest(OwnerBase):
         prompt, = self.prompts("verify-approve")
         self.tick(prompt.comment_id, "Run it")
         self.world.append_comment(stored_comment(300, marker(
-            "verify-run", {"consumed": str(prompt.comment_id), "host": "mbp", "run": prompt.fields["run"]})))
+            "verify-run", {"consumed": str(prompt.comment_id), "host": "mbp", "run": prompt.fields["run"],
+                           "of_block": prompt.fields["block"], "of_check": "0"})))
         self.run_pass()
         self.assertEqual(self.spawned("verify-ok"), 1)  # it runs under the standing approval
         self.assertEqual(len(self.consumptions()), 1)  # the injected record only

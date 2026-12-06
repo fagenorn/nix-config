@@ -1181,7 +1181,8 @@ class _Pass:
                     or verify_owner.consumed(self.markers, ticked.comment_id):
                 return self.line(index, ac, "pending", "owner_waiting")
             mark = str(ticked.comment_id)
-            won = self.write(verify_issues.RUN, {"consumed": mark, "host": self.host, "run": digest},
+            won = self.write(verify_issues.RUN, {"consumed": mark, "host": self.host, "run": digest,
+                                                 "of_block": self.block_key, "of_check": str(index)},
                              f"{self.host} consumes approval {mark}.", {"consumed": mark})
             if not won.won:
                 return self.line(index, ac, "pending", "lost_contest")

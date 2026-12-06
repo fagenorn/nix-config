@@ -220,15 +220,18 @@ def standing(markers: Iterable[Marker], block: str, check: int, digest: str | No
     """The earliest approve prompt of the check of block version `block` whose consumption is on record, or None.
 
     A prompt stands when a `verify-run` marker records `consumed=<its id>` and a `run` equal to the prompt's own
-    `run` field: the record names the digest that ran, so a prompt edited afterwards approves nothing new. With
-    `digest`, the prompt's `run` must also equal it. Only the markers the caller trusts are read."""
+    `run` field, and the block version and check index the approval was for (`of_block`, `of_check`, which are not
+    the lease's `block` and `check`, so the record is never read as a lease): the record names what ran, so a prompt
+    whose `run`, `block` or `check` field is edited afterwards approves nothing new. With `digest`, the prompt's
+    `run` must also equal it. Only the markers the caller trusts are read."""
     markers = list(markers)
     for prompt in prompts(markers, APPROVE, block, check):
         run = prompt.fields.get("run")
         if not run or (digest is not None and run != digest):
             continue
         if any(m.kind == verify_issues.RUN and m.fields.get("consumed") == str(prompt.comment_id)
-               and m.fields.get("run") == run for m in markers):
+               and m.fields.get("run") == run and m.fields.get("of_block") == block
+               and m.fields.get("of_check") == str(check) for m in markers):
             return prompt
     return None
 
