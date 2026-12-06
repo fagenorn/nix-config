@@ -10,8 +10,8 @@ must be those `MOMENTS` states, which are the expectations of `tests/test_consol
 row differs, or is missing, is a miss, and so is a picture over `pictures.MAX_BYTES`. The views carry no engine ledgers, so the
 rows draw no lane (the lanes are proven by `tests/test_console_view_lanes.py`).
 
-`just console-screenshots` runs this after its states (`console_screenshots.main`); `python3 -m tests.console_screenshot_desk_moments
---out <dir>` runs it alone.
+`just console-screenshots` runs this as its own command after the states. A failing run of either fails the recipe.
+`python3 -m tests.console_screenshot_desk_moments --out <dir>` runs it alone.
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from . import console_screenshot_clock as shot_clock
 from .console_desk_moments import NOW, moment_1, moment_2, moment_3, moment_4
 from .test_console_view import MIN, R
 
+TIER = "nightly"  # drawn by the console-screenshots recipe; launches a browser
 MOMENT_WIDTHS = (1440, 390)
 HEIGHT = 900
 PAGE = Path(__file__).resolve().parents[1] / "python/agent_tools/console/page.html"
