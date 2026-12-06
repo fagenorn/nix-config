@@ -2215,8 +2215,7 @@ class StatementWordsTest(unittest.TestCase):
         self.assertEqual(sentence, "Answer each one on GitHub: its card has the link.")
         self.assertTrue(CHOOSE_SENTENCE.endswith("or answer on GitHub."))
         all_out = derive_view([state("p", 1)], capacity={**EMPTY, "all_out": True})["statement"]
-        self.assertIn("account", all_out["headline"])
-        self.assertIn("no allowance left", all_out["headline"])
+        self.assertEqual(all_out["headline"], "No account has allowance left")
         for said in (sentence, CHOOSE_SENTENCE, all_out["headline"], all_out["sentence"]):
             with self.subTest(said=said):
                 self.assertNotIn("tracker", said)

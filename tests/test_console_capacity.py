@@ -771,8 +771,8 @@ class CapacityWordsTest(unittest.TestCase):
         "every_excluded": "every account excluded",
         "need_one": "1 account needs signing in",
         "need_many": "{n} accounts need signing in",
-        "pool_out_until": "Every account has no allowance left until",
-        "pool_out_unknown": "Every account has no allowance left; when one comes back is unknown.",
+        "pool_out_until": "No account has allowance left until",
+        "pool_out_unknown": "No account has allowance left; when one comes back is unknown.",
     }
 
     def test_the_table_holds_the_issues_phrases(self):

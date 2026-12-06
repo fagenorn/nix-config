@@ -121,7 +121,7 @@ and so is each open question of the registration's plan, and each retry, apply, 
 failure or trust card, see below, and each open permission card, and each held sprint card (`held_sprint`);
 a run stopped with a need and a sprint whose manager cannot hear the console count nothing, #2303, ADR-console-111. A manager's
 waiting state alone (a session waiting for an answer or a permission) counts nothing, #1424: only an open permission card does), else
-`ALL_OUT_HEADLINE` ("Every account has no allowance left", #1799) when every profile is out of usage, else `STALE_HEADLINE` when a registered
+`ALL_OUT_HEADLINE` ("No account has allowance left", #1799) when every profile is out of usage, else `STALE_HEADLINE` when a registered
 project's tracker cannot be read, else `DEAF_HEADLINE` ("A sprint's manager cannot hear the console", `DEAF_HEADLINE_MANY` for several,
 #1247) with `DEAF_SENTENCE` when a running sprint whose `ball` is `owner` has no card and no item above counts it, else
 `inbox.DONE_HEADLINE` when a project is registered, else "Nothing needs you".
@@ -1136,7 +1136,7 @@ _SUMMARY_PARTS = (
     ("idle", (IDLE,)),
 )
 STALE_HEADLINE = "The tracker cannot be read"
-ALL_OUT_HEADLINE = "Every account has no allowance left"
+ALL_OUT_HEADLINE = "No account has allowance left"
 ALL_OUT_SENTENCE = "Everything resumes when the first account's allowance comes back; nothing is asked of you."
 NEEDS_SENTENCE = "Answer each one on GitHub: its card has the link."
 RELEASE_SENTENCE = "Approve or decline the release on its card."

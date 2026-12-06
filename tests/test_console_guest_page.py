@@ -1230,7 +1230,7 @@ class GuestPoolTest(unittest.TestCase):
                 (word,) = words
                 self.assertTrue(has_class(word, cls))
                 if out:
-                    self.assertIn("Every account has no allowance left until", full(snap["pool"]))
+                    self.assertIn("No account has allowance left until", full(snap["pool"]))
 
     def test_the_pool_line_says_only_the_words_the_pool_carries(self) -> None:
         marks = {key: f"<{key}>" for key in CAPACITY_WORDS}
@@ -1242,7 +1242,7 @@ class GuestPoolTest(unittest.TestCase):
         unknown = page_of(GUEST, [START, {"frame": {**SCOPED, "pool": {**pool, "resumes_at": None}}}])
         self.assertIn("<pool_out_unknown>", full(unknown["pool"]))
         plain = pool_page({**pool, "words": dict(CAPACITY_WORDS), "resumes_at": None})
-        self.assertIn("Every account has no allowance left; when one comes back is unknown.", full(plain["pool"]))
+        self.assertIn("No account has allowance left; when one comes back is unknown.", full(plain["pool"]))
 
     def test_a_pool_with_no_account_in_use_says_so(self) -> None:
         excluded = {"state": None, "tight": False, "all_out": False, "resumes_at": None, "no_reading": None,
