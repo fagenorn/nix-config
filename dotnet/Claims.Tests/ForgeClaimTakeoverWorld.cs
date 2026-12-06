@@ -81,6 +81,19 @@ internal sealed class ForgeClaimTakeoverWorld
     public Task<(int Exit, JsonObject Line)> StatusAsync(CancellationToken cancellationToken, string? holder = null) =>
         RunAsync(["status", "--repo", ForgeClaimWorld.Slug, "--issue", ForgeClaimWorld.Issue.ToString(), "--holder", holder ?? Taker], cancellationToken);
 
+    public Task<(int Exit, JsonObject Line)> RenewAsync(CancellationToken cancellationToken, string holder) =>
+        RunAsync(["renew", "--repo", ForgeClaimWorld.Slug, "--issue", ForgeClaimWorld.Issue.ToString(), "--holder", holder], cancellationToken);
+
+    /// <summary>Runs <paramref name="action"/> once, right after the <paramref name="nth"/> listing of the issue's comments returns:
+    /// another caller's write lands between that read and the caller's next one.</summary>
+    public void AfterListing(int nth, Func<Task> action) => Gh.After(argv => argv.SequenceEqual(ForgeMarkersWorld.List), nth, action);
+
+    /// <summary>Posts <paramref name="body"/> as a comment of another caller, which the call log of <see cref="Gh"/> does not record.</summary>
+    public Task AppendAsync(string body, CancellationToken cancellationToken) => Gh.Store.RunAsync(ForgeClaimWorld.Post(body), cancellationToken);
+
+    /// <summary>Rewrites the body of comment <paramref name="id"/> as another caller's edit, which the call log of <see cref="Gh"/> does not record.</summary>
+    public Task RewriteAsync(int id, string body, CancellationToken cancellationToken) => Gh.Store.RunAsync(ForgeClaimWorld.Patch(id, body), cancellationToken);
+
     /// <summary>One run of the command line and the one JSON line it printed.</summary>
     public async Task<(int Exit, JsonObject Line)> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
     {
