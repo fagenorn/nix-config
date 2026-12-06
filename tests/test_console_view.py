@@ -2294,6 +2294,12 @@ class SprintWaitViewTest(unittest.TestCase):
         working = self.shown(movement, sessions=[working_session])
         self.assertEqual((working["ball"], working["ball_text"]), ("manager", "manager working"))
 
+    def test_a_working_manager_known_by_session_id_alone_reads_manager_working(self):
+        known = dataclasses.replace(self.base, manager_session="m2")
+        renamed = session("m2", "working", name="a renamed session")
+        shown = self.shown(moving(release_ms=self.now - MIN), sessions=[renamed], sprint_state=known)
+        self.assertEqual((shown["ball"], shown["ball_text"]), ("manager", "manager working"))
+
     def test_a_delivery_waiting_for_or_holding_the_land_lock_reads_waiting_its_turn_to_merge(self):
         now = self.now
         holding = PullRequest(40, frozenset({4}), False, None, True)

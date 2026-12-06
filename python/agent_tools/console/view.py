@@ -2218,7 +2218,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   engine: engine_runs_module.SprintEngine = engine_runs_module.NO_ENGINE,
                   move: MoveNote | None = None, titles: Mapping[int, str] = EMPTY,
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
-                  lane: Mapping | None = None) -> dict:
+                  lane: Mapping | None = None, manager_known_working: bool = False) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
@@ -2255,7 +2255,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
                        prompted=prompted)
     wait = sprint_wait(state, now_ms, listed, waits)
-    manager_working = any(s.state == WORKING and s.session_id in manager_ids for s in sessions)
+    manager_working = manager_known_working or any(
+        s.state == WORKING and s.session_id in manager_ids for s in sessions)
     quiet = sprint_quiet_for(state, now_ms, [*listed, *associated], waits)
     closed = _closed_ms(state)
     if quiet is not None and closed is not None:
@@ -2391,7 +2392,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    moves: Mapping[str, MoveNote] | None = None, titles: Mapping[int, str] = EMPTY,
                    repo: str | None = None, associated: Mapping[str, Sequence[str]] | None = None,
                    permission_held: Collection[str] = (), suite_time: SuiteTime | None = None,
-                   lane_of: Mapping[str, Mapping] | None = None) -> dict:
+                   lane_of: Mapping[str, Mapping] | None = None,
+                   working_managers: Collection[str] = ()) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2417,7 +2419,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               move=(moves or {}).get(s.sprint_id), titles=titles,
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held, repo=repo,
-                              lane=(lane_of or {}).get(s.sprint_id))
+                              lane=(lane_of or {}).get(s.sprint_id),
+                              manager_known_working=s.sprint_id in working_managers)
                 for s in group]
 
     return {
@@ -2813,9 +2816,14 @@ def derive_view(
             owned.setdefault(project_id, []).append(session)
 
     in_sprint: dict[str, list[SessionState]] = {}
+    working_managers: set[str] = set()
     for project_id in sorted({*drafted, *finished}):
+        live_of_project = owned.get(project_id, ())
         for sprint in drafted.get(project_id, []) + finished.get(project_id, []):
             name = session_name(project_id, sprint.sprint_id)
+            if any(s.state == WORKING and (s.name == name or s.session_id == sprint.manager_session)
+                   for s in live_of_project):
+                working_managers.add(sprint.sprint_id)
             mine = [s for s in owned.get(project_id, ()) if s.name == name]
             if mine:
                 in_sprint[sprint.sprint_id] = mine
@@ -2881,7 +2889,8 @@ def derive_view(
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
                               repo=(issue_repos or {}).get(s.project_id),
                               associated=associated, permission_held=permission_held,
-                              suite_time=(suite_time or {}).get(s.project_id), lane_of=sprint_lanes)
+                              suite_time=(suite_time or {}).get(s.project_id), lane_of=sprint_lanes,
+                              working_managers=working_managers)
                for s in active]
     quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
                                     finished=finished.get(s.project_id, ()), capacity=capacity,
@@ -2890,7 +2899,8 @@ def derive_view(
                                     read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
                                     titles=(issue_titles or {}).get(s.project_id, EMPTY),
                                     repo=(issue_repos or {}).get(s.project_id),
-                                    suite_time=(suite_time or {}).get(s.project_id))
+                                    suite_time=(suite_time or {}).get(s.project_id),
+                                    working_managers=working_managers)
                      for s in quiet]
     counted = {s.sprint_id for s in (*briefs, *stalls, *starts, *unprogressed)}
     counted.update(s.sprint_id for s, _ in asked)
