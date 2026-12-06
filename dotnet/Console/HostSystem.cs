@@ -24,6 +24,16 @@ public sealed record HostSystem
     /// it exits 0 within thirty seconds, else null.</summary>
     public Func<string, IReadOnlyList<string>, string?> Run { get; init; } = RepositoryProgram.Run;
 
+    /// <summary>The entries (full paths) of a directory; throws when it is missing or unreadable.</summary>
+    public Func<string, IEnumerable<string>> Entries { get; init; } = Directory.EnumerateFileSystemEntries;
+
+    /// <summary>The attributes of a path; throws when it is missing or unreadable.</summary>
+    public Func<string, FileAttributes> Attributes { get; init; } = File.GetAttributes;
+
+    /// <summary>Opens a registry record for reading; null for a name that vanished, an exception for anything but a readable
+    /// regular file.</summary>
+    public Func<string, Stream?> OpenRecord { get; init; } = RegistryRecord.Open;
+
     private static ProcessState Probing(int pid)
     {
         try

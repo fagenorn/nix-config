@@ -315,34 +315,20 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
     }
 
     // The record at `path`; null for a name that vanished, an exception for anything but a readable regular file.
-    private static JsonDocument? ReadRecord(string path)
+    private JsonDocument? ReadRecord(string path)
     {
-        FileAttributes attributes;
-        try
-        {
-            attributes = File.GetAttributes(path);
-        }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return null;
-        }
-
-        if (attributes.HasFlag(FileAttributes.Directory) || attributes.HasFlag(FileAttributes.ReparsePoint) || attributes.HasFlag(FileAttributes.Device))
-        {
-            throw new IOException($"not a regular file: {path}");
-        }
-
-        return JsonDocument.Parse(File.ReadAllBytes(path), new JsonDocumentOptions { AllowDuplicateProperties = false });
+        using var stream = system.OpenRecord(path);
+        return stream is null ? null : JsonDocument.Parse(stream, new JsonDocumentOptions { AllowDuplicateProperties = false });
     }
 
     // The `*.json` entries of `directory`, hidden ones left out; a missing directory holds none, an unreadable one throws.
-    private static List<string> JsonFiles(string directory)
+    private List<string> JsonFiles(string directory)
     {
         try
         {
             return
             [
-                .. Directory.EnumerateFileSystemEntries(directory)
+                .. system.Entries(directory)
                     .Select(Path.GetFileName)
                     .OfType<string>()
                     .Where(name => name.EndsWith(".json", StringComparison.Ordinal) && !name.StartsWith('.'))
@@ -386,12 +372,12 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
         return directories;
     }
 
-    private static List<string> ProfileSessions(string profiles)
+    private List<string> ProfileSessions(string profiles)
     {
         List<string> names;
         try
         {
-            names = [.. Directory.EnumerateFileSystemEntries(profiles).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
+            names = [.. system.Entries(profiles).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
         }
         catch (DirectoryNotFoundException) when (IsAbsent(profiles))
         {
@@ -404,7 +390,7 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
             var path = Path.Combine(profiles, name, "sessions");
             try
             {
-                File.GetAttributes(path);
+                system.Attributes(path);
             }
             catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
             {
@@ -417,19 +403,31 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
         return found;
     }
 
-    // os.path.realpath: each symlink of the path resolved, a part that does not exist left as it is.
-    private static string RealPath(string path) => Resolve(Path.GetFullPath(path), 0);
+    // os.path.realpath: each symlink of the path resolved and each `..` taken from the directory the part before it led to (never
+    // collapsed first, which would drop the directory a link leads out of), a part that does not exist left as it is.
+    private static string RealPath(string path) =>
+        Resolve(Path.IsPathRooted(path) ? path : Path.Combine(Directory.GetCurrentDirectory(), path), 0);
 
     private static string Resolve(string full, int depth)
     {
-        var parts = full.Split('/', StringSplitOptions.RemoveEmptyEntries);
         var current = "/";
-        for (var i = 0; i < parts.Length; i++)
+        foreach (var part in full.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
-            var next = Path.Combine(current, parts[i]);
-            if (new FileInfo(next).LinkTarget is not { } target)
+            if (part == ".")
             {
-                current = next;
+                continue;
+            }
+
+            if (part == "..")
+            {
+                current = Path.GetDirectoryName(current) ?? "/";
+                continue;
+            }
+
+            var directory = current;
+            current = Path.Combine(current, part);
+            if (new FileInfo(current).LinkTarget is not { } target)
+            {
                 continue;
             }
 
@@ -438,9 +436,7 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
                 return full;
             }
 
-            var absolute = Path.IsPathRooted(target) ? target : Path.Combine(current, target);
-            var rest = string.Join('/', parts[(i + 1)..]);
-            return Resolve(Path.GetFullPath(rest.Length > 0 ? Path.Combine(absolute, rest) : absolute), depth + 1);
+            current = Resolve(Path.IsPathRooted(target) ? target : Path.Combine(directory, target), depth + 1);
         }
 
         return current;

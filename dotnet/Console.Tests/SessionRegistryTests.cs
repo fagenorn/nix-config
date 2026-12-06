@@ -179,6 +179,19 @@ public sealed class SessionRegistryTests : IDisposable
     }
 
     [Fact]
+    public void ABatchsClaimRecordsTheNearerOfTwoAncestorsWhoseRecordsShowRunning()
+    {
+        // This process (600) -> 550 -> 500: both ancestors have a running record, with distinct process fields.
+        Process(600, 550, 1);
+        Process(550, CallerPid, 2);
+        Register("near", "near-1", "/w/near", 550, "2");
+
+        var fields = Registry().ProcessFields("mbp/batch-x");
+
+        Assert.Equal(new Dictionary<string, string> { ["pid"] = "550", ["pstart"] = "2" }, fields);
+    }
+
+    [Fact]
     public void NoProcessIsNamedWithoutASessionOrWhenTwoRecordsRun()
     {
         Register("twin", Caller, "/w/twin", 501, "1001");
@@ -200,6 +213,19 @@ public sealed class SessionRegistryTests : IDisposable
         Assert.False(host.WorktreeHeld("/w/elsewhere", Caller));
         Assert.False(host.WorktreeHeld(null, Caller));
         Assert.False(host.WorktreeHeld("/w/caller", Caller)); // the caller's own session never holds it
+    }
+
+    [Fact]
+    public void ASessionAtADotDotBehindASymlinkHoldsTheDirectoryTheLinkLeadsOutOf()
+    {
+        // /alias -> /repo/sub, so a session at /alias/.. is in /repo, not in the parent of /alias.
+        var repo = Path.Combine(root, "repo");
+        Directory.CreateDirectory(Path.Combine(repo, "sub"));
+        File.CreateSymbolicLink(Path.Combine(root, "alias"), Path.Combine(repo, "sub"));
+        Register("other", "other-1", Path.Combine(root, "alias", ".."), 4300, "7");
+        Process(4300, 1, 7);
+
+        Assert.True(Registry().WorktreeHeld(repo, Caller));
     }
 
     [Fact]

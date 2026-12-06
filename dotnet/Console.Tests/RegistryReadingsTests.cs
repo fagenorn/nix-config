@@ -4,7 +4,7 @@ using Xunit;
 namespace AgentTools.Console.Tests;
 
 /// <summary>The registry readings of <c>tests/test_claim_takeover_readings.py</c>'s <c>UnreadableRegistryTest</c>, over fake
-/// <c>/proc</c> and registry trees with real mode 000 denials: a read that fails reads unreadable, never gone.</summary>
+/// <c>/proc</c> and registry trees with permission denials injected (so a privileged run reads as an unprivileged one): a read that fails reads unreadable, never gone.</summary>
 public sealed class RegistryReadingsTests : IDisposable
 {
     private const string Dead = "0d0d0d0d-dead";
@@ -52,49 +52,54 @@ public sealed class RegistryReadingsTests : IDisposable
         File.WriteAllText(Path.Combine(proc, pid.ToString(), "stat"), $"{pid} (a) S {string.Join(" ", Enumerable.Repeat("0", 18))} 976 0 0\n");
     }
 
-    private SessionReading Reading() =>
-        new SessionRegistry(
-            new HostSystem
-            {
-                Home = Path.Combine(root, "home"),
-                Proc = Path.Combine(root, "proc"),
-                MachineId = Path.Combine(root, "machine-id"),
-            },
-            name => environment.GetValueOrDefault(name)).SessionReading(Dead, Taker, 2165, "976");
-
-    // Denies `path` by mode 000 for the call of `read`, and restores the mode afterwards.
-    private static SessionReading Denied(string path, Func<SessionReading> read)
+    private HostSystem Machine() => new()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            throw new PlatformNotSupportedException("mode 000 denials need a Unix file system");
-        }
+        Home = Path.Combine(root, "home"),
+        Proc = Path.Combine(root, "proc"),
+        MachineId = Path.Combine(root, "machine-id"),
+    };
 
-        var mode = File.GetUnixFileMode(path);
-        File.SetUnixFileMode(path, UnixFileMode.None);
-        try
-        {
-            return read();
-        }
-        finally
-        {
-            File.SetUnixFileMode(path, mode);
-        }
-    }
+    private SessionReading Reading(HostSystem? system = null) =>
+        new SessionRegistry(system ?? Machine(), name => environment.GetValueOrDefault(name)).SessionReading(Dead, Taker, 2165, "976");
+
+    private static UnauthorizedAccessException Denial(string path) => new($"permission denied: {path}");
+
+    // The machine with one operation on one path failing as a permission denial does, whatever the privilege of this process.
+    private HostSystem Denying(string operation, string path) => operation switch
+    {
+        "scandir" => Machine() with { Entries = entry => entry == path ? throw Denial(path) : Directory.EnumerateFileSystemEntries(entry) },
+        "stat" => Machine() with { Attributes = entry => entry == path ? throw Denial(path) : File.GetAttributes(entry) },
+        "open" => Machine() with { OpenRecord = entry => entry == path ? throw Denial(path) : RegistryRecord.Open(entry) },
+        _ => throw new ArgumentOutOfRangeException(nameof(operation)),
+    };
 
     [Fact]
     public void AnUnreadableRegistryReadsUnreadable()
     {
-        Assert.False(Environment.IsPrivilegedProcess, "a privileged process reads through mode 000, so the denials below would prove nothing");
         Assert.Equal(SessionReading.Running, Reading());
 
-        Assert.Equal(SessionReading.Unreadable, Denied(profile, Reading));
-        Assert.Equal(SessionReading.Unreadable, Denied(Path.GetDirectoryName(profile)!, Reading)); // the profile: its sessions path cannot be stat'ed
-        Assert.Equal(SessionReading.Unreadable, Denied(profiles, Reading));
-        Assert.Equal(SessionReading.Unreadable, Denied(record, Reading));
-        Assert.Equal(SessionReading.Unreadable, Denied(defaultSessions, Reading));
+        Assert.Equal(SessionReading.Unreadable, Reading(Denying("scandir", profile))); // sessions directory unreadable
+        Assert.Equal(SessionReading.Unreadable, Reading(Denying("stat", profile))); // profile unreadable
+        Assert.Equal(SessionReading.Unreadable, Reading(Denying("scandir", profiles))); // profiles unreadable
+        Assert.Equal(SessionReading.Unreadable, Reading(Denying("open", record))); // record unreadable
+        Assert.Equal(SessionReading.Unreadable, Reading(Denying("scandir", defaultSessions))); // default directory unreadable
         Assert.Equal(SessionReading.Running, Reading());
     }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task AFifoWhereARecordBelongsReadsUnreadableWithoutBlocking()
+    {
+        Assert.Equal(0, MakeFifo(Path.Combine(profile, "2170.json"), 0x1A4)); // 0644
+
+        var reading = Task.Run(() => Reading(), TestContext.Current.CancellationToken);
+
+        Assert.Same(reading, await Task.WhenAny(reading, Task.Delay(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken)));
+        Assert.Equal(SessionReading.Unreadable, await reading);
+    }
+
+    [global::System.Runtime.InteropServices.DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
+    private static extern int MakeFifo([global::System.Runtime.InteropServices.MarshalAs(global::System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, uint mode);
 
     [Fact]
     public void AMalformedRegistryReadsUnreadable()
