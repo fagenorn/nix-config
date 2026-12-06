@@ -3,6 +3,7 @@ import itertools
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -1025,7 +1026,7 @@ class LocalWatchProofTest(unittest.TestCase):
         helper = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
         self.assertEqual(adapter.git_fetch_argv("/s", "b", "h"), [
             "git", "-C", "/s", *helper, "fetch", "--quiet", "--no-tags", "--filter=blob:none",
-            "origin", "b", "h"])
+            "origin", "b:refs/railway/b", "h:refs/railway/h"])
         self.assertEqual(adapter.git_diff_argv("/s", "b", "h"), [
             "git", "-C", "/s", *helper, "diff", "--name-status", "-M", "-z", "--no-ext-diff",
             "--ignore-submodules=none", "b", "h"])
@@ -1047,6 +1048,31 @@ class LocalWatchProofTest(unittest.TestCase):
             done = subprocess.run([REAL_GIT, "--git-dir", str(git_dir), "config", "--get",
                                    "remote.origin.url"], capture_output=True, text=True, env=env)
             self.assertEqual(done.stdout.strip(), url)
+
+    def test_the_next_fetch_negotiates_from_what_the_store_already_holds(self):
+        M1 = self.origin.commit(self.S, write={"docs/1.md": "1"})
+        M2 = self.origin.commit(M1, write={"docs/2.md": "2"})
+        self.admin(M1)
+        trace = self.world.root / "packets.txt"
+        with mock.patch.dict(os.environ, {"GIT_TRACE_PACKET": str(trace)}):
+            entry = self.admin(M2, serving=M1)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        self.assertIn(f"fetch> have {M1}", trace.read_text("utf-8", errors="replace"))
+
+    def test_a_slow_local_read_leaves_githubs_compare_time_to_answer(self):
+        M = self.origin.commit(self.S, write=F)
+        stall = self.world.bin / "git"
+        stall.unlink()
+        stall.write_text(
+            f"#!{sys.executable}\nimport os, sys, time\n"
+            "if 'fetch' in sys.argv:\n    time.sleep(60)\n"
+            f"os.execv({REAL_GIT!r}, [{REAL_GIT!r}] + sys.argv[1:])\n", encoding="utf-8")
+        stall.chmod(0o755)
+        self.world.compare(self.S, M, "docs/0.md")
+        with mock.patch.object(adapter, "COLLECTION_BUDGET_SECONDS", 6):
+            entry = self.admin(M)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        self.assertIn(f"github:{SLUG}/compare/{self.S}...{M}", self.last["references"])
 
 
 class ParkedReleaseReplayTest(unittest.TestCase):

@@ -35,10 +35,12 @@ and after failed or timed-out CI, so a skip alone proves nothing. Two routes exp
   changed path (nor a rename's previous name) under the root directory or equal to
   `meta.configFile`. The changed paths come from git in a cached `blob:none` partial clone of
   the target repository under `~/.cache/agent-platform/railway-deploy/`: both commits are
-  fetched through `gh auth git-credential`, `merge-base --is-ancestor` proves the ancestry, and
+  fetched through `gh auth git-credential` into `refs/railway/<sha>` (so the next fetch
+  negotiates from what the store holds), `merge-base --is-ancestor` proves the ancestry, and
   `diff --name-status -M -z` is read as bytes with submodule pointer changes never ignored; it
-  has no file limit. Only when that read cannot run (no git, no credential, no network) is
-  GitHub's compare used, and then fewer than `COMPARE_FILE_LIMIT` changed files are required: a
+  has no file limit. The local read spends at most `LOCAL_READ_SHARE` of what is left of the
+  one deadline. Only when it cannot run or finish (no git, no credential, no network, too
+  slow) is GitHub's compare used, in the rest of the deadline, and then fewer than `COMPARE_FILE_LIMIT` changed files are required: a
   full page is `diff_over_limit`, unproven. Which release deployed the serving row, and how
   that release was disposed, is not read: a `SUCCESS` row is the service's own evidence.
 
@@ -117,6 +119,10 @@ SKIP_REASON_UNWATCHED = "No changes to watched files"
 COMPARE_FILE_LIMIT = 300
 GIT_STORE_PARTS = (".cache", "agent-platform", "railway-deploy")
 GIT_CREDENTIAL_HELPER = "!gh auth git-credential"
+GIT_KEEP_REFS = "refs/railway"
+# The share of what is left of the deadline the local git read may spend; GitHub's compare, the
+# fallback, runs in the rest.
+LOCAL_READ_SHARE = 0.6
 # The variables that select another repository, as `agent_tools.delivery.never_rise` names them;
 # written out because this module imports nothing from `agent_tools.delivery`.
 GIT_SELECTION_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
@@ -196,9 +202,14 @@ def _git_credentials() -> list[str]:
 
 
 def git_fetch_argv(store: str, base: str, head: str) -> list[str]:
-    """Fetch both commits, without blobs, through the `gh auth login` credential."""
+    """Fetch both commits, without blobs, through the `gh auth login` credential.
+
+    Each commit lands in `refs/railway/<sha>`: a ref-less store has nothing to negotiate from,
+    so every later fetch would download the whole history again.
+    """
     return ["git", "-C", store, *_git_credentials(), "fetch", "--quiet", "--no-tags",
-            "--filter=blob:none", "origin", base, head]
+            "--filter=blob:none", "origin", f"{base}:{GIT_KEEP_REFS}/{base}",
+            f"{head}:{GIT_KEEP_REFS}/{head}"]
 
 
 def git_diff_argv(store: str, base: str, head: str) -> list[str]:
@@ -674,7 +685,8 @@ def _compare(repository: str, base: str, head: str,
 
     The local git read has no file limit; GitHub's capped compare answers only when it cannot run.
     """
-    local = _local_compare(repository, base, head, deadline)
+    now = time.monotonic()
+    local = _local_compare(repository, base, head, now + (deadline - now) * LOCAL_READ_SHARE)
     if local is not None:
         return local, f"git:{repository}/{base}...{head}"
     return (_github_compare(repository, base, head, deadline),
