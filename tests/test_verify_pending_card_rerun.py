@@ -49,11 +49,11 @@ class RunAgainTest(OwnerBase):
         self.tick(card.comment_id, "Run it again")
         self.assertEqual(self.run_pass()[0], line(0, "AC1", "fail", "changed"))
         self.assertEqual(self.results(), ["fail", "rerun", "fail"])
-        self.run_pass()
-        cards = self.prompts("verify-failure")
+        cards = self.prompts("verify-failure")  # the same pass that recorded the failure raised its card
         self.assertEqual(len(cards), 2)
         live, = [p for p in self.live_prompts() if p.fields["reason"] == "verify-failure"]
         self.assertEqual(live.fields["round"], "2")
+        self.assertIn(post_end(card.comment_id, "answered"), self.world.argvs("gh"))
 
     def test_run_again_restarts_the_expiry_clock(self):
         _, card = self.expired_card()

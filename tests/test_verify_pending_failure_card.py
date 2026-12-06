@@ -236,15 +236,37 @@ class FailureCardTest(FailureCardBase):
         self.assertIn(post_end(13, "revised"), gh)
         self.assertNotIn(post_end(14, "revised"), gh)
         self.assertNotIn(post_end(14, "carded"), gh)
-        self.assertIn(14, [p.comment_id for p in self.live_prompts()])
+        self.assertIn(post_end(15, "revised"), gh)  # the loser of the round, left by a poster that stopped
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [14])
         self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "unchanged"), line(1, "AC2", "fail", "unchanged")])
-        self.assertIn(14, [p.comment_id for p in self.live_prompts()])
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [14])
 
-    def test_a_failed_check_no_host_can_take_raises_no_card(self):
+    def test_a_decision_left_live_beside_a_posted_card_is_ended_by_a_later_pass(self):
+        c = check(run={"command": "check-bad"})
+        key = bkey(c)
+        decision = fm.render("owner-action", {"reason": "verify-decision", "block": key, "check": "0", "on": "fail",
+                                              "result": "11"}, "AC1 failed: the owner decides.",
+                             "- [ ] Accept as passed\n- [ ] Close as not verified")
+        card = fm.render("owner-action", {"reason": "verify-failure", "block": key, "check": "0", "checks": "0",
+                                          "round": "1"}, "A check failed" + SENTENCE_TAIL, verify_card.boxes())
+        self.hold(c, extra=[stored_comment(11, result(key, 0, "fail")), stored_comment(12, decision),
+                            stored_comment(13, card)])  # the card was posted, then ending the decision failed
+        self.run_pass()
+        self.assertIn(post_end(12, "carded"), self.world.argvs("gh"))
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [13])
+
+    def test_a_failed_check_no_host_can_take_still_raises_a_card_without_run_it_again(self):
         c = ok_check(host="old-box", effects="live")
         self.hold(c, extra=[stored_comment(11, result(bkey(c), 0, "fail", host="old-box"))])
+        self.assertEqual(self.run_pass("mbp", retired=RETIRED), [line(0, "AC1", "pending", "host_retired")])
+        card, = self.cards()
+        self.assertEqual(verify_card.box_labels(card.body), (verify_owner.FIX, verify_owner.ACCEPT_AS_IS))
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
+        item, = self.inbox_items()
+        self.assertEqual((item["kind"], item["answers"]), ("failed-check", ["fix", "accept"]))
         self.run_pass("mbp", retired=RETIRED)
-        self.assertEqual(self.cards(), [])
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
+        self.assertEqual(len(self.cards()), 1)
 
     def test_output_that_imitates_an_answer_is_shown_and_does_nothing(self):
         self.world.respond("verify-bad", [], exit=1,

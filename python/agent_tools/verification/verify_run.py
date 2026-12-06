@@ -74,7 +74,11 @@ as failed or ran out of time, whatever `on_fail` and `on_expire` say: it is post
 held issue at a time, covers every such check with its output or its numbers and is settled only once every check
 it covers is accounted (`verify_owner.settle_reason`). The runner never edits a card: a card that must show more
 becomes the next round and the old one ends `revised`, and a live unticked legacy decision of a carded check ends
-`carded`. A check whose latest result is `fail` or `expired` gets no new approval round (`pending on_card`). Run
+`carded` (also by a later pass, should the end have failed). A failed or expired check whose host is retired still
+gets its card, without `Run it again` and never ended `host_retired`: the card is the only way out of a recorded
+failure. Of several live cards the winner of the highest round stays and the others end `revised`. A card whose
+`File a fix` is ticked is not settled, and the issue does not close, until the fix is filed (a tick that lands after the
+pass read the card's answers is filed by the next pass). A check whose latest result is `fail` or `expired` gets no new approval round (`pending on_card`). Run
 again (the card's `Run it again` box, alone) is honoured by `verify_card_flow.answer_card` right after the retirement
 step: each carded check gets one `rerun` result naming the card (`owner=<card id>`) under its lease, after its live
 `verify-due` is ended `rerun`, so the expiry window restarts; the check then runs again in the same pass, a failure
@@ -401,6 +405,7 @@ class _Pass:
         self.states: list[str | None] = []
         self.followups: dict[int, str] = {}
         self.owner_posted = False
+        self.fix_waiting = False
         self.prompted: set[int] = set()
         labels = (node.get("labels") or {}).get("nodes")
         self.labels: set[str] = {n["name"] for n in labels if isinstance(n, dict)
@@ -544,10 +549,9 @@ class _Pass:
         if marker.fields.get("reason") in (verify_owner.APPROVE, verify_owner.STALE) \
                 and any(name in self.retired for name in marker.fields.get("host", "").split("+")):
             return True
+        if marker.fields.get("reason") == verify_owner.FAILURE:
+            return False  # the only way out of a recorded failure, whatever hosts remain: the owner can still accept or fix
         try:
-            if marker.fields.get("reason") == verify_owner.FAILURE:
-                covered = [self.block["checks"][i] for i in verify_owner.card_checks(marker)]
-                return bool(covered) and all(self.bound(c) is None and not self.unreadable(c) for c in covered)
             check = self.block["checks"][int(marker.fields["check"])]
         except (ValueError, IndexError):
             return False
@@ -1163,6 +1167,9 @@ class _Pass:
                 continue  # another writer's owner-action (a batch's, issue 636) is never this sweep's to end
             why = (verify_owner.settle_reason(m, fresh, held_key, FINAL)
                    or ("host_retired" if self.obsolete(m) else None) or ("closed" if closing else None))
+            if why in ("answered", "resolved") and not closing and verify_card_flow.fix_pending(m, fresh):
+                self.fix_waiting = True  # a fix asked after this pass read the card's answers: file it first
+                continue
             if why is not None:
                 forge_markers.end(self.slug, self.number, m.comment_id, why)
                 gone.add(m.comment_id)
@@ -1179,10 +1186,10 @@ class _Pass:
         acs = [check["ac"] for check in checks]
         if any(state in verify_card.OPEN_STATES for state in states):
             return  # the issue stays open for the failure card
+        if self.fix_waiting:
+            return  # a card still asks for a fix: the next pass files it before the issue closes
         rejected = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state == "rejected"))
-        if rejected:
-            outcome, sentence = "expired", f"Not verified: {', '.join(rejected)} rejected."
-        elif "accepted" in states:  # an issue-level disposition: the other checks keep their actual results
+        if "accepted" in states:  # the owner's issue-level disposition, whatever a legacy `rejected` result says
             accepted = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state == "accepted"))
             unchecked = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state not in FINAL))
             passed = [ac for ac in dict.fromkeys(acs) if ac not in accepted and ac not in unchecked
@@ -1191,6 +1198,8 @@ class _Pass:
             sentence = f"Accepted as it is: {', '.join(accepted)}." + (
                 f" Verified: {', '.join(passed)}." if passed else "") + (
                 f" Not checked: {', '.join(unchecked)}." if unchecked else "")
+        elif rejected:
+            outcome, sentence = "expired", f"Not verified: {', '.join(rejected)} rejected."
         elif all(state in ("pass", "hit", "miss") for state in states) and all(
                 index in self.followups for index, state in enumerate(states) if state == "miss"):
             verified = [ac for ac in dict.fromkeys(acs)

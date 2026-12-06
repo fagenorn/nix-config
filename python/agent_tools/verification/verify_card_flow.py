@@ -152,6 +152,21 @@ def link_fix(run, fix: int) -> None:
     forge_api.add_blocked_by(run.slug, run.number, fix_id)
 
 
+def _carded_states(markers: Sequence[Marker], key: str, card: Marker, count: int) -> list[str]:
+    """The newest `fail` or `expired` result of each check of `card`, which is what the owner asked a fix for even
+    when the check has passed since; a check with none counts as failed."""
+    states = []
+    for index in verify_owner.card_checks(card):
+        if index >= count:
+            continue
+        open_results = [m for m in markers if m.kind == verify_issues.RESULT and m.fields.get("block") == key
+                        and m.fields.get("check") == str(index) and m.fields.get("state") in verify_card.OPEN_STATES
+                        and forge_markers.is_live(m, markers)]
+        newest = max(open_results, key=lambda m: m.comment_id, default=None)
+        states.append(newest.fields["state"] if newest is not None else "fail")
+    return states
+
+
 def file_fix(run, card: Marker) -> None:
     """File the one fix of this held block version for `card`'s checks, link it and record it; never edits a card.
 
@@ -166,9 +181,7 @@ def file_fix(run, card: Marker) -> None:
         if verify_issues.live_one(run.markers, verify_issues.FIX_FILED, {"block": key}) is not None:
             return
         title, milestone = held_facts(run)
-        latest = [verify_issues.latest_result(run.markers, key, i) for i in verify_owner.card_checks(card)
-                  if i < len(run.block["checks"])]
-        text = verify_card.fix_title(run.number, title, [m.fields["state"] for m in latest if m is not None])
+        text = verify_card.fix_title(run.number, title, _carded_states(run.markers, key, card, len(run.block["checks"])))
         tag = {"issue": str(run.number), "block": key}
         found = run.filed(run.block_at, tag, FIX_LABEL[0], verify_issues.FIX_OF)
         if not found:
@@ -200,11 +213,27 @@ def _decided(run, markers: Sequence[Marker], index: int) -> bool:
         for label in (verify_owner.PASSED, verify_owner.NOT_VERIFIED))
 
 
+def fix_pending(card: Marker, markers: Sequence[Marker]) -> bool:
+    """Whether the failure `card` asks for a fix that no live `verify-fix-filed` marker of its block names yet: the
+    card is not settled, whatever its checks say now, until a pass has filed the fix."""
+    return (card.fields.get("reason") == verify_owner.FAILURE and verify_card.ticked(card.body, verify_owner.FIX)
+            and verify_issues.live_one(list(markers), verify_issues.FIX_FILED,
+                                       {"block": card.fields.get("block", "")}) is None)
+
+
+def _end_decisions(run, markers: Sequence[Marker], indices: Sequence[int]) -> None:
+    """End the live legacy decisions of the checks `indices` that carry no tick, `carded`: the card replaces them. A
+    ticked one is honoured by the pass's `answer`."""
+    for index in indices:
+        for decision in verify_owner.live_prompts(markers, (verify_owner.DECISION,), run.block_key, index):
+            if not any(verify_owner.ticked(decision, label) for label in (verify_owner.PASSED, verify_owner.NOT_VERIFIED)):
+                forge_markers.end(run.slug, run.number, decision.comment_id, "carded")
+
+
 def raise_card(run) -> None:
     """Post the failure card of the held issue when a check needs one; no report line."""
     checks = run.block["checks"]
-    if not any(state in verify_card.OPEN_STATES and run.bound(checks[i]) is not None
-               for i, state in enumerate(run.states)):
+    if not any(state in verify_card.OPEN_STATES for state in run.states):
         return
     markers = run.markers = verify_issues.visible(
         forge_markers.list_markers(run.slug, run.number, verify_issues.TRUSTED), run.block_id)
@@ -212,26 +241,34 @@ def raise_card(run) -> None:
     cards = verify_owner.same_identity(markers, {"reason": verify_owner.FAILURE, "block": key})
     live = [card for card in cards if forge_markers.is_live(card, markers)]
     top = max((_round(card) for card in live), default=0)
-    for stray in live:  # a run that stopped between posting a card and ending the one it replaced
-        if _round(stray) < top:
-            forge_markers.end(run.slug, run.number, stray.comment_id, "revised")
     # the contest winner of the highest round (its smallest comment id): a loser of that round is deleted by its poster
     current = min((card for card in live if _round(card) == top), key=lambda card: card.comment_id, default=None)
+    for stray in live:  # a run that stopped between posting a card and ending the one it replaced, or its own loser
+        if stray is not current:
+            forge_markers.end(run.slug, run.number, stray.comment_id, "revised")
+    if current is not None:  # a run that stopped between posting the card and ending the decisions it replaces
+        _end_decisions(run, markers, verify_owner.card_checks(current))
     opened = [i for i, state in enumerate(run.states)
-              if state in verify_card.OPEN_STATES and run.bound(checks[i]) is not None
+              if state in verify_card.OPEN_STATES
               and verify_issues.latest_result(markers, key, i) is not None and not _decided(run, markers, i)]
     needing = [i for i in opened if not any(
         covers(card, i) and card.comment_id > verify_issues.latest_result(markers, key, i).comment_id
         for card in cards)]
     if not needing:
         return
-    if current is not None and any(verify_card.ticked(current.body, label)
-                                   for label in (verify_owner.RERUN, verify_owner.ACCEPT_AS_IS)):
+    answered = current is not None and any(verify_card.ticked(current.body, label)
+                                           for label in (verify_owner.RERUN, verify_owner.ACCEPT_AS_IS))
+    if answered and not all(accounted(markers, key, current, i)
+                            for i in verify_owner.card_checks(current) if i < len(checks)):
         return  # its answer is honoured first
+    if answered:  # its answer was honoured: the sweep ends it, and the failures it did not cure need a new card
+        current = None
     covered = sorted(set(needing) | ({i for i in verify_owner.card_checks(current) if i in opened}
                                      if current is not None else set()))
     filed = verify_issues.live_one(markers, verify_issues.FIX_FILED, {"block": key})
-    labels = (verify_owner.RERUN, verify_owner.ACCEPT_AS_IS) if filed is not None else verify_card.BOXES
+    runnable = all(run.bound(checks[i]) is not None for i in covered)  # no host can run again a check nobody takes
+    labels = tuple(label for label in verify_card.BOXES
+                   if (label != verify_owner.FIX or filed is None) and (label != verify_owner.RERUN or runnable))
     ticked = (verify_owner.FIX,) if filed is None and any(
         verify_card.ticked(card.body, verify_owner.FIX) for card in cards) else ()
     parts = [_part(run, markers, i, checks[i]) for i in covered]
@@ -244,9 +281,7 @@ def raise_card(run) -> None:
         return
     if current is not None:
         forge_markers.end(run.slug, run.number, current.comment_id, "revised")
-    for index in covered:
-        for decision in verify_owner.live_prompts(markers, (verify_owner.DECISION,), key, index):
-            forge_markers.end(run.slug, run.number, decision.comment_id, "carded")
+    _end_decisions(run, markers, covered)
 
 
 def _part(run, markers: Sequence[Marker], index: int, check) -> verify_card.Part:

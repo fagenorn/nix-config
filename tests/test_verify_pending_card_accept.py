@@ -5,7 +5,7 @@ Run: just agent-workflow-tests
 """
 from agent_tools.verification import verify_answer
 
-from .test_verify_pending import ISSUE, SLUG, bkey, check, line, marker, stored_comment
+from .test_verify_pending import ISSUE, SLUG, bkey, check, line, marker, result, stored_comment
 from .test_verify_pending_failure_card import due_long_ago
 from .test_verify_pending_owner import OwnerBase
 
@@ -48,6 +48,16 @@ class AcceptTest(OwnerBase):
         issue = self.world.issue()
         self.assertEqual((issue["state"], issue["state_reason"], issue["labels"]), ("closed", "completed", []))
         self.assertEqual(lines[-1], line(None, None, "closed", "accepted"))
+
+    def test_an_accepted_check_beside_a_legacy_rejected_one_closes_the_issue_completed(self):
+        first, second = check(run={"command": "check-ok"}), check(ac="AC2", run={"command": "check-ok"})
+        key = bkey(first, second)
+        self.hold(first, second, extra=[stored_comment(11, result(key, 0, "rejected")),
+                                        stored_comment(12, result(key, 1, "accepted", ac="AC2"))])
+        self.run_pass()
+        self.assertEqual(self.closed().fields["outcome"], "accepted")
+        issue = self.world.issue()
+        self.assertEqual((issue["state"], issue["state_reason"]), ("closed", "completed"))
 
     def test_an_accept_ticked_without_words_is_not_an_answer(self):
         card = self.counting_card(check(run={"command": "check-bad"}))

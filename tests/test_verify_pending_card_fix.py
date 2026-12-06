@@ -10,7 +10,7 @@ from unittest import mock
 from agent_tools.claims import forge_markers as fm
 from agent_tools.console import sprint
 from agent_tools.system import forge_api
-from agent_tools.verification import verify_card, verify_run as vr
+from agent_tools.verification import verify_card, verify_card_flow, verify_run as vr
 
 from .test_verify_pending import ISSUE, SLUG, check
 from .test_verify_pending_failure_card import FailureCardBase
@@ -90,6 +90,28 @@ class FixTest(FailureCardBase):
                 fix, = self.created()
                 self.assertIsNone(fix["milestone"])
                 self.assertEqual(len(self.links()), 1)
+
+    def test_a_fix_asked_while_the_last_failed_check_passes_is_filed_before_the_issue_closes(self):
+        card = self.card_after_failure()
+        self.serve()
+        self.world.respond("verify-bad", [], exit=0)  # the recheck of the only failed check now passes
+        real = verify_card_flow.answer_card
+
+        def answer_then_tick(run):
+            real(run)  # the runner has read the card's answers: no fix is asked yet
+            self.tick(card.comment_id, "File a fix")
+
+        with mock.patch.object(verify_card_flow, "answer_card", answer_then_tick):
+            self.run_pass()
+        self.assertEqual(self.world.issue()["state"], "open")
+        self.assertEqual(self.markers("verify-closed"), [])
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
+        self.run_pass()
+        fix, = self.created()
+        self.assertEqual(fix["title"], TITLE)  # the card was about a failure, whatever the check says now
+        self.assertEqual(len(self.filed()), 1)
+        self.assertEqual(self.world.issue()["state"], "closed")
+        self.assertEqual(self.live_prompts(), [])
 
     def test_a_second_pass_files_no_second_fix_and_links_once(self):
         card = self.card_after_failure()

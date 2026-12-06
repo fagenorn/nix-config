@@ -956,11 +956,13 @@ class RetiredPromptTest(OwnerBase):
                 self.assertEqual(self.markers("end"), [])
                 self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
 
-    def test_a_retired_check_that_failed_gets_no_decision_prompt_and_no_card(self):
+    def test_a_retired_check_that_failed_gets_no_decision_prompt_but_its_card(self):
         c = ok_check(host="old-box", effects="live", on_fail="ask")
         self.hold(c, extra=[stored_comment(11, result(bkey(c), 0, "fail", host="old-box"))])
         self.assertEqual(self.run_pass("mbp", retired=RETIRED), [line(0, "AC1", "pending", "host_retired")])
-        self.assertEqual((self.prompts("verify-decision"), self.prompts("verify-failure")), ([], []))
+        self.assertEqual(self.prompts("verify-decision"), [])
+        card, = self.prompts("verify-failure")
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
 
     def test_a_final_result_stands_after_retirement(self):
         c = ask_check(host="old-box")

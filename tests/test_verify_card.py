@@ -160,6 +160,20 @@ class CardBudgetTest(unittest.TestCase):
         self.assertIn('Command: ["verify-bad"]', extra)
         self.assertLessEqual(len(render(sentence, extra)) + verify_card.REASON_ROOM, verify_card.REASON_ROOM + 600)
 
+    def test_commands_too_long_for_the_limit_are_cut_so_the_card_still_fits(self):
+        huge = '["verify-bad", "' + "a" * 33000 + '"]'
+        parts = [part(1, "out", command=huge), part(2, "out", command=huge)]
+        sentence, extra = verify_card.card_text(FIELDS, parts)
+        body = render(sentence, extra)
+        self.assertLessEqual(len(body) + verify_card.REASON_ROOM, verify_card.MAX_CARD)
+        self.assertLessEqual(len(verify_card.with_reason(body, "x" * 599)), 65536)
+        for n in (1, 2):
+            self.assertIn(f"AC{n} failed on mbp.", extra)
+            self.assertIn(f"Full result: https://github.com/octo/widgets/issues/17#issuecomment-{50 + n}", extra)
+        commands = [line for line in extra.split("\n") if line.startswith("Command: ")]
+        self.assertEqual(len(commands), 2)
+        self.assertTrue(all(line.startswith('Command: ["verify-bad", "aaa') and len(line) < 33000 for line in commands))
+
     def test_the_default_limit_leaves_room_for_the_owners_words_under_the_forges_limit(self):
         self.assertLessEqual(verify_card.MAX_CARD + verify_card.REASON_ROOM, 65536)
         sentence, extra = verify_card.card_text(FIELDS, [part(n, self.long_output(n) * 30) for n in range(1, 40)])

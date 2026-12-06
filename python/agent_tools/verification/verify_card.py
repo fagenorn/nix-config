@@ -175,6 +175,9 @@ def boxes(labels: tuple[str, ...] = BOXES, ticked: tuple[str, ...] = ()) -> str:
 MAX_CARD = 60000
 REASON_ROOM = len(REASON_HEAD) + 3 * MAX_WORDS + 4
 CUT = "[earlier output left out]"
+COMMAND_LINE = "Command: "
+COMMAND_CUT = " [command cut]"
+MIN_COMMAND = 8  # the fewest characters of a command worth a line of its own
 DEFAULT_EXPIRY_DAYS = 21
 _TAIL = ": file a fix, run it again, or accept it as it is with a reason."
 
@@ -243,8 +246,8 @@ def fix_line(number: int, title: str) -> str:
     return f"Fix filed as #{number}: {title}."
 
 
-def _part_text(part: Part, excerpt: str | None) -> str:
-    """The lines of one carded check; `excerpt` is the output to show, None for none."""
+def _part_text(part: Part, excerpt: str | None, command: str | None) -> str:
+    """The lines of one carded check; `excerpt` is the output to show and `command` the command to name, None for none."""
     if part.state == "fail":
         lines = [f"{part.ac} failed on {part.host}."]
     else:
@@ -253,10 +256,20 @@ def _part_text(part: Part, excerpt: str | None) -> str:
             lines.append(part.due)
     lines.append(f"Full result: {part.url}")
     if part.state == "fail" and part.command:
-        lines.append(f"Command: {part.command}")
+        if command is not None:
+            lines.append(f"Command: {command}")
         if excerpt is not None:
             lines += ["", fence(excerpt)]
     return "\n".join(lines)
+
+
+def _clip_command(command: str, share: int) -> str | None:
+    """The command, or its first characters and `COMMAND_CUT`, whose `Command: ` line and line end take at most
+    `share` characters; None when not even a few characters of it fit."""
+    room = share - len(COMMAND_LINE) - 1
+    if len(command) <= room:
+        return command
+    return command[:room - len(COMMAND_CUT)] + COMMAND_CUT if room - len(COMMAND_CUT) >= MIN_COMMAND else None
 
 
 def _excerpt(output: str, share: int) -> str | None:
@@ -281,21 +294,27 @@ def card_text(fields: Mapping[str, str], parts: Sequence[Part], labels: tuple[st
               ticked: tuple[str, ...] = (), limit: int = MAX_CARD) -> tuple[str, str]:
     """The sentence and the extra text of a card for `parts`, within `limit` once `REASON_ROOM` is added.
 
-    A part's head and `Full result` line are always kept; the outputs share what is left equally, each keeping
-    its last lines that fit, and one whose share holds no line loses its fence, the command line staying."""
+    A part's head and `Full result` line are always kept. Of what is left, half is shared equally by the command
+    lines, each kept whole or cut at its end, and the outputs share the rest equally, each keeping its last
+    lines that fit; one whose share holds no line loses its fence, its command line staying when it fits."""
     sentence = card_sentence([part.state for part in parts])
     tail = "\n\n" + boxes(labels, ticked)
 
-    def build(excerpts: Sequence[str | None]) -> str:
-        return "\n\n".join(_part_text(part, shown) for part, shown in zip(parts, excerpts)) + tail
+    def build(excerpts: Sequence[str | None], commands: Sequence[str | None]) -> str:
+        return "\n\n".join(_part_text(part, shown, named)
+                           for part, shown, named in zip(parts, excerpts, commands)) + tail
 
     def size(extra: str) -> int:
         return len(forge_markers.render(verify_owner.KIND, fields, sentence, extra))
 
     showing = [index for index, part in enumerate(parts) if part.state == "fail" and part.command]
     excerpts: list[str | None] = [None] * len(parts)
+    commands: list[str | None] = [None] * len(parts)
     if showing:
-        share = max(0, limit - REASON_ROOM - size(build(excerpts))) // len(showing)
+        room = max(0, limit - REASON_ROOM - size(build(excerpts, commands)))
+        for index in showing:
+            commands[index] = _clip_command(parts[index].command, room // (2 * len(showing)))
+        share = max(0, limit - REASON_ROOM - size(build(excerpts, commands))) // len(showing)
         for index in showing:
             excerpts[index] = _excerpt(parts[index].output, share)
-    return sentence, build(excerpts)
+    return sentence, build(excerpts, commands)
