@@ -160,15 +160,27 @@ class DeskCountTest(unittest.TestCase):
                 self.assertEqual(got["turns"], {"text": "1 paused", "until": None, "order": [A]})
                 self.assertEqual(reading(got["entries"][0]["sprints"][0]), ("paused", "paused", None))
 
+    def test_a_sprint_that_may_be_stuck_is_counted_apart_from_the_moving_ones(self):
+        ids = self.IDS
+        sprints = [reported(s, NOW - MIN, issues=s.report.issues) if s.sprint_id in (ids["b"], ids["c"], ids["f"])
+                   else s for s in self.seven()]
+        got = self.desk(sprints, {("p00", "k1"): open_item("p00", "k1", 13)})
+        by_id = {s["sprint_id"]: s["turn_text"] for e in got["entries"] for s in e["sprints"]}
+        self.assertEqual([by_id[ids[c]] for c in "bcfg"],
+                         ["moving on its own"] * 3 + ["may be stuck"], "one of the four moving sprints may be stuck")
+        self.assertEqual(got["turns"], {
+            "text": "1 waits on you, 1 on the lead, 3 moving on their own, 1 may be stuck, 1 paused until",
+            "until": iso(R + 120 * MIN), "order": [ids[c] for c in "debcfga"]})
+
     def test_seven_sprints_order_by_whose_turn_under_one_count_line(self):
         ids = self.IDS
         got = self.desk(self.seven(), {("p00", "k1"): open_item("p00", "k1", 13)})
         self.assertEqual(got["turns"], {
-            "text": "1 waits on you, 1 on the lead, 4 moving on their own, 1 paused until",
+            "text": "1 waits on you, 1 on the lead, 4 may be stuck, 1 paused until",
             "until": iso(R + 120 * MIN),
             "order": [ids[c] for c in "debcfga"]})
         two = self.desk((paused_until(running(ids["a"], 3, 10), R + 180 * MIN),
                          paused_until(running(ids["b"], 2, 11), R + 120 * MIN), running(ids["c"], 1, 12)))
         self.assertEqual(two["turns"], {
-            "text": "1 moving on its own, 2 paused, the first until", "until": iso(R + 120 * MIN),
+            "text": "1 may be stuck, 2 paused, the first until", "until": iso(R + 120 * MIN),
             "order": [ids[c] for c in "cab"]})
