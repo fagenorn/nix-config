@@ -74,7 +74,10 @@ as failed or ran out of time, whatever `on_fail` and `on_expire` say: it is post
 held issue at a time, covers every such check with its output or its numbers and is settled only once every check
 it covers is accounted (`verify_owner.settle_reason`). The runner never edits a card: a card that must show more
 becomes the next round and the old one ends `revised`, and a live unticked legacy decision of a carded check ends
-`carded` (also by a later pass, should the end have failed). A failed or expired check whose host is retired still
+`carded` (also by a later pass, should the end have failed). A script that declares `# verify-period: fixed` (or `# verify-period: fixed <first-arg>`, for the runs whose first
+argument is that word) measures a period that is already over: the card of its check (its `act` `then` included)
+offers no `Run it again`, ends its sentence on that, and says why in one line above the boxes. A script that cannot
+be read, or is not UTF-8, is never fixed. A failed or expired check whose host is retired still
 gets its card, without `Run it again` and never ended `host_retired`: the card is the only way out of a recorded
 failure. Of several live cards the winner of the highest round stays and the others end `revised`. A card whose
 `File a fix` is ticked is not settled, and the issue does not close, until the fix is filed (a tick that lands after the
@@ -150,6 +153,24 @@ LINUX_ONLY = re.compile(
     r"\b(?:systemctl|journalctl|loginctl|nixos-rebuild|nixos-option|nvidia-smi)\b"
     r"|/proc/|/sys/|/etc/(?:os-release|nixos|systemd)\b|/run/(?:current-system|systemd|user|wrappers)\b"
     r"|/usr/lib/systemd")
+# A script's own declaration that it measures a period that is already over, so running it again measures the same
+# one: `# verify-period: fixed` marks every run of the script, `# verify-period: fixed <word>` only the runs whose
+# first argument is `<word>`.
+FIXED_PERIOD = re.compile(r"^# verify-period: fixed(?: (?P<first>\S+))?[ \t\r]*$", re.MULTILINE)
+
+
+def fixed_period_of(text: str, args: Sequence[str]) -> bool:
+    """Whether the script `text` run with `args` declares a fixed period."""
+    return any(found["first"] is None or (bool(args) and args[0] == found["first"])
+               for found in FIXED_PERIOD.finditer(text))
+
+
+def effective_run(check: Mapping) -> Mapping:
+    """The run the runner actually executes for `check`: the `then` of an `act`, else its `run`."""
+    run = check["run"]
+    return run["then"] if "act" in run else run
+
+
 # Delivery labels a verified close drops with NEEDS; removing an absent one is a no-op (404).
 DELIVERY = ("in-progress", "agent:ready")
 FAILED = ("verification-failed", "B60205")
@@ -397,6 +418,7 @@ class _Pass:
         self.retired = retired
         self.interruptions = interruptions
         self.scripts: dict[tuple[str, str], bool | None] = {}
+        self.bodies: dict[tuple[str, str], str | None] = {}
         self.slug = project.slug
         self.number = node["number"]
         self.node = node
@@ -533,9 +555,29 @@ class _Pass:
         (a git fetch that failed on this host says nothing of the script), read once per pass."""
         path, commit = run["script"], run.get("at") or self.block["merge"]
         if (commit, path) not in self.scripts:
-            text = verify_exec.script_text(self.project.root, commit, path)
+            text = self.script_body(run)
             self.scripts[commit, path] = None if text is None else LINUX_ONLY.search(text) is None
         return self.scripts[commit, path]
+
+    def script_body(self, run: Mapping) -> str | None:
+        """The text of the script of `run` at the commit it runs at, None when it cannot be read here or is not
+        UTF-8 (`verify_exec` decodes strictly and its reader catches only `OSError` and `SubprocessError`); read
+        once per pass."""
+        path, commit = run["script"], run.get("at") or self.block["merge"]
+        if (commit, path) not in self.bodies:
+            try:
+                self.bodies[commit, path] = verify_exec.script_text(self.project.root, commit, path)
+            except UnicodeDecodeError:
+                self.bodies[commit, path] = None
+        return self.bodies[commit, path]
+
+    def fixed_period(self, check: Mapping) -> bool:
+        """Whether `check` runs a script that declares a fixed period; an unreadable script is never fixed."""
+        run = effective_run(check)
+        if "script" not in run:
+            return False
+        body = self.script_body(run)
+        return body is not None and fixed_period_of(body, run.get("args", []))
 
     def bound(self, check: Mapping) -> str | list[str] | None:
         """The check's effective host (`effective_host` over the check's `host`), None when no host can take it."""

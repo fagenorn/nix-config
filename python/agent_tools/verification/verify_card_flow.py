@@ -15,7 +15,8 @@ contest and deletes its own.
 
 `Run it again` is honoured only while some host can run every check of the card (`rerunnable`): a card posted while
 its host was live may outlive it, and a live card whose ticked box no host can honour is replaced by a card without
-the box. A check whose recorded run again no host ran (its host retired since) is open again for a new card. The rerun result
+the box. A check whose script declares a fixed period (`verify_run.FIXED_PERIOD`) cannot run again either
+(`can_run_again`): a card covering one has no box, and says why in one line above the boxes. A check whose recorded run again no host ran (its host retired since) is open again for a new card. The rerun result
 names the time of the answer (`anchor`), and the check run again measures from it.
 
 The runner never edits a card: the console's one write is the only edit of a card's answer section, and an edit is a
@@ -100,9 +101,14 @@ def answer_card(run) -> None:
 
 
 def rerunnable(run, card: Marker) -> bool:
-    """Whether some host can run again every check of `card`: none that nobody takes."""
+    """Whether some host can run again every check of `card`: none that nobody takes or that measures a fixed period."""
     checks = run.block["checks"]
-    return all(run.bound(checks[i]) is not None for i in verify_owner.card_checks(card) if i < len(checks))
+    return all(can_run_again(run, checks[i]) for i in verify_owner.card_checks(card) if i < len(checks))
+
+
+def can_run_again(run, check) -> bool:
+    """Whether `check` can be run again: some host takes it, and its script does not declare a fixed period."""
+    return run.bound(check) is not None and not run.fixed_period(check)
 
 
 def _open(run, index: int) -> bool:
@@ -290,7 +296,8 @@ def raise_card(run) -> None:
     covered = sorted(set(needing) | ({i for i in verify_owner.card_checks(current) if i in opened}
                                      if current is not None else set()))
     filed = verify_issues.live_one(markers, verify_issues.FIX_FILED, {"block": key})
-    runnable = all(run.bound(checks[i]) is not None for i in covered)  # no host can run again a check nobody takes
+    runnable = all(can_run_again(run, checks[i]) for i in covered)  # nobody takes it, or its period is over
+    fixed = sum(1 for i in covered if run.fixed_period(checks[i]))
     labels = tuple(label for label in verify_card.BOXES
                    if (label != verify_owner.FIX or filed is None) and (label != verify_owner.RERUN or runnable))
     ticked = (verify_owner.FIX,) if filed is None and any(
@@ -298,7 +305,8 @@ def raise_card(run) -> None:
     parts = [_part(run, markers, i, checks[i]) for i in covered]
     fields = {"reason": verify_owner.FAILURE, "block": key, "check": str(covered[0]),
               "checks": "+".join(map(str, covered)), "round": str(len(cards) + 1)}
-    sentence, extra = verify_card.card_text(fields, parts, labels, ticked)
+    note = verify_card.no_rerun_line(fixed, len(covered)) if fixed else None
+    sentence, extra = verify_card.card_text(fields, parts, labels, ticked, note=note)
     won = run.prompt(verify_owner.FAILURE, covered[0], {"checks": fields["checks"], "round": fields["round"]},
                      sentence, extra, identity=("reason", "block", "round"))
     if not won:

@@ -15,6 +15,10 @@ readers:
     - [ ] Run it again
     - [ ] Accept as it is
 
+A card whose Run it again box is absent ends its sentence with `NO_RERUN_TAIL`; when the box is absent because a
+check measures a period already over, one reason line (`no_rerun_line`) is the last paragraph of the evidence,
+just above the boxes.
+
 The evidence is the lines from index 2 up to the answer section; it is the runner's own output, so it may
 imitate anything, a box line or a reason block included. Only the answer section is read or written: it is the
 trailing run of blank lines and box lines of `BOXES`, plus, directly above its first box line (one blank line
@@ -181,6 +185,20 @@ COMMAND_CUT = " [command cut]"
 MIN_COMMAND = 8  # the fewest characters of a command worth a line of its own
 DEFAULT_EXPIRY_DAYS = 21
 _TAIL = ": file a fix, run it again, or accept it as it is with a reason."
+NO_RERUN_TAIL = ": file a fix, or accept it as it is with a reason."
+
+
+def no_rerun_line(fixed: int, covered: int) -> str:
+    """The one line that says why a card of `covered` checks, `fixed` of which measure a period already over, has
+    no Run it again box, in plain words."""
+    head = "Run it again is not offered: "
+    if fixed == covered:
+        if covered == 1:
+            return head + "this check measures a period that is already over, so a new run would measure the same one."
+        return head + "these checks measure periods that are already over, so a new run would measure the same ones."
+    if fixed == 1:
+        return head + "1 of these checks measures a period that is already over, so a new run would measure the same one."
+    return head + f"{fixed} of these checks measure periods that are already over, so a new run would measure the same ones."
 
 
 class Part(NamedTuple):
@@ -217,8 +235,9 @@ def unfenced(body: str) -> tuple[str, str]:
     return command, ""
 
 
-def card_sentence(states: Sequence[str]) -> str:
-    """The card's one sentence for the states of the checks it covers, in plain words."""
+def card_sentence(states: Sequence[str], rerun: bool = True) -> str:
+    """The card's one sentence for the states of the checks it covers, in plain words; it offers Run it again only
+    when `rerun` (the card carries that box)."""
     count = len(states)
     if all(state == "expired" for state in states):
         head = "A check ran out of time" if count == 1 else f"{count} checks ran out of time"
@@ -226,7 +245,7 @@ def card_sentence(states: Sequence[str]) -> str:
         head = "A check failed" if count == 1 else f"{count} checks failed"
     else:
         head = f"{count} checks failed or ran out of time"
-    return head + _TAIL
+    return head + (_TAIL if rerun else NO_RERUN_TAIL)
 
 
 def fix_title(issue: int, title: str, states: Sequence[str]) -> str:
@@ -292,14 +311,17 @@ def _excerpt(output: str, share: int) -> str | None:
 
 
 def card_text(fields: Mapping[str, str], parts: Sequence[Part], labels: tuple[str, ...] = BOXES,
-              ticked: tuple[str, ...] = (), limit: int = MAX_CARD) -> tuple[str, str]:
+              ticked: tuple[str, ...] = (), limit: int = MAX_CARD, note: str | None = None) -> tuple[str, str]:
     """The sentence and the extra text of a card for `parts`, within `limit` once `REASON_ROOM` is added.
+
+    `note` is a paragraph of its own after the last part and before the boxes (the reason a box is absent). The
+    sentence offers Run it again only when `labels` carries that box.
 
     A part's head and `Full result` line are always kept. Of what is left, half is shared equally by the command
     lines, each kept whole or cut at its end, and the outputs share the rest equally, each keeping its last
     lines that fit; one whose share holds no line loses its fence, its command line staying when it fits."""
-    sentence = card_sentence([part.state for part in parts])
-    tail = "\n\n" + boxes(labels, ticked)
+    sentence = card_sentence([part.state for part in parts], RERUN in labels)
+    tail = ("" if note is None else "\n\n" + note) + "\n\n" + boxes(labels, ticked)
 
     def build(excerpts: Sequence[str | None], commands: Sequence[str | None]) -> str:
         return "\n\n".join(_part_text(part, shown, named)
