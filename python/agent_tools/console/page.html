@@ -1121,7 +1121,7 @@ function openCheckCard(check) {
 // A tracker card carries no sprint id: it is the sprint's when the sprint names its issue in the card's project.
 function steersHere(sprint, project) {
   return guestDoor && sprint.steer === true && lastView !== null && lastView.inbox !== undefined
-    && lastView.inbox.open.some((open) => open.steer === true && (open.sprint_id === sprint.sprint_id
+    && withMembers(lastView.inbox.open).some((open) => open.steer === true && (open.sprint_id === sprint.sprint_id
       || (open.sprint_id === undefined && open.project_id === project && (sprint.issues || []).some((i) => i.issue === open.issue))));
 }
 // The card the sprint's `now_text` speaks of: its brief, or its first unanswered question (the order the view reads).

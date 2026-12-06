@@ -7,8 +7,8 @@ from agent_tools.console import answer as console_answer
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_guest_page import COLLEAGUE, GUEST, harness
 from .test_console_page import (
-    CHECK, START, check_item, checks, frame, full, has_class, item, nodes, posted, render,
-    visible_text, with_check)
+    CHECK, REPORTED, START, check_item, checks, frame, full, has_class, item, nodes, posted, render,
+    visible_text, with_check, with_sprints)
 
 TIER = "integration"  # the renderer is a Node harness
 
@@ -177,6 +177,24 @@ class GuestHeldChecksTest(unittest.TestCase):
         self.assertEqual(named(bob, "sub"), [])
         self.assertEqual([full(n) for n in nodes(alice) if n["tag"] == "h1"], ["1 thing waits on the owner"])
         self.assertEqual([full(n) for n in named(alice, "sub")], ["1 thing waits on you"])
+
+    def test_a_sprint_row_whose_check_is_a_card_member_waits_on_you_like_a_single_check(self) -> None:
+        sprint = {**REPORTED, "steer": True, "turn": "owner", "turn_text": "waits on you"}
+        mine = member("owner/p00#12/1", issue=12, steer=True, to=COLLEAGUE)
+        # The card as the view builds it: no `issue`, no `sprint_id`.
+        held = {**guest_card(mine, accept_all={"members": "d1", "count": 1})}
+        for field in ("issue", "sprint_id"):
+            held.pop(field, None)
+        balls = []
+        for entry in (check_item("owner/p00#12/1", "manual-check", issue=12, steer=True, to=COLLEAGUE,
+                                 to_owner_at=None), held):
+            view = with_sprints([sprint])
+            view["inbox"]["open"] = [entry]
+            view["statement"]["inbox_items"] = 1
+            snap = harness([START, {"frame": view}, SNAP], GUEST)[-1]
+            balls.append([n["text"] for n in nodes(snap["projects"]) if has_class(n, "sprint-ball")])
+        self.assertEqual(balls[0], ["waits on you"])
+        self.assertEqual(balls[1], balls[0])
 
     def test_a_guest_can_undo_accept_all(self) -> None:
         mine = guest_member("A", True, COLLEAGUE)
