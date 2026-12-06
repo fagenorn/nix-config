@@ -108,9 +108,9 @@ dotnet_build := quote(just_executable()) + ' --justfile ' + quote(justfile()) + 
 # `test-touched` does not use it: it gives the on-dotnet members a fresh build's executable (`dotnet_build` through `--member-env`).
 dotnet_env := 'if [ -z "${AGENT_TOOLS_DOTNET:-}" ]; then AGENT_TOOLS_DOTNET="$(' + dotnet_lookup + ')" || exit 1; fi; if [ -n "$AGENT_TOOLS_DOTNET" ]; then export AGENT_TOOLS_DOTNET; else unset AGENT_TOOLS_DOTNET; fi'
 
-# Shell text for `test-files` (positional arguments): a kept value, else the saved ./result build (`dotnet_env`), else for a named
-# `tests/test_*_on_dotnet.py` argument a fresh build (`dotnet_build`). A failed build drops those arguments with a
-# `test-files: skipped` line and exits 0 when none is left.
+# Shell text for `test-files` (positional arguments): a kept value, else the saved ./result build (`dotnet_env`),
+# else for a named `tests/test_*_on_dotnet.py` argument a fresh build (`dotnet_build`). A failed build drops those
+# arguments with a `test-files: skipped` line and exits 0 when none is left.
 dotnet_files_env := dotnet_env + '; if [ -z "${AGENT_TOOLS_DOTNET:-}" ]; then wanted=; for word in "$@"; do case "$word" in tests/test_*_on_dotnet.py|tests/test_*_on_dotnet.py::*) wanted=1;; esac; done; if [ -n "$wanted" ]; then if AGENT_TOOLS_DOTNET="$(' + dotnet_build + ')" && [ -n "$AGENT_TOOLS_DOTNET" ]; then export AGENT_TOOLS_DOTNET; else unset AGENT_TOOLS_DOTNET; count=$#; for word in "$@"; do case "$word" in tests/test_*_on_dotnet.py|tests/test_*_on_dotnet.py::*) echo "test-files: skipped $word: the .NET build (agent-tools-dotnet-build) failed" >&2;; *) set -- "$@" "$word";; esac; done; shift "$count"; if [ "$#" -eq 0 ]; then echo "test-files: nothing left to run"; exit 0; fi; fi; fi; fi'
 
 # Run the lints (verification command `lint`): every member runs and each failing one is named.
