@@ -121,7 +121,7 @@ and so is each open question of the registration's plan, and each retry, apply, 
 failure or trust card, see below, and each open permission card, and each held sprint card (`held_sprint`);
 a run stopped with a need and a sprint whose manager cannot hear the console count nothing, #2303, ADR-console-111. A manager's
 waiting state alone (a session waiting for an answer or a permission) counts nothing, #1424: only an open permission card does), else
-`ALL_OUT_HEADLINE` when every profile is out of usage, else `STALE_HEADLINE` when a registered
+`ALL_OUT_HEADLINE` ("Every account has no allowance left", #1799) when every profile is out of usage, else `STALE_HEADLINE` when a registered
 project's tracker cannot be read, else `DEAF_HEADLINE` ("A sprint's manager cannot hear the console", `DEAF_HEADLINE_MANY` for several,
 #1247) with `DEAF_SENTENCE` when a running sprint whose `ball` is `owner` has no card and no item above counts it, else
 `inbox.DONE_HEADLINE` when a project is registered, else "Nothing needs you".
@@ -1135,9 +1135,9 @@ _SUMMARY_PARTS = (
     ("idle", (IDLE,)),
 )
 STALE_HEADLINE = "The tracker cannot be read"
-ALL_OUT_HEADLINE = "Every profile is out of usage"
-ALL_OUT_SENTENCE = "Everything resumes at the earliest reset; nothing is asked of you."
-NEEDS_SENTENCE = "Each one links to the tracker, where it is answered."
+ALL_OUT_HEADLINE = "Every account has no allowance left"
+ALL_OUT_SENTENCE = "Everything resumes when the first account's allowance comes back; nothing is asked of you."
+NEEDS_SENTENCE = "Answer each one on GitHub: its card has the link."
 BRIEF_SENTENCE = "Press Enter to approve the brief, or write a reply to ask for changes."
 QUESTION_SENTENCE = "Choose an option with its number and press Enter, or answer in your own words."
 MANAGER_SENTENCE = "Try again to start a new manager, or drop the sprint."
@@ -1161,7 +1161,7 @@ ASKING_REASONS = ("register_failed", "register_apply", "register_retry", "regist
                   "register_behind")
 NEEDS_LINE = "Register {name}: needs you"
 REGISTER_TYPE_SENTENCE = "Type the answer on its card and press Enter."
-CHOOSE_SENTENCE = "Choose an option with its number and press Enter, or answer on the tracker."
+CHOOSE_SENTENCE = "Choose an option with its number and press Enter, or answer on GitHub."
 ANSWER_SENTENCE = "Answer it here, or on the tracker."
 WAIT_TEXT = {
     "window_opening": "Waiting for the next check that it works in real use to start its wait: what it waits for has been seen",

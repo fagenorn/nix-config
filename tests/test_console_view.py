@@ -14,7 +14,7 @@ from agent_tools.claims import forge_markers as fm
 from agent_tools.claims import forge_owner_action as foa
 from agent_tools.console import digest
 from agent_tools.console import contract_draft
-from agent_tools.console import approve, folder_trust, inbox, register, release_card
+from agent_tools.console import approve, card_entries, folder_trust, inbox, register, release_card
 from agent_tools.console import spend
 from agent_tools.console import idle, view
 from agent_tools.console.deliveries import (
@@ -2199,6 +2199,35 @@ class SprintMovementViewTest(unittest.TestCase):
         self.assertEqual(entry(line(fresh, T0_MS + 15 * MIN))["ball"], "nobody")
         failed = with_manager(sprint(A), state="failed")
         self.assertEqual(entry(line(failed, T0_MS + MIN))["ball"], "owner")
+
+
+class StatementWordsTest(unittest.TestCase):
+    """The heading's sub-line says where to answer in plain words (#1799, ADR-console-033)."""
+
+    def shown(self, *items):
+        records = {(i["project_id"], i["key"]): InboxRecord(i, "t1", "u1") for i in items}
+        return derive_view([state("p", 1)], records)["statement"]
+
+    def test_the_heading_sub_line_says_where_to_answer_in_plain_words(self):
+        check = {**item("p", "ka"), "reason": "verify-act", "kind": "act", "answers": []}
+        sentence = self.shown(check)["sentence"]
+        self.assertEqual(sentence, NEEDS_SENTENCE)
+        self.assertEqual(sentence, "Answer each one on GitHub: its card has the link.")
+        self.assertTrue(CHOOSE_SENTENCE.endswith("or answer on GitHub."))
+        all_out = derive_view([state("p", 1)], capacity={**EMPTY, "all_out": True})["statement"]
+        self.assertIn("account", all_out["headline"])
+        self.assertIn("no allowance left", all_out["headline"])
+        for said in (sentence, CHOOSE_SENTENCE, all_out["headline"], all_out["sentence"]):
+            with self.subTest(said=said):
+                self.assertNotIn("tracker", said)
+                self.assertNotIn("profile", said)
+
+    def test_a_held_sprint_beside_a_github_card_says_where_each_is_answered(self):
+        mixed = card_entries.HELD_MIXED_SENTENCE
+        self.assertIn("GitHub", mixed)
+        self.assertIn("link", mixed)
+        self.assertIn("sprint below", mixed)
+        self.assertNotIn("tracker", mixed)
 
 
 def moving(**kw):
