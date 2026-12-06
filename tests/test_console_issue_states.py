@@ -3,11 +3,19 @@
 Run: just agent-workflow-tests
 """
 
+import contextlib
+import io
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from agent_tools.console import movement
+from agent_tools.console import movement, service
+from agent_tools.system.forge_api import ForgeError
 
+from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .test_console_engine_runs import RUN_ID, make_run, project_entries
 
 TIER = "fast"
 
@@ -37,6 +45,65 @@ class IssueStatesReadTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("-f") + 1], "query=" + QUERY)
         self.assertIn("owner=owner", argv)
         self.assertIn("name=p00", argv)
+
+
+class States:
+    """A state reader answering or raising its steps in order and repeating the last one."""
+
+    def __init__(self, *steps):
+        self.steps = list(steps)
+        self.calls = []
+
+    def __call__(self, slug, numbers, *, cancelled):
+        self.calls.append((slug, list(numbers)))
+        step = self.steps.pop(0) if len(self.steps) > 1 else self.steps[0]
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+
+class IssueStatesServiceTest(unittest.TestCase):
+    def test_a_stopped_run_leaves_its_line_once_the_tracker_reads_its_issue_closed(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        registry = root / "state/fleet/registry.json"
+        items = support.entries(1)
+        project = items[0]["project_id"]
+        support.write_registry(registry, items)
+        runs = root / "runs"
+        make_run(runs, RUN_ID, "stopped.jsonl", project=project, holder=None)
+        states = States(ForgeError("gh_failed", "no route"), {41: True}, ForgeError("gh_failed", "no route"),
+                        {41: False})
+        svc = service.ConsoleService(
+            root / "state/console/events.sqlite3", registry, port=0, session_dirs=lambda: [],
+            profile_dirs=lambda: [], repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
+            dispatch=lambda job: job(), engine_runs_root=runs, slug_of=lambda path: "owner/p00",
+            state_reader=states, write_sleep=lambda seconds: None, monotonic=lambda: 0.0)
+        self.addCleanup(svc.close)
+        svc.poll_engine_runs()
+
+        def drawn():
+            derived = json.loads(svc.view_bytes)
+            self.assertEqual([i for i in derived["inbox"]["open"] if i["reason"] == "stopped_run"], [])
+            entry = next(e for e in project_entries(derived) if e["project_id"] == project)
+            return [run["text"] for run in entry["engine_runs"]]
+
+        line = ["stopped at claim lost, needs your decision"]
+        self.assertEqual(drawn(), line, "before any read")
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            svc.poll_issue_states()
+        self.assertIn(f"console: issue_states_read_failed {project} ForgeError", errors.getvalue())
+        self.assertEqual(drawn(), line, "a failed read leaves the line")
+        svc.poll_issue_states()
+        self.assertEqual(drawn(), [], "a closed reading removes it")
+        with contextlib.redirect_stderr(io.StringIO()):
+            svc.poll_issue_states()
+        self.assertEqual(drawn(), [], "a later failed read keeps it removed")
+        svc.poll_issue_states()
+        self.assertEqual(drawn(), line, "an open reading brings it back")
+        self.assertEqual({call[1][0] for call in states.calls}, {41})
 
 
 if __name__ == "__main__":

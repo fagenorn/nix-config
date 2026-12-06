@@ -1414,6 +1414,11 @@ nothing) and `console: movement_poll_failed <Type>: <message>` (an exception esc
 loop goes on). The cost is two forge calls per project with a running sprint per `MOVEMENT_SECONDS`.
 Issue titles: with a `title_reader` (`movement.read_titles`) the thread then calls `poll_titles()`: at most one
 forge call per project per `MOVEMENT_SECONDS`, none once its titles are known, `console: titles_read_failed <project_id> <Type>: <message>` on a failure (`movement.py`). The slug it reads from is kept per project (`issue_repos`) so the report's issue links name the repository, which the project id may not.
+Issue states (#2357): with a `state_reader` (`movement.read_issue_states`) the thread then calls `poll_issue_states()` after `poll_titles()`. Under the ingest lock it takes,
+per registered project, the issues of the shown stopped runs in the engine states and drops the kept reading of every project with none; outside the lock, per project, it reads those issues through
+`_forge_read` (`console: issue_states_read_failed <project_id> <Type>: <message>`). A good read replaces the project's reading, a failed read keeps the last one, and a read finished after the stop changes
+nothing. `derive_view` gets the closed numbers per project as `closed_issues`, so a stopped run whose issue reads closed shows nowhere. The cost is at most one forge call per project with a shown stopped run per
+`MOVEMENT_SECONDS`; the reading is kept in memory only and never logged, so a restart reads again and the run shows until the first good read.
 The sessions half (#1185): under the same lock the poll computes, per running project,
 `view.sprint_sessions_of` (the live sessions that carry a running sprint's manager name, are its
 `manager_session` or run a delivery of one of its issues); only for a project with at least one
@@ -4558,6 +4563,7 @@ class ConsoleService(ActionPermit):
                  adoption_seconds: float = ADOPTION_SECONDS,
                  pull_reader: Callable[..., tuple[movement.PullRequest, ...]] | None = None,
                  title_reader: Callable[..., Mapping[int, str]] | None = None,
+                 state_reader: Callable[..., Mapping[int, bool]] | None = None,
                  local_reader: Callable[[str, str | None], movement.LocalReading] = movement.read_local,
                  session_reader: Callable[[Sequence[Path], Sequence[movement.SessionTarget]],
                                           tuple[movement.SessionReading, ...]] = movement.read_sessions,
@@ -4804,6 +4810,8 @@ class ConsoleService(ActionPermit):
         self._pull_reader = pull_reader
         self._title_reader = title_reader
         self._titles: dict[str, dict[int, str]] = {}
+        self._state_reader = state_reader
+        self._closed_issues: dict[str, dict[int, bool]] = {}  # project id to the issue states last read (True: closed)
         self._titles_asked: dict[str, frozenset[int]] = {}
         self._issue_repos: dict[str, str] = {}  # project id to the repository slug its titles are read from
         self._local_reader = local_reader
@@ -5216,7 +5224,9 @@ class ConsoleService(ActionPermit):
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
-            moves=self._move_notes, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry)
+            moves=self._move_notes, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
+            closed_issues={project_id: frozenset(number for number, closed in read.items() if closed)
+                           for project_id, read in self._closed_issues.items()})
         return inputs
 
     def _publish(self, *, guests: bool = True) -> None:
@@ -11391,6 +11401,41 @@ class ConsoleService(ActionPermit):
                     self._titles_asked[project_id] = asked
                     self._publish()
 
+    def poll_issue_states(self) -> None:
+        """One read of the states of the issues of the shown stopped runs; see the module docstring."""
+        if self._state_reader is None:
+            return
+        with self._ingest:
+            lines = engine_runs.project_lines(self._engine_states, int(self._clock() * 1000))
+            wanted = {project_id: sorted({entry["issue"] for entry in lines.get(project_id, ())
+                                          if entry["reading"] == "stopped"})
+                      for project_id in self._states}
+            wanted = {project_id: numbers for project_id, numbers in wanted.items() if numbers}
+            dropped = [project_id for project_id in self._closed_issues if project_id not in wanted]
+            for project_id in dropped:
+                del self._closed_issues[project_id]
+            roots = {project_id: self._states[project_id].root for project_id in wanted}
+            if dropped and not self._closed:
+                self._publish()
+        for project_id, numbers in sorted(wanted.items()):
+            if self._stop.is_set():
+                return
+            slug = self._slug_of(roots[project_id])
+            if slug is None:
+                continue
+            ended, found = self._forge_read(
+                project_id, "issue_states_read_failed",
+                lambda: self._state_reader(slug, numbers, cancelled=self._stop.is_set))
+            if ended:
+                return
+            if found is None:
+                continue
+            with self._ingest:
+                if project_id in self._states and not self._closed and not self._stop.is_set():
+                    if self._closed_issues.get(project_id) != found:
+                        self._closed_issues[project_id] = dict(found)  # type: ignore[call-overload]
+                        self._publish()
+
     def _live_issues(self, project_id: str) -> tuple[frozenset[int], frozenset[int]]:
         """Under the ingest lock: the issues of the runs in sessions not ended, and those of them sitting in a lock step."""
         sids = {sid for sid, session in self._sessions.items()
@@ -11407,6 +11452,7 @@ class ConsoleService(ActionPermit):
                 if self._pull_reader is not None:
                     self.poll_movement()
                 self.poll_titles()
+                self.poll_issue_states()
             except Exception as error:
                 print(f"console: movement_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
             if self._stop.wait(self._movement_seconds):
@@ -11490,7 +11536,7 @@ class ConsoleService(ActionPermit):
             self._adoption_thread = threading.Thread(
                 target=self._adopt, name=ADOPTION_THREAD, daemon=True)
             self._adoption_thread.start()
-        if self._pull_reader is not None or self._title_reader is not None:
+        if self._pull_reader is not None or self._title_reader is not None or self._state_reader is not None:
             self._movement_thread = threading.Thread(
                 target=self._move, name=MOVEMENT_THREAD, daemon=True)
             self._movement_thread.start()
