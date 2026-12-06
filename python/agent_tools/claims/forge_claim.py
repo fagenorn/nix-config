@@ -401,7 +401,8 @@ def finish_abandoned(slug: str, issue: int, markers: list[Marker]) -> tuple[list
     pending = [m for m in markers if m.kind == CLAIM_KIND and m.fields.get("issue") == str(issue)
                and m.comment_id in abandoned and "released" not in m.fields]
     for claim in sorted(pending, key=lambda m: m.comment_id):
-        retire_owner_actions(slug, issue, markers, claim.comment_id, "released")
+        if not retire_owner_actions(slug, issue, markers, claim.comment_id, "released"):
+            _retired_owner_action_label(slug, issue, markers, claim.comment_id)  # a retried release
         _settle_in_progress(slug, issue)
         fm.edit(slug, claim.comment_id, fm.with_fields(claim, released=ABANDONED_REASON))
     if not pending:

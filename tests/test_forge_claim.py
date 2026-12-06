@@ -482,6 +482,24 @@ class StatusTest(Base):
                                             patch(5, claim_body(OTHER, released="abandoned"))])
         self.assertEqual(self.live(), [])
 
+    def test_an_abandoned_release_interrupted_at_the_owner_action_label_is_repaired_by_the_next_status(self):
+        # B6: the prompt is ended, then its label removal fails; the next status finishes the release
+        # and removes the label, though it ends no prompt itself, and a third status has nothing left.
+        self.store(comment(5, claim_body(OTHER), OLD), comment(30, oa_body(5, OTHER)), next_id=40)
+        self.world.respond("gh", OA_REMOVE, exit=1, stderr="gh: Forbidden (HTTP 403)")
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"]), (1, "error"))
+        self.assertIn(post(fm.end_body(30, "released")), self.mutations())
+        self.world.respond("gh", OA_REMOVE)
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"], out["released_abandoned"]), (0, "free", [5]))
+        self.assertEqual(self.mutations().count(OA_REMOVE), 2)
+        self.assertEqual(self.mutations().count(post(fm.end_body(30, "released"))), 1)
+        before = self.mutations().count(OA_REMOVE)
+        code, out = run(*common("status"))
+        self.assertEqual((code, out["verdict"], out["released_abandoned"]), (0, "free", []))
+        self.assertEqual(self.mutations().count(OA_REMOVE), before)
+
     def test_status_keeps_a_claim_one_second_short_of_72_hours(self):
         self.store(comment(5, claim_body(OTHER), "2026-11-03T10:00:01Z"), next_id=30)
         code, out = run(*common("status"))
