@@ -142,10 +142,13 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
             with self.subTest(procedure=name):
                 document = procedure_of(name)
                 stops, steps = document["stops"], [each["id"] for each in document["steps"]]
-                for stop in (*VERIFY_STOPS, "out-of-date"):
+                for stop in VERIFY_STOPS:
                     self.assertEqual(stops[stop], {"need": "owner-decision", "reenter": "continue-sync"}, stop)
+                self.assertEqual(stops["out-of-date"],
+                                 {"need": "owner-decision", "reenter": "continue-sync", "answerable": False})
                 for stop, need in KEPT_STOPS.items():
-                    self.assertEqual(stops[stop], {"need": need, "reenter": "verification"}, stop)
+                    state = {"answerable": False} if stop in ("land", "head-moved") else {}
+                    self.assertEqual(stops[stop], {"need": need, "reenter": "verification", **state}, stop)
                 by_id = {each["id"]: each for each in document["steps"]}
                 self.assertEqual(by_id["continue-sync"], STEP)
                 # the engine renews the claim, enforced, before a pending mutating step of a procedure with a keep-alive

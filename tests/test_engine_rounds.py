@@ -540,6 +540,87 @@ class AnswerTest(unittest.TestCase):
                          [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
 
 
+class NotAnswerableTest(unittest.TestCase):
+    """A stop the procedure declares `"answerable": false` is recorded so and takes no `--answer` (issue 2331)."""
+
+    INPUTS = {"holder": "host/run", "issue": 7, "repo": "owner/repo", "repo_root": "/work"}
+    STOP = {"event": "stop_reached", "at": "2026-12-02T00:00:00Z", "step": "start", "stop": "dirty",
+            "need": "owner-decision"}
+
+    def seeded(self, **members) -> Path:
+        tmp = Path(tempfile.mkdtemp(prefix="not-answerable-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        run = engine_ledger.create_run(
+            project="project", issue=7, procedure="default", procedures_dir=PROCEDURES, platform_revision="revision",
+            host="host", inputs=self.INPUTS, now=datetime(2026, 12, 2, tzinfo=timezone.utc), token="abcd",
+            root=tmp / "default")
+        engine_ledger.append_event(run, {**self.STOP, **members})
+        return run
+
+    def test_a_declared_stop_records_answerable_false_and_refuses_the_answer(self):
+        project = EngineProject(self)
+        (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, OK]), encoding="utf-8")
+        (project.tmp / "fix-seq.json").write_text(json.dumps([OK]), encoding="utf-8")
+        procedures = project.procedures(
+            answer_steps(True, "dirty"), inputs=("issue", "answers"),
+            stops={"dirty": {**answer_stops("dirty")["dirty"], "answerable": False}})
+        checked = check(project, procedures)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+        first = project.deliver(procedures)
+
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        line = json.loads(first.stdout)
+        self.assertEqual((line["end"], line["need"], line["answerable"]), ("dirty", "owner-decision", False))
+        (run,) = project.runs()
+        (last,) = of_kind(project.events(run), "stop_reached")
+        self.assertIs(last["answerable"], False)
+        before = (run / "events.jsonl").read_bytes()
+        (project.tmp / "answer.txt").write_text(ANSWER, encoding="utf-8")
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        "--answer", str(project.tmp / "answer.txt"))
+
+        refused = subprocess.run(argv, capture_output=True, timeout=120, **options)
+
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertIn("takes no answer", refused.stderr)
+        self.assertEqual((run / "events.jsonl").read_bytes(), before)
+
+    def test_an_answer_at_a_stop_recorded_not_answerable_is_refused_and_nothing_is_written(self):
+        run = self.seeded(answerable=False)
+        before = (run / "events.jsonl").read_bytes()
+
+        with self.assertRaises(engine_runs.Refused) as refused:
+            engine_rounds.refuse_answer([run], None)
+
+        self.assertIn("takes no answer", str(refused.exception))
+        self.assertEqual((run / "events.jsonl").read_bytes(), before)
+
+    def test_a_stop_without_the_member_still_takes_an_answer(self):
+        run = self.seeded()
+
+        self.assertIsNone(engine_rounds.refuse_answer([run], None))
+
+    def test_a_not_answerable_stop_is_never_repeated(self):
+        stop = {"event": "stop_reached", "step": "build", "stop": "slice-conflict", "need": "owner-decision"}
+        ledger = [stop, stop]
+
+        self.assertTrue(engine_rounds.repeated_stop(ledger, "slice-conflict", "owner-decision", [], "build"))
+        self.assertFalse(engine_rounds.repeated_stop(ledger, "slice-conflict", "owner-decision", [], "build",
+                                                     answerable=False))
+
+    def test_a_request_at_a_declared_stop_records_no_answerable(self):
+        run = self.seeded()
+
+        code, line = engine_shell._record_stop(run, "start", "dirty", "owner-decision", "d", True, answerable=False)
+
+        self.assertEqual((code, line["end"]), (engine_shell.EXIT_STOP, "stopped-by-request"))
+        self.assertNotIn("answerable", line)
+        last = engine_ledger.replay(run / "events.jsonl")[-1]
+        self.assertEqual(last["stop"], "stopped-by-request")
+        self.assertNotIn("answerable", last)
+
+
 class DecideRouteAnswerTest(unittest.TestCase):
     """`refuse_answer` reads the stop's recorded need, not the steps the stop re-enters or the branches they take."""
 

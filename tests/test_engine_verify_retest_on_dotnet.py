@@ -129,7 +129,7 @@ class RepeatedFailureTest(Verification, Replayed):
         self.assertEqual(self.read_round()["verdict"], "spent")
         result = self.replay(*self.walked)
         self.assertEqual(result.action, Stop("verify", "owner-decision", "checks"))
-        self.assertEqual(edges_of(result)[-1], ("round", "spent"))
+        self.assertEqual(edges_of(result)[-2:], [("round", "spent"), ("spent-gate", "stop")])
         self.assertEqual(self.sessions(*self.walked), [])
 
 

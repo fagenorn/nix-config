@@ -3,10 +3,10 @@
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
   "inputs": ["holder", "issue", "repo", "repo_root"],
   "stops": {
-    "setup": {"need": "owner-decision", "reenter": "preflight"},
-    "claim-lost": {"need": "owner-decision", "reenter": "preflight"},
+    "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
     "restack": {"need": "owner-decision", "reenter": "preflight"},
-    "blocker-dropped": {"need": "owner-decision", "reenter": "preflight"}
+    "blocker-dropped": {"need": "owner-decision", "reenter": "preflight", "answerable": false}
   },
   "steps": [
     {"id": "preflight", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "preflight", "holds": "live",

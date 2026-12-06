@@ -105,10 +105,10 @@ entry that no card was asked for is named with its `reason` (no sprint in the en
 the entries past the round's ten questions) on stderr as `start_needs: <JSON list>` before the first issue starts, and
 again in the table's `start_needs`, only when there is one (`engine_batch` is the contract).
 
-`--answer <file>` continues a run stopped at any stop whose recorded need is `owner-decision` with the owner's binding answer,
+`--answer <file>` continues a run stopped at any stop whose recorded need is `owner-decision` and that is not recorded `answerable: false`, with the owner's binding answer,
 the file's UTF-8 text: the continue records it with the one `run_continued` it appends, and the steps that list `run.answers`
 among their `in` (a plan-refused run's `open-findings` then revise step, a split-slice run's planner, the fix and re-review steps) read it. An answer no step reads is allowed: a continue whose route has no reader stops at `unread-answer` first, and a plain continue goes on. An unreadable or blank file, an issue with no open run, a run not at such a stop (a run an answered
-continue already left, and a run at a `retry` or `nothing` stop, included) and a call that replaces the open run
+continue already left, a run at a `retry` or `nothing` stop and a stop recorded `answerable: false`, which a continue without `--answer` takes, included) and a call that replaces the open run
 are exit 2 with nothing written (`engine_shell` is the contract).
 
 `engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host to stop: it writes the
