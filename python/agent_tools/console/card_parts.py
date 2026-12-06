@@ -29,7 +29,7 @@ Imports. This module imports only `console.manager` and `console.sprints`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 from agent_tools.console import manager
 from agent_tools.console.sprints import Question, SprintState, sprint_title
@@ -100,6 +100,14 @@ def lacking(row: Mapping) -> tuple[str, ...]:
                              "steps": row.get("steps"), "after": row.get("after")})
     return tuple(name for part, name in (("steps", "steps"), ("what", "what"), ("why", "why_you"))
                  if part not in texts)
+
+
+def no_steps(questions: Iterable[Mapping]) -> list[dict]:
+    """The `no_steps` answer of a round (#2343): `{"index", "lacks"}` of each checked row whose card lacks steps.
+
+    `index` is the row's 0-based place in the round and `lacks` its `lacking` names; empty when every card has steps."""
+    return [{"index": n, "lacks": list(lacks)} for n, row in enumerate(questions)
+            if "steps" in (lacks := lacking(row))]
 
 
 def brief_parts(sprint: SprintState) -> dict:

@@ -913,9 +913,7 @@ is `console: ask_refused <sprint_id> secret refused` and 403 `secret refused`, a
 `sprints.Refused` is `console: ask_refused <sprint_id> <reason>` and 409 with the reason, any other
 exception is `console: ask_failed <Type>: <message>` and 500 `ask failed`; success is 200
 `application/json` `{"questions":<n>,"round":<id>}` (sorted keys, compact), with `"no_steps"` (#2343) only when a question
-lacks steps: `[{"index":<i>,"lacks":[...]}]`, one entry for each question (its 0-based index in the round) whose card
-would show `card_parts.NO_STEPS`, `lacks` the `card_parts.lacking` names (`steps`, then `what` and `why_you` when those
-are missing too; a look card's steps are filled, so it is never named). The round is taken all the same: the answer
+lacks steps: `card_parts.no_steps`, `[{"index":<i>,"lacks":[...]}]`. The round is taken all the same: the answer
 only warns, and a round whose questions all have steps answers exactly as before. `ask_questions(sprint_id,
 secret, round_)`, under the ingest lock, is `_manager_sprint` (`NOT_OPEN`, then `SecretRefused`),
 `Refused(NOT_STARTED)` unless the sprint's brief is approved, `Refused(ENDED)` unless
@@ -9566,11 +9564,8 @@ class ConsoleService(ActionPermit):
 
     def _checked_ask(self, sprint_id: str, secret: str, round_: dict,
                      files_withheld: bool = False, uploading: frozenset[str] = frozenset()
-                     ) -> tuple[sprints.SprintState, dict, list[dict]]:
+                     ) -> tuple[sprints.SprintState, dict]:
         """Every refusal of a round, in order, with nothing written (the caller holds the lock).
-
-        Besides the sprint and the checked round it returns the round's `no_steps` (#2343): for each question
-        whose card lacks steps (`card_parts.lacking`), `{"index", "lacks"}`, in question order, empty when none does.
 
         `uploading` names the pictures a dry run is about to upload: they are not yet the sprint's own,
         so only they skip the ownership check."""
@@ -9610,9 +9605,7 @@ class ConsoleService(ActionPermit):
             if not files_withheld and sprints.unchanged(checked["questions"][n - 1], old, checked["blocker"]):
                 raise sprints.Refused(sprints.REPLACES_UNCHANGED.format(
                     n=n, round=old.round_id, index=old.index))
-        no_steps = [{"index": n, "lacks": list(lacks)} for n, question in enumerate(checked["questions"])
-                    if "steps" in (lacks := card_parts.lacking(question))]
-        return sprint, checked, no_steps
+        return sprint, checked
 
     def check_round(self, sprint_id: str, secret: str, round_: dict,
                     uploading: frozenset[str] | None = None) -> tuple[int, list[dict]]:
@@ -9620,14 +9613,14 @@ class ConsoleService(ActionPermit):
 
         `uploading` None means the round's file members were left out; a set, even an empty one, means it is whole."""
         with self._ingest:
-            _, checked, no_steps = self._checked_ask(
-                sprint_id, secret, round_, uploading is None, uploading or frozenset())
-            return len(checked["questions"]), no_steps
+            checked = self._checked_ask(
+                sprint_id, secret, round_, uploading is None, uploading or frozenset())[1]["questions"]
+            return len(checked), card_parts.no_steps(checked)
 
     def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int, list[dict]]:
         """Append one `questions.asked` event for an approved sprint; the round's id and size and its `no_steps`."""
         with self._ingest:
-            sprint, checked, no_steps = self._checked_ask(sprint_id, secret, round_)
+            sprint, checked = self._checked_ask(sprint_id, secret, round_)
             payload = {"sprint_id": sprint_id, "goal": sprint.goal, "blocker": checked["blocker"],
                        "questions": checked["questions"]}
             if listed := sprints.round_pictures(checked):
@@ -9639,7 +9632,7 @@ class ConsoleService(ActionPermit):
                     payload["look_repo"] = bound
             appended = self.log.append([(QUESTIONS_ASKED, sprint.project_id, payload)])
             self._apply(appended)
-            return appended[-1].seq, len(checked["questions"]), no_steps
+            return appended[-1].seq, len(checked["questions"]), card_parts.no_steps(checked["questions"])
 
     def withdraw_question(self, sprint_id: str, secret: str, round_id: int, index: int) -> int:
         """Append one `question.withdrawn` event for an open question of the sprint; its seq."""
