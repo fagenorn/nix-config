@@ -47,6 +47,14 @@ line to for each, its argv from the verb `land` on, and it answers the pid 4242;
 case's `env`) is the owner process, `<pid> <start time>`, the implementation names to it; unset, it has none.
 `CLAIMS_PARITY_OWNER_ABOVE` is the owner of a keeper started from a step (`--from-step`): the session above it.
 
+`--previous-forge-claim "<argv prefix>"` names the previous generation of `forge-claim` (its program is looked up on the
+harness's `PATH`, a file argument made absolute), the one that must read what
+the implementation under test wrote. A forge-claim case may carry a `then` step, `{"argv": [...], "stdin": ...}`: it
+runs after the case's own argv, in the same sandbox, with the same environment (so the same fake clock start), by the
+previous generation, and its `exit`, `stdout` and the `gh` calls it made are the result's `then`; a difference there is
+reported `then exit`, `then stdout` or `then gh calls`. `--record` has the one `--forge-claim` implementation run both
+steps. A selection holding a `then` case without the option exits 2 naming it: such a case is never skipped.
+
 A transient forge error sleeps for forge-claim's backoff (20 s, then 40 s) on the fake clock, so the corpus holds
 non-transient errors and the transient ones whose hidden `--tries` caps the retry at one or two tries.
 """
@@ -54,6 +62,7 @@ import argparse
 import hashlib
 import json
 import shlex
+import shutil
 import os
 import re
 import signal
@@ -221,9 +230,10 @@ def _run(command: list[str], stdin: str, env: dict[str, str], cwd: Path) -> subp
     return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
 
 
-def run_case(case: dict, prefix: list[str]) -> dict:
-    """The result of one case against the implementation `prefix`: exit, stdout and the `gh` calls;
-    `WaitedOnRealTime` when the run outlasts `REAL_LIMIT`."""
+def run_case(case: dict, prefix: list[str], previous: list[str] | None = None) -> dict:
+    """The result of one case against the implementation `prefix`: exit, stdout and the `gh` calls, and, for a
+    case with a `then` step, that step's own three run by `previous`; `WaitedOnRealTime` when a run outlasts
+    `REAL_LIMIT`."""
     sandbox = _Sandbox()
     try:
         world = ForgeWorld(sandbox)
@@ -244,6 +254,13 @@ def run_case(case: dict, prefix: list[str]) -> dict:
         done = _run([*prefix, *argv], (case.get("stdin") or "").replace(ROOT, root), env, world.checkout)
         calls = [{"tool": c["tool"], "argv": c["argv"], "stdin": c["stdin"]} for c in world.calls()]
         result = {"exit": done.returncode, "stdout": done.stdout, "gh": calls}
+        if "then" in case:
+            step = case["then"]
+            then = _run([*previous, *(arg.replace(ROOT, root) for arg in step["argv"])],
+                        (step.get("stdin") or "").replace(ROOT, root), env, world.checkout)
+            result["then"] = {"exit": then.returncode, "stdout": then.stdout,
+                              "gh": [{"tool": c["tool"], "argv": c["argv"], "stdin": c["stdin"]}
+                                     for c in world.calls()[len(calls):]]}
         spawned = world.state.parent / "spawned.jsonl"
         if spawned.exists():
             result["spawned"] = [json.loads(line) for line in spawned.read_text(encoding="utf-8").splitlines()]
@@ -266,9 +283,12 @@ def _argparse_neutral(stdout):
 
 def differences(recorded: dict, got: dict) -> list[str]:
     parts = (("exit", "exit"), ("stdout", "stdout"), ("gh calls", "gh"), ("cache", "cache"), ("spawned", "spawned"))
-    return [name for name, key in parts
-            if (_argparse_neutral(recorded.get(key)) != _argparse_neutral(got.get(key)) if key == "stdout"
-                else recorded.get(key) != got.get(key))]
+    found = [name for name, key in parts
+             if (_argparse_neutral(recorded.get(key)) != _argparse_neutral(got.get(key)) if key == "stdout"
+                 else recorded.get(key) != got.get(key))]
+    if "then" in recorded or "then" in got:
+        found += [f"then {name}" for name in differences(recorded.get("then", {}), got.get("then", {}))]
+    return found
 
 
 def load_corpus(directory: Path) -> list[tuple[str, dict]]:
@@ -292,10 +312,15 @@ def only_prefixes(only: str) -> tuple[str, ...]:
 def replay(directory: Path, prefixes: dict[str, list[str]], only: str = "") -> int:
     starts = only_prefixes(only)
     cases = [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(starts)]
+    previous = prefixes.get("previous-forge-claim")
+    if previous is None and any("then" in case for _, case in cases):
+        print("the selection holds a case with a `then` step: name the previous generation with "
+              "--previous-forge-claim", file=sys.stderr)
+        return 2
     differing = 0
     for command, case in cases:
         try:
-            got = run_case(case, prefixes[command])
+            got = run_case(case, prefixes[command], previous)
         except WaitedOnRealTime:
             differing += 1
             print(f"{case['name']}: refused (waited on real time)", flush=True)
@@ -318,8 +343,8 @@ def record(directory: Path, prefixes: dict[str, list[str]]) -> int:
     documents: dict[str, list[dict]] = {}
     for command, case in CASES:
         try:
-            first = run_case(case, prefixes[command])
-            second = run_case(case, prefixes[command])
+            first = run_case(case, prefixes[command], prefixes[command])
+            second = run_case(case, prefixes[command], prefixes[command])
         except WaitedOnRealTime:
             print(f"{case['name']}: refused (waited on real time), not recorded")
             return 1
@@ -955,7 +980,35 @@ def land_cases() -> list[tuple[str, dict]]:
     return cases + [land_case(f"help/{name}", argv) for name, argv in helps]
 
 
-CASES = forge_cases() + land_cases() + owner_action_cases() + owner_actions_cases()
+def rollback_cases() -> list[tuple[str, dict]]:
+    """What the next generation writes, the previous one reads: each case runs one write verb, then the previous
+    generation's read verb (`then`) on the same sandbox and fake clock."""
+    def then(made: tuple[str, dict], argv: list[str]) -> tuple[str, dict]:
+        made[1]["then"] = {"argv": argv, "stdin": None}
+        return made
+
+    items = {"items.json": json.dumps(["Merge conflict in a.txt", "Merge conflict in b.txt"])}
+    land = land_case("acquire/free-lock", ["acquire", "--repo", SLUG, "--branch", BRANCH, "--sha", A],
+                     gh=[commit_lookup(A, pull(11, A)), closing(11, ISSUE), now_reply()],
+                     comments=[claim(5, ME)])
+    land[1]["name"] = "rollback/land-acquire-then-land-status"
+    return [
+        then(case("rollback/acquire-then-status", verb("acquire"), gh=[now_reply()]), verb("status")),
+        then(case("rollback/owner-action-post-then-owner-action-status",
+                  oa("post", "conflict", "--items-file", at("items.json"), holder=ME), files=items),
+             oa("status", "conflict")),
+        then(land, ["land", "status", "--repo", SLUG, "--branch", BRANCH, "--sha", A]),
+    ]
+
+
+CASES = forge_cases() + land_cases() + owner_action_cases() + owner_actions_cases() + rollback_cases()
+
+
+def resolved(prefix: list[str]) -> list[str]:
+    """`prefix` as a case's sandbox can run it: a case runs in its own directory with the fake `bin` as its `PATH`, so
+    the program is looked up on the harness's own `PATH` and an argument that names an existing file is made absolute."""
+    return [shutil.which(prefix[0]) or prefix[0], *(str(Path(word).resolve()) if Path(word).is_file() else word
+                                                    for word in prefix[1:])]
 
 
 def prefix_of(option: str | None, command: str) -> list[str]:
@@ -969,9 +1022,12 @@ def main() -> int:
     parser.add_argument("--only", default="", help="replay only the cases whose name starts with one of these comma-separated prefixes")
     parser.add_argument("--forge-claim", help="the forge-claim implementation's argv prefix, one string")
     parser.add_argument("--owner-actions", help="the owner-actions implementation's argv prefix, one string")
+    parser.add_argument("--previous-forge-claim", help="the previous generation of forge-claim, which runs each "
+                        "case's `then` step; required when the selection holds such a case")
     args = parser.parse_args()
     prefixes = {"forge-claim": prefix_of(args.forge_claim, "forge-claim"),
-                "owner-actions": prefix_of(args.owner_actions, "owner-actions")}
+                "owner-actions": prefix_of(args.owner_actions, "owner-actions"),
+                "previous-forge-claim": resolved(shlex.split(args.previous_forge_claim)) if args.previous_forge_claim else None}
     if args.record:
         return record(args.corpus, prefixes)
     if not any(args.corpus.glob("*.json")):

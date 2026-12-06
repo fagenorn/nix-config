@@ -23,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 HARNESS = HERE / "claims_parity.py"
 CORPUS = HERE / "fixtures" / "claims-parity"
 LAUNCHER = HERE / "claims_parity_clock.py"
+PREVIOUS = f"{sys.executable} {LAUNCHER}"  # the previous generation of the `then` steps: the in-tree Python
 VERBS = ("acquire", "renew", "release", "status")
 
 # Runs the Python entry on the harness's fake clock (its launcher) and changes the one line it prints.
@@ -98,7 +99,7 @@ def replay(*args: str) -> tuple[int, str]:
 @functools.cache
 def full_replay() -> tuple[int, str]:
     """The replay of the whole corpus, run once: the tests that read one family of it read this output."""
-    return replay()
+    return replay("--previous-forge-claim", PREVIOUS)
 
 
 class ClaimsParityTest(unittest.TestCase):
@@ -120,7 +121,7 @@ class ClaimsParityTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stand_in = Path(tmp) / "stand_in.py"
             stand_in.write_text(DIFFERENT, encoding="utf-8")
-            code, out = replay("--forge-claim", f"{sys.executable} {stand_in}")
+            code, out = replay("--forge-claim", f"{sys.executable} {stand_in}", "--previous-forge-claim", PREVIOUS)
         lines = out.splitlines()
         forge = [line for line in lines[:-1] if not line.startswith("owner-actions/")]
         self.assertEqual(code, 1, out)
@@ -131,9 +132,41 @@ class ClaimsParityTest(unittest.TestCase):
                          [line for line in lines[:-1] if line not in forge])
         self.assertEqual(len(lines) - 1, count)
 
+    def test_the_recorded_forge_claim_corpus_holds_the_three_rollback_cases_and_a_different_previous_reading_differs(self):
+        recorded = json.loads((CORPUS / "forge-claim.json").read_text(encoding="utf-8"))["cases"]
+        rollback = {case["name"]: case for case in recorded if case["name"].startswith("rollback/")}
+        heads = {name: (" ".join(case["argv"][:2 if case["argv"][0] != "acquire" else 1]),
+                        " ".join(case["then"]["argv"][:2 if case["then"]["argv"][0] != "status" else 1]))
+                 for name, case in rollback.items()}
+        self.assertEqual(heads, {"rollback/acquire-then-status": ("acquire", "status"),
+                                 "rollback/owner-action-post-then-owner-action-status":
+                                     ("owner-action post", "owner-action status"),
+                                 "rollback/land-acquire-then-land-status": ("land acquire", "land status")})
+        for case in rollback.values():
+            self.assertEqual(sorted(case["result"]["then"]), ["exit", "gh", "stdout"])
+
+        code, out = replay("--only", "rollback/")  # a case with a `then` step and no previous generation named
+        self.assertEqual((code, out), (2, ""))
+        done = subprocess.run([sys.executable, str(HARNESS), "--only", "rollback/"], capture_output=True, text=True)
+        self.assertIn("--previous-forge-claim", done.stderr)
+
+        code, out = replay("--only", "rollback/", "--previous-forge-claim", PREVIOUS)
+        self.assertEqual((code, out.splitlines()), (0, [*(f"{name}: same" for name in rollback), "parity: 3 cases, 0 differ"]))
+
+        done = subprocess.run([sys.executable, str(HARNESS), "--only", "rollback/", "--previous-forge-claim",
+                               "python3 tests/claims_parity_clock.py"], cwd=HERE.parent, capture_output=True, text=True)
+        self.assertEqual(done.stdout.splitlines()[-1], "parity: 3 cases, 0 differ", done.stdout)  # the CI step's spelling
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stand_in = Path(tmp) / "stand_in.py"
+            stand_in.write_text(DIFFERENT, encoding="utf-8")
+            code, out = replay("--only", "rollback/", "--previous-forge-claim", f"{sys.executable} {stand_in}")
+        self.assertEqual((code, out.splitlines()),
+                         (1, [*(f"{name}: differs (then stdout)" for name in rollback), "parity: 3 cases, 3 differ"]))
+
     def test_only_accepts_several_prefixes(self):
         module = harness()
-        module.run_case = lambda case, prefix: case["result"]  # every case replays same, with no subprocess
+        module.run_case = lambda case, prefix, previous=None: case["result"]  # every case replays same, with no subprocess
         result = {"exit": 0, "stdout": "", "gh": []}
         with tempfile.TemporaryDirectory() as tmp:
             names = ["acquire/one", "acquire/two", "usage/one", "status/one"]
