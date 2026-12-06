@@ -10,7 +10,9 @@ executes at the contract commit, a `script` or `at` run at the commit the lint c
 `merge` unless `at` names another) and how its exit is read (P5: 0 met, 1 not met, 75 not yet,
 anything else, or the 11-minute timeout, leaves the check pending, bar a run a signal ended, a
 negative exit or 128+N for a signal N as a shell reports a child's, which is `interrupted`; P2: output
-is trimmed, never trusted). Every git child, the source reader's included, runs without `GITHUB_TOKEN` and
+is trimmed, never trusted). A run after Run it again gets the time of the answer as `VERIFY_PENDING_ANCHOR`, and no
+other run has the variable, an inherited one included; a not-yet answer may name `until`, the end of the period the
+check measures (`period_end`). Every git child, the source reader's included, runs without `GITHUB_TOKEN` and
 `GH_TOKEN` (P16). No shell is ever involved: a run becomes an argv or
 nothing.
 """
@@ -31,6 +33,7 @@ from typing import Iterator, Mapping, Sequence
 from agent_tools import canonical
 from agent_tools.guard import guard_policy
 from agent_tools.project_contract import adopt_inspection, adopt_verify
+from agent_tools.verification import verify_block
 
 TIMEOUT = 660
 OUTPUT_LIMIT = 2000
@@ -40,11 +43,13 @@ _INDEX = re.compile(r"0|[1-9][0-9]*")
 
 
 TOKENS = ("GITHUB_TOKEN", "GH_TOKEN")
+ANCHOR_ENV = "VERIFY_PENDING_ANCHOR"
 
 
 def child_env(**extra: str) -> dict[str, str]:
-    """`os.environ` without the forge tokens: the one environment every child gets."""
-    env = {key: value for key, value in os.environ.items() if key not in TOKENS}
+    """`os.environ` without the forge tokens and without `ANCHOR_ENV` (the runner never passes on one it
+    inherited), then `extra`: the one environment every child gets."""
+    env = {key: value for key, value in os.environ.items() if key not in (*TOKENS, ANCHOR_ENV)}
     env.update(extra)
     return env
 
@@ -196,12 +201,14 @@ class Result:
     timed_out: bool
 
 
-def execute(argv: Sequence[str], cwd: Path, timeout: float = TIMEOUT) -> Result:
-    """Run `argv` in `cwd` with no stdin and no tokens; kill the whole process group on timeout."""
+def execute(argv: Sequence[str], cwd: Path, timeout: float = TIMEOUT, anchor: str | None = None) -> Result:
+    """Run `argv` in `cwd` with no stdin and no tokens; kill the whole process group on timeout. A run after
+    Run it again gets `anchor`, the time of the answer, as `ANCHOR_ENV`; no other run has the variable."""
+    env = child_env() if anchor is None else child_env(**{ANCHOR_ENV: anchor})
     try:
         proc = subprocess.Popen(
             list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True, env=child_env())
+            stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True, env=env)
     except OSError as error:
         return Result(None, "", str(error), False)
     try:
@@ -274,6 +281,21 @@ def expect_met(expect: Mapping | None, stdout: str) -> bool:
             if not isinstance(value, (str, list, dict)) or len(value) < test["min_len"]:
                 return False
     return True
+
+
+def period_end(stdout: str) -> str | None:
+    """The `until` member, as printed, of a not-yet answer that is one JSON object whose `until` is a time with a
+    UTC offset: the end of the period the check measures. None for anything else."""
+    try:
+        document = json.loads(stdout)
+    except ValueError:
+        return None
+    until = document.get("until") if isinstance(document, dict) else None
+    try:
+        verify_block.parse_time(until)
+    except ValueError:
+        return None
+    return until
 
 
 def signal_of(exit: int | None) -> int | None:

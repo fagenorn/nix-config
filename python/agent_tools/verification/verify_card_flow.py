@@ -15,7 +15,8 @@ contest and deletes its own.
 
 `Run it again` is honoured only while some host can run every check of the card (`rerunnable`): a card posted while
 its host was live may outlive it, and a live card whose ticked box no host can honour is replaced by a card without
-the box. A check whose recorded run again no host ran (its host retired since) is open again for a new card.
+the box. A check whose recorded run again no host ran (its host retired since) is open again for a new card. The rerun result
+names the time of the answer (`anchor`), and the check run again measures from it.
 
 The runner never edits a card: the console's one write is the only edit of a card's answer section, and an edit is a
 whole-body PATCH with no condition, so two writers of one comment would lose each other's update.
@@ -134,7 +135,8 @@ def settle_card(run, card: Marker, state: str, words: str = "") -> bool:
             if state == "rerun":  # the expiry window restarts: its due marker goes before the result lands
                 for due in forge_markers.contest(run.markers, verify_issues.DUE, match):
                     forge_markers.end(run.slug, run.number, due.comment_id, "rerun")
-            run.record(index, ac, state, None, {}, "", "", words=words, owner=str(card.comment_id))
+            extra = {"anchor": run.ctx.now().isoformat()} if state == "rerun" else {}
+            run.record(index, ac, state, None, {}, "", "", words=words, owner=str(card.comment_id), **extra)
             recorded = True
         finally:
             forge_markers.delete(run.slug, lease)

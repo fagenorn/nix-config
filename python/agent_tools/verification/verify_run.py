@@ -41,7 +41,7 @@ The markers a pass writes are `verify-result` (`block`, `check`, `ac`, `state`, 
 `verify-followup`, `verify-followup-of` and `verify-closed` (`block`, `outcome`); the `block` field
 carries the block version of `verify_issues`. One result is posted per state change (P4): `assert`
 checks end `pass` or `fail`, `observe` checks `hit` or `miss`, and an `expires_after_days` window
-(default 21) from the `verify-due` marker ends `expired`, whatever `on_expire` says. A `fail` adds
+(default 21) from the `verify-due` marker, or from its `until` when that is later, ends `expired`, whatever `on_expire` says. A `fail` adds
 the `verification-failed` label (P16) unless `on_fail` is `ask`, which only chooses the label. A `miss` files one
 `verification-follow-up` issue under a `verify-followup` claim and records its number on the
 result (P10): the claim names a host, so after filing a run lists the tagged issues again and
@@ -81,7 +81,10 @@ failure. Of several live cards the winner of the highest round stays and the oth
 pass read the card's answers is filed by the next pass). A check whose latest result is `fail` or `expired` gets no new approval round (`pending on_card`). Run
 again (the card's `Run it again` box, alone) is honoured by `verify_card_flow.answer_card` right after the retirement
 step: each carded check gets one `rerun` result naming the card (`owner=<card id>`) under its lease, after its live
-`verify-due` is ended `rerun`, so the expiry window restarts; the check then runs again in the same pass, a failure
+`verify-due` is ended `rerun`, so the expiry window restarts; the rerun result carries `anchor`, the forge's time of
+the answer, and every run of that check while the rerun is its latest result gets it as `VERIFY_PENDING_ANCHOR`, so a
+check that measures a period measures the one starting there (when a not-yet answer names the end of that period, as
+`until`, the new `verify-due` carries it and the expiry window waits for it); the check then runs again in the same pass, a failure
 right after it counts at once, and an ask or act prompt is posted afresh. The card ends `answered` only once every
 check it covers has its result, so a check whose lease was lost is finished by a later pass; with `Accept as it is`
 also ticked nothing is recorded (`pending owner_ambiguous`). `Accept as it is` is honoured the same way only with
@@ -638,15 +641,17 @@ class _Pass:
         so its failure counts at once."""
         waiting = self.live(verify_issues.DUE, key)
         # a counted failure is no longer waiting: its card holds the owner's answer, so it never lapses
-        lapsed = waiting is not None and prev not in verify_card.OPEN_STATES and self.lapsed(check, waiting.updated_at)
+        lapsed = waiting is not None and prev not in verify_card.OPEN_STATES and self.lapsed(
+            check, self.due_start(waiting))
         if lapsed:  # whatever `on_expire` says: the failure card, not a close, is what an expiry raises
             self.record(index, ac, "expired", None, {}, "", "")
             return self.line(index, ac, "expired", "changed")
-        outcome, code, output, command, facts = self.run_interruptible(index, check, ac)
+        outcome, code, output, command, facts = self.run_interruptible(index, check, ac, self.rerun_anchor(index))
         if outcome in PENDING_OUTCOMES or outcome in COULD_NOT_RUN:
             could_not = outcome in COULD_NOT_RUN
             if waiting is None:
-                self.write(verify_issues.DUE, {**key, "host": self.host},
+                until = {"until": facts["until"]} if "until" in facts else {}
+                self.write(verify_issues.DUE, {**key, "host": self.host, **until},
                            f"{ac} could not run on {self.host}: {outcome}." if could_not
                            else f"{ac} is not yet resolved on {self.host}.", key)
             return self.line(index, ac, "could_not_run" if could_not else "pending", outcome)
@@ -702,10 +707,32 @@ class _Pass:
 
     # --- running ---------------------------------------------------------------
 
-    def run_interruptible(self, index: int, check: Mapping,
-                          ac: str) -> tuple[str, int | None, str, str, dict[str, str]]:
+    def rerun_anchor(self, index: int) -> str | None:
+        """The time of the answer of a Run it again that is the check's latest live result, else None: every run
+        of the check while that rerun stands gets it, so a run that could not finish keeps it for the next pass."""
+        latest = verify_issues.latest_result(self.markers, self.block_key, index)
+        anchor = latest.fields.get("anchor") if latest is not None and latest.fields.get("state") == "rerun" else None
+        try:
+            verify_block.parse_time(anchor)
+        except ValueError:
+            return None
+        return anchor
+
+    def due_start(self, due: Marker) -> datetime:
+        """When the expiry window of the `verify-due` marker `due` starts: its time, or the end of the period a
+        not-yet answer named (its `until`) when that is later, so a period check is not expired before it can answer."""
+        until = due.fields.get("until")
+        if until is not None:
+            try:
+                return max(due.updated_at, verify_block.parse_time(until))
+            except ValueError:
+                pass
+        return due.updated_at
+
+    def run_interruptible(self, index: int, check: Mapping, ac: str,
+                          anchor: str | None = None) -> tuple[str, int | None, str, str, dict[str, str]]:
         """`run`, started once more after the back-off when a signal ended it; a second signal holds it."""
-        first = self.run(check)
+        first = self.run(check, anchor)
         key = verify_interrupt.key(self.slug, self.number, self.block_key, index)
         if first[0] != "interrupted":
             self.interruptions.clear(key)
@@ -716,7 +743,7 @@ class _Pass:
             signal=verify_exec.signal_of(first[1]),
             next_at=self.interruptions.clock() + timedelta(seconds=wait), then="rerun")
         self.interruptions.sleep(wait)
-        second = self.run(check)
+        second = self.run(check, anchor)
         if second[0] != "interrupted":
             self.interruptions.clear(key)
             return second
@@ -726,8 +753,10 @@ class _Pass:
             signal=verify_exec.signal_of(second[1]), next_at=self.interruptions.next_pass(), then="held")
         return ("interrupted_twice", *second[1:])
 
-    def run(self, check: Mapping) -> tuple[str, int | None, str, str, dict[str, str]]:
-        """The outcome, exit, trimmed output, command line and facts of one run."""
+    def run(self, check: Mapping, anchor: str | None = None) -> tuple[str, int | None, str, str, dict[str, str]]:
+        """The outcome, exit, trimmed output, command line and facts of one run. A script or command run gets
+        `anchor` as the child's `VERIFY_PENDING_ANCHOR`; a probe ignores it. A not-yet run whose answer names the
+        end of its period (`until`) returns it as its one fact."""
         run, expect = check["run"], check.get("expect")
         if "probe" in run:
             try:
@@ -743,12 +772,14 @@ class _Pass:
         try:
             with verify_exec.workspace(self.project.root, commit) as wt:
                 argv, cwd = verify_exec.run_argv(run, self.project.bindings, self.project.contract_root, wt)
-                result = verify_exec.execute(argv, cwd)
+                result = verify_exec.execute(argv, cwd) if anchor is None else verify_exec.execute(
+                    argv, cwd, anchor=anchor)
         except verify_exec.WorkspaceError:
             return "exit_unexpected", None, "", "", {}
         output = verify_exec.trim(result.stdout + result.stderr)
         outcome = verify_exec.could_not_run(result) or verify_exec.classify(result, expect)
-        return outcome, result.exit, output, json.dumps(argv), {}
+        end = verify_exec.period_end(result.stdout) if outcome == "not_yet" else None
+        return outcome, result.exit, output, json.dumps(argv), {"until": end} if end else {}
 
     def record(self, index: int, ac: str, state: str, code: int | None, facts: Mapping[str, str],
                command: str, output: str, *, words: str = "", **extra: str) -> Marker:
