@@ -20,6 +20,9 @@ public sealed partial class ClaimHost : IClaimHost
         this.git = git ?? RepositoryProgram.Run;
     }
 
+    /// <summary>The holder liveness this host was given.</summary>
+    public IHolderLiveness Liveness => liveness;
+
     public string ThisHost => Dns.GetHostName().Split('.', 2)[0];
 
     public IReadOnlyDictionary<string, string> Identity()
