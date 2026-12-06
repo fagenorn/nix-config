@@ -119,6 +119,8 @@ owner's capacity number: whether it holds is a question for the lead.
 | `floorGraceSeconds` | 5 | How long a workload has to exit on SIGTERM before SIGKILL. | The owner's choice. |
 | `floorMarginGiB` | 16 | How far above `floorGiB` `memory-floor` samples at the fast interval. | The owner's choice. |
 | `floorFallGiB` | 2 | A fall in available memory between two samples that also earns the fast interval. | The owner's choice. |
+| `floorPressureGiB` | 115 | Compressor plus unowned memory over which `memory-floor` ends one agent workload whatever memory is free. | The three recorded kernel kills of oMLX read 117.9 to 176.7 GiB, and 2 Dec's stretch before its kill sat at 117.9 to 119.6 GiB; available memory read 20 to 41 GiB throughout. |
+| `floorPressureGapMinutes` | 30 | The shortest time between two pressure kills. | The lead's choice of 5 Dec: the same as `omlxRestartMinMinutes`. |
 | `floorMinTreeGiB` | 1 | The smallest workload `memory-floor` ends under the floor; a smaller tree frees too little to matter. | The owner's choice; on 25 Nov the floor ended 47 trees of 0.0 to 0.1 GiB that freed nothing. |
 | `fastSampleSeconds` | 2 | `memory-floor`'s sampling interval near the floor or while memory falls, and the relaunch gate's polling interval. | The owner's choice. |
 | `slowSampleSeconds` | 10 | `memory-floor`'s sampling interval otherwise. | The owner's choice. |
@@ -299,6 +301,17 @@ it may end would bring memory over the floor, it ends nothing and logs one
 candidate, 0.0 with none), keeps it in its record, and the sampler sends one `floor_unmet`
 alert. It logs again only when memory has been over the floor and a new episode starts.
 
+The floor has a second trigger, pressure: the kernel ended oMLX three times while available memory
+read 20 to 41 GiB, because the compressor had swollen. Each sample reads the compressor from the same
+`vm_stat` output as available memory and the `unowned_bytes` of the census record (`--census-record`,
+`/var/db/memory-watch/census.json`) when it is at most 150 s old; without a fresh census the compressor
+counts alone. When that sum is over `floorPressureGiB` and the last pressure kill is at least
+`floorPressureGapMinutes` old, the floor ends the first workload in the class order above (a larger tree
+first within a class), under the same minimum-tree and earlier-class rules but without the sum that must
+reach the floor. It ends at most one tree per sample, never oMLX or a process below it. The record's kill
+entry carries `reason` `pressure` and `pressure_bytes`; the time of the last pressure kill is kept
+in the record (`pressure_last_kill_at`), so a daemon restart keeps the gap.
+
 A reading slower than `fastSampleSeconds` (available memory, the service list,
 oMLX's pid, the process table or the verify-slot holder records) logs one
 `slow_reading reading=<available|services|omlx_pid|table|holders> seconds=<n>` line and is
@@ -361,13 +374,17 @@ value before it, the declared one and the value read back right after it
 [the order jetsam ends them in](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_memorystatus.c#L6497-L6551)
 and [the set validation](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_memorystatus.c#L3080-L3101).
 
-The record keeps the priority it read at the start of each sample, before any
-set, and counts how often it found the value below the declared one again after
-a successful set (`omlx_priority_resets`). The read-back in the log line shows
-the set took; the record's value is what the kernel held between samples. The
-sampler puts the record's value in `omlx_jetsam_priority`, so the day line shows
-whether the kernel kept it, and queues `jetsam_priority_unset` when the call
-failed or the resets are above zero.
+The record keeps the priority the kernel holds after the sample's set (the value read back
+right after it, or the value read at the start of the sample when nothing was set), and counts how
+often it found the value below the declared one again after a successful set
+(`omlx_priority_resets`). The read-back in the log line shows the set took; a record value under the
+declared one means the kernel did not keep the raise. The sampler puts the record's value in
+`omlx_jetsam_priority`, so the day line shows whether the kernel kept it, and queues
+`jetsam_priority_unset` when the call failed or the resets are above zero, and
+`jetsam_priority_mismatch` when the value differs from the declared one, whatever the resets count.
+That record is the only source: the sampler never reads launchctl's `jetsam priority` field (it showed
+40 while the kernel held 190), so a missing record, or one naming another pid, leaves the day line's
+`omlx_jetsam_priority` null, which `omlx-memory-day` does not judge.
 
 ### Unowned memory
 
@@ -379,8 +396,11 @@ The `memory-census` daemon runs as root every minute and runs `footprint -a --sy
 Unowned memory is the `sys_footprint` of that report minus footprint's own `total footprint`, and may
 be negative. The watcher never adds up the processes' footprints itself, because that double-counts
 shared memory such as Postgres shared buffers. Each record carries `census_seconds`, the time
-`footprint -a` took. A report with a non-empty `errors` list is an incomplete census: it records an
-`error` and no figure, and so does a timeout, a failed run or output that is not parseable.
+`footprint -a` took. A report with a non-empty `errors` list (processes whose read failed) is kept when it
+has both totals and at least one process: the record carries `skipped_reads`, the number of errors, and
+the sample line `census_skipped_reads`. The unowned figure then includes the skipped processes' footprint,
+so it reads higher. A report with no totals or no process is an incomplete census: it records an `error`
+and no figure, and so does a timeout, a failed run or output that is not parseable.
 
 Each sample line also ends with `events`, what changed since the previous sample. `ram_disk_attached` and
 `ram_disk_detached` come from `hdiutil info -plist` (the `ram://` images, named by their whole disk and
@@ -415,9 +435,11 @@ growth is real and the server is idle.
 - Gate: the watcher runs `omlx-restart --reactive`. It reads the API key like the server does, asks
   the authenticated `/api/status` for `active_requests` and `waiting_requests`, and restarts only
   when both are zero and no model but the pinned one is loaded or loading. It sends the key only
-  after `lsof` shows that this account's `omlx-server` is the listener on port 8000, because another
-  account could answer `/health` there while oMLX is down. A server that is gone
-  before the signal is a deferral, not a restart. Every state it cannot read defers. It never
+  after `lsof` gives the pid and uid of each listener on port 8000 and
+  `ps -o uid=,comm= -p <pid>` shows every one is this account's `omlx-server`, the name `pkill -x`
+  matches (lsof's own name for the server is the kernel's `Python`, so it does not decide), because another
+  account could answer `/health` there while oMLX is down. A ps that fails or a pid that has left defers.
+  A server that is gone before the signal is a deferral, not a restart. Every state it cannot read defers. It never
   uses `--now`, never reloads a held plist, and leaves the `.restart-needed` marker untouched.
 - Outcomes: a restarted or interrupted outcome ends the episode and sends `omlx_restarted` once. A
   deferred or failed one is only recorded, and the next due sample tries again.
@@ -427,6 +449,14 @@ growth is real and the server is idle.
   the gate's start plus its 120-second timeout. A lock file beside it makes overlapping samples
   take turns.
 - Records: `~/.omlx/memory/omlx-restarts.jsonl` holds one line per attempt.
+- Card: a restart that keeps deferring for 24 hours queues one card in the state's outbox (the span,
+  the reasons with their counts and the last figures). With `--card-repo fagenorn/nix-config` the watcher
+  raises it through `gh`: it files one issue marked `<!-- agent:omlx-restart-deferred v1 -->`, or reuses
+  the open one, and posts one `decision` owner-action on it, which the console inbox shows. Nothing acts
+  on the answer; closing the issue or answering it lets the next day of deferral raise a new card. The
+  daemon has the same `PATH` (gh and git first, from `owner-job-path.nix`) and `HOME` as `suite-upkeep`
+  and no token or sops secret: `gh` reads its own login. A card `gh` cannot raise stays in the outbox
+  and is retried every minute, with one stderr line in the watch log.
 - Log: every attempt adds one `omlx_restart outcome=<outcome> available_gib=... unowned_gib=...
   compressor_gib=... reason=...` line to `~/.omlx/logs/memory-watch.log`.
 
@@ -467,6 +497,8 @@ The kinds:
   workload it may end that would bring it over (once per episode).
 - `jetsam_priority_unset`: `memory-floor` could not set oMLX's kernel jetsam
   priority, or the value did not hold after a set (once per episode).
+- `jetsam_priority_mismatch`: the kernel priority the floor record read for oMLX differs from
+  `omlxJetsamPriority`; the text names both values (once per episode, closed by a matching reading).
 - `unowned_memory`: unowned memory passed `unownedAlertGiB` (once per episode).
 - `verify_tree`: a verify run's whole process tree passed `verifyAlertGiB`; one
   alert per run, sent once its history line is read, naming its command

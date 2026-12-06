@@ -690,23 +690,44 @@ class ReactiveGateTest(unittest.TestCase):
         self.listener = self.root / "listener"
         self.listener.write_text(
             '#!/bin/sh\nhere="$(dirname "$0")"\necho "$@" >> "$here/listener-args"\n'
-            'cat "$here/listener-out"\n[ -s "$here/listener-out" ]\n'
+            'cat "$here/listener-out"\n[ -e "$here/listener-rc" ] && exit "$(cat "$here/listener-rc")"\n'
+            '[ -s "$here/listener-out" ]\n'
         )
         self.listener.chmod(0o755)
-        self.listen(f"p4242\ncomlx-server\nu{os.getuid()}\n")
+        # Reads like `ps -o uid=,comm= -p <pid>`: the answer kept for that pid, exit 1 for a pid that has left.
+        self.ps_stub = self.root / "ps"
+        self.ps_stub.write_text(
+            '#!/bin/sh\nhere="$(dirname "$0")"\necho "$@" >> "$here/ps-args"\n'
+            '[ "$1 $2" = "-o uid=,comm=" ] && [ "$3" = "-p" ] && [ -f "$here/ps-$4" ] || exit 1\n'
+            'cat "$here/ps-$4"\n'
+        )
+        self.ps_stub.chmod(0o755)
         self.server = self.status_server(
             {
                 "/health": (200, serving(1)),
                 "/api/status": (200, self.status_body()),
             }
         )
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.port = self.server.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.listen(f"p4242\ncPython\nu{os.getuid()}\nf4\n{self.at()}", {4242: f"  {os.getuid()} omlx-server\n"})
+
+    def at(self, address="127.0.0.1", family=None):
+        """The `f`/`t`/`n` lines lsof prints for one listener bound to `address` on the status port;
+        the wildcard is IPv4 unless `family` says otherwise."""
+        family = family or ("IPv6" if address.startswith("[") else "IPv4")
+        return f"f4\nt{family}\nn{address}:{self.port}\n"
 
     def answer(self, path, status, body, headers=None):
         self.server.answers[path] = (status, body, headers or {})
 
-    def listen(self, text):
+    def listen(self, text, ps=None):
+        """What lsof prints, and the ps answer per pid (a pid without one has left)."""
         (self.root / "listener-out").write_text(text)
+        for old in self.root.glob("ps-[0-9]*"):
+            old.unlink()
+        for pid, answer in (ps or {}).items():
+            (self.root / f"ps-{pid}").write_text(answer)
 
     def run_reactive(self, *extra, stdin=None):
         command = [
@@ -715,6 +736,7 @@ class ReactiveGateTest(unittest.TestCase):
             "--restart-bin", str(self.stub),
             "--reload-bin", str(self.reload_stub),
             "--listener-bin", str(self.listener),
+            "--ps-bin", str(self.ps_stub),
             "--health-url", f"{self.base}/health",
             "--status-url", f"{self.base}/api/status",
             "--reactive",
@@ -748,28 +770,82 @@ class ReactiveGateTest(unittest.TestCase):
         self.assertIn(("/api/status", f"Bearer {self.KEY}"), self.server.seen)
         port = self.server.server_address[1]
         asked = (self.root / "listener-args").read_text()
-        for needle in (f"-iTCP:{port}", "-sTCP:LISTEN", str(os.getuid())):
+        for needle in (f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpcunt"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, asked)
 
+    def test_the_recorded_eleven_m5_listener_is_the_oMLX_server(self):
+        # Measured on eleven-m5 on 5 Dec: lsof names pid 404 `Python` (the kernel name) while ps and
+        # `pkill -x omlx-server` name it omlx-server.
+        mine = os.getuid()
+        self.listen(f"p404\ncPython\nu{mine}\nf4\n{self.at()}", {404: f"  {mine} omlx-server\n"})
+        result = self.run_reactive()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.splitlines(), ["oMLX: restarted (reactive)"])
+        self.assertEqual(self.stub_calls(), 1)
+        self.assertEqual((self.root / "ps-args").read_text().split(), ["-o", "uid=,comm=", "-p", "404"])
+        self.calls.unlink()
+        self.answer("/api/status", 200, self.status_body(active_requests=2, waiting_requests=1))
+        self.assert_deferred(self.run_reactive(), "2 active, 1 waiting requests")
+
     def test_the_key_goes_only_to_the_oMLX_server_of_this_account(self):
         mine = os.getuid()
+        server = f"  {mine} omlx-server\n"
+        here = self.at()
         cases = {
-            "another account": (f"p77\ncomlx-server\nu{mine + 1}\n", ()),
-            "another program": (f"p77\ncpython3\nu{mine}\n", ()),
-            "no visible listener": ("", ()),
+            "another account in lsof": (f"p77\ncPython\nu{mine + 1}\n{here}", {77: f"  {mine + 1} omlx-server\n"}, ()),
+            "another account in ps": (f"p77\ncPython\nu{mine}\n{here}", {77: f"  {mine + 1} omlx-server\n"}, ()),
+            "another program": (f"p77\ncomlx-server\nu{mine}\n{here}", {77: f"  {mine} python3\n"}, ()),
+            "a name that only ends like the server": (
+                f"p77\ncPython\nu{mine}\n{here}", {77: f"  {mine} not-omlx-server\n"}, ()),
+            "no visible listener": ("", {}, ()),
+            "a pid that has left": (f"p77\ncPython\nu{mine}\n{here}", {}, ()),
+            "an unreadable ps answer": (f"p77\ncPython\nu{mine}\n{here}", {77: "garbage\n"}, ()),
             "one listener of another account among ours": (
-                f"p77\ncomlx-server\nu{mine}\np78\ncomlx-server\nu{mine + 1}\n", ()),
-            "a listener tool that cannot run": (None, ("--listener-bin", str(self.root / "absent"))),
+                f"p77\ncPython\nu{mine}\n{here}p78\ncPython\nu{mine + 1}\n{here}",
+                {77: server, 78: f"  {mine + 1} omlx-server\n"}, ()),
+            "one listener of another program among ours": (
+                f"p77\ncPython\nu{mine}\n{here}p78\ncPython\nu{mine}\n{here}",
+                {77: server, 78: f"  {mine} python3\n"}, ()),
+            "the server on another address only": (
+                f"p77\ncPython\nu{mine}\n{self.at('192.0.2.7')}", {77: server}, ()),
+            "the server on the other loopback family only": (
+                f"p77\ncPython\nu{mine}\n{self.at('[::1]')}", {77: server}, ()),
+            "the server on the IPv6 wildcard only": (
+                f"p77\ncPython\nu{mine}\n{self.at('*', 'IPv6')}", {77: server}, ()),
+            "the server on another port": (
+                f"p77\ncPython\nu{mine}\nf4\ntIPv4\nn127.0.0.1:{self.port + 1}\n", {77: server}, ()),
+            "a listener with no address": (f"p77\ncPython\nu{mine}\nf4\ntIPv4\n", {77: server}, ()),
+            "a listener with no family": (f"p77\ncPython\nu{mine}\nf4\nn*:{self.port}\n", {77: server}, ()),
+            "a listener tool that cannot run": (None, None, ("--listener-bin", str(self.root / "absent"))),
+            "a ps that cannot run": (f"p77\ncPython\nu{mine}\n{here}", {77: server}, ("--ps-bin", str(self.root / "absent"))),
         }
-        for name, (text, extra) in cases.items():
+        for name, (text, ps, extra) in cases.items():
             with self.subTest(name):
                 self.server.seen.clear()
                 if text is not None:
-                    self.listen(text)
+                    self.listen(text, ps)
                 self.assert_deferred(self.run_reactive(*extra), "listener is not the oMLX server")
                 self.assertEqual([auth for _, auth in self.server.seen], [None] * len(self.server.seen))
                 self.assertNotIn("/api/status", [path for path, _ in self.server.seen])
+
+    def test_a_failing_lsof_defers_even_with_a_server_in_its_output(self):
+        mine = os.getuid()
+        self.listen(f"p77\ncPython\nu{mine}\n{self.at()}", {77: f"  {mine} omlx-server\n"})
+        (self.root / "listener-rc").write_text("1\n")
+        self.assert_deferred(self.run_reactive(), "listener is not the oMLX server")
+        self.assertNotIn("/api/status", [path for path, _ in self.server.seen])
+
+    def test_a_server_on_the_wildcard_or_on_several_addresses_covers_the_loopback(self):
+        mine = os.getuid()
+        server = {77: f"  {mine} omlx-server\n"}
+        for name, names in (("wildcard", self.at("*")), ("several", self.at("192.0.2.7") + self.at("[::1]") + self.at())):
+            with self.subTest(name):
+                self.calls.unlink(missing_ok=True)
+                self.listen(f"p77\ncPython\nu{mine}\n{names}", server)
+                result = self.run_reactive()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.stub_calls(), 1)
 
     def test_reactive_defers_while_requests_are_active_or_waiting(self):
         for active, waiting in ((1, 0), (0, 2)):

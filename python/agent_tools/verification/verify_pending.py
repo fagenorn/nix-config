@@ -27,7 +27,7 @@ project or issue level line. The states are `due`, `pending`, `could_not_run`, `
 `owner_check`, `effects_live`, `effects_paid`, `command_not_verification`, `not_yet`, `missing_tool`,
 `unauthorized`, `rate_limited`, `timeout`, `exit_unexpected`, `interrupted_twice`, `fail_ask`, `no_block`, `block_invalid`, `block_changed`, `project_unresolved`,
 `tracker_not_github`, `forge_error`, `runner_untrusted`, `owner_asked`, `owner_waiting`,
-`owner_ambiguous`, `owner_answered`, `owner_waived`, plus the `when` reasons that name what is
+`owner_ambiguous`, `owner_answered`, `owner_waived`, `fail_1_of_3`, `fail_2_of_3`, plus the `when` reasons that name what is
 awaited). A run a missing tool, a refused login (401), a rate limit (429) or an unfired trigger (75) ended is
 `could_not_run` with that reason: never a failure, no label and no follow-up, run again by the next pass.
 The `ask`, `act`, `live` and `paid` checks and the `on_fail: ask` and `on_expire: ask`
