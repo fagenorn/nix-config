@@ -12,11 +12,9 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
 - `direct-escalated-tally`: the same without `no-review` and `escalate`
   (`escalated` is no group member, so its no reply never reaches the tally).
 - `direct-full-tally`: the full review and its independent one, no `escalate`.
-- `direct-fixed`: a fix reply -> done (its status is done, whatever its start head and commit: the brief check names a
-  blank one) or not-done (keys on the suffixes).
-- `slice-built`: an outline slice's build reply -> done or not-done. Its status is done, its start head and commit are
-  non-blank, and `holds` must be non-blank too: the commit that holds the slice's change, which may be the start head
-  when the change already existed.
+- `direct-fixed`: a fix reply -> done when its status is done (the brief check names a blank head or commit).
+- `slice-built`: a slice's build reply -> done when it is a done one with a non-blank start head, commit and `holds`
+  (the commit holding the slice's change, the start head when the change already existed), else not-done.
 - `direct-settled`: a re-review reply -> unusable, findings or clean (keys on
   the suffixes).
 - `direct-round-settled`: a re-review reply of a review round -> unusable (an absent reply is unusable too), restated,
