@@ -170,16 +170,16 @@ class BoundaryTest(unittest.TestCase):
                         (pkg / "engine_core.py").write_bytes(body)
                         self.assertEqual(measure(pkg), expected)
                     pkg = base_package(core=10, engine=0)
-                    (pkg / "engine.py").write_bytes(separator.join(b"x = 1" for _ in range(12090)) + separator)
+                    (pkg / "engine.py").write_bytes(separator.join(b"x = 1" for _ in range(11990)) + separator)
                     self.assertEqual(measure(pkg), ())
-                    (pkg / "engine.py").write_bytes(separator.join(b"x = 1" for _ in range(12091)) + separator)
-                    self.assertEqual(measure(pkg), (Breach("engine package", 12101, 12100, "lines"),))
+                    (pkg / "engine.py").write_bytes(separator.join(b"x = 1" for _ in range(11991)) + separator)
+                    self.assertEqual(measure(pkg), (Breach("engine package", 12001, 12000, "lines"),))
 
-    def test_a_package_of_12100_lines_is_no_breach_and_12101_is_listed(self):
-        self.assertEqual(measure(base_package(core=600, engine=11500)), ())
+    def test_a_package_of_12000_lines_is_no_breach_and_12001_is_listed(self):
+        self.assertEqual(measure(base_package(core=600, engine=11400)), ())
         self.assertEqual(
-            measure(base_package(core=600, engine=11501)),
-            (Breach("engine package", 12101, 12100, "lines"),),
+            measure(base_package(core=600, engine=11401)),
+            (Breach("engine package", 12001, 12000, "lines"),),
         )
 
     def test_the_package_is_the_engine_modules_and_what_they_import(self):
@@ -201,7 +201,7 @@ class BoundaryTest(unittest.TestCase):
         )
         self.assertEqual(measure(pkg), ())
         (pkg / "helper.py").write_text("import agent_tools.delivery.deep\n" + pad(12099), encoding="utf-8")
-        self.assertEqual(measure(pkg), (Breach("engine package", 12160, 12100, "lines"),))
+        self.assertEqual(measure(pkg), (Breach("engine package", 12160, 12000, "lines"),))
 
     def test_a_procedure_of_60_steps_is_no_breach_and_61_is_listed(self):
         copy = procedures_copy()
@@ -264,10 +264,10 @@ class BoundaryTest(unittest.TestCase):
         graders = {f"g-{i:02d}": Grader(("ok",), _short) for i in range(25)}
         graders["long"] = Grader(("ok",), long_grader(41))
         self.assertEqual(
-            measure(base_package(core=601, engine=11500), copy, graders),
+            measure(base_package(core=601, engine=11400), copy, graders),
             (
                 Breach("core", 601, 600, "lines"),
-                Breach("engine package", 12101, 12100, "lines"),
+                Breach("engine package", 12001, 12000, "lines"),
                 Breach("graders", 26, 25, "graders"),
                 Breach("grader long", 41, 40, "lines"),
                 Breach("procedure chain", 61, 60, "steps"),
@@ -353,7 +353,7 @@ class BoundaryTest(unittest.TestCase):
 
 CAP_NAMES = {
     "CORE_LINES": 600,
-    "PACKAGE_LINES": 12100,
+    "PACKAGE_LINES": 12000,
     "PROCEDURE_STEPS": 60,
     "GRADER_COUNT": 25,
     "GRADER_LINES": 40,
@@ -422,7 +422,7 @@ class ShippedTreeTest(unittest.TestCase):
         self.assertEqual(names & {"procedure_check.py", "size_caps.py"}, set())
         self.assertLessEqual({"engine.py", "engine_check.py", "engine_core.py", "engine_graders.py",
                               "engine_ledger.py", "procedure_terms.py"}, names)
-        self.assertEqual((size_caps.PACKAGE_LINES, size_caps.CORE_LINES), (12100, 600))
+        self.assertEqual((size_caps.PACKAGE_LINES, size_caps.CORE_LINES), (12000, 600))
 
     def test_no_engine_module_imports_the_validator_or_the_cap_checker(self):
         for path in size_caps.engine_modules(DELIVERY):
@@ -503,16 +503,16 @@ class CheckListsTest(unittest.TestCase):
         self.assertIn(CORE_BREACH, document["breaches"])
         self.assertNotIn("refusals", document)
 
-    def test_check_lists_an_engine_package_over_12100_lines(self):
+    def test_check_lists_an_engine_package_over_12000_lines(self):
         def edit(d: Path) -> None:
             total = sum(size_caps.physical_lines(p) for p in size_caps.engine_modules(d))
             ledger = d / "engine_ledger.py"
-            grow(ledger, size_caps.physical_lines(ledger) + 12101 - total)
+            grow(ledger, size_caps.physical_lines(ledger) + 12001 - total)
 
         code, out, _ = run_copy(package_copy(edit))
         document = json.loads(out)
         self.assertEqual(code, 0)
-        self.assertIn({"cap": 12100, "size": 12101, "thing": "engine package", "unit": "lines"}, document["breaches"])
+        self.assertIn({"cap": 12000, "size": 12001, "thing": "engine package", "unit": "lines"}, document["breaches"])
         self.assertNotIn("core", [b["thing"] for b in document["breaches"]])
 
     def test_check_lists_a_61st_step_naming_the_procedure(self):
@@ -587,7 +587,7 @@ class CheckListsTest(unittest.TestCase):
             held = ledger.read_text(encoding="utf-8")  # the ledger's prose makes room, so the shipped count never matters
             ledger.write_text('"""The ledger."""\n' + held[held.index('"""', 3) + 3:].lstrip("\n"), encoding="utf-8")
             total = sum(size_caps.physical_lines(p) for p in size_caps.engine_modules(d))
-            grow(ledger, size_caps.physical_lines(ledger) + 12101 - total)
+            grow(ledger, size_caps.physical_lines(ledger) + 12001 - total)
             write_json(d / "procedures", "chain", chain(61))
             review = d / "procedures" / "toy-review.md"
             current = review.read_bytes()
@@ -600,7 +600,7 @@ class CheckListsTest(unittest.TestCase):
         self.assertEqual(document["verdict"], "ok")
         self.assertIn("chain", document["procedures"])
         self.assertLessEqual(
-            {("core", 600, "lines"), ("engine package", 12100, "lines"),
+            {("core", 600, "lines"), ("engine package", 12000, "lines"),
              ("graders", 25, "graders"), ("grader long", 40, "lines"),
              ("procedure chain", 60, "steps"), ("prompt toy-review.md", 8192, "bytes")},
             {(b["thing"], b["cap"], b["unit"]) for b in document["breaches"]},
@@ -608,7 +608,7 @@ class CheckListsTest(unittest.TestCase):
         sizes = {b["thing"]: b["size"] for b in document["breaches"]}
         self.assertEqual((sizes["core"], sizes["graders"], sizes["grader long"], sizes["procedure chain"],
                           sizes["prompt toy-review.md"]), (601, graders_size, 41, 61, 8193))
-        self.assertGreater(sizes["engine package"], 12100)
+        self.assertGreater(sizes["engine package"], 12000)
 
         class Table:
             def project_ids(self):
