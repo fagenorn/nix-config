@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.console import console, deliveries, engine_runs, guest, inbox, service, sprints, view
+from agent_tools.console import console, deliveries, engine_runs, guest, inbox, service, sprint, sprints, view
 from agent_tools.console.engine_runs import NO_ENGINE, EngineRuns, SprintEngine
 from agent_tools.delivery import engine, engine_ledger, procedure_check
 from agent_tools.delivery.engine_ledger import RunState
@@ -93,7 +93,7 @@ class ReadingTest(unittest.TestCase):
             "moving.jsonl": (LIVE, "moving", "planning, moving"),
             "waiting.jsonl": (LIVE, "waiting", "building, waiting for a free session slot on this host"),
             "stopped.jsonl": (LIVE, "stopped", "stopped at claim lost, needs your decision"),
-            "not-running.jsonl": (DEAD, "not_running", "testing, its steps are not running"),
+            "not-running.jsonl": (DEAD, "stopped", "stopped at an end it left no record of, needs a retry"),
             "done.jsonl": (LIVE, "done", "done"),
         }
         for fixture, (probe, reading, text) in cases.items():
@@ -104,6 +104,21 @@ class ReadingTest(unittest.TestCase):
                 lowered = json.dumps(entry).lower()
                 self.assertNotIn("quiet", lowered)
                 self.assertNotIn("stuck", lowered)
+
+    def test_a_faulted_or_crashed_run_reads_stopped_waiting_on_a_retry(self):
+        for fixture, probe, text in (("faulted.jsonl", DEAD, "stopped at a crash, needs a retry"),
+                                     ("crashed.jsonl", DEAD, "stopped at an end it left no record of, needs a retry")):
+            with self.subTest(fixture=fixture):
+                entry = engine_runs.engine_entry(poll_state(fixture, probe), None)
+                self.assertEqual((entry["reading"], entry["text"], entry["need"]), ("stopped", text, "retry"))
+                self.assertEqual(sprint.words_found(entry["text"]), [])
+
+    def test_a_live_engine_walking_on_past_a_fault_reads_moving(self):
+        state = poll_state("faulted.jsonl", LIVE, holder={"pid": 4242, "started": "2026-11-21T16:00:03Z"})
+        self.assertEqual(engine_runs.reading(state), "moving")
+
+    def test_a_live_pid_in_the_faulting_process_own_lock_still_reads_the_fault(self):
+        self.assertEqual(engine_runs.reading(poll_state("faulted.jsonl", LIVE)), "stopped")
 
     def test_the_entry_has_exactly_its_members(self):
         entry = engine_runs.engine_entry(poll_state("moving.jsonl", LIVE), None)
@@ -169,7 +184,7 @@ class ReadingTest(unittest.TestCase):
 
     def test_precedence_is_done_stop_not_running_wait_moving(self):
         for fixture, probe, reading in (("stopped.jsonl", DEAD, "stopped"), ("done.jsonl", DEAD, "done"),
-                                        ("waiting.jsonl", DEAD, "not_running"),
+                                        ("waiting.jsonl", DEAD, "stopped"),
                                         ("waiting.jsonl", LIVE, "waiting")):
             with self.subTest(fixture=fixture, live=probe is LIVE):
                 self.assertEqual(engine_runs.reading(poll_state(fixture, probe)), reading)
@@ -253,7 +268,13 @@ class SprintEngineTest(unittest.TestCase):
 
     def test_a_gone_engine_moves_nothing_but_keeps_its_sessions_and_issue(self):
         self.assertEqual(self.read("sprint-moving.jsonl", DEAD), SprintEngine(
-            sessions=frozenset({"eng-s1"}), issues=frozenset({41})))
+            sessions=frozenset({"eng-s1"}), issues=frozenset({41}), stopped=True))
+
+    def test_a_faulted_or_crashed_run_marks_its_sprint_stopped(self):
+        self.assertIs(self.read("faulted.jsonl", DEAD).stopped, True)
+        self.assertIs(self.read("crashed.jsonl", DEAD).stopped, True)
+        live = self.read("crashed.jsonl", LIVE)
+        self.assertEqual((live.moving, live.stopped), (True, False))
 
     def test_a_run_of_another_project_or_issue_is_not_read(self):
         self.assertEqual(self.read("sprint-moving.jsonl", LIVE, project="other/app", issues=(41,)), NO_ENGINE)
@@ -654,7 +675,8 @@ class ServiceLineTest(unittest.TestCase):
         child.kill()
         child.wait()
         svc.poll_engine_runs()
-        self.assertEqual(self.entry(svc)["engine_runs"][0]["text"], "planning, its steps are not running")
+        self.assertEqual(self.entry(svc)["engine_runs"][0]["text"],
+                         "stopped at an end it left no record of, needs a retry")
         rows = len(support.log_rows(self.store))
         svc.poll_engine_runs()
         self.assertEqual(len(support.log_rows(self.store)), rows)

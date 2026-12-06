@@ -97,6 +97,12 @@ class SprintEngineMovementTest(unittest.TestCase):
     def test_a_stopped_run_moves_its_sprint_no_more(self):
         self.assertEqual(shown(engine_runs=[engine_state("stopped.jsonl", LIVE)])["state"], "quiet")
 
+    def test_a_faulted_or_crashed_run_holds_its_sprint_for_the_manager_like_any_stop(self):
+        for fixture, probe in (("stopped.jsonl", LIVE), ("faulted.jsonl", DEAD), ("crashed.jsonl", DEAD)):
+            with self.subTest(fixture=fixture):
+                got = shown(engine_runs=[engine_state(fixture, probe)], now=R + 120 * MIN)
+                self.assertIsNone(got["held_since"])
+
     def test_an_engine_run_of_another_issue_or_project_moves_nothing(self):
         for label, state in (("issue", engine_state("sprint-moving.jsonl", LIVE, issue=99)),
                              ("project", engine_state("sprint-moving.jsonl", LIVE, project="other"))):

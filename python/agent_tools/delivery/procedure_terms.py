@@ -35,6 +35,7 @@ ENGINE_UPDATED_NEED = "retry"
 UNREAD_ANSWER = "unread-answer"
 UNREAD_ANSWER_NEED = "owner-decision"
 ENGINE_FAULT = "engine-fault"
+NO_RECORD = "no-record"
 ENGINE_STOPS = (QUOTA_WAIT, TOOL_DENIED, PROCEDURE_MOVED, ENGINE_UPDATED, UNREAD_ANSWER, ENGINE_FAULT)
 WALKED_ON = (ENGINE_UPDATED, ENGINE_FAULT)  # the engine stops a continue walks on past: no owner answer is waited for
 SUPERSEDED = "superseded"

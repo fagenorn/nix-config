@@ -21,7 +21,8 @@ graders or a prompt file exceeds; a breach is reported, never refused, and the c
 prints one line of compact sorted-key JSON, the state one fold of the run's `events.jsonl` derives, with the lock holder
 and whether it lives. It writes nothing and creates no directory:
 
-- exit 0: the folded state (`engine_ledger.RunState.as_json()`) and `strays`, a list of `{pid, cwd}` (`engine_strays`):
+- exit 0: the folded state (`engine_ledger.RunState.as_json()` as `read_state` reads it: no end and no live engine is
+  `no-record`) and `strays`, a list of `{pid, cwd}` (`engine_strays`):
   the live processes with no controlling tty in a worktree the run recorded, empty when there are none or the run's lock
   has a live holder;
 - exit 1: `{"issue": <n>, "run": null}`, no run of that issue (and project);
@@ -208,11 +209,10 @@ def _status(issue: int, project: str | None) -> int:
                 sys.stdout.write(compact({"issue": issue, "run": None}))
                 return 1
             try:
-                state = engine_ledger.fold(
-                    engine_ledger.read_run(run_dir),
-                    engine_ledger.replay(run_dir / "events.jsonl"),
-                    engine_ledger.process_alive,
-                    engine_ledger.read_holder(run_dir))
+                events = engine_ledger.replay(run_dir / "events.jsonl")
+                state = engine_ledger.read_state(engine_ledger.fold(
+                    engine_ledger.read_run(run_dir), events, engine_ledger.process_alive,
+                    engine_ledger.read_holder(run_dir)), events)
             except (engine_ledger.LedgerError, OSError):
                 if run_dir.exists():
                     raise

@@ -899,6 +899,57 @@ class StatusTest(unittest.TestCase):
             self.assertEqual(printed["engine"], holder)
             self.assertIs(printed["engine_alive"], True)
 
+    def test_status_reads_a_faulted_run_at_engine_fault_and_a_crashed_one_stopped_without_a_record(self):
+        fault = "no value for 'full-mark.began_from'"
+        for events, want in (("faulted.jsonl", {"name": "engine-fault", "need": "retry", "fault": fault}),
+                             ("crashed.jsonl", {"name": "no-record", "need": "retry"})):
+            with self.subTest(events=events), tempfile.TemporaryDirectory() as tmp:
+                newer = sibling_run(tmp, "1511-20261122T090000Z-zzzz", events=events)
+                home_with(tmp, RUN_FIXTURE, newer)
+                code, out, err = main_status(tmp, "status", "1511")
+                self.assertEqual((code, err), (0, ""))
+                printed = json.loads(out)
+                self.assertEqual(printed["run"], "1511-20261122T090000Z-zzzz")
+                self.assertEqual(printed["stop"], want)
+                self.assertIs(printed["done"], False)
+                self.assertEqual(printed["step"], "full-reprove")
+
+    def test_status_shows_a_live_engine_walking_on_past_a_fault_and_a_crash_shape_as_running(self):
+        for events in ("faulted.jsonl", "crashed.jsonl"):
+            with self.subTest(events=events), tempfile.TemporaryDirectory() as tmp:
+                newer = sibling_run(tmp, "1511-20261122T090000Z-zzzz", events=events)
+                (newer / "lock").write_text(json.dumps({"pid": os.getpid(), "started": "2026-11-21T16:05:00Z"}))
+                home_with(tmp, RUN_FIXTURE, newer)
+                code, out, err = main_status(tmp, "status", "1511")
+                self.assertEqual((code, err), (0, ""))
+                printed = json.loads(out)
+                self.assertIsNone(printed["stop"])
+                self.assertIs(printed["engine_alive"], True)
+
+    def test_status_shows_the_fault_while_the_faulting_process_own_lock_names_a_live_pid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            newer = sibling_run(tmp, "1511-20261122T090000Z-zzzz", events="faulted.jsonl")
+            (newer / "lock").write_text(json.dumps({"pid": os.getpid(), "started": "2026-11-21T16:02:31Z"}))
+            home_with(tmp, RUN_FIXTURE, newer)
+            code, out, err = main_status(tmp, "status", "1511")
+            self.assertEqual((code, err), (0, ""))
+            printed = json.loads(out)
+            self.assertEqual(printed["stop"], {"name": "engine-fault", "need": "retry",
+                                               "fault": "no value for 'full-mark.began_from'"})
+            self.assertIs(printed["engine_alive"], True)
+
+    def test_a_done_or_stopped_run_reads_as_it_folds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            newer = sibling_run(tmp, "1511-20261122T090000Z-zzzz", events="done.jsonl")
+            home_with(tmp, newer)
+            code, out, err = main_status(tmp, "status", "1511")
+            printed = json.loads(out)
+            self.assertEqual((code, err, printed["done"], printed["stop"]), (0, "", True, None))
+        with tempfile.TemporaryDirectory() as tmp:
+            home_with(tmp, RUN_FIXTURE)
+            printed = json.loads(main_status(tmp, "status", "1511")[1])
+            self.assertEqual(printed["stop"], STOP)
+
     def test_status_with_no_run_prints_null_and_creates_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = run_status(tmp, "1511")
