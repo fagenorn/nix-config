@@ -29,6 +29,7 @@ from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
 from tests.guard_policy_world import REPO_ROOT, install_platform_manifest_in_environ
+from tests.test_branch_protection import job_names, step_blocks
 from tests.test_suite_tiers import recipe_paths
 
 TIER = "integration"  # the sampled cases run the engine as a child process
@@ -335,6 +336,18 @@ class JudgeTest(unittest.TestCase):
         justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
         self.assertEqual(recipe_paths(justfile, "engine-cut-sweep", modules=False),
                          ["tests/test_engine_cut_sweep_daily.py"])
+
+    def test_the_daily_workflow_builds_the_dotnet_executable_before_it_runs_the_sweep(self):
+        sweep = REPO_ROOT / ".github/workflows/cut-sweep.yaml"
+        ci = REPO_ROOT / ".github/workflows/ci.yaml"
+        shard = job_names(ci)["Agent Workflow Tests .NET Shard ${{ matrix.shard }}"]
+
+        steps = step_blocks("cut-sweep", sweep)
+
+        self.assertEqual(list(steps), ["Checkout", "Install Nix", "Build the .NET executable",
+                                       "Run one slice of the full cut sweep"])
+        self.assertEqual([line for line in steps["Build the .NET executable"] if line.strip()],
+                         [line for line in step_blocks(shard, ci)["Build the .NET executable"] if line.strip()])
 
     def test_a_record_round_trips_without_session_ids(self):
         outcome = outcome_of(fresh={"s": 1}, state={key: [key] for key in STATE_KEYS})
