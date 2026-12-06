@@ -360,7 +360,8 @@ projects' briefs appear, as for sprints.
 
 Each open question of a shown sprint (`sprints.open_questions`; a registered project, as briefs) is
 one entry of `inbox.open` too, after the briefs and before every tracker item, ordered by
-`(at, sprint_id, round, index)`, and counts in `inbox_items` and the headline; an answered question
+`(first_asked or at, sprint_id, round, index)` (a replacing question sorts by the time the question it
+replaces was first asked, #2332), and counts in `inbox_items` and the headline; an answered question
 is none. Its entry is
 
     {"type": "inbox_item", "reason": "question", "key": "question/<sprint id>/<round>/<index>",
@@ -372,10 +373,12 @@ is none. Its entry is
      "pictures": [{"id": "<picture id>", "line": "<text>", "pair": "before" | "after" | null}],
      "look": null | {"issue", "pr", "head", "state": "open" | "moved" | "posting" | "failed",
                      "line": <str>, "approve_index": <int> | null},
-     "items": [], "answers": [], "answered": false, "waiting_since": "<time it was asked>",
+     "items": [], "answers": [], "answered": false, "waiting_since": "<time it was first asked>",
      "started_by": "<login>" | null, "owner_only"?: true, "consequential"?: true, "credential"?: true,
      "action"?: {"command": "<text>", "approve_index": <int> | null, "line": "<text>"}}
 
+`waiting_since` is the time the question was first asked, through its replacements (#2332): a question
+that replaces another shows the replaced question's `Question.first_asked`, else the round's own `at`.
 `owner_only` is present, and true, only on a question the manager marked for the owner alone
 (#1263); a colleague never answers it. `credential` (#2175) is present, and true, only on a question whose `need` is a credential: the
 page draws no words box on it and the console refuses typed words (`sprints.CREDENTIAL_ANSWER`). `consequential` is present, and true, on a question the
@@ -399,7 +402,7 @@ pull request it approves, so a manager's option text cannot hide that choosing i
 `answer.LOOK_RECORDING`) or `failed` (`line` is the recorded reason). Each question of
 `sprints.pending_looks` (an approval answered but not yet on the tracker) is an entry too, with
 `answered` true, `chosen` the option chosen and the `look` above; they are ordered with the open
-questions by `(at, sprint_id, round, index)` and counted in `inbox_items` and the headline.
+questions by `(first_asked or at, sprint_id, round, index)` and counted in `inbox_items` and the headline.
 
 Who answered (#2157). Every answered card of a sprint carries `answered_by`, the login of the colleague who
 answered it, or null when the owner did (a card nobody answered has no such member): an answered question or look
@@ -2585,7 +2588,8 @@ def _question_entry(sprint: SprintState, question: Question) -> dict:
                            "needs_words_index": [i for i, option in enumerate(question.options)
                                                  if option in question.needs_words]}],
             "pictures": _picture_entries(question.pictures), "look": card_entries.look_entry(question),
-            "items": [], "answers": [], "answered": answered, "waiting_since": question.at,
+            "items": [], "answers": [], "answered": answered,
+            "waiting_since": question.first_asked or question.at,
             "started_by": sprint.started_by}
     if answered:
         entry["answered_by"] = question.answered_by
@@ -2764,7 +2768,8 @@ def derive_view(
                     key=lambda s: (s.brief.sent_at, s.sprint_id))
     asked = sorted(((s, q) for group in drafted.values() for s in group
                     for q in (*open_questions(s), *pending_looks(s))),
-                   key=lambda pair: (pair[1].at, pair[0].sprint_id, pair[1].round_id, pair[1].index))
+                   key=lambda pair: (pair[1].first_asked or pair[1].at, pair[0].sprint_id,
+                                     pair[1].round_id, pair[1].index))
     stalls = sorted((s for group in drafted.values() for s in group if s.stalled is not None),
                     key=lambda s: (s.stalled_at, s.sprint_id))
     unprogressed = sorted((s for group in drafted.values() for s in group if s.no_progress_at is not None),

@@ -1241,6 +1241,28 @@ class PictureAskTest(PictureCase):
         self.assertEqual(len(self.rows("picture.stored")), 2)
         self.assertEqual(self.entries(), sorted([a, b]))
 
+        # The same files again with `replaces` change nothing: the dry run names each file by its
+        # content hash, so the console refuses it before any upload (#2332).
+        mark = {"round": seq, "index": 0}
+        same = {"questions": [{**round_["questions"][0], "replaces": mark}]}
+        got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, same))
+        reason = sprints.REPLACES_UNCHANGED.format(n=1, round=seq, index=0)
+        self.assertEqual((got.returncode, got.stdout, got.stderr),
+                         (1, "", f"sprint: refused 409: {reason}\n"))
+        self.assertEqual(len(self.rows("picture.stored")), 2)
+        self.assertEqual(len(self.rows("questions.asked")), 1)
+        # Only the bytes behind each file change: the count, captions, order and pairing are the same.
+        swapped = {"questions": [{**same["questions"][0], "pictures": [
+            {"file": str(self.write("before2.png", WIDE)), "line": "the card before", "pair": "before"},
+            {"file": str(self.write("after2.png", PIXEL)), "line": "the card after", "pair": "after"}]}]}
+        got = self.ask(svc, sid, swapped)
+        self.assertEqual((got.returncode, got.stderr), (0, ""))
+        new = self.rows("questions.asked")[-1][0]
+        self.assertEqual([m["picture"] for m in new["questions"][0]["pictures"]], [b, a])
+        (card,) = [i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"]
+        new_seq = [row[0] for row in support.log_rows(self.store) if row[2] == "questions.asked"][-1]
+        self.assertEqual(card["key"], f"question/{sid}/{new_seq}/0")
+
     def test_ask_with_a_bad_picture_list_exits_1_and_uploads_nothing(self):
         svc = self.open()
         sid = self.approved(svc)
@@ -1308,6 +1330,61 @@ class PictureAskTest(PictureCase):
         self.assertEqual(self.rows("picture.stored"), [])
         self.assertEqual(self.rows("questions.asked"), [])
         self.assertEqual(self.entries(), [])
+
+    def test_ask_with_a_round_too_large_refuses_the_size_before_reading_a_missing_file(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        missing = self.store.parent / "missing.png"
+        round_ = {"questions": [
+            {**self.Q, "pictures": [{"file": str(missing), "line": "\u00e9" * 140}] * 8}
+            for _ in range(10)]}
+        got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, round_))
+        self.assertEqual((got.returncode, got.stdout, got.stderr), (
+            1, "", "sprint: refused before sending: the round is larger than "
+            f"{service.MAX_ASK_BYTES} bytes\n"))
+
+    def test_ask_measures_the_dry_run_it_sends_with_one_id_per_distinct_content(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        one, same = self.write("one.png", PIXEL), self.write("same.png", PIXEL)
+        digest = hashlib.sha256(PIXEL).hexdigest()
+        secret = self.secret(sid)
+
+        def round_(spare, *, named=False):
+            members = [{"picture": digest} if named else {"file": str(path)}
+                       for path in (one, same)] * 4
+            return {"questions": [
+                {**self.Q, "question": f"Which layout reads better, {n}?",
+                 **({"context": "x" * left} if (left := min(400, max(0, spare - 400 * n))) else {}),
+                 "pictures": [{**m, "line": "\u00e9" * 117} for m in members]}
+                for n in range(10)]}
+
+        def sent(spare):
+            return len(json.dumps({"sprint_id": sid, "secret": secret,
+                                   "round": round_(spare, named=True), "dry_run": True,
+                                   "uploading": [digest]}).encode())
+
+        # Sized so the body sent, one id for the two identical files, fits, and the same body
+        # carrying an id per file path (68 bytes more) would not.
+        spare = service.MAX_ASK_BYTES - sent(0) - 40
+        self.assertTrue(0 < spare <= 4000, spare)
+        self.assertTrue(0 <= service.MAX_ASK_BYTES - sent(spare) < 68)
+        # A few bytes more and the dry run sent no longer fits, though the round alone, which the
+        # command used to measure, still does: it is refused before sending, nothing uploaded.
+        over = next(n for n in range(spare, spare + 400) if sent(n) > service.MAX_ASK_BYTES)
+        self.assertTrue(over <= 4000, over)
+        alone = len(json.dumps({"sprint_id": sid, "secret": secret,
+                                "round": round_(over, named=True)}).encode())
+        self.assertLessEqual(alone, service.MAX_ASK_BYTES)
+        got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, round_(over)))
+        self.assertEqual((got.returncode, got.stdout), (1, ""))
+        self.assertEqual(got.stderr, "sprint: refused before sending: the round is larger than "
+                                     f"{service.MAX_ASK_BYTES} bytes\n")
+        self.assertEqual(self.rows("picture.stored"), [])
+        self.assertEqual(self.rows("questions.asked"), [])
+        got = self.ask(svc, sid, round_(spare))
+        self.assertEqual((got.returncode, got.stderr), (0, ""))
+        self.assertEqual(len(self.rows("questions.asked")), 1)
 
     def test_a_mixed_round_with_an_unknown_picture_uploads_nothing(self):
         svc = self.open()
