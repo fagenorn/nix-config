@@ -4,6 +4,7 @@
 `console_screenshot_desk_moments` as a second command, and a failing run of either fails the recipe.
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -103,11 +104,13 @@ class RequiredChromiumTest(unittest.TestCase):
 
     def test_a_missing_browser_skips_the_test_unless_the_run_requires_one(self):
         self.without_playwright()
+        fit = next(line for line in recipe_block() if "tests.test_console_screenshots_desk_rows" in line)
+        (variable,) = re.findall(r"\b([A-Z][A-Z_]*)=1\b", fit)  # the one switch the recipe sets on the fit run
         with mock.patch.dict(os.environ):
-            os.environ.pop("CONSOLE_REQUIRE_CHROMIUM", None)
+            os.environ.pop(variable, None)
             with self.assertRaises(unittest.SkipTest):
                 chromium_or_skip(self)
-            os.environ["CONSOLE_REQUIRE_CHROMIUM"] = "1"
+            os.environ[variable] = "1"
             with self.assertRaises(AssertionError) as caught:
                 chromium_or_skip(self)
         self.assertNotIsInstance(caught.exception, unittest.SkipTest)
