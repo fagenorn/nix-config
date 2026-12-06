@@ -1529,10 +1529,15 @@ class ManagerContractTest(unittest.TestCase):
                        "and are never carried again",
                        "A round repeating an open question word for word is refused "
                        "with the reason",
-                       "marks only a question that stops all work"):
+                       "marks only a question that stops all work",
+                       "`replaces` is only for a question that changes",
+                       "A replacing question keeps the waiting time of the question it replaces",
+                       "A round never carries an unchanged open question in any form",
+                       "A `replaces` that changes nothing is refused with the reason"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, questions)
-        for gone in ("one open round at a time", "a round of questions is already open",
+        for gone in ("or re-ask it with `replaces` as item 4 says",
+                     "one open round at a time", "a round of questions is already open",
                      "until every question of it is answered or taken back",
                      "until every question of it is answered, another round",
                      "a replacement round is still refused",
