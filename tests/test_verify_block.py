@@ -7,8 +7,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from agent_tools.verification import verify_block
+from agent_tools.delivery import holding
+from agent_tools.verification import verify_block, verify_wait
 from agent_tools.verification.verify_block import count_since
 
 SHA = "a" * 40
@@ -135,14 +137,14 @@ class LintTableTest(unittest.TestCase):
         ("two fences", "```verify\n{}\n```\n```verify\n{}\n```\n", "block", "fence_count"),
         ("command with spaces", with_check(run={"command": "python3 -c 1"}), "checks[0].run.command", "inline_code"),
         ("command not a string", with_check(run={"command": ["test"]}), "checks[0].run.command", "inline_code"),
-        ("command option arg", with_check(run={"command": "test", "args": ["--expr", "1"]}), "checks[0].run.args", "inline_code"),
+        ("command option arg", with_check(run={"command": "test", "args": ["--expr", "1"]}), "checks[0].run.args[0]", "inline_code"),
         # A `just` recipe pastes its parameters into shell lines and runs a surplus argument as a recipe.
         ("command shell text arg", with_check(run={"command": "nix-build", "args": ["mbp", "x; id"]}),
-         "checks[0].run.args", "inline_code"),
+         "checks[0].run.args[1]", "inline_code"),
         ("command surplus recipe arg", with_check(run={"command": "nix-build", "args": ["mbp", "", "switch"]}),
-         "checks[0].run.args", "inline_code"),
+         "checks[0].run.args[1]", "inline_code"),
         ("script args not strings", with_check(run={"script": "scripts/x.py", "at": SHA2, "args": [1]}),
-         "checks[0].run.args", "invalid_value"),
+         "checks[0].run.args[0]", "invalid_value"),
         ("deeply nested json", "[" * 200000 + "]" * 200000, "block", "not_json"),
         ("lone surrogate", '{"v": 1, "merge": "' + SHA + '", "checks": [{"ac": "AC1", "kind": "evidence", "host": "mbp", '
                            '"when": {"not_before": "2026-12-01T00:00:00+00:00"}, "run": {"script": "justfile\\udc80", "at": "' + SHA2 + '"}}]}',
@@ -440,11 +442,133 @@ class CountSinceTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
 
 
+QUERY_PARAMETERS = [
+    {"name": "query", "kind": "choice", "values": ["relay-outcomes", "balance-capture"]},
+    {"name": "hours", "kind": "integer", "min": 1, "max": 168},
+]
+
+
+class CommandArgumentsTest(unittest.TestCase):
+    """A contract command's `args` are judged against the `parameters` its declaration carries."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.scratch = tempfile.TemporaryDirectory()
+        scratch = Path(cls.scratch.name).resolve()
+        home = scratch / "home"
+        (home / ".agents" / "share").mkdir(parents=True)
+        shutil.copy(MANIFEST, home / ".agents" / "share" / "platform-manifest.json")
+        cls.root = scratch / "repo"
+        shutil.copytree(FIXTURE, cls.root)
+        contract_path = cls.root / ".agents" / "project.json"
+        contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        contract["bindings"]["commands"]["readonly-query"] = {
+            "argv": ["deploy/ops/readonly-query"], "cwd": ".", "env": [], "parameters": QUERY_PARAMETERS}
+        contract_path.write_text(json.dumps(contract, indent=2), encoding="utf-8")
+        cls.env = cli_env(HOME=str(home), **HERMETIC_GIT)
+        for name in SCRUBBED:
+            cls.env.pop(name, None)
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(cls.root), *args], env=cls.env, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        git("init", "-q", "-b", "main")
+        git("config", "commit.gpgsign", "false")  # throwaway fixture repo
+        git("add", "-A")
+        git("commit", "-q", "-m", "fixture")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.scratch.cleanup()
+
+    def lint_run(self, run):
+        return lint(with_check(run=run), "--repo-root", str(self.root), env=self.env)
+
+    def lint_args(self, args, command="readonly-query"):
+        return self.lint_run({"command": command, "args": args})
+
+    def refused(self, run, field, code, *named):
+        result, verdict = self.lint_run(run)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        (error,) = [e for e in verdict["errors"] if e["field"] == field]
+        self.assertEqual(error["code"], code)
+        for text in named:
+            self.assertIn(text, error["message"])
+        return verdict
+
+    def test_a_contract_command_with_arguments_matching_its_parameters_is_accepted(self):
+        result, verdict = self.lint_args(["relay-outcomes", "24"])
+        self.assertEqual((result.returncode, verdict["errors"]), (0, []))
+
+    def test_an_unknown_name_is_refused_naming_it(self):
+        self.refused({"command": "readonly-query", "args": ["unknown-query", "24"]},
+                     "checks[0].run.args[0]", "invalid_value", "'unknown-query'")
+
+    def test_an_out_of_range_number_is_refused_naming_it(self):
+        self.refused({"command": "readonly-query", "args": ["relay-outcomes", "169"]},
+                     "checks[0].run.args[1]", "invalid_value", "'169'")
+
+    def test_shell_metacharacters_are_refused_naming_the_argument(self):
+        self.refused({"command": "readonly-query", "args": ["relay-outcomes", "24; id"]},
+                     "checks[0].run.args[1]", "inline_code", "'24; id'")
+
+    def test_a_surplus_argument_is_refused_naming_it(self):
+        self.refused({"command": "readonly-query", "args": ["relay-outcomes", "24", "switch"]},
+                     "checks[0].run.args[2]", "inline_code", "'switch'")
+
+    def test_arguments_on_a_command_that_declares_none_are_refused_naming_each(self):
+        verdict = self.refused({"command": "test", "args": ["x", "y"]},
+                               "checks[0].run.args[0]", "inline_code", "'x'", "'test'")
+        (second,) = [e for e in verdict["errors"] if e["field"] == "checks[0].run.args[1]"]
+        self.assertIn("'y'", second["message"])
+        self.refused({"command": "test", "args": []}, "checks[0].run.args", "inline_code", "'test'")
+
+    def test_a_missing_argument_is_refused_naming_its_parameter(self):
+        self.refused({"command": "readonly-query", "args": ["relay-outcomes"]},
+                     "checks[0].run.args[1]", "missing_field", "'hours'")
+
+    def test_omitted_arguments_on_a_command_declaring_parameters_are_refused_naming_each_parameter(self):
+        self.refused({"command": "readonly-query"}, "checks[0].run.args", "missing_field", "'query'", "'hours'")
+
+    def test_arguments_that_are_not_a_list_are_invalid(self):
+        self.refused({"command": "readonly-query", "args": "relay-outcomes"},
+                     "checks[0].run.args", "invalid_value", "list of strings")
+
+    def test_an_argument_that_is_not_a_string_is_refused_naming_it_and_its_index(self):
+        self.refused({"command": "readonly-query", "args": ["relay-outcomes", 169]},
+                     "checks[0].run.args[1]", "invalid_value", "169")
+
+    def test_without_a_repo_root_a_word_argument_is_an_unverified_reference(self):
+        result, verdict = lint(with_check(run={"command": "readonly-query", "args": ["relay-outcomes", "24"]}))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(("checks[0].run.command", "unverified_reference"),
+                      [(e["field"], e["code"]) for e in verdict["errors"]])
+
+    def test_a_shape_only_lookup_accepts_well_formed_arguments(self):
+        refs = verify_wait.StructuralReferences()
+        good = verify_block.lint_block(
+            with_check(run={"command": "readonly-query", "args": ["relay-outcomes", "24"]}), refs=refs)
+        self.assertIs(good["ok"], True)
+        bad = verify_block.lint_block(with_check(run={"command": "readonly-query", "args": ["a b"]}), refs=refs)
+        self.assertFalse(bad["ok"])
+        self.assertIn(("checks[0].run.args[0]", "inline_code"), [(e["field"], e["code"]) for e in bad["errors"]])
+
+    def test_the_hold_steps_lint_admits_a_block_with_arguments(self):
+        block = with_check(run={"command": "readonly-query", "args": ["relay-outcomes", "24"]})
+        with mock.patch.dict(os.environ, self.env):
+            verdict = holding.lint(str(self.root), {"v": 1, "merge": block["merge"], "checks": block["checks"]},
+                                   workflows=[], pr_head=None, pr_branch=None, blocks=[])
+        self.assertTrue(verdict["ok"], verdict["errors"])
+
+
 class _Present:
     """A reference lookup that finds every command and script, so the grammar alone is judged."""
 
     def command(self, command_id):
         return "present"
+
+    def parameters(self, command_id):
+        return None
 
     def script(self, path, sha):
         return ("present", "present")

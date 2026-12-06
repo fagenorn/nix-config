@@ -19,7 +19,8 @@ from agent_tools.verification import verify_pending
 from agent_tools.verification import verify_run as vr
 from agent_tools.system import forge_api
 
-from .test_verify_pending import (HOLD_LATER, ISSUE, MERGE, RETIRED, SLUG, T0, PassBase, Refs, block, bkey, check, gnode,
+from .test_verify_pending import (HOLD_LATER, ISSUE, MERGE, QUERY_PARAMETERS, RETIRED, SLUG, T0, PassBase, Refs, block,
+                                  bkey, check, gnode,
                                   hold, line, marker, ok_check, result, stored_comment)
 from .test_forge_owner_action import QUESTIONS, box_body
 
@@ -271,6 +272,33 @@ class CommandOutsideVerificationTest(OwnerBase):
         self.assertEqual(self.run_pass("new-box", retired=RETIRED), [line(0, "AC1", "pending", "owner_asked")])
         self.assertEqual(self.run_pass("mbp", retired=RETIRED), [line(0, "AC1", "pending", "not_this_host")])
         self.assertEqual((len(self.prompts("verify-ask")), self.spawned("verify-ok")), (1, 0))
+
+
+class ParameterizedCommandTest(OwnerBase):
+    """A command declaring parameters runs unattended outside `workflow.verification`, its effects still gating it."""
+
+    RUN = {"command": "readonly-query", "args": ["relay-outcomes", "24"]}
+
+    def setUp(self):
+        super().setUp()
+        entry = {"argv": ["verify-ok", "query"], "cwd": str(self.world.checkout), "env": [],
+                 "parameters": QUERY_PARAMETERS}
+        commands = {**self.project.bindings["commands"], "readonly-query": entry}
+        self.project = dataclasses.replace(self.project, bindings={**self.project.bindings, "commands": commands})
+
+    def test_a_command_declaring_parameters_runs_unattended_outside_verification(self):
+        self.world.respond("verify-ok", ["query", "relay-outcomes", "24"], exit=0, stdout="verify-ok ran\n")
+        self.hold(check(ac="AC2", run=self.RUN))
+        self.assertEqual(self.run_pass(), [line(0, "AC2", "pass", "changed"), line(None, None, "closed", "verified")])
+        self.assertEqual(self.prompts(), [])
+        self.assertEqual(self.world.argvs("verify-ok"), [["query", "relay-outcomes", "24"]])
+
+    def test_a_live_command_with_arguments_is_approved_with_its_whole_argv(self):
+        self.hold(check(ac="AC2", effects="live", run=self.RUN))
+        self.assertEqual(self.run_pass(), [line(0, "AC2", "pending", "owner_asked")])
+        prompt, = self.prompts("verify-approve")
+        self.assertIn('["verify-ok", "query", "relay-outcomes", "24"]', prompt.body)
+        self.assertEqual(self.spawned("verify-ok"), 0)
 
 
 class ApproveConsumeTest(OwnerBase):

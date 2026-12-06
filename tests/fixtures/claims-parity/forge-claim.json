@@ -7794,6 +7794,14 @@
       "tool": "gh",
       "argv": [
        "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
        "--include",
        "rate_limit"
       ],
@@ -7819,6 +7827,14 @@
       "tool": "gh",
       "argv": [
        "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
        "--include",
        "rate_limit"
       ],
@@ -7829,6 +7845,14 @@
       "argv": [
        "api",
        "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
       ],
       "stdin": ""
      },
@@ -8072,6 +8096,14 @@
       "tool": "gh",
       "argv": [
        "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
        "--include",
        "rate_limit"
       ],
@@ -8210,6 +8242,14 @@
        "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
        "-f",
        "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
       ],
       "stdin": ""
      },

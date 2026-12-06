@@ -36,6 +36,10 @@ from .forge_world import ForgeWorld, host_clock
 SLUG, ISSUE = "octo/widgets", 7
 MERGE, REV, TIP = "a" * 40, "b" * 40, "c" * 40
 T0 = "2026-11-06T10:00:00Z"
+QUERY_PARAMETERS = [
+    {"name": "query", "kind": "choice", "values": ["relay-outcomes", "balance-capture"]},
+    {"name": "hours", "kind": "integer", "min": 1, "max": 168},
+]
 
 
 def gnode(cid, body, association="OWNER", at=T0):
@@ -927,6 +931,20 @@ class ExecuteTest(unittest.TestCase):
         self.assertEqual(vx.run_argv({"script": "s/c.sh", "args": ["x"]}, bindings, export, wt),
                          ([str(wt / "s/c.sh"), "x"], wt))
 
+    def test_run_argv_appends_a_command_runs_arguments_as_their_own_members(self):
+        export, wt = Path("/tmp/export-1"), Path("/tmp/wt")
+        bindings = {"commands": {"q": {"argv": ["just", "query"], "cwd": "/tmp/export-1/sub", "env": []}}}
+        self.assertEqual(vx.run_argv({"command": "q", "args": ["a b", "24"]}, bindings, export, wt),
+                         (["just", "query", "a b", "24"], wt / "sub"))
+        self.assertEqual(vx.command_argv({"command": "q"}, bindings["commands"]["q"]), ["just", "query"])
+
+    def test_unattended_commands_add_only_the_commands_declaring_parameters(self):
+        bindings = {"workflow": {"verification": ["lint", "test"]},
+                    "commands": {"lint": {"argv": ["l"]}, "test": {"argv": ["t"]}, "smoke": {"argv": ["s"]},
+                                 "zq": {"argv": ["z"], "parameters": QUERY_PARAMETERS},
+                                 "aq": {"argv": ["a"], "parameters": QUERY_PARAMETERS}}}
+        self.assertEqual(vx.unattended_commands(bindings), ["lint", "test", "aq", "zq"])
+
 
 @contextlib.contextmanager
 def child_environments():
@@ -1102,6 +1120,9 @@ class Refs:
     """Every reference resolves: these rows exercise the runner, not the lint's lookups (Task 5 tests those)."""
     def command(self, command_id):
         return "present"
+
+    def parameters(self, command_id):
+        return None
 
     def script(self, path, sha):
         return "present", "present"
@@ -1860,7 +1881,9 @@ class PinnedReferencesTest(GitRepos):
         (self.root / "scripts" / "link.sh").symlink_to("check.sh")
         self.merge = self.commit("add the check")
         self.lag(self.base)
-        self.refs = verify_pending.PinnedReferences(self.root, {"check-ok"})
+        self.refs = verify_pending.PinnedReferences(self.root, {"check-ok": {
+            "argv": ["verify-ok"], "cwd": str(self.root), "env": [],
+            "parameters": [{"name": "h", "kind": "integer", "min": 1, "max": 2}]}})
 
     def test_a_merge_the_checkout_lacks_is_fetched_before_the_lookup(self):
         self.assertEqual(self.refs.script("scripts/check.sh", self.merge), ("present", "present"))
@@ -1875,6 +1898,9 @@ class PinnedReferencesTest(GitRepos):
 
     def test_commands_come_from_the_snapshot(self):
         self.assertEqual((self.refs.command("check-ok"), self.refs.command("nix-activate")), ("present", "absent"))
+
+    def test_parameters_come_from_the_snapshot(self):
+        self.assertEqual(self.refs.parameters("check-ok"), ({"name": "h", "kind": "integer", "min": 1, "max": 2},))
 
     def test_an_unknown_commit_is_absent(self):
         self.assertEqual(self.refs.script("scripts/check.sh", "f" * 40)[0], "absent")
@@ -2000,6 +2026,36 @@ class CommandTest(PassBase):
         code, lines, _ = self.cli("run", "--host", "mbp")
         self.assertEqual((code, lines), (1, [{"repo": SLUG, "issue": None, "check": None, "ac": None,
                                               "state": "skipped", "reason": "forge_error"}]))
+
+    def add_query_command(self):
+        contract_path = self.root / ".agents" / "project.json"
+        contract = json.loads(contract_path.read_text("utf-8"))
+        contract["bindings"]["commands"]["readonly-query"] = {
+            "argv": ["verify-ok"], "cwd": ".", "env": [], "parameters": QUERY_PARAMETERS}
+        contract_path.write_text(json.dumps(contract, indent=2), encoding="utf-8")
+
+    def assert_block_invalid(self, run):
+        self.add_query_command()
+        self.hold(check(run=run))
+        code, lines, _ = self.cli("run", "--host", "mbp")
+        self.assertTrue([entry for entry in lines
+                         if entry["state"] == "skipped" and entry["reason"] == "block_invalid"], lines)
+        self.assertEqual(self.spawned("verify-ok"), 0)
+
+    def test_a_held_check_naming_a_parameterized_command_without_arguments_runs_nothing(self):
+        self.assert_block_invalid({"command": "readonly-query"})
+
+    def test_a_held_block_whose_arguments_the_pinned_contract_refuses_runs_nothing(self):
+        self.assert_block_invalid({"command": "readonly-query", "args": ["relay-outcomes", "999"]})
+
+    def test_a_held_command_check_with_arguments_runs_the_command_with_exactly_those_argv_members(self):
+        self.add_query_command()
+        self.world.respond("verify-ok", ["relay-outcomes", "24"], exit=0, stdout="verify-ok ran\n")
+        self.hold(check(run={"command": "readonly-query", "args": ["relay-outcomes", "24"]}))
+        code, lines, _ = self.cli("run", "--host", "mbp")
+        self.assertEqual(code, 0, lines)
+        self.assertIn(line(None, None, "closed", "verified"), lines)
+        self.assertEqual(self.world.argvs("verify-ok"), [["relay-outcomes", "24"]])
 
     def test_an_unresolvable_project_is_reported(self):
         empty = self.root.parent / "empty"
