@@ -47,7 +47,7 @@ public sealed class ForgeLandWaitTests
     {
         var forge = new Forge(gh, NullLogger<Forge>.Instance);
         var command = new ForgeClaimCommand(
-            new ForgeClaim(forge, new ClaimHost(_ => null)),
+            new ForgeClaim(forge, new ClaimHost(_ => null, new StubLiveness())),
             NullLogger<ForgeClaimCommand>.Instance,
             (span, _) =>
             {
@@ -356,7 +356,7 @@ public sealed class ForgeLandWaitTests
     private static async Task<(int Exit, JsonObject Out)> RunOneShot(IGh gh, FakeLandClock clock)
     {
         var forge = new Forge(gh, NullLogger<Forge>.Instance);
-        var command = new ForgeClaimCommand(new ForgeClaim(forge, new ClaimHost(_ => null)), NullLogger<ForgeClaimCommand>.Instance, land: new ForgeLand(forge, clock));
+        var command = new ForgeClaimCommand(new ForgeClaim(forge, new ClaimHost(_ => null, new StubLiveness())), NullLogger<ForgeClaimCommand>.Instance, land: new ForgeLand(forge, clock));
         var output = new StringWriter();
         var exit = await command.RunAsync(["land", "acquire", "--repo", Slug, "--branch", Branch, "--sha", A], output, Token);
         return (exit, (JsonObject)JsonNode.Parse(output.ToString())!);

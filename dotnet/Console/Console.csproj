@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Claims/Claims.csproj" />
+    <ProjectReference Include="../System/System.csproj" />
+  </ItemGroup>
+</Project>

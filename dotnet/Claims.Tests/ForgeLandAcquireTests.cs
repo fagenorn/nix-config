@@ -25,7 +25,7 @@ public sealed class ForgeLandAcquireTests
     {
         var forge = new Forge(gh, NullLogger<Forge>.Instance);
         var command = new ForgeClaimCommand(
-            new ForgeClaim(forge, new ClaimHost(_ => null)),
+            new ForgeClaim(forge, new ClaimHost(_ => null, new StubLiveness())),
             NullLogger<ForgeClaimCommand>.Instance,
             (_, _) => Task.CompletedTask, // the command's transient-retry backoff, none taken
             land: new ForgeLand(forge, clock));

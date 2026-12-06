@@ -67,7 +67,7 @@ public sealed class ForgeLandHoldTests
     private static async Task<(int Exit, JsonObject Out)> Hold(ForgeLandWorld world, FakeLandClock clock, ILandProcesses? processes, params string[] extra)
     {
         var command = new ForgeClaimCommand(
-            new ForgeClaim(world.Forge, new ClaimHost(_ => null)),
+            new ForgeClaim(world.Forge, new ClaimHost(_ => null, new StubLiveness())),
             NullLogger<ForgeClaimCommand>.Instance,
             land: new ForgeLand(world.Forge, clock, processes));
         var output = new StringWriter();
