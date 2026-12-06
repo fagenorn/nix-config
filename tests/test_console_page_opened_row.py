@@ -3,6 +3,7 @@ grouped report with small issue links (#1794). The closed row stays 1806's.
 
 Run: just agent-workflow-tests
 """
+import re
 import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
@@ -125,6 +126,12 @@ class PageOpenedRowTest(unittest.TestCase):
         self.assertEqual(len(axis[0]["children"]), 4)
         css = PAGE.read_text(encoding="utf-8")
         self.assertRegex(css, r"(?s)@media \(max-width: 480px\) \{[^@]*\.lane-tick:not\(\.lane-mark-first\)[^{]*\{[^}]*display: none")
+        # A word in a stretch shows whole or not at all (the owner's fix on #1795): no lane rule clips it with an ellipsis, and the stretch wraps a word wider than itself onto a second line it clips.
+        lane_rules = re.findall(r"(?m)^([^{\n]*\.lane-[^{\n]*)\{([^}\n]*)\}", css)
+        self.assertEqual([sel for sel, body in lane_rules if "text-overflow" in body], [], "a cut-short word is never drawn in a lane")
+        self.assertRegex(css, r"(?m)^\.lane-stretch \{[^}\n]*flex-wrap: wrap;[^}\n]*align-content: flex-start;[^}\n]*overflow: hidden")
+        self.assertRegex(css, r"(?m)^\.lane-stretch::before \{[^}\n]*width: 0;[^}\n]*height: 100%")
+        self.assertRegex(css, r"(?m)^\.lane-label, \.lane-end \{[^}\n]*flex: none;[^}\n]*white-space: nowrap")
 
     def test_the_messages_sit_in_a_closed_fold_after_the_report_and_a_second_tap_closes_the_row(self) -> None:
         frame = {"frame": with_sprints([FIXTURE])}

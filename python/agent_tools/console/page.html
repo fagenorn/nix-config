@@ -231,10 +231,12 @@ summary { min-height: 24px; }
 .lane-sentence { margin: 6px 0 0; color: var(--text); }
 .sp-lane { grid-column: 1 / -1; margin-top: 6px; }
 .lane-track { position: relative; height: 16px; border-radius: 4px; background: var(--mantle); overflow: hidden; }
-.lane-stretch { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; padding: 0 4px; overflow: hidden; white-space: nowrap; font-size: .6875rem; line-height: 1; color: var(--crust); cursor: pointer; }
+.lane-stretch { position: absolute; top: 0; bottom: 0; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; padding: 0 4px; overflow: hidden; white-space: nowrap; font-size: .6875rem; line-height: 1; color: var(--crust); cursor: pointer; }
 .lane-big .lane-track { height: 28px; }
 .lane-big .lane-stretch { font-size: .75rem; }
-.lane-label { overflow: hidden; text-overflow: ellipsis; }
+/* A word in a stretch shows whole or not at all: the empty first item holds line one, so a word wider than the stretch wraps onto a second line the stretch clips; the hover title and the legend still carry it. */
+.lane-stretch::before { content: ""; flex: none; width: 0; height: 100%; }
+.lane-label, .lane-end { flex: none; white-space: nowrap; }
 .lane-note { margin: 4px 0 0; font-size: .75rem; color: var(--sub1); }
 .lane-work.lane-build { background: var(--green); }
 .lane-work.lane-review { background: #6fb85e; }
