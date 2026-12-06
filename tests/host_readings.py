@@ -320,6 +320,11 @@ PARTS: dict[str, Part] = {
     inherit (d) command;
     inherit (d.serviceConfig) UserName StartInterval RunAtLoad KeepAlive;
     home = d.serviceConfig.EnvironmentVariables.HOME;
+    path = d.serviceConfig.EnvironmentVariables.PATH or null;
+  };
+  upkeep = let d = c.launchd.daemons.suite-upkeep; in {
+    home = d.serviceConfig.EnvironmentVariables.HOME;
+    path = d.serviceConfig.EnvironmentVariables.PATH;
   };
   trim = let d = c.launchd.daemons.fseventsd-trim; in {
     inherit (d) command;

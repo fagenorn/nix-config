@@ -20,8 +20,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.delivery.local_suite import local_members, online_only_entries
 from agent_tools.delivery.suite_patterns import directory_listing, expand
-from agent_tools.delivery.suite_runner import SUITE_RECIPE
+from agent_tools.delivery.suite_runner import SUITE_RECIPE, suite_members
 from tests import test_dotnet_tools_path
 from tests.test_branch_protection import (
     REPO_ROOT,
@@ -111,11 +112,11 @@ DOTNET_RUNS = {
         "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
         "          code=0",
         "          python3 tests/claims_parity.py "
-        "--only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,owner-actions/ "
+        "--only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/ "
         "--forge-claim \"$exe forge-claim\" --owner-actions \"$exe owner-actions\" > \"$RUNNER_TEMP/parity.txt\" || code=$?",
         '          cat "$RUNNER_TEMP/parity.txt"',
         '          test "$code" = 0',
-        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 179 cases, 0 differ"',
+        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 184 cases, 0 differ"',
         "          code=0",
         "          python3 tests/claims_parity.py --only owner-action/ "
         "--forge-claim \"$exe forge-claim\" > \"$RUNNER_TEMP/parity-owner-action.txt\" || code=$?",
@@ -256,14 +257,14 @@ class DotnetSolutionJobTest(unittest.TestCase):
             step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
         # (last line and exit of the claim run, last line and exit of the owner-action run, whether the step passes)
         for claims, owner, passes in (
-            (("parity: 179 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
-            (("parity: 178 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 179 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 179 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 179 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
-            (("parity: 179 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
-            (("parity: 179 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
-            (("parity: 179 cases, 0 differ", 0), ("parity: 179 cases, 0 differ", 0), False),
+            (("parity: 184 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
+            (("parity: 183 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 184 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 184 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 184 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
+            (("parity: 184 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
+            (("parity: 184 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
+            (("parity: 184 cases, 0 differ", 0), ("parity: 184 cases, 0 differ", 0), False),
         ):
             with self.subTest(claims=claims, owner=owner), tempfile.TemporaryDirectory() as scratch:
                 bin_dir = Path(scratch, "bin")
@@ -426,10 +427,34 @@ def runs_in_the_required_shard(member, path=WORKFLOW):
     return SHARD_JOB in suite_jobs_running(member, path)
 
 
+JUSTFILE_TEXT = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+
+
+def online_only_members(recipe_text, root):
+    """The suite members the `test-touched` recipe in `recipe_text` leaves out of the local run, the entries' globs expanded."""
+    members = suite_members(JUSTFILE_TEXT, REPO_ROOT)
+    kept = local_members(members, online_only_entries(recipe_text, root))
+    return [member for member in members if member not in kept]
+
+
 class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
-    def test_a_required_job_runs_the_tools_path_test_on_every_pull_request(self):
-        """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
-        self.assertTrue(runs_in_the_required_shard(TOOLS_PATH_TEST))
+    def test_a_glob_or_a_second_option_of_the_recipe_is_judged_by_the_files_it_leaves_out(self):
+        """Checks the test module's own reader on a planted recipe: a glob entry names every file it matches, and an `--online-only` argument beside the list file adds its file. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
+        recipe = ("test-touched:\n  python3 -m x --online-only-file lists.json --online-only tests/test_local_suite.py\n")
+        with tempfile.TemporaryDirectory() as scratch:
+            Path(scratch, "lists.json").write_text('["tests/test_engine_land_*.py"]', encoding="utf-8")
+            left_out = online_only_members(recipe, Path(scratch))
+        lands = sorted(path.relative_to(REPO_ROOT).as_posix() for path in REPO_ROOT.glob("tests/test_engine_land_*.py"))
+        self.assertGreater(len(lands), 1)
+        self.assertEqual(sorted([*lands, "tests/test_local_suite.py"]), sorted(left_out))
+
+    def test_a_required_job_runs_every_online_only_member_on_every_pull_request(self):
+        """Expands the `test-touched` recipe's own online-only exclusions (every `--online-only` and `--online-only-file` entry, globs included) against the suite's members and checks that the required shard job's `just agent-workflow-tests` call selects each file they leave out of the local run, so a member that leaves the local run still runs in a required CI check."""
+        left_out = online_only_members(JUSTFILE_TEXT, REPO_ROOT)
+        self.assertTrue(left_out, "the recipe leaves no member out of the local run")
+        for member in left_out:
+            with self.subTest(member):
+                self.assertTrue(runs_in_the_required_shard(member), f"{member} is not selected by the required shard job")
         self.assertEqual([], shard_job_problems())  # the shard job runs the whole suite on every event but the schedule
         gate = job_blocks(WORKFLOW)[required_jobs()["Agent Workflow Tests"][1]]
         self.assertIn(f"    needs: {SHARD_JOB}", gate)

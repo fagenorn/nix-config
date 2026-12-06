@@ -112,18 +112,18 @@ jobs:
       # The recorded claims corpus replays against the executable just built (the package path is already
       # in the store), in two runs: the claim, usage, help, land and owner-actions verbs, then the owner-action
       # verbs of forge-claim. A differing case, or a missing forge-claim or owner-actions row, fails the job. Each
-      # count is pinned (179 and 71) so a case removed from the corpus fails it too. The 179 are the 73 claim, usage
-      # and help cases, the 29 one-shot land cases, the 5 land/acquire-wait/ cases, the 13 land/forget/ cases and the 59
-      # owner-actions/ cases; land/hold/ stays out until #2203 builds it. The owner-action prefix ends in a slash,
+      # count is pinned (184 and 71) so a case removed from the corpus fails it too. The 184 are the 73 claim, usage
+      # and help cases, the 29 one-shot land cases, the 5 land/acquire-wait/ cases, the 13 land/forget/ cases, the 5
+      # land/hold/ cases and the 59 owner-actions/ cases. The owner-action prefix ends in a slash,
       # or it would also name the 59 `owner-actions/` cases, which the first run already replays.
       - name: Replay the claims parity corpus
         run: |
           exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
           code=0
-          python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,owner-actions/ --forge-claim "$exe forge-claim" --owner-actions "$exe owner-actions" > "$RUNNER_TEMP/parity.txt" || code=$?
+          python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/ --forge-claim "$exe forge-claim" --owner-actions "$exe owner-actions" > "$RUNNER_TEMP/parity.txt" || code=$?
           cat "$RUNNER_TEMP/parity.txt"
           test "$code" = 0
-          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 179 cases, 0 differ"
+          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 184 cases, 0 differ"
           code=0
           python3 tests/claims_parity.py --only owner-action/ --forge-claim "$exe forge-claim" > "$RUNNER_TEMP/parity-owner-action.txt" || code=$?
           cat "$RUNNER_TEMP/parity-owner-action.txt"

@@ -45,7 +45,7 @@ class SuiteRunnerResultsTests(unittest.TestCase):
 
     def run_runner(self, *argv: str) -> subprocess.CompletedProcess[str]:
         environment = {key: value for key, value in os.environ.items()
-                       if not key.startswith(("GIT_", "SUITE_RUNNER_"))}
+                       if not key.startswith(("GIT_", "SUITE_RUNNER_", "SUITE_PART_"))}
         environment["PYTHONPATH"] = PYTHON_PATH
         environment["SUITE_RUNNER_SCRATCH"] = str(self.scratch)
         return subprocess.run(
@@ -73,10 +73,10 @@ class SuiteRunnerResultsTests(unittest.TestCase):
         rows = [
             ("an empty list names the paths it was given", {"tests": []},
              ["tests/test_a.py", "tests/test_b.py"], ["tests/test_a.py", "tests/test_b.py", "reported no tests"]),
-            ("a ran false row names its target", {"tests": [{**lone, "ran": False}]}, ["tests/test_lone.py"],
-             ["tests/test_lone.py::Lone", "ran no tests"]),
             ("a ran that is not a boolean is not the form", {"tests": [{**lone, "ran": "no"}]}, ["tests/test_lone.py"],
              ["is not name, passed and seconds"]),
+            ("an untouched that is not a boolean is not the form", {"tests": [{**lone, "untouched": "yes"}]},
+             ["tests/test_lone.py"], ["is not name, passed and seconds"]),
         ]
         for label, form, paths, words in rows:
             with self.subTest(label), self.assertRaises(fail_proof.ProofError) as refused:
@@ -84,10 +84,43 @@ class SuiteRunnerResultsTests(unittest.TestCase):
             for word in words:
                 self.assertIn(word, str(refused.exception))
 
+        read = fail_proof.read_form(json.dumps({"tests": [{**lone, "ran": False}]}).encode(), "the run", 5,
+                                    ["tests/test_lone.py"])
+        self.assertIs(read["tests/test_lone.py::Lone"]["ran"], False)
+        self.assertIs(read["tests/test_lone.py::Lone"]["passed"], False)
+
         # Each run overwrites the file.
         self.run_runner("--jobs", "1", "--results", "out/results.json", "good.py")
         again = json.loads((self.directory / "out" / "results.json").read_text(encoding="utf-8"))
         self.assertEqual([row["name"] for row in again["tests"]], ["good.py"])
+
+    def test_a_case_whose_class_fixture_skips_is_recorded_as_not_run_never_as_passing(self):
+        (self.directory / "skipped.py").write_text(
+            "import unittest\n\n\nclass Skipped(unittest.TestCase):\n"
+            "    @classmethod\n    def setUpClass(cls):\n        raise unittest.SkipTest('no fixture')\n\n"
+            "    def test_one(self):\n        pass\n", encoding="utf-8")
+        for jobs in ("1", "2"):
+            with self.subTest(jobs=jobs):
+                self.run_runner("--jobs", jobs, "--results", "out/results.json", "skipped.py::Skipped", "good.py")
+                form = json.loads((self.directory / "out" / "results.json").read_text(encoding="utf-8"))
+                rows = {row["name"]: row for row in form["tests"]}
+                self.assertEqual(rows["skipped.py::Skipped"]["ran"], False)
+                self.assertEqual(rows["skipped.py::Skipped"]["passed"], False)
+                self.assertNotIn("ran", rows["good.py"])
+        (self.directory / "decorated.py").write_text(
+            "import unittest\n\n\n@unittest.skipUnless(False, 'no')\nclass Decorated(unittest.TestCase):\n"
+            "    def test_one(self):\n        pass\n\n\nclass InBody(unittest.TestCase):\n"
+            "    def test_one(self):\n        self.skipTest('no')\n", encoding="utf-8")
+        self.run_runner("--jobs", "1", "--results", "out/results.json", "decorated.py::Decorated",
+                        "decorated.py::InBody", "good.py")
+        form = json.loads((self.directory / "out" / "results.json").read_text(encoding="utf-8"))
+        rows = {row["name"]: row for row in form["tests"]}
+        for name in ("decorated.py::Decorated", "decorated.py::InBody"):
+            self.assertEqual((rows[name]["ran"], rows[name]["passed"]), (False, False), name)
+        self.assertNotIn("ran", rows["good.py"])
+        # Outside a measured run the same case still passes, as unittest has it.
+        plain = self.run_runner("--jobs", "1", "skipped.py::Skipped")
+        self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
 
     def test_proof_base_runs_each_case_of_the_named_paths_as_a_member_of_its_own(self):
         environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -105,6 +138,39 @@ class SuiteRunnerResultsTests(unittest.TestCase):
         form = json.loads((self.directory / "out" / "results.json").read_text(encoding="utf-8"))
         self.assertEqual(sorted((row["name"], row["passed"]) for row in form["tests"]),
                          [("new_two.py::Case.test_one", True), ("new_two.py::Case.test_two", False)])
+
+    def test_proof_base_marks_each_case_the_change_neither_adds_nor_edits_untouched(self):
+        helped = textwrap.dedent('''\
+            import unittest
+
+
+            def helper():
+                return 1
+
+
+            class Case(unittest.TestCase):
+                def test_one(self):
+                    self.assertEqual(helper(), 1)
+        ''')
+        (self.directory / "helped.py").write_text(helped, encoding="utf-8")
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        for argv in (["init", "-q"], ["add", "helped.py"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                      "commit", "-q", "-m", "base"]):
+            subprocess.run(["git", *argv], cwd=self.directory, env=environment, check=True, capture_output=True)
+        (self.directory / "helped.py").write_text(
+            helped.replace("return 1", "return 2 - 1") + "\n    def test_two(self):\n        pass\n", encoding="utf-8")
+
+        completed = self.run_runner("--jobs", "2", "--proof-base", "HEAD", "--results", "out/results.json",
+                                    "--", "helped.py")
+
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        form = json.loads((self.directory / "out" / "results.json").read_text(encoding="utf-8"))
+        rows = {row["name"]: row for row in form["tests"]}
+        self.assertEqual(sorted(rows), ["helped.py::Case.test_one", "helped.py::Case.test_two"])
+        self.assertEqual(sorted(rows["helped.py::Case.test_one"]), ["name", "passed", "seconds", "untouched"])
+        self.assertIs(rows["helped.py::Case.test_one"]["untouched"], True)
+        self.assertEqual(sorted(rows["helped.py::Case.test_two"]), ["name", "passed", "seconds"])
 
 
 if __name__ == "__main__":

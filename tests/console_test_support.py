@@ -77,6 +77,12 @@ def wait_rows(store, kind, count):
     raise AssertionError(f"fewer than {count} {kind} rows")
 
 
+def published_view(svc):
+    """The owner's view as a document, read once the ingest that wrote a row has republished it."""
+    with svc._ingest:
+        return json.loads(svc.view_bytes)
+
+
 def wait_until(condition):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:

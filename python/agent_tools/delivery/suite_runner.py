@@ -51,8 +51,10 @@ and fails the member. Where no scratch root applies (a host without `/dev/shm`, 
 `SUITE_RUNNER_SCRATCH=disk`) the run's `suite-runner-tmp-*` directory is created in the
 inherited temporary directory for that purpose and removed when the run ends. A serial run
 (`--jobs 1`) is unchanged: one member at a time shares the run's directory or the inherited one.
-A run killed before its cleanup leaves its directory; the next run removes this user's
-`suite-runner-tmp-*` directories there that are a day old (`sweep_stale_scratch`).
+A run killed before its cleanup leaves its directory. The next start renames this user's
+day-old `suite-runner-tmp-*` directories there to `suite-runner-swept-*`, makes each directory it
+empties writable, and stops all of that work after `SCRATCH_SWEEP_SECONDS`, leaving the rest to
+the next start (`sweep_stale_scratch`).
 
 Bytecode cache (issue 499). It is one directory per run. Before the first member starts the
 runner creates a `suite-runner-pycache-*` directory in the default temporary directory, sets
@@ -170,8 +172,13 @@ variable. An unwritable path raises, and an empty or unset value writes nothing.
 Results file (issue 2139). `--results <path>`, relative to the working directory, writes the common results
 form of the fail proof, `{"tests": [{"name", "passed", "seconds"}]}`, after the report: one entry per run member, its
 name the member as given (a case keeps its `::`), `passed` its verdict and `seconds` its full-precision wall time.
-A `.py` member that exited 5 (no test ran) carries one more member, `"ran": false`, which the proof reads as an error
-naming the member, never as a failing test; it is written only when false, so every other entry keeps exactly those three.
+A run that writes it sets `SUITE_PART_MEASURED=1` for its members, so a case in which no test ran its body (its class fixture skips it, or a decorator or
+`skipTest` skips every test, though unittest exits 0) exits 5 too and fails there, as unmeasured, rather than passing
+(issue 2262; a whole `.py` member is run by `python -m unittest`, which does not read it).
+A `.py` member that exited 5 (no test ran) carries one more member, `"ran": false`, which the proof records as unmeasured,
+naming the member, never as a passing or a failing test; it is written only when false, so every other entry keeps exactly those three.
+With `--proof-base`, an entry that the selection marks as a case the change neither adds nor edits (issue 2251) carries
+`"untouched": true` too, written only when true.
 Each run replaces the file whole, parent directories created; a run that selects no member (`--changed-since`
 with nothing changed) writes `{"tests": []}`; an interrupted run writes none.
 
@@ -192,19 +199,20 @@ import json
 import math
 import os
 import re
-import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import BinaryIO, Callable, Iterable, Mapping, Sequence
+from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
 
 from agent_tools.delivery import host_admission
-from agent_tools.delivery.suite_part import FAILED_CLASSES
+from agent_tools.delivery.suite_part import FAILED_CLASSES, MEASURED_ENV
 from agent_tools.delivery.suite_patterns import directory_listing, expand, path_listing
 from agent_tools.system.siblings import sibling_argv
 
@@ -232,6 +240,11 @@ SCRATCH_PREFIX = "suite-runner-tmp-"
 # the disk would have taken.
 SCRATCH_FREE_BYTES = 2 * 1024 ** 3
 SCRATCH_STALE_SECONDS = 24 * 3600
+# The sweep's share of a run start: the stale-scratch sweep stops after this many seconds of
+# `sweep_clock`, and the rest of its work waits for the next start.
+SCRATCH_SWEEP_SECONDS: float = 2.0
+SWEPT_PREFIX = "suite-runner-swept-"
+sweep_clock = time.monotonic
 # Appended to every member's GIT_CONFIG_PARAMETERS, in the form `git -c` exports
 # (issue 496).
 SUITE_GIT_CONFIG = "'maintenance.auto'='false' 'gc.auto'='0'"
@@ -629,21 +642,149 @@ def _runs(script: str) -> bool:
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
 
 
-def sweep_stale_scratch(root: str, now: float, older_than: float = SCRATCH_STALE_SECONDS) -> None:
-    """Remove this user's `suite-runner-tmp-*` directories in `root` not modified for
-    `older_than` seconds: what a run killed before its cleanup left behind. Errors are ignored."""
+def sweep_stale_scratch(root: str, now: float, older_than: float = SCRATCH_STALE_SECONDS, *,
+                        budget: float | None = None,
+                        clock: Callable[[], float] | None = None) -> None:
+    """Remove what a run killed before its cleanup left in `root`, within a time budget.
+
+    One walk of `root` renames this user's `suite-runner-tmp-*` directories not modified for
+    `older_than` seconds to `suite-runner-swept-*`; each one it renames, and every
+    `suite-runner-swept-*` directory of this user it meets, whatever its age, is emptied at
+    once, before the walk goes on, so a walk that alone fills the budget still removes what it
+    found. A tree is emptied depth first through open directory descriptors: each directory is
+    opened with `O_NOFOLLOW` from its parent's descriptor, so a directory replaced by a link
+    after it was seen is never entered, and made owner-readable, -writable and -searchable
+    before it is scanned (a copy of a Nix store tree is read-only), files and links are
+    unlinked, never followed, and emptied directories are removed. `clock` (default
+    `sweep_clock`) is read before each unit of work, and once it passes its entry reading plus
+    `budget` (default `SCRATCH_SWEEP_SECONDS`) the sweep returns, leaving the rest to the next
+    start. Every `OSError` is ignored and costs the entry it came from."""
+    clock = sweep_clock if clock is None else clock
+    deadline = clock() + (SCRATCH_SWEEP_SECONDS if budget is None else budget)
+    uid = os.getuid()
+    emptied: set[str] = set()
+    if clock() >= deadline:
+        return
     try:
-        entries = list(os.scandir(root))
+        walk = os.scandir(root)
     except OSError:
         return
-    for entry in entries:
+    with walk:
+        while clock() < deadline:
+            try:
+                entry = next(walk)
+            except (StopIteration, OSError):
+                return
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                status = entry.stat(follow_symlinks=False)
+                if status.st_uid != uid:
+                    continue
+                path = entry.path
+                if entry.name.startswith(SCRATCH_PREFIX):
+                    if now - status.st_mtime < older_than:
+                        continue
+                    path = os.path.join(root, SWEPT_PREFIX + uuid.uuid4().hex)
+                    os.rename(entry.path, path)
+                elif not entry.name.startswith(SWEPT_PREFIX):
+                    continue
+            except OSError:
+                continue
+            if path not in emptied:
+                emptied.add(path)
+                if not _empty_tree(path, deadline, clock):
+                    return
+
+
+def _empty_tree(top: str, deadline: float, clock: Callable[[], float]) -> bool:
+    """Empty the directory `top` depth first with an explicit stack of open directory
+    descriptors; False once the deadline has passed. Entries that cannot be removed are
+    skipped, and `top` and every directory below it is opened without following a link."""
+    owner = stat.S_IRWXU
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    stack: list[tuple[str, int, os.scandir]] = []
+
+    def opened(name: str, parent: int | None):
+        """The (descriptor, scan) of directory `name` below descriptor `parent` (`top` itself
+        when None), or None when it could not be opened or is not a directory."""
+        if clock() >= deadline:
+            raise TimeoutError
         try:
-            status = entry.stat(follow_symlinks=False)
-            if (entry.name.startswith(SCRATCH_PREFIX) and entry.is_dir(follow_symlinks=False)
-                    and status.st_uid == os.getuid() and now - status.st_mtime >= older_than):
-                shutil.rmtree(entry.path, ignore_errors=True)
+            try:
+                descriptor = os.open(name, flags, dir_fd=parent)
+            except PermissionError:  # a directory with no read permission: grant it, then open again
+                os.chmod(name, owner, dir_fd=parent, follow_symlinks=False)
+                if clock() >= deadline:
+                    raise TimeoutError
+                descriptor = os.open(name, flags, dir_fd=parent)
+        except TimeoutError:  # a subclass of OSError: the deadline is not an entry that failed
+            raise
+        except (OSError, NotImplementedError):
+            return None
+        try:
+            if os.fstat(descriptor).st_mode & owner != owner:
+                os.fchmod(descriptor, owner)
+                if clock() >= deadline:
+                    raise TimeoutError
+            return descriptor, os.scandir(descriptor)
+        except TimeoutError:
+            os.close(descriptor)
+            raise
         except OSError:
-            continue
+            os.close(descriptor)
+            return None
+
+    def close(descriptor: int, scan: os.scandir) -> None:
+        scan.close()
+        os.close(descriptor)
+
+    try:
+        first = opened(top, None)
+        if first is None:
+            return True
+        stack.append((top, *first))
+        while stack:
+            name, descriptor, scan = stack[-1]
+            if clock() >= deadline:
+                raise TimeoutError
+            try:
+                entry = next(scan)
+            except StopIteration:
+                stack.pop()
+                parent = stack[-1][1] if stack else None
+                if clock() >= deadline:
+                    stack.append((name, descriptor, scan))
+                    raise TimeoutError
+                try:
+                    os.rmdir(name, dir_fd=parent)
+                except OSError:
+                    pass
+                close(descriptor, scan)
+                continue
+            except OSError:
+                stack.pop()
+                close(descriptor, scan)
+                continue
+            try:
+                descend = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if descend:
+                child = opened(entry.name, descriptor)
+                if child is not None:
+                    stack.append((entry.name, *child))
+                continue
+            try:
+                os.unlink(entry.name, dir_fd=descriptor)
+            except OSError:
+                pass
+        return True
+    except TimeoutError:
+        return False
+    finally:
+        for _, descriptor, scan in stack:
+            close(descriptor, scan)
 
 
 def validate_members(members: Sequence[str], cwd: Path) -> None:
@@ -978,10 +1119,12 @@ def timing_report(results: Sequence[MemberResult], *, jobs: int,
     return report
 
 
-def results_form(results: Sequence[MemberResult]) -> dict:
-    """The common results form of the fail proof (issue 2139): one entry per member, in member order."""
+def results_form(results: Sequence[MemberResult], untouched: Collection[str] = frozenset()) -> dict:
+    """The common results form of the fail proof (issue 2139): one entry per member, in member order, `"untouched": true`
+    on a member of `untouched` (issue 2251)."""
     return {"tests": [{"name": result.member, "passed": result.passed, "seconds": result.seconds,
-                       **({} if result.ran else {"ran": False})}
+                       **({} if result.ran else {"ran": False}),
+                       **({"untouched": True} if result.member in untouched else {})}
                       for result in sorted(results, key=lambda result: result.index)]}
 
 
@@ -1004,7 +1147,8 @@ def write_report(path: Path, report: dict) -> None:
 def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
               timings: Mapping[str, float] | None = None,
               shard: tuple[int, int] | None = None,
-              results_path: Path | None = None) -> int:
+              results_path: Path | None = None,
+              untouched: Collection[str] = frozenset()) -> int:
     """Run every member and write the report; 0 when all passed, else 1.
     Parallel runs start the units of `plan_units` (a long member's parts, else the member) in
     `unit_order`, serial runs start whole members in list order.
@@ -1023,8 +1167,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
     When `REPORT_ENV` is non-empty, its value is resolved against the working directory
     before the first member starts, and after the report lines `write_report` writes the
     timing report there, with `shard` recorded in it when given; an `OSError` propagates
-    (issue 1385). With `results_path`, `results_form` of the members' results is written there after the
-    report (issue 2139).
+    (issue 1385). With `results_path`, `results_form` of the members' results, with `untouched` marked, is written there
+    after the report (issue 2139).
     """
     output = _Output(out)
     report_value = os.environ.get(REPORT_ENV, "")
@@ -1033,6 +1177,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
     with tempfile.TemporaryDirectory(prefix="suite-runner-pycache-") as cache, \
             contextlib.ExitStack() as stack:
         environment = member_environment(os.environ, cache)
+        if results_path is not None:
+            environment[MEASURED_ENV] = "1"
         # Without a scratch root (a host without `/dev/shm`, or `disk`) a parallel run still needs
         # a directory to hold its members' own directories, so it is made in the inherited one.
         parent = root if root is not None else (tempfile.gettempdir() if jobs > 1 else None)
@@ -1079,7 +1225,7 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
             write_report(report_path, timing_report(
                 results, jobs=jobs, wall_seconds=wall, shard=shard))
         if results_path is not None:
-            write_report(results_path, results_form(results))
+            write_report(results_path, results_form(results, untouched))
         return 0 if all(result.passed for result in results) else 1
 
 
@@ -1148,13 +1294,13 @@ def changed_targets(cwd: Path, ref: str, out: BinaryIO) -> list[str]:
     return targets
 
 
-def proof_targets(cwd: Path, ref: str, paths: Sequence[str]) -> list[str]:
-    """The suite runner targets of `touched_cases.proof_cases(cwd, ref, paths)`: one per test case of the named test
-    paths. A git failure raises `UsageError`."""
+def proof_targets(cwd: Path, ref: str, paths: Sequence[str]) -> tuple[list[str], frozenset[str]]:
+    """The suite runner targets of `touched_cases.proof_selection(cwd, ref, paths)`: one per test case of the named test
+    paths, and those of them the change neither adds nor edits. A git failure raises `UsageError`."""
     from agent_tools.delivery import touched_cases  # imports this module: a top-level import would cycle
 
     try:
-        return touched_cases.proof_cases(cwd, ref, paths)
+        return tuple(touched_cases.proof_selection(cwd, ref, paths))
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or "").strip() or f"git exited {error.returncode}"
         raise UsageError(f"--proof-base {ref}: {detail}") from None
@@ -1184,9 +1330,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     results_path = None if args.results is None else Path.cwd() / args.results
     if args.proof_base is not None and args.changed_since is not None:
         parser.error("--proof-base and --changed-since are not given together")
+    untouched: frozenset[str] = frozenset()
     try:
         if args.proof_base is not None:
-            args.members = proof_targets(Path.cwd(), args.proof_base, args.members)
+            args.members, untouched = proof_targets(Path.cwd(), args.proof_base, args.members)
             if not args.members:
                 sys.stdout.buffer.write(_line(f"{PREFIX} no test case changed since {args.proof_base}"))
                 sys.stdout.buffer.flush()
@@ -1224,7 +1371,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(f"shard {index} of {count} has no member")
     try:
         return run_suite(members, jobs=args.jobs, out=sys.stdout.buffer,
-                         timings=timings, shard=shard, results_path=results_path)
+                         timings=timings, shard=shard, results_path=results_path,
+                         untouched=untouched)
     except KeyboardInterrupt:
         return INTERRUPT_EXIT
 

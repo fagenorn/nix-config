@@ -76,6 +76,19 @@ for each held issue, then `pass_repo` reconciles the open issues carrying either
 it never settles another writer's owner-action. `approve_all_live` is the owner's bulk tick of the
 live approve prompts of a repository, outside any pass.
 
+A run that never judged the check is `could_not_run`, never `fail` or `miss` (issue 2274): its tool is missing
+(`missing_tool`), its login was refused (`unauthorized`, 401), it hit a rate limit (`rate_limited`, 429) or its
+trigger has not fired (`not_yet`, exit 75). The pass writes the one `verify-due` marker and no result, label or
+follow-up, so the next pass runs the check again. A pass of a check is a `verify-result` and the close, and posts
+no owner prompt.
+
+An unattended assert check that fails counts as failed only when three passes agree: each of the
+first two failing runs writes a `verify-fail-run` note and a `pending` line (`fail_1_of_3`, `fail_2_of_3`), and the
+third records the `fail`, labels and prompts as before. A pass settles the check, so no later failure counts (it
+posts one `verify-fail-cleared` note first, which closes every earlier `verify-fail-run` note in one write); a
+`could_not_run` run, like a `timeout` or an interruption, neither adds a note nor clears them. An observation
+(`mode: observe`), a run the owner approved and a check the owner acted on are judged on their first run.
+
 A run a signal ended is `interrupted`, never a result: the pass starts that check once more after the
 back-off `verify_interrupt` computes, still under the lease, and a second interruption holds the check
 `interrupted_twice` until the next pass, whose back-off is longer. Any run that ends without a signal
@@ -125,7 +138,10 @@ APPROVE_QUERY = (
     'nodes { fullDatabaseId authorAssociation body createdAt updatedAt } } } } } }'
 )
 FINAL = ("pass", "hit", "miss", "expired", "rejected")
-PENDING_OUTCOMES = ("not_yet", "timeout", "exit_unexpected", "interrupted", "interrupted_twice")
+PENDING_OUTCOMES = ("timeout", "exit_unexpected", "interrupted", "interrupted_twice")
+# A run that never judged the check: its tool is missing, its login was refused (401), it hit a rate limit (429)
+# or its trigger has not fired (75). It is recorded as `could_not_run`, never a failure, and run again next pass.
+COULD_NOT_RUN = ("missing_tool", "unauthorized", "rate_limited", "not_yet")
 OWNER_GATES = ("owner_check", "effects_live", "effects_paid")
 # The gate reasons this runner asks the owner about: `OWNER_GATES` plus a command no host runs unattended.
 # `verify_wait` reuses `OWNER_GATES` alone, so the console never mistakes a command check for an owner wait.
@@ -555,15 +571,15 @@ class _Pass:
                            f"{first}\n{sentence.replace(old, new)}{newline}{extra}")
 
     def run_leased(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
-                   prev: str | None, due: verify_facts.Due) -> None:
-        """Run `check` and record what changed, under the check's lease."""
+                   prev: str | None, due: verify_facts.Due, *, approved: bool = False) -> None:
+        """Run `check` and record what changed, under the check's lease; an `approved` run is attended."""
         lease = self.take_lease(ac, key)
         if lease is None:
             return self.line(index, ac, "pending", "lost_contest")
         try:
             if not self.unchanged_since(index, previous):
                 return self.line(index, ac, "pending", "lost_contest")
-            self.settle(index, check, ac, key, prev, due)
+            self.settle(index, check, ac, key, prev, due, approved=approved)
         finally:
             forge_markers.delete(self.slug, lease)
 
@@ -594,8 +610,9 @@ class _Pass:
         return (latest.comment_id if latest else None) == (previous.comment_id if previous else None)
 
     def settle(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], prev: str | None,
-               due: verify_facts.Due) -> None:
-        """Run the check and record what changed, under its lease."""
+               due: verify_facts.Due, *, approved: bool = False) -> None:
+        """Run the check and record what changed, under its lease; an `approved` run is the owner's one run,
+        so its failure counts at once."""
         waiting = self.live(verify_issues.DUE, key)
         lapsed = waiting is not None and self.lapsed(check, waiting.updated_at)
         on_expire = check.get("on_expire", "close")
@@ -608,16 +625,28 @@ class _Pass:
             self.prompt(verify_owner.DECISION, index, {"on": "expire"}, f"{ac} expired: the owner decides.",
                         self.decision_boxes(), ("on",))
         outcome, code, output, command, facts = self.run_interruptible(index, check, ac)
-        if outcome in PENDING_OUTCOMES:
+        if outcome in PENDING_OUTCOMES or outcome in COULD_NOT_RUN:
+            could_not = outcome in COULD_NOT_RUN
             if waiting is None:
                 self.write(verify_issues.DUE, {**key, "host": self.host},
-                           f"{ac} is not yet resolved on {self.host}.", key)
-            return self.line(index, ac, "pending", outcome)
+                           f"{ac} could not run on {self.host}: {outcome}." if could_not
+                           else f"{ac} is not yet resolved on {self.host}.", key)
+            return self.line(index, ac, "could_not_run" if could_not else "pending", outcome)
         assertion = check.get("mode", "assert") == "assert"
         state = ("pass" if outcome == "met" else "fail") if assertion else (
             "hit" if outcome == "met" else "miss")
         if state == prev:
             return self.line(index, ac, state, "unchanged")
+        if state != "fail":
+            self.clear_fail_runs(ac, key)
+        if state == "fail" and not approved:
+            seen = self.fail_runs(key) + 1
+            if seen < verify_issues.FAIL_RUNS:
+                if waiting is None:
+                    self.write(verify_issues.DUE, {**key, "host": self.host},
+                               f"{ac} failed on {self.host}: not yet counted.", key)
+                self.write_fail_run(index, ac, key, seen)
+                return self.line(index, ac, "pending", f"fail_{seen}_of_{verify_issues.FAIL_RUNS}")
         facts = {**due.facts, **facts}
         if state == "fail" and check.get("on_fail", "label") == "ask":
             posted = self.record(index, ac, state, code, facts, command, output)
@@ -630,6 +659,29 @@ class _Pass:
         self.line(index, ac, state, "changed")
         if state == "miss":
             self.follow_up(index, ac, key, posted, _fenced_of(posted.body))
+
+    def fail_runs(self, key: Mapping[str, str]) -> int:
+        """The failing runs noted for the check `key` since its last result or clearing, ended or not: either
+        settles the check, so a note before it belongs to a streak already closed."""
+        settled = max((m.comment_id for m in self.markers if m.kind in (verify_issues.RESULT, verify_issues.FAIL_CLEARED)
+                       and all(m.fields.get(k) == v for k, v in key.items())), default=0)
+        return sum(1 for m in forge_markers.contest(self.markers, verify_issues.FAIL_RUN, key)
+                   if m.comment_id > settled)
+
+    def clear_fail_runs(self, ac: str, key: Mapping[str, str]) -> None:
+        """Close the failing runs noted for the check `key` with one write, before the result that settles it is
+        posted: the write either lands whole or fails whole, and a result that never reaches the forge must not
+        leave notes standing for a later pass to count."""
+        if self.fail_runs(key):
+            forge_markers.post(self.slug, self.number, forge_markers.render(
+                verify_issues.FAIL_CLEARED, {**key, "ac": ac, "host": self.host},
+                f"{ac} passed on {self.host}: its earlier failing runs no longer count."))
+
+    def write_fail_run(self, index: int, ac: str, key: Mapping[str, str], seen: int) -> None:
+        """Note one failing run of the check, which no result records until the last one agrees."""
+        forge_markers.post(self.slug, self.number, forge_markers.render(
+            verify_issues.FAIL_RUN, {**key, "ac": ac, "host": self.host},
+            f"{ac} failed on {self.host}: {seen} of {verify_issues.FAIL_RUNS} passes."))
 
     # --- running ---------------------------------------------------------------
 
@@ -661,7 +713,13 @@ class _Pass:
         """The outcome, exit, trimmed output, command line and facts of one run."""
         run, expect = check["run"], check.get("expect")
         if "probe" in run:
-            probe = verify_facts.run_probe(run, self.ctx)
+            try:
+                probe = verify_facts.run_probe(run, self.ctx)
+            except ForgeError as error:
+                cause = verify_exec.http_cause(error.detail) if error.code == "gh_failed" else None
+                if cause is None:
+                    raise
+                return cause, None, verify_exec.trim(error.detail), f"probe {run['probe']}", {}
             outcome = verify_exec.classify(verify_exec.Result(probe.exit, probe.output, "", False), expect)
             return outcome, probe.exit, verify_exec.trim(probe.output), f"probe {run['probe']}", probe.facts
         commit = self.project.commit if "command" in run else (run.get("at") or self.block["merge"])
@@ -672,7 +730,8 @@ class _Pass:
         except verify_exec.WorkspaceError:
             return "exit_unexpected", None, "", "", {}
         output = verify_exec.trim(result.stdout + result.stderr)
-        return verify_exec.classify(result, expect), result.exit, output, json.dumps(argv), {}
+        outcome = verify_exec.could_not_run(result) or verify_exec.classify(result, expect)
+        return outcome, result.exit, output, json.dumps(argv), {}
 
     def record(self, index: int, ac: str, state: str, code: int | None, facts: Mapping[str, str],
                command: str, output: str, **extra: str) -> Marker:
@@ -882,7 +941,7 @@ class _Pass:
             return self.ask_command(index, then_check, ac, key, previous, run["then"])  # asked after the act
         if not gate.runnable:
             return self.line(index, ac, "pending", gate.reason)
-        self.run_leased(index, then_check, ac, key, previous, prev, due)
+        self.run_leased(index, then_check, ac, key, previous, prev, due, approved=True)  # the owner acted: attended
 
     def command_entry(self, run: Mapping) -> Mapping | None:
         """The contract command entry a `command` run resolves to, else None."""
@@ -1002,7 +1061,7 @@ class _Pass:
                              f"{self.host} consumes approval {mark}.", {"consumed": mark})
             if not won.won:
                 return self.line(index, ac, "pending", "lost_contest")
-            self.settle(index, check, ac, key, prev, due)
+            self.settle(index, check, ac, key, prev, due, approved=True)
             forge_markers.end(self.slug, self.number, ticked.comment_id, "consumed")
         finally:
             forge_markers.delete(self.slug, lease)

@@ -302,6 +302,42 @@ def classify(result: Result, expect: Mapping | None) -> str:
     return "exit_unexpected"
 
 
+# A transport diagnostic is a line a tool or the HTTP client wrote, never free text a check prints about what it
+# expected: a response status line (`HTTP/2 401`) or a line led by the tool's own prefix (`gh: Bad credentials
+# (HTTP 401)`, `curl: (22) The requested URL returned error: 429`). An assertion such as `expected 401
+# Unauthorized`, `expected HTTP 401, got HTTP 200` or `rate limit not enforced` is a check that judged.
+_DIAGNOSTIC = r"^(?:gh|curl|wget|git): [^\n]*"
+_UNAUTHORIZED = re.compile(rf"^HTTP/\d(?:\.\d)? 401\b|{_DIAGNOSTIC}(?:\b401\b|\bBad credentials\b)",
+                           re.IGNORECASE | re.MULTILINE)
+_RATE_LIMITED = re.compile(rf"^HTTP/\d(?:\.\d)? 429\b|{_DIAGNOSTIC}(?:\b429\b|\brate limit)",
+                           re.IGNORECASE | re.MULTILINE)
+
+
+def http_cause(text: str) -> str | None:
+    """`unauthorized` when `text` holds a transport diagnostic of a refused login (HTTP 401), `rate_limited`
+    for one of a rate limit (HTTP 429), else None."""
+    if _UNAUTHORIZED.search(text):
+        return "unauthorized"
+    if _RATE_LIMITED.search(text):
+        return "rate_limited"
+    return None
+
+
+def could_not_run(result: Result) -> str | None:
+    """Why a run that did not pass never got to judge the check, or None.
+
+    `missing_tool`: the program could not be started (no exit), or the shell found it missing or not
+    runnable (126, 127). `unauthorized` / `rate_limited`: its output holds a transport diagnostic of a refused
+    login or a rate limit (`http_cause`). A run that passed, timed out, ended on a signal or asked to be run
+    later (75) has none, and neither has an exit-1 run that holds no such diagnostic: that one is a failure of
+    the check, whatever its assertion text says."""
+    if result.timed_out or result.exit == 0 or result.exit == 75 or signal_of(result.exit) is not None:
+        return None
+    if result.exit is None or result.exit in (126, 127):
+        return "missing_tool"
+    return http_cause(result.stdout + "\n" + result.stderr)
+
+
 def trim(text: str, limit: int = OUTPUT_LIMIT) -> str:
     """The last `limit` characters of `text`."""
     return text[-limit:] if limit > 0 else ""

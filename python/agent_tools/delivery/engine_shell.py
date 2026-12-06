@@ -52,7 +52,8 @@ children's. Before each launch, the resumes included, the host's settings are re
 is gone is a `Fault`. A session ended by a bound is graded `out-of-bounds` before any fault is considered: the bounds
 are a turn or spend cap (`engine_session.CAP_SUBTYPES`) and the wall bound, the engine's own clock per role
 (`engine_session.bounds`), past which `engine_session.launch` ends the session's group. Its stored result names the
-bound (`wall-time` for the wall bound), its measurements are recorded, and the engine never resumes or retries the step.
+bound (`wall-time` for the wall bound) and, when its transcript records a tool call, `doing`, the last one
+(`session_spend.doing`); its measurements are recorded, and the engine never resumes or retries the step.
 
 A command step runs within its command's wall bound (`CommandTable.wall_seconds`), counted from the spawn: past it the
 step's group is killed, its stored result is `{"bound": "wall-time"}` and it is graded `out-of-bounds`. A command's
@@ -1490,7 +1491,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
 
     bound = engine_session.WALL_TIME if launched.timed_out else engine_session.CAP_SUBTYPES.get(reading.subtype)
     if bound is not None:
-        store({"bound": bound, **cut_save.record(step, w and session_dir, (name, visit, bound, run_dir.name), Fault)}, procedure_terms.OUT_OF_BOUNDS)
+        store({"bound": bound, **session_spend.doing(session), **cut_save.record(step, w and session_dir, (name, visit, bound, run_dir.name), Fault)}, procedure_terms.OUT_OF_BOUNDS)
         _graded(run_dir, step, visit, procedure_terms.OUT_OF_BOUNDS, bound=True, member=member)
         return None
     if no_reply:

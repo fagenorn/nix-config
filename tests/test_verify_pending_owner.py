@@ -133,6 +133,12 @@ class PromptOnceTest(OwnerBase):
         self.assertIn('Then: ["verify-later"]', prompt.body)
         self.assertEqual(self.results(), ["pass"])
 
+    def test_an_acted_check_that_fails_records_the_failure_at_once(self):
+        self.hold(check(kind="human", reason="hands", run={"act": "Plug the dock in", "then": {"command": "check-bad"}}))
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "changed")])
+        self.assertEqual(self.results(), ["fail"])
+
     def test_stale(self):
         offline = ok_check(host="eleven-m5")
         self.world.comment_store(SLUG, ISSUE, [stored_comment(10, hold(block(offline)), at="2026-10-20T10:00:00Z")],
@@ -272,6 +278,14 @@ class ApproveConsumeTest(OwnerBase):
             self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_waiting")])
         self.assertEqual((self.spawned("verify-ok"), len(self.prompts("verify-approve")), self.consumptions()),
                          (0, 1, []))
+
+    def test_an_approved_run_that_fails_records_the_failure_at_once(self):
+        self.hold(check(effects="paid", run={"command": "check-bad"}))
+        self.run_pass()
+        prompt, = self.prompts("verify-approve")
+        self.tick(prompt.comment_id, "Run it")
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "changed")])
+        self.assertEqual(self.results(), ["fail"])
 
     def test_only_the_named_host_consumes_a_ticked_box(self):
         self.hold(ok_check(effects="live"))
@@ -448,6 +462,7 @@ class QuietFailureTest(OwnerBase):
     def test_on_fail_ask_posts_one_decision_and_accept_passes(self):
         bad = check(run={"command": "check-bad"}, on_fail="ask")
         self.hold(bad)
+        self.earlier_fails()
         self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "fail_ask")])
         fail, = self.markers("verify-result")
         decision, = self.prompts("verify-decision")
@@ -466,6 +481,7 @@ class QuietFailureTest(OwnerBase):
     def test_a_fail_decision_lost_after_the_fail_was_recorded_is_posted_by_the_next_pass(self):
         bad = check(run={"command": "check-bad"}, on_fail="ask")
         self.hold(bad)
+        self.earlier_fails()
         with mock.patch.object(vr._Pass, "prompt", side_effect=fm.ForgeError("gh_failed", "HTTP 502")):
             self.assertEqual(self.run_pass(), [line(None, None, "skipped", "forge_error")])
         fail, = self.markers("verify-result")
@@ -481,7 +497,7 @@ class QuietFailureTest(OwnerBase):
     def test_on_expire_ask_posts_one_decision_and_close_rejects(self):
         later = check(run={"command": "check-later"}, on_expire="ask")
         self.hold(later, extra=self.due_long_ago(later))
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "not_yet")])
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
         decision, = self.prompts("verify-decision")
         self.assertEqual(decision.fields["on"], "expire")
         self.run_pass()
@@ -498,6 +514,7 @@ class QuietFailureTest(OwnerBase):
         self.run_pass()
         decision, = self.prompts("verify-decision")
         self.world.respond("verify-later", [], exit=1, stdout="verify-later failed\n")
+        self.earlier_fails()
         self.assertEqual(self.run_pass()[0], line(0, "AC1", "fail", "changed"))
         self.assertEqual([p.comment_id for p in self.live_prompts()], [decision.comment_id])
         self.assertNotIn(post_end(decision.comment_id, "answered"), self.world.argvs("gh"))
@@ -537,7 +554,7 @@ class ApprovalProgressTest(OwnerBase):
         self.run_pass()
         first, = self.prompts("verify-approve")
         self.tick(first.comment_id, "Run it")
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "not_yet")])
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
         self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])  # round 2, left unticked
         self.advance("2026-11-20T10:00:00Z")
         self.assertEqual(self.run_pass()[0], line(0, "AC1", "expired", "changed"))
@@ -737,7 +754,7 @@ class StaleTest(OwnerBase):
         later = check(run={"command": "check-later"})
         due = marker("verify-due", {"block": bkey(later), "check": "0", "host": "mbp"})
         self.held_since(self.OLD, later, extra=[stored_comment(11, due, at="2026-10-28T10:00:00Z")])
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "not_yet")])
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
         stale, = self.prompts("verify-stale-check")
         self.assertEqual((stale.fields["host"], stale.fields["cause"], stale.fields["last"]),
                          ("mbp", "unresolved", "2026-11-06"))
@@ -747,7 +764,7 @@ class StaleTest(OwnerBase):
         self.held_since(self.OLD, check(run={"command": "check-later"}))
         for day in ("2026-10-21", "2026-10-24", "2026-10-27"):
             self.advance(f"{day}T10:00:00Z")
-            self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "not_yet")])
+            self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
         self.assertEqual(self.prompts(), [])  # every pass took and deleted a lease: none moved the clock
         self.advance("2026-10-29T10:00:00Z")
         self.run_pass()
@@ -943,6 +960,7 @@ class RetiredPromptTest(OwnerBase):
         script.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(1)\n", encoding="utf-8")
         script.chmod(0o755)
         self.hold(check(host="old-box", run={"script": "scripts/fails.sh"}, on_fail="ask"))
+        self.earlier_fails(host="new-box", retired=RETIRED)
         self.assertEqual(self.run_pass("new-box", retired=RETIRED), [line(0, "AC1", "fail", "fail_ask")])
         decision, = self.live_prompts()
         self.assertEqual(decision.fields["reason"], "verify-decision")

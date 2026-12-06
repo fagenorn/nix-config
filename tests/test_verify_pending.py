@@ -1196,6 +1196,11 @@ class PassBase(unittest.TestCase):
         found = [fm.parse(c) for c in self.world.stored()]
         return [m for m in found if m and m.kind == kind]
 
+    def earlier_fails(self, **kwargs):
+        """Two passes of a failing check that note it but record no result, so the next one is the third and counts."""
+        for _ in range(2):
+            self.run_pass(**kwargs)
+
     def second_pass_is_silent(self):
         mark = len(self.world.argvs("gh"))
         self.run_pass()
@@ -1242,18 +1247,21 @@ class PassTransitionsTest(PassBase):
 
     def test_fail_labels_before_recording_and_a_rerun_posts_nothing(self):
         self.hold(check(run={"command": "check-bad"}))
+        self.earlier_fails()
+        mark = len(self.world.argvs("gh"))
         self.run_pass()
         self.assertEqual([m.fields["state"] for m in self.markers("verify-result")], ["fail"])
         self.assertIn("verification-failed", self.world.issue()["labels"])
         self.assertEqual(self.world.issue()["state"], "open")
-        posts = [a[3] for a in self.mutations() if a[2] == "POST"]
+        posts = [a[3] for a in self.mutations(mark) if a[2] == "POST"]
         self.assertLess(posts.index(f"repos/{SLUG}/issues/{ISSUE}/labels"),
                         posts.index(f"repos/{SLUG}/issues/{ISSUE}/comments"))
         self.second_pass_is_silent()
-        self.assertEqual(self.spawned("verify-bad"), 2)
+        self.assertEqual(self.spawned("verify-bad"), 4)
 
     def test_on_fail_ask_records_the_fail_without_a_label(self):
         self.hold(check(run={"command": "check-bad"}, on_fail="ask"))
+        self.earlier_fails()
         self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "fail_ask")])
         self.assertEqual([m.fields["state"] for m in self.markers("verify-result")], ["fail"])
         self.assertNotIn("verification-failed", self.world.issue()["labels"])
@@ -1263,6 +1271,7 @@ class PassTransitionsTest(PassBase):
 
     def test_fail_then_pass_changes_state_and_clears_the_label(self):
         self.hold(check(run={"command": "check-bad"}))
+        self.earlier_fails()
         self.run_pass()
         self.world.respond("verify-bad", [], exit=0)
         self.run_pass()
@@ -1388,7 +1397,7 @@ class PassTransitionsTest(PassBase):
         self.hold(check(run={"command": "check-later"}),
                   extra=[stored_comment(11, result(bkey(check(run={"command": "check-later"})), 0, "pass")),
                          stored_comment(12, fm.end_body(11, "withdrawn"))])
-        self.assertEqual(self.run_pass()[0]["state"], "pending")
+        self.assertEqual(self.run_pass()[0]["state"], "could_not_run")
         self.assertEqual((self.world.issue()["state"], self.spawned("verify-later")), ("open", 1))
 
     def test_report_is_read_only(self):
@@ -1428,6 +1437,7 @@ class RecoveryTest(PassBase):
 
     def test_a_failed_label_is_added_by_the_next_pass(self):
         self.hold(check(run={"command": "check-bad"}), fail_once=["add_label"])
+        self.earlier_fails()
         self.assertEqual(self.run_pass()[-1]["reason"], "forge_error")
         self.assertEqual(self.markers("verify-result"), [])
         self.run_pass()
@@ -1674,6 +1684,7 @@ class ForgedMarkerTest(PassBase):
     def test_a_forged_result_never_counts(self):
         self.hold(check(run={"command": "check-bad"}),
                   extra=[stored_comment(11, result(bkey(check(run={"command": "check-bad"})), 0, "pass"), "NONE")])
+        self.earlier_fails()
         self.run_pass()
         self.assertEqual(self.world.issue()["state"], "open")
         self.assertIn("verification-failed", self.world.issue()["labels"])
@@ -1686,8 +1697,9 @@ class StaleVersionTest(PassBase):
         earlier = bkey(ok_check())
         edited = check(run={"command": "check-bad"})  # same comment, same index, a different check
         self.hold(edited, extra=[stored_comment(11, result(earlier, 0, "pass"))])
+        self.earlier_fails()
         self.assertEqual(self.run_pass()[0], line(0, "AC1", "fail", "changed"))
-        self.assertEqual(self.spawned("verify-bad"), 1)
+        self.assertEqual(self.spawned("verify-bad"), 3)
         self.assertEqual((self.world.issue()["state"], self.markers("verify-closed")), ("open", []))
         self.assertIn("verification-failed", self.world.issue()["labels"])
 

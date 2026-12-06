@@ -2,7 +2,7 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--online-only GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
+[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--online-only GLOB]... [--online-only-file PATH]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
 [--env-after-build NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
@@ -62,8 +62,10 @@ the pair tests of changed pair sources that are not members. With no match no bu
 the selection is the rules above. `--build-when` without `--build-command` is a usage error
 (exit 2), as is a `--pair` or `--cover` value with no `=` or an empty side.
 
-Online-only members: `--online-only GLOB` (`fnmatch`, repeatable) names suite members that `test-touched` leaves to
-the full suite (`just test`, CI's `Agent Workflow Tests`): a member it matches is dropped from every selection, a
+Online-only members: `--online-only GLOB` (`fnmatch`, repeatable) and the entries of each `--online-only-file PATH`
+(repeatable; a JSON list of globs read by `local_suite.load_online_only`, `PATH` resolved against the root, a
+usage error (exit 2) naming the option and path for a file that is missing or not one; the recipe passes `python/agent_tools/delivery/online_only.json`) name suite
+members that `test-touched` leaves to the full suite (`just test`, CI's `Agent Workflow Tests`): a member it matches is dropped from every selection, a
 full one, a retry's and one changed under its own name included. `rules` does not carry the globs: `compare` keeps
 an online-only member in what each side picks, because the landing freshness decision needs the combination of a
 branch and a moved base that meet only in that member to be seen as overlapping (CI runs it).
@@ -186,6 +188,7 @@ from typing import NamedTuple
 from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
+from agent_tools.delivery.local_suite import load_online_only
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.suite_runner import (
@@ -805,6 +808,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--suite-file", default="justfile")
     parser.add_argument("--build-when", action="append", default=[])
     parser.add_argument("--online-only", action="append", default=[])
+    parser.add_argument("--online-only-file", action="append", default=[])
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
     parser.add_argument("--env-after-build", action="append", default=[])
@@ -832,6 +836,12 @@ def main(argv: Sequence[str] | None = None, *,
     run = execute or default_execute
     capture_output = capture or default_capture
     root = Path(args.root) if args.root else Path.cwd()
+    online_only = list(args.online_only)
+    for file in args.online_only_file:
+        try:
+            online_only += load_online_only(root / file)
+        except (OSError, UnicodeDecodeError, ValueError) as error:
+            parser.error(f"--online-only-file {file!r}: {error}")
     base = os.environ.get(BASE_ENV) or args.base
     added: list[str] | None = None
     if os.environ.get(MEMBERS_ENV):
@@ -873,7 +883,7 @@ def main(argv: Sequence[str] | None = None, *,
         wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
         chosen["selected"] = [m for m in members if m in wanted] + [
             t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
-    chosen["selected"] = without_online_only(chosen["selected"], args.online_only, members)  # once, after every merge: a retry too
+    chosen["selected"] = without_online_only(chosen["selected"], online_only, members)  # once, after every merge: a retry too
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:
