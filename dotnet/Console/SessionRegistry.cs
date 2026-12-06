@@ -2,9 +2,10 @@ using global::System.Numerics;
 using global::System.Text;
 using global::System.Text.Json;
 using global::System.Text.RegularExpressions;
+using AgentTools.Claims;
 using Verdict = AgentTools.Claims.SessionReading;
 
-namespace AgentTools.Claims;
+namespace AgentTools.Console;
 
 /// <summary>The readings of <c>agent_tools.claims.claim_takeover</c> over this host's Claude Code session registry (the default
 /// config's <c>sessions</c> directory and each account profile's) and its process file system. A session reads

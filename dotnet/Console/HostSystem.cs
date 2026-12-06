@@ -1,8 +1,9 @@
 using global::System.Diagnostics;
+using AgentTools.Claims;
 
-namespace AgentTools.Claims;
+namespace AgentTools.Console;
 
-/// <summary>Everything the production <see cref="ClaimHost"/> reads of the machine outside the environment: the home directory,
+/// <summary>Everything the production <see cref="SessionRegistry"/> reads of the machine outside the environment: the home directory,
 /// the process file system and machine id, a process probe, this process's id and a program run (its standard output
 /// when it exits 0, else null). Tests point it at a directory tree and a script.</summary>
 public sealed record HostSystem

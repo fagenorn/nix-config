@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Text.Json;
 using AgentTools.Claims;
+using AgentTools.Console;
 using AgentTools.System;
 using Microsoft.Extensions.Logging;
 
@@ -35,7 +36,7 @@ public static class CommandTable
             ["owner-actions"] = (rest, output, gh, loggers, _, cancellationToken) =>
                 new OwnerActionsCommand(
                     new Forge(gh, loggers.CreateLogger<Forge>()),
-                    new DetachedRefreshStarter(new ProcessRunner(loggers.CreateLogger<ProcessRunner>()))).RunAsync(rest, output, Console.Error, cancellationToken),
+                    new DetachedRefreshStarter(new ProcessRunner(loggers.CreateLogger<ProcessRunner>()))).RunAsync(rest, output, global::System.Console.Error, cancellationToken),
         };
 
     public static IReadOnlyList<string> Ids { get; } = Build(TextWriter.Null)
