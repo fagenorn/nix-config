@@ -7,7 +7,7 @@ which reads what the run left. Every refusal, claim and lane branch is the step 
 process: `engine_core.replay` walks the shipped `setup` and `deliver` procedures over prepared `entered` and `outcome`
 events (`tests/engine_route_walk.py`), the core grading the review and the lane with the real `GRADERS` itself, and a
 procedure refused by the check is `engine_shell._validate`'s answer. The gates of the preflight, the worktree check, the
-note and the claim are `tests/test_issue_setup.py`'s and `tests/test_forge_claim.py`'s. The module judges the coverage of
+note and the claim are `tests/test_issue_setup.py`'s and `dotnet/Claims.Tests`'s. The module judges the coverage of
 `setup`; the rest of the delivery is the scenario modules' `tests/test_engine_stubbed_*.py`.
 """
 

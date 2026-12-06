@@ -7,7 +7,7 @@ answer for that head is fixed. Each is replayed in this process.
 the transitions it took, is what each test reads. The module's coverage judges the `look` steps (`JUDGED`) from those
 transitions: a step it names is walked here and run at step level elsewhere (`landing`'s commands in
 `tests/test_landing.py`, the look-answer and look-reviewed graders in `tests/test_engine_graders.py`, the answer read in
-`tests/test_look_approval.py`, the claim renewal in `tests/test_forge_claim.py`). The two commands with no step-level
+`tests/test_look_approval.py`, the claim renewal in `dotnet/Claims.Tests`). The two commands with no step-level
 test of their branch run here through `landing.main` with the argument list the shipped step's own `in` names, over the
 fake forge: `landing held` over an approval of an earlier head (and over an approval of the head itself), with the real
 `look_approval.read_status`, where `held` now carries the approval over a merge of main (the own-files carry line) and

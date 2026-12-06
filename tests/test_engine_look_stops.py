@@ -7,7 +7,7 @@ fix that commits nothing and a fix whose review finds something. Each is replaye
 next, with the transitions it took, is what each test reads. The module's coverage judges the steps (`JUDGED`) from those
 transitions: a step it names is walked here and run at step level elsewhere (`landing`'s commands in
 `tests/test_landing.py`, the look-answer grader in `tests/test_engine_graders.py`, the answer read in
-`tests/test_look_approval.py`, the claim renewal in `tests/test_forge_claim.py`). The one command with no step-level
+`tests/test_look_approval.py`, the claim renewal in `dotnet/Claims.Tests`). The one command with no step-level
 test of its branch, `landing pending` over a look run of a required check that never reported, runs here through
 `landing.main` with the argument list the shipped step's own `in` names, over a `LedgerMaker` run; the whole stubbed
 delivery of `tests/test_engine_look_on_dotnet.py` keeps the one walk of the route."""

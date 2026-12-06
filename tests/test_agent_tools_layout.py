@@ -24,7 +24,6 @@ SHARED = "system"
 ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "claims": frozenset({
         "agent_tools.project_contract.agent_platform",  # owner_actions
-        "agent_tools.console.sessions",  # claim_takeover
     }),
     "console": frozenset({
         "agent_tools.project_contract.agent_platform",  # service, permission
@@ -413,7 +412,7 @@ class LayoutRuleTest(unittest.TestCase):
 
 class LayoutTest(unittest.TestCase):
     def test_no_module_outside_claims_imports_a_claims_command(self):
-        commands = ("agent_tools.claims.forge_claim", "agent_tools.claims.owner_actions")
+        commands = ("agent_tools.claims.owner_actions",)
         reaching = []
         for source in sorted(PACKAGE.rglob("*.py")):
             relative = source.relative_to(PACKAGE)
@@ -426,12 +425,6 @@ class LayoutTest(unittest.TestCase):
                 reaching += [(importer, command) for command in commands
                              if command in _targets(PACKAGE, module, names)]
         self.assertEqual(sorted(set(reaching)), [])
-
-    def test_the_owner_actions_cache_does_not_import_the_forge_claim_command(self):
-        source = PACKAGE / "claims" / "owner_actions.py"
-        reaching = [module for _line, level, module, names in _imports(ast.parse(source.read_text("utf-8")))
-                    if not level and "agent_tools.claims.forge_claim" in _targets(PACKAGE, module, names)]
-        self.assertEqual(reaching, [])
 
 
 class LightLaneRetirementTest(unittest.TestCase):

@@ -7,13 +7,11 @@ per case, with `<what>` the comma-joined parts that differ (`exit`, `stdout`, `g
 `--only` takes one or several comma-separated prefixes (`--only acquire,usage`): a case is replayed
 when its name starts with any of them.
 
-`--forge-claim "<argv prefix>"` and `--owner-actions "<argv prefix>"` name the implementations of
-`forge-claim` and `owner-actions` (the defaults are the Python source entries: for `forge-claim` the
-launcher `tests/claims_parity_clock.py`, which runs `agent_tools.claims.forge_claim` on the fake clock,
-and `python -m agent_tools.claims.owner_actions`). The case's argv is appended to the prefix. `--record` runs each case of `CASES` against that implementation twice, refuses a case whose
-two runs differ, and writes the corpus: it is the one way the corpus changes, and the Python
-changing on purpose is its one reason. The module imports nothing of `agent_tools.claims`, so
-it keeps replaying once the Python is deleted.
+`--forge-claim "<argv prefix>"` (required: the Python forge-claim is deleted, so no default names one) and
+`--owner-actions "<argv prefix>"` name the implementations of `forge-claim` and `owner-actions` (the default
+of the latter is the Python source entry, `python -m agent_tools.claims.owner_actions`). The case's argv is appended to the prefix. `--record` runs each case of `CASES` against that implementation twice, refuses a case whose
+two runs differ, and writes the corpus: it is the one way the corpus changes, and the implementation
+changing on purpose is its one reason. The module imports nothing of `agent_tools.claims`.
 
 Each case runs in a fresh temporary sandbox, removed after the case: the stateful fake `gh` of
 `forge_world.py` serves one issue's comments (an unregistered call exits 64, a visible token exits
@@ -80,8 +78,7 @@ from forge_world import ForgeWorld  # noqa: E402 -- after the path line
 
 CORPUS = HERE / "fixtures" / "claims-parity"
 SOURCE_ROOT = HERE.parent / "python"
-SOURCE_ENTRY = {"forge-claim": [sys.executable, str(HERE / "claims_parity_clock.py")],
-                "owner-actions": [sys.executable, "-m", "agent_tools.claims.owner_actions"]}
+SOURCE_ENTRY = {"owner-actions": [sys.executable, "-m", "agent_tools.claims.owner_actions"]}
 TOKEN = "harness-token"
 REAL_LIMIT = 30  # real seconds a case run may take: far below the land lock's POLL, far above the slowest case
 CLOCK_START = "1000"  # CLAIMS_PARITY_CLOCK: the fake clock's start, in seconds
@@ -1020,12 +1017,12 @@ def main() -> int:
     parser.add_argument("--record", action="store_true", help="record the corpus from the implementation")
     parser.add_argument("--corpus", type=Path, default=CORPUS, help="the corpus directory")
     parser.add_argument("--only", default="", help="replay only the cases whose name starts with one of these comma-separated prefixes")
-    parser.add_argument("--forge-claim", help="the forge-claim implementation's argv prefix, one string")
+    parser.add_argument("--forge-claim", required=True, help="the forge-claim implementation's argv prefix, one string")
     parser.add_argument("--owner-actions", help="the owner-actions implementation's argv prefix, one string")
     parser.add_argument("--previous-forge-claim", help="the previous generation of forge-claim, which runs each "
                         "case's `then` step; required when the selection holds such a case")
     args = parser.parse_args()
-    prefixes = {"forge-claim": prefix_of(args.forge_claim, "forge-claim"),
+    prefixes = {"forge-claim": shlex.split(args.forge_claim),
                 "owner-actions": prefix_of(args.owner_actions, "owner-actions"),
                 "previous-forge-claim": resolved(shlex.split(args.previous_forge_claim)) if args.previous_forge_claim else None}
     if args.record:

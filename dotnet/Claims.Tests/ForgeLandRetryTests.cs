@@ -7,7 +7,7 @@ using static AgentTools.Claims.Tests.ForgeLandWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>TransientRetryTest of tests/test_forge_land_lock.py (issue 740 D3), its acquire tests and the status half of
+/// <summary>TransientRetryTest of the removed Python test_forge_land_lock (issue 740 D3), its acquire tests and the status half of
 /// test_wait_and_status_run_once: a one-shot land <c>acquire</c> retries whole on a transient forge error (three tries, the
 /// injected 20 s then 40 s between them) and carries one <see cref="LandAttempts"/> across the tries; <c>status</c> runs once.</summary>
 public sealed class ForgeLandRetryTests

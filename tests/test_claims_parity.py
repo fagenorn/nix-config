@@ -1,11 +1,12 @@
-"""The claims commands' recorded parity corpus replays the same on today's Python.
+"""The claims commands' recorded parity corpus and the harness that replays it.
 
 `tests/claims_parity.py` replays `tests/fixtures/claims-parity/*.json` against the implementation on
-its command line, by default the Python source entries. A stand-in that prints a different line is
-reported `differs (stdout)` and the replay exits 1, so a difference cannot pass unseen.
+its command line (`--forge-claim` is required: the .NET tool is the only forge-claim, and CI's `.NET Solution`
+job replays the corpus against it). The owner-actions corpus replays here against the Python module, which stays.
+A stand-in that prints a different line is reported `differs (...)` and the replay exits 1, so a difference
+cannot pass unseen.
 """
 import contextlib
-import functools
 import importlib.util
 import io
 import json
@@ -22,18 +23,11 @@ TIER = "integration"
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE / "claims_parity.py"
 CORPUS = HERE / "fixtures" / "claims-parity"
-LAUNCHER = HERE / "claims_parity_clock.py"
-PREVIOUS = f"{sys.executable} {LAUNCHER}"  # the previous generation of the `then` steps: the in-tree Python
-VERBS = ("acquire", "renew", "release", "status")
+FORGE_CLAIM = "true"  # a forge-claim for a replay that runs no forge-claim case: the option is required
 
-# Runs the Python entry on the harness's fake clock (its launcher) and changes the one line it prints.
-DIFFERENT = f'''\
-import subprocess, sys
-done = subprocess.run([sys.executable, {str(LAUNCHER)!r}, *sys.argv[1:]],
-                      capture_output=True, text=True)
-sys.stderr.write(done.stderr)
-sys.stdout.write("a different line\\n" + done.stdout)
-sys.exit(done.returncode)
+# A previous generation that answers one line no recorded `then` step has.
+DIFFERENT = '''\
+print("a different line")
 '''
 
 # Ignores the clock: sleeps for real, then prints the one line the planted case recorded.
@@ -92,46 +86,11 @@ def harness():
 
 
 def replay(*args: str) -> tuple[int, str]:
-    done = subprocess.run([sys.executable, str(HARNESS), *args], capture_output=True, text=True, timeout=600)
+    done = subprocess.run([sys.executable, str(HARNESS), "--forge-claim", FORGE_CLAIM, *args], capture_output=True, text=True, timeout=600)
     return done.returncode, done.stdout
 
 
-@functools.cache
-def full_replay() -> tuple[int, str]:
-    """The replay of the whole corpus, run once: the tests that read one family of it read this output."""
-    return replay("--previous-forge-claim", PREVIOUS)
-
-
 class ClaimsParityTest(unittest.TestCase):
-    def test_forge_claim_verbs_replay_same_on_python(self):
-        self.assertTrue((CORPUS / "forge-claim.json").is_file(), "the recorded corpus is missing")
-        self.assertTrue(HARNESS.is_file(), "the replay harness is missing")
-        code, out = full_replay()
-        lines = out.splitlines()
-        summary = re.fullmatch(r"parity: (\d+) cases, 0 differ", lines[-1]) if lines else None
-        self.assertIsNotNone(summary, out)
-        count = int(summary.group(1))
-        self.assertGreater(count, 0)
-        self.assertEqual(code, 0, out)
-        self.assertEqual([line for line in lines[:-1] if line.endswith(": same")], lines[:-1])
-        self.assertEqual(len(lines) - 1, count)
-        for verb in VERBS:
-            self.assertTrue(any(line.startswith(f"{verb}/") for line in lines), f"no {verb} case in {out}")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            stand_in = Path(tmp) / "stand_in.py"
-            stand_in.write_text(DIFFERENT, encoding="utf-8")
-            code, out = replay("--forge-claim", f"{sys.executable} {stand_in}", "--previous-forge-claim", PREVIOUS)
-        lines = out.splitlines()
-        forge = [line for line in lines[:-1] if not line.startswith("owner-actions/")]
-        self.assertEqual(code, 1, out)
-        self.assertEqual(lines[-1], f"parity: {count} cases, {len(forge)} differ")
-        self.assertTrue(forge, out)
-        self.assertEqual([line for line in forge if line.endswith(": differs (stdout)")], forge)
-        self.assertEqual([line for line in lines[:-1] if line not in forge and line.endswith(": same")],
-                         [line for line in lines[:-1] if line not in forge])
-        self.assertEqual(len(lines) - 1, count)
-
     def test_the_recorded_forge_claim_corpus_holds_the_three_rollback_cases_and_a_different_previous_reading_differs(self):
         recorded = json.loads((CORPUS / "forge-claim.json").read_text(encoding="utf-8"))["cases"]
         rollback = {case["name"]: case for case in recorded if case["name"].startswith("rollback/")}
@@ -147,22 +106,20 @@ class ClaimsParityTest(unittest.TestCase):
 
         code, out = replay("--only", "rollback/")  # a case with a `then` step and no previous generation named
         self.assertEqual((code, out), (2, ""))
-        done = subprocess.run([sys.executable, str(HARNESS), "--only", "rollback/"], capture_output=True, text=True)
+        done = subprocess.run([sys.executable, str(HARNESS), "--forge-claim", FORGE_CLAIM, "--only", "rollback/"],
+                              capture_output=True, text=True)
         self.assertIn("--previous-forge-claim", done.stderr)
-
-        code, out = replay("--only", "rollback/", "--previous-forge-claim", PREVIOUS)
-        self.assertEqual((code, out.splitlines()), (0, [*(f"{name}: same" for name in rollback), "parity: 3 cases, 0 differ"]))
-
-        done = subprocess.run([sys.executable, str(HARNESS), "--only", "rollback/", "--previous-forge-claim",
-                               "python3 tests/claims_parity_clock.py"], cwd=HERE.parent, capture_output=True, text=True)
-        self.assertEqual(done.stdout.splitlines()[-1], "parity: 3 cases, 0 differ", done.stdout)  # the CI step's spelling
 
         with tempfile.TemporaryDirectory() as tmp:
             stand_in = Path(tmp) / "stand_in.py"
             stand_in.write_text(DIFFERENT, encoding="utf-8")
-            code, out = replay("--only", "rollback/", "--previous-forge-claim", f"{sys.executable} {stand_in}")
-        self.assertEqual((code, out.splitlines()),
-                         (1, [*(f"{name}: differs (then stdout)" for name in rollback), "parity: 3 cases, 3 differ"]))
+            command = f"{sys.executable} {stand_in}"
+            code, out = replay("--only", "rollback/", "--forge-claim", command, "--previous-forge-claim", command)
+        lines = out.splitlines()
+        self.assertEqual(code, 1, out)
+        self.assertEqual([line.split(": differs")[0] for line in lines[:-1]], list(rollback))
+        self.assertTrue(all(line.endswith("then stdout)") or "then stdout" in line for line in lines[:-1]), out)
+        self.assertEqual(lines[-1], "parity: 3 cases, 3 differ")
 
     def test_only_accepts_several_prefixes(self):
         module = harness()
@@ -219,38 +176,6 @@ class ClaimsParityTest(unittest.TestCase):
             self.assertEqual(out.splitlines(), ["land/acquire/waits-on-real-time: same", "parity: 1 cases, 0 differ"])
             self.assertEqual(code, 0)
             self.assertGreaterEqual(took, REAL_SLEEP)
-
-    def test_land_replays_same_on_python(self):
-        code, whole = full_replay()  # the first replay's output: the land cases are not run a second time
-        self.assertEqual(code, 0, whole)
-        recorded = json.loads((CORPUS / "forge-claim.json").read_text(encoding="utf-8"))["cases"]
-        land = [case for case in recorded if case["name"].startswith("land/")]
-        lines = [line for line in whole.splitlines() if line.startswith("land/")]
-        self.assertGreater(len(lines), 0, "the corpus holds no land case")
-        self.assertEqual(lines, [f"{case['name']}: same" for case in land])
-        for part in ("acquire", "acquire-wait", "release", "forget", "status", "refresh", "hold", "usage", "help"):
-            self.assertTrue(any(line.startswith(f"land/{part}/") for line in lines), f"no land/{part}/ case in {whole}")
-        self.assertIn("land acquire --branch --lease --repo --sha", [case["form"] for case in land])
-        self.assertIn("land hold --branch --detach --repo --sha", [case["form"] for case in land])
-        forget = next(case for case in land if case["name"] == "land/forget/drops-only-its-registrations")
-        deleted = [next(part for part in argv if part.startswith("name="))[len("name="):]
-                   for argv in (call["argv"] for call in forget["result"]["gh"]) if argv[-1] == f"after={'0' * 40}"]
-        self.assertEqual(deleted, ["refs/agent-locks/land-return/main/freed-7-1793959000",
-                                   "refs/agent-locks/land-return/main/1793958900-7-1793959140"])  # pull request 7's only
-        self.assertEqual(sorted(argv[1] for case in land for argv in case["result"].get("spawned", [])),
-                         ["hold", "hold", "keep", "keep", "keep"])
-
-    def test_owner_action_replays_same_on_python(self):
-        code, out = replay("--only", "owner-action/")
-        lines = out.splitlines()
-        summary = re.fullmatch(r"parity: (\d+) cases, 0 differ", lines[-1]) if lines else None
-        self.assertIsNotNone(summary, out)
-        count = int(summary.group(1))
-        self.assertGreater(count, 0, "the corpus holds no owner-action case")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(len(lines) - 1, count)
-        self.assertEqual([line for line in lines[:-1] if line.startswith("owner-action/") and line.endswith(": same")],
-                         lines[:-1])
 
     def test_owner_actions_replays_same_on_python(self):
         self.assertTrue((CORPUS / "owner-actions.json").is_file(), "the recorded corpus is missing")

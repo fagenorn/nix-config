@@ -339,6 +339,15 @@ class DotnetSolutionJobTest(unittest.TestCase):
         for path in ("python/agent_tools/claims/forge_claim.py", "tests/claims_parity_clock.py"):
             self.assertEqual(0, git("cat-file", "-e", f"{sha}:{path}").returncode, path)
 
+    def test_the_pinned_previous_generation_holds_the_python_claims_modules_and_head_holds_none(self):
+        gone = ("python/agent_tools/claims/forge_claim.py", "python/agent_tools/claims/claim_takeover.py",
+                "python/agent_tools/claims/forge_land_lock.py", "tests/claims_parity_clock.py")
+        git = lambda *args: subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True)
+        for path in gone:
+            self.assertEqual(0, git("cat-file", "-e", f"{PREVIOUS_GENERATION}:{path}").returncode, path)
+        listed = git("ls-files", "python/agent_tools/claims", "tests").stdout.splitlines()
+        self.assertEqual([], [path for path in gone if path in listed])
+
     def test_the_job_is_a_required_context(self):
         self.assertIn(DOTNET_CONTEXT, required_contexts())
         self.assertEqual(DOTNET_CONTEXT, REQUIRED_CONTEXTS[-1])

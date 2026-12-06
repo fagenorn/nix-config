@@ -36,8 +36,8 @@ class SiblingArgvTest(unittest.TestCase):
 
 class PlatformArgvTest(unittest.TestCase):
     def test_a_dotnet_row_runs_the_named_dotnet_tool_and_an_installed_package_runs_the_rows_launcher(self):
-        self.assertEqual(siblings.platform_argv("forge-claim", "claims.forge_claim", {}),
-                         siblings.sibling_argv("claims.forge_claim"))
+        self.assertEqual(siblings.platform_argv("forge-claim", "delivery.diff_scope", {}),
+                         siblings.sibling_argv("delivery.diff_scope"))
         self.assertEqual(
             siblings.platform_argv("forge-claim", "dotnet", {"AGENT_TOOLS_DOTNET": "/x/agent-tools"}),
             ["/x/agent-tools", "forge-claim"])
@@ -54,11 +54,11 @@ class PlatformArgvTest(unittest.TestCase):
                 handle.write("#!/bin/sh\n")
             os.chmod(launcher, 0o755)
             environ = {"AGENT_PLATFORM_ROOT": os.path.join(package, "share", "agent-platform")}
-            for row in ("claims.forge_claim", "dotnet"):
+            for row in ("delivery.diff_scope", "dotnet"):
                 self.assertEqual(siblings.platform_argv("forge-claim", row, environ), [launcher])
             # A source run that sets the root but holds no launcher is not installed.
-            self.assertEqual(siblings.platform_argv("other", "claims.forge_claim", environ),
-                             siblings.sibling_argv("claims.forge_claim"))
+            self.assertEqual(siblings.platform_argv("other", "delivery.diff_scope", environ),
+                             siblings.sibling_argv("delivery.diff_scope"))
 
     def test_a_source_manifest_root_does_not_select_an_unrelated_executable(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -70,8 +70,8 @@ class PlatformArgvTest(unittest.TestCase):
                 handle.write("#!/bin/sh\n")
             os.chmod(stray, 0o755)
             environ = {"AGENT_PLATFORM_ROOT": root, "AGENT_TOOLS_DOTNET": "/x/agent-tools"}
-            self.assertEqual(siblings.platform_argv("forge-claim", "claims.forge_claim", environ),
-                             siblings.sibling_argv("claims.forge_claim"))
+            self.assertEqual(siblings.platform_argv("forge-claim", "delivery.diff_scope", environ),
+                             siblings.sibling_argv("delivery.diff_scope"))
             self.assertEqual(siblings.platform_argv("forge-claim", "dotnet", environ),
                              ["/x/agent-tools", "forge-claim"])
 

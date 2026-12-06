@@ -9,7 +9,7 @@ next, with the transitions it took, is what each test reads. A continue is the `
 `engine_core.reentry` names. The module's coverage judges the `look` steps (`JUDGED`) from those transitions: a step it
 names is walked here and run at step level elsewhere (`landing`'s commands in `tests/test_landing.py`, the look-answer and
 look-reviewed graders in `tests/test_engine_graders.py`, the answer read in `tests/test_look_approval.py`, the claim
-renewal in `tests/test_forge_claim.py`). The look's own verification is `verify_rounds`' window, which starts after a look
+renewal in `dotnet/Claims.Tests`). The look's own verification is `verify_rounds`' window, which starts after a look
 run that made an owner fix (`tests/test_verify_rounds.py`); a continue that finds the base moved reads the same published
 head as one that finds it still (`LookedTest`)."""
 

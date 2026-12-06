@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from agent_tools.claims import forge_land_lock, land_lock_adapter
+from agent_tools.claims import land_lock_adapter
 
 TIER = "fast"
 
@@ -55,19 +55,6 @@ class LandLockAdapterTest(unittest.TestCase):
         self.assertEqual(r"freed-(\d+)-(\d+)", land_lock_adapter.FREED_PATTERN)
         self.assertEqual(390, land_lock_adapter.QUEUE_LIVE)
         self.assertEqual(60, land_lock_adapter.QUEUE_SKEW)
-
-    def test_the_land_lock_takes_its_formats_from_the_adapter(self):
-        lock = forge_land_lock
-        self.assertEqual(3 * lock.POLL + 30, land_lock_adapter.QUEUE_LIVE)
-        self.assertEqual(land_lock_adapter.QUEUE_LIVE, lock.QUEUE_LIVE)
-        self.assertEqual(land_lock_adapter.QUEUE_SKEW, lock.QUEUE_SKEW)
-        self.assertEqual(land_lock_adapter.LOCK_PREFIX, lock.LOCK_PREFIX)
-        self.assertEqual(land_lock_adapter.BEAT_PREFIX, lock.BEAT_PREFIX)
-        self.assertEqual(land_lock_adapter.WAIT_PREFIX, lock.WAIT_PREFIX)
-        self.assertEqual(land_lock_adapter.RETURN_PREFIX, lock.RETURN_PREFIX)
-        self.assertEqual(land_lock_adapter.LEASE_PREFIX, lock.LEASE_PREFIX)
-        self.assertEqual(land_lock_adapter.WAITER_PATTERN, lock.WAITER.pattern)
-        self.assertEqual(land_lock_adapter.FREED_PATTERN, lock.FREED.pattern)
 
 
 if __name__ == "__main__":

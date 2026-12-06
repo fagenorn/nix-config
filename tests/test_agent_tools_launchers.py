@@ -114,7 +114,7 @@ class LauncherPatternTest(unittest.TestCase):
 
     def test_a_dotnet_launcher_is_not_a_python_launcher(self):
         self.assertIsNone(LAUNCHER.fullmatch(dotnet_launcher_bytes(b"forge-issue")))
-        self.assertIsNone(DOTNET_LAUNCHER.fullmatch(launcher_bytes(b"claims.forge_claim")))
+        self.assertIsNone(DOTNET_LAUNCHER.fullmatch(launcher_bytes(b"delivery.diff_scope")))
 
     def test_a_dotnet_launcher_without_the_unset_line_does_not_match(self):
         data = dotnet_launcher_bytes(b"forge-issue")
@@ -138,18 +138,18 @@ class LauncherPatternTest(unittest.TestCase):
                 self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data.replace(DOTNET_CLEAR_LINE, narrowed)))
 
     def test_a_launcher_naming_an_area_module_matches(self):
-        data = launcher_bytes(b"claims.forge_claim")
+        data = launcher_bytes(b"delivery.diff_scope")
 
         match = LAUNCHER.fullmatch(data)
 
         self.assertIsNotNone(match)
-        self.assertEqual(match["module"], b"claims.forge_claim")
+        self.assertEqual(match["module"], b"delivery.diff_scope")
 
     def test_a_launcher_without_the_root_line_does_not_match(self):
         data = (
             b"#!/nix/store/" + b"a" * 32 + b"-bash/bin/bash -p\n"
             b"unset NIX_PYTHONPATH NIX_PYTHONPREFIX NIX_PYTHONEXECUTABLE\n"
-            b"exec /nix/store/" + b"b" * 32 + b"-python3-env/bin/python3 -I -m agent_tools.claims.forge_claim"
+            b"exec /nix/store/" + b"b" * 32 + b"-python3-env/bin/python3 -I -m agent_tools.delivery.diff_scope"
             b' "$@"\n'
         )
 

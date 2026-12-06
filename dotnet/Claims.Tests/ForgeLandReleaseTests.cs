@@ -10,7 +10,7 @@ namespace AgentTools.Claims.Tests;
 /// <summary>forge-claim <c>land release</c>: the lock deleted by compare-and-swap at the caller's sha, the answer classified by
 /// a re-read, the leases at that sha dropped with it, and the whole verb retried on a transient error. Ports the release tests
 /// of ReleaseStatusTest, the delete test of CasTransportTest, the release tests of TransientRetryTest and
-/// ConcurrencyTest.test_wrong_release_through_the_cli of tests/test_forge_land_lock.py (every .NET run goes through the command
+/// ConcurrencyTest.test_wrong_release_through_the_cli of the removed Python test_forge_land_lock (every .NET run goes through the command
 /// itself, so the last is the wrong-release test).</summary>
 public sealed class ForgeLandReleaseTests
 {

@@ -7,7 +7,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>ReleaseRenewTest of tests/test_forge_claim.py, plus park (D12), against the forge-claim world with a host that
+/// <summary>ReleaseRenewTest of the removed Python test_forge_claim, plus park (D12), against the forge-claim world with a host that
 /// records no session, sprint or process.</summary>
 public sealed class ForgeClaimReleaseRenewTests
 {
