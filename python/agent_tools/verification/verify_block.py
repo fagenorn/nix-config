@@ -51,11 +51,19 @@ three; a run of any other shape, such as `{"tool": "git", ...}`, `{"tool": "pyth
 ["-c", ...]}`, `nix`, `gh`, `curl` or a shell, is refused `run_form`, because the lint does not
 try to tell safe arguments of a general tool from code-carrying ones.
 
-- `{"command"}` runs a command id declared in the project contract (`bindings.commands`) with its
-  declared argv and nothing else. `args` on a command is `inline_code` at `<run>.args`: a declared
-  argv is often a `just` recipe, which pastes its parameters into shell lines unquoted and runs a
-  surplus argument as another recipe, so no appended argument is data. A `command` that is not an
-  id is `inline_code`.
+- `{"command", "args"?}` runs a command id declared in the project contract (`bindings.commands`)
+  with its declared argv. `args` are accepted exactly when the contract declares that command's
+  `parameters` (typed, positional, judged by `agent_tools.project_contract.command_parameters`),
+  are then required, and each is handed over as its own argv member, never as shell text: a
+  declared argv is often a `just` recipe, which pastes its parameters into shell lines unquoted
+  and runs a surplus argument as another recipe, so an argument is data only when it is a plain
+  word of a declared kind. A word that is not plain is `inline_code` at `<run>.args[i]` whatever
+  the contract says; against a command's declaration, an argument its parameter refuses is
+  `invalid_value` at `<run>.args[i]`, a surplus one is `inline_code` there, a missing one is
+  `missing_field` at `<run>.args[i]`, and `args` on a command that declares none is
+  `inline_code` (at `<run>.args` when empty). `args` omitted on a command declaring parameters is
+  `missing_field` at `<run>.args`. A lookup that cannot see declarations (the console's shape
+  check) judges the word rule only. A `command` that is not an id is `inline_code`.
 - `{"script", "at"?, "args"?}` runs a file committed in the repository, executed directly (no
   shell, no interpreter in the block), resolved at `at` or, without `at`, at the block's `merge`.
   `script` is a relative POSIX path with no empty, `.` or `..` segment, no backslash and no NUL
@@ -160,11 +168,12 @@ and that the same block with an inline `python3 -c` run in place of the probe is
 
 import json
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Protocol
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
+from agent_tools.project_contract import command_parameters
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 HOST = re.compile(r"^[a-z0-9-]+$")
@@ -199,7 +208,7 @@ EVENTS = ("deployed", "released")
 RUN_FORMS = ("command", "script", "probe", "ask", "act")
 SYSTEM_FORMS = ("command", "script", "probe")
 RUN_MEMBERS = {
-    "command": ("command", "args"),  # `args` is refused with its own finding
+    "command": ("command", "args"),  # `args` are judged against the command's declared parameters
     "script": ("script", "at", "args"),
     "ask": ("ask",),
     "act": ("act", "then"),
@@ -222,6 +231,10 @@ class References(Protocol):
 
     def command(self, command_id: str) -> str:
         """`"present"`, `"absent"` or `"unknown"`."""
+
+    def parameters(self, command_id: str) -> Sequence[Mapping] | None:
+        """The `parameters` the contract declares for a present command (empty when it declares none), or
+        `None` when declarations cannot be seen, so only the shape of its arguments is judged."""
 
     def script(self, path: str, sha: str) -> tuple[str, str]:
         """`(commit_state, path_state)`; `path_state` is `"present"` (an executable file), `"absent"`,
@@ -393,6 +406,50 @@ def check_args(run: dict, path: str, errors: list) -> None:
         invalid(errors, join(path, "args"), "must be a list of strings")
 
 
+def check_command_words(args: object, path: str, errors: list) -> None:
+    """A command's `args` are a list of plain words; a `just` recipe pastes its parameters into shell
+    lines unquoted, so a word that is not plain is refused whatever the contract declares."""
+    if not (isinstance(args, list) and all(isinstance(arg, str) for arg in args)):
+        invalid(errors, path, "must be a list of strings")
+        return
+    for index, value in enumerate(args):
+        if not command_parameters.is_argument(value):
+            errors.append(finding(f"{path}[{index}]", "inline_code",
+                                  f"argument {value!r} is not a plain word; an argument is handed over as data, never as shell text"))
+
+
+def check_command_arguments(run: dict, path: str, declared: Sequence[Mapping], errors: list) -> None:
+    """The `args` of a run (already known to be a list of plain words, or absent) against the
+    parameters its command declares."""
+    command = run["command"]
+    args = run.get("args")
+    where = join(path, "args")
+    if args is None:
+        if declared:
+            names = ", ".join(repr(parameter["name"]) for parameter in declared)
+            errors.append(finding(where, "missing_field", f"'args' is required: {command!r} declares parameters {names}"))
+        return
+    if not declared:
+        reason = f"{command!r} declares no parameters, so it runs with its declared argv only"
+        if not args:
+            errors.append(finding(where, "inline_code", reason))
+        for index, value in enumerate(args):
+            errors.append(finding(f"{where}[{index}]", "inline_code", f"argument {value!r}: {reason}"))
+        return
+    for index, value in enumerate(args):
+        if index >= len(declared):
+            errors.append(finding(f"{where}[{index}]", "inline_code",
+                                  f"surplus argument {value!r}: {command!r} declares {len(declared)} parameter(s)"))
+            continue
+        reason = command_parameters.refusal(declared[index], value)
+        if reason is not None:
+            errors.append(finding(f"{where}[{index}]", "invalid_value",
+                                  f"argument {value!r} for parameter {declared[index]['name']!r} {reason}"))
+    for index in range(len(args), len(declared)):
+        errors.append(finding(f"{where}[{index}]", "missing_field",
+                              f"parameter {declared[index]['name']!r} needs an argument"))
+
+
 def check_single_line(value: object, path: str, errors: list) -> bool:
     if not is_text(value) or "\n" in value or "\r" in value:
         invalid(errors, path, "must be a non-empty single-line string")
@@ -461,9 +518,7 @@ def check_form(run: object, path: str, merge: object, errors: list, refs: Refere
         if not isinstance(command, str) or not COMMAND_ID.fullmatch(command):
             errors.append(finding(join(path, "command"), "inline_code", "must be a contract command id"))
         if "args" in run:
-            # A declared argv is the whole command: a `just` recipe pastes its parameters into shell
-            # lines unquoted and runs a surplus argument as another recipe, so no argument is data.
-            errors.append(finding(join(path, "args"), "inline_code", "a contract command runs with its declared argv only"))
+            check_command_words(run["args"], join(path, "args"), errors)
     elif form == "ask":
         if check_single_line(run["ask"], join(path, "ask"), errors) and \
                 APPROVAL_VERB.search(run["ask"]) and APPROVAL_OBJECT.search(run["ask"]):
@@ -492,6 +547,10 @@ def check_references(run: dict, form: str, path: str, merge: object, errors: lis
             errors.append(finding(join(path, "command"), "not_declared", f"{run['command']!r} is not a contract command"))
         elif state != "present":
             errors.append(finding(join(path, "command"), "unverified_reference", "the contract commands could not be read; pass --repo-root"))
+        else:
+            declared = refs.parameters(run["command"])
+            if declared is not None:
+                check_command_arguments(run, path, declared, errors)
     elif form == "script":
         at = run.get("at", merge)
         if not is_sha(at):

@@ -68,7 +68,7 @@ import os
 import subprocess
 import sys
 
-from collections.abc import Collection
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.verification import verify_exec, verify_interrupt, verify_run
@@ -137,7 +137,7 @@ class CliReferences:
 
     def __init__(self, root: str | None):
         self.root = root
-        self.commands: set | None = None
+        self.commands: Mapping[str, Mapping] | None = None
         self.resolved = False
 
     def command(self, command_id: str) -> str:
@@ -146,12 +146,17 @@ class CliReferences:
         if not self.resolved:
             self.resolved = True
             try:
-                self.commands = set(resolve(self.root)["bindings"]["commands"])
+                self.commands = resolve(self.root)["bindings"]["commands"]
             except ContractError:
                 self.commands = None
         if self.commands is None:
             return "unknown"
         return "present" if command_id in self.commands else "absent"
+
+    def parameters(self, command_id: str) -> Sequence[Mapping] | None:
+        if self.command(command_id) != "present":
+            return None
+        return tuple(self.commands[command_id].get("parameters", ()))
 
     def script(self, path: str, sha: str) -> tuple[str, str]:
         if self.root is None:
@@ -165,18 +170,24 @@ class CliReferences:
 
 
 class PinnedReferences:
-    """The lint's lookups for the runner: the snapshot's commands and git objects at pinned commits.
+    """The lint's lookups for the runner: the snapshot's commands, their declared parameters and git
+    objects at pinned commits.
 
     It never reads the checkout's working tree or contract file; a commit the checkout lacks is
     fetched from `origin` first (P17).
     """
 
-    def __init__(self, root: Path, commands: Collection[str]):
+    def __init__(self, root: Path, commands: Mapping[str, Mapping]):
         self.root = root
-        self.commands = set(commands)
+        self.commands = commands
 
     def command(self, command_id: str) -> str:
         return "present" if command_id in self.commands else "absent"
+
+    def parameters(self, command_id: str) -> Sequence[Mapping] | None:
+        if command_id not in self.commands:
+            return None
+        return tuple(self.commands[command_id].get("parameters", ()))
 
     def script(self, path: str, sha: str) -> tuple[str, str]:
         verify_exec.ensure_commit(self.root, sha)

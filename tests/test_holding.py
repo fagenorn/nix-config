@@ -23,6 +23,7 @@ MERGE = "a" * 40
 DECLARED = ["lint", "test", "smoke"]  # `smoke` is declared and, in a contract, outside `workflow.verification`
 NOT_BEFORE = {"not_before": "2099-01-01T00:00:00Z"}
 EVIDENCE = {"ac": "AC2", "kind": "evidence", "host": "any", "when": NOT_BEFORE, "run": {"command": "test"}}
+QUERY = {**EVIDENCE, "run": {"command": "readonly-query", "args": ["relay-outcomes", "24"]}}
 ASK = {"ac": "AC3", "kind": "human", "host": "any", "when": NOT_BEFORE,
        "run": {"ask": "Does the greeting read well?"}, "reason": "taste"}
 
@@ -72,6 +73,11 @@ class GateTest(unittest.TestCase):
     def test_gate_is_ready_with_the_parent_block_of_the_open_criteria_and_no_split_when_nothing_is_blocked(self):
         self.assertEqual(gate(), {"verdict": "ready", "block": {"v": 1, "merge": MERGE, "checks": [EVIDENCE]},
                                   "split": [], "held": [{"id": "AC2", "kind": "evidence", "text": "proof"}]})
+
+    def test_an_evidence_check_naming_a_command_with_arguments_is_held_with_them(self):
+        verdict = gate(written=written(QUERY), declared=[*DECLARED, "readonly-query"])
+        self.assertEqual(verdict["verdict"], "ready")
+        self.assertEqual(verdict["block"]["checks"], [QUERY])
 
     def test_a_criterion_without_a_check_is_missing_checks(self):
         verdict = gate(written=[])
@@ -331,6 +337,13 @@ class TextTest(unittest.TestCase):
         body = holding.hold_body(7, MERGE, [{"id": "AC2", "kind": "evidence", "text": "proof"}], block)
         self.assertEqual(body.count("```verify"), 1)
         self.assertEqual(verify_block.parse_block(body), (block, []))
+
+    def test_hold_body_keeps_a_command_checks_arguments(self):
+        block = holding.block_of([QUERY], MERGE)
+        body = holding.hold_body(7, MERGE, [{"id": "AC2", "kind": "evidence", "text": "proof"}], block)
+        parsed, errors = verify_block.parse_block(body)
+        self.assertEqual(errors, [])
+        self.assertEqual(parsed["checks"][0]["run"]["args"], ["relay-outcomes", "24"])
 
     def test_split_body_starts_with_the_identity_line(self):
         block = holding.block_of([ASK], MERGE)
