@@ -19,7 +19,9 @@ worktree's git, and returns one of three results, each a dict with a `verdict`:
     value is shown cut to its first 80 characters, or as `a blank value` when it is not a non-blank string;
   - a resolved start that is not `began_from`, the head the fix began from;
   - a resolved end that is not `refs/heads/<branch>`, the branch's live head (so a same-commit range on a branch that
-    moved is refused too), or one that does not descend from `began_from` (a branch rewound or rewritten during the
+    moved is refused too), unless the live head follows the end on the branch's first-parent line through merge commits
+    alone (the fail proof's sync merges the integration branch in after the fix; such a range is filled or empty over
+    the reported end, the detail naming the live head), or one that does not descend from `began_from` (a branch rewound or rewritten during the
     fix); the comparisons are skipped for an end that did not resolve;
   - notes for which `is_placeholder` holds: not a string, blank, or text made only of placeholder words (case-folded)
     and angle-bracket or double-brace templates. Prose that only mentions such a word is not a placeholder.
@@ -109,6 +111,16 @@ def _descends(worktree: str, ancestor: str, commit: str) -> bool:
     return done.returncode == 0
 
 
+def _merged_after(worktree: str, end: str, live: str) -> bool:
+    """Whether `live` follows `end` on the branch's first-parent line through merge commits alone: what the proof's
+    sync leaves when it merges the integration branch in after the fix (a commit of the fix's own after `end` is not)."""
+    done = _git(worktree, "rev-list", "--first-parent", "--parents", f"{end}..{live}")
+    if done.returncode != 0:
+        raise Unreadable((done.stderr or done.stdout).strip() or f"git rev-list failed in {worktree!r}")
+    rows = [line.split() for line in done.stdout.splitlines() if line.strip()]
+    return bool(rows) and all(len(row) >= 3 for row in rows) and rows[-1][1] == end
+
+
 def judge(worktree: str, branch: str, began_from: object, start_head: object, commit: object, notes: object) -> dict:
     """The verdict on a brief of `start_head`, `commit` and `notes` for `branch` in `worktree`, the fix having begun
     from `began_from`."""
@@ -127,7 +139,7 @@ def judge(worktree: str, branch: str, began_from: object, start_head: object, co
                                                     f"it began from {began})"})
     if end is None:
         named.append({"finding": END, "restates": f"a revision that names no commit ({_shown(commit)})"})
-    elif end != live:
+    elif end != live and not _merged_after(worktree, end, live):
         named.append({"finding": END, "restates": f"a commit that is not the branch's live head ({end}; "
                                                   f"{branch} is at {live})"})
     elif not _descends(worktree, began, end):
@@ -139,6 +151,14 @@ def judge(worktree: str, branch: str, began_from: object, start_head: object, co
         detail = "The re-review brief cannot be filled: " + "; ".join(
             f"{entry['finding']}: {entry['restates']}" for entry in named)
         return {"verdict": "unfillable", "named": named, "detail": detail}
+    if end != live:
+        synced = f"{branch} has since moved to {live} by merges alone"
+        if began == end:
+            return {"verdict": "empty", "start_head": end, "commit": end,
+                    "diff": f"no diff: the fix committed nothing, and its start head and its commit are both {end}",
+                    "detail": f"The fix committed nothing: its start head and its commit are both {end} ({synced})."}
+        return {"verdict": "filled", "start_head": began, "commit": end, "diff": f"git diff {began}..{end}",
+                "detail": f"The fix ran from {began} to {end} ({synced})."}
     if began == end:
         return {"verdict": "empty", "start_head": end, "commit": end,
                 "diff": f"no diff: the fix committed nothing, and its start head and its commit are both {end}, "

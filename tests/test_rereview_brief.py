@@ -125,6 +125,64 @@ class JudgeTest(BriefWorld):
                 self.assertEqual(result["named"], [{"finding": END, "restates":
                                                     f"a commit that is not the branch's live head ({end}; {BRANCH} is at {live})"}])
 
+    def integration_moves_and_is_merged_in(self) -> str:
+        """The integration branch gains a commit and the proof's sync merges it into the branch: the merge commit."""
+        self.world.git(self.root, "switch", "--quiet", "main")
+        self.commit("integration.txt")
+        self.world.git(self.root, "switch", "--quiet", BRANCH)
+        self.world.git(self.root, "merge", "--no-ff", "--commit", "--quiet", "-m", f"Merge origin/main into {BRANCH}",
+                       "main")
+        return self.world.git(self.root, "rev-parse", "HEAD").strip()
+
+    def test_a_fix_reported_correctly_is_filled_over_its_own_commits_when_the_proof_then_merged_the_integration_branch_in(self):
+        fix = self.commit("b.txt")
+        merge = self.integration_moves_and_is_merged_in()
+        self.assertNotEqual(merge, fix)
+
+        result = self.judge(self.reviewed, fix)
+
+        self.assertEqual(result["verdict"], "filled")
+        self.assertEqual((result["start_head"], result["commit"], result["diff"]),
+                         (self.reviewed, fix, f"git diff {self.reviewed}..{fix}"))
+        self.assertIn(merge, result["detail"])
+
+    def test_a_fix_that_committed_nothing_is_empty_when_the_proof_then_merged_the_integration_branch_in(self):
+        merge = self.integration_moves_and_is_merged_in()
+
+        result = self.judge(self.reviewed, self.reviewed)
+
+        self.assertEqual(result["verdict"], "empty")
+        self.assertEqual((result["start_head"], result["commit"]), (self.reviewed, self.reviewed))
+        self.assertNotIn("the branch's live head", result["diff"])
+        self.assertIn(merge, result["detail"])
+
+    def test_a_commit_made_after_the_reported_end_is_unfillable_even_when_a_merge_follows_it(self):
+        fix = self.commit("b.txt")
+        later = self.commit("c.txt")
+        merge = self.integration_moves_and_is_merged_in()
+
+        result = self.judge(self.reviewed, fix)
+
+        self.assertEqual(result["verdict"], "unfillable")
+        self.assertEqual(result["named"], [{"finding": END, "restates":
+                                            f"a commit that is not the branch's live head ({fix}; {BRANCH} is at {merge})"}])
+        self.assertEqual(self.judge(self.reviewed, later)["verdict"], "filled")
+
+    def test_a_live_head_that_only_has_the_end_as_a_merged_in_parent_is_unfillable(self):
+        fix = self.commit("b.txt")
+        self.world.git(self.root, "switch", "--quiet", "-c", "other", self.reviewed)
+        self.commit("other.txt")
+        self.world.git(self.root, "switch", "--quiet", BRANCH)
+        self.world.git(self.root, "reset", "--hard", "--quiet", "other")
+        self.world.git(self.root, "merge", "--no-ff", "--commit", "--quiet", "-m", "Merge the fix", fix)
+        live = self.world.git(self.root, "rev-parse", "HEAD").strip()
+
+        result = self.judge(self.reviewed, fix)
+
+        self.assertEqual(result["verdict"], "unfillable")
+        self.assertEqual(result["named"], [{"finding": END, "restates":
+                                            f"a commit that is not the branch's live head ({fix}; {BRANCH} is at {live})"}])
+
     def test_blank_or_placeholder_notes_are_unfillable_but_prose_that_mentions_the_word_is_not(self):
         second = self.commit("b.txt")
         for notes in ("", "  \n", "PLACEHOLDER", "TBD", "<notes>", "{{lite-fix.notes}}", None):
