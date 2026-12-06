@@ -1637,6 +1637,11 @@ class ManagerContractTest(unittest.TestCase):
                 self.assertRegex(item, rf"`{member}` is [^.]*at most {limit} characters")
         self.assertIn("No steps given: ask the manager", questions)
         self.assertIn("fills", questions)
+        for needle in ("Every question carries its `steps`", "`has no steps` warning",
+                       "send the question again with its steps and `replaces`"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, item)
+        self.assertNotIn("on every card that asks the owner to do more than pick an option", item)
 
     def test_the_contract_says_what_follows_an_approval(self):
         text = CONTRACT.read_text(encoding="utf-8")
