@@ -991,8 +991,7 @@ def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
     """Record the stop, the caller holding the publication lock; `requested` says a request ended it.
 
     A request pending for this run is honored in place of `name`, so a request accepted late is
-    never left behind; the file goes once the stop is recorded. `repeated` marks a repeated stop
-    (`engine_rounds.repeated_stop`), which a request never is."""
+    never left behind; the file goes once the stop is recorded."""
     if requested:
         name, need = engine_stop.STOPPED_BY_REQUEST, engine_stop.STOP_NEED
         detail = (f"The {ENTRY} procedure stopped at step {step} on request, "

@@ -103,12 +103,10 @@ marker while a live one of that issue and reason exists, so a continue posts not
 that fails adds its error to the row's detail. Without the flag nothing is posted and the row carries `owner_ask`,
 `{"reason": "conflict", "items": [...]}` (kept in the `ended` event, so a continued batch returns it too).
 
-A child whose result line carries `repeated` (the third build entry in a row at one stop naming nothing new,
-`engine_rounds.repeated_stop`) returns its ask on the row in both modes, `{"reason": "repeated", "items": [...]}`
-(`repeated` is no owner-action reason: the reasons are a closed list). With `--unattended` the batch also posts the card,
-one `forge-claim owner-action post --reason decision` for the issue with one question, the stop's detail, and the two
-`REPEATED_OPTIONS`; the verb posts no second while a live one of that issue and reason exists. A post that fails adds
-its error to the row's detail."""
+A child whose result line carries `repeated` (`engine_rounds.repeated_stop`) returns `owner_ask`
+`{"reason": "repeated", "items": [...]}` in both modes (`repeated` is no owner-action reason). With `--unattended` the
+batch also posts one `forge-claim owner-action post --reason decision` for the issue: one question, the stop's detail,
+with the two `REPEATED_OPTIONS`; a post that fails adds its error to the row's detail."""
 
 from __future__ import annotations
 
@@ -493,9 +491,7 @@ def _open_batch(project: str, issues: list[int] | None, label: str | None = None
 
 
 def _post_owner_action(slug: str, issue: int, reason: str, holder: str, items: list[str]) -> str | None:
-    """Post the owner-action prompt of `issue` through `forge-claim`; None once it stands, else why it could not.
-
-    A `decision` prompt is one question, `items[0]`, with the `REPEATED_OPTIONS`."""
+    """Post the owner-action prompt of `issue` through `forge-claim`; None once it stands, else why it could not."""
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch) / "items.json"
         decision = reason == DECISION
@@ -536,12 +532,9 @@ def _repeated(issue: int, row: dict) -> dict:
 
 def _card(issue: int, row: dict, directory: Path, slug: str,
           post: Callable[[str, int, str, str, list[str]], str | None] = _post_owner_action) -> dict:
-    """The row of a repeated stop of an unattended batch once its card is posted through `post` (once: the verb answers
-    `already_posted` while a live one stands); a post that fails adds its error to the detail."""
+    """The row of a repeated stop once its card is posted through `post`; a post that fails adds its error to the detail."""
     why = post(slug, issue, DECISION, f"{engine_shell._host()}/{directory.name}", row["owner_ask"]["items"][:1])
-    if why is not None:
-        return {**row, "detail": f"{row['detail']} (the owner-action prompt could not be posted: {why})"}
-    return row
+    return row if why is None else {**row, "detail": f"{row['detail']} (the owner-action prompt could not be posted: {why})"}
 
 
 def _start_entries(project: str, issues: list[int], facts: dict[int, IssueFacts], needs: Sequence[Entry],

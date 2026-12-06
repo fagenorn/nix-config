@@ -172,8 +172,7 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
 APPEND_REQUIRED: Mapping[str, frozenset[str]] = {
     "run_continued": frozenset(("step",)),
 }
-# The build entries in a row at one stop that make it repeated (`stop_reached.repeated`).
-REPEAT_ENTRIES = 3
+REPEAT_ENTRIES = 3  # the build entries in a row at one stop that make it repeated (`stop_reached.repeated`)
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 LOOK_HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^[0-9a-f]{16}$")

@@ -28,15 +28,11 @@ to `run.json` or given to a child run:
   from the run's root run (a child run follows its `run.json` `parent` up): the stop it answered (the last
   `stop_reached` before it), the owner's text and the findings that stop named.
 - `root_dir`: the absolute path of the root run's directory (a child run follows its `run.json` `parent` up).
-- `documents` (ADR-delivery-041): the `documents` members of every stored result of a `prove-answer` step in the root
-  run's family (the root run, then the child runs its `call` events name, in that order; within a run in ledger order),
-  as one `{"test", "behaviour"}` per test, keeping only entries whose `test` and `behaviour` are non-blank strings, or
-  `[]` when none. A document of a test replaces an earlier one of the same test and an answer that documents nothing
-  clears nothing, so the union of the answers stands. Each carries `text`, the test's row `text` in the latest `prove`
-  result stored before its answer in the same run, so `fail-proof` applies it only while the test's text is unchanged
-  and names the test again once it is edited. When that row has no `text` (an adapter that cannot tell), the document
-  is carried only in the run that stored its answer, never to a later entry, where an edit could not be seen. A continued run starts its child
-  runs again, so the family is where an answer outlives the child that stored it.
+- `documents` (ADR-delivery-041): one `{"test", "behaviour"}` per test from the `documents` of every stored
+  `prove-answer` result in the root run's family (the root run, then the child runs its `call` events name; within a run
+  in ledger order), a later document of a test replacing an earlier one, an entry with a blank `test` or `behaviour`
+  dropped, or `[]`. Each carries `text`, the test's row `text` in the latest `prove` result stored before its answer,
+  so `fail-proof` applies it only while that text is unchanged; one with no `text` lives only in its own run.
 - `stopped`: the `stop` of the root run's last `stop_reached` other than `engine-updated`, or `None` when it has none.
   A run is continued only from a stop, so inside a continued run it names the stop the owner continued from.
 
@@ -67,14 +63,11 @@ Look (issue 2169). A stop reached from a command step whose stored result holds 
 whose last child stop carries one, records it as `stop_reached.look` (`stop_look`); a stop with none records no
 member, and a request-made stop never carries one.
 
-Repeated stop (ADR-delivery-041). The root run's `stop_reached` for a build entry (a stop of a `call` step that runs one
-of the `BUILD_PROCEDURES`) is marked `repeated` (`repeated_stop`, over the root ledger before the stop is appended)
-when its need is `owner-decision`, the two `stop_reached` events before it, leaving out `engine-updated` ones, are at
-the same stop of the same step, and every finding it names and every finding the second of them names is among the
-findings the first names (neither later entry names anything new; no finding at all names nothing new). A repeated
-stop keeps its procedure stop name and need, carries `repeated` (`engine_ledger.REPEAT_ENTRIES`) in its event and
-result line and ends its detail with `repeated_sentence`. `refuse_repeated` then refuses a continue of the run
-without `--answer`, before anything is written: the owner's answer is the way out of the card."""
+Repeated stop (ADR-delivery-041). The root run's `stop_reached` for a build entry (a `call` step that runs one of the
+`BUILD_PROCEDURES`) is marked `repeated` (`repeated_stop`) when its need is `owner-decision`, the two `stop_reached`
+events before it (not `engine-updated` ones) are at the same stop of the same step, and none of the findings it or the
+second names is new. It keeps its stop name and need, carries `repeated` (`engine_ledger.REPEAT_ENTRIES`) in its event
+and result line and ends its detail with `repeated_sentence`; `refuse_repeated` refuses a continue without `--answer`."""
 
 from __future__ import annotations
 
@@ -127,13 +120,7 @@ def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:
 
 
 def _documents(run_dir: Path) -> list[dict]:
-    """The documents of every `prove-answer` result in the family of `run_dir`'s root, stamped with their test's text.
-
-    One per test, the latest answer's winning and keeping the position of the test's first document; an entry whose
-    `test` or `behaviour` is not a non-blank string is dropped. Its `text` is the one the test's row carried in the
-    latest `prove` result stored before that answer in the same run, left out when there is none. A document with no
-    `text` cannot be told from an edited test later, so it is kept only when `run_dir` itself stored its answer (the
-    proof right after it) and an answer of another run that documents a test without one drops that test's document."""
+    """The documents of the family of `run_dir`'s root (module docstring); one without a `text` outlives only `run_dir`."""
     root = _root_run(run_dir)
     ledger = engine_ledger.replay(root / "events.jsonl")
     family = [root] + [engine_ledger.runs_root() / event["child"] for event in ledger if event["event"] == "call"]
@@ -141,21 +128,18 @@ def _documents(run_dir: Path) -> list[dict]:
     for directory in family:
         proof: Path | None = None
         for event in engine_ledger.replay(directory / "events.jsonl"):
-            if event["event"] != "result_stored":
-                continue
-            if event["step"] == PROVE_STEP:
+            step = event["step"] if event["event"] == "result_stored" else None
+            if step == PROVE_STEP:
                 proof = directory / event["result"]
-            elif event["step"] == ANSWER_STEP:
+            elif step == ANSWER_STEP:
                 held = engine_runs.load(directory / event["result"]).get("documents")
                 rows = _proof_texts(proof)
                 for one in held if isinstance(held, list) else []:
                     if not (isinstance(one, dict) and all(isinstance(one.get(key), str) and one[key].strip()
                                                           for key in ("test", "behaviour"))):
                         continue
-                    if one["test"] in rows:
-                        documents[one["test"]] = {**one, "text": rows[one["test"]]}
-                    elif directory.name == run_dir.name:
-                        documents[one["test"]] = dict(one)
+                    if one["test"] in rows or directory.name == run_dir.name:
+                        documents[one["test"]] = {**one, **({"text": rows[one["test"]]} if one["test"] in rows else {})}
                     else:
                         documents.pop(one["test"], None)
     return list(documents.values())
@@ -296,15 +280,10 @@ def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
 
 
 def repeated_stop(ledger: Sequence[Mapping], stop: str, need: str, named: Sequence[Mapping], step: str) -> bool:
-    """Whether the stop `stop` of the call step `step` about to be recorded on the root run whose ledger is `ledger` is
-    a repeated one (see the module docstring): `step` runs a build procedure (`BUILD_PROCEDURES`; the caller checks),
-    `need` is `owner-decision`, the last two `stop_reached` events that are not `engine-updated` are at `stop` of
-    `step`, and every finding of `named` and of the second of them occurs in the `named` of the first, so neither
-    later entry named anything new."""
-    if need != "owner-decision":
-        return False
+    """Whether the stop `stop` of the build call step `step` (the caller checks) about to be recorded on the root run with
+    ledger `ledger` is a repeated one: the module docstring's rule, with `named` the findings it names."""
     stops = [e for e in ledger if e["event"] == "stop_reached" and e["stop"] != ENGINE_UPDATED][-2:]
-    if len(stops) < 2 or any(e["stop"] != stop or e["step"] != step for e in stops):
+    if need != "owner-decision" or len(stops) < 2 or any(e["stop"] != stop or e["step"] != step for e in stops):
         return False
     known = {one["finding"] for one in stops[0].get("named", [])}
     return all(one["finding"] in known for one in [*stops[1].get("named", []), *named])
@@ -317,14 +296,10 @@ def repeated_sentence(stop: str) -> str:
 
 
 def refuse_repeated(open_runs: Sequence[Path], replaced: Path | None, answer: str | None) -> None:
-    """Raise `Refused` when a continue without `answer` would continue the open run that this call does not replace
-    and whose last decisive event is a repeated `stop_reached`. With an answer it never raises."""
-    if answer is not None or replaced is not None or not open_runs:
-        return
-    run_dir = open_runs[0]
-    last = engine_ledger.last_decisive(engine_ledger.replay(run_dir / "events.jsonl"))
-    if last is not None and last["event"] == "stop_reached" and "repeated" in last:
-        raise engine_runs.Refused(f"{run_dir.name} stopped at {last['stop']} three build entries in a row naming "
+    """Raise `Refused` when a continue without `answer` would continue the open run, not replaced, that stopped repeated."""
+    last = engine_ledger.last_decisive(engine_ledger.replay(open_runs[0] / "events.jsonl")) if open_runs else None
+    if answer is None and replaced is None and last is not None and "repeated" in last:  # only a stop_reached carries it
+        raise engine_runs.Refused(f"{open_runs[0].name} stopped at {last['stop']} three build entries in a row naming "
                                   "nothing new: continue it only with the owner's answer (--answer)")
 
 
