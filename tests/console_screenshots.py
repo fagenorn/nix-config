@@ -771,11 +771,7 @@ STYLE_LISTS = {
 _GUEST_PAGES = ("guest-page", "guest-steer")
 _EVERY_STATE = tuple(state for state in STATES if state not in _GUEST_PAGES)
 _BOTH = (1440, 480)
-_NEEDS = ".needs, .needs *, .btn-primary, .btn-primary *"
-# Orange is right on the owner-wait stretch and its legend swatch and nowhere else in a lane: the lead's ruling under #1795, written in
-# docs/areas/console/CONTEXT.md ("orange in a lane only on its waiting-on-you stretches", #2310). Exactly these two elements; their
-# descendants (a label inside the stretch) and every other lane class stay reported.
-_NEEDS_OR_OWNER_WAIT = f"{_NEEDS}, span.lane-stretch.lane-owner, i.lane-swatch.lane-owner"
+_NEEDS = ".needs, .needs *, .btn-primary, .btn-primary *, span.lane-stretch.lane-owner, i.lane-swatch.lane-owner"  # + the owner-wait stretch and swatch (#2310)
 _RED_ON = "{ color: rgb(1, 2, 3) !important }"
 
 
@@ -787,11 +783,11 @@ def _colour(name, state, selector, token, probe="", host="body", widths=(1440,),
 
 
 STYLE_CHECKS: tuple[StyleCheck, ...] = (
-    StyleCheck("peach-only-needs", _EVERY_STATE, _BOTH, "body", "color", "none_peach", _NEEDS_OR_OWNER_WAIT,
+    StyleCheck("peach-only-needs", _EVERY_STATE, _BOTH, "body", "color", "none_peach", _NEEDS,
                ".top-in { border-top: 2px solid rgb(245, 169, 127) !important }"),
     # A colour painted by a gradient's stops is as prohibited as one painted flat (#1313).
     StyleCheck("peach-only-needs-gradient", _EVERY_STATE, _BOTH, "body", "background-image",
-               "none_peach", _NEEDS_OR_OWNER_WAIT,
+               "none_peach", _NEEDS,
                ".top-in { background-image: linear-gradient(rgb(245, 169, 127), rgb(36, 39, 58)) !important }"),
     StyleCheck("runs-not-red", ("live-several", "waiting-its-turn"), (1440,),
                ".run, .runs, .moved, .quiet", "color", "not", PALETTE["--red"],
