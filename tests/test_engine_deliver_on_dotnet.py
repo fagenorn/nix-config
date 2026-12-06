@@ -23,7 +23,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.claims import forge_claim
 from agent_tools.delivery import engine, engine_commands, engine_core, engine_ledger, engine_shell
 from agent_tools.delivery.engine_commands import command_text
 from agent_tools.delivery.engine_guard import Hook, judge, payload
@@ -39,6 +38,14 @@ TIER = "integration"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STANDIN = REPO_ROOT / "tests/fixtures/engine-deliver/standin.py"
 SHIPPED = REPO_ROOT / "python/agent_tools/delivery/procedures"
+
+
+def holder_pattern() -> str:
+    """The holder pattern the .NET forge-claim enforces, read from its recorded `usage/holder-without-a-slash` answer."""
+    corpus = json.loads((Path(__file__).resolve().parent / "fixtures/claims-parity/forge-claim.json")
+                        .read_text(encoding="utf-8"))["cases"]
+    recorded = next(case for case in corpus if case["name"] == "usage/holder-without-a-slash")
+    return re.search(r" is outside (.+)$", json.loads(recorded["result"]["stdout"])["detail"]).group(1)
 
 LIFECYCLE_SPELLINGS: dict[str, list[str]] = {
     "publish": ["git", "-C", ".", "push", "origin", "HEAD:refs/heads/issue-7-topic"],
@@ -1076,7 +1083,7 @@ class InputsTest(unittest.TestCase):
         self.assertEqual(os.path.realpath(inputs["repo_root"]), os.path.realpath(project.root))
         self.assertEqual(project.argvs("record"),
                          [[holder, "1512", "example/engine", inputs["repo_root"]]])
-        self.assertEqual(forge_claim.HOLDER(holder), holder)
+        self.assertRegex(holder, f"^{holder_pattern()}$")
 
     def test_a_child_run_reads_the_root_runs_holder(self):
         project = EngineProject(self)

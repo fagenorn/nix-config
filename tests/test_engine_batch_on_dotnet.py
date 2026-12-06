@@ -827,8 +827,8 @@ class OwnerActionPostTest(unittest.TestCase):
         argv = self.post(rows, {"AGENT_TOOLS_DOTNET": "/x/agent-tools"})  # the shipped row is "dotnet"
         self.assertEqual(argv[:2], ["/x/agent-tools", "forge-claim"])
         self.assertEqual(argv[2:-1], tail)
-        argv = self.post({**rows, "forge-claim": "claims.forge_claim"}, {})  # a Python row runs the module
-        head = sibling_argv("claims.forge_claim")
+        argv = self.post({**rows, "forge-claim": "delivery.diff_scope"}, {})  # a Python row runs its module
+        head = sibling_argv("delivery.diff_scope")
         self.assertEqual(argv[:len(head)], head)
         self.assertEqual(argv[len(head):-1], tail)
 
