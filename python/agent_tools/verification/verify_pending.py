@@ -57,7 +57,8 @@ incomplete listing. Stdout is one `json.dumps(line, sort_keys=True)` per prompt 
 is a `forge_error` or `runner_untrusted` (the `gh` account could not read its own markers), 2 when
 `--repo` is not `owner/name` or an argument is missing, otherwise 0. Only the host a prompt names
 runs the command, and only when the prompt's digest still matches it: the tick only permits a run,
-and the runner still consumes it on the named host. An issue with more comments than the listing
+and the runner still consumes it on the named host. One tick covers the check's reruns until the check
+or its command changes. An issue with more comments than the listing
 returned is read from the REST listing.
 """
 
