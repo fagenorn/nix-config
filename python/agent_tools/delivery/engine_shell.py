@@ -113,7 +113,7 @@ Before every command it runs, keep-alive included, the shell has the lifecycle g
 An outcome the step's `on` does not map is a `Fault` (a fired bound is graded first). A run ends with `run_done` or `stop_reached`, which names the restated findings of its transition (`engine_rounds.stop_names`).
 
 Once the run exists and before its first step, `engine_housekeeping.housekeep` prunes the history and sweeps expired run
-directories; a run that ends in done or a stop, or whose walk raises a `Fault` (`end` `fault`), then appends one history
+directories; a run that ends in done or a stop, or whose walk raises an error (the ledger records the stop `engine-fault`; `end` `fault`), then appends one history
 line (`engine_housekeeping.record_history`) before its lock is released, and so does each child run. Neither changes the call's code or result line.
 
 Single writer: under the issue's creation lock the shell takes `<run>/lock`, an exclusive `flock` held until its walk
@@ -142,56 +142,43 @@ entered is renamed or gone) does not stop the run while the source has its proce
 `procedure_reentered` (`engine_migrate`), the walk starts again at the step it names, and the continue goes on with that
 step, a mutating one checked first. A migration that is `Moved` (the source lacks the run's procedure, or no step of it
 survives, or the ledger reaches another pending action through it) ends a root run at the engine's own stop `procedure-moved` (need `owner-decision`, exit 3, a history line) at its
-last entered step, its copy untouched and every later continue trying again; a child's raises `EngineStop`; each ends
-the leftover process groups of its run family first (a stop request the holder accepted ends the root instead). The command
-outcomes and code are never pinned, they are the running process's. A walk that ends at `engine-updated` (an installed
-file changed since the process started, `engine_reloading`; a command step that does not mutate and ended while one
-changed records no result) is continued by `engine deliver`, which execs the active
-`engine` on PATH (`engine._reload`); with none on PATH the stop stands, and a call walks its child runs on. The
-reloaded engine that continues a run whose last stop is `engine-updated` appends `run_reloaded {from, to}` after the
-continue (`from` the `engine_reloading` event's fingerprint, `to` this process's), which clears the folded stop.
+last entered step, its copy untouched and every later continue trying again; a child's raises `EngineStop`; each ends the leftover process groups of its run family first
+(a stop request the holder accepted ends the root instead). The command outcomes and code are never pinned, they are the running process's. A walk that ends at `engine-updated`
+(an installed file changed since the process started, `engine_reloading`; a command step that does not mutate and ended while one changed records no result) is continued by
+`engine deliver`, which execs the active `engine` on PATH (`engine._reload`); with none on PATH the stop stands, and a call walks its child runs on. The reloaded engine that
+continues a run whose last stop is `engine-updated` appends `run_reloaded {from, to}` after the continue (`from` the `engine_reloading` event's fingerprint, `to` this process's),
+which clears the folded stop.
 
 A root run that ends at a stop of need `owner-decision` parks its claim (`engine_runs.park_claim`: `forge-claim park`, so a
 fresh run of the same host and sprint is handed it); a failed park is logged and never changes the stop. A `forge-claim acquire`
 step whose result reports a handover (`takeover.reason`) appends `claim_handover {claim, holder}` to the run walking it.
 The leftover rule, the start sweep and the process events a step leaves: see `engine_process_events`.
 
-A stop that declares `round` is continued by the engine itself, in the same walk: `engine_rounds` records the round and
-rewinds to the stop's `reenter` step, and the walk replays with the ledger inputs `answers` and `rounds` that it derives
-from the run's ledger (never written to `run.json`, never given to a child).
+A stop that declares `round` is continued by the engine itself, in the same walk (`engine_rounds`, which derives the ledger inputs `answers` and `rounds`).
 
 An `answer` (`engine deliver --answer`) continues a run stopped at a stop whose recorded `need` is `owner-decision` and rides on
 the `run_continued` it appends, so a kill leaves both or neither; `engine_rounds.refuse_answer` refuses, under the creation lock
-and before anything is written, a call with no open run, one at another stop (a `retry` or `nothing` one) and one that replaces
-the run. A continue that appends no `run_continued` is a `Fault`; one that stops at `procedure-moved` says the answer is unrecorded.
-A standing answer (`engine_rounds.standing_answer`) is appended (`answer_section`, unless the template holds `{{run.answers}}`)
-to the brief of every agent step the run or a child run launches until the root's next stop or done, and the step's first spawn
-records `answered: true` on its `process_started` (so does a command that lists `run.answers` in its `in`); a root run that
-ends with none read appends `answer_unread` once just before the stop or `run_done` (`record_unread`) and ends the result
-line's detail with a sentence naming the stop. A run whose unread answer has no reader on its route stops at
-`unread-answer` (`engine_rounds.route_reads`); a continue from a call whose one child stopped at `again` carries it (`engine_carry`).
+and before anything is written, a call with no open run, one at another stop (a `retry` or `nothing` one or one recorded
+`answerable: false`) and one that replaces the run. A continue that appends no `run_continued` is a `Fault`; one that stops at `procedure-moved` says the answer is unrecorded.
+The standing answer, `answered: true` and `answer_unread` are `engine_rounds`' (its module docstring); a run whose unread answer
+has no reader on its route stops at `unread-answer` (`engine_rounds.route_reads`); a continue from a call whose one child stopped at `again` carries it (`engine_carry`).
 
-A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets one
-`stop_reached` named `superseded` (need `nothing`) at its last entered step (`deliver` when it entered none) and one
-history line, and the same call then creates a new run from `--procedures` and runs it; the line printed is the new
-run's. A superseded run is never open, so it is never continued. A copy that differs only in content (its `SHA256SUMS`
-no longer matching) is continued, and a copy that does not parse as a JSON object is refused as before, with nothing
-written. The issue is read once per call, before the creation lock (a failed read is no reading), and a new root run's
-first event is the `issue_read` of it, written to its staged directory. An open run whose issue `engine_runs.moved` (in
-the same tracker) is superseded the same way, unless it entered its landing; the leftover rule ends every run of its
-family and its claim is released first (anything but `released` or `not_held` is a `Refused`, nothing written).
+A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets one `stop_reached` named `superseded` (need `nothing`) at its last
+entered step (`deliver` when it entered none) and one history line, and the same call then creates a new run from `--procedures` and runs it; the line printed is the new
+run's. A superseded run is never open, so it is never continued. A copy that differs only in content (its `SHA256SUMS` no longer matching) is continued, and a copy that does
+not parse as a JSON object is refused as before, with nothing written. The issue is read once per call, before the creation lock (a failed read is no reading), and a new
+root run's first event is the `issue_read` of it, written to its staged directory. An open run whose issue `engine_runs.moved` (in the same tracker) is superseded the same
+way, unless it entered its landing; the leftover rule ends every run of its family and its claim is released first (anything but `released` or `not_held` is a `Refused`,
+nothing written).
 
-A stop request (`engine stop`, `engine_stop`) is the file `<run>/stop-request` naming this lock's holder (`pid` and
-`started`). While a step's process runs (a command, an agent session or the keep-alive), the shell polls it; a request
-for this holder ends that process's group, appends `stop_reached` named `stopped-by-request` (need `retry`) for the
-pending step, then removes the file, and the call exits `EXIT_STOP` with the run left open. The cut visit records no
-result, grade or transition. The API-error retry pause is polled too: a request in it ends the visit at once, with no
-resume. A request is published (`request_stop`) under one lock with the engine's recording of every end of the run
-(`run_done` and each stop) and removal of the file, and the engine checks for a pending request under that lock, so a
-request that was accepted is honored and none outlives the run. A run left at `engine-updated` accepts one while a
-process holds its lock (a reloaded engine walking a call's kept child runs on, or the old engine between that stop and
-its lock release), and honors it the same way: the exec keeps the pid and the reloaded engine takes the lock under the
-`started` of the last holder when that is its own process (`_adopt_started`), so a request in that window still names it.
+A stop request (`engine stop`, `engine_stop`) is the file `<run>/stop-request` naming this lock's holder (`pid` and `started`). While a step's process runs (a command, an
+agent session or the keep-alive), the shell polls it; a request for this holder ends that process's group, appends `stop_reached` named `stopped-by-request` (need `retry`)
+for the pending step, then removes the file, and the call exits `EXIT_STOP` with the run left open. The cut visit records no result, grade or transition. The API-error retry
+pause is polled too: a request in it ends the visit at once, with no resume. A request is published (`request_stop`) under one lock with the engine's recording of every end
+of the run (`run_done` and each stop) and removal of the file, and the engine checks for a pending request under that lock, so a request that was accepted is honored and none
+outlives the run. A run left at `engine-updated` accepts one while a process holds its lock (a reloaded engine walking a call's kept child runs on, or the old engine between
+that stop and its lock release), and honors it the same way: the exec keeps the pid and the reloaded engine takes the lock under the `started` of the last holder when that is
+its own process (`_adopt_started`), so a request in that window still names it.
 
 Exit codes: `engine.py` lists them; `Fault` and `Refused` print nothing on stdout."""
 
@@ -223,9 +210,7 @@ from agent_tools.delivery import (
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
 from agent_tools.delivery.engine_ledger import (
-    creation_lock_path, lock_creation as _lock_creation, lock_holder, now as _now, release as _release,
-    take_run_lock as _take_run_lock,
-)
+    creation_lock_path, lock_creation as _lock_creation, lock_holder, now as _now, release as _release, take_run_lock as _take_run_lock)
 from agent_tools.delivery.engine_runs import Refused, load as _load
 from agent_tools.project_contract import agent_platform, resolve_project
 
@@ -282,7 +267,6 @@ def _record(run_dir: Path, kind: str, **members: object) -> None:
 
 def core_events(run_dir: Path, ledger: list[dict], computed: frozenset[str] = frozenset()) -> list[dict]:
     """The core's events for a run's ledger events; every other ledger event is skipped.
-
     An `outcome_graded` of a step in `computed` (a group, graded by the core) is skipped. A `procedure_reentered` is a
     `reentered` carrying the highest visit each step has in the events before it."""
     heads = {(e["step"], e["visit"]): e for e in ledger if e["event"] == "result_stored"}
@@ -319,9 +303,7 @@ def child_visits(run: str) -> dict[str, int]:
 
 
 def read_head(root: str) -> str | None:
-    """The full commit id `HEAD` names in `root`, or None when it cannot be read.
-
-    The repository is the one `root` is in: a variable that selects another is not passed on."""
+    """The full commit id `HEAD` names in `root`, or None when it cannot be read; a variable that selects another repository is not passed on."""
     environ = {key: value for key, value in os.environ.items() if key not in REPOSITORY_ENV}
     try:
         done = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd=root, env=environ,
@@ -558,7 +540,14 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         if continued:
             origin = _reload_origin(run_dir)
             parked = _parked_stop(run_dir)
-            _continue(run_dir, table, inputs, answer)
+            try:
+                _continue(run_dir, table, inputs, answer)
+            except (engine_session.EngineStop, engine_stop.Stopped):
+                raise
+            except Exception as error:  # a recovery grading that raises ends the run at the stop, as a walk's error does
+                if not engine_session.ending():
+                    engine_ledger.record_fault(run_dir, error)
+                raise Fault(str(error) or type(error).__name__) from error
             if origin is not None:
                 engine_ledger.append_event(run_dir, {"event": "run_reloaded", "at": _now(),
                                                      "from": origin, "to": dict(installed)})
@@ -654,9 +643,7 @@ def _end_leftover(run_dir: Path) -> None:
 
 def _continue(run_dir: Path, table: CommandTable, inputs: dict, answer: str | None = None) -> None:
     """Record where the run's next walk re-enters; a stored but ungraded visit is graded first.
-
-    An `answer` rides on the `run_continued` appended, so both are recorded or neither; a return with no
-    such append is a `Fault`, so an answer is never dropped silently."""
+    An `answer` rides on the `run_continued` appended, so both are recorded or neither; no append is a `Fault`."""
     before = len(engine_ledger.replay(run_dir / "events.jsonl")) if answer is not None else 0
     _continue_at(run_dir, table, inputs, answer)
     if answer is not None and not any(
@@ -694,8 +681,9 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     action = engine_core.replay(procedure, inputs, events).action
     if isinstance(action, engine_core.Done):
         return
-    if isinstance(action, engine_core.Stop) and (engine_ledger.last_decisive(ledger) or {}).get("event") != "stop_reached":
-        return  # the owner never saw this stop: the walk reports it before anything is re-entered
+    last = engine_ledger.last_decisive(ledger) or {}
+    if isinstance(action, engine_core.Stop) and (last.get("event") != "stop_reached" or last["stop"] in procedure_terms.WALKED_ON):
+        return  # the owner never saw this stop (an engine stop the walk recorded in its place is not it): the walk reports it
     point = engine_core.reentry(procedure, inputs, events, read_head(table.root))
 
     def same_read(stale: tuple[str, ...]) -> bool:
@@ -801,12 +789,19 @@ _WALK_ERRORS = (Fault, engine_ledger.LedgerError, engine_core.CoreError, Unknown
 
 def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Callable[[], datetime], recheck: bool = False,
                    renew_first: bool = False) -> tuple[int, dict]:
-    """`_walk` the run, then append its history line: done or a stop, or the fault (any error in `_WALK_ERRORS`)."""
+    """`_walk` the run, then append its history line: done or a stop, or the fault (any other error: the run ends at
+    the stop `engine-fault`, unless the engine is ending). A stop the parent records is re-raised untouched."""
     try:
         code, line = _walk(run_dir, table, scope, recheck, renew_first)
-    except _WALK_ERRORS:
-        engine_housekeeping.record_history(run_dir, clock, fault=True)
+    except (engine_session.EngineStop, engine_stop.Stopped):
         raise
+    except Exception as error:
+        engine_housekeeping.record_history(run_dir, clock, fault=True)
+        if not engine_session.ending():
+            engine_ledger.record_fault(run_dir, error)
+        if isinstance(error, _WALK_ERRORS):
+            raise
+        raise Fault(str(error) or type(error).__name__) from error
     if code in (EXIT_DONE, EXIT_STOP):
         engine_housekeeping.record_history(run_dir, clock)
     return code, line
@@ -854,14 +849,15 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
             step = walk.transitions[-1].step
             named = engine_rounds.stop_names(run_dir, ledger, walk.transitions[-1])
             look = engine_rounds.stop_look(run_dir, ledger, walk.transitions[-1])
+            answerable = procedure["stops"][action.name].get("answerable", True)
             repeated = (run.get(engine_ledger.PARENT_MEMBER) is None and steps.get(step, {}).get("kind") == "call"
                         and steps[step].get("procedure") in engine_rounds.BUILD_PROCEDURES
-                        and engine_rounds.repeated_stop(ledger, action.name, action.need, named, step))
+                        and engine_rounds.repeated_stop(ledger, action.name, action.need, named, step, answerable))
             return _stop(run_dir, step, action.name, action.need,
                          f"The {name} procedure stopped at step {step} with "
                          f"{action.name}, which needs {action.need}."
                          + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look,
-                         engine_carry.stop_head(run_dir, procedure, action.name, read_head), repeated)
+                         engine_carry.stop_head(run_dir, procedure, action.name, read_head), repeated, answerable)
         empty = isinstance(action, engine_core.RunCall) and action.items == ()  # launches no child: its items are known now
         if ((first or empty) and engine_rounds.unread_standing(run_dir) is not None and not engine_rounds.route_reads(
                 run_dir / "procedure", procedure, action.step, empty)):
@@ -931,11 +927,9 @@ def _refuse_when_ending(run_dir: Path, step: str) -> None:
 
 
 def _record_core_transitions(run_dir: Path, ledger: list[dict], walk: engine_core.Replay) -> None:
-    """Append the `transition_taken` of each walk transition the ledger lacks, in order.
-
-    Keyed by step and the core's visit number, which a rewind never reuses; a command visit
-    writes its own in `_visit`, so this holds the `decide` and exhausted-entry transitions.
-    A group's grade is `_record_grades`'s, with its transition, and is left out."""
+    """Append the `transition_taken` of each walk transition the ledger lacks, in order, keyed by step and the core's
+    visit number (a rewind never reuses it): the `decide` and exhausted-entry ones; a command visit writes its own in
+    `_visit` and a group's grade is `_record_grades`'s."""
     taken = {(event["step"], event["visit"]) for event in ledger if event["event"] == "transition_taken"}
     taken |= {(grade.step, grade.visit) for grade in walk.graded}
     for transition in walk.transitions:
@@ -963,7 +957,8 @@ def _dropped_sentence(run_dir: Path, stop_name: str) -> str:
 
 def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
                 requested: bool, named: list[dict] | None = None,
-                look: dict | None = None, head: str | None = None, repeated: bool = False) -> tuple[int, dict]:
+                look: dict | None = None, head: str | None = None, repeated: bool = False,
+                answerable: bool = True) -> tuple[int, dict]:
     """Record the stop, the caller holding the publication lock; `requested` says a request ended it.
 
     A request pending for this run is honored in place of `name`, so a request accepted late is
@@ -977,6 +972,7 @@ def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
         detail += engine_rounds.repeated_sentence(name)
     shown = {"look": look} if look is not None and not requested else {}
     again = {"repeated": engine_ledger.REPEAT_ENTRIES} if repeated else {}
+    again.update({} if answerable or requested else {"answerable": False})
     _record(run_dir, "stop_reached", step=step, stop=name, need=need,
             **({"named": named} if named and not requested else {}),
             **({"head": head} if head and not requested else {}), **shown, **again)
@@ -987,11 +983,12 @@ def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
 
 def _stop(run_dir: Path, step: str, name: str, need: str, detail: str,
           stop: Callable[[], bool], named: list[dict] | None = None,
-          look: dict | None = None, head: str | None = None, repeated: bool = False) -> tuple[int, dict]:
+          look: dict | None = None, head: str | None = None, repeated: bool = False,
+          answerable: bool = True) -> tuple[int, dict]:
     """The stop that ends the run; recording and the request's removal are one step under the
     publication lock, so no request is published between and a pending one wins."""
     with engine_stop.publication(run_dir):
-        return _record_stop(run_dir, step, name, need, detail, stop(), named, look, head, repeated)
+        return _record_stop(run_dir, step, name, need, detail, stop(), named, look, head, repeated, answerable)
 
 
 def _stopped(run_dir: Path, step: str) -> tuple[int, dict]:
@@ -1002,16 +999,17 @@ def _stopped(run_dir: Path, step: str) -> tuple[int, dict]:
 def request_stop(run_dir: Path) -> dict | None:
     """Publish a stop request for the holder of `run_dir`'s lock; its `{"pid", "started"}`, or None.
 
-    None when no process holds the lock or the run ended (`stop_reached` or `run_done`). The `engine-updated`
-    stop is no end while a process holds the lock: the holder is the old engine before its exec or the reloaded one."""
+    None when no process holds the lock or the run ended (`stop_reached` or `run_done`). A stop in `WALKED_ON` (`engine-updated`, `engine-fault`) is no end while a process holds the
+    lock: the old engine before its exec or the reloaded one; at `engine-fault` only a holder that `started` after the stop (a retry), never the faulting process exiting."""
     with engine_stop.publication(run_dir):
         holder = lock_holder(run_dir)
         if holder is None:
             return None
         events = engine_ledger.replay(run_dir / "events.jsonl")
         last = engine_ledger.last_decisive(events) or {}
-        if last.get("event") == "run_done" or (
-                last.get("event") == "stop_reached" and last["stop"] != procedure_terms.ENGINE_UPDATED):
+        if last.get("event") == "run_done" or (last.get("event") == "stop_reached" and (
+                last["stop"] not in procedure_terms.WALKED_ON  # an `engine-fault` the holder began before is its own exit
+                or (last["stop"] == procedure_terms.ENGINE_FAULT and holder["started"] <= last["at"]))):
             return None
         engine_stop.write_request(run_dir, holder)
         return holder
@@ -1032,9 +1030,7 @@ def _keep_alive(run_dir: Path, table: CommandTable, procedure: dict, inputs: dic
 def _unpark(run_dir: Path, table: CommandTable, procedure: dict, inputs: dict,
             step: str, visit: int, stop: Callable[[], bool]) -> None:
     """Run the keep-alive once as a continued run starts, which removes the `stopped` mark its claim was parked with.
-
-    Its verdict is recorded and never stops the run: a run that stopped before it held a claim is `not_held` here,
-    and a claim another holder took is found by the renewal before the next step that mutates."""
+    Its verdict is recorded and never stops the run: the renewal before the next mutating step finds a claim lost."""
     _keep_alive(run_dir, table, procedure, inputs, step, visit, stop, 1)
 
 
@@ -1053,9 +1049,10 @@ def _renew(run_dir: Path, table: CommandTable, procedure: dict, inputs: dict,
     else:
         text = " ".join(ran.stdout.decode("utf-8", "replace").split()
                         + ran.stderr.decode("utf-8", "replace").split()) or "no output"
-    need = procedure["stops"][procedure_terms.CLAIM_LOST]["need"]
-    return _stop(run_dir, step, procedure_terms.CLAIM_LOST, need,
-                 f"The claim was not renewed before step {step}, the keep-alive answered {verdict}: {text}.", stop)
+    lost = procedure["stops"][procedure_terms.CLAIM_LOST]
+    return _stop(run_dir, step, procedure_terms.CLAIM_LOST, lost["need"],
+                 f"The claim was not renewed before step {step}, the keep-alive answered {verdict}: {text}.", stop,
+                 answerable=lost.get("answerable", True))
 
 
 def _graded(run_dir: Path, step: dict, visit: int, outcome: str, *, bound: bool = False,
@@ -1154,12 +1151,16 @@ def _grade_command(run_dir: Path, step: dict, name: str, visit: int,
 
 def _member(run_dir: Path, table: CommandTable, step: dict,
             action: engine_core.RunCommand | engine_core.StartSession, scope: _Scope) -> None:
-    if isinstance(action, engine_core.StartSession):
-        if (stopped := _visit_session(run_dir, table.root, step, action, scope, member=True)) is not None:
-            line = stopped[1]
-            raise engine_session.EngineStop(line["end"], line["need"], line["detail"], step["id"])
-    else:
-        _visit(run_dir, table, step, action, scope.stop, member=True)
+    try:
+        if isinstance(action, engine_core.StartSession):
+            if (stopped := _visit_session(run_dir, table.root, step, action, scope, member=True)) is not None:
+                line = stopped[1]
+                raise engine_session.EngineStop(line["end"], line["need"], line["detail"], step["id"])
+        else:
+            _visit(run_dir, table, step, action, scope.stop, member=True)
+    except Exception as error:
+        error.fault_at = (run_dir, step["id"])  # `record_fault` names this member, not the sibling that entered last
+        raise
 
 
 def _group(run_dir: Path, table: CommandTable, steps: dict[str, dict],

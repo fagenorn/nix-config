@@ -20,15 +20,17 @@ Each poll folds again with `engine_ledger.fold(run, events, alive, read_holder(r
 fold of its own, so `engine status` and this view agree on the fold. `engine status` alone adds `strays`, which
 needs a reading of the process table that a console poll does not take. The rules the readings follow:
 
-- P1. The engine is the process in the run's `lock`, read with a plain open; it is not the fold's step process.
+- P1. The engine is the process in the run's `lock`, read with a plain open; it is not the fold's step process. It lives
+  only while a process holds that lock (`engine_ledger.lock_holder`, a non-blocking shared probe released at once, as `engine
+  status` makes): an unheld lock file naming a live pid, a reused one, is no engine. A reader given its own `alive` trusts it alone.
 - P2. A live engine ends any step past its bound, so a live engine is moving and no step bound is read.
 - P3. Waits are keyed by the ledger's `WAITS`; the `checks` and `lock` waits keep the sprint wording.
-- P4. The reading is the first that holds of: done, stopped, not running (no live engine), waiting, moving.
+- P4. The reading is the first that holds of: done, stopped, waiting, moving; a poll no longer produces `not running` (P16).
 - P5. Engine run states live in memory and are not logged (but for the ending of P10); a restart reads each ledger once from its start.
 - P6. The newest root run of each (project, issue) is shown once it entered a step; a done run or one stopped
   with need `nothing` leaves the page a day after its last event.
 - P7. A fan-out reads `building task n of m` from the newest `call` event since the last step entered.
-- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; it shows on its project's run line and is not counted in the heading (#2303, ADR-console-111), except that a stop of need
+- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>` (`a continue` for a stop whose `answerable` is false, issue 2331); it shows on its project's run line and is not counted in the heading (#2303, ADR-console-111), except that a stop of need
   `owner-decision` also raises one `stopped_run` card for a day (`card_entries.stop_cards`).
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
@@ -64,6 +66,10 @@ needs a reading of the process table that a console poll does not take. The rule
   `RunState`s, ordered by project, issue and run id (#1796); their family events and own events are on `events` and `roots` by run id.
   They are the time of the host's earlier weeks; no line, entry, count or ended-run log reads them.
 
+- P16. A poll reads a run through `engine_ledger.read_state`, as `engine status` does: a run with no final event and no live
+  engine reads stopped at `no-record`, need `retry`; an `engine-fault` stop reads as stopped unless a live engine that took
+  the lock after it (its `started` later than the stop) walks on.
+
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
 
@@ -91,6 +97,8 @@ WAIT_TEXT = {"usage-limit": "waiting out a usage limit",
              "lock": sprints.NOW_LOCK_TEXT, "checks": sprints.NOW_CI_TEXT}
 NEED_TEXT = {"owner-decision": "your decision", "owner-look": "your check of the pictures", "retry": "a retry",
              "nothing": "nothing"}
+# What a stop the procedure declares not answerable needs, whatever its need (issue 2331).
+CONTINUE_TEXT = "a continue"
 # The built-in stops whose name holds a word the owner is not written to in; the others read as their name.
 STOP_TEXT = {"verify": "testing the change", "verify-unrelated": "a test that fails for another reason",
              "verify-fix": "fixing a failed test", "verify-fix-review": "reviewing the fix of a failed test",
@@ -99,7 +107,8 @@ STOP_TEXT = {"verify": "testing the change", "verify-unrelated": "a test that fa
              "standard-not-on-engine": "a task it cannot run",
              "restack-verify": "merging its blocker's changes before testing",
              "slice-conflict": "work that overlaps other work or main",
-             "split-slice": "a part of the work too big for one session, to be split"}
+             "split-slice": "a part of the work too big for one session, to be split",
+             "engine-fault": "a crash", "no-record": "an end it left no record of"}
 NOT_RUNNING_TEXT = "its steps are not running"
 ENDED_SHOWN_MS = 24 * 60 * 60 * 1000
 EVENTS_NAME = "events.jsonl"
@@ -148,7 +157,8 @@ def _line_reading(state: RunState) -> str:
     if kind == "done":
         return "done"
     if kind == "stopped":
-        return f"stopped at {stop_words(state)}, needs {NEED_TEXT[state.stop['need']]}"  # type: ignore[index]
+        need = CONTINUE_TEXT if state.stop.get("answerable") is False else NEED_TEXT[state.stop["need"]]  # type: ignore[union-attr,index]
+        return f"stopped at {stop_words(state)}, needs {need}"
     if kind == "not_running":
         return f"{stage_text(state)}, {NOT_RUNNING_TEXT}"
     if kind == "waiting":
@@ -355,9 +365,10 @@ def _one_per_head(found: Iterable[DeliveryRerun]) -> list[DeliveryRerun]:
 
 
 class EngineRuns:
-    def __init__(self, root: Path, alive: Callable[[int, str], bool] = engine_ledger.process_alive,
+    def __init__(self, root: Path, alive: Callable[[int, str], bool] | None = None,
                  opener: Callable[[Path], BinaryIO] = _open_binary):
-        self._root, self._alive, self._opener = Path(root), alive, opener
+        self._root, self._alive, self._opener = Path(root), alive or engine_ledger.process_alive, opener
+        self._probe = alive is None  # the lock is probed as `engine status` does; a given `alive` is the whole reading
         self._documents: dict[str, dict] = {}
         self._tails: dict[str, _Tail] = {}
         self._states: dict[str, RunState] = {}
@@ -466,8 +477,9 @@ class EngineRuns:
         except (LedgerError, OSError) as error:
             unreadable.append((name, _reason(error) if isinstance(error, OSError) else str(error)))
             return
-        self._states[name] = engine_ledger.fold(self._documents[name], events, self._alive,
-                                                engine_ledger.read_holder(run_dir))
+        self._states[name] = engine_ledger.read_state(engine_ledger.fold(
+            self._documents[name], events, self._alive, engine_ledger.read_holder(run_dir)), events,
+            not self._probe or engine_ledger.lock_holder(run_dir) is not None)
 
     def _child_events(self, name: str, unreadable: list[tuple[str, str]]) -> tuple[dict, ...]:
         """A child run's events; none for a child it cannot read."""

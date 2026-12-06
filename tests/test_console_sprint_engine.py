@@ -106,6 +106,21 @@ class SprintEngineMovementTest(unittest.TestCase):
     def test_a_stopped_run_moves_its_sprint_no_more(self):
         self.assertEqual(shown(engine_runs=[engine_state("stopped.jsonl", LIVE)])["state"], "quiet")
 
+    def test_a_faulted_or_crashed_run_holds_its_sprint_for_the_manager_like_any_stop(self):
+        reading = ("state", "ball", "ball_text", "now_text", "turn", "turn_text", "waiting", "messages", "held_since")
+        reference = shown(engine_runs=[engine_state("stopped.jsonl", LIVE)], now=R + 120 * MIN)
+        self.assertIsNone(reference["held_since"])
+        for fixture in ("faulted.jsonl", "crashed.jsonl"):
+            with self.subTest(fixture=fixture):
+                got = shown(engine_runs=[engine_state(fixture, DEAD)], now=R + 120 * MIN)
+                # the sprint row and its assignee read exactly as for the existing stop (issue 2328, O2: no second display)
+                self.assertEqual({key: got[key] for key in reading}, {key: reference[key] for key in reading})
+                # the manager sees the stop on the run line asking for a retry and raises no inbox card (#2303)
+                derived = view.derive_view(states=[state("p00", 1)], sprints={A: BASE}, sessions=[idle_session],
+                                           now_ms=R + 120 * MIN, engine_runs=[engine_state(fixture, DEAD)])
+                self.assertEqual([run["need"] for run in derived["entries"][0]["engine_runs"]], ["retry"])
+                self.assertEqual(derived["statement"]["inbox_items"], 0)
+
     def test_an_engine_run_of_another_issue_or_project_moves_nothing(self):
         for label, state in (("issue", engine_state("sprint-moving.jsonl", LIVE, issue=99)),
                              ("project", engine_state("sprint-moving.jsonl", LIVE, project="other"))):

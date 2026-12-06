@@ -388,6 +388,10 @@ def _superseded_stop(toy: dict) -> None:
     toy["stops"]["superseded"] = {"need": "retry", "reenter": "draft"}
 
 
+def _engine_fault_stop(toy: dict) -> None:
+    toy["stops"]["engine-fault"] = {"need": "retry", "reenter": "draft"}
+
+
 def _unread_answer_stop(toy: dict) -> None:
     toy["stops"]["unread-answer"] = toy["stops"].pop("needs-owner")
     for item in toy["steps"]:
@@ -488,6 +492,12 @@ CASES = [
          [("toy", None, "unknown_target")]),
     Case("stop_pinned_with_a_non_bool",
          editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned="yes")),
+         [("toy", None, "invalid_field")]),
+    Case("stop_answerable_true",
+         editing("toy", lambda toy: toy["stops"]["needs-owner"].update(answerable=True)),
+         [("toy", None, "invalid_field")]),
+    Case("stop_answerable_on_a_retry_stop",
+         editing("toy", lambda toy: toy["stops"]["step-failed"].update(answerable=False)),
          [("toy", None, "invalid_field")]),
     Case("stop_again_not_a_list",
          editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again="draft")),
@@ -638,6 +648,8 @@ CASES = [
     Case("stop_named_superseded",editing("toy", _superseded_stop),
          [("toy", None, "invalid_field")]),
     Case("stop_named_unread_answer", editing("toy", _unread_answer_stop),
+         [("toy", None, "invalid_field")]),
+    Case("stop_named_engine_fault", editing("toy", _engine_fault_stop),
          [("toy", None, "invalid_field")]),
     Case("no_reply_to_a_reader_of_the_reply", editing("toy", _no_reply_to_review),
          [("toy", "children", "unproduced_input"), ("toy", "review-a", "unproduced_input"),
@@ -867,6 +879,12 @@ class ToyProcedureTest(unittest.TestCase):
     def test_a_pinned_stop_is_accepted(self):
         directory = broken_copy(
             editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned=True)))
+        code, out = check(str(directory))
+        self.assertEqual((code, out), (0, SHIPPED_OK))
+
+    def test_a_not_answerable_stop_is_accepted(self):
+        directory = broken_copy(
+            editing("toy", lambda toy: toy["stops"]["needs-owner"].update(answerable=False)))
         code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
@@ -1308,7 +1326,7 @@ class UsageTest(unittest.TestCase):
 
 PLAN_TASK = {"n": 1, "title": "t", "file": "task-1.md", "decided_in": "d", "extends": "none", "expensive_reason": ""}
 SHIPPED_INPUTS = {"holder": "h/41-20261122T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r", "root_dir": "/runs/r",
-                 "documents": [], "stopped": None, **ROUND_INPUTS}
+                 "documents": [], "stopped": None, "answered": None, **ROUND_INPUTS}
 
 CLEAN ={"findings": [], "acceptance": [{"id": "x", "met": True, "evidence": "e"}]}
 UNNAMED = {"findings": [{"severity": "critical", "file": "", "failing_input": "", "summary": "s", "kind": "other"}]}
@@ -1340,10 +1358,10 @@ SHIPPED_MEMBERS = {
     "lite-independent": ({"findings": []},),
     "full-independent": ({"findings": []},),
     **{f"{route}-rereview": ({}, {"findings": []}, UNNAMED, *ROUND_REPLIES) for route in ("lite", "escalated", "full")},
-    "round": ({"head": "h", "clean": True, "problems": [], "start_head": "s", "guards": [], "digest": "d",
+    "round": ({"head": "h", "clean": True, "problems": [], "start_head": "s", "guards": [], "digest": "d", "named": [],
                "results": [{"id": "lint", "status": "pass"},
                            {"id": "test", "status": "fail", "named": ["a.json"]}]},
-              {"head": "h", "clean": False, "problems": [], "start_head": "s", "guards": [], "digest": "d",
+              {"head": "h", "clean": False, "problems": [], "start_head": "s", "guards": [], "digest": "d", "named": [],
                "results": [{"id": "lint", "status": "pass"},
                            {"id": "test", "status": "fail", "named": ["a.json"]}]}),
     "ws-check": ({"start_head": "s", "commit": "c", "whitespace_only": True, "changed_paths": ["a.json"],
@@ -1382,7 +1400,7 @@ UNREACHABLE_EXHAUSTED = {
         ("settled", ("lite", "escalated", "full"))) for route in routes),
     "verify": tuple((name, "exhausted") for name in (
         "early", "narrowed", "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
-        "narrowing-again", "rerun", "retested")),
+        "narrowing-again", "rerun", "retested")) + (("spent-gate", "answer"), ("spent-gate", "exhausted")),  # `SHIPPED_INPUTS` holds no answer
 }
 
 
