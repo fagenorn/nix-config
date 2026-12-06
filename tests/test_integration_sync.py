@@ -1,0 +1,101 @@
+"""`issue-setup integration-sync` (issue 2301): a continued verification takes the integration branch in, over a real git
+project with a local bare origin."""
+
+from __future__ import annotations
+
+import unittest
+
+from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.integration_sync_world import SyncWorld
+
+TIER = "integration"  # the command runs in process over a real git project with a local bare origin
+
+setUpModule = install_platform_manifest_in_environ
+
+
+class IntegrationSyncTest(unittest.TestCase):
+    def setUp(self):
+        self.w = SyncWorld(self)
+
+    def porcelain(self) -> str:
+        return self.w.worktree_git("status", "--porcelain").stdout.strip()
+
+    def merge_head(self) -> bool:
+        return self.w.worktree_git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0
+
+    def test_a_branch_behind_the_integration_branch_is_merged_up_to_it_and_counts_the_gap(self):
+        w = self.w
+        tip = w.advance_main("main.txt", "main", commits=2)
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["behind"]), (0, "merged", 2), answer)
+        self.assertEqual(w.worktree_git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode, 0)
+        self.assertEqual(answer["head"], w.head())
+        self.assertEqual(w.worktree_git("log", "-1", "--format=%s").stdout.strip(),
+                         "Merge origin/main into issue-7-the-change")
+        self.assertEqual(self.porcelain(), "")
+
+    def test_a_conflicting_merge_is_aborted_and_names_the_gap_and_the_files(self):
+        w = self.w
+        before = w.commit("shared.txt", "own\n", "own change")
+        w.advance_main("shared.txt", "main", commits=1)
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["behind"], answer["files"]), (0, "behind", 1, ["shared.txt"]), answer)
+        self.assertEqual(w.head(), before)
+        self.assertEqual(self.porcelain(), "")
+        self.assertFalse(self.merge_head())
+        self.assertEqual(answer["named"], [{"finding": "the branch is 1 commit behind origin/main",
+                                            "restates": "merging origin/main conflicts in shared.txt"}])
+        self.assertTrue(answer["detail"].startswith("the branch is 1 commit behind origin/main; "), answer["detail"])
+
+    def test_a_merge_in_progress_is_left_as_it_is_and_reads_behind(self):
+        w = self.w
+        w.commit("shared.txt", "own\n", "own change")
+        w.advance_main("shared.txt", "main", commits=1)
+        w.worktree_git("fetch", "origin")
+        w.worktree_git("merge", "--no-ff", "origin/main", check=False)
+        (w.worktree / "shared.txt").write_text("half resolved\n", encoding="utf-8")
+        self.assertTrue(self.merge_head())
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["behind"]), (0, "behind", 1), answer)
+        self.assertEqual(answer["files"], [])
+        self.assertTrue(self.merge_head())
+        self.assertEqual((w.worktree / "shared.txt").read_text(encoding="utf-8"), "half resolved\n")
+        self.assertIn("merge is already in progress", answer["named"][0]["restates"])
+
+    def test_a_branch_that_holds_the_integration_tip_answers_current_and_commits_nothing(self):
+        w = self.w
+        before = w.head()
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["behind"]), (0, "current", 0), answer)
+        self.assertEqual(w.head(), before)
+
+    def test_a_stacked_run_answers_stacked_and_merges_nothing(self):
+        w = self.w
+        holder = w.stacked()
+        w.advance_main("main.txt", "main")
+        before = w.head()
+
+        code, answer = w.sync(holder)
+
+        self.assertEqual((code, answer["verdict"], answer["blocker"]), (0, "stacked", 41), answer)
+        self.assertEqual(w.head(), before)
+
+    def test_a_failed_fetch_is_an_error(self):
+        w = self.w
+        w.git("remote", "set-url", "origin", f"{w.world.home}/no-such-origin")
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"]), (1, "error"), answer)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -201,6 +201,13 @@
         "dropped",
         "error"
       ],
+      "integration-sync": [
+        "stacked",
+        "current",
+        "merged",
+        "behind",
+        "error"
+      ],
       "stack-sync": [
         "free",
         "current",
