@@ -21,7 +21,7 @@ TIER = "fast"  # the shipped procedure is replayed in this process; no repositor
 STEPS = StepCoverage(PROCEDURES, ("direct",), only=("lite-fix", "lite-fixed"))
 
 ANSWER = {"stop": "direct-fix", "text": "T", "named": []}
-UNFIXED = fixed(commit="", start_head=SHA)
+BLOCKED = fixed(commit="", start_head=SHA, status="blocked")
 
 
 def tearDownModule() -> None:
@@ -31,7 +31,7 @@ def tearDownModule() -> None:
 class DirectFixReentryTest(DirectWalk):
     def test_a_continue_from_direct_fix_resolves_again_to_the_lite_fix_that_stopped(self):
         findings = dict(LITE_CLEAN, verdict="findings", findings=[FINDING])
-        parts = (self.built(), self.lite_group(findings), reported("lite-fix", "done", UNFIXED))
+        parts = (self.built(), self.lite_group(findings), self.marked("lite"), reported("lite-fix", "blocked", BLOCKED))
         replay = self.direct(*parts)
         self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "implemented"))
         events = [event for part in parts for event in part]
@@ -52,7 +52,7 @@ class DirectFixReentryTest(DirectWalk):
         escalating = dict(LITE_CLEAN, escalate=True)
         findings = dict(FULL_CLEAN, verdict="findings", findings=[FINDING])
         parts = (self.built(), self.lite_group(escalating), reported("escalated", "findings", findings),
-                 reported("escalated-fix", "done", UNFIXED))
+                 self.marked("escalated"), reported("escalated-fix", "blocked", BLOCKED))
         replay = self.direct(*parts)
         self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "implemented"))
         events = [event for part in parts for event in part]
