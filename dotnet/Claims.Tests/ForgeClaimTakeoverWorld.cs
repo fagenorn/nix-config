@@ -149,7 +149,7 @@ internal sealed class ScriptedLiveness : StubLiveness
     private readonly Dictionary<string, Verdict> sessions = [];
     private readonly Dictionary<long, Verdict> processes = [];
     private readonly Dictionary<string, IReadOnlyDictionary<string, string>> fields = [];
-    private readonly HashSet<string> held = [];
+    private readonly List<(string Worktree, string Session)> held = [];
     private (int Reads, Verdict To)? change;
 
     /// <summary>How many times the session was read.</summary>
@@ -164,7 +164,8 @@ internal sealed class ScriptedLiveness : StubLiveness
 
     public void ProcessOf(string holder, params KeyValuePair<string, string>[] process) => fields[holder] = process.ToDictionary(pair => pair.Key, pair => pair.Value);
 
-    public void Hold(string worktree) => held.Add(worktree);
+    /// <summary>A running session of <paramref name="session"/> works in <paramref name="worktree"/>: it holds the worktree for every caller but itself.</summary>
+    public void Hold(string worktree, string session = "0c0c0c0c-another") => held.Add((worktree, session));
 
     public override Verdict SessionReading(string? session, string caller, long? pid, string? start)
     {
@@ -185,5 +186,5 @@ internal sealed class ScriptedLiveness : StubLiveness
     public override IReadOnlyDictionary<string, string> ProcessFields(string? holder) =>
         holder is not null && fields.TryGetValue(holder, out var named) ? named : base.ProcessFields(holder);
 
-    public override bool WorktreeHeld(string? worktree, string caller) => worktree is not null && held.Contains(worktree) || base.WorktreeHeld(worktree, caller);
+    public override bool WorktreeHeld(string? worktree, string caller) => worktree is not null && held.Any(entry => entry.Worktree == worktree && entry.Session != caller) || base.WorktreeHeld(worktree, caller);
 }
