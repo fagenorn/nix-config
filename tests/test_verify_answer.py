@@ -2,6 +2,8 @@
 
 Run: just agent-workflow-tests
 """
+import hashlib
+import json
 import unittest
 
 from agent_tools.claims import forge_markers as fm
@@ -418,6 +420,20 @@ class ReadingTest(unittest.TestCase):
             with self.subTest(single=m.fields["reason"]):
                 self.assertTrue(va.answered(m, [m]))
                 self.assertFalse(va.ambiguous(m))
+
+
+class HeldSettledTest(unittest.TestCase):
+    def triples(self, outcome):
+        """A trusted held block (comment 10) and a trusted `verify-closed` of its version with `outcome`."""
+        held = {"v": 1, "merge": "a" * 40, "checks": [{"ac": "AC1", "kind": "evidence", "host": "mbp"}]}
+        text = "Held for verification.\n\n```verify\n" + json.dumps(held) + "\n```\n"
+        key = f"10.{hashlib.sha256(json.dumps(held, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:16]}"
+        closed = fm.render("verify-closed", {"block": key, "outcome": outcome}, "Closed.")
+        return [(10, "OWNER", text), (11, "OWNER", closed)]
+
+    def test_an_accepted_close_settles_the_block(self):
+        self.assertTrue(va.held_settled(self.triples("accepted")))
+        self.assertFalse(va.held_settled(self.triples("other")))
 
 
 if __name__ == "__main__":

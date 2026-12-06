@@ -80,7 +80,12 @@ step: each carded check gets one `rerun` result naming the card (`owner=<card id
 `verify-due` is ended `rerun`, so the expiry window restarts; the check then runs again in the same pass, a failure
 right after it counts at once, and an ask or act prompt is posted afresh. The card ends `answered` only once every
 check it covers has its result, so a check whose lease was lost is finished by a later pass; with `Accept as it is`
-also ticked nothing is recorded (`pending owner_ambiguous`). A pass records that a host looked at the issue in a `verify-seen` report
+also ticked nothing is recorded (`pending owner_ambiguous`). `Accept as it is` is honoured the same way only with
+its reason: each carded check gets one `accepted` result naming the card, whose body quotes the owner's words, and a
+tick without words records nothing (`pending reason_missing`). Accept is an issue-level disposition: once no check is
+`fail` or `expired` and some check is `accepted`, the issue closes `completed` with `verify-closed` outcome `accepted`
+(`Accepted as it is: <acs>.`, then `Verified: <acs>.` and `Not checked: <acs>.` when there are such criteria), whatever
+the state of its other checks, which keep their actual results. A pass records that a host looked at the issue in a `verify-seen` report
 marker, which is what stale-check reads, and sweeps the prompts the freshly read held block no
 longer needs, keeping the `owner-action` label on the issue exactly while one `owner-action` marker
 stands. Every writing pass also keeps `owner-answered` in step with the live decision prompts
@@ -151,7 +156,7 @@ APPROVE_QUERY = (
     'nodes { number comments(last: 100) { totalCount '
     'nodes { fullDatabaseId authorAssociation body createdAt updatedAt } } } } } }'
 )
-FINAL = ("pass", "hit", "miss", "expired", "rejected")
+FINAL = ("pass", "hit", "miss", "expired", "rejected", "accepted")
 PENDING_OUTCOMES = ("timeout", "exit_unexpected", "interrupted", "interrupted_twice")
 # A run that never judged the check: its tool is missing, its login was refused (401), it hit a rate limit (429)
 # or its trigger has not fired (75). It is recorded as `could_not_run`, never a failure, and run again next pass.
@@ -430,13 +435,14 @@ class _Pass:
                   for c in comments if c.association in TRUSTED]
         self.trusted = [m for m in parsed if m is not None]
         closed = self.live(verify_issues.CLOSED, {"block": self.block_key})
-        if closed is not None and closed.fields.get("outcome") in ("verified", "expired"):
-            verified = closed.fields["outcome"] == "verified"
+        if closed is not None and closed.fields.get("outcome") in ("verified", "expired", "accepted"):
+            outcome = closed.fields["outcome"]
+            completed = outcome in ("verified", "accepted")
             if not self.report:
                 self.owner_sweep()
-                if not self.conclude(verified):
+                if not self.conclude(completed):
                     return
-            return self.line(None, None, "closed", "verified" if verified else "not_verified")
+            return self.line(None, None, "closed", outcome if completed else "not_verified")
         bindings = self.project.bindings
         self.ctx = verify_facts.Context(self.slug, self.project.root, bindings["vcs"]["default_branch"],
                                         bindings["tracker"], self.markers)
@@ -737,8 +743,9 @@ class _Pass:
         return outcome, result.exit, output, json.dumps(argv), {}
 
     def record(self, index: int, ac: str, state: str, code: int | None, facts: Mapping[str, str],
-               command: str, output: str, **extra: str) -> Marker:
-        """Post one result marker and note the check's new state; `extra` fields follow the host."""
+               command: str, output: str, *, words: str = "", **extra: str) -> Marker:
+        """Post one result marker and note the check's new state; `extra` fields follow the host. `words` is the
+        owner's reason of an accepted result: the body then quotes them instead of a command and its output."""
         fields = {"block": self.block_key, "check": str(index), "ac": ac, "state": state,
                   "host": self.host, **extra}
         if code is not None:
@@ -748,6 +755,8 @@ class _Pass:
             if isinstance(value, str) and re.fullmatch(forge_markers.VALUE, value):
                 fields[name] = value
         extra = f"Command: {command}\n\n{verify_card.fence(output)}" if command else ""
+        if words:
+            extra = verify_card.quoted(words)
         body = forge_markers.render(verify_issues.RESULT, fields, f"{ac} {state} on {self.host}.", extra)
         comment_id = forge_markers.post(self.slug, self.number, body)
         self.states[index] = state
@@ -1166,6 +1175,14 @@ class _Pass:
         rejected = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state == "rejected"))
         if rejected:
             outcome, sentence = "expired", f"Not verified: {', '.join(rejected)} rejected."
+        elif "accepted" in states:  # an issue-level disposition: the other checks keep their actual results
+            accepted = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state == "accepted"))
+            passed = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state in ("pass", "hit")))
+            unchecked = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state not in FINAL))
+            outcome = "accepted"
+            sentence = f"Accepted as it is: {', '.join(accepted)}." + (
+                f" Verified: {', '.join(passed)}." if passed else "") + (
+                f" Not checked: {', '.join(unchecked)}." if unchecked else "")
         elif all(state in ("pass", "hit", "miss") for state in states) and all(
                 index in self.followups for index, state in enumerate(states) if state == "miss"):
             verified = [ac for ac in dict.fromkeys(acs)
@@ -1179,8 +1196,8 @@ class _Pass:
         block = {"block": self.block_key}
         if not self.write(verify_issues.CLOSED, {**block, "outcome": outcome}, sentence, block).won:
             return
-        if self.conclude(outcome == "verified"):
-            self.line(None, None, "closed", "verified" if outcome == "verified" else "not_verified")
+        if self.conclude(outcome in ("verified", "accepted")):
+            self.line(None, None, "closed", outcome if outcome in ("verified", "accepted") else "not_verified")
 
     def fresh_held(self) -> tuple[str | None, set[str] | None]:
         """This issue's held block key and label names from a fresh listing, `(None, None)` when

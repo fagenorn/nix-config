@@ -41,10 +41,10 @@ None: the console reads the check a runner prompt names (its `block` and `check`
 
 `held_settled(comments)` (#1327) is whether the runner has already settled that block, over the same
 triples and the same block, so the console raises no review card for it. It is true when the winning live
-`verify-closed` marker of the block's version has an `outcome` in `CLOSED_OUTCOMES` (`verified`, `expired`:
+`verify-closed` marker of the block's version has an `outcome` in `CLOSED_OUTCOMES` (`verified`, `expired`, `accepted`:
 the selection the runner makes before it closes the issue), or when the block's `checks` is a non-empty list
 and every check has a live `verify-result` of the block's version whose `state` is in `SETTLED_STATES`
-(`pass`, `hit`). A result of another block version, an ended or untrusted one, a `fail`, one check of two
+(`pass`, `hit`, `accepted`). A result of another block version, an ended or untrusted one, a `fail`, one check of two
 passed, a block with `checks: []`, an unparsable block and no block settle nothing.
 
 A prompt that already carries exactly the answer asked for is left alone and the call returns without a write:
@@ -77,8 +77,8 @@ from agent_tools.verification.verify_block import FENCE
 from agent_tools.verification.verify_owner import ACT, APPROVE, ASK, DECISION, FAILURE, STALE
 
 TRUSTED: tuple[str, ...] = verify_issues.TRUSTED
-SETTLED_STATES = ("pass", "hit")
-CLOSED_OUTCOMES = ("verified", "expired")
+SETTLED_STATES = ("pass", "hit", "accepted")
+CLOSED_OUTCOMES = ("verified", "expired", "accepted")
 ANSWERS: dict[str, tuple[str, ...]] = {ASK: ("passed", "failed", "note"), DECISION: ("passed", "failed"),
                                        APPROVE: ("approve",), STALE: ("keep", "drop"), ACT: (),
                                        FAILURE: ("fix", "rerun", "accept")}

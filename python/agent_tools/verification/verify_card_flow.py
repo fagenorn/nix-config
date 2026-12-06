@@ -16,6 +16,11 @@ contest and deletes its own.
 The runner never edits a card: the console's one write is the only edit of a card's answer section, and an edit is a
 whole-body PATCH with no condition, so two writers of one comment would lose each other's update.
 
+`Accept as it is` is honoured only with its reason (`verify_card.reason_words`): each carded check gets one
+`accepted` result naming the card and quoting the words, under its lease, and a tick without words records nothing
+(`pending reason_missing`). The runner's `close` then closes the issue completed, whatever the state of its other
+checks (`verify_run`).
+
 A live unticked legacy `verify-decision` of a carded check is ended `carded` when the card is posted, so the inbox
 never shows both; a ticked one is still honoured by the pass's `answer`, and its check stays off the card that pass.
 """
@@ -60,10 +65,17 @@ def answer_card(run) -> None:
         if not covered or covered[0] >= len(checks):
             continue
         rerun = verify_card.ticked(card.body, verify_owner.RERUN)
-        if rerun and verify_card.ticked(card.body, verify_owner.ACCEPT_AS_IS):
+        accept = verify_card.ticked(card.body, verify_owner.ACCEPT_AS_IS)
+        if rerun and accept:
             run.line(covered[0], checks[covered[0]]["ac"], "pending", "owner_ambiguous")
         elif rerun:
             settle_card(run, card, "rerun")
+        elif accept:
+            words = verify_card.reason_words(card.body)
+            if words is None:
+                run.line(covered[0], checks[covered[0]]["ac"], "pending", "reason_missing")
+            else:
+                settle_card(run, card, "accepted", words)
 
 
 def settle_card(run, card: Marker, state: str, words: str = "") -> bool:
@@ -89,7 +101,7 @@ def settle_card(run, card: Marker, state: str, words: str = "") -> bool:
             if state == "rerun":  # the expiry window restarts: its due marker goes before the result lands
                 for due in forge_markers.contest(run.markers, verify_issues.DUE, match):
                     forge_markers.end(run.slug, run.number, due.comment_id, "rerun")
-            run.record(index, ac, state, None, {}, "", "", owner=str(card.comment_id))
+            run.record(index, ac, state, None, {}, "", "", words=words, owner=str(card.comment_id))
             recorded = True
         finally:
             forge_markers.delete(run.slug, lease)
