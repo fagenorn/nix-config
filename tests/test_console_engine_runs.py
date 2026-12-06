@@ -105,6 +105,32 @@ class ReadingTest(unittest.TestCase):
                 self.assertNotIn("quiet", lowered)
                 self.assertNotIn("stuck", lowered)
 
+    def _stopped_at_dirty(self, **members):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = make_run(tmp, RUN_ID, None)
+            (run_dir / "events.jsonl").write_bytes(step_line() + line(
+                at="2026-11-21T16:00:03Z", event="stop_reached", step="start", stop="dirty",
+                need="owner-decision", **members))
+            state = EngineRuns(Path(tmp), alive=LIVE).poll().states[0]
+            return engine_runs.engine_entry(state, None)
+
+    def test_a_stop_declared_not_answerable_reads_needs_a_continue(self):
+        entry = self._stopped_at_dirty(answerable=False)
+        self.assertEqual(entry["text"], "stopped at dirty, needs a continue")
+        self.assertEqual(entry["reading"], "stopped")
+
+    def test_a_stop_without_the_member_still_reads_needs_your_decision(self):
+        entry = self._stopped_at_dirty()
+        self.assertEqual(entry["text"], "stopped at dirty, needs your decision")
+        self.assertEqual(entry["reading"], "stopped")
+
+    def test_a_not_answerable_stop_keeps_the_unread_suffix(self):
+        state = bare_state(stage="setup", engine_alive=True, last_event=LAST_AT,
+                           stop={"name": "dirty", "need": "owner-decision", "answerable": False},
+                           answer_unread="verify-fix")
+        self.assertEqual(engine_runs.line_text(state),
+                         "stopped at dirty, needs a continue; your instruction was not read by any step")
+
     def test_the_entry_has_exactly_its_members(self):
         entry = engine_runs.engine_entry(poll_state("moving.jsonl", LIVE), None)
         self.assertEqual(entry, {
