@@ -1,5 +1,7 @@
 # Runs the full cut sweep: the stubbed delivery cut after every ledger event and result file, then continued.
 # Agent Workflow Tests runs the sampled chain on every change; this job is no required context.
+# After a red run on main, the report job files one issue, and an open marked one means it files
+# nothing. Its concurrency group runs reports one after another, and a dispatch on another branch never files.
 name: Cut Sweep
 
 on:
@@ -28,3 +30,25 @@ jobs:
         env:
           ENGINE_CUT_SWEEP_SLICE: ${{ matrix.slice }}/4
         run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just --command just engine-cut-sweep
+  report:
+    name: Report a red Cut Sweep
+    needs: cut-sweep
+    if: ${{ failure() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: cut-sweep-report
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Store the workflow token for gh
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf '%s\n' "$TOKEN" | gh auth login --with-token --insecure-storage
+      - name: File the red Cut Sweep issue
+        run: PYTHONPATH=python python3 -m agent_tools.delivery.cut_sweep_issue file --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME" --sha "$GITHUB_SHA" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
