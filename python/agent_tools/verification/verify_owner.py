@@ -213,6 +213,15 @@ def consumed(markers: Iterable[Marker], prompt_id: int) -> bool:
     return any(m.kind == verify_issues.RUN and m.fields.get("consumed") == str(prompt_id) for m in markers)
 
 
+def card_open(card: Marker, latest: Marker | None) -> bool:
+    """Whether `latest`, the newest result of a check `card` covers, is still one the card is about: a `fail` or an
+    `expired`, or a `rerun` recorded before the card was posted, which no host has run since."""
+    if latest is None:
+        return False
+    state = latest.fields.get("state")
+    return state in OPEN_STATES or (state == "rerun" and latest.comment_id < card.comment_id)
+
+
 def settle_reason(prompt: Marker, markers: Iterable[Marker], held_key: str | None,
                   final: Collection[str]) -> str | None:
     """Why the live `prompt` is settled, or None while it stands."""
@@ -227,8 +236,7 @@ def settle_reason(prompt: Marker, markers: Iterable[Marker], held_key: str | Non
                      and m.fields.get("check") == str(i) and m.fields.get("owner") == str(prompt.comment_id)
                      and forge_markers.is_live(m, markers) for m in markers) for i in checks]
         latest = [verify_issues.latest_result(markers, prompt.fields["block"], i) for i in checks]
-        if not checks or not all(was_named or (r is None or r.fields.get("state") not in OPEN_STATES)
-                                 for was_named, r in zip(named, latest)):
+        if not checks or not all(was_named or not card_open(prompt, r) for was_named, r in zip(named, latest)):
             return None
         return "answered" if any(named) else "resolved"
     if prompt.fields.get("reason") in (ASK, ACT) and rerun_after(markers, prompt):

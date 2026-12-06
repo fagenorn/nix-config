@@ -13,6 +13,10 @@ because its answer is honoured first. Of several live cards the one kept is the 
 (its smallest comment id), never the newest comment, since a losing poster deletes its own. A card is posted once per (`block`, `round`): a racing pass loses the
 contest and deletes its own.
 
+`Run it again` is honoured only while some host can run every check of the card (`rerunnable`): a card posted while
+its host was live may outlive it, and a live card whose ticked box no host can honour is replaced by a card without
+the box. A check whose recorded run again no host ran (its host retired since) is open again for a new card.
+
 The runner never edits a card: the console's one write is the only edit of a card's answer section, and an edit is a
 whole-body PATCH with no condition, so two writers of one comment would lose each other's update.
 
@@ -53,7 +57,7 @@ def accounted(markers: Sequence[Marker], block_key: str, card: Marker, index: in
                 and m.fields.get("check") == str(index) and m.fields.get("owner") == str(card.comment_id)
                 and forge_markers.is_live(m, markers) for m in markers)
     latest = verify_issues.latest_result(list(markers), block_key, index)
-    return named or latest is None or latest.fields.get("state") not in verify_card.OPEN_STATES
+    return named or not verify_owner.card_open(card, latest)
 
 
 def candidates(markers: Sequence[Marker], block_key: str) -> list[Marker]:
@@ -84,13 +88,27 @@ def answer_card(run) -> None:
         if rerun and accept:
             run.line(covered[0], checks[covered[0]]["ac"], "pending", "owner_ambiguous")
         elif rerun:
-            settle_card(run, card, "rerun")
+            if rerunnable(run, card):  # a card posted while its host was live may outlive it: nothing runs again then
+                settle_card(run, card, "rerun")
         elif accept:
             words = verify_card.reason_words(card.body)
             if words is None:
                 run.line(covered[0], checks[covered[0]]["ac"], "pending", "reason_missing")
             else:
                 settle_card(run, card, "accepted", words)
+
+
+def rerunnable(run, card: Marker) -> bool:
+    """Whether some host can run again every check of `card`: none that nobody takes."""
+    checks = run.block["checks"]
+    return all(run.bound(checks[i]) is not None for i in verify_owner.card_checks(card) if i < len(checks))
+
+
+def _open(run, index: int) -> bool:
+    """Whether the check `index` is one a card is about: its latest result is open, or a run again was recorded for
+    it and no host can take it to run it, which leaves it with no way out but a new card."""
+    state = run.states[index]
+    return state in verify_card.OPEN_STATES or (state == "rerun" and run.bound(run.block["checks"][index]) is None)
 
 
 def settle_card(run, card: Marker, state: str, words: str = "") -> bool:
@@ -233,7 +251,7 @@ def _end_decisions(run, markers: Sequence[Marker], indices: Sequence[int]) -> No
 def raise_card(run) -> None:
     """Post the failure card of the held issue when a check needs one; no report line."""
     checks = run.block["checks"]
-    if not any(state in verify_card.OPEN_STATES for state in run.states):
+    if not any(_open(run, i) for i in range(len(checks))):
         return
     markers = run.markers = verify_issues.visible(
         forge_markers.list_markers(run.slug, run.number, verify_issues.TRUSTED), run.block_id)
@@ -248,16 +266,20 @@ def raise_card(run) -> None:
             forge_markers.end(run.slug, run.number, stray.comment_id, "revised")
     if current is not None:  # a run that stopped between posting the card and ending the decisions it replaces
         _end_decisions(run, markers, verify_owner.card_checks(current))
-    opened = [i for i, state in enumerate(run.states)
-              if state in verify_card.OPEN_STATES
+    opened = [i for i in range(len(checks))
+              if _open(run, i)
               and verify_issues.latest_result(markers, key, i) is not None and not _decided(run, markers, i)]
-    needing = [i for i in opened if not any(
+    # a live card whose ticked run again no host can honour is a dead answer: its checks need a card without that box
+    dead = current is not None and not rerunnable(run, current) \
+        and verify_card.ticked(current.body, verify_owner.RERUN) \
+        and not verify_card.ticked(current.body, verify_owner.ACCEPT_AS_IS)
+    needing = [i for i in opened if (dead and covers(current, i)) or not any(
         covers(card, i) and card.comment_id > verify_issues.latest_result(markers, key, i).comment_id
         for card in cards)]
     if not needing:
         return
-    answered = current is not None and any(verify_card.ticked(current.body, label)
-                                           for label in (verify_owner.RERUN, verify_owner.ACCEPT_AS_IS))
+    answered = current is not None and not dead and any(
+        verify_card.ticked(current.body, label) for label in (verify_owner.RERUN, verify_owner.ACCEPT_AS_IS))
     if answered and not all(accounted(markers, key, current, i)
                             for i in verify_owner.card_checks(current) if i < len(checks)):
         return  # its answer is honoured first
@@ -286,7 +308,12 @@ def raise_card(run) -> None:
 
 def _part(run, markers: Sequence[Marker], index: int, check) -> verify_card.Part:
     """What the card says of the check `index`, from its latest result."""
-    latest = verify_issues.latest_result(markers, run.block_key, index)
+    open_results = [m for m in markers if m.kind == verify_issues.RESULT and m.fields.get("block") == run.block_key
+                    and m.fields.get("check") == str(index) and m.fields.get("state") in verify_card.OPEN_STATES
+                    and forge_markers.is_live(m, markers)]
+    # the newest failure or expiry, which a recorded run again that no host ran leaves as the evidence
+    latest = max(open_results, key=lambda m: m.comment_id, default=None) \
+        or verify_issues.latest_result(markers, run.block_key, index)
     command, output = verify_card.unfenced(latest.body)
     due = run.live(verify_issues.DUE, {"block": run.block_key, "check": str(index)})
     lines = due.body.split("\n") if due is not None else []

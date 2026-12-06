@@ -4,10 +4,10 @@ Runner passes over a held issue against ForgeWorld.
 Run: just agent-workflow-tests
 """
 from agent_tools.claims import forge_markers as fm
-from agent_tools.verification import verify_answer
+from agent_tools.verification import verify_answer, verify_card, verify_owner
 
-from .test_verify_pending import ISSUE, SLUG, bkey, check, line, marker, stored_comment
-from .test_verify_pending_failure_card import due_long_ago
+from .test_verify_pending import ISSUE, RETIRED, SLUG, bkey, check, line, marker, ok_check, result, stored_comment
+from .test_verify_pending_failure_card import SENTENCE_TAIL, due_long_ago
 from .test_verify_pending_owner import OwnerBase, ask_check, post_end
 
 TIER = "integration"  # its cases run PassBase passes against ForgeWorld and spawn real children
@@ -127,3 +127,42 @@ class RunAgainTest(OwnerBase):
         self.assertEqual(sorted(m.fields["check"] for m in reruns), ["0", "1"])
         self.assertEqual({m.fields["owner"] for m in reruns}, {str(card.comment_id)})
         self.assertIn(post_end(card.comment_id, "answered"), self.world.argvs("gh"))
+
+
+class RunAgainOnARetiredHostTest(OwnerBase):
+    """A card that offered Run it again while its host was live, answered or answerable after the host retired."""
+
+    def live_cards(self):
+        return [p for p in self.live_prompts() if p.fields["reason"] == "verify-failure"]
+
+    def assert_replaced(self, old_card_id):
+        card, = self.live_cards()
+        self.assertEqual(card.fields["round"], "2")
+        self.assertNotEqual(card.comment_id, old_card_id)
+        self.assertEqual(verify_card.box_labels(card.body), (verify_owner.FIX, verify_owner.ACCEPT_AS_IS))
+
+    def test_run_again_ticked_after_the_host_retired_is_not_recorded_and_the_card_is_replaced(self):
+        c = ok_check(host="old-box", effects="live")
+        self.hold(c, extra=[stored_comment(11, result(bkey(c), 0, "fail", host="old-box"))])
+        self.run_pass("mbp")
+        old, = self.live_cards()
+        self.assertIn(verify_owner.RERUN, verify_card.box_labels(old.body))
+        self.tick(old.comment_id, "Run it again")
+        self.assertEqual(self.run_pass("mbp", retired=RETIRED), [line(0, "AC1", "pending", "host_retired")])
+        self.assertEqual(self.results(), ["fail"])
+        self.assert_replaced(old.comment_id)
+
+    def test_a_rerun_recorded_before_the_host_retired_gets_a_new_card(self):
+        c = ok_check(host="old-box", effects="live")
+        key = bkey(c)
+        card = fm.render("owner-action", {"reason": "verify-failure", "block": key, "check": "0", "checks": "0",
+                                          "round": "1"}, "A check failed" + SENTENCE_TAIL,
+                         verify_card.boxes(ticked=(verify_owner.RERUN,)))
+        self.hold(c, extra=[stored_comment(11, result(key, 0, "fail", host="old-box")), stored_comment(12, card),
+                            stored_comment(13, result(key, 0, "rerun", host="mbp", owner="12"))])
+        self.assertEqual(self.run_pass("mbp", retired=RETIRED), [line(0, "AC1", "pending", "host_retired")])
+        self.assertEqual(self.results(), ["fail", "rerun"])
+        self.assert_replaced(12)
+        new, = self.live_cards()
+        self.run_pass("mbp", retired=RETIRED)
+        self.assertEqual([p.comment_id for p in self.live_cards()], [new.comment_id])

@@ -29,8 +29,9 @@ from typing import NamedTuple
 
 from agent_tools.claims import forge_markers
 from agent_tools.verification import verify_owner
-from agent_tools.verification.verify_owner import ACCEPT_AS_IS, FIX, OPEN_STATES, RERUN
+from agent_tools.verification.verify_owner import ACCEPT_AS_IS, FIX, RERUN
 
+OPEN_STATES = verify_owner.OPEN_STATES
 BOXES = (FIX, RERUN, ACCEPT_AS_IS)
 REASON_HEAD = "Reason given when accepting:"
 MAX_WORDS = 600
