@@ -29,7 +29,7 @@
      "in": ["run.holder", "preflight.worktree_path"],
      "on": {"passed": "done", "retest": "retest", "fix": "fix", "spent": "spent-gate", "review-spent": "verify-fix-review", "verify": "verify", "error": "verify", "refused": "verify", "out-of-bounds": "verify", "exhausted": "verify"}},
     {"id": "spent-gate", "stage": "verifying", "kind": "decide", "grader": "verify-answered", "holds": "run", "max_visits": 1,
-     "in": ["run.answered", "run.rounds"],
+     "in": ["run.answered", "run.rounds", "round.named"],
      "on": {"stop": "verify", "answer": "fix", "exhausted": "verify"}},
     {"id": "fix", "stage": "verifying", "kind": "agent", "role": "implementer", "prompt": "verify-fix.md", "reply": "verify-fix.reply.json", "outcome_from": "status", "holds": "run", "mutates": true, "max_visits": 2,
      "in": ["run.issue", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "round.problems", "round.guards"],

@@ -268,6 +268,17 @@ class GraderTest(unittest.TestCase):
         self.assertEqual(grade({"run.answered": "verify-fix", "run.rounds": []}), "answer")
         self.assertEqual(grade({"run.answered": "verify-fix", "run.rounds": [{"round": 1, "findings": []}]}), "stop")
 
+    def test_verify_answered_names_the_restated_findings_of_the_spent_round_only_when_it_stops(self):
+        names = GRADERS["verify-answered"].names
+        one = {"finding": "test: a", "restates": "round 1"}
+        spent = {"run.answered": None, "run.rounds": [], "round.named": [one, {"finding": "x"}, "y"]}
+        self.assertEqual(names(spent), (one,))
+        self.assertEqual(names({**spent, "run.answered": "verify"}), ())
+        for held in (None, "x", {"finding": "test: a", "restates": "round 1"}):
+            with self.subTest(held=held):
+                self.assertEqual(names({**spent, "round.named": held}), ())
+        self.assertEqual(names({"run.answered": None}), ())
+
     def test_the_narrowing_grader_reruns_all_when_the_round_cannot_bind(self):
         grader = GRADERS["verify-narrowing"]
         no_failure = [{"id": "lint", "status": "pass"}, {"id": "test", "status": "pass"}]

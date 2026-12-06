@@ -19,15 +19,14 @@ only its argument, and any value may be `None` (a group member that sent no repl
   `<re-review step>:<place>` with the first known ref it restates, its file and its summary.
 - `plan-settled`: a plan review's reply, as `direct-settled` grades it, except that a `findings` verdict with no finding at all is unusable.
 - The drop rule: a finding of kind `other` (a missing kind reads as `other`) naming at least one criterion of
-  `implement.acceptance` (its id in `restates` or `summary`, with no ASCII letter, digit or underscore beside it)
-  and only criteria whose kind is in `NON_CODE_KINDS` is dropped, whatever its severity. A finding of any other
-  kind (security included) is a defect in code and is kept. A finding whose `restates` names earlier findings
-  (`<step>:<n>`) is dropped only when every one of them is in the results and is itself dropped by that rule
-  (a settled step reads the earlier reviews' findings for this; a `round-<k>` ref resolves through `run.rounds`,
-  and `direct-round-settled` decides `restated` after the drops); otherwise it is kept. An id declared with two
-  kinds has no kind, so its findings are kept. The four review graders above (the tallies and `direct-settled`)
-  grade as if a dropped finding were absent, and their `drops` lists, for the steps whose `.verdict` they read,
-  each one as `<step>:<place>`.
+  `implement.acceptance` (its id in `restates` or `summary`, with no ASCII letter, digit or underscore beside it) and
+  only criteria whose kind is in `NON_CODE_KINDS` is dropped, whatever its severity. A finding of any other kind
+  (security included) is a defect in code and is kept. A finding whose `restates` names earlier findings (`<step>:<n>`)
+  is dropped only when every one of them is in the results and is itself dropped by that rule (a settled step reads the
+  earlier reviews' findings for this; a `round-<k>` ref resolves through `run.rounds`, and `direct-round-settled` decides
+  `restated` after the drops); otherwise it is kept. An id declared with two kinds has no kind, so its findings are
+  kept. The four review graders above (the tallies and `direct-settled`) grade as if a dropped finding were absent, and
+  their `drops` lists, for the steps whose `.verdict` they read, each one as `<step>:<place>`.
 - `verify-fixed`: a verify fix reply -> unrelated (a test and its evidence), not-done or done.
 - `verify-narrowing`: the fix review (read by the suffix `.findings`, so a second ask of the review is graded the
   same) and the round -> unusable (a finding that is not minor and names neither a file nor a failing input),
@@ -51,7 +50,7 @@ only its argument, and any value may be `None` (a group member that sent no repl
   this is what sends a proof that still passes to the `prove-answer` step, once the owner has been told, and not to the
   stop again. `names` lists, for `stop`, the restated findings of the proof (`prove.named`), so the stop `test-passes` names
   each test that still passes. Issue 2318: from `task` it also answers an `error` verdict or a standing answer to `task`.
-- `verify-answered` (issue 2331): `run.answered` and `run.rounds` -> answer when it is a verify stop and no round is visible, else stop.
+- `verify-answered` (issue 2331): `run.answered` and `run.rounds` -> answer when it is a verify stop and no round is visible, else stop. `names` lists, for `stop`, the restated findings of the spent round (`round.named`).
 - `prove-accepted` (issue 2318): `prove-fix`'s `accepted` -> accepted with `run.answered`, `notes` and `commit` equal to `start_head`, else refused.
 - `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and
   every slice carries a non-blank test and a non-blank assertion; else unproven.
@@ -526,11 +525,12 @@ def _prove_accepted(results: Mapping[str, object]) -> str:
     return "accepted" if held and not _blank(_suffixed(results, ".notes")) else "refused"
 
 
-def _prove_names(results: Mapping[str, object]) -> tuple[dict, ...]:
-    named = results.get("prove.named")
-    if _prove_gate(results) != "stop" or not isinstance(named, list):
-        return ()
-    return tuple(one for one in named if isinstance(one, dict) and set(one) == {"finding", "restates"})
+def _stop_names(grade: Callable[[Mapping[str, object]], str]) -> Callable[[Mapping[str, object]], tuple[dict, ...]]:
+    """`names` of a gate whose one `.named` input (`prove.named`, `round.named`) holds restated findings, named for `stop`."""
+    def names(results: Mapping[str, object]) -> tuple[dict, ...]:
+        named = next((v for k, v in results.items() if k.endswith(".named")), None)
+        return tuple(o for o in named if isinstance(o, dict) and set(o) == {"finding", "restates"}) if grade(results) == "stop" and isinstance(named, list) else ()
+    return names
 
 
 GRADERS: Mapping[str, Grader] = {
@@ -553,8 +553,8 @@ GRADERS: Mapping[str, Grader] = {
     "look-marked": Grader(("marked", "unmarked"), _look_marked),
     "look-answer": Grader(("changes", "fix", "wordless", "unanswered"), _look_answer),
     "look-reviewed": Grader(("clear", "findings"), _look_reviewed),
-    "prove-gate": Grader(("stop", "answer"), _prove_gate, names=_prove_names),
-    "verify-answered": Grader(("stop", "answer"), _verify_answered),
+    "prove-gate": Grader(("stop", "answer"), _prove_gate, names=_stop_names(_prove_gate)),
+    "verify-answered": Grader(("stop", "answer"), _verify_answered, names=_stop_names(_verify_answered)),
     "prove-accepted": Grader(("accepted", "refused"), _prove_accepted),
     "outline-mapped": Grader(("mapped", "unmapped"), _outline_mapped),
     "outline-proven": Grader(("proven", "unproven"), _outline_proven),

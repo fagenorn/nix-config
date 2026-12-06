@@ -3,8 +3,8 @@
 An owner's answer to a stop is read only by a step the continued run reaches. `inventory` walks, for each answerable stop,
 the route the run takes when it continues, by AC1's literal rule, and lists the readers that route reaches first and each
 exit: a hop whose target ends the run before a reader. A route with an exit, or with no reader, is unread. The walk reads
-the procedure files as JSON and imports nothing from the engine package, so a table edit and the rule it breaks meet here
-and not in a run. `ALLOWED` lists today's unread stops; it may only shrink.
+the procedure files as JSON and asks the registered graders alone what a gate that reads `run.answered` decides for
+the stop's own answer, so a table edit and the rule it breaks meet here and not in a run. `ALLOWED` lists today's unread stops; it may only shrink.
 """
 
 from __future__ import annotations
@@ -12,9 +12,11 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent_tools.delivery.engine_graders import GRADERS
 from tests.engine_procedure_copies import PROCEDURES
 
 TIER = "fast"
@@ -51,19 +53,30 @@ def _answerable(spec: dict) -> bool:
 
 
 def _reads(document: dict, step: dict) -> bool:
-    """An agent step, or a step (or a group member) listing `run.answers`, reads the answer."""
+    """An agent step, or a step (or a group member) listing `run.answers`, reads the answer. A call step never does: its
+    child's steps are walked, and a child that ignores the answer leaves it unread however the call lists its inputs."""
+    if step["kind"] == "call":
+        return False
     steps = {each["id"]: each for each in document["steps"]}
     members = [steps[member["step"]] for member in step.get("members", ())]
     return any(each["kind"] == "agent" or "run.answers" in each.get("in", ()) for each in [step, *members])
 
 
-def _route(documents: dict[str, dict], name: str, stop_name: str) -> Route:
+def _shipped_graders() -> dict[str, Callable[[dict], str]]:
+    """The grade function of each registered grader: what a run's decide step decides."""
+    return {name: grader.grade for name, grader in GRADERS.items()}
+
+
+def _route(documents: dict[str, dict], name: str, stop_name: str, graders: Mapping[str, Callable[[dict], str]]) -> Route:
     spec = documents[name]["stops"][stop_name]
     readers: set[tuple[str, str]] = set()
     exits: set[tuple[str, str, str, str]] = set()
     seen: set = set()
     start = (name, stop_name, "reenter")
-    pending = [((), name, step, start) for step in (spec.get("again") or [spec["reenter"]])]
+    # A continue re-enters the latest arrival of a step the stop declares `again`, else its `reenter` step: a run may
+    # have either, so both are walked.
+    first = [*spec.get("again", ()), spec["reenter"]]
+    pending = [((), name, step, start) for step in dict.fromkeys(first)]
     while pending:
         stack, current, target, hop = pending.pop()
         document = documents[current]
@@ -90,7 +103,9 @@ def _route(documents: dict[str, dict], name: str, stop_name: str) -> Route:
         if _reads(document, step):
             readers.add((current, target))
         elif step["kind"] == "decide" and "run.answered" in step.get("in", ()) and "answer" in step["on"]:
-            pending.append((stack, current, step["on"]["answer"], (current, target, "answer")))
+            # The gate takes the branch its grader gives for this stop's standing answer, which may be `stop`.
+            outcome = graders[step["grader"]]({"run.answered": stop_name, "run.stopped": stop_name, "run.rounds": []})
+            pending.append((stack, current, step["on"][outcome], (current, target, outcome)))
         elif step["kind"] == "call":
             child = step["procedure"]
             if child in {caller for caller, _ in stack} or child == current:
@@ -108,11 +123,13 @@ def _route(documents: dict[str, dict], name: str, stop_name: str) -> Route:
     return Route(frozenset(readers), frozenset(exits))
 
 
-def inventory(procedures_dir: Path) -> dict[tuple[str, str], Route]:
-    """One route per answerable stop `(procedure, stop)` of the procedure files in `procedures_dir`."""
+def inventory(procedures_dir: Path, graders: Mapping[str, Callable[[dict], str]] | None = None) -> dict[tuple[str, str], Route]:
+    """One route per answerable stop `(procedure, stop)` of the procedure files in `procedures_dir`; `graders` stands in
+    for the registered graders (a fixture's own)."""
     documents = _load(procedures_dir)
+    graders = _shipped_graders() if graders is None else graders
     return {
-        (name, stop_name): _route(documents, name, stop_name)
+        (name, stop_name): _route(documents, name, stop_name, graders)
         for name, document in documents.items()
         for stop_name, spec in document["stops"].items()
         if _answerable(spec)
@@ -152,7 +169,7 @@ class FixtureCase(unittest.TestCase):
 
 
 class RouteRuleTest(FixtureCase):
-    def test_a_fixture_stop_whose_route_ends_the_run_before_any_reader_is_listed_unread(self):
+    def test_a_fixture_stop_whose_route_reaches_an_answerable_stop_before_any_reader_is_listed_unread(self):
         tmp = self.tree({F: procedure(
             {"decide": {"need": "owner-decision", "reenter": "check"}},
             [command("check", {"passed": "done", "failed": "decide"})],
@@ -207,23 +224,61 @@ class RouteRuleTest(FixtureCase):
         self.assertEqual(route.exits, frozenset())
         self.assertEqual(route.readers, {(F, "fix")})
 
-    def test_an_answer_gate_follows_only_its_answer_outcome(self):
+    def test_an_answer_gate_follows_the_outcome_its_grader_gives_for_the_stops_answer(self):
         gate = {"id": "gate", "stage": "verifying", "kind": "decide", "grader": "g", "holds": "run",
                 "in": ["run.answered"], "on": {"stop": "decide", "answer": "fix"}}
+        steps = [command("check", {"failed": "gate"}), gate, agent("fix", {"done": "done"})]
+        files = {F: procedure({"decide": stop("check")}, steps)}
+        route = inventory(self.tree(files), {"g": lambda results: "answer"})[(F, "decide")]
+        self.assertEqual(route.readers, {(F, "fix")})
+        self.assertEqual(route.exits, frozenset())
+        route = inventory(self.tree(files), {"g": lambda results: "stop"})[(F, "decide")]
+        self.assertEqual(route.exits, {(F, "gate", "stop", "decide")})
+        self.assertEqual(route.readers, frozenset())
+
+    def test_a_new_stop_re_entering_the_verify_gate_is_read_by_the_shipped_grader_and_not_by_the_walk_alone(self):
+        gate = {"id": "gate", "stage": "verifying", "kind": "decide", "grader": "verify-answered", "holds": "run",
+                "in": ["run.answered", "run.rounds"], "on": {"stop": "verify-manual", "answer": "fix"}}
+        steps = [gate, agent("fix", {"done": "done"})]
+        for stop_name, unread in (("verify", False), ("verify-manual", True)):
+            with self.subTest(stop=stop_name):
+                route = self.route({F: procedure({stop_name: stop("gate")}, steps)}, F, stop_name)
+                self.assertIs(route.unread, unread)
+                self.assertEqual(bool(route.exits), unread)
+
+    def test_again_steps_start_the_route(self):
         route = self.single(
-            {"decide": stop("check")},
-            [command("check", {"failed": "gate"}), gate, agent("fix", {"done": "done"})],
+            {"decide": stop("check", again=["fix"])},
+            [command("check", {"failed": "fix", "passed": "fix"}), agent("fix", {"done": "done"})],
         )
         self.assertEqual(route.readers, {(F, "fix")})
         self.assertEqual(route.exits, frozenset())
 
-    def test_again_steps_start_the_route(self):
+    def test_a_stop_with_again_is_also_walked_from_its_reenter_step(self):
         route = self.single(
             {"decide": stop("check", again=["fix"])},
             [command("check", {"failed": "decide", "passed": "done"}), agent("fix", {"done": "done"})],
         )
         self.assertEqual(route.readers, {(F, "fix")})
-        self.assertEqual(route.exits, frozenset())
+        self.assertEqual(route.exits, {(F, "check", "failed", "decide"), (F, "check", "passed", "done")})
+        self.assertIs(route.unread, True)
+
+    def test_a_call_listing_run_answers_is_not_a_reader_and_its_child_is_walked(self):
+        def files(child_step: dict) -> dict:
+            return {
+                "parent": procedure(
+                    {"ps": stop("go")},
+                    [{"id": "go", "stage": "verifying", "kind": "call", "procedure": "child", "holds": "run",
+                      "in": ["run.answers"], "on": {"done": "done"}}],
+                ),
+                "child": procedure({}, [child_step]),
+            }
+
+        route = self.route(files(command("probe", {"passed": "done"})), "parent", "ps")
+        self.assertEqual(route.readers, frozenset())
+        self.assertEqual(route.exits, {("parent", "go", "done", "done")})
+        route = self.route(files(command("probe", {"passed": "done"}, **{"in": ["run.answers"]})), "parent", "ps")
+        self.assertEqual(route.readers, {("child", "probe")})
 
     def test_two_hops_to_one_stop_are_both_exits(self):
         route = self.single(
@@ -310,8 +365,12 @@ class RouteRuleTest(FixtureCase):
         self.assertEqual(route.exits, frozenset())
 
 
-# The stops whose route is unread today (138 of the 147 that take an answer). It may only shrink (a stop that gains a reader leaves it, a new
-# stop never joins it); one follow-up issue per route family clears it.
+# The stops whose route is unread today (140 of the 147 that take an answer: `direct-fix` of `direct` and of `outline-build`
+# is reached from a mark step before any fix has run, so a continue falls back to `implemented`). It may only shrink (a stop
+# that gains a reader leaves it, a new stop never joins it): `ALLOWED_CEILING` pins its size, so a stop added to it needs
+# the ceiling raised in the same edit, which a reviewer sees; one follow-up issue per route family clears it.
+ALLOWED_CEILING = 140
+
 ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("close-out", "close-out"),
         ("close-out", "code-unmet"),
@@ -379,6 +438,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("deliver", "verify-fix"),
         ("deliver", "verify-fix-review"),
         ("deliver", "verify-unrelated"),
+        ("direct", "direct-fix"),
         ("direct", "direct-review"),
         ("direct", "prove-unresolved"),
         ("land", "checks"),
@@ -438,6 +498,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("outline", "verify-fix"),
         ("outline", "verify-fix-review"),
         ("outline", "verify-unrelated"),
+        ("outline-build", "direct-fix"),
         ("outline-build", "direct-review"),
         ("outline-build", "prove-unresolved"),
         ("outline-build", "split-slice"),
@@ -469,12 +530,15 @@ class AnswerReadersTest(unittest.TestCase):
                 declared += spec.get("answerable") is False
         self.assertEqual(declared, 74)
 
-    def test_a_spent_round_at_a_verify_stop_goes_to_the_fix_through_the_answer_gate(self):
+    def test_an_answer_at_a_verify_stop_is_read_by_the_round(self):
+        steps = {each["id"]: each for each in _load(PROCEDURES)["verify"]["steps"]}
+        self.assertEqual(steps["round"]["on"]["spent"], "spent-gate")
+        self.assertEqual(steps["spent-gate"]["on"]["answer"], "fix")
         result = inventory(PROCEDURES)
         for stop_name in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review"):
             with self.subTest(stop=stop_name):
                 route = result[("verify", stop_name)]
-                self.assertEqual([each for each in route.exits if each[:3] == ("verify", "round", "spent")], [])
+                self.assertEqual([each for each in route.exits if each[1] == "spent-gate" or each[:3] == ("verify", "round", "spent")], [])
                 self.assertIn(("verify", "fix"), route.readers)
 
     def test_no_step_of_verify_but_an_agent_lists_run_answers(self):
@@ -493,6 +557,10 @@ class AnswerReadersTest(unittest.TestCase):
         routes = inventory(PROCEDURES)
         stale = sorted(key for key in ALLOWED if key not in routes or not routes[key].unread)
         self.assertEqual(stale, [], "remove each key that gained a reader or left the inventory from ALLOWED")
+
+    def test_the_allowlist_never_grows_past_its_ceiling(self):
+        self.assertLessEqual(len(ALLOWED), ALLOWED_CEILING)
+        self.assertEqual(len(ALLOWED), ALLOWED_CEILING, "lower ALLOWED_CEILING to len(ALLOWED) when a stop leaves ALLOWED")
 
     def test_the_inventory_lists_every_answerable_stop(self):
         expected = set()

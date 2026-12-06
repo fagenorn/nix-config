@@ -98,7 +98,7 @@ def round_of(verdict: str, *, head: str = START, results: list | None = None, pr
     """What `verify-rounds round-reviewed` answers, in the members the later steps of the procedure read."""
     return {"verdict": verdict, "head": head, "clean": clean, "start_head": start_head, "digest": "d",
             "results": FAIL_ROWS if results is None else results, "guards": [],
-            "problems": [] if problems is None else problems}
+            "problems": [] if problems is None else problems, "named": []}
 
 
 def replayed_case(steps: StepCoverage) -> type[unittest.TestCase]:
