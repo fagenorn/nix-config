@@ -11,10 +11,10 @@ public sealed class ProcessStartTests
     {
         var production = ProcessStarts.Production();
 
-        // The scan must have read the four production assemblies, or "none found" would prove nothing.
-        Assert.Equivalent(
-            new[] { "AgentTools.Claims.dll", "AgentTools.Console.dll", "AgentTools.System.dll", "agent-tools.dll" },
-            production.Select(Path.GetFileName));
+        // The scan must have read exactly the five production assemblies, or "none found" would prove nothing (a sixth is named too).
+        Assert.Equal(
+            ["AgentTools.Claims.dll", "AgentTools.Console.dll", "AgentTools.ProjectContract.dll", "AgentTools.System.dll", "agent-tools.dll"],
+            production.Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Equal(
             new[]
             {
