@@ -5,4 +5,6 @@
 # `ci-order` is a week of floor CI-job kills that each left no local agent process running.
 # verify-pending runs it from the repository root at the commit the block names, so `python` below is
 # that commit's agent_tools source. Exit 0 met, 1 not met, 75 not yet.
+# verify-period: fixed priority
+# verify-period: fixed ci-order
 PYTHONPATH=python exec python3 -m agent_tools.hosts.memory_floor_check "$@"
