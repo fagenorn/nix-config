@@ -2,9 +2,11 @@
 import itertools
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1007,29 +1009,41 @@ class LocalWatchProofTest(unittest.TestCase):
     def test_git_runs_through_gh_credentials_without_a_prompt_within_the_budget(self):
         M = self.origin.commit(self.S, write=F)
         ticks = itertools.count(1000.0, 0.5)
-        with mock.patch.object(adapter.subprocess, "run", wraps=subprocess.run) as run, \
+        seen = []
+
+        class Recording(subprocess.Popen):
+            def __init__(self, args, **kwargs):
+                self.recorded_env = kwargs.get("env")
+                super().__init__(args, **kwargs)
+
+            def communicate(self, input=None, timeout=None):
+                if timeout is not None:
+                    seen.append((self.args, self.recorded_env, timeout))
+                return super().communicate(input, timeout)
+
+        with mock.patch.object(adapter.subprocess, "Popen", Recording), \
                 mock.patch.object(adapter.time, "monotonic", side_effect=lambda: next(ticks)):
             entry = self.admin(M)
         self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
-        calls = [c for c in run.call_args_list if c.args[0][0] == "git"]
+        calls = [c for c in seen if c[0][0] == "git"]
         self.assertTrue(calls)
-        timeouts = [c.kwargs["timeout"] for c in calls]
-        for call in calls:
-            self.assertEqual(call.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
-            self.assertTrue(0 < call.kwargs["timeout"] <= adapter.COLLECTION_BUDGET_SECONDS)
+        timeouts = [timeout for _, _, timeout in calls]
+        for _, env, timeout in calls:
+            self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+            self.assertTrue(0 < timeout <= adapter.COLLECTION_BUDGET_SECONDS)
         self.assertEqual(timeouts, sorted(set(timeouts), reverse=True))
         self.assertGreaterEqual(timeouts[0] - timeouts[-1], 0.5 * (len(timeouts) - 1))
         store = str(self.store())
-        argvs = [c.args[0] for c in calls]
+        argvs = [argv for argv, _, _ in calls]
         self.assertIn(adapter.git_fetch_argv(store, self.S, M), argvs)
         self.assertIn(adapter.git_diff_argv(store, self.S, M), argvs)
         helper = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
         self.assertEqual(adapter.git_fetch_argv("/s", "b", "h"), [
-            "git", "-C", "/s", *helper, "fetch", "--quiet", "--no-tags", "--filter=blob:none",
-            "origin", "b:refs/railway/b", "h:refs/railway/h"])
+            "git", "--git-dir", "/s", *helper, "fetch", "--quiet", "--no-tags",
+            "--filter=blob:none", "origin", "b:refs/railway/b", "h:refs/railway/h"])
         self.assertEqual(adapter.git_diff_argv("/s", "b", "h"), [
-            "git", "-C", "/s", *helper, "diff", "--name-status", "-M", "-z", "--no-ext-diff",
-            "--ignore-submodules=none", "b", "h"])
+            "git", "--git-dir", "/s", *helper, "diff", "--name-status", "-M", "-z",
+            "--no-ext-diff", "--ignore-submodules=none", "b", "h"])
 
     def test_an_exported_git_dir_neither_redirects_the_store_nor_touches_that_repository(self):
         M = self.origin.commit(self.S, write=F)
@@ -1048,6 +1062,96 @@ class LocalWatchProofTest(unittest.TestCase):
             done = subprocess.run([REAL_GIT, "--git-dir", str(git_dir), "config", "--get",
                                    "remote.origin.url"], capture_output=True, text=True, env=env)
             self.assertEqual(done.stdout.strip(), url)
+
+    def wrap_git(self, before):
+        """Replace the world's `git` with a script that runs `before` (Python) and then the real git."""
+        wrapper = self.world.bin / "git"
+        wrapper.unlink()
+        wrapper.write_text(
+            f"#!{sys.executable}\nimport os, subprocess, sys, time\n{before}\n"
+            f"os.execv({REAL_GIT!r}, [{REAL_GIT!r}] + sys.argv[1:])\n", encoding="utf-8")
+        wrapper.chmod(0o755)
+
+    def test_an_inherited_graft_file_never_makes_unrelated_commits_related(self):
+        unrelated = self.origin.commit(write={"admin/app.py": "a", "admin/railway.toml": "t",
+                                              "src/keep.txt": "k"})
+        graft = self.world.root / "grafts"
+        graft.write_text(f"{unrelated} {self.S}\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"GIT_GRAFT_FILE": str(graft)}):
+            entry = self.admin(unrelated)
+        self.assertEqual(entry["watch_evidence"], "serving_not_ancestor")
+        self.assertIn(f"git:{SLUG}/{self.S}...{unrelated}", self.last["references"])
+        self.assertEqual(self.compares(), [])
+
+    def test_an_inherited_shallow_file_never_hides_the_released_commits_parent(self):
+        released = self.origin.commit(self.S, write=F)
+        shallow = self.world.root / "shallow"
+        shallow.write_text(f"{released}\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"GIT_SHALLOW_FILE": str(shallow)}):
+            entry = self.admin(released)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        self.assertIn(f"git:{SLUG}/{self.S}...{released}", self.last["references"])
+
+    def test_an_exported_git_config_neither_receives_the_cache_settings_nor_selects_them(self):
+        M = self.origin.commit(self.S, write=F)
+        other = self.world.root / "other-config"
+        other.write_text("[remote \"origin\"]\n\turl = https://example.invalid/keep.git\n",
+                         encoding="utf-8")
+        before = other.read_bytes()
+        with mock.patch.dict(os.environ, {"GIT_CONFIG": str(other)}):
+            entry = self.admin(M)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        self.assertIn(f"git:{SLUG}/{self.S}...{M}", self.last["references"])
+        self.assertEqual(other.read_bytes(), before)
+        done = subprocess.run([REAL_GIT, "--git-dir", str(self.store()), "config", "--get",
+                               "remote.origin.url"], capture_output=True, text=True,
+                              env={**git_isolation.git_env(), "GIT_CONFIG_GLOBAL": os.devnull})
+        self.assertEqual(done.stdout.strip(), "https://github.com/fagenorn/nix-config.git")
+
+    def test_a_host_that_refuses_bare_repository_discovery_still_reads_locally(self):
+        self.world.gitconfig.write_text("[safe]\n\tbareRepository = explicit\n", encoding="utf-8")
+        M = self.origin.commit(self.S, write=F)
+        entry = self.admin(M)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        self.assertIn(f"git:{SLUG}/{self.S}...{M}", self.last["references"])
+        self.assertEqual(self.compares(), [])
+
+    def test_a_timed_out_git_read_ends_the_descendants_it_started(self):
+        M = self.origin.commit(self.S, write=F)
+        pid_file = self.world.root / "descendant.pid"
+        self.wrap_git(
+            "if 'fetch' in sys.argv:\n"
+            "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            f"    open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+            "    time.sleep(120)\n")
+        self.world.compare(self.S, M, "docs/0.md")
+        with mock.patch.object(adapter, "COLLECTION_BUDGET_SECONDS", 6):
+            entry = self.admin(M)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        self.assertIn(f"github:{SLUG}/compare/{self.S}...{M}", self.last["references"])
+        pid = int(pid_file.read_text("utf-8"))
+        deadline = time.monotonic() + 5
+        alive = True
+        while alive and time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                alive = False
+        if alive:
+            os.kill(pid, signal.SIGKILL)
+        self.assertFalse(alive, "the descendant of a timed-out git read survived")
+
+    def test_a_name_status_stream_cut_short_is_not_a_complete_comparison(self):
+        M = self.origin.commit(self.S, write=F)
+        self.wrap_git(
+            "if 'diff' in sys.argv:\n"
+            "    sys.stdout.buffer.write(b'M\\0docs/readme')\n"
+            "    sys.exit(0)\n")
+        self.world.compare(self.S, M, "admin/app.py")
+        entry = self.admin(M)
+        self.assertEqual(entry["watch_evidence"], "watched_path_changed")
+        self.assertIn(f"github:{SLUG}/compare/{self.S}...{M}", self.last["references"])
+        self.assertFalse([r for r in self.last["references"] if r.startswith("git:")])
 
     def test_the_next_fetch_negotiates_from_what_the_store_already_holds(self):
         M1 = self.origin.commit(self.S, write={"docs/1.md": "1"})

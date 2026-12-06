@@ -56,7 +56,8 @@ beside `github-actions-health`. Its target is a `github_repository` (`kind`, `re
 `release_merge` exactly as it does there (issue 555 D6). Its closed config is `project`,
 `environment` and `services` (a non-empty `string_list`), all required. Its executables are
 `gh` and `railway`. It also runs `git` when the host has it, without the variables that select
-another repository; `git` is undeclared because a host without it falls back to GitHub's
+another repository or override its history or configuration, each in its own process group
+that a timeout ends whole, and addressing the cache by `--git-dir`; `git` is undeclared because a host without it falls back to GitHub's
 compare, and the descriptor, whose digest a compiled profile pins, stays unchanged.
 
 The `railway` it runs is the one on the release's PATH, which the project's dev shell provides:
@@ -102,6 +103,7 @@ import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import time
 from collections.abc import Mapping
@@ -127,6 +129,9 @@ LOCAL_READ_SHARE = 0.6
 # written out because this module imports nothing from `agent_tools.delivery`.
 GIT_SELECTION_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR")
+# The variables that rewrite what a repository's history or configuration reads as: a graft or
+# shallow file changes ancestry, and `GIT_CONFIG` redirects `git config` to another file.
+GIT_OVERRIDE_VARIABLES = ("GIT_CONFIG", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE")
 WHOLE_ROOT_PATTERNS = (None, ["**"])
 STATUS_ARGV = ["status", "--json"]
 SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -207,7 +212,7 @@ def git_fetch_argv(store: str, base: str, head: str) -> list[str]:
     Each commit lands in `refs/railway/<sha>`: a ref-less store has nothing to negotiate from,
     so every later fetch would download the whole history again.
     """
-    return ["git", "-C", store, *_git_credentials(), "fetch", "--quiet", "--no-tags",
+    return ["git", "--git-dir", store, *_git_credentials(), "fetch", "--quiet", "--no-tags",
             "--filter=blob:none", "origin", f"{base}:{GIT_KEEP_REFS}/{base}",
             f"{head}:{GIT_KEEP_REFS}/{head}"]
 
@@ -215,7 +220,7 @@ def git_fetch_argv(store: str, base: str, head: str) -> list[str]:
 def git_diff_argv(store: str, base: str, head: str) -> list[str]:
     """The changed paths from `base` to `head`: NUL-delimited, renames detected, submodule
     pointer changes never ignored; it carries the credential helper for the lazy blob fetch."""
-    return ["git", "-C", store, *_git_credentials(), "diff", "--name-status", "-M", "-z",
+    return ["git", "--git-dir", store, *_git_credentials(), "diff", "--name-status", "-M", "-z",
             "--no-ext-diff", "--ignore-submodules=none", base, head]
 
 
@@ -615,23 +620,45 @@ def _git(argv: list[str], deadline: float) -> "subprocess.CompletedProcess[bytes
     """Run a `git` child within what is left of `deadline`, or None when it cannot finish.
 
     The child's output is bytes, its stdin is closed and `GIT_TERMINAL_PROMPT=0` keeps it from
-    asking a terminal for a credential. The variables that select another repository are
-    dropped; every other variable is inherited.
+    asking a terminal for a credential. The variables that select another repository or
+    override its history or configuration are dropped; every other variable is inherited. The
+    child leads its own process group, and a timeout ends the whole group, so a transport or
+    credential helper the child started does not outlive the read.
     """
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return None
-    env = {key: value for key, value in os.environ.items() if key not in GIT_SELECTION_VARIABLES}
+    dropped = GIT_SELECTION_VARIABLES + GIT_OVERRIDE_VARIABLES
+    env = {key: value for key, value in os.environ.items() if key not in dropped}
     env["GIT_TERMINAL_PROMPT"] = "0"
     try:
-        return subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL,
-                              timeout=remaining, env=env)
-    except (subprocess.TimeoutExpired, OSError, ValueError):
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, env=env, start_new_session=True)
+    except (OSError, ValueError):
         return None
+    try:
+        stdout, stderr = process.communicate(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            process.kill()
+        process.wait()
+        return None
+    finally:
+        for pipe in (process.stdout, process.stderr):
+            if pipe is not None:
+                pipe.close()
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
 def _name_status(output: bytes) -> list[str] | None:
-    """The paths of `git diff --name-status -M -z` (both names of a rename or copy), or None."""
+    """The paths of `git diff --name-status -M -z` (both names of a rename or copy), or None.
+
+    Every record ends in a NUL, so a nonempty stream that does not is cut short and unread.
+    """
+    if output and not output.endswith(b"\0"):
+        return None
     fields = output.split(b"\0")
     if fields and fields[-1] == b"":
         fields.pop()
@@ -660,7 +687,7 @@ def _local_compare(repository: str, base: str, head: str,
     except (RuntimeError, KeyError):
         return None
     steps = [["git", "init", "--bare", "--quiet", store]]
-    steps += [["git", "-C", store, "config", key, value] for key, value in (
+    steps += [["git", "config", "--file", f"{store}/config", key, value] for key, value in (
         ("remote.origin.url", git_remote(repository)), ("remote.origin.promisor", "true"),
         ("remote.origin.partialclonefilter", "blob:none"))]
     steps.append(git_fetch_argv(store, base, head))
@@ -668,7 +695,7 @@ def _local_compare(repository: str, base: str, head: str,
         done = _git(argv, deadline)
         if done is None or done.returncode != 0:
             return None
-    done = _git(["git", "-C", store, "merge-base", "--is-ancestor", base, head], deadline)
+    done = _git(["git", "--git-dir", store, "merge-base", "--is-ancestor", base, head], deadline)
     if done is None or done.returncode not in (0, 1):
         return None
     if done.returncode == 1:
