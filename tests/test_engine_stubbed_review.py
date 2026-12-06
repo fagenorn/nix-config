@@ -10,7 +10,7 @@ level in `tests/test_engine_graders.py` and `tests/test_engine_direct_procedures
 The rule a finding cites is blanked by the shell when it stores a session's reply, so those two tests run the shell's
 own `engine_shell.deliver` in this process over a one-step procedure built on the shipped lite review schema, with the
 launcher stand-in answering the one session. No repository is built for the replayed tests; the whole stubbed
-deliveries of `tests/test_engine_stubbed_run.py` and `tests/test_engine_stubbed_review_fixes.py` keep the route the
+deliveries of `tests/test_engine_stubbed_run_on_dotnet.py` and `tests/test_engine_stubbed_review_fixes_on_dotnet.py` keep the route the
 engine's shell takes between the steps."""
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from tests.engine_route_walk import (FINDING, FULL_CLEAN, LITE_CLEAN, REREVIEW_C
                                      reported)
 from tests.engine_step_coverage import StepCoverage
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_engine_deliver import EngineProject
+from tests.test_engine_deliver_on_dotnet import EngineProject
 from tests.test_engine_session import agent_step, canned_result, copy_roles, install_stub, write_procedures
 
 TIER = "integration"  # two cases run the engine's shell over a one-step procedure on a built project

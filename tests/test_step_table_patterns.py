@@ -83,7 +83,7 @@ class EmptyPatternTest(unittest.TestCase):
         code, document, _ = self.selection()
         self.assertEqual(code, 0)
         self.assertLessEqual({DEAD_SOURCE, DEAD_MEMBER}, set(document["unmatched"]))  # a renamed file may add others
-        self.assertNotIn("tests/test_engine_land_lock.py", document["unmatched"])
+        self.assertNotIn("tests/test_engine_land_lock_on_dotnet.py", document["unmatched"])
         env = {**os.environ, "PYTHONPATH": str(self.root / "python"), "WORKFLOW_POLICY_SURFACE": "source"}
         result = subprocess.run(
             [sys.executable, "tests/test_touched_tests.py", STEP_CHECK],

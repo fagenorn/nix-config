@@ -4,7 +4,7 @@
 `replayed` in `tests/engine_look_support.py`: the core grades each decide step with the real `GRADERS` itself, so the
 mapped, proven and settled steps are executed, and the transitions it took name the steps reached. The module's
 coverage judges the revision steps (`JUDGED`) from those transitions; the whole stubbed delivery of
-`tests/test_engine_outline.py` keeps the one walk of the route.
+`tests/test_engine_outline_on_dotnet.py` keeps the one walk of the route.
 
 The command steps (`outline-read`, `outline-reread`, `outline-note`, `outline-revised-note`) run in this process through
 `issue_setup.main`, with the arguments the shipped step's own `in` list names, the forge answered by
@@ -47,7 +47,7 @@ from tests.engine_stubbed_scenario import full_findings
 from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import AT, NOW, LedgerMaker
 from tests.test_engine_check import load
-from tests.test_landing import SLUG
+from tests.test_landing_on_dotnet import SLUG
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 

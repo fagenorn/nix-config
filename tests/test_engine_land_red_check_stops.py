@@ -6,9 +6,9 @@ process.
 each test reads. The module's coverage judges the `land-attempt` steps (`JUDGED`) from those transitions. A step it
 names is walked here and run at step level where its verdict decides the branch: `landing red`, `landing fixed` and
 `landing free` run here through `landing.main` with the arguments the shipped step's own `in` list names, over a
-`LedgerMaker` ledger of the steps before them (`landing`'s other commands in `tests/test_landing.py`, the lock steps in
-`tests/test_land_attempt_lock_steps.py`). The route the engine's shell takes between the steps stays with the whole
-stubbed deliveries of `tests/test_engine_land_red_check.py` and `tests/test_engine_stubbed_landing.py`."""
+`LedgerMaker` ledger of the steps before them (`landing`'s other commands in `tests/test_landing_on_dotnet.py`, the lock steps in
+`tests/test_land_attempt_lock_steps_on_dotnet.py`). The route the engine's shell takes between the steps stays with the whole
+stubbed deliveries of `tests/test_engine_land_red_check_on_dotnet.py` and `tests/test_engine_stubbed_landing_on_dotnet.py`."""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 """Contract tests for the `main` reading of `landing` (issue 1999, ADR-delivery-033): is the integration branch red?
 
-Their world (`LandingWorld`) and helpers stay in `tests/test_landing.py`; the expected answers are the ones the
+Their world (`LandingWorld`) and helpers stay in `tests/test_landing_on_dotnet.py`; the expected answers are the ones the
 reading's own docstring states, over check runs the fake forge serves per commit of `origin/main`.
 """
 
@@ -15,7 +15,7 @@ from unittest import mock
 
 from agent_tools.delivery import closing, landing
 
-from .test_landing import SLUG, LandingWorld, commit_text, publish
+from .test_landing_on_dotnet import SLUG, LandingWorld, commit_text, publish
 
 TIER = "integration"  # every case builds a repository and a worktree
 

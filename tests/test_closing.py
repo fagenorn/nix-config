@@ -23,7 +23,7 @@ from agent_tools.verification import verify_block
 
 from .engine_fixture import AdoptedFixtures
 from .forge_world import ForgeWorld
-from .test_landing import BODY, ISSUE, SLUG, LandingWorld
+from .test_landing_on_dotnet import BODY, ISSUE, SLUG, LandingWorld
 
 TIER = "integration"
 

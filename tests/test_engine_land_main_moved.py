@@ -6,7 +6,7 @@ replayed in this process.
 each test reads. The module's coverage judges the steps of the re-sync (`JUDGED`) from those transitions. `landing
 move-budget` runs here through `landing.main` with the arguments the shipped step's own `in` list names, over a
 `LedgerMaker` ledger of the steps before it. The `merge-of` answers are the verdicts `MergeOfTest` in
-`tests/test_landing.py` proves (`moved` for a merge of the integration branch that it has since moved past, `clean` and
+`tests/test_landing_on_dotnet.py` proves (`moved` for a merge of the integration branch that it has since moved past, `clean` and
 `review` for a merge a fresh merge of its parents reproduces or not); here they stand in for an integration branch that
 advances during the resolve."""
 

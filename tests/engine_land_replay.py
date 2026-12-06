@@ -5,8 +5,8 @@ in this process over a `LedgerMaker` ledger and the fake forge, and the steps an
 `engine_core.replay` walks a shipped procedure over prepared `entered` and `outcome` events (`events_of` in
 `tests/engine_look_support.py`): the action the core takes next, with the transitions it took, is what a test reads. A
 command step the module replays is also run through `landing.main` with the arguments the shipped step's own `in` list
-names where its verdict decides the branch under test (`command`); the steps whose branches `tests/test_landing.py` and
-`tests/test_land_attempt_lock_steps.py` run at step level are replayed with the verdict those tests prove."""
+names where its verdict decides the branch under test (`command`); the steps whose branches `tests/test_landing_on_dotnet.py` and
+`tests/test_land_attempt_lock_steps_on_dotnet.py` run at step level are replayed with the verdict those tests prove."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import LedgerMaker
-from tests.test_landing import ISSUE, OTHER, SHA, SLUG, lock_main, register_lock
+from tests.test_landing_on_dotnet import ISSUE, OTHER, SHA, SLUG, lock_main, register_lock
 
 H1, H2, H3 = SHA, OTHER, "3" * 40  # the head the attempt publishes, the head a sync or a fix makes of it
 PR = 7

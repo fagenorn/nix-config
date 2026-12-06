@@ -7,7 +7,7 @@ is run through `landing.main` with the arguments of the shipped step's own `in` 
 steps walked so far and a stand-in forge that answers the Actions reads (the check runs, their jobs and the jobs' logs) and
 records every call. `ci-rerun` is run through `engine_commands.run` with the lifecycle id `run-rerun` supplied by name
 (`INJECTED`), so no `gh` process starts; the arguments the walk gave it are what the tests read. The other steps answer from
-a script of the verdicts `tests/test_landing.py` proves at step level. The module's coverage judges the three steps of the
+a script of the verdicts `tests/test_landing_on_dotnet.py` proves at step level. The module's coverage judges the three steps of the
 route (`JUDGED`)."""
 
 from __future__ import annotations

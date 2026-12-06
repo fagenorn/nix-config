@@ -44,10 +44,10 @@ EVAL_TREE_SCRIPT = "home/common/agent-skills/evals/tests/test-run-eval-tree.sh"
 # refreshed from: https://github.com/fagenorn/nix-config/actions/runs/45752397931
 # (job `Agent Workflow Tests`, head f4376726d). A refresh from a newer run replaces both.
 SLOW_ON_LAST_FULL_RUN: tuple[str, ...] = (
-    "tests/test_engine_stubbed_run.py",
-    "tests/test_engine_land_recovery.py",
+    "tests/test_engine_stubbed_run_on_dotnet.py",
+    "tests/test_engine_land_recovery_on_dotnet.py",
     "tests/test_engine_verify_rounds.py",
-    "tests/test_landing.py",
+    "tests/test_landing_on_dotnet.py",
     "tests/test_engine_check.py",
     "tests/test_closing.py",
     "home/common/agent-skills/tests/test_conformance.py",
@@ -55,9 +55,9 @@ SLOW_ON_LAST_FULL_RUN: tuple[str, ...] = (
     "tests/test_verified_tree.py",
     "tests/test_verify_pending_owner.py",
     "tests/test_console_sprint_command.py",
-    "tests/test_release_driver.py",
-    "tests/test_release_lock.py",
-    "tests/test_release_sync.py",
+    "tests/test_release_driver_on_dotnet.py",
+    "tests/test_release_lock_on_dotnet.py",
+    "tests/test_release_sync_on_dotnet.py",
     "tests/test_engine_stubbed_world.py",
     "tests/test_guard_policy.py",
     "tests/test_console_capacity_check.py",

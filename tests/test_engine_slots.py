@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 
 from agent_tools.delivery import engine_shell, engine_slots
-from tests.test_engine_deliver import EngineProject, step
+from tests.test_engine_deliver_on_dotnet import EngineProject, step
 from tests.test_engine_session import agent_step, copy_roles, one_step, write_procedures
 
 TIER = "integration"  # every case runs `engine deliver` against a stand-in

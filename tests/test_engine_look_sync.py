@@ -20,10 +20,10 @@ for at each visit: `engine_shell._visit` runs here for each gate visit the repla
 counted. The owner-fix prompt is rendered by `engine_session.render_prompt` from the `StartSession` the replay hands.
 
 Commands whose branch has a step-level test elsewhere are not run again: `probe`, `merge-of` and `fixed` in
-`tests/test_landing.py`, the look-answer grader in `tests/test_engine_graders.py`, the answer read in
+`tests/test_landing_on_dotnet.py`, the look-answer grader in `tests/test_engine_graders.py`, the answer read in
 `tests/test_look_approval.py`, the claim renewal in `tests/test_forge_claim.py`. The route the engine's shell takes
 between the steps (result storage, launch counting) stays with the whole stubbed deliveries of
-`tests/test_engine_look.py` and `tests/test_engine_look_moves.py`."""
+`tests/test_engine_look_on_dotnet.py` and `tests/test_engine_look_moves.py`."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import LedgerMaker
-from tests.test_landing import CHECKS_VIEW, ISSUE, SLUG, lock_main
+from tests.test_landing_on_dotnet import CHECKS_VIEW, ISSUE, SLUG, lock_main
 from tests.test_look_approval import BODY, comment
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs

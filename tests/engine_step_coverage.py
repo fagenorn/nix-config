@@ -48,25 +48,25 @@ PROCEDURE_NAMES = ("setup", "deliver", "direct", "verify", "land", "close-out")
 UNREACHABLE = ("toy", "toy-child")
 ENTRIES = ("deliver", "default", "outline")
 COVERAGE_MODULES = (
-    "tests.test_engine_stubbed_run", "tests.test_engine_stubbed_planned", "tests.test_engine_stubbed_planned_stops",
-    "tests.test_engine_stubbed_review", "tests.test_engine_stubbed_review_fixes",
-    "tests.test_engine_stubbed_review_stops", "tests.test_engine_stubbed_review_early", "tests.test_engine_verify",
+    "tests.test_engine_stubbed_run_on_dotnet", "tests.test_engine_stubbed_planned_on_dotnet", "tests.test_engine_stubbed_planned_stops",
+    "tests.test_engine_stubbed_review", "tests.test_engine_stubbed_review_fixes_on_dotnet",
+    "tests.test_engine_stubbed_review_stops", "tests.test_engine_stubbed_review_early_on_dotnet", "tests.test_engine_verify",
     "tests.test_engine_verify_selection", "tests.test_engine_verify_continue", "tests.test_engine_verify_checks_continue",
-    "tests.test_engine_stubbed_landing", "tests.test_engine_stubbed_landing_stops",
-    "tests.test_engine_stubbed_close_out", "tests.test_engine_stubbed_close_out_checks",
-    "tests.test_engine_stubbed_close_out_continue", "tests.test_engine_close_out_main_red", "tests.test_engine_land_recovery", "tests.test_engine_land_sweep",
-    "tests.test_engine_land_conflict", "tests.test_engine_land_conflict_review", "tests.test_engine_land_red_check",
-    "tests.test_engine_land_red_check_stops", "tests.test_engine_land_unrelated_rerun", "tests.test_engine_land_lock", "tests.test_engine_land_lock_wait",
-    "tests.test_engine_land_sync_verified", "tests.test_engine_look", "tests.test_engine_look_stops",
+    "tests.test_engine_stubbed_landing_on_dotnet", "tests.test_engine_stubbed_landing_stops_on_dotnet",
+    "tests.test_engine_stubbed_close_out_on_dotnet", "tests.test_engine_stubbed_close_out_checks",
+    "tests.test_engine_stubbed_close_out_continue_on_dotnet", "tests.test_engine_close_out_main_red_on_dotnet", "tests.test_engine_land_recovery_on_dotnet", "tests.test_engine_land_sweep_on_dotnet",
+    "tests.test_engine_land_conflict_on_dotnet", "tests.test_engine_land_conflict_review", "tests.test_engine_land_red_check_on_dotnet",
+    "tests.test_engine_land_red_check_stops", "tests.test_engine_land_unrelated_rerun", "tests.test_engine_land_lock_on_dotnet", "tests.test_engine_land_lock_wait_on_dotnet",
+    "tests.test_engine_land_sync_verified_on_dotnet", "tests.test_engine_look_on_dotnet", "tests.test_engine_look_stops",
     "tests.test_engine_look_closed",
-    "tests.test_engine_look_red_check", "tests.test_engine_look_sync", "tests.test_engine_look_land",
-    "tests.test_engine_look_moves", "tests.test_engine_look_shoot", "tests.test_engine_verify_rounds",
-    "tests.test_engine_verify_rounds_stops",
-    "tests.test_engine_verify_retest", "tests.test_engine_verify_fix_review", "tests.test_engine_outline",
-    "tests.test_engine_outline_build", "tests.test_engine_outline_parallel", "tests.test_engine_outline_route_steps",
-    "tests.test_engine_outline_refusal",
-    "tests.test_engine_default_entry", "tests.test_engine_default_entry_continue", "tests.test_engine_slice_split",
-    "tests.test_engine_fail_proof", "tests.test_engine_fail_proof_stop", "tests.test_engine_stubbed_stack")
+    "tests.test_engine_look_red_check", "tests.test_engine_look_sync", "tests.test_engine_look_land_on_dotnet",
+    "tests.test_engine_look_moves", "tests.test_engine_look_shoot_on_dotnet", "tests.test_engine_verify_rounds",
+    "tests.test_engine_verify_rounds_stops_on_dotnet",
+    "tests.test_engine_verify_retest_on_dotnet", "tests.test_engine_verify_fix_review", "tests.test_engine_outline_on_dotnet",
+    "tests.test_engine_outline_build", "tests.test_engine_outline_parallel_on_dotnet", "tests.test_engine_outline_route_steps",
+    "tests.test_engine_outline_refusal_on_dotnet",
+    "tests.test_engine_default_entry_on_dotnet", "tests.test_engine_default_entry_continue", "tests.test_engine_slice_split_on_dotnet",
+    "tests.test_engine_fail_proof_on_dotnet", "tests.test_engine_fail_proof_stop_on_dotnet", "tests.test_engine_stubbed_stack_on_dotnet")
 
 
 BaseTypes = type[unittest.TestCase] | tuple[type[unittest.TestCase], ...]

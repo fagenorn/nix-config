@@ -1,7 +1,7 @@
 """Contract tests for the `merge-of` reading of `landing` (issues 1999 and 2219): how the merge of the integration branch
 a sync made is graded.
 
-Their world (`SharedLandingWorld`) and helpers stay in `tests/test_landing.py`; the expected answers are the ones the
+Their world (`SharedLandingWorld`) and helpers stay in `tests/test_landing_on_dotnet.py`; the expected answers are the ones the
 reading's own docstring states, over a real repository and a bare origin. `Shipped` reads the argument list from the
 `merge-of` step of `land-attempt.json`, so the grading a landing gets is the one these cases prove.
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 from tests.engine_look_support import step_argv
 from tests.engine_procedure_copies import PROCEDURES
 
-from .test_landing import FIXTURES, LandingWorld, SharedLandingWorld, commit_text, publish
+from .test_landing_on_dotnet import FIXTURES, LandingWorld, SharedLandingWorld, commit_text, publish
 
 TIER = "integration"  # every case builds a repository and a worktree
 
