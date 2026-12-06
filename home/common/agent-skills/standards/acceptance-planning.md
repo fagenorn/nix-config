@@ -24,6 +24,7 @@ Read on demand when writing acceptance criteria (`to-issues`), mapping them in a
 | trigger | `when`: `deployed_includes`, `released_includes`, `ci_run_includes`, `not_before` or `days_after` |
 | command | `run`: a command id declared by the contract (prefer a member of `workflow.verification`, the only ones that run unattended), a committed executable script or a built-in probe |
 | threshold | the run's exit (0 met, 1 not met, 75 not yet) and the optional `expect`; `mode: observe` for metrics (R5) |
+| count | `over`: `{runs, workflow, branch?}` with a verification command or a committed script run: the runner counts the next N runs of the workflow after the hold and hands them to the command in the file `VERIFY_PENDING_RUNS` names, which judges them (R10) |
 | expiry | `expires_after_days` (default 21) and `on_expire` |
 
 A `human` check uses an `ask` or `act` run and a `reason` (R3).
