@@ -28,7 +28,8 @@ from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
 from .console_screenshot_controls import END_FOLD, OPEN_SPRINT_FOLDS
-from .console_screenshot_coming_up import CHOSEN_INDEX, CHOSEN_ROW, CHOSEN_ROW_KEY, CHOSEN_TEXT, COMING_UP_FOCUS
+from . import console_screenshot_coming_up as coming_up
+from .console_screenshot_coming_up import CHOSEN_ROW, CHOSEN_ROW_KEY, CHOSEN_TEXT, COMING_UP_FOCUS
 from .test_console_screenshot_clock import chromium_or_skip
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -1110,21 +1111,27 @@ def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
 
 class ScreenshotsTest(unittest.TestCase):
     def test_a_focus_put_back_on_the_first_option_fails_the_coming_up_shot(self) -> None:
-        for index, text, missed in ((0, "80", True), (CHOSEN_INDEX, CHOSEN_TEXT, False)):
-            with self.subTest(index=index), tempfile.TemporaryDirectory() as tmp:
+        for chosen, text, missed in ((False, "80", True), (True, CHOSEN_TEXT, False)):
+            with self.subTest(chosen=chosen), tempfile.TemporaryDirectory() as tmp:
                 browser, page = fake_browser({CHOSEN_ROW})
-                page.focus_reading = {"key": CHOSEN_ROW_KEY, "index": index, "text": text}
+                page.focus_reading = {"chosen": chosen, "key": CHOSEN_ROW_KEY, "text": text}
                 shot = shots._shoot(browser, "http://console.test/", "coming-up", 1440, Path(tmp))
                 self.assertEqual(page.clicks, [CHOSEN_ROW + " > summary", CHOSEN_ROW + " button.opt >> nth=1"])
                 self.assertEqual(page.focused, [CHOSEN_ROW + " button.opt >> nth=1"])
-                self.assertEqual(bool(shot.focus), missed)
+                self.assertEqual(bool(shot.style), missed)
                 if missed:
-                    self.assertIn("8080", shot.focus[0])
-        with tempfile.TemporaryDirectory() as tmp:  # a base console draws no Coming up row: nothing is read, nothing misses
-            browser, page = fake_browser(set())
-            page.focus_reading = {"key": CHOSEN_ROW_KEY, "index": 0, "text": "80"}
-            shot = shots._shoot(browser, "http://console.test/", "coming-up", 1440, Path(tmp))
-        self.assertEqual((page.clicks, page.focused, shot.focus), ([], [], ()))
+                    self.assertIn("8080", shot.style[0])
+
+    def test_a_console_with_coming_up_but_no_chosen_row_fails_and_one_without_coming_up_reads_nothing(self) -> None:
+        for supported, missed in ((True, True), (False, False)):
+            with self.subTest(supported=supported), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(coming_up, "shows_coming_up", return_value=supported):
+                browser, page = fake_browser({"#inbox details.coming > summary"})  # another Coming up row, not the chosen one
+                shot = shots._shoot(browser, "http://console.test/", "coming-up", 1440, Path(tmp))
+                self.assertEqual((page.clicks, page.focused), (["#inbox details.coming > summary"], []))  # the style step's click only
+                self.assertEqual(len(shot.style), missed)
+                if missed:
+                    self.assertIn(CHOSEN_ROW_KEY, shot.style[0])
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
@@ -2196,6 +2203,16 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 mock.patch.object(shots, "capture", side_effect=fake_capture), redirect_stdout(out):
             code = shots.main(["--out", tmp])
         return code, out.getvalue()
+
+    def test_the_command_fails_with_the_diagnostic_when_the_coming_up_focus_is_lost(self) -> None:
+        for chosen, code in ((False, 1), (True, 0)):
+            with self.subTest(chosen=chosen):
+                browser, page = fake_browser({CHOSEN_ROW})
+                page.focus_reading = {"chosen": chosen, "key": CHOSEN_ROW_KEY, "text": "80"}
+                got, text = self.shoot_main("coming-up", browser)
+                self.assertEqual(got, code)
+                self.assertEqual("coming-up-focus: " in text, code == 1)
+                self.assertEqual("breaks a page style" in text, code == 1)
 
     def test_a_shot_with_a_broken_page_style_fails_the_command(self) -> None:
         browser, page = fake_browser(set())

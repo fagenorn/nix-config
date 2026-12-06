@@ -8,7 +8,10 @@ opens the decision's line, clicks its second option and reads where the focus is
 """
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
+
+from agent_tools.console import inbox
 
 if TYPE_CHECKING:
     from .console_screenshots import _Seed
@@ -21,23 +24,22 @@ CLOSED_PROBE = "details.done-item.coming[data-style-probe]"
 BLOCKER = 40
 # The not-ready decision whose second option the focus reading chooses (the seed gives it the options '80' and '8080'):
 # its Coming up row's `data-key` (`coming:` + the item's project and key), the chosen option's index among the row's
-# controls and its text.
+# options and its text.
 CHOSEN_ROW_KEY = "coming:owner/web#owner/web#13/9003"
 CHOSEN_INDEX = 1
 CHOSEN_TEXT = "8080"
 CHOSEN_ROW = f'details[data-key="{CHOSEN_ROW_KEY}"]'
 CHOSEN_OPTION = CHOSEN_ROW + f" button.opt >> nth={CHOSEN_INDEX}"
-# `document.activeElement` as `coming_up_focus_misses` reads it: the Coming up row holding it, its index among the
-# row's controls (the page's `controlsOf`) and its option's text; null when no Coming up row holds the focus.
+# `document.activeElement` as `coming_up_focus_misses` reads it: whether it is the chosen option as the page redrew it
+# (the row's controls queried again after the redraw), the Coming up row holding it (null when none does) and its text.
 COMING_UP_FOCUS = """(() => {
   const active = document.activeElement;
   let row = active;
   while (row && !(row.tagName === "DETAILS" && row.className.includes("coming"))) row = row.parentNode;
-  if (!row) return null;
-  const controls = (node) => [...node.children].flatMap((c) => ["BUTTON", "INPUT", "TEXTAREA", "SELECT"].includes(c.tagName) ? [c] : controls(c));
   const label = active.querySelector(".ot") || active;
-  return { key: row.dataset.key, index: controls(row).indexOf(active), text: label.textContent.trim() };
-})()"""
+  return { chosen: active === document.querySelectorAll(%s)[%d], key: row ? row.dataset.key : null,
+           text: label.textContent.trim() };
+})()""" % (json.dumps(CHOSEN_ROW + " button.opt"), CHOSEN_INDEX)
 _PHONE_TEST = ("tests/test_console_page_coming_up.py::PageComingUpTest::"
                "test_at_a_phone_width_the_question_shows_first_and_the_reason_wraps_instead_of_being_cut")
 # What the phone layout test (skipped when Chromium would not launch) asserted, as `moved` arguments:
@@ -77,31 +79,42 @@ def coming_up_style_checks(row, group) -> tuple:
                    widths=(480,), probe=_CLOSED_MARKUP, every=True))
 
 
-def coming_up_focus_misses(reading: dict | None) -> tuple[str, ...]:
+def shows_coming_up() -> bool:
+    """Whether this console lists a not-ready item in Coming up (a base commit's `inbox` has no `split_not_ready`)."""
+    return hasattr(inbox, "split_not_ready")
+
+
+def coming_up_focus_misses(reading: dict) -> tuple[str, ...]:
     """What the focus gets wrong after the chosen option of a Coming up decision was clicked and the page redrew.
 
-    `reading` is `{"key": <data-key of the Coming up row holding the focus>, "index": <the focused control's index among
-    that row's controls>, "text": <its text>}`, or None when the focus is inside no Coming up row. One miss, naming the
-    chosen option, when the focus is not on it: another index or text, another row, or no row at all."""
-    if reading is not None and (reading["key"], reading["index"], reading["text"]) == (
-            CHOSEN_ROW_KEY, CHOSEN_INDEX, CHOSEN_TEXT):
+    `reading` is what `COMING_UP_FOCUS` returns: `chosen` (the focus is the redrawn chosen option), `key` (the
+    `data-key` of the Coming up row holding the focus, None when none does) and `text`. One miss, naming the chosen
+    option, when the focus is not on it: another option, another row, or no row at all."""
+    if reading["chosen"]:
         return ()
-    held = "no Coming up row" if reading is None else (
-        f"control {reading['index']} ({reading['text']!r}) of {reading['key']}")
-    return (f"the focus is on {held}, not on the chosen option {CHOSEN_TEXT!r} (control {CHOSEN_INDEX}) of {CHOSEN_ROW_KEY}",)
+    held = "no Coming up row" if reading["key"] is None else f"{reading['text']!r} of {reading['key']}"
+    return (f"coming-up-focus: the focus is on {held}, not on the chosen option {CHOSEN_TEXT!r} "
+            f"(option {CHOSEN_INDEX}) of {CHOSEN_ROW_KEY}",)
 
 
-def read_coming_up_focus(page) -> dict | None:
-    """Open the chosen decision's Coming up line, focus and click its second option, wait for the redraw and read the focus.
+def coming_up_focus(page) -> tuple[str, ...]:
+    """The focus misses of the opened `coming-up` page: none on a console without Coming up, one when it lacks the chosen row.
 
-    The click only picks the option: nothing is pressed that would send an answer. The redrawn option carries
-    `aria-pressed="true"`, so the read waits for the page's own redraw, never for a timer."""
+    A console that lists not-ready items must draw the seeded decision's line: a page without it misses, so a changed
+    key or a page drawing only the blocked check never turns the reading off. Otherwise open that line, focus and click
+    its second option, wait for the redraw and judge where the focus is. The click only picks the option: nothing is
+    pressed that would send an answer. The redrawn option carries `aria-pressed="true"`, so the read waits for the
+    page's own redraw, never for a timer."""
+    if not shows_coming_up():
+        return ()
+    if page.query_selector(CHOSEN_ROW) is None:
+        return (f"coming-up-focus: the page draws no Coming up row {CHOSEN_ROW_KEY} to choose an option in",)
     if page.query_selector(CHOSEN_ROW + "[open]") is None:
         page.click(CHOSEN_ROW + " > summary")
     page.focus(CHOSEN_OPTION)
     page.click(CHOSEN_OPTION)
     page.wait_for_selector(CHOSEN_ROW + ' button.opt[aria-pressed="true"]')
-    return page.evaluate(COMING_UP_FOCUS)
+    return coming_up_focus_misses(page.evaluate(COMING_UP_FOCUS))
 
 
 def seed_coming_up(seed: _Seed, web: str) -> None:
