@@ -20,6 +20,20 @@ let
   tokenGroupOf = e: if e.account == null then "_github-runner" else e.account.name;
 
   accounts = lib.filter (e: e.account != null) config.githubRunners.repos;
+
+  # A job's HOME is its runner's state dir.
+  stateDirOf = e: "/var/lib/github-runners/${hostname}-${e.name}";
+  install = lib.getExe' pkgs.coreutils "install";
+
+  # Root-owned and not writable by the runner's account, so a job (which may run pull-request
+  # code) cannot rewrite its host declaration. The declaration sits at the path the agent
+  # tools read under HOME. Residual: the state dir itself belongs to the runner (nix-darwin
+  # chowns it on every start), so a job could still swap the whole `.agents` directory.
+  hostDeclarations = lib.concatMapStrings (e: ''
+    ${install} -d -m 0755 -o root -g wheel ${stateDirOf e}/.agents
+    ${install} -d -m 0755 -o root -g wheel ${stateDirOf e}/.agents/share
+    ${install} -m 0644 -o root -g wheel ${e.hostDeclaration} ${stateDirOf e}/.agents/share/host-declaration.json
+  '') (lib.filter (e: e.hostDeclaration != null) config.githubRunners.repos);
 in
 {
   options.githubRunners.repos = lib.mkOption {
@@ -40,6 +54,19 @@ in
             type = lib.types.listOf lib.types.str;
             default = [ ];
             description = "Labels added after `nix` and the host name.";
+          };
+          extraPackages = lib.mkOption {
+            type = lib.types.listOf lib.types.package;
+            default = [ ];
+            description = "Packages added to this runner's job PATH only, after the shared ones.";
+          };
+          hostDeclaration = lib.mkOption {
+            type = lib.types.nullOr lib.types.path;
+            default = null;
+            description = ''
+              A host declaration file installed at `$HOME/.agents/share/host-declaration.json`
+              of this runner's jobs, owned by root.
+            '';
           };
           account = lib.mkOption {
             default = null;
@@ -129,7 +156,8 @@ in
             jq
             unzip
             xz
-          ];
+          ]
+          ++ entry.extraPackages;
         };
       }) config.githubRunners.repos
     );
@@ -182,6 +210,8 @@ in
       ];
     };
 
+    system.build.githubRunnerHostDeclarations = hostDeclarations;
+
     # Runs after nix-darwin has created the runner users (users activate first).
     system.activationScripts.launchd.text = lib.mkBefore (
       lib.concatMapStringsSep "\n" (
@@ -195,6 +225,7 @@ in
         )
       )
       + "\n"
+      + hostDeclarations
     );
   };
 }

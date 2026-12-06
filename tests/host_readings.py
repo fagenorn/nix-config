@@ -291,6 +291,16 @@ PARTS: dict[str, Part] = {
       null;
 }""", DARWIN_HOSTS),
     "runner-triples": Part(runner_triples_apply, DARWIN_HOSTS),
+    "runner-verify-slot": Part("""c: u: {
+  packages = builtins.mapAttrs (n: r: map (p: {
+    name = p.name;
+    mainProgram = p.meta.mainProgram or null;
+    launcher = p.passthru.launcher or null;
+  }) r.extraPackages) c.services.github-runners;
+  launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.verify-slot}";
+  fragment = c.system.build.githubRunnerHostDeclarations;
+  activation = c.system.activationScripts.launchd.text;
+}""", ("eleven-m5",)),
     "agent-platform": Part(AGENT_PLATFORM, ALL_HOSTS),
     "omlx": Part("""c: u: let o = c.system.build.omlxConfigure; in {
   models = (builtins.fromJSON o.modelSettings);
