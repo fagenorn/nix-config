@@ -3195,7 +3195,9 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         sum(1 for d in days[-7:] if d["total"]["dollars"] > 0), 4)
                     self.assertGreaterEqual(
                         len(set().union(*(d["phase"] for d in days[-7:]))), 2)
-                    self.assertIn(running[0]["sprint_id"],
+                    # The state seeds two running sprints (#1796); only the first has a manager session with spend.
+                    spent = next(s for s in running if s["title"] == "Add resumable uploads")
+                    self.assertIn(spent["sprint_id"],
                                   set().union(*(d["sprint"] for d in days[-7:])))
                 elif state in shots.DEEPER_STATES:
                     self.assertGreater(days[-1]["total"]["dollars"], 0)
