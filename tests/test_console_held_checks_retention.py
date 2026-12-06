@@ -75,6 +75,20 @@ class RetentionTest(unittest.TestCase):
         self.retain_at(95)
         self.assertEqual([e for e in self.log.events() if e.kind.startswith("inbox.")], [])
 
+    def test_a_check_that_went_and_came_back_keeps_only_its_second_lifetime(self):
+        review = self.check(key="owner/p00#7/ac1", reason="owner-review", kind="owner-review",
+                            answers=["passed", "note"])
+        self.append(0, "inbox.seen", review)
+        self.append(1, "inbox.gone", {"key": review["key"]})
+        self.append(93, "inbox.seen", review)
+        key = ("owner/p00", review["key"])
+        before = inbox_records(self.log.events())[key]
+        self.assertEqual(before.ready_since, stamp(93))
+        self.retain_at(94)
+        record = inbox_records(self.log.events())[key]
+        self.assertEqual(record.ready_since, stamp(93))
+        self.assertEqual(held_checks.addressee(record, sprint_of, millis(94)), LOGIN)
+
     def test_the_retained_kinds_are_the_person_kinds(self):
         self.assertEqual(event_log.PERSON_CHECK_KINDS, held_checks.PERSON_KINDS)
 

@@ -573,7 +573,7 @@ class EventLog:
             return self._transaction(remove)
 
     def retain(self) -> int:
-        """Remove the rows older than the retention window, keeping each profile's newest sign-in reading, exclusion in force and the pin in force, and the newest activation started and finished rows, and the access list in force, and every question key receipt, and the registry rows that say who owned a root, and every inbox row of an open check that needs a person; return how many."""
+        """Remove the rows older than the retention window, keeping each profile's newest sign-in reading, exclusion in force and the pin in force, and the newest activation started and finished rows, and the access list in force, and every question key receipt, and the registry rows that say who owned a root, and every inbox row of an open check that needs a person since its newest inbox.gone; return how many."""
         with self._lock:
             now = datetime.fromisoformat(self._clock())
             cutoff = (now - RETENTION).astimezone(timezone.utc).isoformat(
@@ -637,7 +637,11 @@ class EventLog:
                     "WHERE newer.kind IN (?, ?, ?) AND newer.project IS events.project "
                     "AND json_extract(newer.payload, '$.key') IS json_extract(events.payload, '$.key'))) "
                     "AND NOT EXISTS (SELECT 1 FROM events AS ended WHERE ended.kind = ? "
-                    "AND ended.project IS events.project AND ended.seq > events.seq)) "
+                    "AND ended.project IS events.project AND ended.seq > events.seq) "
+                    "AND NOT EXISTS (SELECT 1 FROM events AS gone WHERE gone.kind = ? "
+                    "AND gone.project IS events.project "
+                    "AND json_extract(gone.payload, '$.key') IS json_extract(events.payload, '$.key') "
+                    "AND gone.seq > events.seq)) "
                     "AND NOT (kind IN (?, ?) AND seq = (SELECT MAX(owner.seq) FROM events AS owner "
                     "WHERE owner.kind IN (?, ?) AND owner.at < ? AND "
                     "json_extract(owner.payload, '$.session_id') "
@@ -669,7 +673,7 @@ class EventLog:
                      PROFILE_PIN,
                      INBOX_SEEN, INBOX_CHANGED, INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, PROJECT_UNREGISTERED,
                      INBOX_SEEN, INBOX_CHANGED, INBOX_SEEN, INBOX_CHANGED, *PERSON_CHECK_KINDS,
-                     INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, PROJECT_UNREGISTERED,
+                     INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, PROJECT_UNREGISTERED, INBOX_GONE,
                      SESSION_SEEN, SESSION_PROFILE, SESSION_SEEN, SESSION_PROFILE, cutoff,
                      SESSION_HOOK, cutoff, ACTIVATION_STARTED, ACTIVATION_FINISHED, SHARING_TAILNET,
                      SHARING_COLLEAGUE, SHARING_COLLEAGUE, SHARING_REMOVED,
