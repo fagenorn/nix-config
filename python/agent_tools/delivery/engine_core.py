@@ -90,14 +90,16 @@ Continuing
     group's visit, once. `again(procedure, inputs, events)` is that `again` arrival alone (None when there is none).
 
 Re-entry
-    The events before the latest `reentered` are not walked: they were made under another copy of the procedure.
-    They count only for the steps the procedure still has: the latest `outcome` result of each stays readable and
+    The events before the latest `reentered` are not walked: they were made under another copy of the procedure. They
+    count only for the steps the procedure still has: the latest `outcome` result of each stays readable and
     stale-checkable as an arrival of its own (its `visit` the event's, when it carries one), the `continued` events
     still count for `run.rounds`, and `visits[step]` (the highest visit the ledger recorded for the step, decides and
     group members included) sets the step's visit number, so a number is never reused; the `max_visits` bounds count
-    again from the re-entry, as after a continue that rewinds to the first arrival. The walk then starts at the event's step, which must be a step of the procedure. A mutating
-    `command` step or a `call` step the walk starts at (or reaches through `decide` steps) owes its check, as after a
-    rewind (`recheck`), and so does each mutating `command` member of a group it opens.
+    again from the re-entry, as after a continue that rewinds to the first arrival. The walk then starts at the event's
+    step, which must be a step of the procedure. A mutating `command` step or a `call` step the walk starts at (or
+    reaches through `decide` steps) owes its check, as after a rewind (`recheck`), and so does each mutating `command`
+    member of a group it opens. Past that start, a non-mutating `command` step reads `""` for an `in` path of a step of
+    the procedure with no result (a mark a newer copy added before the step re-entered at); no other read does.
 
 Calls
     A call's items are the list `each` reads: every item is a string or a non-boolean integer (a child run input),
@@ -108,17 +110,17 @@ Calls
     `done`, in list order. The result may carry other members beside `items` (those the call's `returns` names),
     readable as `<call>.<member>`.
 
-`CoreError` is raised for: an event that is not a dict or whose type is not in `EVENT_TYPES`, at any position; a `reentered` naming no step of the
-procedure; an `entered` naming a step but the pending one (for a pending group: the group itself, then a waiting member), or a second
-`entered` for the same visit; an `outcome` naming a step but the pending one, or before its `entered`; an `outcome`
-naming a pending group; any event once the run ended in a stop or `done`; an `outcome` reporting `exhausted`; any
-outcome (reported, graded or `exhausted`) the step's `on` does not map; a member outcome that is not a string; a
-`result` that is not a dict; an `in` path with no value when the walk reaches the step (a decide's read of a group
-member's result excepted); entry `max_visits + 2` of a step (a loop through `exhausted`); an `each` that is not a list
-or holds an item that is not a string or an integer; a call outcome that disagrees with its ends or a call result
-without one entry per item; a group member that is a `call` step; a `continued` after `done`, naming no step of the
-procedure or no step at all, naming an arrival the current walk lacks, or with no visit while a step is pending;
-`reentry` on a run that reached `done`.
+`CoreError` is raised for: an event that is not a dict or whose type is not in `EVENT_TYPES`, at any position; a
+`reentered` naming no step of the procedure; an `entered` naming a step but the pending one (for a pending group: the
+group itself, then a waiting member), or a second `entered` for the same visit; an `outcome` naming a step but the
+pending one, or before its `entered`; an `outcome` naming a pending group; any event once the run ended in a stop or
+`done`; an `outcome` reporting `exhausted`; any outcome (reported, graded or `exhausted`) the step's `on` does not map;
+a member outcome that is not a string; a `result` that is not a dict; an `in` path with no value when the walk reaches
+the step (a decide's read of a group member's result and a command's read of a step a re-entry skipped excepted); entry
+`max_visits + 2` of a step (a loop through `exhausted`); an `each` that is not a list or holds an item that is not a
+string or an integer; a call outcome that disagrees with its ends or a call result without one entry per item; a group
+member that is a `call` step; a `continued` after `done`, naming no step of the procedure or no step at all, naming an
+arrival the current walk lacks, or with no visit while a step is pending; `reentry` on a run that reached `done`.
 
 Later slices: waits."""
 
@@ -224,8 +226,8 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
     transitions: list[Transition] = []
     arrivals: list[_Arrival] = []
     continues: list[Mapping] = []  # the `continued` events walked so far
-    members ={member["step"] for item in procedure["steps"] if item["kind"] == "group"
-               for member in item["members"]}
+    reentered = False  # set once a `reentered` event has started the walk (its own settle stays strict)
+    members = {member["step"] for item in procedure["steps"] if item["kind"] == "group" for member in item["members"]}
 
     def value(path: str) -> object:
         source, _, member = path.partition(".")
@@ -249,7 +251,9 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
         return target
 
     def args_of(step: Mapping) -> tuple[tuple[str, object], ...]:
-        return tuple((path, value(path)) for path in step.get("in", []))
+        blank = reentered and step["kind"] == "command" and step.get("mutates") is not True
+        return tuple((path, "" if blank and path.partition(".")[0] in steps.keys() - results.keys() else value(path))
+                     for path in step.get("in", []))
 
     def grade_decide(step: Mapping) -> tuple[str, tuple[dict, ...], tuple[dict, ...]]:
         grader = engine_graders.GRADERS[step["grader"]]
@@ -455,7 +459,7 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
         position, pending = settle(procedure["steps"][0]["id"])
     else:
         position, pending = start_over(events[:cut], events[cut])
-        events = events[cut + 1:]
+        events, reentered = events[cut + 1:], True
     for event in events:
         if not isinstance(event, Mapping) or event.get("type") not in EVENT_TYPES:
             kind = event.get("type") if isinstance(event, Mapping) else event

@@ -405,6 +405,108 @@ class ContinuedFixTest(BriefWorld):
                     self.assertEqual(after.step, f"{route}-rereview")
 
 
+    def unmarked_fix(self, name: str, route: str, procedure: str):
+        """The shipped `procedure` at `route` after a first fix attempt that committed, a reload's re-entry at the
+        fix and a continue, the route's mark never having run."""
+        proc, inputs, events = self.review_events(name, route)
+        began = self.reviewed
+        first = self.commit(f"{name}-{route}-first.txt")
+        events += walk.reported(f"{route}-fix", "done", {"status": "done", "start_head": began, "commit": first,
+                                                         "notes": "First attempt.", "tests": [], "declines": []})
+        events.append({"type": "reentered", "step": f"{route}-fix", "visits": {f"{route}-fix": 1}})
+        events.append({"type": "continued", "step": f"{route}-fix", "visit": 2})
+        return proc, inputs, events, first
+
+    def test_a_fix_re_entered_past_a_mark_it_never_ran_whose_continued_attempt_committed_nothing_goes_on_to_the_re_review_on_every_route(self):
+        for name in ("direct", "outline-build"):
+            for route in ("lite", "escalated", "full"):
+                with self.subTest(procedure=name, route=route):
+                    procedure, inputs, events, first = self.unmarked_fix(name, route, name)
+
+                    args, result = self.fix_and_judge(
+                        route, events, {"status": "done", "start_head": first, "commit": first,
+                                        "notes": "No code change and no commit: the first attempt's commits stand.",
+                                        "tests": [], "declines": []}, procedure=procedure, inputs=inputs)
+                    after = engine_core.replay(procedure, inputs, events).action
+
+                    self.assertEqual(args[f"{route}-mark.began_from"], "")
+                    self.assertEqual(result, {
+                        "verdict": "empty", "start_head": first, "commit": first,
+                        "diff": UNMARKED_RANGE + f"no diff: the fix committed nothing, and its start head and its "
+                                                 f"commit are both {first}, the branch's live head",
+                        "detail": UNMARKED_RANGE + f"The fix committed nothing: its start head and its commit are "
+                                                   f"both {first}, the live head of {BRANCH}."})
+                    self.assertIsInstance(after, engine_core.StartSession)
+                    self.assertEqual(after.step, f"{route}-rereview")
+
+    def test_a_fix_re_entered_past_a_mark_it_never_ran_whose_continued_attempt_committed_is_re_reviewed_from_its_reported_start_on_every_route(self):
+        for name in ("direct", "outline-build"):
+            for route in ("lite", "escalated", "full"):
+                with self.subTest(procedure=name, route=route):
+                    procedure, inputs, events, first = self.unmarked_fix(name, route, name)
+                    second = self.commit(f"{name}-{route}-second.txt")
+
+                    args, result = self.fix_and_judge(
+                        route, events, {"status": "done", "start_head": first, "commit": second,
+                                        "notes": "Fixed the finding with a regression test.", "tests": [],
+                                        "declines": []}, procedure=procedure, inputs=inputs)
+                    after = engine_core.replay(procedure, inputs, events).action
+
+                    self.assertEqual(args[f"{route}-mark.began_from"], "")
+                    self.assertEqual(result, {
+                        "verdict": "filled", "diff": UNMARKED_RANGE + f"git diff {first}..{second}",
+                        "start_head": first, "commit": second,
+                        "detail": UNMARKED_RANGE + f"The fix ran from {first} to {second}, the live head of "
+                                                   f"{BRANCH}."})
+                    self.assertIsInstance(after, engine_core.StartSession)
+                    self.assertEqual(after.step, f"{route}-rereview")
+
+    def test_a_fix_re_entered_past_its_mark_with_no_start_head_stops_direct_fix_naming_the_missing_mark(self):
+        for name in ("direct", "outline-build"):
+            with self.subTest(procedure=name):
+                procedure, inputs, events, _ = self.unmarked_fix(name, "full", name)
+                second = self.commit(f"{name}-full-second.txt")
+
+                _, result = self.fix_and_judge(
+                    "full", events, {"status": "done", "start_head": "", "commit": second,
+                                     "notes": "Fixed the finding with a regression test.", "tests": [],
+                                     "declines": []}, procedure=procedure, inputs=inputs)
+
+                self.assertEqual(result, {"verdict": "unfillable", "named": [{"finding": MARK, "restates": UNMARKED}],
+                                          "detail": UNFILLABLE + f"{MARK}: {UNMARKED}"})
+                self.assertEqual(engine_core.replay(procedure, inputs, events).action,
+                                 engine_core.Stop("direct-fix", "owner-decision", "implemented"))
+
+    def test_a_run_left_on_the_transition_into_the_brief_resumes_on_a_plain_continue(self):
+        for name in ("direct", "outline-build"):
+            with self.subTest(procedure=name):
+                procedure, inputs, events, first = self.unmarked_fix(name, "full", name)
+                events += walk.reported("full-fix", "done", {
+                    "status": "done", "start_head": first, "commit": first,
+                    "notes": "No code change and no commit: the first attempt's commits stand.", "tests": [],
+                    "declines": []})
+                events += walk.reported("full-repush", "done", walk.Replayed.ended("done"))
+                events += walk.reported("full-reprove", "unmeasured", walk.UNMEASURED)
+
+                action = engine_core.replay(procedure, inputs, events).action
+                self.assertIsInstance(action, engine_core.RunCommand)
+                self.assertEqual((action.step, action.visit), ("full-brief", 1))
+                self.assertEqual(dict(action.args)["full-mark.began_from"], "")
+                self.assertIsInstance(engine_core.reentry(procedure, inputs, events, None), engine_core.Reentry)
+                events.append({"type": "continued", "step": "full-brief", "visit": 1})
+                self.assertEqual(engine_core.replay(procedure, inputs, events).action, action)
+
+                args = dict(action.args)
+                result = judge(args["preflight.worktree_path"], args["preflight.branch"], args["full-mark.began_from"],
+                               args["full-fix.start_head"], args["full-fix.commit"], args["full-fix.notes"])
+                self.assertEqual((result["verdict"], result["start_head"], result["commit"]), ("empty", first, first))
+                self.assertTrue(result["diff"].startswith(UNMARKED_RANGE))
+                events += walk.reported("full-brief", result["verdict"], result)
+                after = engine_core.replay(procedure, inputs, events).action
+                self.assertIsInstance(after, engine_core.StartSession)
+                self.assertEqual(after.step, "full-rereview")
+
+
 class BranchHeadTest(BriefWorld):
     def test_the_head_read_before_a_fix_is_the_local_branch_even_when_ahead_of_origin(self):
         local = self.commit("timings.txt")
