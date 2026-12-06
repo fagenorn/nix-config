@@ -120,6 +120,14 @@ trigger has not fired (`not_yet`, exit 75). The pass writes the one `verify-due`
 follow-up, so the next pass runs the check again. A pass of a check is a `verify-result` and the close, and posts
 no owner prompt.
 
+A check over the next N runs of a workflow (`over`, #2277) is counted by the runner, never by a sprint: `window`
+lists the runs created after the hold (or after the answer of a Run it again) once per pass, and the check's
+command judges the first N, so fewer than N finished runs, or a listing the forge refused with 401 or 429, is
+`could_not_run` (D7). Its command must be in `workflow.verification`; one outside it stays `pending
+command_not_verification`, never asked and never closed (D10). A paid or live one asks for approval only once its
+window is complete, and once (D11). A wait for runs is never offered the stale-check waiver: its
+`expires_after_days` bounds it and an expiry raises the failure card (D12).
+
 An unattended assert check that fails counts as failed only when three passes agree: each of the
 first two failing runs writes a `verify-fail-run` note and a `pending` line (`fail_1_of_3`, `fail_2_of_3`), and the
 third records the `fail`, labels and prompts as before. A pass settles the check, so no later failure counts (it
@@ -134,6 +142,7 @@ clears the streak, and each interrupted run writes one stderr line.
 """
 import json
 import re
+import tempfile
 import types
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -143,7 +152,7 @@ from typing import Any
 from urllib.parse import quote
 
 from agent_tools.verification import (verify_answer, verify_block, verify_card, verify_card_flow, verify_exec,
-                                      verify_facts, verify_interrupt, verify_issues, verify_owner)
+                                      verify_facts, verify_interrupt, verify_issues, verify_over, verify_owner)
 from agent_tools.claims import forge_markers, forge_owner_action
 from agent_tools.claims.forge_markers import Marker
 from agent_tools.system import forge_api
@@ -490,6 +499,7 @@ class _Pass:
                                         bindings["tracker"], self.markers)
         checks = self.block["checks"]
         self.states = [None] * len(checks)
+        self.windows: dict[tuple[str, str], verify_over.Count | str] = {}
         if not self.report:
             self.retire()
             verify_card_flow.answer_card(self)
@@ -524,6 +534,9 @@ class _Pass:
             return
         if not (bound == self.host or bound == "any" or (isinstance(bound, list) and self.host in bound)):
             return self.line(index, ac, "pending", "not_this_host")
+        if check.get("over") and "command" in check["run"] \
+                and check["run"]["command"] not in self.project.bindings["workflow"]["verification"]:
+            return self.line(index, ac, "pending", "command_not_verification")  # no judge runs it: never asked
         gate = verify_exec.gate(check, self.project.bindings["workflow"]["verification"])
         if not gate.runnable and (self.report or gate.reason not in ASKED_GATES):
             return self.line(index, ac, "pending", gate.reason)
@@ -779,6 +792,25 @@ class _Pass:
             return None
         return anchor
 
+    def window(self, check: Mapping, anchor: str | None) -> verify_over.Count | str:
+        """The runs a check over the next runs of a workflow is judged on, counted once per pass for its anchor.
+
+        `anchor` is the time of the answer of a Run it again, else the hold's time. A listing the forge refused
+        with a login or rate-limit status is the cause string (`unauthorized`, `rate_limited`); any other forge
+        error, a truncated listing included, propagates and ends the issue's pass."""
+        over = check["over"]
+        since = anchor or self.block_at.isoformat()
+        memo = (json.dumps(over, sort_keys=True), since)
+        if memo not in self.windows:
+            try:
+                self.windows[memo] = verify_over.count(self.ctx, over, since)
+            except ForgeError as error:
+                cause = verify_exec.http_cause(error.detail) if error.code == "gh_failed" else None
+                if cause is None:
+                    raise
+                self.windows[memo] = cause
+        return self.windows[memo]
+
     def due_start(self, due: Marker) -> datetime:
         """When the expiry window of the `verify-due` marker `due` starts: its time, or the end of the period a
         not-yet answer named (its `until`) when that is later, so a period check is not expired before it can answer."""
@@ -829,15 +861,29 @@ class _Pass:
                 return cause, None, verify_exec.trim(error.detail), f"probe {run['probe']}", {}
             outcome = verify_exec.classify(verify_exec.Result(probe.exit, probe.output, "", False), expect)
             return outcome, probe.exit, verify_exec.trim(probe.output), f"probe {run['probe']}", probe.facts
+        counted = None
+        if check.get("over"):
+            counted = self.window(check, anchor)
+            label = f"count {check['over']['workflow']}"
+            if isinstance(counted, str):
+                return counted, None, "", label, {}
+            if counted.runs is None:
+                return "not_yet", None, counted.line, label, {}
         commit = self.project.commit if "command" in run else (run.get("at") or self.block["merge"])
         try:
-            with verify_exec.workspace(self.project.root, commit) as wt:
+            with tempfile.TemporaryDirectory() as scratch, \
+                    verify_exec.workspace(self.project.root, commit) as wt:
                 argv, cwd = verify_exec.run_argv(run, self.project.bindings, self.project.contract_root, wt)
-                result = verify_exec.execute(argv, cwd) if anchor is None else verify_exec.execute(
-                    argv, cwd, anchor=anchor)
+                given: dict[str, str] = {} if anchor is None else {"anchor": anchor}
+                if counted is not None:
+                    given["runs"] = str(Path(scratch) / "runs.json")
+                    Path(given["runs"]).write_text(json.dumps(counted.runs), encoding="utf-8")
+                result = verify_exec.execute(argv, cwd, **given)
         except verify_exec.WorkspaceError:
             return "exit_unexpected", None, "", "", {}
         output = verify_exec.trim(result.stdout + result.stderr)
+        if counted is not None:
+            output = verify_exec.trim(f"{result.stdout}{result.stderr}".rstrip("\n") + "\n" + counted.line)
         outcome = verify_exec.could_not_run(result) or verify_exec.classify(result, expect)
         end = verify_exec.period_end(result.stdout) if outcome == "not_yet" else None
         return outcome, result.exit, output, json.dumps(argv), {"until": end} if end else {}
@@ -977,8 +1023,8 @@ class _Pass:
             return
         now = self.ctx.now()
         due = self.live(verify_issues.DUE, {"block": self.block_key, "check": str(index)})
-        if due is not None and now >= due.updated_at + verify_owner.STALE_AGE:
-            cause = "unresolved"
+        if due is not None and not check.get("over") and now >= due.updated_at + verify_owner.STALE_AGE:
+            cause = "unresolved"  # a wait for runs is bounded by `expires_after_days`, never waived
         elif host != self.host and now >= max(
                 self.block_at, verify_owner.last_seen(self.trusted, host) or self.block_at) + verify_owner.STALE_AGE:
             cause = "silent"
@@ -1118,6 +1164,10 @@ class _Pass:
             return self.line(index, ac, "pending", "owner_waiting")
         if prev in verify_card.OPEN_STATES:  # the failure card is the one prompt of a failed check
             return self.line(index, ac, "pending", "on_card")
+        if check.get("over"):  # a window still open asks for nothing: the unapproved run only waits and notes it
+            counted = self.window(check, self.rerun_anchor(index))
+            if isinstance(counted, str) or counted.runs is None:
+                return self.run_leased(index, check, ac, key, previous, prev, due)
         if covering is not None:
             return self.run_standing(index, check, ac, key, previous, prev, due, digest)
         host = check["host"]

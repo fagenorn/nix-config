@@ -17,6 +17,10 @@ _Avoid_: assertion
 The ending of a run that never judged its check: the tool is missing, the login was refused (401), a rate limit hit (429) or the trigger has not fired. The runner records it, labels nothing, files nothing and runs the check again on the next pass (a check the owner approved runs again under that approval); only a run that judged the check can fail it. A run that judged an assert check failed counts toward its failure only with two later passes: it counts as failed when three passes agree, a pass in between settles it, and a could-not-run pass neither counts nor clears. A refused login or a rate limit is read only from a transport diagnostic (`gh: ... (HTTP 401)`, `curl: (22) ... error: 429`, an `HTTP/2 429` status line), a built-in probe's included, never from the words of an assertion.
 _Avoid_: soft fail
 
+**Run count check**:
+A check declared over the next N runs of a workflow. The runner counts the runs after the hold (or after a Run it again answer), waits until N have finished, then hands them to the check's verification command or committed script, which judges them; no sprint needs to be alive, and its wait is bounded by its expiry, not by a waiver.
+_Avoid_: sprint proof
+
 **Failure card**:
 The one inbox card a held issue gets when a check counts as failed or runs out of time: it shows each such check's output or numbers and offers file a fix, run it again, or accept as it is with a reason. Nothing closes not verified in silence. For a check whose period is already over (its script says `# verify-period: fixed`), the card offers only file a fix and accept, and says why in one line.
 _Avoid_: decision prompt
