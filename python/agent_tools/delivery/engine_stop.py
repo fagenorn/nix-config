@@ -94,9 +94,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Callable, Iterable, Iterator, Mapping
 
-from agent_tools.canonical import (
-    parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal,
-)
+from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
 
 REQUEST_NAME = "stop-request"
 STOPPED_BY_REQUEST = "stopped-by-request"
