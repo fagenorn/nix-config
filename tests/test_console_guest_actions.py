@@ -35,11 +35,13 @@ UNSET = object()
 BAD = {"/api/goal": "bad goal", "/api/approve": "bad approve", "/api/reply": "bad reply",
        "/api/round-answer": "bad round answer", "/api/message": "bad message",
        "/api/look-retry": "bad look retry", "/api/answer": "bad answer",
-       "/api/check-answer": "bad answer", "/api/permission-answer": "bad permission answer",
+       "/api/check-answer": "bad answer", "/api/check-accept-all": "bad answer",
+       "/api/permission-answer": "bad permission answer",
        "/api/retry-manager": "bad retry", "/api/continue": "bad continue"}
 # These answer an item that exists apart from any sprint (a tracker item, a held prompt): the
 # Starter tests (StarterTrackerTest, GuestPermissionTest) answer them.
-TRACKER_WRITES = frozenset({"/api/answer", "/api/check-answer", "/api/permission-answer"})
+TRACKER_WRITES = frozenset({"/api/answer", "/api/check-answer", "/api/check-accept-all",
+                            "/api/permission-answer"})
 QUESTION = {"question": "Which store keeps the checkpoints?", "blocks": "the resume slice",
             "options": ["sqlite", "files"], "recommended": "files"}
 CLOSED = object()  # the connection was closed under the client (broken pipe or reset)
@@ -196,6 +198,8 @@ class GuestWriteCase(GuestCase):
             "/api/answer": {"project_id": project_id, "key": "octo/p01#7", "choices": [0]},
             "/api/check-answer": {"project_id": project_id, "key": "octo/p01#7/ac1",
                                   "answer": "passed", "version": "v1"},
+            "/api/check-accept-all": {"project_id": project_id, "card": "held-checks/owner/p01/2026-11-12",
+                                      "members": "sha256:none"},
             "/api/permission-answer": {"prompt": 1, "answer": "allow"},
             "/api/retry-manager": mine,
             "/api/continue": mine,
@@ -622,11 +626,11 @@ class StarterStallTest(GuestWriteCase):
 
 
 class GuestWriteTableTest(GuestWriteCase):
-    def test_the_guest_writes_are_exactly_eleven(self):
+    def test_the_guest_writes_are_exactly_twelve(self):
         self.assertEqual(service.GUEST_WRITES, {
             "/api/goal", "/api/approve", "/api/reply", "/api/round-answer", "/api/message",
-            "/api/look-retry", "/api/answer", "/api/check-answer", "/api/permission-answer",
-            "/api/retry-manager", "/api/continue"})
+            "/api/look-retry", "/api/answer", "/api/check-answer", "/api/check-accept-all",
+            "/api/permission-answer", "/api/retry-manager", "/api/continue"})
         self.assertLessEqual(service.GUEST_WRITES, service.PAGE_WRITES)
         self.assertFalse(service.GUEST_WRITES & service.OWNER_ONLY)
 

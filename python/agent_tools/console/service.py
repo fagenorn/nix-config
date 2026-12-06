@@ -27,6 +27,7 @@ stream `Content-Length`):
     POST /api/looked 204, no body, the page records that the owner looked (below)
     POST /api/answer 204, a JSON body, the page sends the owner's choice (below)
     POST /api/check-answer 204, a JSON body, the page answers one verification prompt (below)
+    POST /api/check-accept-all 204, a JSON body, the page accepts the viewer's members of a daily card (below)
     POST /api/goal  204, a JSON body, the page states a goal (below)
     POST /api/withdraw 204, a JSON body, the page withdraws a goal (below)
     POST /api/exclusion 204, a JSON body, the page excludes or includes a profile (below)
@@ -164,9 +165,17 @@ before a change of address or name is never kept as one judged under the old. Th
 thread, never on the request's thread (a guest request never waits on Tailscale), the latest waiting
 reading alone kept; `settle_guest_readings` waits for it and `close` does.
 
-Guest writes (#1263). Eleven page writes are open to a listed colleague on the guest door, the members of
+Accept all (#2276). `POST /api/check-accept-all` is a page write on the owner's port and the guest door (in `PAGE_WRITES`
+and `GUEST_WRITES`), read with `_json_body(MAX_ANSWER_BYTES)` whatever the card's size: the body is exactly `project_id`,
+`card` (the daily card's key) and `members` (the digest the viewer was shown), `answer.parse_accept_all_request` (400
+`bad answer`). `accept_all` re-derives the card for the viewer under the ingest lock and refuses `answer.CARD_CHANGED`
+(409, nothing written) when it is gone, holds none of the viewer's members or its digest differs; it then answers `passed`
+to each member in card order through `answer_check`, which judges each again as it reserves the slot (`member_of`). The first
+refusal stops the rest and earlier answers stay; refusals are 409, a `ForgeError` 502 and anything else 500, as above.
+
+Guest writes (#1263). Twelve page writes are open to a listed colleague on the guest door, the members of
 `GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message`,
-`/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/permission-answer`, `/api/retry-manager` and
+`/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/check-accept-all`, `/api/permission-answer`, `/api/retry-manager` and
 `/api/continue`. The last two are the starter's on a sprint they started (a stall, failed-start or no-progress card):
 `retry_manager` and `continue_sprint` take `by`, refuse another's sprint with `guest.NOT_YOUR_SPRINT_TEXT` under the
 ingest lock before anything is reserved or appended, and `sprint.continued` and every row the retry's launch appends
@@ -255,7 +264,7 @@ is one stderr line `console: hook_unreadable <message>`; any other failure is `c
 ignored payload (an unknown event, a missing member) appends nothing. The
 route carries no token: it records observations and answers nothing (ADR-console-004).
 
-A page write (`PAGE_WRITES`, today `POST /api/looked`, `POST /api/answer`, `POST /api/check-answer`,
+A page write (`PAGE_WRITES`, today `POST /api/looked`, `POST /api/answer`, `POST /api/check-answer`, `POST /api/check-accept-all`,
 `POST /api/goal`, `POST /api/withdraw`, `POST /api/approve`, `POST /api/reply`,
 `POST /api/retry-manager`, `POST /api/message`, `POST /api/stop`, `POST /api/round-answer`, `POST /api/continue`, `POST /api/exclusion`, `POST /api/pin`, `POST /api/signin`,
 `POST /api/signin-code`, `POST /api/signin-cancel`, `POST /api/signin-link`, `POST /api/account-add`, `POST /api/account-remove`, `POST /api/account-signout` and
@@ -2001,10 +2010,10 @@ from agent_tools.console.event_log import (
     SPRINT_ANSWERED, SPRINT_CONTINUED, SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_CLOSED, SPRINT_READ, SPRINT_REPORTED, SPRINT_STOP_REQUESTED, Event,
     EventLog, utc_now)
 from agent_tools.console.view import (
-    INBOX_CHANGED, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
+    INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
     inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
     registry_changes, sprint_absent_managers, sprint_nudge_replies, sprint_sessions_of,
-    sprint_waiting, wait_signals)
+    sprint_waiting, tracker_sprint, wait_signals)
 from agent_tools.project_contract import agent_platform
 from agent_tools.system.forge_api import ForgeError
 from agent_tools.verification import verify_answer
@@ -2082,6 +2091,7 @@ ACTIVATE_UNREADABLE = "the latest main version on origin could not be read"
 ROUND_ANSWER_PATH = "/api/round-answer"
 LOOK_RETRY_PATH = "/api/look-retry"
 CHECK_PATH = "/api/check-answer"
+ACCEPT_ALL_PATH = "/api/check-accept-all"
 SIGNIN_PATH = "/api/signin"
 SIGNIN_CODE_PATH = "/api/signin-code"
 SIGNIN_CANCEL_PATH = "/api/signin-cancel"
@@ -2115,7 +2125,7 @@ GUEST_ACCOUNT_SIGNOUT_PATH = "/api/guest-account-signout"
 GUEST_ACCOUNT_REMOVE_PATH = "/api/guest-account-remove"
 HOST_ALERTS_WRITES = host_alerts_panel.ROUTES
 PAGE_WRITES: frozenset[str] = frozenset({
-    LOOKED_PATH, ANSWER_PATH, CHECK_PATH, GOAL_PATH, WITHDRAW_PATH, APPROVE_PATH, REPLY_PATH,
+    LOOKED_PATH, ANSWER_PATH, CHECK_PATH, ACCEPT_ALL_PATH, GOAL_PATH, WITHDRAW_PATH, APPROVE_PATH, REPLY_PATH,
     RETRY_PATH, MESSAGE_PATH, STOP_PATH, ROUND_ANSWER_PATH, CONTINUE_PATH, EXCLUSION_PATH,
     PIN_PATH, SIGNIN_PATH, SIGNIN_CODE_PATH, SIGNIN_CANCEL_PATH, SIGNIN_LINK_PATH, ACCOUNT_ADD_PATH,
     ACCOUNT_REMOVE_PATH, ACCOUNT_SIGNOUT_PATH, REGISTER_PATH, PLAN_ANSWER_PATH, PLAN_APPROVE_PATH,
@@ -2204,7 +2214,7 @@ OWNER_READS: frozenset[str] = frozenset({SPEND_PAGE_PATH, STATUS_PATH, PROFILE_P
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
                                           MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
-                                          PROMPT_ANSWER_PATH, RETRY_PATH, CONTINUE_PATH})
+                                          ACCEPT_ALL_PATH, PROMPT_ANSWER_PATH, RETRY_PATH, CONTINUE_PATH})
 GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH,
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
@@ -2479,6 +2489,34 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         except Exception as error:
             print(f"console: answer_failed {type(error).__name__}: {error}", file=sys.stderr)
+            self._refuse(500, answer.UNEXPECTED_FAILURE)
+            return False
+        return True
+
+    def _accept_all_request(self, console: "ConsoleService",
+                            by: "guest.GuestActor | None" = None) -> bool:
+        """Read and carry out Accept all (#2276); False when it was refused (already answered to the page)."""
+        body = self._json_body(MAX_ANSWER_BYTES)
+        if body is None:
+            return False
+        try:
+            project_id, card, shown = answer.parse_accept_all_request(body)
+        except ValueError:
+            self._refuse(400, "bad answer")
+            return False
+        try:
+            console.accept_all(project_id, card, shown, by=by)
+        except (answer.Refused, verify_answer.Refused, sprints.Refused) as error:
+            print(f"console: accept_all_refused {project_id} {card} {error}", file=sys.stderr)
+            self._refuse(409, str(error))
+            return False
+        except ForgeError as error:
+            detail = " ".join(error.detail.split())
+            print(f"console: accept_all_failed {project_id} {card} {error.code}: {detail}", file=sys.stderr)
+            self._refuse(502, answer.tracker_words(error))
+            return False
+        except Exception as error:
+            print(f"console: accept_all_failed {type(error).__name__}: {error}", file=sys.stderr)
             self._refuse(500, answer.UNEXPECTED_FAILURE)
             return False
         return True
@@ -3794,6 +3832,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             if not self._answer_request(console, route):
                 return
+        elif route == ACCEPT_ALL_PATH:
+            self.close_connection = True
+            if not self._accept_all_request(console):
+                return
         elif route in (GOAL_PATH, WITHDRAW_PATH):
             self.close_connection = True
             if not self._goal_request(console, route):
@@ -4250,6 +4292,8 @@ class GuestHandler(ConsoleHandler):
             done = self._look_retry_request(console, by)
         elif route in (ANSWER_PATH, CHECK_PATH):
             done = self._answer_request(console, route, by)
+        elif route == ACCEPT_ALL_PATH:
+            done = self._accept_all_request(console, by)
         elif route == PROMPT_ANSWER_PATH:
             done = self._prompt_answer_request(console, by)
         elif route == RETRY_PATH:
@@ -5550,8 +5594,12 @@ class ConsoleService(ActionPermit):
 
     def answer_check(self, project_id: str, key: str, answer_word: str, version: str,
                      note: str | None = None, confirm: str | None = None, *,
-                     by: "guest.GuestActor | None" = None) -> None:
-        """Answer one verification prompt through the owner path; see the module docstring."""
+                     by: "guest.GuestActor | None" = None,
+                     member_of: Callable[[InboxRecord], bool] | None = None) -> None:
+        """Answer one verification prompt through the owner path; see the module docstring.
+
+        `member_of` (Accept all, #2276) is judged on the current record in the section that reserves the slot:
+        False refuses `answer.CARD_CHANGED` before anything is sent."""
         slot = (project_id, key)
         with self._ingest:
             self._guest_refusal(by, project_id)
@@ -5564,6 +5612,8 @@ class ConsoleService(ActionPermit):
             if answer_word == "approve" and (not item.get("confirm", "") or confirm != item["confirm"]):
                 raise answer.Refused(answer.CONFIRM)
             self._tracker_steered(by, project_id, item)
+            if member_of is not None and not member_of(record):
+                raise answer.Refused(answer.CARD_CHANGED)
             if slot in self._sending:
                 raise answer.Refused(answer.SENDING)
             self._sending.add(slot)
@@ -5589,6 +5639,48 @@ class ConsoleService(ActionPermit):
                 if sent and answer_word not in verify_answer.OPEN_ANSWERS and not self._stop.is_set():
                     self._answer_generation += 1
                     self._mark_check_answered(slot, item["comment_id"], by)
+
+    def accept_all(self, project_id: str, card: str, shown_digest: str, *,
+                   by: "guest.GuestActor | None" = None) -> None:
+        """Answer `passed` to every member of the daily card `card` addressed to the viewer; see `held_checks`.
+
+        Under the ingest lock the card is derived again for the viewer from the current records, sprints and clock; it is
+        refused `answer.CARD_CHANGED`, with nothing written, when the card is gone, none of its members is the viewer's
+        or their digest is not `shown_digest`. Each member is then answered in card order through `answer_check`, which
+        judges it again when it reserves the slot (still that version, eligible and addressed to the viewer); the tracker
+        writes run outside the lock. The first refusal or failure stops the rest, and earlier answers stay."""
+        viewer = None if by is None else by.login
+
+        def sprint_of(project: str, issue: object):
+            return tracker_sprint(self._sprints.values(), project, issue)
+
+        with self._ingest:
+            self._guest_refusal(by, project_id)
+            if project_id not in self._states:
+                raise answer.Refused(answer.NOT_OPEN)
+            now_ms = int(self._clock() * 1000)
+            cards = held_checks.daily_cards(
+                [r for (p, _), r in self._inbox.items() if p == project_id and held_checks.eligible(r.item)],
+                sprint_of, now_ms)
+            found = next((c for c in cards if c.key == card), None)
+            members = [] if found is None else held_checks.viewer_members(found, viewer)
+            if by is not None:
+                for member in members:
+                    self._tracker_steered(by, project_id, member.record.item)
+            current_digest = held_checks.membership(held_checks.pairs(members))
+            if not members or current_digest != shown_digest:
+                raise answer.Refused(answer.CARD_CHANGED)
+            plan = held_checks.pairs(members)
+
+        def still_a_member(version):
+            def judged(record: InboxRecord) -> bool:
+                return (record.item.get("version") == version and held_checks.eligible(record.item)
+                        and held_checks.addressee(record, sprint_of, int(self._clock() * 1000)) == viewer)
+            return judged
+
+        for key, version in plan:
+            self.answer_check(project_id, key, held_checks.ACCEPT, version, by=by,
+                              member_of=still_a_member(version))
 
     def _mark_check_answered(self, slot: tuple[str, str], comment_id: int,
                              by: "guest.GuestActor | None" = None) -> None:

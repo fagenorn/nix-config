@@ -75,7 +75,8 @@ PARTS = {"title": "Importer resumes after a crash",
          "asks": ["which store?"]}
 
 TABLE = {
-    "/api/looked": "owner", "/api/answer": "guest-write", "/api/check-answer": "guest-write", "/api/goal": "guest-write",
+    "/api/looked": "owner", "/api/answer": "guest-write", "/api/check-answer": "guest-write",
+    "/api/check-accept-all": "guest-write", "/api/goal": "guest-write",
     "/api/withdraw": "owner", "/api/approve": "guest-write", "/api/reply": "guest-write",
     "/api/retry-manager": "guest-write", "/api/message": "guest-write", "/api/stop": "owner",
     "/api/round-answer": "guest-write", "/api/continue": "guest-write", "/api/exclusion": "owner", "/api/pin": "owner",

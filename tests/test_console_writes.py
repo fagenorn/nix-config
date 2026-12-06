@@ -131,7 +131,7 @@ class WriteRouteTest(Case):
     def test_every_page_write_route_is_guarded(self):
         svc = self.start()
         self.assertEqual(service.PAGE_WRITES,
-                         {"/api/looked", "/api/answer", "/api/check-answer", "/api/goal",
+                         {"/api/looked", "/api/answer", "/api/check-answer", "/api/check-accept-all", "/api/goal",
                           "/api/withdraw", "/api/approve", "/api/reply",
                           "/api/retry-manager", "/api/message", "/api/stop",
                           "/api/round-answer", "/api/continue", "/api/exclusion", "/api/pin",
