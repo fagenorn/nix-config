@@ -130,7 +130,7 @@ The tokens (input, cache writes, cache reads, output) and estimated list-price d
 _Avoid_: cost, usage
 
 **Spend page**:
-The console's second page, at `/spend`, opened from the "Spend" link in the desk page's top bar: today's, the last 7 days' or the last 30 days' spend in tokens and estimated dollars, a per-day trend and the breakdowns by project, sprint, phase, account and aspect; a sprint's or run's spend figure on the desk page opens that item with its phase breakdown. It only reads (ADR-console-052).
+The console's second page, at `/spend`, opened from the "Spend" link in the desk page's top bar: today's, the last 7 days' or the last 30 days' spend in tokens and estimated dollars, a per-day trend and the breakdowns by project, sprint, phase, account and aspect; a sprint's or run's spend figure on the desk page opens that item with its phase breakdown. Beside it a **Time** section opens on the largest wait's sentence ("Most waiting today: CI, 6 h across 2 sprints"), then shows the host's minutes per bucket for today and the last 7 days (the lane words, and "not known" for the minutes nothing places) and one row per sprint, all read from the stream's `host_time` (ADR-console-112); minutes add up across tasks, so a day can pass 24 hours. It only reads (ADR-console-052).
 _Avoid_: metrics page, dashboard
 
 **Limit reading**:
