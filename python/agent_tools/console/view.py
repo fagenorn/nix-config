@@ -2998,7 +2998,7 @@ def derive_view(
     sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*owned_records, *owned_gone],
                                      engine_states, engine_events or {}, now_ms, engine_roots or {})
     host_spans = host_time((s for group in (*drafted.values(), *finished.values()) for s in group),
-                           [*owned_records, *gone], [*engine_states, *engine_earlier], engine_events or {}, now_ms, registered, engine_roots or {})
+                           [*owned_records, *owned_gone], [*engine_states, *engine_earlier], engine_events or {}, now_ms, registered, engine_roots or {})
     active = _order(s for s in states if is_active(s))
     quiet = _order(s for s in states if not is_active(s))
     open_by_project: dict[str, list[InboxRecord]] = {}

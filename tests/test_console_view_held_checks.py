@@ -5,7 +5,7 @@ The fixtures are those of `test_console_view`.
 import dataclasses
 import unittest
 
-from agent_tools.console import guest, held_checks, view
+from agent_tools.console import guest, held_checks, sprint_time, view
 from agent_tools.console.view import InboxRecord
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
@@ -233,6 +233,19 @@ class HeldChecksViewTest(unittest.TestCase):
                          "answered after the handoff, it is the owner's from the handoff to the answer")
         self.assertEqual(owner_stretches({}, {("p00", "k2", lanes.shown(0.5)): late}),
                          [(lanes.shown(1), lanes.shown(0.5))], "gone after the handoff")
+
+    def test_a_colleagues_gone_check_inside_its_three_days_draws_no_owner_host_time(self):
+        sprints = {**lanes.SPRINTS, lanes.IDS["a"]: dataclasses.replace(lanes.SPRINTS[lanes.IDS["a"]], started_by=ONE)}
+        base = check("p00", "k1", 10, lanes.shown(10))  # ready 10 h ago: the colleague holds it for three days
+        answered = dataclasses.replace(base, item={**base.item, "answered": True}, answered_at=lanes.shown(1))
+
+        def owner_minutes(past):
+            view = derive_view([state("p00", 1)], {}, sprints=sprints, now_ms=lanes.NOW,
+                               engine_runs=lanes.RUNS, engine_events=lanes.EVENTS, past_records=past)
+            host = view["host_time"]
+            return {span: host[span]["buckets"][sprint_time.OWNER] for span in ("today", "week")}
+
+        self.assertEqual(owner_minutes({("p00", "k1", lanes.shown(1)): answered}), owner_minutes({}))
 
     def test_owner_starter_and_second_colleague_before_and_after_handoff(self):
         keys = frozenset({("p00", "p00/k7")})
