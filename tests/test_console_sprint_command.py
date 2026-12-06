@@ -1595,6 +1595,17 @@ class ManagerContractTest(unittest.TestCase):
             with self.subTest(section="questions", needle=needle):
                 self.assertIn(needle, questions)
 
+    def test_the_contract_documents_the_four_optional_card_parts(self):
+        text = CONTRACT.read_text(encoding="utf-8")
+        questions = " ".join(text.partition("## Questions")[2].partition("\n## ")[0].split())
+        (item,) = [part for part in questions.split(" - ") if part.startswith("`what`, `why_you`, `steps` and `after`")]
+        for member, limit in (("what", sprints.MAX_WHAT_CHARS), ("why_you", sprints.MAX_WHY_YOU_CHARS),
+                              ("steps", sprints.MAX_STEPS_CHARS), ("after", sprints.MAX_AFTER_CHARS)):
+            with self.subTest(member=member):
+                self.assertRegex(item, rf"`{member}` is [^.]*at most {limit} characters")
+        self.assertIn("No steps given: ask the manager", questions)
+        self.assertIn("fills", questions)
+
     def test_the_contract_says_what_follows_an_approval(self):
         text = CONTRACT.read_text(encoding="utf-8")
         for needle in ("`sprint inbox`", "Start every turn",
