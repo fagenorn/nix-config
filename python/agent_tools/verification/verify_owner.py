@@ -11,7 +11,10 @@ card also names its `checks`, read by `card_checks`), posted once per identity
 ever, ended prompts included (plan D1), with its boxes (plan D5). Who honours a tick, how an
 approve prompt is bound to its command by the `run` digest and consumed once, by the named host
 only, through a `verify-run consumed=<id>` marker, and how a changed command is ended `changed` and
-asked again are plan D2 and D3; approval lifts only the effects gate (D4). The outcomes, `rejected`
+asked again are plan D2 and D3; approval lifts only the effects gate (D4). A consumed approval keeps
+covering the reruns of its check in that block version while the digest is unchanged: `standing` finds
+the prompt whose consumption record names the digest that ran, and an unticked round of the same
+command beside it is settled `covered`. The outcomes, `rejected`
 included, and the rule that only the owner's recorded answer or a final state settles a prompt are
 D6; `act` is D10. A failure card is settled differently from every other prompt (issue 2290): only once every check
 it covers is accounted, that is, a live result of the check names the card (`owner=<card id>`) or the check's
@@ -213,6 +216,23 @@ def consumed(markers: Iterable[Marker], prompt_id: int) -> bool:
     return any(m.kind == verify_issues.RUN and m.fields.get("consumed") == str(prompt_id) for m in markers)
 
 
+def standing(markers: Iterable[Marker], block: str, check: int, digest: str | None = None) -> Marker | None:
+    """The earliest approve prompt of the check of block version `block` whose consumption is on record, or None.
+
+    A prompt stands when a `verify-run` marker records `consumed=<its id>` and a `run` equal to the prompt's own
+    `run` field: the record names the digest that ran, so a prompt edited afterwards approves nothing new. With
+    `digest`, the prompt's `run` must also equal it. Only the markers the caller trusts are read."""
+    markers = list(markers)
+    for prompt in prompts(markers, APPROVE, block, check):
+        run = prompt.fields.get("run")
+        if not run or (digest is not None and run != digest):
+            continue
+        if any(m.kind == verify_issues.RUN and m.fields.get("consumed") == str(prompt.comment_id)
+               and m.fields.get("run") == run for m in markers):
+            return prompt
+    return None
+
+
 def card_open(card: Marker, latest: Marker | None) -> bool:
     """Whether `latest`, the newest result of a check `card` covers, is still one the card is about: a `fail` or an
     `expired`, or a `rerun` recorded before the card was posted, which no host has run since."""
@@ -250,6 +270,11 @@ def settle_reason(prompt: Marker, markers: Iterable[Marker], held_key: str | Non
     if prompt.fields.get("reason") in (APPROVE, ACT):
         if prompt.fields.get("reason") == APPROVE and consumed(markers, prompt.comment_id):
             return "consumed"
+        if prompt.fields.get("reason") == APPROVE:
+            covering = standing(markers, prompt.fields["block"], int(prompt.fields["check"]),
+                                prompt.fields.get("run", ""))
+            if covering is not None and covering.comment_id != prompt.comment_id:
+                return "covered"
         latest = verify_issues.latest_result(markers, prompt.fields["block"], int(prompt.fields["check"]))
         if latest is not None and latest.fields.get("state") in final:
             return "resolved"

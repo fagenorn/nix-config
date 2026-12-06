@@ -14,7 +14,7 @@ One named test a verify block asks a host to settle for a held issue. A check ru
 _Avoid_: assertion
 
 **Could not run**:
-The ending of a run that never judged its check: the tool is missing, the login was refused (401), a rate limit hit (429) or the trigger has not fired. The runner records it, labels nothing, files nothing and runs the check again on the next pass (a check that needs the owner's approval to run asks for it afresh on that pass); only a run that judged the check can fail it. A run that judged an assert check failed counts toward its failure only with two later passes: it counts as failed when three passes agree, a pass in between settles it, and a could-not-run pass neither counts nor clears. A refused login or a rate limit is read only from a transport diagnostic (`gh: ... (HTTP 401)`, `curl: (22) ... error: 429`, an `HTTP/2 429` status line), a built-in probe's included, never from the words of an assertion.
+The ending of a run that never judged its check: the tool is missing, the login was refused (401), a rate limit hit (429) or the trigger has not fired. The runner records it, labels nothing, files nothing and runs the check again on the next pass (a check the owner approved runs again under that approval); only a run that judged the check can fail it. A run that judged an assert check failed counts toward its failure only with two later passes: it counts as failed when three passes agree, a pass in between settles it, and a could-not-run pass neither counts nor clears. A refused login or a rate limit is read only from a transport diagnostic (`gh: ... (HTTP 401)`, `curl: (22) ... error: 429`, an `HTTP/2 429` status line), a built-in probe's included, never from the words of an assertion.
 _Avoid_: soft fail
 
 **Failure card**:
@@ -30,7 +30,7 @@ An issue kept open after its change merged because an evidence criterion is stil
 _Avoid_: pending issue
 
 **Owner prompt**:
-A comment asking the owner to approve, act on, decide or look at a stale check, or to say what to happen to a failed or expired one (the **Failure card**). Each prompt is an owner-action marker with tick boxes, posted once per identity.
+A comment asking the owner to approve, act on, decide or look at a stale check, or to say what to happen to a failed or expired one (the **Failure card**). Each prompt is an owner-action marker with tick boxes, posted once per identity. One approval of a live or paid command covers its reruns until the check or its command changes.
 
 **Probe**:
 A read-only observation a check makes of the live system, such as a forge setting or a log window. A probe never changes state.
