@@ -41,7 +41,7 @@ class LandLockAdapterTest(unittest.TestCase):
         table = (REPO_ROOT / "lib/agent-tools.nix").read_text(encoding="utf-8")
         row = re.search(rf'^\s*"{re.escape(land_lock_adapter.NAME)}" = "([^"]+)";', table, re.M)
         self.assertEqual("forge-claim", land_lock_adapter.NAME)
-        self.assertEqual("claims.forge_claim", land_lock_adapter.ROW)
+        self.assertEqual("dotnet", land_lock_adapter.ROW)
         self.assertIsNotNone(row)
         self.assertEqual(row.group(1), land_lock_adapter.ROW)
 

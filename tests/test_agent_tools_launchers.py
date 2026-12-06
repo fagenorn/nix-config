@@ -49,10 +49,10 @@ TIMEOUT_SECONDS = 60
 # The commands #175, #179, #177, #249, #264, #279, #353, #403, #424, #623, #624, #697 and #1440 accepted as launchers: a floor, not the
 # full set, which the command table in lib/agent-tools.nix owns (#175 D8).
 LAUNCHER_FLOOR = ("adopt-project", "adr-number", "agent-model-matrix", "artifact-budget", "conformance",
-                  "context-map-lint", "diff-scope", "forge-claim",
+                  "context-map-lint", "diff-scope",
                   "owner-actions", "resolve-project")
 # The rows of that table whose value is "dotnet": a launcher of the platform's .NET executable.
-DOTNET_LAUNCHER_FLOOR = ("forge-issue",)
+DOTNET_LAUNCHER_FLOOR = ("forge-claim", "forge-issue")
 # Legacy commands may treat --help as misuse, including parser-backed commands
 # with help disabled; pin each existing exit/stdout/stderr contract.
 MISUSE_USAGE = {"context-map-lint": "Usage: context-map-lint --repo-root "}
@@ -164,7 +164,7 @@ class LauncherPatternTest(unittest.TestCase):
         self.assertEqual(match["module"], b"resolve_project")
 
     def test_a_command_is_named_for_its_module_basename(self):
-        self.assertEqual(command_for("claims.forge_claim"), "forge-claim")
+        self.assertEqual(command_for("delivery.diff_scope"), "diff-scope")
         self.assertEqual(command_for("resolve_project"), "resolve-project")
 
 
@@ -327,6 +327,16 @@ class AgentToolsLauncherTest(unittest.TestCase):
                 for member in ("root", "exe"):
                     self.assertIn(package, Path(match[member].decode()).parents)
                 self.assertTrue(os.access(match["exe"].decode(), os.X_OK))
+
+    def test_the_installed_forge_claim_runs_the_dotnet_tool_and_prints_its_recorded_usage_answer(self):
+        # The corpus's recorded answer is the .NET tool's: a missing --holder is a usage error with no forge call.
+        corpus = json.loads((Path(__file__).resolve().parent / "fixtures/claims-parity/forge-claim.json")
+                            .read_text(encoding="utf-8"))["cases"]
+        recorded = next(case for case in corpus if case["name"] == "usage/missing-holder")
+        done = self.run_child([str(self.root / ".agents/bin/forge-claim"), *recorded["argv"]],
+                              self.dependency_env(), self.hostile)
+        self.assertEqual((done.returncode, done.stdout), (recorded["result"]["exit"], recorded["result"]["stdout"]),
+                         done.stderr)
 
     def test_the_dotnet_forge_issue_prints_its_help(self):
         done = self.run_child([str(self.root / ".agents/bin/forge-issue"), "--help"],
