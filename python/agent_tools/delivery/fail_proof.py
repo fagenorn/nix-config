@@ -59,6 +59,8 @@ step reported is model text, which never rides this command's line.
    each test's `seconds` and whether it passes with the change. The non-test part is then removed with git alone:
    `git checkout <base> -- <path>` for a path the base had, `git rm` for a path the change added.
    Run two is the same command on a second, clean checkout of the head, so nothing run one built or edited reaches it.
+   Each run may take `FILE_SECONDS` per test path, at least `FLOOR_SECONDS`, and a set that needs more than
+   `RUN_SECONDS` is an `error` naming its count before any sync or checkout (issue 2340).
 5. A run whose results cannot be read as the common form (no file, no tests, a malformed entry, a duplicate name),
    whatever its exit status, a run that reports no tests but exits otherwise than 0, or whose run without the change
    does (the error names the test paths the run was given), a test that does not pass with the change, and a test of
@@ -106,7 +108,9 @@ from agent_tools.delivery import issue_branch, never_rise, stacked_branch, stdin
 from agent_tools.project_contract import resolve_project
 from agent_tools.verification import suite_record
 
-RUN_SECONDS = 1500
+RUN_SECONDS = 1500  # the ceiling of one run, however many test paths it is given
+FILE_SECONDS = 15
+FLOOR_SECONDS = 300
 GIT_SECONDS = 120
 KEPT_ENV = ("PATH", "HOME", "LANG", "TMPDIR")
 MAX_FORM_BYTES = 4 * 1024 * 1024
@@ -126,6 +130,16 @@ class ProofError(Exception):
 
 class NoTestsSelected(ProofError):
     """A run that exited 0 and reported an empty list of tests: it selected no test case of the paths it was given."""
+
+
+def run_limit(count: int) -> int:
+    """The seconds one run of `count` test paths may take: FILE_SECONDS each, never under FLOOR_SECONDS. A set that
+    needs more than RUN_SECONDS is a ProofError naming its count."""
+    needed = count * FILE_SECONDS
+    if needed > RUN_SECONDS:
+        raise ProofError(f"{count} test files to prove need {needed} s at {FILE_SECONDS} s each, over the "
+                         f"{RUN_SECONDS} s ceiling (at most {RUN_SECONDS // FILE_SECONDS} files): split the change")
+    return max(FLOOR_SECONDS, needed)
 
 
 def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -352,15 +366,15 @@ def command_env(entry: dict) -> dict[str, str]:
 
 
 def run_command(checkout: Path, root: Path, entry: dict, extra: list[str],
-                what: str) -> tuple[bytes, int]:
+                what: str, seconds: int = RUN_SECONDS) -> tuple[bytes, int]:
     """Run a contract command in the checkout; its stdout and exit status. The status is not judged here."""
     cwd = checkout / Path(entry["cwd"]).relative_to(root)
     try:
         done = subprocess.run([*entry["argv"], *extra], cwd=cwd, env=command_env(entry),
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=RUN_SECONDS,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds,
                               check=False)
     except subprocess.TimeoutExpired:
-        raise ProofError(f"{what} timed out after {RUN_SECONDS} s") from None
+        raise ProofError(f"{what} timed out after {seconds} s") from None
     except OSError as error:
         raise ProofError(f"{what} could not start: {error}") from None
     return done.stdout, done.returncode
@@ -477,6 +491,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     changed, is_test, test_paths = select_tests(root, base, head, declared["paths"])
     if not test_paths:
         return unmeasured(NO_CHANGED_TEST)
+    limit = run_limit(len(test_paths))
     if keep_for is not None:
         try:
             stacked = stacked_branch.read(Path(run_dir))
@@ -489,6 +504,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
             changed, is_test, test_paths = select_tests(root, base, head, declared["paths"])
             if not test_paths:
                 return unmeasured(NO_CHANGED_TEST)
+            limit = run_limit(len(test_paths))
     non_test = [(status, path) for status, path in changed if not is_test[path]]
     documented = read_documents([] if documents is None else documents)
     entry = snapshot["bindings"]["commands"][declared["run"]]
@@ -498,7 +514,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         add_checkout(root, checkout, head)
         clear_results_file(checkout, declared, "the run with the change")
         _out, code = run_command(checkout, root, entry, [base, *test_paths],
-                                 "the run with the change")
+                                 "the run with the change", seconds=limit)
         try:
             with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code, test_paths)
         except NoTestsSelected:
@@ -516,7 +532,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         remove_change(checkout, base, non_test)
         clear_results_file(checkout, declared, "the run without the change")
         _out, code = run_command(checkout, root, entry, [base, *test_paths],
-                                 "the run without the change")
+                                 "the run without the change", seconds=limit)
         without = results_of(checkout, root, snapshot, declared, "the run without the change", code, test_paths)
         unreported = sorted(set(with_change) - set(without))
         if unreported:

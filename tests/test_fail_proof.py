@@ -713,6 +713,87 @@ class ProveTest(unittest.TestCase):
         result, fetches, pauses = self.prove_with_failing_fetches("fatal: repository not found", 2)
         self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("error", 1, 0))
 
+    def test_a_run_that_times_out_names_the_limit_scaled_to_its_files(self):
+        real = subprocess.run
+        seen = []
+
+        def fake(argv, **kwargs):
+            if argv[:2] == ["sh", "adapter.sh"]:
+                seen.append(kwargs["timeout"])
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return real(argv, **kwargs)
+
+        with mock.patch.object(fail_proof.subprocess, "run", side_effect=fake):
+            result = self.prove(self.declared(), expect=1)
+        self.assertEqual((result["verdict"], result["reason"]),
+                         ("error", "the run with the change timed out after 300 s"))
+        self.assertEqual(seen, [300])
+
+    def test_a_set_beyond_the_ceiling_stops_before_any_sync_or_run_naming_its_count(self):
+        for number in range(101):
+            self.write(f"tests/t{number:03d}.sh", "t\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "many")
+        before = git(self.root, "rev-parse", "issue")
+        self.move_main("src/other.txt", "other\n")
+        result = self.prove(self.declared(), expect=1, which=["--branch", "issue"])
+        self.assertEqual(result["reason"], "103 test files to prove need 1545 s at 15 s each, "
+                                           "over the 1500 s ceiling (at most 100 files): split the change")
+        self.assertEqual(git(self.root, "rev-parse", "issue"), before)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(list(self.run_dir.rglob("checkout-*")), [])
+
+    def test_run_2204_shape_proves_only_its_76_changed_files_within_the_ceiling(self):
+        git(self.root, "checkout", "-q", "main")
+        for number in range(63):
+            self.write(f"tests/r{number:02d}.sh", f"r{number:02d}\n")
+        for number in range(10):
+            self.write(f"tests/e{number:02d}.sh", f"e{number:02d}\n")
+        for number in range(6):
+            self.write(f"tests/m{number:02d}.sh", f"m{number:02d}\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "many")
+        tip = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "checkout", "-q", "issue")
+
+        def append(name):
+            with (self.root / name).open("a", encoding="utf-8") as handle:
+                handle.write("edited\n")
+
+        def move():
+            for number in range(63):
+                git(self.root, "mv", f"tests/r{number:02d}.sh", f"tests/r{number:02d}_moved.sh")
+            for number in range(10):
+                append(f"tests/e{number:02d}.sh")
+            for number in range(6):
+                git(self.root, "mv", f"tests/m{number:02d}.sh", f"tests/m{number:02d}_moved.sh")
+                append(f"tests/m{number:02d}_moved.sh")
+            for number in range(60):
+                self.write(f"tests/a{number:02d}.sh", f"a{number:02d}\n")
+
+        shape_head = self.branch_from_main("shape", move)
+        expected = sorted([f"tests/e{n:02d}.sh" for n in range(10)]
+                          + [f"tests/m{n:02d}_moved.sh" for n in range(6)]
+                          + [f"tests/a{n:02d}.sh" for n in range(60)])
+        self.assertEqual(len(expected), 76)
+        with mock.patch.object(fail_proof, "run_command", wraps=fail_proof.run_command) as spy:
+            result = self.prove(self.declared(), which=["--head", shape_head])
+        self.assertEqual(sorted(row["name"] for row in result["tests"]), expected)
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(),
+                         [f"{tip} {' '.join(expected)}"] * 2)
+        self.assertEqual([call.kwargs["seconds"] for call in spy.call_args_list], [1140, 1140])
+
+
+class RunLimitTest(unittest.TestCase):
+    def test_the_limit_is_the_floor_then_grows_per_file_up_to_the_ceiling_and_stops_past_it(self):
+        self.assertEqual([fail_proof.run_limit(count) for count in (1, 20, 21, 76, 100)],
+                         [300, 300, 315, 1140, 1500])
+        with self.assertRaises(fail_proof.ProofError) as raised:
+            fail_proof.run_limit(101)
+        self.assertEqual(str(raised.exception),
+                         "101 test files to prove need 1515 s at 15 s each, "
+                         "over the 1500 s ceiling (at most 100 files): split the change")
+
 
 if __name__ == "__main__":
     unittest.main()
