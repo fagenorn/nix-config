@@ -490,11 +490,14 @@ class StatusParityTest(unittest.TestCase):
         child = subprocess.Popen([sys.executable, "-c", "pass"])
         child.wait()
         for fixture in sorted(path.name for path in FIXTURES.glob("*.jsonl")):
-            for label, pid in (("alive", os.getpid()), ("dead", child.pid)):
+            for label, pid, held in (("alive", os.getpid(), True), ("dead", child.pid, False),
+                                     ("stale", os.getpid(), False)):  # a lock file nobody holds, naming a live pid
                 with self.subTest(fixture=fixture, engine=label), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp) / ".agents" / "state" / "engine" / "runs"
                     root.mkdir(parents=True)
-                    make_run(root, RUN_ID, fixture, holder={"pid": pid, "started": "2026-11-21T16:00:00Z"})
+                    run_dir = make_run(root, RUN_ID, fixture, holder={"pid": pid, "started": "2026-11-21T16:00:00Z"})
+                    if held:
+                        self.addCleanup(os.close, engine_ledger.take_run_lock(run_dir, "2026-11-21T16:00:00Z"))
                     out = io.StringIO()
                     with mock.patch.dict(os.environ, {"HOME": tmp}), contextlib.redirect_stdout(out):
                         self.assertEqual(engine.main(["status", "41"]), 0)
@@ -659,6 +662,8 @@ class ServiceLineTest(unittest.TestCase):
                            holder={"pid": child.pid, "started": "2026-11-21T16:00:00Z"})
         (run_dir / "events.jsonl").write_bytes(line(
             at="2026-11-21T16:00:00Z", event="step_entered", stage="planning", step="plan", visit=1))
+        self.lock = engine_ledger.take_run_lock(run_dir, "2026-11-21T16:00:00Z")  # the engine lives while its lock is held
+        self.addCleanup(lambda: os.close(self.lock) if self.lock is not None else None)
         return run_dir
 
     def entry(self, svc):
@@ -672,8 +677,8 @@ class ServiceLineTest(unittest.TestCase):
         svc = support.service(self, self.store, self.registry, engine_runs_root=runs)
         svc.poll_engine_runs()
         self.assertEqual(self.entry(svc)["engine_runs"][0]["text"], "planning, moving")
-        child.kill()
-        child.wait()
+        os.close(self.lock)  # the engine process ends: its lock is released
+        self.lock = None
         svc.poll_engine_runs()
         self.assertEqual(self.entry(svc)["engine_runs"][0]["text"],
                          "stopped at an end it left no record of, needs a retry")

@@ -1,32 +1,25 @@
 """What a continued run takes up again from the run a killed engine left (`engine_shell`).
 
-A visit a killed engine left interrupted is continued in the same visit: `resumed` names the session to launch
-again, `open_waits` the waits the killed engine left open. A launch whose record carries a pending denial re-ask
-(`retry`, `engine_session.store_record`) ended before the re-ask was sent, so the visit resumes with that text as
-its prompt, and a launch whose record holds a refusal no re-ask followed, its `tool-denied` stop never recorded,
-resumes with that stop (`Resumed.stop`) and launches nothing. A `call` step a killed engine left interrupted is
-continued in the same visit too: `named_children` reads the child runs its `call` events name, and `ended`
-reads how a child run ended, so the continuing call walks the unfinished children again in place and starts none.
+A visit a killed engine left interrupted is continued in the same visit: `resumed` names the session to launch again, `open_waits` the waits the killed engine left open. A
+launch whose record carries a pending denial re-ask (`retry`, `engine_session.store_record`) ended before the re-ask was sent, so the visit resumes with that text as its
+prompt, and a launch whose record holds a refusal no re-ask followed, its `tool-denied` stop never recorded, resumes with that stop (`Resumed.stop`) and launches nothing. A
+`call` step a killed engine left interrupted is continued in the same visit too: `named_children` reads the child runs its `call` events name, and `ended` reads how a child
+run ended, so the continuing call walks the unfinished children again in place and starts none.
 
-With earlier results stale, the interrupted visit still resumes when each stale step is a `read` command (it
-mutates nothing and waits for nothing) that, run again, answers with the outcome and result it stored: the answer is not
-recorded and a rewinding walk runs the step as a visit. One that answers otherwise rewinds the visit as before,
-so a read that changed (an issue parked meanwhile) is never walked past, and one that cannot have changed (the
-repository head) never discards a session.
+With earlier results stale, the interrupted visit still resumes when each stale step is a `read` command (it mutates nothing and waits for nothing) that, run again, answers
+with the outcome and result it stored: the answer is not recorded and a rewinding walk runs the step as a visit. One that answers otherwise rewinds the visit as before, so
+a read that changed (an issue parked meanwhile) is never walked past, and one that cannot have changed (the repository head) never discards a session.
 
-A visit the walk still has pending, whose result file and staged event a killed engine left with no
-`result_stored`, is recorded from the staged event and the continue grades it; a file with no staged event is
-left as before. An unchanged read (`unchanged`) re-enters in place: the pending action is kept, whatever it is,
-and only its own entered visit is rewound.
+A visit the walk still has pending, whose result file and staged event a killed engine left with no `result_stored`, is recorded from the staged event and the continue
+grades it; a file with no staged event is left as before. An unchanged read (`unchanged`) re-enters in place: the pending action is kept, whatever it is, and only its own
+entered visit is rewound.
 
-A call visit with `call` events naming child runs and no recorded stop after its entry gets no `run_continued`,
-no new visit and no new child run, also when earlier stale steps are `read` commands that answer as they did
-(`unchanged`): a parallel build's lanes step is one, so a cut inside the lanes' child runs leaves no lane built twice. Each named child that is not done or at a stop of its own procedure is
-continued as a run of its own (with its own procedure copy) and walked again under the same name; one that
-ended keeps its end. A walked-again child owes the first-visit checks of a rewound call as its first walk did.
-A call visit whose result file a killed engine published before it appended `result_stored` records that file
-as its result and runs no child. A call's result also carries the members its `returns` names, read from its done
-child run's final replay state (`returned`), so a rewound child never yields a discarded visit's value."""
+A call visit with `call` events naming child runs and no recorded stop after its entry gets no `run_continued`, no new visit and no new child run, also when earlier stale
+steps are `read` commands that answer as they did (`unchanged`): a parallel build's lanes step is one, so a cut inside the lanes' child runs leaves no lane built twice.
+Each named child that is not done or at a stop of its own procedure is continued as a run of its own (with its own procedure copy) and walked again under the same name; one
+that ended keeps its end. A walked-again child owes the first-visit checks of a rewound call as its first walk did. A call visit whose result file a killed engine published
+before it appended `result_stored` records that file as its result and runs no child. A call's result also carries the members its `returns` names, read from its done child
+run's final replay state (`returned`), so a rewound child never yields a discarded visit's value."""
 
 from __future__ import annotations
 

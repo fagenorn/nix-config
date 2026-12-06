@@ -20,7 +20,9 @@ Each poll folds again with `engine_ledger.fold(run, events, alive, read_holder(r
 fold of its own, so `engine status` and this view agree on the fold. `engine status` alone adds `strays`, which
 needs a reading of the process table that a console poll does not take. The rules the readings follow:
 
-- P1. The engine is the process in the run's `lock`, read with a plain open; it is not the fold's step process.
+- P1. The engine is the process in the run's `lock`, read with a plain open; it is not the fold's step process. It lives
+  only while a process holds that lock (`engine_ledger.lock_holder`, a non-blocking shared probe released at once, as `engine
+  status` makes): an unheld lock file naming a live pid, a reused one, is no engine. A reader given its own `alive` trusts it alone.
 - P2. A live engine ends any step past its bound, so a live engine is moving and no step bound is read.
 - P3. Waits are keyed by the ledger's `WAITS`; the `checks` and `lock` waits keep the sprint wording.
 - P4. The reading is the first that holds of: done, stopped, waiting, moving; a poll no longer produces `not running` (P16).
@@ -354,9 +356,10 @@ def _one_per_head(found: Iterable[DeliveryRerun]) -> list[DeliveryRerun]:
 
 
 class EngineRuns:
-    def __init__(self, root: Path, alive: Callable[[int, str], bool] = engine_ledger.process_alive,
+    def __init__(self, root: Path, alive: Callable[[int, str], bool] | None = None,
                  opener: Callable[[Path], BinaryIO] = _open_binary):
-        self._root, self._alive, self._opener = Path(root), alive, opener
+        self._root, self._alive, self._opener = Path(root), alive or engine_ledger.process_alive, opener
+        self._probe = alive is None  # the lock is probed as `engine status` does; a given `alive` is the whole reading
         self._documents: dict[str, dict] = {}
         self._tails: dict[str, _Tail] = {}
         self._states: dict[str, RunState] = {}
@@ -466,7 +469,8 @@ class EngineRuns:
             unreadable.append((name, _reason(error) if isinstance(error, OSError) else str(error)))
             return
         self._states[name] = engine_ledger.read_state(engine_ledger.fold(
-            self._documents[name], events, self._alive, engine_ledger.read_holder(run_dir)), events)
+            self._documents[name], events, self._alive, engine_ledger.read_holder(run_dir)), events,
+            not self._probe or engine_ledger.lock_holder(run_dir) is not None)
 
     def _child_events(self, name: str, unreadable: list[tuple[str, str]]) -> tuple[dict, ...]:
         """A child run's events; none for a child it cannot read."""

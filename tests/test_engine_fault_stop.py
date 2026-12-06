@@ -7,6 +7,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -52,6 +53,15 @@ class RecordFaultTest(unittest.TestCase):
         (run_dir / "events.jsonl").write_text("".join(lines[:5]))
         engine_ledger.record_fault(run_dir, RuntimeError("boom"))
         self.assertEqual(engine_ledger.replay(run_dir / "events.jsonl")[-1]["step"], "scope")
+
+    def test_a_fault_tagged_with_a_member_of_this_run_names_it_and_one_tagged_for_another_run_does_not(self):
+        run_dir = self.run_of("crashed.jsonl")
+        mine, other = RuntimeError("one"), RuntimeError("two")
+        mine.fault_at, other.fault_at = (run_dir, "full-mark"), (run_dir.parent / "elsewhere", "full-mark")
+        engine_ledger.record_fault(run_dir, mine)
+        engine_ledger.record_fault(run_dir, other)
+        self.assertEqual([e["step"] for e in engine_ledger.replay(run_dir / "events.jsonl")[-2:]],
+                         ["full-mark", "full-reprove"])
 
     def test_a_fault_with_no_step_recorded_stops_at_deliver_and_an_empty_message_names_the_type(self):
         run_dir = self.run_of("crashed.jsonl")
@@ -122,6 +132,62 @@ class FaultStopTest(unittest.TestCase):
         self.assertEqual(json.loads(status.stdout)["stop"],
                          {"name": "engine-fault", "need": "retry", "fault": "boom in b"})
 
+    def test_a_retry_whose_own_grading_raises_records_its_fault_and_exits_1_with_one_line(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-json", "b"), step("b", "standin-json", "done")])
+        real = engine_shell._graded
+
+        def raising(message):
+            def graded(run_dir, step_doc, visit, outcome, **kw):
+                if step_doc["id"] == "b":
+                    raise RuntimeError(message)
+                return real(run_dir, step_doc, visit, outcome, **kw)
+            return graded
+
+        self.deliver_faulting(project, procedures, raising("boom one"))
+        run = project.runs()[0]
+        before = project.events(run)
+        code, out, err = self.deliver_faulting(project, procedures, raising("boom two"))
+        self.assertEqual((code, out), (engine_shell.EXIT_FAULT, ""))
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertIn("boom two", err)
+        added = project.events(run)[len(before):]
+        self.assertEqual(without_at(added[-1]), {"event": "stop_reached", "step": "b", "stop": "engine-fault",
+                                                 "need": "retry", "fault": "boom two"})
+        self.assertEqual(json.loads(project.status(1512).stdout)["stop"],
+                         {"name": "engine-fault", "need": "retry", "fault": "boom two"})
+
+    def test_a_group_member_that_faults_is_named_though_a_sibling_entered_after_it(self):
+        project = EngineProject(self)
+        group = {"id": "g", "stage": "setup", "kind": "group", "holds": "run",
+                 "members": [{"step": "x", "pass": ["ok"]}, {"step": "y", "pass": ["ok"]}],
+                 "on": {"pass": "done", "blocked": "needs-owner"}}
+        members = [{key: value for key, value in step(name, "standin-json", None).items() if key != "on"}
+                   for name in ("x", "y")]
+        procedures = project.procedures([group, *members])
+        real, record = engine_shell._graded, engine_shell._record
+        x_entered, y_graded = threading.Event(), threading.Event()
+
+        def recording(run_dir, event, **fields):
+            if event == "step_entered" and fields["step"] == "y":
+                x_entered.wait(10)  # y enters strictly after x: the last entered step is the healthy sibling
+            record(run_dir, event, **fields)
+            if event == "step_entered" and fields["step"] == "x":
+                x_entered.set()
+
+        def graded(run_dir, step_doc, visit, outcome, **kw):
+            if step_doc["id"] == "x":
+                y_graded.wait(10)
+                raise RuntimeError("boom in x")
+            real(run_dir, step_doc, visit, outcome, **kw)
+            y_graded.set()
+
+        with mock.patch.object(engine_shell, "_record", recording):
+            code, _, err = self.deliver_faulting(project, procedures, graded)
+        self.assertEqual(code, engine_shell.EXIT_FAULT, err)
+        last = project.events(project.runs()[0])[-1]
+        self.assertEqual((last["stop"], last["step"], last["fault"]), ("engine-fault", "x", "boom in x"))
+
     def test_an_engine_that_is_ending_leaves_no_record(self):
         project = EngineProject(self)
         procedures = project.procedures([step("a", "standin-json", "b"), step("b", "standin-json", "done")])
@@ -181,10 +247,22 @@ class WalkedOnTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = sibling_run(tmp, RUN_NAME, events="crashed.jsonl")
             engine_ledger.record_fault(run_dir, RuntimeError("boom"))
-            held = engine_ledger.take_run_lock(run_dir, T)
+            retry_started = "2099-01-01T00:00:00Z"
+            held = engine_ledger.take_run_lock(run_dir, retry_started)
             try:
-                self.assertEqual(engine_shell.request_stop(run_dir), {"pid": os.getpid(), "started": T})
+                self.assertEqual(engine_shell.request_stop(run_dir), {"pid": os.getpid(), "started": retry_started})
                 self.assertTrue((run_dir / "stop-request").exists())
+            finally:
+                os.close(held)
+
+    def test_a_stop_request_is_refused_while_the_faulting_process_that_recorded_the_fault_still_holds_the_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = sibling_run(tmp, RUN_NAME, events="crashed.jsonl")
+            engine_ledger.record_fault(run_dir, RuntimeError("boom"))
+            held = engine_ledger.take_run_lock(run_dir, T)  # the faulting process took the lock before its fault
+            try:
+                self.assertIsNone(engine_shell.request_stop(run_dir))
+                self.assertFalse((run_dir / "stop-request").exists())
             finally:
                 os.close(held)
 

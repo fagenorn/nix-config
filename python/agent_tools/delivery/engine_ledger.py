@@ -73,11 +73,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
-from agent_tools.canonical import (
-    parse_rfc3339_utc,
-    reject_duplicate_keys,
-    reject_nonfinite_literal,
-)
+from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.delivery.procedure_terms import (
     ENGINE_FAULT, INPUT_RE, NAME_RE, NEEDS, NO_RECORD, ROLES, STAGES, WAITS, _inside)
 from agent_tools.project_contract import agent_platform
@@ -620,7 +616,9 @@ def record_fault(run_dir: Path, error: BaseException) -> None:
                              or (last["event"] == "stop_reached" and last["stop"] != ENGINE_FAULT)):
         return
     entered = next((e for e in reversed(events) if e["event"] in ("step_entered", "transition_taken")), None)
-    append_event(run_dir, {"event": "stop_reached", "at": now(), "step": entered["step"] if entered else "deliver",
+    owned = getattr(error, "fault_at", None)  # `(run_dir, step)`: the group member of this run that raised
+    step = owned[1] if owned and Path(owned[0]) == Path(run_dir) else entered["step"] if entered else "deliver"
+    append_event(run_dir, {"event": "stop_reached", "at": now(), "step": step,
                            "stop": ENGINE_FAULT, "need": "retry",
                            "fault": " ".join(str(error).split()) or type(error).__name__})
 
@@ -992,9 +990,11 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                     starter=run.get(STARTER_MEMBER))  # type: ignore[arg-type]
 
 
-def read_state(state: RunState, events: Sequence[Mapping]) -> RunState:
+def read_state(state: RunState, events: Sequence[Mapping], locked: bool = True) -> RunState:
     """What `engine status` and the console show: no live holder and no end reads `no-record`; an `engine-fault` stop
-    is hidden only by a live holder that `started` strictly after it (a retry), never the faulting process's own."""
+    is hidden only by a live holder that `started` strictly after it (a retry), never the faulting process's own.
+    Not `locked` (no process holds the run's lock) reads no live holder, whatever pid the lock document names."""
+    state = state if locked else replace(state, engine_alive=False)
     stop = state.stop
     if stop is None and not state.done and not state.engine_alive:
         return replace(state, stop={"name": NO_RECORD, "need": "retry"})

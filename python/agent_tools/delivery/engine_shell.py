@@ -216,9 +216,7 @@ from agent_tools.delivery import (
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
 from agent_tools.delivery.engine_ledger import (
-    creation_lock_path, lock_creation as _lock_creation, lock_holder, now as _now, release as _release,
-    take_run_lock as _take_run_lock,
-)
+    creation_lock_path, lock_creation as _lock_creation, lock_holder, now as _now, release as _release, take_run_lock as _take_run_lock)
 from agent_tools.delivery.engine_runs import Refused, load as _load
 from agent_tools.project_contract import agent_platform, resolve_project
 
@@ -552,7 +550,14 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         if continued:
             origin = _reload_origin(run_dir)
             parked = _parked_stop(run_dir)
-            _continue(run_dir, table, inputs, answer)
+            try:
+                _continue(run_dir, table, inputs, answer)
+            except (engine_session.EngineStop, engine_stop.Stopped):
+                raise
+            except Exception as error:  # a recovery grading that raises ends the run at the stop, as a walk's error does
+                if not engine_session.ending():
+                    engine_ledger.record_fault(run_dir, error)
+                raise Fault(str(error) or type(error).__name__) from error
             if origin is not None:
                 engine_ledger.append_event(run_dir, {"event": "run_reloaded", "at": _now(),
                                                      "from": origin, "to": dict(installed)})
@@ -1004,16 +1009,17 @@ def _stopped(run_dir: Path, step: str) -> tuple[int, dict]:
 def request_stop(run_dir: Path) -> dict | None:
     """Publish a stop request for the holder of `run_dir`'s lock; its `{"pid", "started"}`, or None.
 
-    None when no process holds the lock or the run ended (`stop_reached` or `run_done`). A stop in `WALKED_ON` (`engine-updated`,
-    `engine-fault`) is no end while a process holds the lock: the holder is the old engine before its exec or the reloaded one."""
+    None when no process holds the lock or the run ended (`stop_reached` or `run_done`). A stop in `WALKED_ON` (`engine-updated`, `engine-fault`) is no end while a process holds the
+    lock: the old engine before its exec or the reloaded one; at `engine-fault` only a holder that `started` after the stop (a retry), never the faulting process exiting."""
     with engine_stop.publication(run_dir):
         holder = lock_holder(run_dir)
         if holder is None:
             return None
         events = engine_ledger.replay(run_dir / "events.jsonl")
         last = engine_ledger.last_decisive(events) or {}
-        if last.get("event") == "run_done" or (
-                last.get("event") == "stop_reached" and last["stop"] not in procedure_terms.WALKED_ON):
+        if last.get("event") == "run_done" or (last.get("event") == "stop_reached" and (
+                last["stop"] not in procedure_terms.WALKED_ON  # an `engine-fault` the holder began before is its own exit
+                or (last["stop"] == procedure_terms.ENGINE_FAULT and holder["started"] <= last["at"]))):
             return None
         engine_stop.write_request(run_dir, holder)
         return holder
@@ -1156,12 +1162,16 @@ def _grade_command(run_dir: Path, step: dict, name: str, visit: int,
 
 def _member(run_dir: Path, table: CommandTable, step: dict,
             action: engine_core.RunCommand | engine_core.StartSession, scope: _Scope) -> None:
-    if isinstance(action, engine_core.StartSession):
-        if (stopped := _visit_session(run_dir, table.root, step, action, scope, member=True)) is not None:
-            line = stopped[1]
-            raise engine_session.EngineStop(line["end"], line["need"], line["detail"], step["id"])
-    else:
-        _visit(run_dir, table, step, action, scope.stop, member=True)
+    try:
+        if isinstance(action, engine_core.StartSession):
+            if (stopped := _visit_session(run_dir, table.root, step, action, scope, member=True)) is not None:
+                line = stopped[1]
+                raise engine_session.EngineStop(line["end"], line["need"], line["detail"], step["id"])
+        else:
+            _visit(run_dir, table, step, action, scope.stop, member=True)
+    except Exception as error:
+        error.fault_at = (run_dir, step["id"])  # `record_fault` names this member, not the sibling that entered last
+        raise
 
 
 def _group(run_dir: Path, table: CommandTable, steps: dict[str, dict],
