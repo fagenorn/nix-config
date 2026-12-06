@@ -18,7 +18,7 @@ from agent_tools.delivery import (
     engine_stop,
 )
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_engine_deliver import EngineProject, step
+from tests.test_engine_deliver_on_dotnet import EngineProject, step
 from tests.test_engine_ledger import FIXTURES, RUN, sibling_run
 
 setUpModule = install_platform_manifest_in_environ
