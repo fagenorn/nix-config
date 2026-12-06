@@ -55,7 +55,11 @@ for file in "$@"; do
   [ "$file" = tests/gone.sh ] && [ ! -f src/feature.txt ] && continue
   extra=''
   if [ -f src/feature.txt ]; then case " $UNTOUCHED " in *" $file "*) extra=', "untouched": true' ;; esac; fi
-  printf '%s{"name": "%s", "passed": %s, "seconds": %s%s%s}' "$sep" "$file" "$passed" "$seconds" "$suffix" "$extra" >> out/results.json
+  text=''
+  for pair in $TEXTS; do
+    case "$pair" in "$file="*) text=", \\"text\\": \\"${pair#*=}\\"" ;; esac
+  done
+  printf '%s{"name": "%s", "passed": %s, "seconds": %s%s%s%s}' "$sep" "$file" "$passed" "$seconds" "$suffix" "$extra" "$text" >> out/results.json
   sep=','
 done
 printf ']}' >> out/results.json
@@ -72,7 +76,7 @@ def git(root, *args):
 
 def snapshot(root, tests, adapter="adapter.sh"):
     commands = {"prove": {"argv": ["sh", adapter], "cwd": str(root),
-                          "env": ["PROOF_LOG", "NO_RUN", "FAIL", "UNTOUCHED"]},
+                          "env": ["PROOF_LOG", "NO_RUN", "FAIL", "UNTOUCHED", "TEXTS"]},
                 "form": {"argv": ["sh", "-c", "cat out/results.json"], "cwd": str(root), "env": []}}
     return {"project": {"root": str(root), "id": "example/fixture"},
             "bindings": {"commands": commands, "workflow": {"tests": tests} if tests else {}}}
@@ -117,12 +121,12 @@ class ProveTest(unittest.TestCase):
         git(self.root, "checkout", "-q", "issue")
         return tip
 
-    def prove(self, tests, expect=0, documents=None, which=None, no_run="", fail="", untouched=""):
+    def prove(self, tests, expect=0, documents=None, which=None, no_run="", fail="", untouched="", texts=""):
         out = io.StringIO()
         with mock.patch.object(fail_proof.resolve_project, "resolve",
                                return_value=snapshot(self.root, tests)), \
                 mock.patch.dict(os.environ, {"PROOF_LOG": str(self.log), "NO_RUN": no_run, "FAIL": fail,
-                                             "UNTOUCHED": untouched, **GIT_ENV}), \
+                                             "UNTOUCHED": untouched, "TEXTS": texts, **GIT_ENV}), \
                 contextlib.redirect_stdout(out):
             code = fail_proof.main(["prove", "--repo-root", str(self.root),
                                     "--integration-branch", "main",
@@ -186,10 +190,13 @@ class ProveTest(unittest.TestCase):
             / "agent-fail-proof" / "issue.json"
         self.prove(self.declared(), which=["--head", self.head])
         self.assertFalse(kept.exists())
-        result = self.prove(self.declared(), which=["--branch", "issue"])
+        result = self.prove(self.declared(), which=["--branch", "issue"],
+                            texts="tests/dep.sh=d tests/indep.sh=i")
         proof = suite_record.read_proof(kept)
         self.assertEqual((proof["verdict"], proof["head"]), ("passing", self.head))
         self.assertEqual(proof["tests"], result["tests"])
+        self.assertEqual({row["name"]: row["text"] for row in proof["tests"]},
+                         {"tests/dep.sh": "d", "tests/indep.sh": "i"})
         self.assertEqual({row["name"]: row["fails_without_change"] for row in proof["tests"]},
                          {"tests/dep.sh": True, "tests/indep.sh": False})
         before = kept.read_bytes()
@@ -239,6 +246,31 @@ class ProveTest(unittest.TestCase):
             self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
         result = self.prove(self.declared(), documents=[{"test": "tests/indep.sh", "behaviour": "it already held"}])
         self.assertEqual((result["verdict"], result["passing"]), ("proved", []))
+
+    def test_a_document_applies_only_to_the_text_it_names(self):
+        result = self.prove(self.declared(), texts="tests/indep.sh=b",
+                            documents=[{"test": "tests/indep.sh", "behaviour": "it already held", "text": "a"}])
+        self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
+        result = self.prove(self.declared(), texts="tests/indep.sh=b",
+                            documents=[{"test": "tests/indep.sh", "behaviour": "it already held", "text": "b"}])
+        self.assertEqual(result["verdict"], "proved")
+        by_name = {row["name"]: row for row in result["tests"]}
+        self.assertEqual(by_name["tests/indep.sh"], {
+            "name": "tests/indep.sh", "passes_with_change": True, "fails_without_change": False,
+            "seconds": 7.5, "text": "b", "documents": "it already held"})
+
+    def test_a_document_and_a_row_of_which_only_one_carries_text_do_not_match(self):
+        result = self.prove(self.declared(), texts="tests/indep.sh=b",
+                            documents=[{"test": "tests/indep.sh", "behaviour": "it already held"}])
+        self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
+        result = self.prove(self.declared(),
+                            documents=[{"test": "tests/indep.sh", "behaviour": "it already held", "text": "b"}])
+        self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
+
+    def test_a_row_text_that_is_not_a_non_empty_string_is_an_error(self):
+        result = self.prove(self.declared(), texts="tests/indep.sh=", expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("not name, passed and seconds", result["reason"])
 
     def test_every_test_failing_without_the_change_is_proved(self):
         git(self.root, "rm", "-q", "-f", "tests/indep.sh")

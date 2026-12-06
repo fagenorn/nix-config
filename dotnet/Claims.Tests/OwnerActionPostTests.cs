@@ -79,16 +79,9 @@ public sealed class OwnerActionPostTests : IDisposable
 
     private async Task<(int Exit, JsonObject Line)> Run(IGh gh, params string[] argv)
     {
-        var forge = new Forge(gh, NullLogger<Forge>.Instance);
-        var command = new ForgeClaimCommand(new ForgeClaim(forge, new ClaimHost(_ => null)), NullLogger<ForgeClaimCommand>.Instance);
-        var output = new StringWriter();
-
-        var exit = await command.RunAsync(argv, output, Token);
-
-        var text = output.ToString();
-        Assert.Equal(text.Length - 1, text.IndexOf('\n')); // exactly one JSON object, one line
+        var (exit, line, text) = await OwnerActionKit.Run(gh, null, argv);
         printed = text;
-        return (exit, (JsonObject)JsonNode.Parse(text)!);
+        return (exit, line);
     }
 
     private static string Str(JsonObject line, string key) => line[key]!.GetValue<string>();

@@ -90,7 +90,8 @@ verified branch (#2176), when its one unmerged in-batch blocker is still running
 blocker, and a child parked at `blocker-unlanded` is run again once its blockers are done. It prints one compact JSON line,
 `{"batch", "rows": [{"detail", "end", "issue", "need", "pr", "run"}, ...]}`, a row for each issue in the order given:
 A row whose child ended at the `sync` stop (a landing conflict) is handled as `engine_batch` says: `--unattended` posts
-one `forge-claim owner-action post --reason conflict` (never a second), otherwise the row carries `owner_ask`.
+one `forge-claim owner-action post --reason conflict` (never a second), otherwise the row carries `owner_ask`. A row that
+ended at a repeated stop (`engine_rounds`) carries `owner_ask` too; `--unattended` posts one `--reason decision` card.
 - exit 0: every row is `done`;
 - exit 3: some row is not `done`;
 - exit 4: another batch process holds the batch's lock.

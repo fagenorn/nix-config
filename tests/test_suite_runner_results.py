@@ -168,9 +168,45 @@ class SuiteRunnerResultsTests(unittest.TestCase):
         form = json.loads((self.directory / "out" / "results.json").read_text(encoding="utf-8"))
         rows = {row["name"]: row for row in form["tests"]}
         self.assertEqual(sorted(rows), ["helped.py::Case.test_one", "helped.py::Case.test_two"])
-        self.assertEqual(sorted(rows["helped.py::Case.test_one"]), ["name", "passed", "seconds", "untouched"])
+        self.assertEqual(sorted(rows["helped.py::Case.test_one"]), ["name", "passed", "seconds", "text", "untouched"])
         self.assertIs(rows["helped.py::Case.test_one"]["untouched"], True)
-        self.assertEqual(sorted(rows["helped.py::Case.test_two"]), ["name", "passed", "seconds"])
+        self.assertEqual(sorted(rows["helped.py::Case.test_two"]), ["name", "passed", "seconds", "text"])
+
+    def test_proof_base_rows_carry_the_digest_of_each_cases_own_text(self):
+        paired = textwrap.dedent('''\
+            import unittest
+
+
+            class Case(unittest.TestCase):
+                def test_one(self):
+                    self.assertTrue(True)
+
+                def test_two(self):
+                    self.assertEqual(1, 1)
+        ''')
+        (self.directory / "paired.py").write_text("import unittest\n", encoding="utf-8")
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        for argv in (["init", "-q"], ["add", "paired.py"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                      "commit", "-q", "-m", "base"]):
+            subprocess.run(["git", *argv], cwd=self.directory, env=environment, check=True, capture_output=True)
+        rows = []
+        for text in (paired, paired.replace("self.assertEqual(1, 1)", "self.assertEqual(2, 2)")):
+            (self.directory / "paired.py").write_text(text, encoding="utf-8")
+
+            completed = self.run_runner("--jobs", "2", "--proof-base", "HEAD", "--results", "out/results.json",
+                                        "--", "paired.py")
+
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            form = json.loads((self.directory / "out" / "results.json").read_text(encoding="utf-8"))
+            rows.append({row["name"]: row for row in form["tests"]})
+        first, second = rows
+
+        self.assertEqual(sorted(first), ["paired.py::Case.test_one", "paired.py::Case.test_two"])
+        for row in (*first.values(), *second.values()):
+            self.assertRegex(row["text"], r"^[0-9a-f]{64}$")
+        self.assertEqual(second["paired.py::Case.test_one"]["text"], first["paired.py::Case.test_one"]["text"])
+        self.assertNotEqual(second["paired.py::Case.test_two"]["text"], first["paired.py::Case.test_two"]["text"])
 
 
 if __name__ == "__main__":

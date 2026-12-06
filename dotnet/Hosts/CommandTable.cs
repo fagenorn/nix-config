@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Text.Json;
 using AgentTools.Claims;
+using AgentTools.Console;
 using AgentTools.System;
 using Microsoft.Extensions.Logging;
 
@@ -23,7 +24,7 @@ public static class CommandTable
                 var forge = new Forge(gh, loggers.CreateLogger<Forge>());
                 var runner = new ProcessRunner(loggers.CreateLogger<ProcessRunner>());
                 return new ForgeClaimCommand(
-                    new ForgeClaim(forge, new ClaimHost()),
+                    new ForgeClaim(forge, ForgeClaimHost(environment)),
                     loggers.CreateLogger<ForgeClaimCommand>(),
                     clock.SleepAsync,
                     new ForgeLand(forge, clock, new LandProcesses(
@@ -35,8 +36,12 @@ public static class CommandTable
             ["owner-actions"] = (rest, output, gh, loggers, _, cancellationToken) =>
                 new OwnerActionsCommand(
                     new Forge(gh, loggers.CreateLogger<Forge>()),
-                    new DetachedRefreshStarter(new ProcessRunner(loggers.CreateLogger<ProcessRunner>()))).RunAsync(rest, output, Console.Error, cancellationToken),
+                    new DetachedRefreshStarter(new ProcessRunner(loggers.CreateLogger<ProcessRunner>()))).RunAsync(rest, output, global::System.Console.Error, cancellationToken),
         };
+
+    /// <summary>forge-claim's host over this machine: the holder liveness it reads is Console's session registry.</summary>
+    public static ClaimHost ForgeClaimHost(Func<string, string?> environment) =>
+        new(environment, new SessionRegistry(new HostSystem(), environment));
 
     public static IReadOnlyList<string> Ids { get; } = Build(TextWriter.Null)
         .Subcommands

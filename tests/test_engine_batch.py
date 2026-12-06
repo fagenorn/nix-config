@@ -203,13 +203,18 @@ class FakeSpawner:
     process holds (exit 4), those of `killed`, which die of SIGKILL, and those of `stopped`, which end at
     `stopped-by-request`; `cut_at` is the issue whose start raises `Cut`. Those of `unlanded` end, the first time they
     start, at the `blocker-unlanded` stop with the run id `<issue>-first-run` and end done with that run id after; those of
-    `failed` exit 2; `slow` maps an issue to the polls its child stays running."""
+    `failed` exit 2; `slow` maps an issue to the polls its child stays running; those of `repeated` end at
+    `prove-unresolved` with a result line carrying `repeated: 3`, those of `plain_stops` at the same stop without it."""
 
     def __init__(self, cut_at: int | None = None, conflicts: tuple[int, ...] = (),
                  held: tuple[int, ...] = (), killed: tuple[int, ...] = (), stopped: tuple[int, ...] = (),
                  unlanded: tuple[int, ...] = (), failed: tuple[int, ...] = (),
-                 slow: dict[int, int] | None = None) -> None:
+                 slow: dict[int, int] | None = None, repeated: tuple[int, ...] = (),
+                 plain_stops: tuple[int, ...] = (), repeated_syncs: tuple[int, ...] = ()) -> None:
         self.started: list[int] = []
+        self.repeated_syncs = repeated_syncs
+        self.repeated = repeated
+        self.plain_stops = plain_stops
         self.unlanded = unlanded
         self.failed = failed
         self.slow = slow or {}
@@ -238,6 +243,12 @@ class FakeSpawner:
         elif issue in self.stopped:
             child = FakeChild(engine_batch.EXIT_STOP, {"end": "stopped-by-request", "need": None, "run": None,
                                                        "detail": f"Issue #{issue} was stopped."})
+        elif issue in self.repeated or issue in self.plain_stops:
+            child = FakeChild(engine_batch.EXIT_STOP, {"end": "prove-unresolved", "need": "owner-decision", "run": None,
+                                                       "detail": "D", **({"repeated": 3} if issue in self.repeated else {})})
+        elif issue in self.repeated_syncs:
+            child = FakeChild(engine_batch.EXIT_STOP, {"end": "sync", "need": "owner-decision", "run": None,
+                                                       "detail": "D", "repeated": 3})
         elif issue in self.conflicts:
             child = FakeChild(engine_batch.EXIT_STOP, {"end": "sync", "need": "owner-decision", "run": None,
                                                        "detail": f"Issue #{issue} met a conflict in a.txt."})
@@ -415,6 +426,55 @@ class EngineBatchStepTest(unittest.TestCase):
         self.assertEqual(rows[41]["owner_ask"]["reason"], "conflict")
         self.assertTrue(rows[41]["owner_ask"]["items"]
                         and all("#41" in item for item in rows[41]["owner_ask"]["items"]), rows[41])
+
+    def test_a_child_at_a_repeated_stop_returns_one_owner_ask_and_an_unattended_batch_posts_one_decision_card(
+            self) -> None:
+        for unattended in (False, True):
+            with self.subTest(unattended=unattended):
+                directory, ledger, intake = self.batch(f"20260101T00000{int(unattended)}Z-repeated")
+                post = FakePost()
+                rows: dict[int, dict] = {}
+                self.drive(directory, ledger, FakeSpawner(repeated=(41,), plain_stops=(42,)),
+                           list(intake.eligible), rows, [], post, unattended=unattended)
+
+                self.assertEqual(post.calls, [("example/fixture", 41, "decision", f"testhost/{directory.name}",
+                                               ["#41: D"])] if unattended else [])
+                self.assertEqual(rows[41]["owner_ask"], {"reason": "repeated", "items": ["#41: D"]})
+                self.assertEqual((rows[41]["end"], rows[41]["need"]), ("prove-unresolved", "owner-decision"))
+                self.assertNotIn("owner_ask", rows[42])
+                continued, *_ = engine_batch._replay(directory)
+                self.assertEqual(continued[41]["owner_ask"], rows[41]["owner_ask"])
+
+    def test_the_decision_card_of_a_repeated_stop_is_posted_as_one_question_with_its_options(self) -> None:
+        captured: dict = {}
+
+        def run(argv, **_kwargs):
+            captured["argv"] = argv
+            captured["file"] = json.loads(Path(argv[argv.index("--questions-file") + 1]).read_text(encoding="utf-8"))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(engine_batch.subprocess, "run", side_effect=run), \
+                mock.patch.object(engine_batch, "platform_argv", return_value=["forge-claim"]):
+            why = engine_batch._post_owner_action("example/fixture", 41, "decision", "h/b", ["#41: D"])
+
+        self.assertIsNone(why)
+        self.assertEqual(captured["file"], [{"question": "#41: D", "options": engine_batch.REPEATED_OPTIONS}])
+        self.assertEqual(captured["argv"][captured["argv"].index("--reason") + 1], "decision")
+        self.assertNotIn("--items-file", captured["argv"])
+
+    def test_a_child_at_a_repeated_sync_stop_returns_the_repeated_ask_and_one_decision_card_not_a_conflict_one(
+            self) -> None:
+        for unattended in (False, True):
+            with self.subTest(unattended=unattended):
+                directory, ledger, intake = self.batch(f"20260101T00000{int(unattended)}Z-repeated-sync")
+                post = FakePost()
+                rows: dict[int, dict] = {}
+                self.drive(directory, ledger, FakeSpawner(repeated_syncs=(41,)),
+                           list(intake.eligible), rows, [], post, unattended=unattended)
+
+                self.assertEqual([call[2] for call in post.calls], ["decision"] if unattended else [])
+                self.assertEqual(rows[41]["owner_ask"], {"reason": "repeated", "items": ["#41: D"]})
+                self.assertEqual((rows[41]["end"], rows[41]["need"]), ("sync", "owner-decision"))
 
     def test_an_issue_waiting_on_a_blocker_that_ends_open_stays_open_and_is_admitted_once_the_batch_continues(
             self) -> None:

@@ -59,7 +59,7 @@ public sealed class OwnerActionUsageTests
         var recorded = Corpus()[name];
         var argv = recorded["argv"]!.AsArray().Select(node => node!.GetValue<string>()).ToList();
         var gh = new InMemoryGh();
-        var command = new ForgeClaimCommand(new ForgeClaim(new Forge(gh, NullLogger<Forge>.Instance), new ClaimHost(_ => null)), NullLogger<ForgeClaimCommand>.Instance);
+        var command = new ForgeClaimCommand(new ForgeClaim(new Forge(gh, NullLogger<Forge>.Instance), new ClaimHost(_ => null, new StubLiveness())), NullLogger<ForgeClaimCommand>.Instance);
         var output = new StringWriter();
 
         var exit = await command.RunAsync(argv, output, Token);

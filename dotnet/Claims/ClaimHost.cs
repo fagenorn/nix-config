@@ -1,29 +1,27 @@
 using global::System.Net;
-using global::System.Text.RegularExpressions;
+using AgentTools.System;
 
 namespace AgentTools.Claims;
 
 /// <summary>The production host, as <c>agent_tools.claims.claim_takeover</c> reads this machine: the caller's identity from the
-/// environment, this host's short name, the claim's process fields, whether a holding session provably no longer runs (the
-/// session registry and the process file system, see <see cref="SessionRegistry"/>), the claimed worktree and whether another
-/// session may run in it (three read-only git commands). Every reading that fails is unreadable, never an exception.</summary>
-public sealed partial class ClaimHost : IClaimHost
+/// environment, this host's short name, the claimed worktree (three read-only git commands), and the claim's process fields,
+/// whether a holding session provably no longer runs and whether another session may run in a worktree, all three taken from
+/// the <see cref="IHolderLiveness"/> it is given. Every reading that fails is unreadable, never an exception.</summary>
+public sealed class ClaimHost : IClaimHost
 {
     private readonly Func<string, string?> environment;
-    private readonly HostSystem system;
-    private readonly SessionRegistry registry;
+    private readonly IHolderLiveness liveness;
+    private readonly Func<string, IReadOnlyList<string>, string?> git;
 
-    public ClaimHost(Func<string, string?> environment, HostSystem? system = null)
+    public ClaimHost(Func<string, string?> environment, IHolderLiveness liveness, Func<string, IReadOnlyList<string>, string?>? git = null)
     {
         this.environment = environment;
-        this.system = system ?? new HostSystem();
-        registry = new SessionRegistry(this.system, environment);
+        this.liveness = liveness;
+        this.git = git ?? RepositoryProgram.Run;
     }
 
-    public ClaimHost()
-        : this(Environment.GetEnvironmentVariable)
-    {
-    }
+    /// <summary>The holder liveness this host was given.</summary>
+    public IHolderLiveness Liveness => liveness;
 
     public string ThisHost => Dns.GetHostName().Split('.', 2)[0];
 
@@ -43,12 +41,12 @@ public sealed partial class ClaimHost : IClaimHost
         return identity;
     }
 
-    public IReadOnlyDictionary<string, string> ProcessFields(string? holder) => registry.ProcessFields(holder);
+    public IReadOnlyDictionary<string, string> ProcessFields(string? holder) => liveness.ProcessFields(holder);
 
     public SessionReading SessionReading(string? session, string caller, long? pid, string? start) =>
-        registry.Read(session, caller, pid, start);
+        liveness.SessionReading(session, caller, pid, start);
 
-    public bool WorktreeHeld(string? worktree, string caller) => registry.WorktreeHeld(worktree, caller);
+    public bool WorktreeHeld(string? worktree, string caller) => liveness.WorktreeHeld(worktree, caller);
 
     /// <summary>The path of <paramref name="branch"/>'s worktree in the repository <paramref name="slug"/> and its changed paths;
     /// null for what cannot be read.</summary>
@@ -60,7 +58,7 @@ public sealed partial class ClaimHost : IClaimHost
         }
 
         var origin = Git(["remote", "get-url", "origin"]);
-        if (origin is null || GithubSlug(origin) is not { } found || !string.Equals(found, slug, StringComparison.OrdinalIgnoreCase))
+        if (origin is null || GitHubRemote.Slug(origin) is not { } found || !string.Equals(found, slug, StringComparison.OrdinalIgnoreCase))
         {
             return new(null, null);
         }
@@ -71,18 +69,12 @@ public sealed partial class ClaimHost : IClaimHost
             return new(null, null);
         }
 
-        var status = Git(["-C", worktree, "status", "--porcelain", "-z", "--untracked-files=all"]);
+        // A path that holds a byte that is not UTF-8 cannot be given to git exactly, and a lossy one could name another directory.
+        var status = RepositoryProgram.HasEscapedBytes(worktree) ? null : Git(["-C", worktree, "status", "--porcelain", "-z", "--untracked-files=all"]);
         return new(worktree, status is null ? null : StatusPaths(status));
     }
 
-    private string? Git(IReadOnlyList<string> arguments) => system.Run("git", ["--no-optional-locks", .. arguments]);
-
-    // `owner/name` of a remote URL on the host github.com exactly (the three GitHub spellings), else null.
-    private static string? GithubSlug(string url)
-    {
-        var match = GithubRemote().Match(url.Trim());
-        return match.Success && !match.Groups["slug"].Value.Contains("..", StringComparison.Ordinal) ? match.Groups["slug"].Value : null;
-    }
+    private string? Git(IReadOnlyList<string> arguments) => git("git", ["--no-optional-locks", .. arguments]);
 
     private static string? WorktreeOf(string listing, string branch)
     {
@@ -133,7 +125,4 @@ public sealed partial class ClaimHost : IClaimHost
 
         return paths;
     }
-
-    [GeneratedRegex(@"\A(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)(?<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?\z", RegexOptions.CultureInvariant)]
-    private static partial Regex GithubRemote();
 }

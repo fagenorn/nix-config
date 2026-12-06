@@ -8,7 +8,9 @@ is read: a repository-relative file or another command, whose stdout is the one 
 
 where a row may also carry `"ran": false`, written only when false, for a target in which no test ran,
 and `"untouched": true`, written only when true, for a test the change neither adds nor edits; a row without it is one
-the change adds or edits, so an adapter that cannot tell them apart keeps every stop
+the change adds or edits, so an adapter that cannot tell them apart keeps every stop;
+a row may also carry `"text"`, a non-empty string (anything else is an `error`): the adapter's digest of the test's own
+text, written only when it can tell. A result row keeps the `text` of the run with the change
 
 Every call prints one JSON object on one stdout line with a `verdict`. Exit 0 for `proved`,
 `passing` and `unmeasured`, 1 for `error`, 2 for usage.
@@ -66,10 +68,13 @@ step reported is model text, which never rides this command's line.
    `unmeasured`. A results
    file is read and cleared only where no symbolic link lies on its path.
 6. `--documents` is the answer of the implementer's `prove-answer` step (the engine's `documents` input): a JSON list of
-   `{"test", "behaviour"}`, each naming a test that passes without the change and the existing behaviour it covers.
+   `{"test", "behaviour"}` or `{"test", "behaviour", "text"}`, each naming a test that passes without the change and the
+   existing behaviour it covers, with the `text` the row carried when it was documented.
    It reaches the command on standard input (`stdin_args`), since it is model text. A malformed list is an `error`; an
    entry whose `test` or `behaviour` is blank documents nothing, so its test is still undocumented.
-7. The verdict is `proved` when every test the change adds or edits fails without the change or is documented, else `passing` with the names
+7. A document applies to a row only when the names match and both carry an equal `text` or neither carries one; when
+   only one carries a `text` it does not apply, so an edited documented test is named again.
+   The verdict is `proved` when every test the change adds or edits fails without the change or is documented, else `passing` with the names
    of the tests that still pass, undocumented, in `passing` and, as `named`, the restated findings the engine's stop
    `test-passes` names. A documented test that passes without the change keeps `fails_without_change` false and
    carries the behaviour as `documents` on its row. `measured` is true for both. A row marked untouched never makes the
@@ -360,12 +365,13 @@ def read_form(raw: bytes, what: str, exit_code: int, test_paths: list[str]) -> d
                 and isinstance(entry.get("passed"), bool)
                 and isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
                 and math.isfinite(seconds) and seconds >= 0 and isinstance(entry.get("ran", True), bool)
-                and isinstance(entry.get("untouched", False), bool)):
+                and isinstance(entry.get("untouched", False), bool)
+                and ("text" not in entry or isinstance(entry["text"], str) and entry["text"].strip())):
             raise ProofError(f"{what} reported a test that is not name, passed and seconds")
         if entry["name"] in found:
             raise ProofError(f"{what} reported {entry['name']} twice")
         found[entry["name"]] = {"passed": entry["passed"], "seconds": seconds, "ran": entry.get("ran", True),
-                                "untouched": entry.get("untouched", False)}
+                                "untouched": entry.get("untouched", False), "text": entry.get("text")}
     return found
 
 
@@ -414,13 +420,15 @@ def remove_change(checkout: Path, base: str, paths: list[tuple[str, str]]) -> No
         git(checkout, "--literal-pathspecs", "rm", "-q", "-f", "--", *drop[start:start + CHUNK])
 
 
-def read_documents(raw: object) -> dict[str, str]:
-    """The behaviour each documented test covers, by test name; a list that is not `{test, behaviour}` strings is a `ProofError`."""
+def read_documents(raw: object) -> dict[str, tuple[str, str | None]]:
+    """The behaviour and the text each documented test covers, by test name (the text None when the entry names none); a
+    list that is not `{test, behaviour}` or `{test, behaviour, text}` strings is a `ProofError`."""
     if not (isinstance(raw, list) and all(
-            isinstance(one, dict) and set(one) == {"test", "behaviour"}
+            isinstance(one, dict) and set(one) in ({"test", "behaviour"}, {"test", "behaviour", "text"})
             and all(isinstance(one[key], str) for key in one) for one in raw)):
-        raise ProofError("--documents is not a list of {test, behaviour} texts")
-    return {one["test"]: one["behaviour"] for one in raw if one["test"].strip() and one["behaviour"].strip()}
+        raise ProofError("--documents is not a list of {test, behaviour} or {test, behaviour, text} texts")
+    return {one["test"]: (one["behaviour"], one.get("text")) for one in raw
+            if one["test"].strip() and one["behaviour"].strip()}
 
 
 def unmeasured(reason: str) -> dict:
@@ -510,15 +518,18 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
             pass
     tests = [{"name": name, "passes_with_change": True,
               "fails_without_change": not without[name]["passed"],
-              "seconds": row["seconds"]} for name, row in sorted(with_change.items())
-             if name not in ran_nothing]
+              "seconds": row["seconds"],
+              **({} if row["text"] is None else {"text": row["text"]})}
+             for name, row in sorted(with_change.items()) if name not in ran_nothing]
     if len(ran_nothing) == len(with_change):
         return {**unmeasured(f"{NO_TEST_RAN} {', '.join(ran_nothing)}"), "unmeasured": ran_nothing}
     for row in tests:
-        if with_change[row["name"]]["untouched"]:
+        name = row["name"]
+        if with_change[name]["untouched"]:
             row["untouched"] = True
-        if not row["fails_without_change"] and row["name"] in documented:
-            row["documents"] = documented[row["name"]]
+        if not row["fails_without_change"] and name in documented \
+                and documented[name][1] == with_change[name]["text"]:
+            row["documents"] = documented[name][0]
     passing = [row["name"] for row in tests
                if not row["fails_without_change"] and "documents" not in row and "untouched" not in row]
     warnings = [row["name"] for row in tests if not row["fails_without_change"] and "untouched" in row]

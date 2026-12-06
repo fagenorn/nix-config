@@ -42,6 +42,8 @@ grader named restated findings (a re-review finding that restates an earlier one
 `{finding, restates, file, summary}`, and a stop reached through a call carries those of its child runs' stops.
 `stop_reached` may also carry `look` (issue 2169), the pictures or the reason a look stop shows: `{head, pictures}` (a
 non-empty list of `{kind, path}`) or `{head, reason}`, `head` a 40-hex commit id; the fold puts it on `RunState.stop`.
+It may carry `repeated` too, the integer `REPEAT_ENTRIES`, when the stop is the third build entry in a row to reach the
+same owner-decision stop naming nothing new (`engine_rounds.repeated_stop`); no other value is accepted.
 `review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself
 (`engine_rounds`). `run_continued` names the `step` a continued run re-enters and, when it rewinds, the `visit` it rewinds
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
@@ -162,7 +164,7 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
     "process_started": frozenset(("answered", "cwd")),
-    "stop_reached": frozenset(("named", "look")),
+    "stop_reached": frozenset(("named", "look", "repeated")),
     "run_continued": frozenset(("step", "visit", "answer")),
 }
 # Members `append_event` requires beyond what a reader requires, so a ledger
@@ -170,6 +172,7 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
 APPEND_REQUIRED: Mapping[str, frozenset[str]] = {
     "run_continued": frozenset(("step",)),
 }
+REPEAT_ENTRIES = 3  # the build entries in a row at one stop that make it repeated (`stop_reached.repeated`)
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 LOOK_HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -503,6 +506,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "look":
         if not _is_look(value):
             raise LedgerError("look must be {head, pictures} or {head, reason}")
+    elif key == "repeated":
+        if not _is_int(value) or value != REPEAT_ENTRIES:
+            raise LedgerError("repeated is the repeat count")
     elif key == "cause":
         if value not in STOP_CAUSES:
             raise LedgerError("cause is not a stop cause")
