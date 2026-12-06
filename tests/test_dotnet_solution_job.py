@@ -4,9 +4,10 @@ Pins the job's steps as written (the package build, the tests check and the plan
 formatter proof that expects exit 1 and the verdict line), its attribute lines (hard
 timeout, runner, the condition that runs it on every event but the schedule), that
 only a push saves the Nix store, that Nix Eval restores the same key and prefix and
-never saves, and that the job is the fourth required context. It also pins that the
-tools-path integration test, which `just test-touched` leaves out, runs in a required job
-and that its own limits fit that job's timeout.
+never saves, and that the job is the fourth required context. It also pins that every
+member `just test-touched` leaves out runs in a required job (the `_on_dotnet` members in
+the `Agent Workflow Tests .NET` shards, the rest in the plain shards) and that the
+tools-path integration test's own limits fit the timeout of the job that runs it.
 """
 
 import contextlib
@@ -29,10 +30,14 @@ from tests.test_branch_protection import (
     REPO_ROOT,
     REQUIRED_CONTEXTS,
     CONFORMANCE_WORKFLOW,
+    DOTNET_FINAL_JOB_NAME,
+    DOTNET_SHARD_JOB,
     SHARD_JOB,
     WORKFLOW,
     job_blocks,
     job_body,
+    dotnet_final_job_problems,
+    dotnet_shard_job_problems,
     job_if_expression,
     required_contexts,
     required_jobs,
@@ -376,7 +381,8 @@ class DotnetSolutionJobTest(unittest.TestCase):
 
     def test_the_job_is_a_required_context(self):
         self.assertIn(DOTNET_CONTEXT, required_contexts())
-        self.assertEqual(DOTNET_CONTEXT, REQUIRED_CONTEXTS[-1])
+        self.assertEqual(DOTNET_CONTEXT, REQUIRED_CONTEXTS[3])  # the fourth; the .NET-driven suite's is the fifth
+        self.assertEqual(5, len(REQUIRED_CONTEXTS))
 
     def test_the_job_runs_on_pull_requests_and_pushes_but_not_the_schedule(self):
         self.assertEqual("github.event_name != 'schedule'",
@@ -392,6 +398,8 @@ class DotnetSolutionJobTest(unittest.TestCase):
 TOOLS_PATH_TEST = "tests/test_dotnet_tools_path.py"
 RUN_RE = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*)$")
 VALUE_OPTIONS = ("--jobs", "--changed-since", "--proof-base", "--results")
+SUITE_RECIPE_NAME = SUITE_RECIPE.removesuffix(" *args:")
+DOTNET_SUITE_RECIPE_NAME = "agent-workflow-tests-on-dotnet"
 
 
 def run_commands(key, path):
@@ -427,14 +435,14 @@ def runs_the_recipe(tokens, index):
     return not prefix or (prefix[:2] == ["nix", "shell"] and prefix[-1] == "--command")
 
 
-def suite_entries_run(command):
-    """The member entries a `just agent-workflow-tests` call that `command` executes passes, options left out;
-    None when it executes none (one that only prints or quotes it counts for nothing)."""
-    if "agent-workflow-tests" not in command:
+def suite_entries_run(command, recipe=SUITE_RECIPE_NAME):
+    """The member entries a `just <recipe>` call that `command` executes passes, options left out; None when it
+    executes none (one that only prints or quotes it, or calls another recipe, counts for nothing)."""
+    if recipe not in command:
         return None
     tokens = shlex.split(command.rstrip("\\ "))
     for index in range(len(tokens) - 1):
-        if tokens[index:index + 2] != ["just", "agent-workflow-tests"] or not runs_the_recipe(tokens, index):
+        if tokens[index:index + 2] != ["just", recipe] or not runs_the_recipe(tokens, index):
             continue
         entries, skip = [], False
         for token in tokens[index + 2:]:
@@ -450,27 +458,28 @@ def suite_entries_run(command):
     return None
 
 
-def suite_jobs_running(member, path=WORKFLOW, justfile_text=None):
-    """The jobs of the workflow whose `run:` command of `just agent-workflow-tests` selects `member`, by job key.
+def suite_jobs_running(member, path=WORKFLOW, justfile_text=None, recipe=SUITE_RECIPE_NAME):
+    """The jobs of the workflow whose `run:` command of `just <recipe>` selects `member`, by job key.
 
-    The runner gets the call's entries first, then the recipe's own, and expands them together.
+    The recipe is one of the two that run the suite runner (`agent-workflow-tests`, the default, and
+    `agent-workflow-tests-on-dotnet`). The runner gets the call's entries first, then the recipe's own (whatever
+    follows the runner's module name in the recipe's body), and expands them together.
     """
     justfile = justfile_text or (REPO_ROOT / "justfile").read_text(encoding="utf-8")
     lines = justfile.splitlines()
-    start = lines.index(SUITE_RECIPE)
-    runner = lines[start + 1].split("agent_tools.delivery.suite_runner", 1)[1].removesuffix(" \\")
-    recipe = [token for token in shlex.split(runner) if not token.startswith("{{")]
-    continuation = []
-    for line in lines[start + 2:]:
+    start = lines.index(f"{recipe} *args:")
+    body = []
+    for line in lines[start + 1:]:
         if not line.startswith("  "):
             break
-        continuation.append(line.strip().removesuffix(" \\"))
-    recipe.extend(shlex.split(" ".join(continuation)))
+        body.append(line.strip().removesuffix("\\").rstrip())
+    runner = " ".join(body).split("agent_tools.delivery.suite_runner", 1)[1]
+    own = [token for token in shlex.split(runner) if not token.startswith("{{")]
     jobs = []
     for key in job_blocks(path):
         for command in run_commands(key, path):
-            entries = suite_entries_run(command)
-            if entries is not None and member in expand([*entries, *recipe], directory_listing(REPO_ROOT)):
+            entries = suite_entries_run(command, recipe)
+            if entries is not None and member in expand([*entries, *own], directory_listing(REPO_ROOT)):
                 jobs.append(key)
                 break
     return jobs
@@ -519,6 +528,17 @@ def runs_in_the_required_shard(member, path=WORKFLOW):
     return SHARD_JOB in suite_jobs_running(member, path)
 
 
+def required_shard_jobs_running(member, path=WORKFLOW):
+    """The shard jobs behind a required context that select `member`: the plain shard job when its
+    `just agent-workflow-tests` call does, the .NET shard job when its `just agent-workflow-tests-on-dotnet` call does."""
+    jobs = []
+    if SHARD_JOB in suite_jobs_running(member, path):
+        jobs.append(SHARD_JOB)
+    if DOTNET_SHARD_JOB in suite_jobs_running(member, path, recipe=DOTNET_SUITE_RECIPE_NAME):
+        jobs.append(DOTNET_SHARD_JOB)
+    return jobs
+
+
 JUSTFILE_TEXT = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
 
 
@@ -541,16 +561,26 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
         self.assertEqual(sorted([*lands, "tests/test_local_suite.py"]), sorted(left_out))
 
     def test_a_required_job_runs_every_online_only_member_on_every_pull_request(self):
-        """Expands the `test-touched` recipe's own online-only exclusions (every `--online-only` and `--online-only-file` entry, globs included) against the suite's members and checks that the required shard job's `just agent-workflow-tests` call selects each file they leave out of the local run, so a member that leaves the local run still runs in a required CI check."""
+        """Expands the `test-touched` recipe's own online-only exclusions (every `--online-only` and `--online-only-file` entry, globs included) against the suite's members and checks that exactly one required shard job selects each file they leave out of the local run: the .NET shard job's `just agent-workflow-tests-on-dotnet` call for an `_on_dotnet` member, the plain shard job's `just agent-workflow-tests` call for any other. Both shard jobs are sound and each is needed by its required context, so a member that leaves the local run still runs in a required CI check."""
         left_out = online_only_members(JUSTFILE_TEXT, REPO_ROOT)
         self.assertTrue(left_out, "the recipe leaves no member out of the local run")
+        self.assertTrue([member for member in left_out if member.endswith("_on_dotnet.py")])
+        self.assertTrue([member for member in left_out if not member.endswith("_on_dotnet.py")])
         for member in left_out:
             with self.subTest(member):
-                self.assertTrue(runs_in_the_required_shard(member), f"{member} is not selected by the required shard job")
+                expected = [DOTNET_SHARD_JOB] if member.endswith("_on_dotnet.py") else [SHARD_JOB]
+                self.assertEqual(expected, required_shard_jobs_running(member),
+                                 f"{member} is not selected by its one required shard job")
         self.assertEqual([], shard_job_problems())  # the shard job runs the whole suite on every event but the schedule
         gate = job_blocks(WORKFLOW)[required_jobs()["Agent Workflow Tests"][1]]
         self.assertIn(f"    needs: {SHARD_JOB}", gate)
         self.assertIn("Agent Workflow Tests", required_contexts())
+        # The .NET shards run their members on every event but the schedule, and their join is required too.
+        self.assertEqual([], dotnet_shard_job_problems())
+        self.assertEqual([], dotnet_final_job_problems())
+        dotnet_gate = job_blocks(WORKFLOW)[required_jobs()[DOTNET_FINAL_JOB_NAME][1]]
+        self.assertIn(f"    needs: {DOTNET_SHARD_JOB}", dotnet_gate)
+        self.assertIn(DOTNET_FINAL_JOB_NAME, required_contexts())
 
     def test_only_a_run_command_that_selects_the_member_counts_as_running_it(self):
         """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
