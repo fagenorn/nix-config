@@ -121,6 +121,24 @@ class ViewHostTimeTest(unittest.TestCase):
         today = view_of(sprints={old: ended, now: later}, runs=[run], events=events, records={})["host_time"]["today"]
         self.assertEqual([r["sprint_id"] for r in today["rows"]], [now], "two ended sprints: the one alive at the run's start")
 
+    def test_a_run_outside_every_sprint_ignores_a_deferred_check_and_the_headline_says_it_is_outside_a_sprint(self):
+        loose = run_of(30)
+        events = {loose.run: (entered(4, "building"), *checks(3, 1))}
+        deferred = InboxRecord({**item("p00", "w30"), "issue": 30, "wait": {"reason": "not_before", "until": iso(NOW + 9 * 3600_000),
+                                                                           "what": "the window"}}, at(3), iso(NOW), None)
+        today = view_of(sprints={}, runs=[loose], events=events, records={("p00", "w30"): deferred})["host_time"]["today"]
+        (outside,) = today["rows"]
+        self.assertEqual(outside["buckets"], minutes(working_build=120, working_checks=120), "a waiting record is not owner time")
+        self.assertEqual(today["text"], "Most waiting today: CI, 2 h outside a sprint")
+
+    def test_the_headline_rounds_half_a_minute_up_as_the_page_table_does(self):
+        run = run_of(31)
+        events = {run.run: (entered(1, "building"), ev("wait_started", 360 / 3600, wait="checks", until=None),
+                            ev("wait_ended", 330 / 3600, wait="checks"))}
+        today = view_of(sprints={}, runs=[run], events=events, records={})["host_time"]["today"]
+        self.assertEqual(today["buckets"]["working-checks"], 0.5)
+        self.assertEqual(today["text"], "Most waiting today: CI, 1 min outside a sprint")
+
     def test_there_is_no_host_time_without_a_clock_or_ledgers_and_a_guests_view_has_none(self):
         self.assertIsNone(view_of(events={})["host_time"])
         self.assertIsNone(derive_view([state("p00", 1)], RECORDS, sprints=SPRINTS, engine_runs=RUNS,

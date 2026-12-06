@@ -2129,7 +2129,7 @@ OUTSIDE_TITLE = "Outside a sprint"
 
 
 def _hours(minutes: float) -> str:
-    n = round(minutes)
+    n = int(minutes + 0.5)  # half up, as the page's `Math.round` does, never round-half-even
     return f"{n} min" if n < 60 else f"{n // 60} h" if n % 60 == 0 else f"{n // 60} h {n % 60:02d}"
 
 
@@ -2144,7 +2144,7 @@ def _host_span(rows: list[dict], label: str) -> dict:
         text = f"Nothing waited {label}."
     else:
         sprints = sum(1 for r in shown if r["sprint_id"] is not None and r["buckets"][biggest] > 0)
-        across = "" if sprints == 0 else f" across {sprints} sprint{'' if sprints == 1 else 's'}"
+        across = " outside a sprint" if sprints == 0 else f" across {sprints} sprint{'' if sprints == 1 else 's'}"
         text = f"Most waiting {label}: {HOST_WAITS[biggest]}, {_hours(buckets[biggest])}{across}"
     return {"buckets": buckets, "unknown": sum(r["unknown"] for r in shown), "rows": shown, "text": text}
 
@@ -2189,8 +2189,8 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
             if not mine:
                 continue
             if sprint is None:
-                tasks = [_run_task(run, [r for r in records if r.item.get("project_id") == run.project], (), events, window, roots)
-                         for run in mine]
+                tasks = [_run_task(run, [r for r in records if r.item.get("project_id") == run.project and not is_waiting(r.item)],
+                                   (), events, window, roots) for run in mine]
             else:
                 named = [r for r in records if r.item.get("project_id") == sprint.project_id and not is_waiting(r.item)]
                 lines = {id(r) for r in sprint_checks(sprint, named)}
