@@ -18,7 +18,9 @@ the entries past that cap. Each question carries the need mark `{issue, credenti
 the entry is `late` (the issue ran in an earlier batch, so its need is one the start missed); its ask
 names the issue (`#<n>`) and what is needed, cut to `sprints.MAX_ASK_CHARS`; the text read into the question has each
 `.png` and screenshot word of `sprints.LOOK_WORDS` respelled, so the console never takes the card for a look at a
-picture; its context holds the entry's text
+picture; its `steps` (within `sprints.MAX_STEPS_CHARS`) say what to do, so the console never warns of a start question without
+steps: a credential question says to put the key in place as the context says and pick `IN_PLACE`, any other says to do
+what is needed and pick `DONE`, or pick `ANSWER` and write it; its context holds the entry's text
 (cut so the context fits `sprints.MAX_CONTEXT_CHARS`); its `blocks` says only the step of that issue that uses
 the thing waits. A credential question offers only `IN_PLACE`, takes no `needs_words`, and its context says
 where the key goes (sops or the service's settings) and never to type it in the console. Any other question
@@ -52,6 +54,8 @@ DONE = "It is done"
 ANSWER = "Here is the answer"
 KEY_PLACE = ("Put the key in place yourself, in sops (secrets/secrets.yaml) or in the service's settings. "
              "Never type it in the console: this card only asks whether it is in place.")
+KEY_STEPS = f'1. Put the key in place as the context says\n2. Pick "{IN_PLACE}"'
+DONE_STEPS = (f'1. Do what the context says is needed\n2. Pick "{DONE}", or pick "{ANSWER}" and write the answer')
 BLOCKS = "only the step of #{n} that uses it; no other step waits"
 
 
@@ -164,15 +168,15 @@ def _question(entry: Entry) -> dict:
     if entry.credential:
         ask = f"#{n} needs a key or account in place: {text}"
         context = _cut(text, sprints.MAX_CONTEXT_CHARS - len(KEY_PLACE) - 2) + "\n\n" + KEY_PLACE
-        options, extra = [IN_PLACE], {}
+        options, extra, steps = [IN_PLACE], {}, KEY_STEPS
     else:
         ask = f"#{n} needs from you: {text}"
         context = _cut(text, sprints.MAX_CONTEXT_CHARS)
-        options, extra = [DONE, ANSWER], {"needs_words": [ANSWER]}
+        options, extra, steps = [DONE, ANSWER], {"needs_words": [ANSWER]}, DONE_STEPS
     need = {"issue": n, **({"credential": True} if entry.credential else {}),
             **({} if entry.late else {"start": True})}
     return {"question": _cut(ask, sprints.MAX_ASK_CHARS), "context": context,
-            "blocks": BLOCKS.format(n=n), "options": options, "recommended": options[0],
+            "blocks": BLOCKS.format(n=n), "steps": steps, "options": options, "recommended": options[0],
             **extra, "need": need}
 
 

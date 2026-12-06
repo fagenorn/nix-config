@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.console import sprints
+from agent_tools.console import card_parts, sprints
 from agent_tools.delivery import engine_needs
 from agent_tools.delivery.engine_runs import Refused
 
@@ -182,6 +182,23 @@ class EngineNeedsTest(unittest.TestCase):
                 self.assertIsNone(sprints.LOOK_WORDS.search(part), part)
         self.assertIn("logo png", checked["questions"][0]["question"])
         self.assertEqual(entries[0].text, "Supply logo.png")
+
+    def test_every_start_question_carries_steps_so_the_console_warns_of_none(self) -> None:
+        entries = [engine_needs.Entry(12, "the registrar API key", True),
+                   engine_needs.Entry(12, "Decide the cut", False),
+                   engine_needs.Entry(13, "the DNS token", True, late=True),
+                   engine_needs.Entry(13, "Supply the logo", False, late=True),
+                   engine_needs.Entry(12, "credential: " + "word " * 200, True)]
+        checked = sprints.checked_round(engine_needs.start_round(entries).round)
+        for entry, question in zip(entries, checked["questions"]):
+            with self.subTest(entry.text[:20]):
+                self.assertTrue(question["steps"].strip())
+                self.assertLessEqual(len(question["steps"]), sprints.MAX_STEPS_CHARS)
+                self.assertNotIn("steps", card_parts.lacking(question))
+                want = engine_needs.IN_PLACE if entry.credential else engine_needs.DONE
+                self.assertIn(want, question["steps"])
+                if not entry.credential:
+                    self.assertIn(engine_needs.ANSWER, question["steps"])
 
     def test_a_late_entry_is_asked_without_the_start_mark(self) -> None:
         late = engine_needs.Entry(12, "the DNS token", True, late=True)
