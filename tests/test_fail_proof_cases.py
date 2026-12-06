@@ -15,7 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import fail_proof
+from agent_tools.delivery import engine_ledger, engine_rounds, fail_proof
+from tests.test_engine_rounds import write_family
 
 TIER = "integration"  # builds a git repository and runs the real suite runner over two checkouts
 
@@ -206,6 +207,21 @@ class Beta(Walk):
 E_WORK = E_BASE.replace("self.record(feature.old())", "self.record(feature.feature())")
 
 
+KEPT = '''import unittest
+
+import feature
+
+
+class Kept(unittest.TestCase):
+    def test_one(self):
+        self.assertEqual(feature.old(), 0)
+
+    def test_two(self):
+        self.assertIsNotNone(feature.old())
+'''
+KEPT_NAMES = [f"tests/test_kept.py::Kept.test_{name}" for name in ("one", "two", "three")]
+
+
 def git(root, *args):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_ENV)
@@ -239,13 +255,14 @@ class FailProofCasesTests(unittest.TestCase):
         git(self.root, "commit", "-q", "-m", message)
         return git(self.root, "rev-parse", "HEAD")
 
-    def prove(self, expect=0):
+    def prove(self, expect=0, documents=None):
         out = io.StringIO()
         environment = {"PYTHONPATH": os.pathsep.join([str(PYTHON), "src"]), "WORKFLOW_POLICY_SURFACE": "source"}
+        extra = [] if documents is None else ["--documents", json.dumps(documents)]
         with mock.patch.object(fail_proof.resolve_project, "resolve", return_value=snapshot(self.root)), \
                 mock.patch.dict(os.environ, environment), contextlib.redirect_stdout(out):
             code = fail_proof.main(["prove", "--repo-root", str(self.root), "--integration-branch", "main",
-                                    "--head", self.head, "--run-dir", str(self.run_dir)])
+                                    "--head", self.head, "--run-dir", str(self.run_dir), *extra])
         self.assertEqual(code, expect, out.getvalue())
         return json.loads(out.getvalue())
 
@@ -339,6 +356,50 @@ class FailProofCasesTests(unittest.TestCase):
                          ("unmeasured", False, [], []), result)
         self.assertEqual(result["unmeasured"], ["tests/test_lone.py::Lone"])
         self.assertIn("tests/test_lone.py::Lone", result["reason"])
+
+    def two_entries(self, second):
+        """Entry 1 adds two passing cases and documents them; `second(work)` is entry 2. Returns entry 2's proof input."""
+        self.write("justfile", RECIPE)
+        self.write("src/feature.py", FEATURE_BASE)
+        self.commit("tip")
+        git(self.root, "checkout", "-q", "-b", "issue")
+        self.write("src/feature.py", FEATURE_WORK)
+        self.write("tests/test_kept.py", KEPT)
+        self.head = self.commit("entry 1")
+        first = self.prove()
+        self.assertEqual((first["verdict"], sorted(first["passing"])), ("passing", sorted(KEPT_NAMES[:2])), first)
+        runs = self.run_dir.parent / "runs"
+        documents = [{"test": name, "behaviour": f"B{number}"} for number, name in enumerate(KEPT_NAMES[:2], 1)]
+        children = write_family(runs, [[("prove", first), ("prove-answer", {
+            "status": "done", "notes": "n", "tests": [], "documents": documents})], []])
+        self.write("tests/test_kept.py", second(KEPT))
+        self.head = self.commit("entry 2")
+        with mock.patch.object(engine_ledger, "runs_root", return_value=runs):
+            carried = engine_rounds.run_inputs(children[1], {"inputs": ["documents"]}, {})["documents"]
+        return first, carried
+
+    def test_an_entry_names_only_the_test_it_adds_after_an_earlier_entry_documented_two(self):
+        first, documents = self.two_entries(lambda text: text + "\n    def test_three(self):\n"
+                                            "        self.assertTrue(feature.old() == 0)\n")
+        texts = {row["name"]: row["text"] for row in first["tests"]}
+
+        self.assertEqual([(d["test"], d["text"]) for d in documents],
+                         [(name, texts[name]) for name in KEPT_NAMES[:2]])
+        result = self.prove(documents=documents)
+
+        self.assertEqual(result["verdict"], "passing", result)
+        self.assertEqual(result["passing"], [KEPT_NAMES[2]], result)
+        self.assertEqual([named["finding"] for named in result["named"]], [KEPT_NAMES[2]], result)
+
+    def test_a_documented_test_edited_in_the_next_entry_is_named_again(self):
+        _, documents = self.two_entries(lambda text: text.replace("feature.old(), 0)\n\n    def test_two",
+                                                                  "feature.old() + 0, 0)\n\n    def test_two"))
+        result = self.prove(documents=documents)
+
+        self.assertEqual(result["passing"], [KEPT_NAMES[0]], result)
+        self.assertEqual([named["finding"] for named in result["named"]], [KEPT_NAMES[0]], result)
+        rows = {row["name"]: row for row in result["tests"]}
+        self.assertEqual(rows[KEPT_NAMES[1]]["documents"], "B2", result)
 
 
 if __name__ == "__main__":

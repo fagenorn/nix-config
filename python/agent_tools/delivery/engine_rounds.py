@@ -28,11 +28,14 @@ to `run.json` or given to a child run:
   from the run's root run (a child run follows its `run.json` `parent` up): the stop it answered (the last
   `stop_reached` before it), the owner's text and the findings that stop named.
 - `root_dir`: the absolute path of the root run's directory (a child run follows its `run.json` `parent` up).
-- `documents` (issue 2139): the `documents` member of the latest stored result of a `prove-answer` step in the root run's
-  family (the root run, then the child runs its `call` events name, in that order; within a run the highest visit),
-  keeping only its objects, or `[]` when no run of the family stored one or that member is not a list. A continued
-  run starts its child runs again, so the family is where an answer outlives the child that stored it. Only the latest
-  answer counts: a later one that documents nothing clears an earlier one.
+- `documents` (ADR-delivery-041): the `documents` members of every stored result of a `prove-answer` step in the root
+  run's family (the root run, then the child runs its `call` events name, in that order; within a run in ledger order),
+  as one `{"test", "behaviour"}` per test, keeping only entries whose `test` and `behaviour` are non-blank strings, or
+  `[]` when none. A document of a test replaces an earlier one of the same test and an answer that documents nothing
+  clears nothing, so the union of the answers stands. Each carries `text`, the test's row `text` in the latest `prove`
+  result stored before its answer in the same run (no `text` when that row has none), so `fail-proof` applies it only
+  while the test's text is unchanged and names the test again once it is edited. A continued run starts its child
+  runs again, so the family is where an answer outlives the child that stored it.
 - `stopped`: the `stop` of the root run's last `stop_reached` other than `engine-updated`, or `None` when it has none.
   A run is continued only from a stop, so inside a continued run it names the stop the owner continued from.
 
@@ -74,6 +77,7 @@ from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE
 
 LEDGER_INPUTS = ("answers", "documents", "root_dir", "rounds", "stopped")
 ANSWER_STEP = "prove-answer"
+PROVE_STEP = "prove"
 ENGINE_UPDATED = "engine-updated"
 
 
@@ -112,20 +116,39 @@ def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:
 
 
 def _documents(run_dir: Path) -> list[dict]:
-    """The objects of the `documents` member of the latest result of a `prove-answer` step in the family of `run_dir`'s root."""
+    """The documents of every `prove-answer` result in the family of `run_dir`'s root, stamped with their test's text.
+
+    One per test, the latest answer's winning and keeping the position of the test's first document; an entry whose
+    `test` or `behaviour` is not a non-blank string is dropped. Its `text` is the one the test's row carried in the
+    latest `prove` result stored before that answer in the same run, left out when there is none."""
     root = _root_run(run_dir)
     ledger = engine_ledger.replay(root / "events.jsonl")
     family = [root] + [engine_ledger.runs_root() / event["child"] for event in ledger if event["event"] == "call"]
-    latest: tuple[Path, str] | None = None
+    documents: dict[str, dict] = {}
     for directory in family:
-        stored = [event for event in engine_ledger.replay(directory / "events.jsonl")
-                  if event["event"] == "result_stored" and event["step"] == ANSWER_STEP]
-        if stored:
-            latest = (directory, max(stored, key=lambda event: event["visit"])["result"])
-    if latest is None:
-        return []
-    held = engine_runs.load(latest[0] / latest[1]).get("documents")
-    return [one for one in held if isinstance(one, dict)] if isinstance(held, list) else []
+        proof: Path | None = None
+        for event in engine_ledger.replay(directory / "events.jsonl"):
+            if event["event"] != "result_stored":
+                continue
+            if event["step"] == PROVE_STEP:
+                proof = directory / event["result"]
+            elif event["step"] == ANSWER_STEP:
+                held = engine_runs.load(directory / event["result"]).get("documents")
+                rows = _proof_texts(proof)
+                for one in held if isinstance(held, list) else []:
+                    if not (isinstance(one, dict) and all(isinstance(one.get(key), str) and one[key].strip()
+                                                          for key in ("test", "behaviour"))):
+                        continue
+                    stamp = {"text": rows[one["test"]]} if one["test"] in rows else {}
+                    documents[one["test"]] = {**one, **stamp}
+    return list(documents.values())
+
+
+def _proof_texts(proof: Path | None) -> dict[str, str]:
+    """The `text` of each row of the stored `prove` result at `proof` that carries a non-empty one."""
+    rows = engine_runs.load(proof).get("tests") if proof is not None else None
+    return {row["name"]: row["text"] for row in rows if isinstance(row, dict) and isinstance(row.get("name"), str)
+            and isinstance(row.get("text"), str) and row["text"]} if isinstance(rows, list) else {}
 
 
 def _stopped(ledger: Sequence[Mapping]) -> str | None:

@@ -15,7 +15,9 @@ import subprocess
 import tempfile
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Sequence
 from unittest import mock
 
 from agent_tools.delivery import (engine_graders, engine_housekeeping, engine_ledger, engine_rounds, engine_runs,
@@ -522,7 +524,94 @@ class VisibleRoundsTest(unittest.TestCase):
         self.assertEqual(engine_graders.visible_rounds(kept, 2), [{"round": 1, "findings": [F1]}])
 
 
-TRACKER = {"number": 101,"repository_url": "https://api.github.com/repos/example/engine", "state": "open",
+def write_family(runs_root: Path, entries: Sequence[Sequence[tuple[str, dict]]]) -> list[Path]:
+    """A root `deliver` run with one `call` event per entry and one child `direct` run per entry, under `runs_root`.
+
+    Each entry is the `(step, result)` pairs its child run stores in order, each as the next visit of its step.
+    Returns the child run directories; the caller patches `engine_ledger.runs_root` to `runs_root`."""
+    procedures = runs_root.parent / "family-procedures"
+    procedures.mkdir(parents=True, exist_ok=True)
+    for name in ("deliver", "direct"):
+        (procedures / f"{name}.json").write_text(json.dumps({"format": 1, "inputs": ["issue"], "stops": {},
+                                                             "steps": []}), encoding="utf-8")
+
+    def create(procedure: str, token: str, parent: str | None = None) -> Path:
+        return engine_ledger.create_run(
+            project="example/engine", issue=2292, procedure=procedure, procedures_dir=procedures,
+            platform_revision="source", host="test", inputs={"issue": 2292},
+            now=datetime(2026, 12, 5, tzinfo=timezone.utc), token=token, root=runs_root, parent=parent)
+
+    root = create("deliver", "r000")
+    children = []
+    for number, results in enumerate(entries):
+        child = create("direct", f"c{number:03d}", root.name)
+        visits: dict[str, int] = {}
+        for step_id, result in results:
+            visits[step_id] = visits.get(step_id, 0) + 1
+            engine_ledger.store_result(child, step=step_id, visit=visits[step_id], result=result, at=AT,
+                                       wall_seconds=0, turns=0, tokens=dict(engine_shell.NO_TOKENS), spend_usd=0)
+        engine_ledger.append_event(root, {"event": "call", "at": AT, "step": "direct-lane", "visit": 1,
+                                          "child": child.name, "index": number, "items": len(entries)})
+        children.append(child)
+    return children
+
+
+def proof(**texts: str) -> dict:
+    """A `prove` result whose rows are the named tests, each with the given text digest."""
+    return {"tests": [{"name": name, "passed": True, "seconds": 0, "text": text} for name, text in texts.items()]}
+
+
+def answer(*documents: object) -> dict:
+    return {"status": "done", "notes": "n", "tests": [], "documents": list(documents)}
+
+
+class DocumentsFamilyTest(unittest.TestCase):
+    """The `documents` input carries every entry's documentation, each stamped with its test's text."""
+
+    def documents(self, *entries: Sequence[tuple[str, dict]]) -> list[dict]:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        runs_root = Path(directory.name) / "runs"
+        children = write_family(runs_root, entries)
+        with mock.patch.object(engine_ledger, "runs_root", return_value=runs_root):
+            return engine_rounds.run_inputs(children[-1], {"inputs": ["documents"]}, {})["documents"]
+
+    def test_documents_of_every_entry_are_carried_and_a_later_one_wins(self):
+        carried = self.documents(
+            [(engine_rounds.PROVE_STEP, proof(A="a", B="b")),
+             (engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "one"}, {"test": "B", "behaviour": "two"}))],
+            [(engine_rounds.PROVE_STEP, proof(B="b2")),
+             (engine_rounds.ANSWER_STEP, answer({"test": "B", "behaviour": "three"}))])
+
+        self.assertEqual(carried, [{"test": "A", "behaviour": "one", "text": "a"},
+                                   {"test": "B", "behaviour": "three", "text": "b2"}])
+
+    def test_an_answer_that_documents_nothing_clears_nothing(self):
+        carried = self.documents(
+            [(engine_rounds.PROVE_STEP, proof(A="a", B="b")),
+             (engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "one"}, {"test": "B", "behaviour": "two"}))],
+            [(engine_rounds.PROVE_STEP, proof(C="c")), (engine_rounds.ANSWER_STEP, answer())])
+
+        self.assertEqual(carried, [{"test": "A", "behaviour": "one", "text": "a"},
+                                   {"test": "B", "behaviour": "two", "text": "b"}])
+
+    def test_a_malformed_document_is_dropped_and_the_rest_carried(self):
+        carried = self.documents(
+            [(engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "b"}, {"test": "", "behaviour": "x"},
+                                                {"test": "C", "behaviour": "  "}, "junk"))])
+
+        self.assertEqual(carried, [{"test": "A", "behaviour": "b"}])
+
+    def test_a_document_takes_the_text_of_the_proof_before_its_answer(self):
+        carried = self.documents(
+            [(engine_rounds.PROVE_STEP, proof(A="x")),
+             (engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "one"})),
+             (engine_rounds.PROVE_STEP, proof(A="y"))])
+
+        self.assertEqual(carried, [{"test": "A", "behaviour": "one", "text": "x"}])
+
+
+TRACKER ={"number": 101,"repository_url": "https://api.github.com/repos/example/engine", "state": "open",
            "title": "t", "body": None}
 ZEROS = "0" * 16
 
