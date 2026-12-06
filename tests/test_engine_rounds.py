@@ -23,6 +23,7 @@ from unittest import mock
 from agent_tools.delivery import (engine_graders, engine_housekeeping, engine_ledger, engine_rounds, engine_runs,
                                   engine_shell)
 from agent_tools.system import forge_api
+from tests.engine_procedure_copies import PROCEDURES
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver import EngineProject, run_continued, step
 
@@ -247,6 +248,79 @@ class LastDecisiveTest(unittest.TestCase):
         self.assertIsNone(engine_ledger.last_decisive([]))
 
 
+class RouteReadsTest(unittest.TestCase):
+    @staticmethod
+    def command(step_id: str, target: str, reads: bool = False) -> dict:
+        return {"id": step_id, "stage": "setup", "kind": "command", "command": "c", "holds": "run",
+                "in": ["run.answers"] if reads else ["run.issue"], "on": {"ok": target}}
+
+    def test_a_route_of_steps_none_of_which_reads_the_answer_has_no_reader(self):
+        procedure = {"steps": answer_steps(False, "checks"), "stops": answer_stops("checks")}
+
+        self.assertFalse(engine_rounds.route_reads(Path("/nonexistent"), procedure, "review"))
+
+    def test_a_route_through_a_step_that_lists_run_answers_has_a_reader(self):
+        procedure = {"steps": answer_steps(True, "checks"), "stops": answer_stops("checks")}
+
+        self.assertTrue(engine_rounds.route_reads(Path("/nonexistent"), procedure, "review"))
+
+    def test_a_route_that_starts_after_the_reader_has_no_reader(self):
+        steps = [self.command("a", "b", reads=True), self.command("b", "done")]
+
+        self.assertFalse(engine_rounds.route_reads(Path("/nonexistent"), {"steps": steps, "stops": {}}, "b"))
+
+    def test_an_agent_step_is_a_reader(self):
+        agent = {"id": "a", "stage": "setup", "kind": "agent", "holds": "run", "in": ["run.issue"], "on": {}}
+
+        self.assertTrue(engine_rounds.route_reads(Path("/nonexistent"), {"steps": [agent], "stops": {}}, "a"))
+
+    def test_the_shipped_default_route_reads_through_the_build_call(self):
+        default = json.loads((PROCEDURES / "default.json").read_text(encoding="utf-8"))
+
+        self.assertTrue(engine_rounds.route_reads(PROCEDURES, default, "route"))
+
+    def test_a_round_stop_re_enters_its_step_so_the_route_goes_on_through_it(self):
+        stops = {"round": {"need": "nothing", "reenter": "fix", "round": "a.findings"},
+                 "plain": {"need": "owner-decision", "reenter": "fix"}}
+        fix = self.command("fix", "done", reads=True)
+        first = {**self.command("a", "round"), "on": {"failed": "round", "ok": "done"}}
+        elsewhere = {**self.command("a", "plain"), "on": {"failed": "plain"}}
+
+        self.assertTrue(engine_rounds.route_reads(Path("/nonexistent"), {"steps": [first, fix], "stops": stops}, "a"))
+        self.assertFalse(engine_rounds.route_reads(
+            Path("/nonexistent"), {"steps": [elsewhere, fix], "stops": stops}, "a"))
+
+    def test_a_pending_call_over_no_item_launches_no_child_and_takes_its_done_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            call = {"id": "call", "stage": "setup", "kind": "call", "procedure": "inner", "holds": "run",
+                    "each": "run.issue", "in": ["run.issue"], "on": {"done": "after", "child-stop": "other"}}
+            steps = [call, self.command("after", "done"), self.command("other", "done", reads=True)]
+            parent = {"steps": steps, "stops": {}}
+            reader = {"id": "one", "stage": "setup", "kind": "agent", "holds": "run", "in": ["run.issue"], "on": {}}
+            (directory / "inner.json").write_text(json.dumps({"steps": [reader], "stops": {}}), encoding="utf-8")
+
+            self.assertTrue(engine_rounds.route_reads(directory, parent, "call"))
+            self.assertFalse(engine_rounds.route_reads(directory, parent, "call", no_items=True))
+            steps[1] = self.command("after", "done", reads=True)
+            self.assertTrue(engine_rounds.route_reads(directory, parent, "call", no_items=True))
+
+    def test_a_called_child_counts_only_when_one_of_its_steps_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            call = {"id": "call", "stage": "setup", "kind": "call", "procedure": "inner", "holds": "run",
+                    "on": {"done": "done"}}
+            parent = {"steps": [call], "stops": {}}
+            inner = {"steps": [self.command("one", "two"), self.command("two", "done")], "stops": {}}
+            (directory / "inner.json").write_text(json.dumps(inner), encoding="utf-8")
+            self.assertFalse(engine_rounds.route_reads(directory, parent, "call"))
+            inner["steps"][1] = {"id": "two", "stage": "setup", "kind": "agent", "holds": "run",
+                                 "in": ["run.issue"], "on": {"done": "done"}}
+            (directory / "inner.json").write_text(json.dumps(inner), encoding="utf-8")
+
+            self.assertTrue(engine_rounds.route_reads(directory, parent, "call"))
+
+
 class AnswerTest(unittest.TestCase):
     def arrange(self, project: EngineProject, reviews: list[dict] | None = None, *, reads: bool = True,
                 stop: str = "direct-review", need: str = "owner-decision") -> Path:
@@ -296,6 +370,21 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(self.fix_answers(project),
                          [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
 
+    def test_a_command_that_receives_the_answer_reads_it_and_the_run_is_not_reported_unread(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project)
+        run = self.stopped(project, procedures)
+
+        done = self.answered(project, procedures, self.write(project, ANSWER))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("not read", json.loads(done.stdout)["detail"])
+        events = project.events(run)
+        self.assertEqual([e for e in events if e["event"] == "answer_unread"], [])
+        started = [e for e in events if e["event"] == "process_started"]
+        self.assertEqual([(e["step"], e.get("answered")) for e in started if e["step"] == "fix"], [("fix", True)])
+        self.assertEqual([e.get("answered") for e in started if e["step"] == "review"], [None, None])
+
     def test_an_answer_is_refused_unless_the_open_run_stopped_at_a_stop_that_needs_a_decision(self):
         def everything(project: EngineProject) -> list:
             return [(run.name, project.events(run)) for run in project.runs()]
@@ -338,7 +427,8 @@ class AnswerTest(unittest.TestCase):
 
         done = self.answered(project, procedures, self.write(project, ANSWER))
 
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)  # no step reads it: stops at unread-answer
+        self.assertEqual(json.loads(done.stdout)["end"], "unread-answer")
         (continued,) = run_continued(project.events(run))
         self.assertEqual(continued["answer"], ANSWER)
 

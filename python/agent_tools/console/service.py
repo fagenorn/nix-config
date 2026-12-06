@@ -2004,7 +2004,7 @@ from agent_tools.console.event_log import (
     EventLog, utc_now)
 from agent_tools.console.view import (
     INBOX_CHANGED, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
-    inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
+    inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
     registry_changes, sprint_absent_managers, sprint_nudge_replies, sprint_sessions_of,
     sprint_waiting, wait_signals)
 from agent_tools.project_contract import agent_platform
@@ -4784,6 +4784,8 @@ class ConsoleService(ActionPermit):
         self._unreadable: set[str] = set()
         self._engine = None if engine_runs_root is None else engine_runs.EngineRuns(engine_runs_root)
         self._engine_states: tuple = ()
+        self._engine_events: Mapping[str, tuple] = {}  # the latest poll's family events by shown run id (engine_runs P14)
+        self._engine_roots: Mapping[str, tuple] = {}  # the same polls' root-run events by shown run id
         self._session_poller: threading.Thread | None = None
         self._tracker = tracker
         self._tracker_seconds = tracker_seconds
@@ -4910,6 +4912,7 @@ class ConsoleService(ActionPermit):
             self._spend_profiles = spend.session_profiles(events)
             self._spend_questions = spend.question_sessions(events)
             self._inbox = inbox_records(events)
+            self._inbox_past = inbox_past(events, {})
             self._health = read_states(events)
             self._capacity = capacity.capacity_state(events)
             self._signins = signin.signin_state(events)
@@ -5168,7 +5171,7 @@ class ConsoleService(ActionPermit):
             self._profiles, self._capacity, self._clock(), self._signins,
             excluded=self._excluded, pinned=self._pinned, owners=self._owners_now())
         inputs = dict(
-            states=list(self._states.values()), records=self._inbox, health=self._health,
+            states=list(self._states.values()), records=self._inbox, past_records=self._inbox_past, health=self._health,
             sessions=list(self._sessions.values()), deliveries=self._deliveries,
             now_ms=int(self._clock() * 1000), sprints=self._sprints,
             owner_notices=self._owner_notices,
@@ -5267,7 +5270,7 @@ class ConsoleService(ActionPermit):
         apply_items = inputs["apply_items"]
         access = self._access
         name = self._tailnet_name
-        view = encode_view(derive_view(**inputs, host=self._host_name, sharing=guest.sharing_entry(
+        view = encode_view(derive_view(**inputs, engine_events=self._engine_events, engine_roots=self._engine_roots, host=self._host_name, sharing=guest.sharing_entry(
             access, name,
             guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
             self._guest_reading, self.guest_socket,
@@ -10463,6 +10466,8 @@ class ConsoleService(ActionPermit):
         self._unreadable.difference_update(f"engine {s.run}" for s in poll.states if s.run not in failed)
         with self._ingest:
             self._engine_states = poll.states
+            self._engine_events = poll.events
+            self._engine_roots = poll.roots
             appended = self.log.append(engine_runs.ended_changes(poll.states, self._engine_ended, int(self._clock() * 1000)))
             if appended:
                 self._fold(appended)
@@ -10488,6 +10493,7 @@ class ConsoleService(ActionPermit):
         self._use = manager.profile_use(appended, self._use)
         self._spend_profiles = spend.session_profiles(appended, self._spend_profiles)
         self._spend_questions = spend.question_sessions(appended, self._spend_questions)
+        self._inbox_past = inbox_past(appended, self._inbox, self._inbox_past)
         self._inbox = inbox_records(appended, self._inbox)
         self._health = read_states(appended, self._health)
         self._capacity = capacity.capacity_state(appended, self._capacity)
@@ -10538,6 +10544,7 @@ class ConsoleService(ActionPermit):
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._inbox = inbox_records(events)
+                self._inbox_past = inbox_past(events, {})
                 self._capacity = capacity.capacity_state(events)
                 self._signins = signin.signin_state(events)
                 self._excluded = exclusion.excluded_profiles(events)

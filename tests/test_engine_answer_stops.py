@@ -22,7 +22,7 @@ from agent_tools.delivery.engine_commands import CommandTable
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import FINDING, Scenario
+from tests.engine_stubbed_scenario import CLEAN_REREVIEW, FINDING, Scenario, committing
 from tests.engine_stubbed_world import CLEAN_LITE, IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver import EngineProject
@@ -145,22 +145,45 @@ class AnswerStopsTest(Scenario):
         sets_body = lambda argv: any(word.startswith("body") or word in ("--body", "--body-file", "--input") for word in argv)
         return [a for a in named if a[-2:] == ["api", endpoint]], [a for a in named if sets_body(a)]
 
-    def test_an_answer_at_the_task_stop_reaches_the_reentered_brief_and_leaves_the_issue_body(self):
+    def at_direct_fix(self):
+        """A run whose answer at the `task` stop led to the `direct-fix` stop of its `direct` child."""
         run = self.stubbed(replies={"implement#1": BLOCKED, "implement#3": OTHER, "implement": IMPLEMENTED, "lite-review": FINDINGS})
         self.stopped(run, run.deliver(), "task", "owner-decision")
         answer = Path(run.tmp) / "answer.txt"
         answer.write_text(ANSWER, encoding="utf-8")
 
         self.stopped(run, run.deliver(answer=answer), "direct-fix", "owner-decision")
+        return run
+
+    @staticmethod
+    def directs(run) -> list[Path]:
+        return [child for child in run.children(run.runs()[0])
+                if json.loads((child / "run.json").read_text(encoding="utf-8"))["procedure"] == "direct"]
+
+    @staticmethod
+    def first_continued(run, child: Path) -> str:
+        """The step of the first `run_continued` of `child` after its first `direct-fix` stop (the child the answered
+        continue built is the last of `directs`; the one before it stopped at `task`)."""
+        events = run.events(child)
+        stop = min(i for i, e in enumerate(events) if e["event"] == "stop_reached" and e["stop"] == "direct-fix")
+        return next(e for e in events[stop:] if e["event"] == "run_continued")["step"]
+
+    def test_an_answer_at_the_task_stop_reaches_the_reentered_brief_and_leaves_the_issue_body(self):
+        run = self.at_direct_fix()
+        built = self.directs(run)
         run.answer("lite-review", CLEAN_LITE)
+        run.answer("lite-fix", committing("fixture/farewell.py", "FAREWELL = 1\n"))
+        run.answer("lite-rereview", CLEAN_REREVIEW)
         done = run.deliver()
 
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.directs(run), built)  # the continue went on in the same child run
+        self.assertEqual(self.first_continued(run, built[-1]), "lite-fix")  # its unchanged preflight read was passed over
         implement, review = self.prompts(run, "implement"), self.prompts(run, "lite-review")
         self.assertNotIn(ANSWER.strip(), implement[0])
         self.assertIn(ANSWER.strip(), implement[1])
         self.assertIn(ANSWER.strip(), review[0])
-        self.assertNotIn(ANSWER.strip(), review[-1])
+        self.assertNotIn("BEGIN OWNER ANSWER", self.prompts(run, "lite-fix")[-1])  # the standing answer ended at the stop
         reads, edits = self.issue_calls(run)
         self.assertTrue(reads)  # the log holds the engine's own reads of the issue, so an edit would show beside them
         self.assertEqual(edits, [])
@@ -171,6 +194,16 @@ class AnswerStopsTest(Scenario):
         self.assertEqual(len([e for e in spawned if e.get("answered")]), 1)  # the answered brief's first spawn only
         self.assertEqual([e for child in run.children(run.runs()[0]) for e in run.events(child)
                           if e["event"] == "step_entered" and "answered" in e], [])
+
+    def test_a_carried_direct_child_whose_preflight_reads_differently_is_rewound_to_preflight(self):
+        run = self.at_direct_fix()
+        built = self.directs(run)
+        run.post_comment("The owner adds a note after the stop.")  # the issue's own text stays: an edit would supersede the run
+
+        run.deliver()
+
+        self.assertEqual(self.directs(run), built)
+        self.assertEqual(self.first_continued(run, built[-1]), "preflight")
 
     def test_an_answer_given_at_a_continue_that_stops_procedure_moved_is_reported_unrecorded(self):
         run = self.stubbed(lock_release_fails=True)
@@ -238,7 +271,7 @@ class AnswerStopsTest(Scenario):
         self.assertEqual(len(unread), 1)
 
 
-    def test_an_answer_no_agent_step_reads_is_recorded_unread_and_named_in_the_result_line(self):
+    def test_an_answer_whose_route_has_no_reader_stops_before_any_step_and_is_named_unread(self):
         project = EngineProject(self)
         (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, FAILED]), encoding="utf-8")
         (project.tmp / "fix-seq.json").write_text(json.dumps([]), encoding="utf-8")
@@ -255,16 +288,132 @@ class AnswerStopsTest(Scenario):
         again = subprocess.run(argv, capture_output=True, timeout=120, **options)
 
         self.assertEqual(again.returncode, 3, again.stdout + again.stderr)
-        events = project.events(run)
-        unread = [i for i, e in enumerate(events) if e["event"] == "answer_unread"]
-        self.assertEqual(len(unread), 1)
-        self.assertEqual(events[unread[0]]["stop"], "checks")
-        self.assertEqual(events[unread[0] + 1]["event"], "stop_reached")
-        self.assertEqual(unread[0] + 2, len(events))
         line = json.loads(again.stdout)
-        self.assertEqual(line["end"], "checks")
+        self.assertEqual((line["end"], line["need"]), ("unread-answer", "owner-decision"))
         self.assertTrue(line["detail"].endswith("Your instruction at the stop checks was not read by any step."),
                         line["detail"])
+        events = project.events(run)
+        answered = max(i for i, e in enumerate(events) if e["event"] == "run_continued" and "answer" in e)
+        after = events[answered + 1:]
+        self.assertEqual([e["event"] for e in after], ["answer_unread", "stop_reached"])
+        self.assertEqual(after[0]["stop"], "checks")
+        self.assertEqual((after[1]["stop"], after[1]["need"], after[1]["step"]),
+                         ("unread-answer", "owner-decision", "review"))
+
+    def test_a_plain_continue_after_an_unread_answer_stop_walks_the_route(self):
+        project = EngineProject(self)
+        (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, FAILED]), encoding="utf-8")
+        (project.tmp / "fix-seq.json").write_text(json.dumps([]), encoding="utf-8")
+        procedures = project.procedures(answer_steps(False, "checks"), inputs=("issue",), stops=answer_stops("checks"))
+        self.assertEqual(project.deliver(procedures).returncode, 3)
+        (run,) = project.runs()
+        path = project.tmp / "answer.txt"
+        path.write_text(ANSWER, encoding="utf-8")
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        "--answer", str(path))
+        answered = subprocess.run(argv, capture_output=True, timeout=120, **options)
+        self.assertEqual(json.loads(answered.stdout)["end"], "unread-answer", answered.stdout + answered.stderr)
+        entered = len([e for e in project.events(run) if e["event"] == "step_entered"])
+
+        plain = project.deliver(procedures)
+
+        self.assertEqual(plain.returncode, 3, plain.stdout + plain.stderr)
+        self.assertEqual(json.loads(plain.stdout)["end"], "checks")
+        events = project.events(run)
+        self.assertGreater(len([e for e in events if e["event"] == "step_entered"]), entered)
+        self.assertEqual([e["event"] for e in events if e["event"] == "answer_unread"], ["answer_unread"])
+
+    def test_a_retry_after_an_answered_continue_that_died_makes_the_unread_check_too(self):
+        project = EngineProject(self)
+        (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, FAILED]), encoding="utf-8")
+        (project.tmp / "fix-seq.json").write_text(json.dumps([]), encoding="utf-8")
+        procedures = project.procedures(answer_steps(False, "checks"), inputs=("issue",), stops=answer_stops("checks"))
+        self.assertEqual(project.deliver(procedures).returncode, 3)
+        (run,) = project.runs()
+        engine_ledger.append_event(run, {"event": "run_continued", "at": NOW, "step": "review", "visit": 1,
+                                         "answer": ANSWER})  # the engine died right after recording the answer
+        entered = len([e for e in project.events(run) if e["event"] == "step_entered"])
+
+        plain = project.deliver(procedures)
+
+        self.assertEqual(plain.returncode, 3, plain.stdout + plain.stderr)
+        line = json.loads(plain.stdout)
+        self.assertEqual(line["end"], "unread-answer", plain.stdout)
+        self.assertTrue(line["detail"].endswith("Your instruction at the stop checks was not read by any step."))
+        events = project.events(run)
+        self.assertEqual(len([e for e in events if e["event"] == "step_entered"]), entered)
+        self.assertEqual([e["event"] for e in events if e["event"] == "answer_unread"], ["answer_unread"])
+
+    def test_an_answered_continue_whose_first_step_is_a_call_over_no_item_stops_unread_when_nothing_reads(self):
+        project = EngineProject(self)
+        (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, FAILED]), encoding="utf-8")
+        steps = [
+            {"id": "list", "stage": "setup", "kind": "command", "holds": "run", "command": "standin-json",
+             "on": {"ok": "fan", "failed": "needs-owner", "refused": "needs-owner"}},
+            {"id": "fan", "stage": "landing", "kind": "call", "holds": "run", "procedure": "fan-child",
+             "in": ["list.argv"], "each": "list.argv", "parallel": 1,
+             "on": {"done": "review", "child-stop": "needs-owner"}},
+            {"id": "review", "stage": "setup", "kind": "command", "command": "standin-review-seq", "holds": "run",
+             "in": ["run.issue"], "on": {"ok": "done", "failed": "checks", "refused": "checks"}}]
+        reader = {"id": "work", "stage": "building", "kind": "command", "holds": "run", "command": "standin-stamp",
+                  "in": ["run.item", "run.answers"], "on": {"ok": "done", "failed": "child-stop", "refused": "child-stop"}}
+        children = {"fan-child": {"steps": [reader], "inputs": ["issue", "item", "answers"],
+                                  "stops": {"child-stop": {"need": "retry", "reenter": "work"}}}}
+        procedures = project.procedures(steps, inputs=("issue",), children=children,
+                                        stops={"checks": {"need": "owner-decision", "reenter": "fan"},
+                                               "needs-owner": {"need": "owner-decision", "reenter": "list"}})
+        first = project.deliver(procedures)
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        self.assertEqual(json.loads(first.stdout)["end"], "checks", first.stdout)
+        (run,) = project.runs()
+        entered = len([e for e in project.events(run) if e["event"] == "step_entered"])
+        path = project.tmp / "answer.txt"
+        path.write_text(ANSWER, encoding="utf-8")
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        "--answer", str(path))
+
+        answered = subprocess.run(argv, capture_output=True, timeout=120, **options)
+
+        self.assertEqual(json.loads(answered.stdout)["end"], "unread-answer", answered.stdout + answered.stderr)
+        self.assertEqual(len([e for e in project.events(run) if e["event"] == "step_entered"]), entered)
+        self.assertEqual(len(project.runs()), 1)
+
+    def test_a_call_over_no_item_after_a_readerless_command_stops_unread_before_the_step_that_follows_it(self):
+        project = EngineProject(self)
+        (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, FAILED]), encoding="utf-8")
+        steps = [
+            {"id": "list", "stage": "setup", "kind": "command", "holds": "run", "command": "standin-json",
+             "on": {"ok": "fan", "failed": "needs-owner", "refused": "needs-owner"}},
+            {"id": "fan", "stage": "landing", "kind": "call", "holds": "run", "procedure": "fan-child",
+             "in": ["list.argv"], "each": "list.argv", "parallel": 1,
+             "on": {"done": "review", "child-stop": "needs-owner"}},
+            {"id": "review", "stage": "setup", "kind": "command", "command": "standin-review-seq", "holds": "run",
+             "in": ["run.issue"], "on": {"ok": "done", "failed": "checks", "refused": "checks"}}]
+        reader = {"id": "work", "stage": "building", "kind": "command", "holds": "run", "command": "standin-stamp",
+                  "in": ["run.item", "run.answers"], "on": {"ok": "done", "failed": "child-stop", "refused": "child-stop"}}
+        children = {"fan-child": {"steps": [reader], "inputs": ["issue", "item", "answers"],
+                                  "stops": {"child-stop": {"need": "retry", "reenter": "work"}}}}
+        procedures = project.procedures(steps, inputs=("issue",), children=children,
+                                        stops={"checks": {"need": "owner-decision", "reenter": "list"},
+                                               "needs-owner": {"need": "owner-decision", "reenter": "list"}})
+        first = project.deliver(procedures)
+        self.assertEqual(json.loads(first.stdout)["end"], "checks", first.stdout + first.stderr)
+        (run,) = project.runs()
+        before = len(project.events(run))
+        path = project.tmp / "answer.txt"
+        path.write_text(ANSWER, encoding="utf-8")
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        "--answer", str(path))
+
+        answered = subprocess.run(argv, capture_output=True, timeout=120, **options)
+
+        line = json.loads(answered.stdout)
+        self.assertEqual((line["end"], line["need"]), ("unread-answer", "owner-decision"), answered.stdout)
+        events = project.events(run)[before:]
+        self.assertEqual([e["step"] for e in events if e["event"] == "step_entered"], ["list"])
+        self.assertEqual(events[-1]["step"], "fan")
+        self.assertEqual([e["stop"] for e in events if e["event"] == "answer_unread"], ["checks"])
+        self.assertEqual(len(project.runs()), 1)
 
     def test_an_unread_answer_shows_in_the_event_the_result_line_and_the_consoles_run_line(self):
         project = EngineProject(self)

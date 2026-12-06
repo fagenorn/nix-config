@@ -14,12 +14,13 @@ from agent_tools.delivery import (brief_evidence, engine_core, engine_reply, eng
 from agent_tools.delivery.engine_core import RunGroup, Stop
 from agent_tools.delivery.engine_graders import GRADERS, dropped
 from tests.engine_round_fixtures import F, G, H
-from tests.engine_route_walk import UNMEASURED
+from tests.engine_route_walk import BRIEF_FILLED, UNMEASURED
 from tests.test_engine_check import PROCEDURES, REPO_ROOT, SHIPPED_INPUTS, UNNAMED, load, save, step
 
 TIER = "fast"
 
 SHA = "a" * 40
+MARKED = {"verdict": "read", "began_from": SHA}
 BRIEFS = ("direct-implement", "outline-slice", "direct-fix-lite", "direct-fix-full", "direct-fix-escalated", "verify-fix",
           "land-ci-fix", "land-sync-fix", "look-fix", "outline", "outline-fix", "outline-revise", "plan", "plan-revise",
           "design-review", "design-rereview", "plan-review", "plan-rereview", "direct-review", "direct-review-lite",
@@ -79,9 +80,20 @@ def fix(n: int) -> dict:
     return {"status": "done", "start_head": SHA, "commit": str(n) * 40, "notes": "n", "tests": [], "declines": []}
 
 
-def repushed() -> list[dict]:
-    """The re-push of the lite route's fix and the proof of the fixed head, which a project without tests leaves unmeasured."""
+def fixed_by(reply: dict, route: str = "lite") -> list[dict]:
+    """The head recorded before the route's fix starts, then the fix's reply."""
+    return reported(f"{route}-mark", "read", MARKED) + reported(f"{route}-fix", "done", reply)
+
+
+def proved_again() -> list[dict]:
+    """The re-push of the lite route's fix and the proof of the fixed head, which a project without tests leaves
+    unmeasured."""
     return called("lite-repush") + reported("lite-reprove", "unmeasured", UNMEASURED)
+
+
+def repushed() -> list[dict]:
+    """The re-push, the proof and then the brief check of the lite route's fix, the last step before the re-review."""
+    return proved_again() + reported("lite-brief", "filled", BRIEF_FILLED)
 
 
 def rereview(findings: list[dict]) -> list[dict]:
@@ -261,12 +273,13 @@ class DirectProcedureTest(unittest.TestCase):
             "test-passes": {"need": "owner-decision", "reenter": "prove-answer"},
             "prove-unresolved": {"need": "owner-decision", "reenter": "implemented"},
             "direct-review": {"need": "owner-decision", "reenter": "implemented"},
-            "direct-fix": {"need": "owner-decision", "reenter": "implemented"},
+            "direct-fix": {"need": "owner-decision", "reenter": "implemented",
+                           "again": ["lite-fix", "escalated-fix", "full-fix"]},
             "codex-unavailable": {"need": "retry", "reenter": "implemented"},
-            "lite-round": {"need": "nothing", "reenter": "lite-fix", "round": "lite-rereview.findings"},
-            "escalated-round": {"need": "nothing", "reenter": "escalated-fix",
+            "lite-round": {"need": "nothing", "reenter": "lite-mark", "round": "lite-rereview.findings"},
+            "escalated-round": {"need": "nothing", "reenter": "escalated-mark",
                                 "round": "escalated-rereview.findings"},
-            "full-round": {"need": "nothing", "reenter": "full-fix", "round": "full-rereview.findings"}})
+            "full-round": {"need": "nothing", "reenter": "full-mark", "round": "full-rereview.findings"}})
         self.assertEqual(load(PROCEDURES, "verify")["stops"], {
             "setup": {"need": "owner-decision", "reenter": "preflight"},
             "claim-lost": {"need": "owner-decision", "reenter": "preflight"},
@@ -286,6 +299,7 @@ class DirectProcedureTest(unittest.TestCase):
             for route, (review, independent, fix) in producers.items():
                 text = (PROCEDURES / f"direct-{kind}-{route}.md").read_text(encoding="utf-8")
                 texts.add(text.replace(fix, "FIX").replace(independent, "INDEPENDENT").replace(f"{route}-reprove", "REPROVE")
+                          .replace(f"{route}-brief", "BRIEF")
                           .replace(review, "REVIEW"))
             self.assertEqual(len(texts), 1, kind)
 
@@ -325,7 +339,7 @@ class DirectProcedureTest(unittest.TestCase):
         finding = {**NAMED[0], "summary": "AC2 has no evidence", "kind": "other", "restates": "AC2"}
         events = (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", implemented)
                   + reported("prove", "unmeasured", UNMEASURED)
-                  + lite_round(lite_review("findings", NAMED)) + reported("lite-fix", "done", fix)
+                  + lite_round(lite_review("findings", NAMED)) + fixed_by(fix)
                   + repushed()
                   + reported("lite-rereview", "findings", {"verdict": "findings", "findings": [finding]}))
 
@@ -358,25 +372,28 @@ class DirectProcedureTest(unittest.TestCase):
 
     def test_a_re_review_holding_new_findings_twice_is_fixed_again_and_a_clean_one_lands(self):
         events = (to_the_lite_group() + lite_round(lite_review("findings", [F]))
-                  + reported("lite-fix", "done", fix(1)) + rereview([G]))
+                  + fixed_by(fix(1)) + rereview([G]))
         first = replayed(events)
-        self.assertEqual(first.action, Stop("lite-round", "nothing", "lite-fix"))
+        self.assertEqual(first.action, Stop("lite-round", "nothing", "lite-mark"))
         self.assertIn(("lite-settled", "findings"), [(t.step, t.outcome) for t in first.transitions])
 
-        events += [{"type": "continued", "step": "lite-fix", "visit": 1}]
+        events += [{"type": "continued", "step": "lite-mark", "visit": 1}]
         one = [{"round": 1, "findings": [G]}]
+        self.assertEqual((type(replayed(events, rounds=one).action), replayed(events, rounds=one).action.step),
+                         (engine_core.RunCommand, "lite-mark"))
+        events += reported("lite-mark", "read", MARKED)
         second = replayed(events, rounds=one)
         self.assertEqual((type(second.action), second.action.step), (engine_core.StartSession, "lite-fix"))
         self.assertIn(("run.rounds", one), second.action.args)
 
         events += reported("lite-fix", "done", fix(2)) + rereview([H])
         again = replayed(events, rounds=one)
-        self.assertEqual(again.action, Stop("lite-round", "nothing", "lite-fix"))
+        self.assertEqual(again.action, Stop("lite-round", "nothing", "lite-mark"))
         self.assertEqual([t.outcome for t in again.transitions if t.step == "lite-settled"][-1], "findings")
 
         visit = engine_core.result_visits(load(PROCEDURES, "direct"), {**SHIPPED_INPUTS, "rounds": one,
-                                                                       "answers": []}, events)["lite-fix"]
-        events += [{"type": "continued", "step": "lite-fix", "visit": visit}]
+                                                                       "answers": []}, events)["lite-mark"]
+        events += [{"type": "continued", "step": "lite-mark", "visit": visit}] + reported("lite-mark", "read", MARKED)
         both = one + [{"round": 2, "findings": [H]}]
         third = replayed(events, rounds=both)
         self.assertEqual((type(third.action), third.action.step), (engine_core.StartSession, "lite-fix"))
@@ -390,12 +407,12 @@ class DirectProcedureTest(unittest.TestCase):
 
     def test_a_re_review_restating_a_fixed_finding_stops_direct_review_naming_it(self):
         start = (to_the_lite_group() + lite_round(lite_review("findings", [F]))
-                 + reported("lite-fix", "done", fix(1)))
+                 + fixed_by(fix(1)))
         one = [{"round": 1, "findings": [G]}]
         cases = {
             "original": (start + rereview([dict(F, restates="lite-review:1")]), [], "lite-review:1", F),
-            "round": (start + rereview([G]) + [{"type": "continued", "step": "lite-fix", "visit": 1}]
-                      + reported("lite-fix", "done", fix(2)) + rereview([dict(G, restates="round-1:1")]),
+            "round": (start + rereview([G]) + [{"type": "continued", "step": "lite-mark", "visit": 1}]
+                      + fixed_by(fix(2)) + rereview([dict(G, restates="round-1:1")]),
                       one, "round-1:1", G)}
         for name, (events, rounds, ref, finding) in cases.items():
             with self.subTest(name):
@@ -406,7 +423,7 @@ class DirectProcedureTest(unittest.TestCase):
                                                   "file": finding["file"], "summary": finding["summary"]},))
         with self.subTest("forward reference before its round"):
             replay = replayed(start + rereview([dict(G, restates="round-1:1")]))
-            self.assertEqual(replay.action, Stop("lite-round", "nothing", "lite-fix"))
+            self.assertEqual(replay.action, Stop("lite-round", "nothing", "lite-mark"))
 
     def test_a_decision_never_sees_a_round_its_own_continue_had_not_recorded_yet(self):
         evidence = {"id": "AC2", "text": "t", "kind": "evidence", "result": "r"}
@@ -415,15 +432,16 @@ class DirectProcedureTest(unittest.TestCase):
         code = dict(G, restates="round-1:1")  # a reference to a round that is not recorded when it is graded
         events = (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", implemented)
                   + reported("prove", "unmeasured", UNMEASURED)
-                  + lite_round(lite_review("findings", NAMED)) + reported("lite-fix", "done", fix(1))
-                  + rereview([plain, code]) + [{"type": "continued", "step": "lite-fix", "visit": 1}])
+                  + lite_round(lite_review("findings", NAMED)) + fixed_by(fix(1))
+                  + rereview([plain, code]) + [{"type": "continued", "step": "lite-mark", "visit": 1}]
+                  + reported("lite-mark", "read", MARKED))
         recorded = {"round": 1, "findings": [plain, code], "from": 1, "until": None}
 
         replay = replayed(events, rounds=[recorded])
 
         self.assertEqual((type(replay.action), replay.action.step), (engine_core.StartSession, "lite-fix"))
         self.assertIn(("run.rounds", [{"round": 1, "findings": [plain, code]}]), replay.action.args)
-        self.assertEqual(replayed(events[:-1], rounds=[recorded]).action, Stop("lite-round", "nothing", "lite-fix"))
+        self.assertEqual(replayed(events[:-3], rounds=[recorded]).action, Stop("lite-round", "nothing", "lite-mark"))
 
     def test_every_route_loops_through_its_own_round_stop(self):
         for name in ("direct", "outline-build"):
@@ -431,7 +449,7 @@ class DirectProcedureTest(unittest.TestCase):
             for route in ("lite", "escalated", "full"):
                 with self.subTest(procedure=name, route=route):
                     self.assertEqual(doc["stops"][f"{route}-round"], {
-                        "need": "nothing", "reenter": f"{route}-fix", "round": f"{route}-rereview.findings"})
+                        "need": "nothing", "reenter": f"{route}-mark", "round": f"{route}-rereview.findings"})
                     settled = step(doc, f"{route}-settled")
                     self.assertEqual(settled["grader"], "direct-round-settled")
                     self.assertEqual((settled["on"]["findings"], settled["on"]["restated"]),
@@ -502,6 +520,59 @@ class DirectProcedureTest(unittest.TestCase):
         usable = replayed(events + lite_round(lite_review("pass", []), independent=False))
         self.assertIsInstance(usable.action, engine_core.Done)
 
+    def test_an_unfillable_brief_or_a_check_that_could_not_run_stops_direct_fix_before_the_re_review(self):
+        for outcome in ("unfillable", "error", "refused"):
+            with self.subTest(outcome=outcome):
+                replay = replayed(to_the_lite_group() + lite_round(lite_review("findings", NAMED))
+                                  + fixed_by(fix(1)) + proved_again()
+                                  + reported("lite-brief", outcome, {"verdict": outcome}))
+
+                transitions = [(t.step, t.outcome) for t in replay.transitions]
+                self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "implemented"))
+                self.assertIn(("lite-brief", outcome), transitions)
+                self.assertNotIn("lite-rereview", {step for step, _ in transitions})
+
+    def test_a_filled_or_empty_brief_goes_on_to_the_re_review(self):
+        for outcome in ("filled", "empty"):
+            with self.subTest(outcome=outcome):
+                replay = replayed(to_the_lite_group() + lite_round(lite_review("findings", NAMED))
+                                  + fixed_by(fix(1)) + proved_again()
+                                  + reported("lite-brief", outcome, {"verdict": outcome, "diff": "git diff a..b"}))
+
+                self.assertEqual((type(replay.action), replay.action.step), (engine_core.StartSession, "lite-rereview"))
+
+    def test_every_route_records_the_head_before_its_fix_and_checks_its_brief_last_before_the_re_review(self):
+        for name in ("direct", "outline-build"):
+            steps = {s["id"]: s for s in load(PROCEDURES, name)["steps"]}
+            for route in ("lite", "escalated", "full"):
+                with self.subTest(procedure=name, route=route):
+                    self.assertEqual(steps[f"{route}-tally"]["on"]["findings"], f"{route}-mark")
+                    self.assertEqual(load(PROCEDURES, name)["stops"][f"{route}-round"]["reenter"], f"{route}-mark")
+                    self.assertEqual(steps[f"{route}-mark"], {
+                        "id": f"{route}-mark", "stage": "final review", "kind": "command", "command": "issue-setup",
+                        "subcommand": "branch-head", "holds": "run",
+                        "in": ["preflight.worktree_path", "preflight.branch"],
+                        "on": {"read": f"{route}-fix", "error": "direct-fix", "refused": "direct-fix"}})
+                    self.assertEqual(steps[f"{route}-fixed"]["in"], [f"{route}-fix.status"])
+                    self.assertEqual(steps[f"{route}-fixed"]["on"]["done"], f"{route}-repush")
+                    self.assertEqual(steps[f"{route}-reprove"]["on"]["unmeasured"], f"{route}-brief")
+                    self.assertEqual(steps[f"{route}-brief"], {
+                        "id": f"{route}-brief", "stage": "final review", "kind": "command", "command": "issue-setup",
+                        "subcommand": "rereview-brief", "holds": "run",
+                        "in": ["preflight.worktree_path", "preflight.branch", f"{route}-mark.began_from",
+                               f"{route}-fix.start_head", f"{route}-fix.commit", f"{route}-fix.notes"],
+                        "on": {"filled": f"{route}-rereview", "empty": f"{route}-rereview", "unfillable": "direct-fix",
+                               "error": "direct-fix", "refused": "direct-fix"}})
+                    entering = {s["id"] for s in steps.values()
+                                if f"{route}-rereview" in s.get("on", {}).values()}
+                    self.assertEqual(entering, {f"{route}-brief", f"{route}-settled"})
+                    reads = steps[f"{route}-rereview"]["in"]
+                    self.assertIn(f"{route}-brief.diff", reads)
+                    self.assertFalse({f"{route}-fix.start_head", f"{route}-fix.commit"} & set(reads))
+                    prompt = (PROCEDURES / f"direct-rereview-{route}.md").read_text(encoding="utf-8")
+                    self.assertIn("{{" + route + "-brief.diff}}", prompt)
+                    self.assertNotIn("{{" + route + "-fix.start_head}}", prompt)
+
     def test_an_unusable_escalated_or_re_review_reply_is_asked_once_more(self):
         unnamed = UNNAMED["findings"]
         escalate = {**lite_review("pass", []), "escalate": True}
@@ -510,7 +581,7 @@ class DirectProcedureTest(unittest.TestCase):
         routes = {
             "escalated": to_the_lite_group() + lite_round(escalate) + reported("escalated", "pass", unusable),
             "lite-rereview": to_the_lite_group() + lite_round(lite_review("findings", NAMED))
-            + reported("lite-fix", "done", fix) + repushed()
+            + fixed_by(fix) + repushed()
             + reported("lite-rereview", "pass", unusable),
         }
         for name, events in routes.items():
@@ -523,15 +594,26 @@ class DirectProcedureTest(unittest.TestCase):
                 twice = replayed(events + reported(name, "pass", unusable))
                 self.assertEqual((type(twice.action), twice.action.name), (Stop, "direct-review"))
 
-    def test_a_fix_with_no_commit_stops_direct_fix(self):
+    def test_a_completed_fix_reply_with_no_commit_reaches_the_brief_check_which_names_it(self):
         fix = {"status": "done", "start_head": SHA, "commit": "", "notes": "n", "tests": [], "declines": []}
-        done = replayed(to_the_lite_group() + lite_round(lite_review("findings", NAMED))
-                        + reported("lite-fix", "done", fix))
-        self.assertIsInstance(done.action, Stop)
-        self.assertEqual(done.action.name, "direct-fix")
-        steps = [(t.step, t.outcome) for t in done.transitions]
+        events = to_the_lite_group() + lite_round(lite_review("findings", NAMED)) + fixed_by(fix)
+
+        done = replayed(events)
+
+        self.assertEqual((type(done.action), done.action.step), (engine_core.RunCall, "lite-repush"))
+        self.assertIn(("lite-fixed", "done"), [(t.step, t.outcome) for t in done.transitions])
+        stopped = replayed(events + proved_again() + reported("lite-brief", "unfillable", {"verdict": "unfillable"}))
+        self.assertEqual(stopped.action, Stop("direct-fix", "owner-decision", "implemented"))
+
+    def test_a_blocked_fix_stops_direct_fix_before_any_brief_check(self):
+        fix = {"status": "blocked", "start_head": SHA, "commit": "", "notes": "n", "tests": [], "declines": []}
+        blocked = replayed(to_the_lite_group() + lite_round(lite_review("findings", NAMED))
+                           + reported("lite-mark", "read", MARKED) + reported("lite-fix", "blocked", fix))
+
+        self.assertEqual(blocked.action, Stop("direct-fix", "owner-decision", "implemented"))
+        steps = [(t.step, t.outcome) for t in blocked.transitions]
         self.assertIn(("lite-fixed", "not-done"), steps)
-        self.assertNotIn("lite-rereview", [name for name, _ in steps])
+        self.assertNotIn("lite-brief", [name for name, _ in steps])
 
 
 class VerifyProcedureTest(unittest.TestCase):

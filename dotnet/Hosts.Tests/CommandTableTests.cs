@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using AgentTools.Console;
 using AgentTools.Hosts;
 using AgentTools.System;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -14,6 +15,14 @@ public sealed class CommandTableTests
 
     private const string Child =
         """{"id": 6300000001, "node_id": "I_kwDOOfxdDc8AAAABd9xAAQ", "number": 701, "state": "open", "repository_url": "https://api.github.com/repos/fagenorn/nix-config"}""";
+
+    [Fact]
+    public void ForgeClaimReadsHolderLivenessThroughConsole()
+    {
+        var host = CommandTable.ForgeClaimHost(_ => null);
+
+        Assert.IsType<SessionRegistry>(host.Liveness);
+    }
 
     [Fact]
     public void CommandsJsonPrintsTheTable()

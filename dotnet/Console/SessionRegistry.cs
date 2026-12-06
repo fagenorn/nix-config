@@ -2,15 +2,17 @@ using global::System.Numerics;
 using global::System.Text;
 using global::System.Text.Json;
 using global::System.Text.RegularExpressions;
+using AgentTools.Claims;
+using Verdict = AgentTools.Claims.SessionReading;
 
-namespace AgentTools.Claims;
+namespace AgentTools.Console;
 
 /// <summary>The readings of <c>agent_tools.claims.claim_takeover</c> over this host's Claude Code session registry (the default
 /// config's <c>sessions</c> directory and each account profile's) and its process file system. A session reads
-/// <see cref="SessionReading.Gone"/> only when the registry was read whole without an error, the caller's own session has a
+/// <see cref="Verdict.Gone"/> only when the registry was read whole without an error, the caller's own session has a
 /// running record, and both the process its claim records and each record naming the session are conclusively dead; every
 /// other reading is running or unreadable, and any failure reading is unreadable.</summary>
-internal sealed partial class SessionRegistry(HostSystem system, Func<string, string?> environment)
+public sealed partial class SessionRegistry(HostSystem system, Func<string, string?> environment) : IHolderLiveness
 {
     private const int AncestorLimit = 64;
 
@@ -19,7 +21,7 @@ internal sealed partial class SessionRegistry(HostSystem system, Func<string, st
     /// <summary>The reading of <paramref name="session"/> by <paramref name="caller"/>; never throws. The holder is the process
     /// <paramref name="pid"/> (start time <paramref name="start"/>) its claim records plus every record naming the session,
     /// because a running session rewrites its record when its id changes and a missing record proves nothing.</summary>
-    public SessionReading Read(string? session, string caller, long? pid, string? start)
+    public SessionReading SessionReading(string? session, string caller, long? pid, string? start)
     {
         try
         {
@@ -27,23 +29,23 @@ internal sealed partial class SessionRegistry(HostSystem system, Func<string, st
             var held = records.Where(record => record.SessionId == session).ToList();
             var own = records.Where(record => record.SessionId == caller).ToList();
             var (procfs, domain) = Procfs();
-            if (!own.Select(record => Reading(record, procfs, domain)).ToList().Contains(SessionReading.Running))
+            if (!own.Select(record => Reading(record, procfs, domain)).ToList().Contains(Verdict.Running))
             {
-                return SessionReading.Unreadable;
+                return Verdict.Unreadable;
             }
 
             var recorded = pid is null ? [] : new List<Record> { new(session ?? "", "", pid.Value, start, domain) };
             var readings = held.Concat(recorded).Select(record => Reading(record, procfs, domain)).ToList();
-            if (readings.Contains(SessionReading.Running))
+            if (readings.Contains(Verdict.Running))
             {
-                return SessionReading.Running;
+                return Verdict.Running;
             }
 
-            return readings.Contains(SessionReading.Unreadable) ? SessionReading.Unreadable : SessionReading.Gone;
+            return readings.Contains(Verdict.Unreadable) ? Verdict.Unreadable : Verdict.Gone;
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            return SessionReading.Unreadable;
+            return Verdict.Unreadable;
         }
     }
 
@@ -65,7 +67,7 @@ internal sealed partial class SessionRegistry(HostSystem system, Func<string, st
         {
             var own = Records().Where(record => record.SessionId == session).ToList();
             var (procfs, domain) = Procfs();
-            var running = own.Where(record => Reading(record, procfs, domain) == SessionReading.Running).ToList();
+            var running = own.Where(record => Reading(record, procfs, domain) == Verdict.Running).ToList();
             return running.Count == 1 ? FieldsOf(running[0]) : Empty;
         }
         catch (Exception error) when (error is not OutOfMemoryException)
@@ -93,7 +95,7 @@ internal sealed partial class SessionRegistry(HostSystem system, Func<string, st
                 var cwd = RealPath(record.Cwd);
                 if (record.SessionId != caller
                     && (cwd == root || cwd.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                    && Reading(record, procfs, domain) != SessionReading.Gone)
+                    && Reading(record, procfs, domain) != Verdict.Gone)
                 {
                     return true;
                 }
@@ -124,7 +126,7 @@ internal sealed partial class SessionRegistry(HostSystem system, Func<string, st
             {
                 foreach (var record in records)
                 {
-                    if (record.Pid == pid && Reading(record, procfs, domain) == SessionReading.Running)
+                    if (record.Pid == pid && Reading(record, procfs, domain) == Verdict.Running)
                     {
                         return FieldsOf(record);
                     }
@@ -244,30 +246,30 @@ internal sealed partial class SessionRegistry(HostSystem system, Func<string, st
     {
         if (!procfs)
         {
-            return ProcessMatches(record.Pid, null, null, procfs: false) ? SessionReading.Running : SessionReading.Gone;
+            return ProcessMatches(record.Pid, null, null, procfs: false) ? Verdict.Running : Verdict.Gone;
         }
 
         if (record.Start is not { } start || !Start().IsMatch(start) || record.Domain != own)
         {
-            return SessionReading.Unreadable;
+            return Verdict.Unreadable;
         }
 
         if (ProcessMatches(record.Pid, start, record.Domain, procfs: true))
         {
-            return SessionReading.Running;
+            return Verdict.Running;
         }
 
         if (StatFields(record.Pid) is not { } fields)
         {
-            return SessionReading.Gone;
+            return Verdict.Gone;
         }
 
         if (fields.Length < 20 || !Digits().IsMatch(fields[19]))
         {
-            return SessionReading.Unreadable;
+            return Verdict.Unreadable;
         }
 
-        return BigInteger.Parse(fields[19]) != BigInteger.Parse(start) ? SessionReading.Gone : SessionReading.Unreadable;
+        return BigInteger.Parse(fields[19]) != BigInteger.Parse(start) ? Verdict.Gone : Verdict.Unreadable;
     }
 
     // Every well formed record of the registry; throws when any record cannot be read whole.
@@ -313,34 +315,20 @@ internal sealed partial class SessionRegistry(HostSystem system, Func<string, st
     }
 
     // The record at `path`; null for a name that vanished, an exception for anything but a readable regular file.
-    private static JsonDocument? ReadRecord(string path)
+    private JsonDocument? ReadRecord(string path)
     {
-        FileAttributes attributes;
-        try
-        {
-            attributes = File.GetAttributes(path);
-        }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return null;
-        }
-
-        if (attributes.HasFlag(FileAttributes.Directory) || attributes.HasFlag(FileAttributes.ReparsePoint) || attributes.HasFlag(FileAttributes.Device))
-        {
-            throw new IOException($"not a regular file: {path}");
-        }
-
-        return JsonDocument.Parse(File.ReadAllBytes(path), new JsonDocumentOptions { AllowDuplicateProperties = false });
+        using var stream = system.OpenRecord(path);
+        return stream is null ? null : JsonDocument.Parse(stream, new JsonDocumentOptions { AllowDuplicateProperties = false });
     }
 
     // The `*.json` entries of `directory`, hidden ones left out; a missing directory holds none, an unreadable one throws.
-    private static List<string> JsonFiles(string directory)
+    private List<string> JsonFiles(string directory)
     {
         try
         {
             return
             [
-                .. Directory.EnumerateFileSystemEntries(directory)
+                .. system.Entries(directory)
                     .Select(Path.GetFileName)
                     .OfType<string>()
                     .Where(name => name.EndsWith(".json", StringComparison.Ordinal) && !name.StartsWith('.'))
@@ -348,10 +336,24 @@ internal sealed partial class SessionRegistry(HostSystem system, Func<string, st
                     .Select(name => Path.Combine(directory, name)),
             ];
         }
-        catch (DirectoryNotFoundException)
+        catch (DirectoryNotFoundException) when (IsAbsent(directory))
         {
             return [];
         }
+    }
+
+    // Whether `path` is missing (ENOENT), as opposed to under a file (ENOTDIR), which .NET also reports as a missing directory.
+    private static bool IsAbsent(string path)
+    {
+        for (var parent = path; !string.IsNullOrEmpty(parent); parent = Path.GetDirectoryName(parent))
+        {
+            if (File.Exists(parent))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // Every directory a session of this host registers in; throws when a profile tree cannot be read.
@@ -370,14 +372,14 @@ internal sealed partial class SessionRegistry(HostSystem system, Func<string, st
         return directories;
     }
 
-    private static List<string> ProfileSessions(string profiles)
+    private List<string> ProfileSessions(string profiles)
     {
         List<string> names;
         try
         {
-            names = [.. Directory.EnumerateFileSystemEntries(profiles).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
+            names = [.. system.Entries(profiles).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
         }
-        catch (DirectoryNotFoundException)
+        catch (DirectoryNotFoundException) when (IsAbsent(profiles))
         {
             return [];
         }
@@ -388,7 +390,7 @@ internal sealed partial class SessionRegistry(HostSystem system, Func<string, st
             var path = Path.Combine(profiles, name, "sessions");
             try
             {
-                File.GetAttributes(path);
+                system.Attributes(path);
             }
             catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
             {
@@ -401,19 +403,31 @@ internal sealed partial class SessionRegistry(HostSystem system, Func<string, st
         return found;
     }
 
-    // os.path.realpath: each symlink of the path resolved, a part that does not exist left as it is.
-    private static string RealPath(string path) => Resolve(Path.GetFullPath(path), 0);
+    // os.path.realpath: each symlink of the path resolved and each `..` taken from the directory the part before it led to (never
+    // collapsed first, which would drop the directory a link leads out of), a part that does not exist left as it is.
+    private static string RealPath(string path) =>
+        Resolve(Path.IsPathRooted(path) ? path : Path.Combine(Directory.GetCurrentDirectory(), path), 0);
 
     private static string Resolve(string full, int depth)
     {
-        var parts = full.Split('/', StringSplitOptions.RemoveEmptyEntries);
         var current = "/";
-        for (var i = 0; i < parts.Length; i++)
+        foreach (var part in full.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
-            var next = Path.Combine(current, parts[i]);
-            if (new FileInfo(next).LinkTarget is not { } target)
+            if (part == ".")
             {
-                current = next;
+                continue;
+            }
+
+            if (part == "..")
+            {
+                current = Path.GetDirectoryName(current) ?? "/";
+                continue;
+            }
+
+            var directory = current;
+            current = Path.Combine(current, part);
+            if (new FileInfo(current).LinkTarget is not { } target)
+            {
                 continue;
             }
 
@@ -422,9 +436,7 @@ internal sealed partial class SessionRegistry(HostSystem system, Func<string, st
                 return full;
             }
 
-            var absolute = Path.IsPathRooted(target) ? target : Path.Combine(current, target);
-            var rest = string.Join('/', parts[(i + 1)..]);
-            return Resolve(Path.GetFullPath(rest.Length > 0 ? Path.Combine(absolute, rest) : absolute), depth + 1);
+            current = Resolve(Path.IsPathRooted(target) ? target : Path.Combine(directory, target), depth + 1);
         }
 
         return current;

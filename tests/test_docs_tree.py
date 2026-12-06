@@ -488,6 +488,7 @@ class DocsTreeTest(unittest.TestCase):
             "Claude profile `.claude.json`, created by `claude-account add`",
             "Claude trust files, updated after creation", "`needs-verification` label",
             "`<!-- agent:... -->` markers", "Issue-body acceptance criteria",
+            "Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json`",
             "Fleet registry `registry.json`, `.agents/state` root", "`.agents/project.json`",
             "Release profile grammar and adapter catalog", "Memory-watch files, cache-proxy log",
             "Lint timing record", "Release transaction `state.json`",
@@ -496,8 +497,13 @@ class DocsTreeTest(unittest.TestCase):
             self.assertIn(cells[1].split()[0], projects, cells[0])
             self.assertTrue(cells[2].strip(), cells[0])
         writers = {cells[0]: cells[2] for cells in rows}
+        owners = {cells[0]: cells[1] for cells in rows}
+        self.assertEqual(
+            owners["Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json`"],
+            "Claims · `OwnerActionsCache`")
         self.assertIn("jq", writers["Claude profile `.claude.json`, created by `claude-account add`"])
         self.assertEqual(writers["Claude trust files, updated after creation"], "Python")
+        self.assertEqual(writers["Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json`"], ".NET")
 
     def test_no_living_file_names_a_working_artifact_outside_a_pinned_link(self):
         archived = archived_files()

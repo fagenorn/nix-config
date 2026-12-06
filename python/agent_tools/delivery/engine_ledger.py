@@ -47,8 +47,9 @@ same owner-decision stop naming nothing new (`engine_rounds.repeated_stop`); no 
 `review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself
 (`engine_rounds`). `run_continued` names the `step` a continued run re-enters and, when it rewinds, the `visit` it rewinds
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
-non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `process_started` of
-an agent step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`)
+non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`), and `carry`
+`{step, child, seen}` when it carries the stopped child run (`engine_carry`); `stop_reached` carries `head`, the commit of
+the worktree the stop's last `again` step ran in (`engine_carry.stop_head`). `process_started` of an agent step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`)
 reached the brief it delivered; that of a step that names a worktree carries `cwd`, the worktree's real path (append-only:
 a run recorded without it has no worktree to scan for strays, `engine_strays`). `answer_unread` (`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is
 appended just before the root run's next `stop_reached` or `run_done`. `process_stopped` (`engine_shell`) records that the
@@ -164,8 +165,8 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
     "process_started": frozenset(("answered", "cwd")),
-    "stop_reached": frozenset(("named", "look", "repeated")),
-    "run_continued": frozenset(("step", "visit", "answer")),
+    "stop_reached": frozenset(("named", "look", "head", "repeated")),
+    "run_continued": frozenset(("step", "visit", "answer", "carry")),
 }
 # Members `append_event` requires beyond what a reader requires, so a ledger
 # written before them stays readable.
@@ -518,6 +519,11 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "answer":
         if not isinstance(value, str) or not value:
             raise LedgerError("answer must be a non-empty string")
+    elif key == "carry":
+        if not (isinstance(value, dict) and set(value) == {"step", "child", "seen"} and type(value["seen"]) is int
+                and value["seen"] >= 0 and all(isinstance(value[k], str) and rx.fullmatch(value[k])
+                                               for k, rx in (("step", NAME_RE), ("child", RUN_ID_RE)))):
+            raise LedgerError("carry must be {step, child, seen}: a step id, a run id and an event count")
     elif key == "cwd":
         if not isinstance(value, str) or not os.path.isabs(value):
             raise LedgerError("cwd must be an absolute path")

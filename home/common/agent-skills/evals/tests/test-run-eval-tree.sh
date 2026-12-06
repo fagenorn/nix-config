@@ -54,6 +54,7 @@ fi
   printf 'resolve_project=%s\n' "$(command -v resolve-project)"
   printf 'resolve_project_module=%s\n' "$(sed -n 's/.* -m \([^ ]*\) .*/\1/p' "$(command -v resolve-project)")"
   printf 'forge_issue=%s\n' "$(command -v forge-issue)"
+  printf 'owner_actions=%s\n' "$(command -v owner-actions)"
   printf 'gh=%s\n' "$(command -v gh)"
   printf 'cwd=%s\n' "$(pwd -P)"
   printf 'args=%s\n' "$(printf '%s' "$*" | tr '\n' ' ')"
@@ -91,17 +92,19 @@ JSON
 exit "${FAKE_RUN_EXIT:-0}"
 FAKE
 chmod +x "$FAKE_BIN/claude"
-# The deployed forge-issue launcher the runner must find for a "dotnet" row: a known executable, so the run's
-# resolution of the command can be asserted exactly.
-printf '#!/bin/sh\nexit 0\n' >"$FAKE_BIN/forge-issue"
-chmod +x "$FAKE_BIN/forge-issue"
-# A PATH with no forge-issue on it, and a bin dir holding only the fake claude, for the unreachable case.
+# The deployed forge-issue and owner-actions launchers the runner must find for each "dotnet" row: known
+# executables, so the run's resolution of each command can be asserted exactly.
+for launcher in forge-issue owner-actions; do
+  printf '#!/bin/sh\nexit 0\n' >"$FAKE_BIN/$launcher"
+  chmod +x "$FAKE_BIN/$launcher"
+done
+# A PATH with neither launcher on it, and a bin dir holding only the fake claude, for the unreachable case.
 NO_LAUNCHER_BIN="$SCRATCH/no-launcher-bin"
 mkdir -p "$NO_LAUNCHER_BIN"
 ln -s "$FAKE_BIN/claude" "$NO_LAUNCHER_BIN/claude"
 PATH_WITHOUT_LAUNCHER=""
 while IFS= read -r entry; do
-  [ -n "$entry" ] && [ ! -e "$entry/forge-issue" ] && PATH_WITHOUT_LAUNCHER="$PATH_WITHOUT_LAUNCHER:$entry"
+  [ -n "$entry" ] && [ ! -e "$entry/forge-issue" ] && [ ! -e "$entry/owner-actions" ] && PATH_WITHOUT_LAUNCHER="$PATH_WITHOUT_LAUNCHER:$entry"
 done < <(printf '%s' "$PATH" | tr ':' '\n')
 PATH_WITHOUT_LAUNCHER="$NO_LAUNCHER_BIN$PATH_WITHOUT_LAUNCHER"
 
@@ -312,6 +315,7 @@ check "row: no policy key" jq -e 'select(has("policy") | not)' "$COPY/results/re
 forge_issue_has_no_tree_shim() { case "$(recorded forge_issue)" in */run-eval-tree.*/bin/forge-issue) false ;; *) true ;; esac; }
 check "shim: a dotnet row (forge-issue) gets no tree shim" forge_issue_has_no_tree_shim
 check "shim: a dotnet row (forge-issue) resolves to the deployed launcher found on PATH" test "$(recorded forge_issue)" = "$FAKE_BIN/forge-issue"
+check "shim: a dotnet row (owner-actions) resolves to the deployed launcher found on PATH" test "$(recorded owner_actions)" = "$FAKE_BIN/owner-actions"
 
 # --- a dotnet row with no deployed launcher on PATH fails before any model run ------
 scenario dotnet-launcher-missing
