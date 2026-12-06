@@ -1,0 +1,171 @@
+"""The picture run's desk moments: the desk page drawn from the derived views of the four moments of #2303.
+
+`tests/console_desk_moments.py` derives one view for each moment (a manager that stated a wait while three runs move; two open
+cards while the same three move; a stalled sprint with one card open; five cards and six stopped runs). `shoot_desk_moments`
+serves the real `page.html` over a loopback server whose update stream sends each view as its one frame, draws it at
+`MOMENT_WIDTHS` (1440 and 390 px) and writes `desk-moment-<n>-<width>.png` under the output directory; the pictures are rewritten
+on each run and never committed. Each page is then read: the headline and the label and sentence of each sprint row it draws
+must be those `MOMENTS` states, which are the expectations of `tests/test_console_view_desk_moments.py` and
+`tests/test_console_page_desk_rows.py`, written out here and never read from the view under test. A moment whose drawn headline or
+row differs, or is missing, is a miss, and so is a picture over `pictures.MAX_BYTES`. The views carry no engine ledgers, so the
+rows draw no lane (the lanes are proven by `tests/test_console_view_lanes.py`).
+
+`just console-screenshots` runs this after its states (`console_screenshots.main`); `python3 -m tests.console_screenshot_desk_moments
+--out <dir>` runs it alone.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from agent_tools.console import pictures
+
+from . import console_screenshot_clock as shot_clock
+from .console_desk_moments import NOW, moment_1, moment_2, moment_3, moment_4
+from .test_console_view import MIN, R
+
+MOMENT_WIDTHS = (1440, 390)
+HEIGHT = 900
+PAGE = Path(__file__).resolve().parents[1] / "python/agent_tools/console/page.html"
+BUILDING = "Building 3 issues: “Resume the import”, “Retry on a crash” and 1 more"
+
+# (moment, its view, the milliseconds its page clock stands at, the headline, the (label, sentence) rows it draws)
+MOMENTS = (
+    (1, moment_1, NOW, "You're done for now", [("moving on its own", BUILDING)]),
+    (2, moment_2, NOW, "2 cards need you", [("waits on you", BUILDING)]),
+    (3, moment_3, R + 120 * MIN, "1 card needs you", [("waits on you", "nothing is running")]),
+    (4, moment_4, NOW, "5 cards need you", []),
+)
+
+# The drawn headline and each running row's label and sentence, as the page holds them.
+READING = """() => ({
+  headline: [...document.querySelectorAll('#statement h1')].map((n) => n.textContent.trim()),
+  rows: [...document.querySelectorAll('#projects li.sprint')].map((row) => [
+    (row.querySelector('.sprint-ball') || {textContent: ''}).textContent.trim(),
+    (row.querySelector('.sp-now') || {textContent: ''}).textContent.trim()]),
+  scroll_width: document.documentElement.scrollWidth,
+})"""
+
+
+class Unavailable(Exception):
+    """No Playwright or no Chromium to launch."""
+
+
+class _Desk(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, html: bytes, frame: bytes):
+        super().__init__(("127.0.0.1", 0), _Handler)
+        self.html, self.frame, self.closing = html, frame, threading.Event()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path == "/api/stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                self.wfile.write(b"event: view\ndata: " + self.server.frame + b"\n\n")
+                self.wfile.flush()
+                self.server.closing.wait()
+            except OSError:
+                pass
+            return
+        body, kind, status = (self.server.html, "text/html; charset=utf-8", 200) if self.path == "/" else (b"", "text/plain", 404)
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args) -> None:
+        pass
+
+
+def _shoot(browser, number: int, derived: dict, clock_ms: int, width: int, out: Path) -> tuple[Path, dict]:
+    server = _Desk(PAGE.read_bytes(), json.dumps(derived).encode())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    page = shot_clock.open_page(browser, width, HEIGHT, clock_ms / 1000)
+    try:
+        page.goto(f"http://127.0.0.1:{server.server_address[1]}/")
+        page.wait_for_selector("#statement h1")
+        reading = page.evaluate(READING)
+        path = out / f"desk-moment-{number}-{width}.png"
+        shot_clock.screenshot(page, path)
+        return path, reading
+    finally:
+        page.close()
+        server.closing.set()
+        server.shutdown()
+        server.server_close()
+
+
+def moment_misses(label: str, reading: dict, headline: str, rows: list) -> list[str]:
+    """What a drawn page's reading gets wrong about the headline and the rows the moment's view tests expect."""
+    misses = []
+    if reading["headline"] != [headline]:
+        misses.append(f"{label}: the headline reads {reading['headline']}, not {[headline]}")
+    for row in rows:
+        if tuple(row) not in map(tuple, reading["rows"]):
+            misses.append(f"{label}: no row reads {row}; the page draws {reading['rows']}")
+    if len(reading["rows"]) != len(rows):
+        misses.append(f"{label}: {len(reading['rows'])} rows are drawn, not {len(rows)}")
+    return misses
+
+
+def shoot_desk_moments(out: Path, widths: tuple[int, ...] = MOMENT_WIDTHS) -> tuple[list[Path], list[str]]:
+    """Draw each moment at each width under `out`; the pictures and the misses (empty when every moment reads as expected)."""
+    try:
+        from playwright.sync_api import Error, sync_playwright
+    except ImportError as error:
+        raise Unavailable("playwright is not installed") from error
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    paths: list[Path] = []
+    misses: list[str] = []
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(args=shot_clock.LAUNCH_ARGS)
+        except Error as error:
+            raise Unavailable(f"no Chromium to launch: {' '.join(str(error).split())[:120]}") from error
+        try:
+            for number, derive, clock_ms, headline, rows in MOMENTS:
+                derived = derive()
+                for width in widths:
+                    path, reading = _shoot(browser, number, derived, clock_ms, width, out)
+                    paths.append(path)
+                    label = f"{path.name}"
+                    misses += moment_misses(label, reading, headline, rows)
+                    if reading["scroll_width"] > width:
+                        misses.append(f"{label}: scrolls sideways ({reading['scroll_width']} > {width})")
+                    if path.stat().st_size > pictures.MAX_BYTES:
+                        misses.append(f"{label}: {path.stat().st_size} bytes, over the {pictures.MAX_BYTES} a picture may be")
+        finally:
+            browser.close()
+    return paths, misses
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="console-screenshot-desk-moments", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--out", required=True, help="the directory the PNG files go to")
+    args = parser.parse_args(argv)
+    try:
+        paths, misses = shoot_desk_moments(Path(args.out))
+    except Unavailable as error:
+        print(f"console-screenshots: {error}", file=sys.stderr)
+        return 2
+    for path in paths:
+        print(path)
+    for miss in misses:
+        print(f"console-screenshots: {miss}")
+    return 1 if misses else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

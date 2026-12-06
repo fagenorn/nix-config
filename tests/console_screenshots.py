@@ -170,7 +170,10 @@ Contract:
   (only with `--sheets`) writes `NAME` after the last state: the named states' sheets side by side in one
   PNG under the same 2 MiB, which `main` prints after the sheets. `--widths a,b` shoots those viewport
   widths instead of `WIDTHS` (distinct positive pixel widths), so a look can picture a phone width such as
-  390; the style rows are read only at the widths they name, so a width outside `STYLE_WIDTHS` reads none. Each
+  390; the style rows are read only at the widths they name, so a width outside `STYLE_WIDTHS` reads none. A run of every state
+  (no `--states`, no `--question`) then draws the four desk moments of #2303 at 1440 and 390 px whatever `--widths` says
+  (`console_screenshot_desk_moments`, `desk-moment-<n>-<width>.png`, rewritten each run, never committed) and fails when a
+  moment's headline or row text is missing from its drawn page. Each
   width waits for what the owner judges to be visible, which fails the run when it is not:
   `guest-steer` the door check of `guest-page`, then `.started-by`, `Answered by`, `.guest-wait` and
   `#inbox button.approve`; `owner-actors` `.started-by` and `Answered by`; both open every running sprint's fold first (`open_sprint_folds`, since `.started-by` sits in a fold and the actors are on different sprints), as do the pooled guest shots, `desk-spend` (the running sprint's spend figure sits in its fold) and the four `message-*` shots; every one of them but `desk-spend` then opens each sprint's closed Messages fold (`OPEN_THREAD_FOLDS`), where the exchange sits; `live-fault` and `tell-box-open` click the one fold (`SPRINT_FOLD`) before their `.live-fault` line and Tell. The rows are seeded
@@ -295,7 +298,7 @@ from agent_tools.console.sprints import TELL_MINUTE_TEXT, Question, SprintState,
 from agent_tools.system.forge_api import ForgeError
 
 from . import console_screenshot_clock as shot_clock, console_screenshot_host_alerts as alert_shot, console_screenshot_stand_ins as stand_ins
-from . import console_screenshot_held_check as held_shot
+from . import console_screenshot_desk_moments as moments_shot, console_screenshot_held_check as held_shot
 from .console_screenshot_actions import ACTION_STATE, seed_action_questions
 from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_ROW, COMING_UP_STATE, coming_up_style_checks, seed_coming_up
 from .console_land_queue import land_queue_reader
@@ -3652,7 +3655,9 @@ def main(argv: list[str] | None = None) -> int:
                              now=now)
                      if real else capture(Path(args.out), states=states, widths=widths, sheets=args.sheets,
                                           composite=args.composite, now=now))
-        except Unavailable as error:
+            moment_paths, moment_misses = (
+                ([], []) if real or args.states is not None else moments_shot.shoot_desk_moments(Path(args.out)))
+        except (Unavailable, moments_shot.Unavailable) as error:
             print(f"console-screenshots: {error}", file=sys.stderr)
             return 2
         finally:
@@ -3663,6 +3668,10 @@ def main(argv: list[str] | None = None) -> int:
                     os.environ[name] = value
     for shot in taken:
         print(shot.path)
+    for path in moment_paths:
+        print(path)
+    for miss in moment_misses:
+        print(f"console-screenshots: {miss}")
     if args.sheets:
         for state in dict.fromkeys(shot.state for shot in taken):
             print(Path(args.out) / f"{state}-sheet.png")
@@ -3745,7 +3754,7 @@ def main(argv: list[str] | None = None) -> int:
     for shot in unopened:
         print(f"console-screenshots: {shot.path.name} breaks the opened sprint row "
               f"({'; '.join(shot.row_open)})")
-    return 1 if (wide or squeezed or jargon or closed or unasked or unfilled or unthreaded or unread
+    return 1 if (moment_misses or wide or squeezed or jargon or closed or unasked or unfilled or unthreaded or unread
                  or undeep or unlined or proposals or uncarded or offrow or scrolled or controlled or broken
                  or unopened) else 0
 
