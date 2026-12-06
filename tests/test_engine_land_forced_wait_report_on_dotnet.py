@@ -7,6 +7,7 @@ no coverage scope of its own and takes its fixtures from its own `FIXTURES`.
 
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 
@@ -46,8 +47,13 @@ class ForcedWaitReportTest(MovedMain):
             self.assertIn(part, line["detail"])
         self.assertNotIn("merge queue", plain["detail"])
         # the stack sync before the verification and the landing gate are two command visits of a run that is not stacked
-        self.assertEqual(plain["detail"], "The deliver procedure reached done after 3 step visits. "
-                                          "This landing waited 0.0 minutes for checks and 0.0 minutes for the land lock.")
+        # the lock is free, but each forge-claim call starts a .NET process, so the measured wait is small wall time, not 0.0
+        match = re.fullmatch(r"The deliver procedure reached done after 3 step visits\. "
+                             r"This landing waited (\d+\.\d) minutes for checks and (\d+\.\d) minutes for the land lock\.",
+                             plain["detail"])
+        self.assertIsNotNone(match, plain["detail"])
+        self.assertEqual(match.group(1), "0.0")
+        self.assertLess(float(match.group(2)), 1.0)
 
 
 if __name__ == "__main__":
