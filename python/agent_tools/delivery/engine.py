@@ -106,7 +106,7 @@ again in the table's `start_needs`, only when there is one (`engine_batch` is th
 
 `--answer <file>` continues a run stopped at any stop whose recorded need is `owner-decision` with the owner's binding answer,
 the file's UTF-8 text: the continue records it with the one `run_continued` it appends, and the steps that list `run.answers`
-among their `in` (a plan-refused run's `open-findings` then revise step, a split-slice run's planner, the fix and re-review steps) read it. An answer no step reads is allowed. An unreadable or blank file, an issue with no open run, a run not at such a stop (a run an answered
+among their `in` (a plan-refused run's `open-findings` then revise step, a split-slice run's planner, the fix and re-review steps) read it. An answer no step reads is allowed: a continue whose route has no reader stops at `unread-answer` first, and a plain continue goes on. An unreadable or blank file, an issue with no open run, a run not at such a stop (a run an answered
 continue already left, and a run at a `retry` or `nothing` stop, included) and a call that replaces the open run
 are exit 2 with nothing written (`engine_shell` is the contract).
 
