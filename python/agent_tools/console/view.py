@@ -1953,7 +1953,7 @@ def sprint_now(state: SprintState, quota: Wait | None, listed: Collection[str], 
     that holds, in the order the view docstring gives (`sprint_reading` holds it and returns the rule too). `waiting`,
     `stages`, `ball`, `wait` (`sprint_wait`), `failed_start`, `deaf` (the manager holds the console's wake behind a
     prompt no one answers, #1229), `prompted` (an open permission card of its manager, #1424), `hold`
-    (`sprints.stated_hold`, #1380), `work` (the last rule's words) and `moving` (the moving sentence) are the entry's own."""
+    (`sprints.stated_hold`, #1380), `work` (the last rule's words), `moving` (the moving sentence): the entry's own."""
     return sprint_reading(state, quota, listed, waiting, stages, ball, wait, failed_start, deaf, prompted,
                           hold, work, moving)[1]
 
