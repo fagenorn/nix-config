@@ -480,7 +480,7 @@ class SprintBallViewTest(unittest.TestCase):
         self.assertEqual((shown["ball"], shown["ball_text"]),
                          ("nobody", "nothing running, may be stuck"))
         self.assertNotEqual(shown["state_text"], "on track")
-        self.assertEqual(shown["now_text"], "last seen working on 2 issues.")
+        self.assertEqual(shown["now_text"], "nothing is running")
 
     def test_a_working_manager_session_reads_manager_working_past_the_threshold(self):
         s = reported(with_manager(started(A)), T0_MS)
@@ -547,7 +547,7 @@ class SprintBallViewTest(unittest.TestCase):
         self.assertEqual(NOW_WAIT_TEXT, "waiting until")
         got = self.shown(waiting, T0_MS + 120 * MIN, idle)
         self.assertEqual((got["now_text"], got["now_until"]),
-                         ("last seen working on 2 issues.", None))
+                         ("nothing is running", None))
         got = self.shown(paused, PAST, idle)
         self.assertEqual((got["now_text"], got["now_until"]),
                          ("paused: the lead freed the account", None))
@@ -571,7 +571,7 @@ class SprintBallViewTest(unittest.TestCase):
         got = self.shown(waiting, T0_MS + 120 * MIN, idle)
         self.assertEqual((got["ball"], got["ball_text"]), ("nobody", "nothing running, may be stuck"))
 
-    def test_an_owner_wait_and_a_quota_beat_a_stated_wait_and_a_stated_wait_beats_a_merge_refusal(self):
+    def test_an_owner_wait_and_a_quota_beat_a_stated_wait_and_a_merge_refusal_beats_a_stated_wait(self):
         until = iso(T0_MS + 120 * MIN)
         base = reported(with_manager(started(A)), T0_MS)
         waiting = dataclasses.replace(base, report=dataclasses.replace(base.report, wait_until=until))
@@ -585,7 +585,8 @@ class SprintBallViewTest(unittest.TestCase):
         got = self.shown(waiting, now, capacity=out())
         self.assertEqual((got["now_text"], got["now_until"]), (NOW_QUOTA_TEXT, None))
         got = self.shown(refused, now)
-        self.assertEqual((got["now_text"], got["now_until"]), ("waiting until", until))
+        self.assertEqual((got["now_text"], got["now_until"]), ("merge refused: required checks are not green", None),
+                         "a shown refusal outranks the stated wait and clears its deadline (ADR-console-110)")
 
     def test_each_now_sentence_rule(self):
         now = T0_MS + MIN

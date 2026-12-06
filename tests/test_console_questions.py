@@ -172,17 +172,23 @@ class QuestionRouteTest(QuestionRoutes):
         (row,) = self.rows("questions.asked")
         self.assertEqual(row["questions"], [question])
 
-    def test_a_second_round_is_refused_while_one_is_open_unless_a_blocker(self):
+    def test_a_new_round_is_taken_while_one_is_open_and_a_repeat_is_refused(self):
         svc = self.open()
         sid, first = self.asked(svc)
         secret = self.secret(sid)
         got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, secret, {"questions": [Q0]}))
-        self.assertEqual((got[0], got[2]), (409, sprints.ROUND_OPEN.encode() + b"\n"))
-        status, _, body = self.ask(svc, sid, secret, {"questions": [Q0], "blocker": True})
+        self.assertEqual((got[0], got[2]), (
+            409, sprints.REPEATS_OPEN.format(n=1, round=first, index=0).encode() + b"\n"))
+        status, _, body = self.ask(svc, sid, secret, {"questions": [QW]})
         self.assertEqual(status, 200, body)
-        self.assertEqual([row["blocker"] for row in self.rows("questions.asked")], [False, True])
+        plain = json.loads(body)["round"]
+        status, _, body = self.ask(svc, sid, secret, {
+            "questions": [{**QW, "question": "Is the blocker line right?"}], "blocker": True})
+        self.assertEqual(status, 200, body)
+        self.assertEqual([row["blocker"] for row in self.rows("questions.asked")],
+                         [False, False, True])
         blocker = json.loads(body)["round"]
-        for round_id, index in ((first, 0), (first, 1), (blocker, 0)):
+        for round_id, index in ((first, 0), (first, 1), (plain, 0), (blocker, 0)):
             status, _, body = self.reply(svc, self.answer_body(sid, round_id, index, choice=0))
             self.assertEqual(status, 204, body)
         self.assertEqual(self.ask(svc, sid, secret, {"questions": [Q0]})[0], 200)
@@ -445,10 +451,6 @@ class QuestionWithdrawTest(QuestionRouteTest):
         sid, r = self.asked(svc)
         secret = self.secret(sid)
         mark = {"round": r, "index": 0}
-        got = self.assert_unchanged(svc, lambda: self.ask(
-            svc, sid, secret, {"questions": [{**Q0, "replaces": mark}]}))
-        self.assertEqual((got[0], got[2]), (409, sprints.ROUND_OPEN.encode() + b"\n"))
-        self.assertEqual(self.reply(svc, self.answer_body(sid, r, 1, choice=0))[0], 204)
         rows_before = len(support.log_rows(self.store))
         status, _, body = self.ask(svc, sid, secret, {"questions": [
             {**Q0, "context": "now with the pictures", "replaces": mark}]})
@@ -458,7 +460,7 @@ class QuestionWithdrawTest(QuestionRouteTest):
         self.assertEqual(self.rows("questions.asked")[-1]["questions"][0]["replaces"], mark)
         r2 = json.loads(body)["round"]
         self.assertEqual([item["key"] for item in view_of(svc)["inbox"]["open"]],
-                         [f"question/{sid}/{r2}/0"])
+                         [f"question/{sid}/{r}/1", f"question/{sid}/{r2}/0"])
 
     def test_a_replaces_mark_naming_a_question_that_cannot_be_withdrawn_is_refused(self):
         svc = self.open()

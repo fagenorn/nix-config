@@ -91,7 +91,7 @@ class BriefRouteTest(Case):
             "sprint_id": sid, "version": 1, "goal": GOAL_TEXT, "brief": PARTS})
         current = view_of(svc)
         self.assertEqual(current["statement"]["inbox_items"], 1)
-        self.assertEqual(current["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(current["statement"]["headline"], "1 card needs you")
         self.assertEqual(current["statement"]["sentence"], view.BRIEF_SENTENCE)
         self.assertEqual(current["inbox"]["open"], [{
             "type": "inbox_item", "reason": "brief", "key": f"brief/{sid}",

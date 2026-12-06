@@ -5,13 +5,17 @@ sentence. `sprint_turn` maps that rule to a turn, so the label and the sentence 
 
 - `owner`: an owner rule wrote the sentence (a stop is not one): a manager that cannot hear the console, an open
   permission card, a manager that failed to start, a brief waiting on the owner, an open question, a waiting item, a
-  stall or no progress.
-- `paused`: the manager's quota sentence or its move note (until the quota's end), a stated pause (no time), a stated
-  wait still ahead (until its time) or the delivery's usage-limit sentence (until its end, when it shows one).
-- `lead`: a shown merge refusal (`sprints.merge_refused`), the sentence of the rule after the paused ones, so a refusal
-  under a quota is paused and a refusal beside a usage limit is the lead's, the order of the sentence.
-- `moving`: every other rule, labelled "may be stuck" when nobody holds the ball. A free host slot, CI, the land lock and
-  a sprint that is idle with no stated reason are all moving.
+  stall or no progress. When a run moves (#2303) the moving sentence ("Building 3 issues: ...") stands in the sentence
+  and the label stays.
+- `paused`: the manager's quota (its sentence, its move note or the moving sentence in their place; until the quota's
+  end), and, with no run moving and no refusal shown, a stated pause (no time), a stated wait still ahead (until its
+  time) or the delivery's usage-limit sentence (until its end, when it shows one).
+- `lead`: a shown merge refusal (`sprints.merge_refused`), ranked below the manager's quota and above a stated pause, a
+  stated wait and the delivery's usage limit (#2303): a refusal under the quota is paused until its end, any other is the
+  lead's, with the moving sentence and the refusal beside it when a run moves.
+- `moving`: every other rule, labelled "may be stuck" when nobody holds the ball. A run that moves (whatever a stated
+  wait, a stated pause or a usage limit says), a free host slot, CI, the land lock and a sprint that is idle with no
+  stated reason are all moving.
 
 The turns rank owner, lead, moving, paused (`RANK`), the order the desk lists them in; that order is separate from the order
 the turn is decided in. An ended sprint has no turn.

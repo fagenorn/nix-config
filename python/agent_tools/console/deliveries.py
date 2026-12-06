@@ -757,6 +757,8 @@ NOW_FINISHED_TEXT = "Just finished: {done}"
 NOW_NEXT_TEXT = "Next: {next}"
 WORK_LINE_BREAK = "\n"
 TITLE_QUOTE = "\u201c{title}\u201d"
+NOW_BUILDING_TEXT = "Building {n} issue{s}: {names}"
+NOW_BUILDING_COUNT_TEXT = "Building {n} issue{s}"
 NOW_IDLE_WORK_TEXT = "Nothing is being worked on right now."
 
 WORK_GROUPS = ("landed", "delivery", "queued", "held")
@@ -834,6 +836,14 @@ def work_sentence(groups: Sequence[tuple[int, str]], finished: Collection[int],
     `groups` is `(issue, group)`."""
     clauses = [clause for clause in work_parts(groups, finished, titles, sprint_title) if clause]
     return WORK_LINE_BREAK.join(clauses) or NOW_IDLE_WORK_TEXT
+
+
+def moving_sentence(issues: Sequence[int], titles: Mapping[int, str], sprint_title: str) -> str:
+    """What the moving runs build: the count and at most two quoted shown titles (`Building 3 issues: \u201cA\u201d,
+    \u201cB\u201d and 1 more`), the count alone when no title can be shown."""
+    names = _names(sorted(issues), titles, sprint_title)
+    fields = {"n": len(issues), "s": "" if len(issues) == 1 else "s"}
+    return (NOW_BUILDING_COUNT_TEXT if names is None else NOW_BUILDING_TEXT).format(**fields, names=names)
 
 
 def done_text(landed: int, total: int) -> str:

@@ -13,16 +13,17 @@ over a window `(start, end)` of aware datetimes:
 
 The buckets follow the row turn of `turns.sprint_turn` (ADR-console-110), so a lane's last stretch agrees with its row:
 
-- `OWNER`: an open inbox record, the awaiting-look stage and a `stop_reached` with any need but `nothing` (a retry
-  included), from the stop to the next event that moves the run (`RESUMING`).
+- `OWNER`: an open inbox record (a stopped run is owner time only through an open record of its issue, #2303) and the
+  awaiting-look stage, except where a stop or a wait cuts it as it cuts the step stage.
 - `LEAD`: only a shown merge refusal.
 - `PAUSE`: a stated pause or wait, and a usage-limit wait to its `until` (or its end, when that comes first).
 - `MERGE_LINE`: a `lock` wait. `WORKING_CHECKS`: a `checks` wait and the verifying and landing stages.
   `WORKING_BUILD`: the setup, planning, building and closing out stages. `WORKING_REVIEW`: plan review and final review.
-- `IDLE`: a `host-slot` wait (it also cuts the step stage) and the time after a dead engine's last event.
+- `IDLE`: a `host-slot` wait, a `stop_reached` with any need but `nothing` (a retry included), from the stop to the next
+  event that moves the run (`RESUMING`), and the time after a dead engine's last event. Each cuts the step stage.
 
-Where layers overlap the lowest `LAYERS` rank wins: owner, stated hold, lead, usage-limit pause, merge line, checks, step
-stage, idle. The last stage entered (the root's or a child's) is the step stage. A task is placed from its first event
+Where layers overlap the lowest `LAYERS` rank wins: owner, lead, step stage, stated hold, usage-limit pause, merge line,
+checks, idle; every open wait and a stop cut the step stage, so they win where they did. The last stage entered (the root's or a child's) is the step stage. A task is placed from its first event
 to the end of its run (a `run_done`, or a `stop_reached` with need `nothing`, as the last decisive event) or to the window's end;
 the minutes before the first event and after the end are unplaced, and so is any minute no layer covers: nothing is guessed.
 A live engine's open waits and stage run to the window's end, a dead engine's end at its last event.
@@ -45,9 +46,10 @@ BUCKETS = (WORKING_BUILD, WORKING_REVIEW, WORKING_CHECKS, MERGE_LINE, OWNER, LEA
 
 PAUSED, REFUSED = "paused", "refused"  # the kinds of a `Hold`
 
-# The layers, best rank first: owner, stated hold, lead, usage-limit pause, merge line, checks, step stage, idle.
-L_OWNER, L_STATED, L_LEAD, L_USAGE, L_MERGE, L_CHECKS, L_STEP, L_IDLE = range(8)
-LAYERS = ("owner", "stated", "lead", "usage-limit", "merge-line", "checks", "step", "idle")
+# The layers, best rank first: owner, lead, step stage, stated hold, usage-limit pause, merge line, checks, idle. The step
+# stage is cut by every open wait and by a stop, so those still win where they did (#2303, ADR-console-110).
+L_OWNER, L_LEAD, L_STEP, L_STATED, L_USAGE, L_MERGE, L_CHECKS, L_IDLE = range(8)
+LAYERS = ("owner", "lead", "step", "stated", "usage-limit", "merge-line", "checks", "idle")
 
 STAGE_BUCKET = {"setup": WORKING_BUILD, "planning": WORKING_BUILD, "building": WORKING_BUILD,
                 "closing out": WORKING_BUILD, "plan review": WORKING_REVIEW, "final review": WORKING_REVIEW,
@@ -179,23 +181,29 @@ def _layers(events: Sequence[Mapping], inbox: Iterable[Mapping], holds: Iterable
     stages: list[tuple[datetime, datetime, str]] = []
     stop_since: datetime | None = None
     waits: list[tuple[str, datetime, datetime | None]] = []  # (wait, started, until) while open
-    host_slot: list[tuple[datetime, datetime]] = []
+    cuts: list[tuple[datetime, datetime]] = []  # where a wait or a stop takes the step stage's place
+
+    def stop_ends(since: datetime, end: datetime) -> None:
+        add(L_IDLE, IDLE, since, end)
+        cuts.append((since, end))
 
     def close_wait(index: int, end: datetime) -> None:
         wait, started, until = waits.pop(index)
         if wait == "usage-limit":
-            add(L_USAGE, PAUSE, started, min(end, until) if until else end, until)
+            end = min(end, until) if until else end
+            add(L_USAGE, PAUSE, started, end, until)
         elif wait == "lock":
             add(L_MERGE, MERGE_LINE, started, end)
         elif wait == "checks":
             add(L_CHECKS, WORKING_CHECKS, started, end)
         else:
-            host_slot.append((started, end))
+            add(L_IDLE, IDLE, started, end)
+        cuts.append((started, end))
 
     for event in events:
         kind, when = event["event"], _time(event["at"])
         if stop_since is not None and kind in RESUMING:
-            add(L_OWNER, OWNER, stop_since, when)
+            stop_ends(stop_since, when)
             stop_since = None
         if kind == "step_entered":
             if stage is not None:
@@ -214,19 +222,18 @@ def _layers(events: Sequence[Mapping], inbox: Iterable[Mapping], holds: Iterable
         elif kind == "stop_reached" and event.get("need") != NOTHING and stop_since is None:
             stop_since = when
     if stop_since is not None:
-        add(L_OWNER, OWNER, stop_since, open_end)
+        stop_ends(stop_since, open_end)
     while waits:
         close_wait(0, horizon)
     if stage is not None:
         stages.append((stage[0], open_end if stage[1] == AWAITING_LOOK else horizon, stage[1]))
     for start, end, name in stages:
         if name == AWAITING_LOOK:
-            add(L_OWNER, OWNER, start, end)
+            for part in _subtract([(start, end)], cuts):
+                add(L_OWNER, OWNER, *part)
         elif name in STAGE_BUCKET:
-            for part in _subtract([(start, end)], host_slot):
+            for part in _subtract([(start, end)], cuts):
                 add(L_STEP, STAGE_BUCKET[name], *part)
-    for start, end in host_slot:
-        add(L_IDLE, IDLE, start, end)
     if ended is None and not engine_alive:
         add(L_IDLE, IDLE, last, window_end)
     return found

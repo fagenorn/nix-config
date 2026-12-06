@@ -1,8 +1,8 @@
 """The picture run's `coming-up` state: one owner check he can act on and one that is not ready.
 
 `owner/web` has a running sprint whose report names blocker 40, an answerable check on 11 and a second check on
-12 whose item carries `blocked_by: [40]`. The branch's console says "1 thing needs you" with one card and one
-quiet Coming up line; a base console, which ignores `blocked_by`, says "2 things need you" with two cards: the
+12 whose item carries `blocked_by: [40]`. The branch's console says "1 card needs you" with one card and one
+quiet Coming up line; a base console, which ignores `blocked_by`, says "2 cards need you" with two cards: the
 before picture.
 """
 from __future__ import annotations

@@ -117,7 +117,7 @@ class FailedStartCardTest(unittest.TestCase):
             "headline": "The manager for " + GOAL + " failed to start.", "last_reason": PLAIN,
             "answered": False, "waiting_since": T0}])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
-        self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(shown["statement"]["headline"], "1 card needs you")
         self.assertEqual(shown["statement"]["sentence"], view.FAILED_START_SENTENCE)
         self.assertEqual(view.FAILED_START_SENTENCE,
                          "Retry to start the manager, or drop the sprint.")

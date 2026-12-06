@@ -184,8 +184,12 @@ naming the refusal. A plan-refused stop re-enters this step.
 (`- [ ] [code|evidence|human|note] ... — measured: ...`); `undeclared` when an `[evidence]` criterion's
 `command:` (`issue_body.command_clause`) is an id the contract at `--repo-root` does not declare, whose `detail`
 names each criterion and id and says to fix the id, name a declared command, or write the check in prose for a person
-(a prose command is `clear`: the hold asks for it later, issue 2183); a refused contract is `refused` or `error`;
-otherwise `clear`.
+(a prose command is `clear`: the hold asks for it later, issue 2183); `no-criteria` when the body holds no checkbox
+criterion as `holding.criteria` reads it (the reader close-out's `hold-facts` grades by: the first `Acceptance criteria`
+section, outside fences), checked after `plain`, whose `detail` says the issue has no acceptance criteria, names the first `Acceptance criteria` heading's line
+(`issue_body.first_acceptance_heading`) when there is one, so the owner fixes that section, and names the
+checkbox form and whose `named` (finding `no acceptance criteria`) the stop line names (issue 2305);
+a refused contract is `refused` or `error`; otherwise `clear`.
 
 `outline-built --holder <h> --issue <n>` prints the build result of all slices, `{verdict: "built", status: "done",
 start_head, commit, acceptance, sensitive, ineligible: false, notes, tests}`: the first slice's start, the head of the
@@ -242,7 +246,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (engine_graders, engine_ledger, issue_branch, issue_reads, lane_rule, look_marker, outline_lanes,
+from agent_tools.delivery import (engine_graders, engine_ledger, holding, issue_branch,issue_reads, lane_rule, look_marker, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -606,6 +610,19 @@ def _entry(entry: object) -> bool:
 
 
 CRITERIA_FORM = "- [ ] [code|evidence|human|note] ... \u2014 measured: ..."
+def _no_criteria(first: int | None) -> tuple[str, dict]:
+    """The `detail` and `named` of the `no-criteria` answer: `first` is the line of the first `Acceptance criteria`
+    heading outside a fence, the only section close-out reads, or None when the body has none."""
+    if first is None:
+        place, restates = ("no checkbox line stands under an `Acceptance criteria` heading outside a fence",
+                           "no checkbox line under an Acceptance criteria heading outside a fence")
+    else:
+        place = (f"no checkbox line stands under the first `Acceptance criteria` heading (line {first}), outside a "
+                 "fence, and the close-out reads only that first section")
+        restates = (f"no checkbox line under the first Acceptance criteria heading (line {first}) outside a fence")
+    detail = (f"the issue has no acceptance criteria: {place}, so nothing could grade the change at close-out. Add each "
+              f"as a checkbox line of the form `{CRITERIA_FORM}`")
+    return detail, {"finding": "no acceptance criteria", "restates": f"the close-out criteria check, which finds {restates}"}
 
 
 def criteria_form(args: argparse.Namespace) -> dict:
@@ -614,17 +631,21 @@ def criteria_form(args: argparse.Namespace) -> dict:
     except forge_api.ForgeError as error:
         raise _forge_failure(error) from None
     plain = issue_body.plain_ids(body)
-    if not plain or issue_body.acceptance_criteria(body) or lane_rule.criteria(body):
-        undeclared = _undeclared_commands(args.repo_root, body)
-        if undeclared:
-            named = "; ".join(f"{ac} names `{command}`" for ac, command in undeclared)
-            return {"verdict": "undeclared",
-                    "detail": f"the contract declares no command for an evidence criterion: {named}. Fix the id, name a "
-                              "command the contract declares, or write the check in prose for a person to perform"}
-        return {"verdict": "clear", "detail": "the acceptance criteria are in the checkbox form or absent"}
-    return {"verdict": "plain",
-            "detail": f"the acceptance criteria {', '.join(plain)} are plain lines, which the outline route does not read; "
-                      f"write each as a checkbox line of the form `{CRITERIA_FORM}`"}
+    criteria = holding.criteria(body)
+    if plain and not criteria and not lane_rule.criteria(body):
+        return {"verdict": "plain",
+                "detail": f"the acceptance criteria {', '.join(plain)} are plain lines, which the outline route does not read; "
+                          f"write each as a checkbox line of the form `{CRITERIA_FORM}`"}
+    if not criteria:
+        detail, named = _no_criteria(issue_body.first_acceptance_heading(body))
+        return {"verdict": "no-criteria", "detail": detail, "named": [named]}
+    undeclared = _undeclared_commands(args.repo_root, body)
+    if undeclared:
+        named = "; ".join(f"{ac} names `{command}`" for ac, command in undeclared)
+        return {"verdict": "undeclared",
+                "detail": f"the contract declares no command for an evidence criterion: {named}. Fix the id, name a "
+                          "command the contract declares, or write the check in prose for a person to perform"}
+    return {"verdict": "clear", "detail": "the acceptance criteria are in the checkbox form"}
 
 
 def _undeclared_commands(repo_root: str, body: str) -> list[tuple[str, str]]:
