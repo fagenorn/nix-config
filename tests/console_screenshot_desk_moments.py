@@ -2,13 +2,18 @@
 
 `tests/console_desk_moments.py` derives one view for each moment (a manager that stated a wait while three runs move; two open
 cards while the same three move; a stalled sprint with one card open; five cards and six stopped runs). `shoot_desk_moments`
-serves the real `page.html` over a loopback server whose update stream sends each view as its one frame, draws it at
-`MOMENT_WIDTHS` (1440 and 390 px) and writes `desk-moment-<n>-<width>.png` under the output directory; the pictures are rewritten
-on each run and never committed. Each page is then read: the headline and the label and sentence of each sprint row it draws
-must be those `MOMENTS` states, which are the expectations of `tests/test_console_view_desk_moments.py` and
-`tests/test_console_page_desk_rows.py`, written out here and never read from the view under test. A moment whose drawn headline or
-row differs, or is missing, is a miss, and so is a picture over `pictures.MAX_BYTES`. The views carry no engine ledgers, so the
-rows draw no lane (the lanes are proven by `tests/test_console_view_lanes.py`).
+serves the `page.html` of the `agent_tools.console` package it imports over a loopback server whose update stream sends each view
+as its one frame, draws it at `MOMENT_WIDTHS` (1440 and 390 px) and writes `desk-moment-<n>-<width>.png` under the output
+directory; the pictures are rewritten on each run and never committed. Each page is then read: the headline and the label and
+sentence of each sprint row it draws must be those `MOMENTS` states, which are the expectations of
+`tests/test_console_view_desk_moments.py` and `tests/test_console_page_desk_rows.py`, written out here and never read from the
+view under test. A moment whose drawn headline or row differs, or is missing, is a miss, and so is a sideways scroll or a picture
+over `pictures.MAX_BYTES`. The views carry no engine ledgers, so the rows draw no lane (proven by `tests/test_console_view_lanes.py`).
+
+A base run is this command run from this checkout with a checkout of the integration branch's `python/` first on PYTHONPATH: it
+derives the base's views, serves the base's page, and those pictures are the before set. It judges only the sideways scroll and the
+picture size, because the text it draws is what the change alters. The same command with this checkout's `python/` draws the after
+set and also judges each moment's headline and rows.
 
 `just console-screenshots` runs this as its own command after the states. A failing run of either fails the recipe.
 `python3 -m tests.console_screenshot_desk_moments --out <dir>` runs it alone.
@@ -22,6 +27,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import agent_tools.console
 from agent_tools.console import pictures
 
 from . import console_screenshot_clock as shot_clock
@@ -31,7 +37,6 @@ from .test_console_view import MIN, R
 TIER = "nightly"  # drawn by the console-screenshots recipe; launches a browser
 MOMENT_WIDTHS = (1440, 390)
 HEIGHT = 900
-PAGE = Path(__file__).resolve().parents[1] / "python/agent_tools/console/page.html"
 BUILDING = "Building 3 issues: “Resume the import”, “Retry on a crash” and 1 more"
 
 # (moment, its view, the milliseconds its page clock stands at, the headline, the (label, sentence) rows it draws)
@@ -89,8 +94,23 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
+def console_dir() -> Path:
+    """The directory of the `agent_tools.console` package this run imported."""
+    return Path(next(iter(agent_tools.console.__path__)))
+
+
+def branch_run(served: Path | None = None) -> bool:
+    """True when the console package served is this checkout's own; a base run serves another checkout's."""
+    here = Path(__file__).resolve().parents[1] / "python/agent_tools/console"
+    return Path(served if served is not None else console_dir()).resolve() == here.resolve()
+
+
+def served_page() -> bytes:
+    return (console_dir() / "page.html").read_bytes()
+
+
 def _shoot(browser, number: int, derived: dict, clock_ms: int, width: int, out: Path) -> tuple[Path, dict]:
-    server = _Desk(PAGE.read_bytes(), json.dumps(derived).encode())
+    server = _Desk(served_page(), json.dumps(derived).encode())
     threading.Thread(target=server.serve_forever, daemon=True).start()
     page = shot_clock.open_page(browser, width, HEIGHT, clock_ms / 1000)
     try:
@@ -120,8 +140,22 @@ def moment_misses(label: str, reading: dict, headline: str, rows: list) -> list[
     return misses
 
 
-def shoot_desk_moments(out: Path, widths: tuple[int, ...] = MOMENT_WIDTHS) -> tuple[list[Path], list[str]]:
-    """Draw each moment at each width under `out`; the pictures and the misses (empty when every moment reads as expected)."""
+def reading_misses(label: str, reading: dict, headline: str, rows: list, width: int, size: int, branch: bool) -> list[str]:
+    """The misses of one picture: the moment's text on a branch run, then a sideways scroll and an oversize picture on any run."""
+    misses = moment_misses(label, reading, headline, rows) if branch else []
+    if reading["scroll_width"] > width:
+        misses.append(f"{label}: scrolls sideways ({reading['scroll_width']} > {width})")
+    if size > pictures.MAX_BYTES:
+        misses.append(f"{label}: {size} bytes, over the {pictures.MAX_BYTES} a picture may be")
+    return misses
+
+
+def shoot_desk_moments(out: Path, widths: tuple[int, ...] = MOMENT_WIDTHS,
+                       branch: bool | None = None) -> tuple[list[Path], list[str]]:
+    """Draw each moment at each width under `out`; the pictures and the misses (empty when every moment reads as expected).
+
+    `branch` None means `branch_run()`: a base run judges the layout only."""
+    branch = branch_run() if branch is None else branch
     try:
         from playwright.sync_api import Error, sync_playwright
     except ImportError as error:
@@ -141,12 +175,7 @@ def shoot_desk_moments(out: Path, widths: tuple[int, ...] = MOMENT_WIDTHS) -> tu
                 for width in widths:
                     path, reading = _shoot(browser, number, derived, clock_ms, width, out)
                     paths.append(path)
-                    label = f"{path.name}"
-                    misses += moment_misses(label, reading, headline, rows)
-                    if reading["scroll_width"] > width:
-                        misses.append(f"{label}: scrolls sideways ({reading['scroll_width']} > {width})")
-                    if path.stat().st_size > pictures.MAX_BYTES:
-                        misses.append(f"{label}: {path.stat().st_size} bytes, over the {pictures.MAX_BYTES} a picture may be")
+                    misses += reading_misses(path.name, reading, headline, rows, width, path.stat().st_size, branch)
         finally:
             browser.close()
     return paths, misses
