@@ -96,14 +96,14 @@ def _bounds_of(role: str | None) -> dict | None:
 
 
 def history_line(state: engine_ledger.RunState, ended: datetime, *, fault: bool = False) -> dict:
-    """The history line of a run that is done or stopped, or with `fault` of one that ended in a fault;
-    `ValueError` for any other run. Each step also records the bounds of its role."""
+    """The history line of a run that is done, or with `fault` of one that ended in a fault (its `engine-fault` stop
+    included), or stopped; `ValueError` for any other run. Each step also records the bounds of its role."""
     if state.done:
         end, need = "done", None
-    elif state.stop is not None:
-        end, need = state.stop["name"], state.stop["need"]
     elif fault:
         end, need = "fault", None
+    elif state.stop is not None:
+        end, need = state.stop["name"], state.stop["need"]
     else:
         raise ValueError("a run that is neither done nor stopped has no history line")
     return {"format": HISTORY_FORMAT, "run": state.run, "project": state.project,
