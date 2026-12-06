@@ -82,11 +82,12 @@ Continuing
     above zero: the shell then checks the first visit of every mutating command in the call's child runs.
     `reentry(procedure, inputs, events, head)` answers where a continue should re-enter: the earliest stale result by
     arrival order (`live` and `read` are always stale, `head` is stale when the recorded head is absent, `head` is None
-    or they differ, `run` never; only a step's latest outcome is judged), else the pending step, else the stop's
-    `reenter` step with its latest arrival's visit (None when never reached); a run at a stop declared `pinned` skips
-    the stale rule and re-enters at the stop's `reenter` step with an empty `stale` (the stop comes after an effect no
-    earlier step may redo, such as a merge). `stale` lists every stale step in arrival order; a stale group member names
-    its group and the group's visit, once.
+    or they differ, `run` never; only a step's latest outcome is judged), else the pending step, else the latest
+    arrival of a step the stop declares `again` (its visit), else the stop's `reenter` step with its latest arrival's
+    visit (None when never reached); a run at a stop declared `pinned` skips the stale rule and re-enters at the stop's
+    `again` arrival or `reenter` step with an empty `stale` (the stop comes after an effect no earlier step may redo,
+    such as a merge). `stale` lists every stale step in arrival order; a stale group member names its group and the
+    group's visit, once. `again(procedure, inputs, events)` is that `again` arrival alone (None when there is none).
 
 Re-entry
     The events before the latest `reentered` are not walked: they were made under another copy of the procedure.
@@ -547,6 +548,15 @@ def result_visits(procedure: Mapping, inputs: Mapping[str, object], events: Sequ
     return {name: visit for name, (_, visit, _) in _walk(procedure, inputs, events, []).produced.items()}
 
 
+def again(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Mapping]) -> Reentry | None:
+    """The latest arrival of a step the stop the walk is at declares `again`, with no stale step."""
+    walk = _walk(procedure, inputs, events, [])
+    if walk.pending is not None or walk.position not in procedure["stops"]:
+        return None
+    declared = procedure["stops"][walk.position].get("again", ())
+    return next((Reentry(a.step, a.visit, ()) for a in reversed(walk.arrivals) if a.step in declared), None)
+
+
 def reentry(
     procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Mapping], head: str | None
 ) -> Reentry:
@@ -569,6 +579,9 @@ def reentry(
         return Reentry(stale[0][0], stale[0][1], names)
     if walk.pending is not None:
         return Reentry(walk.pending.step["id"], walk.arrivals[-1].visit, names)
+    found = again(procedure, inputs, events)
+    if found is not None:
+        return Reentry(found.step, found.visit, () if pinned else names)
     target = procedure["stops"][walk.position]["reenter"]
     latest = next((a.visit for a in reversed(walk.arrivals) if a.step == target), None)
     return Reentry(target, latest, () if pinned else names)

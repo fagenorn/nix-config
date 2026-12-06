@@ -621,6 +621,38 @@ class ContinueTest(unittest.TestCase):
         self.assertEqual(reentry(doc, INPUTS, E1, "h1"), Reentry("draft", 1, ()))
         self.assertEqual(next_action(doc, INPUTS, E1 + [C("draft", 1)]), DRAFT(2))
 
+    def test_a_stop_with_again_reenters_the_latest_arrival_of_those_steps(self) -> None:
+        doc = toy()
+        doc["stops"]["needs-owner"]["reenter"] = "scope"
+        doc["stops"]["needs-owner"]["again"] = ["draft"]
+        self.assertEqual(reentry(doc, INPUTS, E1, "h1"), Reentry("draft", 1, ()))
+        self.assertEqual(engine_core.again(doc, INPUTS, E1), Reentry("draft", 1, ()))
+
+    def test_a_stop_with_again_and_no_arrival_of_those_steps_reenters_its_reenter_step(self) -> None:
+        events = pair("scope", "failed")
+        doc = toy()
+        doc["stops"]["needs-owner"]["again"] = ["review"]
+        self.assertEqual(reentry(doc, INPUTS, events, "h1"), Reentry("draft", None, ()))
+        self.assertIsNone(engine_core.again(doc, INPUTS, events))
+
+    def test_again_is_none_at_a_stop_without_again(self) -> None:
+        self.assertIsNone(engine_core.again(toy(), INPUTS, E1))
+
+    def test_a_stale_result_wins_over_again(self) -> None:
+        doc = toy()
+        doc["stops"]["needs-owner"]["reenter"] = "scope"
+        doc["stops"]["needs-owner"]["again"] = ["draft"]
+        plain = toy()
+        plain["stops"]["needs-owner"]["reenter"] = "scope"
+        self.assertEqual(reentry(doc, INPUTS, E1, "h2"), reentry(plain, INPUTS, E1, "h2"))
+        self.assertEqual(engine_core.again(doc, INPUTS, E1), Reentry("draft", 1, ()))
+
+    def test_again_leaves_an_uninterrupted_walk_unchanged(self) -> None:
+        doc = toy()
+        doc["stops"]["needs-owner"]["again"] = ["draft"]
+        self.assertEqual(replay(doc, INPUTS, E1).action, replay(toy(), INPUTS, E1).action)
+        self.assertEqual(replay(doc, INPUTS, E1).transitions, replay(toy(), INPUTS, E1).transitions)
+
     def test_a_stop_reenter_step_never_reached_is_entered_fresh(self) -> None:
         events = pair("scope", "failed")
         self.assertEqual(reentry(toy(), INPUTS, events, "h1"), Reentry("draft", None, ()))

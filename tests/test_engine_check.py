@@ -388,6 +388,14 @@ def _superseded_stop(toy: dict) -> None:
     toy["stops"]["superseded"] = {"need": "retry", "reenter": "draft"}
 
 
+def _unread_answer_stop(toy: dict) -> None:
+    toy["stops"]["unread-answer"] = toy["stops"].pop("needs-owner")
+    for item in toy["steps"]:
+        if "on" in item:
+            item["on"] = {outcome: "unread-answer" if target == "needs-owner" else target
+                          for outcome, target in item["on"].items()}
+
+
 def _entry_id_with_newline(toy: dict) -> None:
     step(toy, "scope")["id"] = "scope\n"
 
@@ -481,6 +489,15 @@ CASES = [
     Case("stop_pinned_with_a_non_bool",
          editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned="yes")),
          [("toy", None, "invalid_field")]),
+    Case("stop_again_not_a_list",
+         editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again="draft")),
+         [("toy", None, "invalid_field")]),
+    Case("stop_again_empty",
+         editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again=[])),
+         [("toy", None, "invalid_field")]),
+    Case("stop_again_names_no_step",
+         editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again=["nowhere"])),
+         [("toy", None, "unknown_target")]),
     Case("unknown_command_id",
          editing("toy", _set(lambda toy: step(toy, "scope"), "command", "nope")),
          [("toy", "scope", "unknown_command")]),
@@ -619,6 +636,8 @@ CASES = [
     Case("worktree_not_an_object", editing("toy", _set(lambda toy: step(toy, "draft"), "worktree", "run.issue")),
          [("toy", "draft", "invalid_field")]),
     Case("stop_named_superseded",editing("toy", _superseded_stop),
+         [("toy", None, "invalid_field")]),
+    Case("stop_named_unread_answer", editing("toy", _unread_answer_stop),
          [("toy", None, "invalid_field")]),
     Case("no_reply_to_a_reader_of_the_reply", editing("toy", _no_reply_to_review),
          [("toy", "children", "unproduced_input"), ("toy", "review-a", "unproduced_input"),
@@ -848,6 +867,12 @@ class ToyProcedureTest(unittest.TestCase):
     def test_a_pinned_stop_is_accepted(self):
         directory = broken_copy(
             editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned=True)))
+        code, out = check(str(directory))
+        self.assertEqual((code, out), (0, SHIPPED_OK))
+
+    def test_a_stop_again_list_is_accepted(self):
+        directory = broken_copy(
+            editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again=["draft"])))
         code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
