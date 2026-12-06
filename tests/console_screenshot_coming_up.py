@@ -17,6 +17,12 @@ COMING_UP_STATE = "coming-up"
 COMING_UP_ROW = "#inbox details.coming > summary"
 CLOSED_PROBE = "details.done-item.coming[data-style-probe]"
 BLOCKER = 40
+# The not-ready decision whose second option the focus reading chooses (the seed gives it the options '80' and '8080'):
+# its Coming up row's `data-key` (`coming:` + the item's project and key), the chosen option's index among the row's
+# controls and its text.
+CHOSEN_ROW_KEY = "coming:owner/web#owner/web#13/9003"
+CHOSEN_INDEX = 1
+CHOSEN_TEXT = "8080"
 _PHONE_TEST = ("tests/test_console_page_coming_up.py::PageComingUpTest::"
                "test_at_a_phone_width_the_question_shows_first_and_the_reason_wraps_instead_of_being_cut")
 # What the phone layout test (skipped when Chromium would not launch) asserted, as `moved` arguments:
@@ -54,6 +60,20 @@ def coming_up_style_checks(row, group) -> tuple:
                    (("overflow-wrap", "equals", "anywhere", "normal"), ("overflow-x", "equals", "visible", "hidden"),
                     ("text-overflow", "equals", "clip", "ellipsis")),
                    widths=(480,), probe=_CLOSED_MARKUP, every=True))
+
+
+def coming_up_focus_misses(reading: dict | None) -> tuple[str, ...]:
+    """What the focus gets wrong after the chosen option of a Coming up decision was clicked and the page redrew.
+
+    `reading` is `{"key": <data-key of the Coming up row holding the focus>, "index": <the focused control's index among
+    that row's controls>, "text": <its text>}`, or None when the focus is inside no Coming up row. One miss, naming the
+    chosen option, when the focus is not on it: another index or text, another row, or no row at all."""
+    if reading is not None and (reading["key"], reading["index"], reading["text"]) == (
+            CHOSEN_ROW_KEY, CHOSEN_INDEX, CHOSEN_TEXT):
+        return ()
+    held = "no Coming up row" if reading is None else (
+        f"control {reading['index']} ({reading['text']!r}) of {reading['key']}")
+    return (f"the focus is on {held}, not on the chosen option {CHOSEN_TEXT!r} (control {CHOSEN_INDEX}) of {CHOSEN_ROW_KEY}",)
 
 
 def seed_coming_up(seed: _Seed, web: str) -> None:
