@@ -890,7 +890,7 @@ class CapacityPageTest(unittest.TestCase):
             self.assertNotIn(banned, full(panel(shown)))
         out = [profile("a", "out"), profile("b", "out")]
         both = capacity_snap(capacity(out, all_out=True))
-        self.assertEqual(full(both["capacity"]), "out")
+        self.assertEqual(full(both["capacity"]), "no allowance left, reset time unknown")
         self.assertEqual(full(both["promoted"]).count("no allowance left, reset time unknown"), 2)
         self.assertNotIn("Resumes ", full(both["statement"]))
 

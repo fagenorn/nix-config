@@ -3529,7 +3529,7 @@ function renderCapacity(view) {
     state.appendChild(icon(mark));
     if (cap.all_out && typeof cap.resumes_at === "string" && Number.isFinite(Date.parse(cap.resumes_at))) {
       state.appendChild(phrase("span", "", cap.words.out_until + " ", timeEl("weekday", cap.resumes_at, "")));
-    } else state.appendChild(el("span", "", word));
+    } else state.appendChild(el("span", "", cap.all_out ? cap.words.out_unknown : word));
     nodes.push(state);
   } else if (cap.profiles.some(excludedProfile) && cap.profiles.every((p) => excludedProfile(p) || signedOut(p))) {
     nodes.push(el("span", "cap-none", cap.words.every_excluded));
