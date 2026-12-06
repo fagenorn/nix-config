@@ -25,7 +25,7 @@ from .test_console_answer import view_of
 from .test_console_briefs import APPROVE, JSON, PARTS, REPLY
 from .test_console_questions import Q0, Q1, ROUND_ANSWER
 from .test_console_reports import CHECKED, CLOSING, REPORT
-from .test_console_sprints import CLAIM, HEADS_UP
+from .test_console_sprints import CLAIM, HEADS_UP, SID, asked, question_state
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -820,6 +820,40 @@ class SprintCommandTest(Case):
         opened = view_of(svc)["inbox"]["open"]
         self.assertEqual([i["reason"] for i in opened], ["question", "question"])
         self.assertEqual([i["questions"][0]["recommended"] for i in opened], ["files", "no"])
+
+    def test_ask_sends_the_four_card_parts_and_a_round_without_them_as_today(self):
+        svc = self.open()
+        sid = self.goal(svc)
+        parts = {"what": "  The store for the resume slice  ", "why_you": " Only you pick the disk  ",
+                 "steps": "  1. Read both options\n2. Pick one  ", "after": " The slice starts "}
+        secret, path = self.asking(svc, sid, {"questions": [{**Q0, **parts}, Q1]})
+        port = self.port(svc)
+        common = ("--sprint", sid, "--secret-file", secret, "--port", port)
+        got = run_sprint("ask", *common, "--round-file", path)
+        self.assertEqual((got.returncode, got.stderr), (0, ""))
+        (row,) = self.asked_rows()
+        logged = json.loads(row[4])["questions"]
+        stripped = {"what": "The store for the resume slice", "why_you": "Only you pick the disk",
+                    "steps": "1. Read both options\n2. Pick one", "after": "The slice starts"}
+        self.assertEqual({k: logged[0][k] for k in stripped}, stripped)
+        self.assertFalse(set(stripped) & set(logged[1]))
+        folded = question_state([asked(4, SID, logged)]).questions
+        self.assertEqual([getattr(folded[0], k) for k in stripped], list(stripped.values()))
+        self.assertEqual([getattr(folded[1], k) for k in stripped], [None] * 4)
+        limits = (("what", 141, sprints.MAX_WHAT_CHARS), ("why_you", 201, sprints.MAX_WHY_YOU_CHARS),
+                  ("steps", 401, sprints.MAX_STEPS_CHARS), ("after", 201, sprints.MAX_AFTER_CHARS))
+        for member, size, limit in limits:
+            with self.subTest(member=member):
+                self.assertEqual(size, limit + 1)
+                over = self.store.parent / f"over-{member}.json"
+                over.write_text(json.dumps({"questions": [{**Q1, "question": "A different ask?",
+                                                           member: "x" * size}]}))
+                got = self.assert_unchanged(svc, lambda: run_sprint(
+                    "ask", *common, "--round-file", over))
+                self.assertEqual((got.returncode, got.stdout), (1, ""))
+                self.assertIn(f"question 1's {member.replace('_', ' ')} is over {limit} characters",
+                              got.stderr)
+        self.assertEqual(len(self.asked_rows()), 1)
 
     def test_ask_refusals_exit_1_with_the_console_reason(self):
         svc = self.open()
