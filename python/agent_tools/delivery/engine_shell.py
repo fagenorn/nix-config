@@ -518,6 +518,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                     engine_rounds.refuse_answer(open_runs, replaced)
                 try:
                     _validate(run_dir / "procedure", table, entry=recorded["procedure"])
+                    if engine_migrate.lags(run_dir / "procedure", procedures_dir, recorded["procedure"]):  # issue 2301
+                        raise ProcedureRefused("a stop of the run's copy re-enters another step than the active procedures'", {})
                 except ProcedureRefused:  # the copy it records is checked
                     moved = engine_migrate.migrate(run_dir, procedures_dir, table)
                     if isinstance(moved, engine_migrate.Kept):

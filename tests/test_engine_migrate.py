@@ -19,6 +19,8 @@ from unittest import mock
 from agent_tools.delivery import engine_check, engine_core, engine_ledger, engine_migrate, engine_rounds, engine_shell
 from agent_tools.delivery.engine_commands import CommandTable
 from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.land_ledger_support import LedgerMaker
+from tests.test_engine_continue_sync import stopped
 
 TIER = "integration"  # every case runs the procedure check as a process
 
@@ -43,7 +45,7 @@ def snapshot(directory: Path) -> dict[str, bytes]:
             for path in sorted(directory.rglob("*")) if path.is_file()}
 
 
-class MigrateTest(unittest.TestCase):
+class MigrateTest(LedgerMaker, unittest.TestCase):
     def setUp(self):
         self.base = Path(tempfile.mkdtemp(prefix="engine-migrate-"))
         self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
@@ -426,6 +428,59 @@ class MigrateTest(unittest.TestCase):
         self.assertIsInstance(result, engine_migrate.Moved)
         self.assertIn("holder", result.reason)
         self.assertEqual(snapshot(run), before)
+
+
+    @staticmethod
+    def before_continue_sync_edit(directory: Path) -> None:
+        """The shipped `deliver` as it was before a verification stop re-entered `continue-sync`: no such step, no
+        `out-of-date` stop, and the four verification stops re-enter `verification`. The set still checks."""
+        path = directory / "deliver.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["steps"] = [item for item in document["steps"] if item["id"] != "continue-sync"]
+        del document["stops"]["out-of-date"]
+        for stop in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review"):
+            document["stops"][stop]["reenter"] = "verification"
+        path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+    def stopped_at_verify(self, procedures: Path) -> Path:
+        """A `deliver` run on the copy in `procedures`, its ledger the walk to the `verify` stop."""
+        run, seen = self.run_of(procedures), {}
+        for event in stopped("deliver", "/w"):  # the core's events: an `outcome` follows the `entered` of its step
+            if event["type"] == "outcome":
+                seen[event["step"]] = seen.get(event["step"], 0) + 1
+                self.visit(run, event["step"], seen[event["step"]], event["outcome"], event.get("result", {}))
+        return run
+
+    def reentry(self, run: Path) -> engine_core.Reentry:
+        procedure = json.loads((run / "procedure/deliver.json").read_text(encoding="utf-8"))
+        inputs = engine_rounds.run_inputs(run, procedure, INPUTS)
+        events = engine_shell.core_events(run, engine_ledger.replay(run / "events.jsonl"), engine_core.group_ids(procedure))
+        return engine_core.reentry(procedure, inputs, events, None)
+
+    def test_a_run_stopped_at_verify_on_a_copy_that_checks_but_re_enters_the_checks_is_migrated_to_the_sync(self):
+        older, source = self.procedures("before-continue-sync", self.before_continue_sync_edit), self.procedures("source")
+        run = self.stopped_at_verify(older)
+        from_digest = engine_migrate.digest(run / "procedure")
+        self.assertEqual(engine_check.verdict(run / "procedure", self.table.project_ids(), caps=False)[0], 0)
+        self.assertEqual(self.reentry(run).step, "verification")  # the continue skips the sync the active procedures run
+
+        result = engine_migrate.migrate(run, source, self.table)
+
+        self.assertEqual(result, engine_migrate.Migrated(from_digest, sums_digest(source), ("deliver/continue-sync",)))
+        self.assertEqual(engine_migrate.digest(run / "procedure"), sums_digest(source))
+        self.assertEqual(self.reentry(run).step, "continue-sync")
+        migrated = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "procedure_migrated"]
+        self.assertEqual([(e["from"], e["to"]) for e in migrated], [(from_digest, sums_digest(source))])
+
+    def test_a_copy_that_re_enters_elsewhere_is_kept_when_the_source_lacks_its_procedure(self):
+        run = self.stopped_at_verify(self.procedures("before-continue-sync", self.before_continue_sync_edit))
+        source = self.procedures("source", lambda directory: (directory / "deliver.json").unlink())
+        before = snapshot(run)
+
+        self.assertEqual(engine_migrate.migrate(run, source, self.table), engine_migrate.Kept())
+        self.assertEqual(snapshot(run), before)
+        self.assertFalse(engine_migrate.lags(run / "procedure", source, "deliver"))
+        self.assertFalse(engine_migrate.lags(run / "procedure", self.base / "absent", "deliver"))
 
 
 if __name__ == "__main__":
