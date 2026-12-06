@@ -98,9 +98,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Callable, Mapping, Sequence
 
-from agent_tools.canonical import (
-    parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal,
-)
+from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.delivery import engine_commands, engine_ledger, engine_reply, engine_stop
 from agent_tools.delivery.engine_commands import Watchdog, argument
 from agent_tools.delivery.engine_ledger import TOKEN_COUNTS

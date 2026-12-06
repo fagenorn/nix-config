@@ -129,7 +129,7 @@ class DeliverLimitTest(unittest.TestCase):
             done = self.project.deliver(one_step(self.project), issue=1521)
             self.assertEqual(done.returncode, 1)
             self.assertIn("no structured reply, exit 1", done.stderr)
-            self.assertEqual(self.events("stop_reached"), [])
+            self.assertEqual([e["stop"] for e in self.events("stop_reached")], ["engine-fault"])
             self.assertEqual([e["account"] for e in self.events("session_answered")],
                              ["unknown"])
         with self.subTest("exit 75, account document"):
@@ -140,7 +140,7 @@ class DeliverLimitTest(unittest.TestCase):
             done = self.project.deliver(one_step(self.project), issue=1521)
             self.assertEqual(done.returncode, 1)
             self.assertIn("exit 75", done.stderr)
-            self.assertEqual(self.events("stop_reached"), [])
+            self.assertEqual([e["stop"] for e in self.events("stop_reached")], ["engine-fault"])
 
     def test_a_limit_then_all_out_reopens_the_wait_with_the_resume_time(self):
         log = install_answers(self.project, [self.limit("p1"), self.all_out()])

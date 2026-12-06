@@ -33,7 +33,7 @@ to `run.json` or given to a child run:
   in ledger order), a later document of a test replacing an earlier one, an entry with a blank `test` or `behaviour`
   dropped, or `[]`. Each carries `text`, the test's row `text` in the latest `prove` result stored before its answer,
   so `fail-proof` applies it only while that text is unchanged; one with no `text` lives only in its own run.
-- `stopped`: the `stop` of the root run's last `stop_reached` other than `engine-updated`, or `None` when it has none.
+- `stopped`: the `stop` of the root run's last `stop_reached` not walked on (`engine-updated`, `engine-fault`), or `None` when it has none.
   A run is continued only from a stop, so inside a continued run it names the stop the owner continued from. A child run
   reads the last such stop before the first `call` event of the root that names it (or its ancestor), so a carried child
   (`engine_carry`) replays its recorded transitions on the value they were graded with. `answered` (2318): the stop the standing answer answered then.
@@ -82,13 +82,12 @@ from typing import Mapping, Sequence
 
 from agent_tools.delivery import engine_core, engine_ledger, engine_runs
 from agent_tools.delivery.engine_ledger import now as _now
-from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE
+from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, WALKED_ON
 
 LEDGER_INPUTS = ("answered", "answers", "documents", "root_dir", "rounds", "stopped")
 ANSWER_STEP = "prove-answer"
 PROVE_STEP = "prove"
 BUILD_PROCEDURES = ("direct", "outline-build")
-ENGINE_UPDATED = "engine-updated"
 
 
 def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:
@@ -155,8 +154,8 @@ def _proof_texts(proof: Path | None) -> dict[str, str]:
 
 
 def _stopped(ledger: Sequence[Mapping]) -> str | None:
-    """The stop of the last `stop_reached` of `ledger` other than `engine-updated`, `None` when there is none."""
-    stops = [event["stop"] for event in ledger if event["event"] == "stop_reached" and event["stop"] != ENGINE_UPDATED]
+    """The stop of the last `stop_reached` of `ledger` not walked on (`WALKED_ON`), `None` when there is none."""
+    stops = [event["stop"] for event in ledger if event["event"] == "stop_reached" and event["stop"] not in WALKED_ON]
     return stops[-1] if stops else None
 
 
@@ -202,13 +201,13 @@ def _answers(ledger: Sequence[Mapping]) -> list[dict]:
 
 
 def standing_answer(run_dir: Path, ledger: Sequence[Mapping] | None = None) -> dict | None:
-    """`{"stop", "text"}` of the root run's last answered `run_continued` when no `stop_reached` (other than
-    `engine-updated`) and no `run_done` follows it, else None; a child run's `run_dir` reads its root run's ledger."""
+    """`{"stop", "text"}` of the root run's last answered `run_continued` when no `stop_reached` (not walked on, see
+    `WALKED_ON`) and no `run_done` follows it, else None; a child run's `run_dir` reads its root run's ledger."""
     standing: dict | None = None
     stop: str | None = None
     for event in _root_ledger(run_dir) if ledger is None else ledger:
         if event["event"] == "stop_reached":
-            if event["stop"] != ENGINE_UPDATED:
+            if event["stop"] not in WALKED_ON:
                 standing, stop = None, event["stop"]
         elif event["event"] == "run_done":
             standing = None
@@ -331,7 +330,7 @@ def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
 def repeated_stop(ledger: Sequence[Mapping], stop: str, need: str, named: Sequence[Mapping], step: str) -> bool:
     """Whether the stop `stop` of the build call step `step` (the caller checks) about to be recorded on the root run with
     ledger `ledger` is a repeated one: the module docstring's rule, with `named` the findings it names."""
-    stops = [e for e in ledger if e["event"] == "stop_reached" and e["stop"] != ENGINE_UPDATED][-2:]
+    stops = [e for e in ledger if e["event"] == "stop_reached" and e["stop"] not in WALKED_ON][-2:]
     if need != "owner-decision" or len(stops) < 2 or any(e["stop"] != stop or e["step"] != step for e in stops):
         return False
     known = {one["finding"] for one in stops[0].get("named", [])}
