@@ -46,8 +46,8 @@ def carried_child(run_dir: Path, ledger: Sequence[Mapping], procedure: Mapping,
                   head_of: Callable[[str], str | None]) -> dict | None:
     """`{"step", "child", "seen"}` when a continue of the root run `run_dir` may carry its stopped child, else None."""
     last = engine_ledger.last_decisive(ledger)
-    step = next((s for s in procedure["steps"] if last is not None and s["id"] == last["step"]), None)
-    if last is None or last["event"] != "stop_reached" or step is None or step["kind"] != "call" or step.get("each") is not None:
+    step = next((s for s in procedure["steps"] if s["id"] == last.get("step")), None) if last and last["event"] == "stop_reached" else None
+    if step is None or step["kind"] != "call" or step.get("each") is not None:
         return None
     visit = max((e["visit"] for e in ledger if e["event"] == "step_entered" and e["step"] == step["id"]), default=None)
     named = [e["child"] for e in ledger if e["event"] == "call" and e["step"] == step["id"] and e["visit"] == visit]
