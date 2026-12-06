@@ -179,6 +179,47 @@ class CarryTest(unittest.TestCase):
 
         self.assertIsNone(engine_rounds.record_unread(self.root))
 
+    def inputs_of(self, run: Path, document: dict) -> dict:
+        return engine_rounds.run_inputs(run, document, engine_ledger.read_run(run)["inputs"])
+
+    def test_a_carried_child_replays_with_the_stop_its_root_was_continued_from_when_it_called_the_child(self):
+        self.append(self.root,
+                    {"event": "stop_reached", "at": at(1), "step": "verification", "stop": "test-passes",
+                     "need": "owner-decision"},
+                    {"event": "run_continued", "at": at(2), "step": "route", "answer": "A\n"},
+                    {"event": "step_entered", "at": at(3), "step": "build", "visit": 2, "stage": "building"},
+                    {"event": "call", "at": at(3), "step": "build", "visit": 2, "child": self.child.name,
+                     "index": 0, "items": 1},
+                    {"event": "stop_reached", "at": at(4), "step": "build", "stop": "direct-fix",
+                     "need": "owner-decision"},
+                    {"event": "run_continued", "at": at(5), "step": "route", "answer": "B\n",
+                     "carry": {"step": "build", "child": self.child.name, "seen": 0}},
+                    {"event": "step_entered", "at": at(6), "step": "build", "visit": 3, "stage": "building"},
+                    {"event": "call", "at": at(6), "step": "build", "visit": 3, "child": self.child.name,
+                     "index": 0, "items": 1})
+
+        self.assertEqual(self.inputs_of(self.child, self.build)["stopped"], "test-passes")
+        self.assertEqual(self.inputs_of(self.root, {"inputs": ["stopped"]})["stopped"], "direct-fix")
+
+    def test_a_child_that_no_call_event_names_reads_the_last_stop_of_its_root(self):
+        self.append(self.root, {"event": "stop_reached", "at": at(1), "step": "verification", "stop": "test-passes",
+                                "need": "owner-decision"})
+
+        self.assertEqual(self.inputs_of(self.child, self.build)["stopped"], "test-passes")
+
+    def test_a_grandchild_reads_the_stop_its_root_was_continued_from_when_the_root_called_the_child_it_descends_from(self):
+        grandchild = self.run_of("outline-build", "ef56", parent=self.child.name)
+        self.append(self.root,
+                    {"event": "stop_reached", "at": at(1), "step": "verification", "stop": "test-passes",
+                     "need": "owner-decision"},
+                    {"event": "run_continued", "at": at(2), "step": "route"},
+                    {"event": "call", "at": at(3), "step": "build", "visit": 2, "child": self.child.name,
+                     "index": 0, "items": 1},
+                    {"event": "stop_reached", "at": at(4), "step": "build", "stop": "direct-fix",
+                     "need": "owner-decision"})
+
+        self.assertEqual(self.inputs_of(grandchild, self.build)["stopped"], "test-passes")
+
 
 if __name__ == "__main__":
     unittest.main()

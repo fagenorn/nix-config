@@ -277,6 +277,17 @@ class RouteReadsTest(unittest.TestCase):
 
         self.assertTrue(engine_rounds.route_reads(PROCEDURES, default, "route"))
 
+    def test_a_round_stop_re_enters_its_step_so_the_route_goes_on_through_it(self):
+        stops = {"round": {"need": "nothing", "reenter": "fix", "round": "a.findings"},
+                 "plain": {"need": "owner-decision", "reenter": "fix"}}
+        fix = self.command("fix", "done", reads=True)
+        first = {**self.command("a", "round"), "on": {"failed": "round", "ok": "done"}}
+        elsewhere = {**self.command("a", "plain"), "on": {"failed": "plain"}}
+
+        self.assertTrue(engine_rounds.route_reads(Path("/nonexistent"), {"steps": [first, fix], "stops": stops}, "a"))
+        self.assertFalse(engine_rounds.route_reads(
+            Path("/nonexistent"), {"steps": [elsewhere, fix], "stops": stops}, "a"))
+
     def test_a_pending_call_over_no_item_launches_no_child_and_takes_its_done_target(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)

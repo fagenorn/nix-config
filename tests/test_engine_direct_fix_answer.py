@@ -152,24 +152,43 @@ class DirectFixAnswerTest(OutlineScenario):
         root = run.runs()[0]
         child_count = len(run.events(builds[0]))
         run.deliver(plan=None, answer=self.answer_file(run))
-        self.truncate(root, count, lambda e: e["event"] == "call" and e["step"] == "build")  # the call precedes the walk
+        self.truncate(root, count, lambda e: e["event"] == "call" and e["step"] == "build",
+                      results=True)  # the call precedes the walk
         self.truncate(builds[0], child_count,
-                      lambda e: e["event"] == "result_stored" and (e["step"], e["visit"]) == ("lite-fix", 2))
+                      lambda e: e["event"] == "result_stored" and (e["step"], e["visit"]) == ("lite-fix", 2),
+                      results=True)
         cut_at, child_cut = len(run.events(root)), len(run.events(builds[0]))
+        self.assertFalse((root / "results" / "build.2.json").exists())  # no published call result to adopt
 
-        run.deliver(plan=None)
+        retry = run.deliver(plan=None)
 
+        self.assertIn(retry.returncode, (0, 3), retry.stdout + retry.stderr)  # an end or a stop, not a fault
+        advanced = [e["step"] for e in run.events(builds[0])[child_cut:] if e["event"] == "step_entered"]
+        self.assertEqual(advanced[:1], ["lite-repush"])  # the child went on from the stored fix, as it was left
         self.assertEqual(self.named(run, "outline-build"), builds)
         for directory, cut_from in ((root, cut_at), (builds[0], child_cut)):
             entered = [e["step"] for e in run.events(directory)[cut_from:] if e["event"] == "step_entered"]
             self.assertEqual([step for step in entered if step in BUILD_STEPS], [], directory.name)
 
     @staticmethod
-    def truncate(run_dir: Path, after: int, last) -> None:
-        """Cut the run's `events.jsonl` just after the first event past `after` events that `last` accepts."""
+    def truncate(run_dir: Path, after: int, last, results: bool = False) -> None:
+        """Cut the run's `events.jsonl` just after the first event past `after` events that `last` accepts. With
+        `results`, the run keeps only the files a killed engine would have had then: the `results/` files of the
+        `result_stored` events that remain (a published result nothing recorded would otherwise be adopted) and the
+        `sessions/` files of the visits entered by then (a session file left would otherwise be stored twice)."""
         lines = (run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
         end = next(i for i, line in enumerate(lines) if i >= after and last(json.loads(line))) + 1
         (run_dir / "events.jsonl").write_text("".join(lines[:end]), encoding="utf-8")
+        if not results:
+            return
+        kept = [json.loads(line) for line in lines[:end]]
+        held = {"results": {(e["step"], e["visit"]) for e in kept if e["event"] == "result_stored"},
+                "sessions": {(e["step"], e["visit"]) for e in kept if e["event"] == "step_entered"}}
+        for directory, visits in held.items():
+            for path in (run_dir / directory).glob("*"):
+                step, visit = path.name.split(".")[:2]
+                if (step, int(visit)) not in visits:
+                    path.unlink()
 
 
 if __name__ == "__main__":

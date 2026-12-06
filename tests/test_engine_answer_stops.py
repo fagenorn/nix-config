@@ -378,6 +378,43 @@ class AnswerStopsTest(Scenario):
         self.assertEqual(len([e for e in project.events(run) if e["event"] == "step_entered"]), entered)
         self.assertEqual(len(project.runs()), 1)
 
+    def test_a_call_over_no_item_after_a_readerless_command_stops_unread_before_the_step_that_follows_it(self):
+        project = EngineProject(self)
+        (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, FAILED]), encoding="utf-8")
+        steps = [
+            {"id": "list", "stage": "setup", "kind": "command", "holds": "run", "command": "standin-json",
+             "on": {"ok": "fan", "failed": "needs-owner", "refused": "needs-owner"}},
+            {"id": "fan", "stage": "landing", "kind": "call", "holds": "run", "procedure": "fan-child",
+             "in": ["list.argv"], "each": "list.argv", "parallel": 1,
+             "on": {"done": "review", "child-stop": "needs-owner"}},
+            {"id": "review", "stage": "setup", "kind": "command", "command": "standin-review-seq", "holds": "run",
+             "in": ["run.issue"], "on": {"ok": "done", "failed": "checks", "refused": "checks"}}]
+        reader = {"id": "work", "stage": "building", "kind": "command", "holds": "run", "command": "standin-stamp",
+                  "in": ["run.item", "run.answers"], "on": {"ok": "done", "failed": "child-stop", "refused": "child-stop"}}
+        children = {"fan-child": {"steps": [reader], "inputs": ["issue", "item", "answers"],
+                                  "stops": {"child-stop": {"need": "retry", "reenter": "work"}}}}
+        procedures = project.procedures(steps, inputs=("issue",), children=children,
+                                        stops={"checks": {"need": "owner-decision", "reenter": "list"},
+                                               "needs-owner": {"need": "owner-decision", "reenter": "list"}})
+        first = project.deliver(procedures)
+        self.assertEqual(json.loads(first.stdout)["end"], "checks", first.stdout + first.stderr)
+        (run,) = project.runs()
+        before = len(project.events(run))
+        path = project.tmp / "answer.txt"
+        path.write_text(ANSWER, encoding="utf-8")
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        "--answer", str(path))
+
+        answered = subprocess.run(argv, capture_output=True, timeout=120, **options)
+
+        line = json.loads(answered.stdout)
+        self.assertEqual((line["end"], line["need"]), ("unread-answer", "owner-decision"), answered.stdout)
+        events = project.events(run)[before:]
+        self.assertEqual([e["step"] for e in events if e["event"] == "step_entered"], ["list"])
+        self.assertEqual(events[-1]["step"], "fan")
+        self.assertEqual([e["stop"] for e in events if e["event"] == "answer_unread"], ["checks"])
+        self.assertEqual(len(project.runs()), 1)
+
     def test_an_unread_answer_shows_in_the_event_the_result_line_and_the_consoles_run_line(self):
         project = EngineProject(self)
         (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, FAILED]), encoding="utf-8")

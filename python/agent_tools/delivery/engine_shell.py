@@ -169,8 +169,9 @@ to the brief of every agent step the run or a child run launches until the root'
 records `answered: true` on its `process_started` (so does a command that lists `run.answers` in its `in`); a root run that
 ends with none read appends `answer_unread` once just before the stop or `run_done` (`record_unread`) and ends the result
 line's detail with a sentence naming the stop. A root run whose unread standing answer (`engine_rounds.unread_standing`) has
-no reader on the route from its pending step (`engine_rounds.route_reads`) stops before its first step, at the engine's own
-stop `unread-answer` (need `owner-decision`); a plain continue walks on. A continue from a stop reached through a call whose
+no reader on the route from its pending step (`engine_rounds.route_reads`) stops before its first step, and again before a
+`call` step whose items turn out empty (the route then skips its children), at the engine's own stop `unread-answer` (need
+`owner-decision`); a plain continue walks on. A continue from a stop reached through a call whose
 one child stopped at an `again` stop at its recorded head carries that child (`engine_carry`): the call adopts it instead of
 building a new one, unless the branch moved since; an unchanged `read` is then passed over to the `again` step.
 
@@ -842,7 +843,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
     steps = {item["id"]: item for item in procedure["steps"]}
     computed = engine_core.group_ids(procedure)
     ran = 0
-    first = True  # the answered-continue check below is made for the first step only
+    first = True  # the answered-continue check below is made for the first step and for each call over no item
     while True:
         ledger = engine_ledger.replay(run_dir / "events.jsonl")
         inputs = engine_rounds.run_inputs(run_dir, procedure, run["inputs"])
@@ -878,11 +879,12 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                          f"{action.name}, which needs {action.need}."
                          + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look,
                          engine_carry.stop_head(run_dir, procedure, action.name, read_head))
-        if (first and engine_rounds.unread_standing(run_dir) is not None and not engine_rounds.route_reads(
-                run_dir / "procedure", procedure, action.step, isinstance(action, engine_core.RunCall) and action.items == ())):
+        empty = isinstance(action, engine_core.RunCall) and action.items == ()  # launches no child: its items are known now
+        if ((first or empty) and engine_rounds.unread_standing(run_dir) is not None and not engine_rounds.route_reads(
+                run_dir / "procedure", procedure, action.step, empty)):
             return _stop(run_dir, action.step, procedure_terms.UNREAD_ANSWER, procedure_terms.UNREAD_ANSWER_NEED,
                          "The run did not go on: no step it would run next reads your instruction, so it stopped "
-                         "before its first step. Continue without an answer to go on.", stop)
+                         "before it. Continue without an answer to go on.", stop)
         first = False
         _refuse_when_ending(run_dir, action.step)
         if (now := installed_fingerprint()) != scope.installed:
