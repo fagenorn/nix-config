@@ -834,13 +834,14 @@ class SprintCommandTest(Case):
         plain = self.store.parent / "plain.json"
         plain.write_text(json.dumps({"questions": [Q0]}))
         blocker = self.store.parent / "blocker.json"
-        blocker.write_text(json.dumps({"questions": [Q0], "blocker": True}))
+        blocker.write_text(json.dumps({"questions": [Q1], "blocker": True}))
         first = run_sprint("ask", *common, "--round-file", plain)
         self.assertEqual((first.returncode, first.stderr), (0, ""))
         got = self.assert_unchanged(svc, lambda: run_sprint(
             "ask", *common, "--round-file", plain))
         self.assertEqual((got.returncode, got.stdout, got.stderr), (
-            1, "", "sprint: refused 409: a round of questions is already open\n"))
+            1, "", "sprint: refused 409: " + sprints.REPEATS_OPEN.format(
+                n=1, round=self.asked_rows()[0][0], index=0) + "\n"))
         second = run_sprint("ask", *common, "--round-file", blocker)
         self.assertEqual((second.returncode, second.stderr), (0, ""))
         wrong = self.store.parent / "wrong-secret"
@@ -851,6 +852,28 @@ class SprintCommandTest(Case):
         self.assertEqual((got.returncode, got.stdout, got.stderr), (
             1, "", "sprint: refused 403: secret refused\n"))
         self.assertNotIn(secret.read_text().strip(), got.stdout + got.stderr)
+
+    def test_ask_refuses_a_round_repeating_an_open_question_word_for_word(self):
+        svc = self.open()
+        sid = self.goal(svc)
+        secret, r = self.sent_round(svc, sid, {"questions": [Q0]})
+        port = self.port(svc)
+        common = ("--sprint", sid, "--secret-file", secret, "--port", port)
+        (before,) = [i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"]
+        reason = sprints.REPEATS_OPEN.format(n=1, round=r, index=0)
+        for name, round_ in (("plain", {"questions": [Q0]}),
+                             ("blocker", {"questions": [Q0], "blocker": True})):
+            with self.subTest(round=name):
+                path = self.store.parent / f"{name}.json"
+                path.write_text(json.dumps(round_))
+                got = self.assert_unchanged(svc, lambda: run_sprint(
+                    "ask", *common, "--round-file", path))
+                self.assertEqual((got.returncode, got.stdout, got.stderr),
+                                 (1, "", f"sprint: refused 409: {reason}\n"))
+        self.assertEqual(len(self.asked_rows()), 1)
+        (after,) = [i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"]
+        self.assertEqual((after["key"], after["waiting_since"]),
+                         (before["key"], before["waiting_since"]))
 
     def test_ask_bad_input_exits_2_and_sends_nothing(self):
         svc = self.open()

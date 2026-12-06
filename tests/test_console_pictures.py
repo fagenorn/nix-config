@@ -1333,12 +1333,14 @@ class PictureAskTest(PictureCase):
         sid = self.approved(svc)
         a = self.stored(svc, sid, PIXEL)
         self.assertEqual(self.ask(svc, sid, {"questions": [self.Q]}).returncode, 0)
+        (asked,) = [row[0] for row in support.log_rows(self.store) if row[2] == "questions.asked"]
         good = self.write("good.png", WIDE)
         round_ = {"questions": [{**self.Q, "pictures": [
             {"file": str(good), "line": "the file"}, {"picture": a, "line": "the named one"}]}]}
         got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, round_))
+        reason = sprints.REPEATS_OPEN.format(n=1, round=asked, index=0)
         self.assertEqual((got.returncode, got.stdout, got.stderr),
-                         (1, "", f"sprint: refused 409: {sprints.ROUND_OPEN}\n"))
+                         (1, "", f"sprint: refused 409: {reason}\n"))
         self.assertEqual(len(self.rows("picture.stored")), 1)
 
     def test_a_mixed_round_with_a_known_picture_is_sent_whole(self):

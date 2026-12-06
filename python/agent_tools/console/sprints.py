@@ -967,6 +967,8 @@ OWNER_ONLY_SHAPE = "question {n}'s owner_only must be true when given"
 CONSEQUENTIAL_SHAPE = "question {n}'s consequential must be true when given"
 WORDS_NEEDED = "say what to change"
 ROUND_OPEN = "a round of questions is already open"
+REPEATS_OPEN = ("question {n} repeats round {round} question {index}, which is still open: "
+                "leave it open or re-ask it with replaces")
 UNKNOWN_QUESTION = "this question is not known"
 ANSWERED_ALREADY = "this question is already answered"
 QUESTION_FOREIGN = "this question belongs to another sprint"

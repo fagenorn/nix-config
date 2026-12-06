@@ -177,8 +177,9 @@ class QuestionRouteTest(QuestionRoutes):
         sid, first = self.asked(svc)
         secret = self.secret(sid)
         got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, secret, {"questions": [Q0]}))
-        self.assertEqual((got[0], got[2]), (409, sprints.ROUND_OPEN.encode() + b"\n"))
-        status, _, body = self.ask(svc, sid, secret, {"questions": [Q0], "blocker": True})
+        self.assertEqual((got[0], got[2]), (
+            409, sprints.REPEATS_OPEN.format(n=1, round=first, index=0).encode() + b"\n"))
+        status, _, body = self.ask(svc, sid, secret, {"questions": [QW], "blocker": True})
         self.assertEqual(status, 200, body)
         self.assertEqual([row["blocker"] for row in self.rows("questions.asked")], [False, True])
         blocker = json.loads(body)["round"]

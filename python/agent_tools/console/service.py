@@ -923,6 +923,8 @@ picture is not among the sprint's own stored pictures but another sprint has sto
 `pictures.present` finds no regular file for it (the check writes nothing and runs under the lock
 every sweep holds; a sprint's own pictures also include those a kept `questions.asked` row names, so
 retention does not end the ownership), then
+`Refused(REPEATS_OPEN)` (#2307) for the first question whose ask equals the ask of an open question of
+the sprint that the round's `replaces` marks do not name, a blocker round included, then
 `Refused(ROUND_OPEN)` when a question is open and the round is not a blocker; it appends exactly one
 `questions.asked` row `{"sprint_id", "goal", "blocker", "questions"}` (the checked round) plus a
 top-level `"pictures"`, the round's unique picture ids, only when the round names any (the sweep
@@ -9572,11 +9574,16 @@ class ConsoleService(ActionPermit):
             except sprints.Refused as error:
                 raise sprints.Refused(sprints.REPLACES_REFUSED.format(
                     n=n, round=mark["round"], index=mark["index"], reason=str(error))) from None
-        if not checked["blocker"]:
-            replaced = set(sprints.replaced(checked))
-            if any((question.round_id, question.index) not in replaced
-                   for question in sprints.open_questions(sprint)):
-                raise sprints.Refused(sprints.ROUND_OPEN)
+        replaced = set(sprints.replaced(checked))
+        standing = [question for question in sprints.open_questions(sprint)
+                    if (question.round_id, question.index) not in replaced]
+        for n, question in enumerate(checked["questions"], 1):
+            for open_ in standing:
+                if open_.question == question["question"]:
+                    raise sprints.Refused(sprints.REPEATS_OPEN.format(
+                        n=n, round=open_.round_id, index=open_.index))
+        if standing and not checked["blocker"]:
+            raise sprints.Refused(sprints.ROUND_OPEN)
         return sprint, checked
 
     def check_round(self, sprint_id: str, secret: str, round_: dict) -> int:
