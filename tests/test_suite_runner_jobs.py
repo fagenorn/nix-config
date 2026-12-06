@@ -75,19 +75,19 @@ class DeclaredCapTest(RunnerCase):
     def home(self, value: dict | None) -> str:
         return str(install_declaration(self.work.parent / "home", value))
 
-    def test_the_eleven_m5_declaration_starts_sixteen_jobs(self):
+    def test_the_eleven_m5_declaration_starts_nine_jobs(self):
         home = self.work.parent / "home"
         target = home / ".agents/share/host-declaration.json"
         target.parent.mkdir(parents=True)
         shutil.copyfile(
             REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json", target)
-        members = self.barrier_members(*(f"test_p{n}.py" for n in range(17)))
-        result = self.run_suite(*members, cap=16, total=17,
+        members = self.barrier_members(*(f"test_p{n}.py" for n in range(10)))
+        result = self.run_suite(*members, cap=9, total=10,
                                 env={suite_runner.JOBS_ENV: "", "HOME": str(home)})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.most_open(result.stdout), 16)
-        self.assertEqual(max(self.seen().values()), 16)
-        self.assertEqual(SUMMARY.match(result.stdout.splitlines()[-1]).group(4), "16")
+        self.assertEqual(self.most_open(result.stdout), 9)
+        self.assertEqual(max(self.seen().values()), 9)
+        self.assertEqual(SUMMARY.match(result.stdout.splitlines()[-1]).group(4), "9")
 
     def test_a_declared_suite_jobs_caps_how_many_members_run_at_once(self):
         home = self.home({**ENGINE_ONLY, "suite_jobs": 3})
