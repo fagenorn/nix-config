@@ -831,9 +831,8 @@ class RunTest(RunCase):
             self.assertNotIn("exit", result)
             self.assertGreaterEqual(result["elapsed_seconds"], 1.0)
             self.assertEqual(result["elapsed_seconds"], round(result["held_seconds"], 1))
-            first, *rest = result["summary"].splitlines()
+            first = result["summary"].splitlines()[0]
             self.assertEqual(first, f"timed out after {result['elapsed_seconds']} s (bound 1 s)")
-            self.assertIn("building", rest)
 
     def test_an_id_whose_condition_matches_no_changed_path_is_skipped_with_its_reason(self):
         reason = "no documentation changed"

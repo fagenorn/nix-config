@@ -438,6 +438,34 @@ class ShortLaneTest(SlotHarness, unittest.TestCase):
                       result.stderr.splitlines())
 
 
+class _OffsetClock:
+    """Stands in for `time` inside verify_slot: the real clock plus an offset the test advances."""
+
+    def __init__(self):
+        self.offset = 0.0
+
+    def monotonic(self):
+        return time.monotonic() + self.offset
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+class _NeverFinishing:
+    """A child that outlasts every bound: its wait spends the whole timeout on the offset clock."""
+
+    def __init__(self, real, clock):
+        self.real = real
+        self.clock = clock
+
+    def wait(self, timeout=None):
+        self.clock.offset += timeout
+        raise subprocess.TimeoutExpired(self.real.args, timeout)
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
 class DeclaredBoundTest(SlotHarness, unittest.TestCase):
     def test_eleven_m5s_lint_and_conformance_bounds_reach_the_verified_tree_timeout_record(self):
         declaration = REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json"
@@ -454,10 +482,19 @@ class DeclaredBoundTest(SlotHarness, unittest.TestCase):
         os.chdir(repo)
         self.addCleanup(os.chdir, original)
         seen = []
+        clock = _OffsetClock()
+        real_wait_bounded = verify_slot._wait_bounded
+
+        def waited(child, bound, run):
+            # The real wait loop, on a clock the child's wait advances: a child that outlasts the bound
+            # never finishes, and the clock reads how long the loop let it run before ending its group.
+            return real_wait_bounded(_NeverFinishing(child, clock), bound, run)
 
         def ended(child, bound, run):
-            seen.append(bound)
-            return verify_slot._end_group(child, bound, run)
+            seen.append((bound, clock.offset))
+            return real_end_group(child.real, bound, run)
+
+        real_end_group = verify_slot._end_group
 
         def stub(argv, cwd, report, selection, base=None, members=None):
             Path(report).write_text(written)
@@ -470,10 +507,13 @@ class DeclaredBoundTest(SlotHarness, unittest.TestCase):
         with mock.patch.dict(os.environ, environment), \
                 mock.patch.object(verify_slot, "_owns_terminal", return_value=False), \
                 mock.patch("sys.stderr", StringIO()), \
-                mock.patch.object(verify_slot, "_wait_bounded", ended):
+                mock.patch.object(verify_slot, "time", clock), \
+                mock.patch.object(verify_slot, "_end_group", ended), \
+                mock.patch.object(verify_slot, "_wait_bounded", waited):
             for argv, bound in [(["just", "lint"], 30), (["just", "conformance"], 90)]:
                 with self.subTest(argv=argv):
                     seen.clear()
+                    clock.offset = 0.0
                     report = Path(self.home) / f"{argv[1]}-report.json"
                     code = verify_slot.run_command(list(argv), 60, report=str(report))
                     written = report.read_text()
@@ -481,7 +521,9 @@ class DeclaredBoundTest(SlotHarness, unittest.TestCase):
                         result = verified_tree._run_command(
                             argv[1], {"argv": list(argv), "cwd": str(repo), "env": []}, [], repo)
 
-                    self.assertEqual(seen, [bound])
+                    (reported, let_run), = seen
+                    self.assertEqual(reported, bound)
+                    self.assertAlmostEqual(let_run, bound, delta=1)
                     self.assertEqual(code, verify_slot.BOUND_EXIT)
                     entry = json.loads(written)
                     self.assertEqual((entry["lane"], entry["bound_seconds"]), ("short", bound))
