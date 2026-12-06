@@ -68,6 +68,8 @@ DOTNET_ROOT_BUILDS = [
     ("tests", ".#checks.x86_64-linux.agent-tools-dotnet-tests"),
     ("tests-inputs", ".#checks.x86_64-linux.agent-tools-dotnet-tests.inputDerivation"),
 ]
+# The last commit that held the Python owner-actions: the replay's previous generation is built from its python/.
+PREVIOUS_GENERATION = "67eeeda7fdc792790ae4893d65f81498da08f096"
 DOTNET_RUNS = {
     "Checkout": [
         "      - name: Checkout",
@@ -110,13 +112,20 @@ DOTNET_RUNS = {
         "        run: |",
         "          exe=\"$(nix build --no-link --print-out-paths "
         "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
+        f"          previous={PREVIOUS_GENERATION}",
+        '          git fetch --no-tags --depth 1 origin "$previous"',
+        '          mkdir "$RUNNER_TEMP/previous"',
+        '          git archive --format=tar "$previous" python | tar -x -C "$RUNNER_TEMP/previous"',
         "          code=0",
         "          python3 tests/claims_parity.py "
         "--only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/ "
-        "--forge-claim \"$exe forge-claim\" --owner-actions \"$exe owner-actions\" > \"$RUNNER_TEMP/parity.txt\" || code=$?",
+        "--forge-claim \"$exe forge-claim\" --owner-actions \"$exe owner-actions\" "
+        "--previous-owner-actions \"$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python "
+        "$(command -v python3) -m agent_tools.claims.owner_actions\" "
+        "> \"$RUNNER_TEMP/parity.txt\" || code=$?",
         '          cat "$RUNNER_TEMP/parity.txt"',
         '          test "$code" = 0',
-        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 184 cases, 0 differ"',
+        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 185 cases, 0 differ"',
         "          code=0",
         "          python3 tests/claims_parity.py --only owner-action/ "
         "--forge-claim \"$exe forge-claim\" > \"$RUNNER_TEMP/parity-owner-action.txt\" || code=$?",
@@ -257,19 +266,22 @@ class DotnetSolutionJobTest(unittest.TestCase):
             step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
         # (last line and exit of the claim run, last line and exit of the owner-action run, whether the step passes)
         for claims, owner, passes in (
-            (("parity: 184 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
-            (("parity: 183 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 184 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 184 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 184 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
-            (("parity: 184 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
-            (("parity: 184 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
-            (("parity: 184 cases, 0 differ", 0), ("parity: 184 cases, 0 differ", 0), False),
+            (("parity: 185 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
+            (("parity: 184 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 185 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 185 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 185 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
+            (("parity: 185 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
+            (("parity: 185 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
+            (("parity: 185 cases, 0 differ", 0), ("parity: 185 cases, 0 differ", 0), False),
         ):
             with self.subTest(claims=claims, owner=owner), tempfile.TemporaryDirectory() as scratch:
                 bin_dir = Path(scratch, "bin")
                 bin_dir.mkdir()
                 (bin_dir / "nix").write_text("#!/bin/sh\necho /nowhere\n")
+                (bin_dir / "git").write_text(
+                    "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/git.log\"\n"
+                    "case \"$1\" in archive) tar -cf - -T /dev/null;; esac\n")
                 (bin_dir / "python3").write_text(
                     "#!/bin/sh\necho 'a/case: same'\n"
                     f"case \"$*\" in\n  *--only\\ owner-action/\\ *) echo '{owner[0]}'; exit {owner[1]};;\n"
@@ -281,6 +293,10 @@ class DotnetSolutionJobTest(unittest.TestCase):
                     env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": scratch}, timeout=60,
                 )
                 self.assertEqual(passes, done.returncode == 0, done.stdout + done.stderr)
+                sha = PREVIOUS_GENERATION
+                self.assertEqual(Path(scratch, "git.log").read_text().splitlines(),
+                                 [f"fetch --no-tags --depth 1 origin {sha}",
+                                  f"archive --format=tar {sha} python"])
 
     def test_the_job_is_a_required_context(self):
         self.assertIn(DOTNET_CONTEXT, required_contexts())
