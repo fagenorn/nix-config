@@ -585,10 +585,24 @@ class SpendStaticTest(unittest.TestCase):
     def test_the_spend_page_links_back_to_the_desk(self) -> None:
         header = self.text[self.text.index('<header class="top">'):self.text.index("</header>")]
         self.assertEqual(header.count('<a class="nav" href="/">Desk</a>'), 1)
-        self.assertEqual(re.findall(r'\shref="([^"]*)"', header), ["/"])
+        self.assertEqual(re.findall(r'\shref="([^"]*)"', header), ["/", "#time"])
         self.assertEqual(
             re.findall(r'\shref="([^"]*)"', self.text[:self.text.index("<script>")]),
-            ["data:,", "/"])
+            ["data:,", "/", "#time"])
+
+    def test_the_top_bar_links_to_the_time_section(self) -> None:
+        header = self.text[self.text.index('<header class="top">'):self.text.index("</header>")]
+        links = re.findall(r"<a\b[^>]*>", header)
+        time_links = [tag for tag in links if re.search(r'\shref="#time"', tag)]
+        self.assertEqual(len(time_links), 1, links)
+        self.assertNotIn("tabindex", time_links[0])
+        self.assertNotIn("hidden", time_links[0])
+        self.assertEqual(len(re.findall(r'\sid="time"', self.text.split("<script>", 1)[0])), 1)
+        rules = re.findall(r"([^{}]*)\{([^{}]*)\}", self.text.split("</style>", 1)[0])
+        margins = [body for selector, body in rules
+                   if "#time" in selector or ".time" in selector.replace(".time-", "")
+                   if "scroll-margin-top" in body]
+        self.assertTrue(margins, "the time section's rule sets scroll-margin-top")
 
     def test_the_spend_page_never_parses_view_text_as_html(self) -> None:
         for word in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",
