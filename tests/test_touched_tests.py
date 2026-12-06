@@ -1560,12 +1560,12 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("--build-when flake.lock", self.recipe)
         self.assertIn("build target_host=hostname", self.justfile)
 
-    def test_the_recipe_looks_the_dotnet_tool_up_after_its_own_build(self):
+    def test_the_recipe_gives_a_fresh_dotnet_build_to_the_on_dotnet_members(self):
         words = shlex.split(self.recipe.splitlines()[-1])
-        value = words[words.index("--env-after-build") + 1]
-        self.assertTrue(value.startswith("AGENT_TOOLS_DOTNET="), value)
-        self.assertEqual(value, "AGENT_TOOLS_DOTNET={{dotnet_lookup}}")
-        self.assertRegex(self.justfile, r"\ndotnet_lookup := .* ' agent-tools-dotnet-path'\n")
+        self.assertEqual(words[words.index("--member-env") + 1],
+                         "tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET={{dotnet_build}}")
+        self.assertNotIn("--env-after-build", words)
+        self.assertRegex(self.justfile, r"\ndotnet_build := .* ' agent-tools-dotnet-build'\n")
         self.assertNotIn("{{dotnet_env}}", self.recipe)
 
     def test_the_recipe_runs_the_guard_test_with_the_variables_a_fresh_build_gives(self):
