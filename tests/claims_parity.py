@@ -9,13 +9,12 @@ when its name starts with any of them.
 
 `--forge-claim "<argv prefix>"`, `--owner-actions "<argv prefix>"` and `--previous-owner-actions "<argv prefix>"`
 name the implementations of `forge-claim`, `owner-actions` and the previous generation of `owner-actions` that a
-case's `then` step runs (the defaults are the Python source entries: for `forge-claim` the
-launcher `tests/claims_parity_clock.py`, which runs `agent_tools.claims.forge_claim` on the fake clock,
-and `python -m agent_tools.claims.owner_actions` for both `owner-actions` options). The case's argv is appended
+case's `then` step runs. Only `forge-claim` has a default, the Python source entry: the launcher
+`tests/claims_parity_clock.py`, which runs `agent_tools.claims.forge_claim` on the fake clock. A selection
+holding an `owner-actions` case with no `--owner-actions`, or a case with a `then` step and no
+`--previous-owner-actions`, exits 2 naming the option, and is never skipped. The case's argv is appended
 to the prefix. `--record` runs each case of `CASES` against that implementation twice, refuses a case whose
-two runs differ, and writes the corpus: it is the one way the corpus changes, and the Python
-changing on purpose is its one reason. The module imports nothing of `agent_tools.claims`, so
-it keeps replaying once the Python is deleted.
+two runs differ, and writes the corpus (it needs the same options): it is the one way the corpus changes. The module imports nothing of `agent_tools.claims`.
 
 Each case runs in a fresh temporary sandbox, removed after the case: the stateful fake `gh` of
 `forge_world.py` serves one issue's comments (an unregistered call exits 64, a visible token exits
@@ -79,8 +78,8 @@ from forge_world import ForgeWorld  # noqa: E402 -- after the path line
 
 CORPUS = HERE / "fixtures" / "claims-parity"
 SOURCE_ROOT = HERE.parent / "python"
-SOURCE_ENTRY = {"forge-claim": [sys.executable, str(HERE / "claims_parity_clock.py")],
-                "owner-actions": [sys.executable, "-m", "agent_tools.claims.owner_actions"]}
+SOURCE_ENTRY = {"forge-claim": [sys.executable, str(HERE / "claims_parity_clock.py")]}
+OPTIONS = {"owner-actions": "--owner-actions", "previous-owner-actions": "--previous-owner-actions"}
 TOKEN = "harness-token"
 REAL_LIMIT = 30  # real seconds a case run may take: far below the land lock's POLL, far above the slowest case
 CLOCK_START = "1000"  # CLAIMS_PARITY_CLOCK: the fake clock's start, in seconds
@@ -307,6 +306,14 @@ def only_prefixes(only: str) -> tuple[str, ...]:
     if only and "" in starts:
         raise ValueError(f"--only names an empty prefix: {only!r}")
     return starts
+
+
+def missing_options(cases: list[tuple[str, dict]], prefixes: dict[str, list[str] | None]) -> list[str]:
+    """The options a selection needs and no implementation was named for: `--owner-actions` for an
+    `owner-actions` case, `--previous-owner-actions` for a case with a `then` step."""
+    needs = {"owner-actions": any(command == "owner-actions" for command, _ in cases),
+             "previous-owner-actions": any("then" in case for _, case in cases)}
+    return [OPTIONS[key] for key, needed in needs.items() if needed and prefixes.get(key) is None]
 
 
 def replay(directory: Path, prefixes: dict[str, list[str]], only: str = "") -> int:
@@ -985,8 +992,8 @@ def land_cases() -> list[tuple[str, dict]]:
 CASES = forge_cases() + land_cases() + owner_action_cases() + owner_actions_cases()
 
 
-def prefix_of(option: str | None, command: str) -> list[str]:
-    return shlex.split(option) if option else SOURCE_ENTRY[command]
+def prefix_of(option: str | None, command: str) -> list[str] | None:
+    return shlex.split(option) if option else SOURCE_ENTRY.get(command)
 
 
 def main() -> int:
@@ -1003,6 +1010,9 @@ def main() -> int:
                 "owner-actions": prefix_of(args.owner_actions, "owner-actions"),
                 "previous-owner-actions": prefix_of(args.previous_owner_actions, "owner-actions")}
     if args.record:
+        absent = missing_options(CASES, prefixes)
+        if absent:
+            parser.error(f"--record needs {' and '.join(absent)}: no Python entry runs those cases")
         return record(args.corpus, prefixes)
     if not any(args.corpus.glob("*.json")):
         print(f"no corpus under {args.corpus}", file=sys.stderr)
@@ -1011,6 +1021,11 @@ def main() -> int:
         only_prefixes(args.only)
     except ValueError as error:
         parser.error(str(error))
+    selected = [(command, case) for command, case in load_corpus(args.corpus)
+                if case["name"].startswith(only_prefixes(args.only))]
+    absent = missing_options(selected, prefixes)
+    if absent:
+        parser.error(f"the selected cases need {' and '.join(absent)}: no Python entry runs them")
     return replay(args.corpus, prefixes, args.only)
 
 

@@ -1,8 +1,10 @@
-"""The claims commands' recorded parity corpus replays the same on today's Python.
+"""The claims commands' recorded parity corpus replays the same on today's Python, and its comparisons catch a difference.
 
 `tests/claims_parity.py` replays `tests/fixtures/claims-parity/*.json` against the implementation on
-its command line, by default the Python source entries. A stand-in that prints a different line is
-reported `differs (stdout)` and the replay exits 1, so a difference cannot pass unseen.
+its command line; only `forge-claim` has a default, the Python source entry. A stand-in that prints a different line is
+reported `differs (stdout)` and the replay exits 1, so a difference cannot pass unseen. The `owner-actions`
+cache and `then` comparisons are tested on planted corpora with stand-in implementations, and a selection
+that needs an `owner-actions` implementation no option names is refused, never skipped.
 """
 import contextlib
 import functools
@@ -43,38 +45,37 @@ print("done")
 '''
 REAL_SLEEP, LIMIT = 6, 2
 
-# Runs the real Python entry, then rewrites each cache entry it wrote with another count.
-DIFFERENT_CACHE = '''\
-import json, os, subprocess, sys
+# The forge-claim cases a replay without an owner-actions implementation selects: every prefix of the corpus
+# that is not `owner-actions/`.
+FORGE_PREFIXES = "acquire,renew,release,park,status,usage,help,land/,owner-action/"
+
+# The planted owner-actions case: a refresh with the cache it leaves recorded, then a `then` statusline step.
+# Its recorded values are written here, not recorded from an implementation.
+PLANTED_CASE = {
+    "name": "owner-actions/rollback/planted", "argv": ["refresh", "--repo", "octo/widgets"], "stdin": None, "env": {},
+    "arrange": {"store": False, "labels": False, "record_cache": True},
+    "then": {"argv": ["statusline"], "stdin": "", "cwd": "<ROOT>/home"},
+    "result": {"exit": 0, "stdout": "refreshed\n", "gh": [],
+               "cache": {"octo/widgets": '{"count": 2}\n'}, "then": {"exit": 0, "stdout": "owner 2\n"}},
+}
+
+
+def refresher(count=2, eol="\n"):
+    """A stand-in `owner-actions` that writes one cache entry (its count and line ending as given) and prints `refreshed`."""
+    return f'''\
+import os
 from pathlib import Path
-done = subprocess.run([sys.executable, "-m", "agent_tools.claims.owner_actions", *sys.argv[1:]],
-                      capture_output=True, text=True, input=sys.stdin.read())
-sys.stderr.write(done.stderr)
-sys.stdout.write(done.stdout)
-for path in Path(os.environ["HOME"], ".agents", "state", "owner-actions").rglob("*.json"):
-    entry = json.loads(path.read_text(encoding="utf-8"))
-    entry["count"] += 1
-    path.write_text(json.dumps(entry, sort_keys=True) + "\\n", encoding="utf-8")
-sys.exit(done.returncode)
+path = Path(os.environ["HOME"], ".agents", "state", "owner-actions", "octo", "widgets.json")
+path.parent.mkdir(parents=True)
+path.write_bytes(('{{"count": {count}}}' + {eol!r}).encode())
+print("refreshed")
 '''
 
-# Runs the real Python entry, then rewrites each cache entry it wrote with CRLF line endings.
-CRLF_CACHE = '''\
-import os, subprocess, sys
-from pathlib import Path
-done = subprocess.run([sys.executable, "-m", "agent_tools.claims.owner_actions", *sys.argv[1:]],
-                      capture_output=True, text=True, input=sys.stdin.read())
-sys.stderr.write(done.stderr)
-sys.stdout.write(done.stdout)
-for path in Path(os.environ["HOME"], ".agents", "state", "owner-actions").rglob("*.json"):
-    path.write_bytes(path.read_bytes().replace(b"\\n", b"\\r\\n"))
-sys.exit(done.returncode)
-'''
 
-# A previous statusline that prints another line than the one recorded.
-PREVIOUS_OTHER_LINE = '''\
-print("another line")
-'''
+def previous(line="owner 2", code=0):
+    """A stand-in previous `owner-actions` whose statusline prints `line` and exits `code`."""
+    return f"import sys\nprint({line!r})\nsys.exit({code})\n"
+
 
 
 # The wording of Python 3.11's argparse, whose output the recorded 3.13 corpus must still match.
@@ -95,15 +96,35 @@ def harness():
     return module
 
 
-def replay(*args: str) -> tuple[int, str]:
+def replay_with_stderr(*args: str) -> tuple[int, str, str]:
     done = subprocess.run([sys.executable, str(HARNESS), *args], capture_output=True, text=True, timeout=600)
-    return done.returncode, done.stdout
+    return done.returncode, done.stdout, done.stderr
+
+
+def replay(*args: str) -> tuple[int, str]:
+    code, out, _ = replay_with_stderr(*args)
+    return code, out
 
 
 @functools.cache
 def full_replay() -> tuple[int, str]:
-    """The replay of the whole corpus, run once: the tests that read one family of it read this output."""
-    return replay()
+    """The replay of every forge-claim case, run once: the tests that read one family of it read this output."""
+    return replay("--only", FORGE_PREFIXES)
+
+
+def planted_replay(tmp: str, case: dict, *options: str) -> tuple[int, str]:
+    """The replay of a corpus holding only `case`, as an `owner-actions` document, with the stand-in implementations
+    `options` names (each `--option` followed by the stand-in's source)."""
+    corpus = Path(tmp) / "corpus"
+    corpus.mkdir()
+    (corpus / "owner-actions.json").write_text(json.dumps({"command": "owner-actions", "cases": [case]}),
+                                               encoding="utf-8")
+    argv = ["--corpus", str(corpus)]
+    for index in range(0, len(options), 2):
+        stand_in = Path(tmp) / f"stand_in_{index}.py"
+        stand_in.write_text(options[index + 1], encoding="utf-8")
+        argv += [options[index], f"{sys.executable} {stand_in}"]
+    return replay(*argv)
 
 
 class ClaimsParityTest(unittest.TestCase):
@@ -125,15 +146,13 @@ class ClaimsParityTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stand_in = Path(tmp) / "stand_in.py"
             stand_in.write_text(DIFFERENT, encoding="utf-8")
-            code, out = replay("--forge-claim", f"{sys.executable} {stand_in}")
+            code, out = replay("--only", FORGE_PREFIXES, "--forge-claim", f"{sys.executable} {stand_in}")
         lines = out.splitlines()
-        forge = [line for line in lines[:-1] if not line.startswith("owner-actions/")]
+        forge = lines[:-1]
         self.assertEqual(code, 1, out)
         self.assertEqual(lines[-1], f"parity: {count} cases, {len(forge)} differ")
         self.assertTrue(forge, out)
         self.assertEqual([line for line in forge if line.endswith(": differs (stdout)")], forge)
-        self.assertEqual([line for line in lines[:-1] if line not in forge and line.endswith(": same")],
-                         [line for line in lines[:-1] if line not in forge])
         self.assertEqual(len(lines) - 1, count)
 
     def test_only_accepts_several_prefixes(self):
@@ -224,40 +243,9 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertEqual([line for line in lines[:-1] if line.startswith("owner-action/") and line.endswith(": same")],
                          lines[:-1])
 
-    def test_owner_actions_replays_same_on_python(self):
-        self.assertTrue((CORPUS / "owner-actions.json").is_file(), "the recorded corpus is missing")
-        code, out = replay("--only", "owner-actions/")
-        lines = out.splitlines()
-        summary = re.fullmatch(r"parity: (\d+) cases, 0 differ", lines[-1]) if lines else None
-        self.assertIsNotNone(summary, out)
-        count = int(summary.group(1))
-        self.assertGreater(count, 0, "the corpus holds no owner-actions case")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(len(lines) - 1, count)
-        self.assertEqual([line for line in lines[:-1] if line.endswith(": same")], lines[:-1])
-        for form in ("refresh/", "fleet-refresh/", "statusline/"):
-            self.assertTrue(any(line.startswith(f"owner-actions/{form}") for line in lines),
-                            f"no {form} case in {out}")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            stand_in = Path(tmp) / "stand_in.py"
-            stand_in.write_text(DIFFERENT_CACHE, encoding="utf-8")
-            code, out = replay("--only", "owner-actions/", "--owner-actions", f"{sys.executable} {stand_in}")
-        lines = out.splitlines()
-        self.assertEqual(code, 1, out)
-        differing = [line for line in lines[:-1] if ": differs (cache" in line]
-        self.assertTrue(differing, out)
-        # The rollback case's statusline reads the cache the stand-in rewrote, so its line differs too.
-        self.assertIn("owner-actions/rollback/net-refresh-then-previous-statusline: differs (cache, then stdout)",
-                      differing)
-        self.assertEqual(lines[-1], f"parity: {count} cases, {len(differing)} differ")
-        rest = [line for line in lines[:-1] if line not in differing]
-        self.assertEqual([line for line in rest if line.endswith(": same")], rest)
-        self.assertTrue(all(line.startswith(("owner-actions/refresh/", "owner-actions/fleet-refresh/", "owner-actions/rollback/"))
-                            for line in differing), out)
-
-    def test_a_rollback_case_replays_the_previous_statusline_after_the_refresh(self):
+    def test_the_recorded_owner_actions_corpus_holds_the_rollback_case(self):
         recorded = json.loads((CORPUS / "owner-actions.json").read_text(encoding="utf-8"))["cases"]
+        self.assertEqual(len(recorded), 60)
         rollback = [case for case in recorded if case["name"].startswith("owner-actions/rollback/")]
         self.assertEqual([case["name"] for case in rollback],
                          ["owner-actions/rollback/net-refresh-then-previous-statusline"])
@@ -265,23 +253,47 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertEqual(case["argv"], ["refresh", "--repo", "octo/widgets"])
         self.assertEqual(case["then"]["argv"], ["statusline"])
         # The line the statusline prints for a refreshed entry of two waiting items and one answered, read from
-        # the module's documented `owner <count> (oldest <days>d), answered <n>` shape (the label is dated in
+        # the documented `owner <count> (oldest <days>d), answered <n>` shape (the label is dated in
         # the future, so its age is the zero days of a stable line).
         self.assertEqual(case["result"]["then"], {"exit": 0, "stdout": "owner 2 (oldest 0d), answered 1\n"})
+        for form in ("refresh/", "fleet-refresh/", "statusline/"):
+            self.assertTrue(any(c["name"].startswith(f"owner-actions/{form}") for c in recorded), f"no {form} case")
 
-        code, out = replay("--only", "owner-actions/rollback/")
-        self.assertEqual(out.splitlines(), ["owner-actions/rollback/net-refresh-then-previous-statusline: same",
-                                            "parity: 1 cases, 0 differ"])
-        self.assertEqual(code, 0)
+    def test_a_planted_case_replays_same_and_a_different_cache_differs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, out = planted_replay(tmp, PLANTED_CASE, "--owner-actions", refresher(),
+                                       "--previous-owner-actions", previous())
+        self.assertEqual((code, out.splitlines()), (0, ["owner-actions/rollback/planted: same", "parity: 1 cases, 0 differ"]))
+        for stand_in in (refresher(count=3), refresher(eol="\r\n")):  # another count; CRLF line endings
+            with self.subTest(stand_in=stand_in), tempfile.TemporaryDirectory() as tmp:
+                code, out = planted_replay(tmp, PLANTED_CASE, "--owner-actions", stand_in,
+                                           "--previous-owner-actions", previous())
+            self.assertEqual((code, out.splitlines()), (1, ["owner-actions/rollback/planted: differs (cache)",
+                                                            "parity: 1 cases, 1 differ"]))
 
+    def test_a_then_step_that_prints_or_exits_differently_differs(self):
+        for stand_in, part in ((previous(line="another line"), "then stdout"), (previous(code=3), "then exit")):
+            with self.subTest(part=part), tempfile.TemporaryDirectory() as tmp:
+                code, out = planted_replay(tmp, PLANTED_CASE, "--owner-actions", refresher(),
+                                           "--previous-owner-actions", stand_in)
+            self.assertEqual((code, out.splitlines()), (1, [f"owner-actions/rollback/planted: differs ({part})",
+                                                            "parity: 1 cases, 1 differ"]))
+
+    def test_an_owner_actions_selection_without_an_implementation_is_refused_not_skipped(self):
+        # The recorded corpus: no Python entry runs an owner-actions case, so the option is named, nothing is replayed.
         with tempfile.TemporaryDirectory() as tmp:
             stand_in = Path(tmp) / "stand_in.py"
-            stand_in.write_text(PREVIOUS_OTHER_LINE, encoding="utf-8")
-            code, out = replay("--only", "owner-actions/rollback/", "--previous-owner-actions",
-                               f"{sys.executable} {stand_in}")
-        self.assertEqual(out.splitlines(), ["owner-actions/rollback/net-refresh-then-previous-statusline: "
-                                            "differs (then stdout)", "parity: 1 cases, 1 differ"])
-        self.assertEqual(code, 1)
+            stand_in.write_text(refresher(), encoding="utf-8")
+            for args, option in (
+                (("--only", "owner-actions/"), "--owner-actions"),
+                ((), "--owner-actions"),
+                (("--only", "owner-actions/rollback/", "--owner-actions", f"{sys.executable} {stand_in}"),
+                 "--previous-owner-actions"),
+            ):
+                with self.subTest(args=args):
+                    code, out, err = replay_with_stderr(*args)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn(option, err.splitlines()[-1])
 
     def test_argparse_wording_that_differs_between_pythons_is_not_a_difference(self):
         differences = harness().differences
@@ -292,14 +304,6 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertEqual(differences({"stdout": NEW_USAGE}, {"stdout": OLD_USAGE.replace("--stop", "--halt")}),
                          ["stdout"])
         self.assertEqual(differences({"stdout": '{"a": 1}\n'}, {"stdout": '{"a":  1}\n'}), ["stdout"])
-
-    def test_a_cache_written_with_crlf_line_endings_differs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            stand_in = Path(tmp) / "stand_in.py"
-            stand_in.write_text(CRLF_CACHE, encoding="utf-8")
-            code, out = replay("--only", "owner-actions/", "--owner-actions", f"{sys.executable} {stand_in}")
-        self.assertEqual(code, 1, out)
-        self.assertTrue([line for line in out.splitlines() if line.endswith(": differs (cache)")], out)
 
 
 if __name__ == "__main__":

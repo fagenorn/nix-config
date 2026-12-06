@@ -23,7 +23,6 @@ SHARED = "system"
 # this table.
 ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "claims": frozenset({
-        "agent_tools.project_contract.agent_platform",  # owner_actions
         "agent_tools.console.sessions",  # claim_takeover
     }),
     "console": frozenset({
@@ -413,7 +412,7 @@ class LayoutRuleTest(unittest.TestCase):
 
 class LayoutTest(unittest.TestCase):
     def test_no_module_outside_claims_imports_a_claims_command(self):
-        commands = ("agent_tools.claims.forge_claim", "agent_tools.claims.owner_actions")
+        commands = ("agent_tools.claims.forge_claim",)
         reaching = []
         for source in sorted(PACKAGE.rglob("*.py")):
             relative = source.relative_to(PACKAGE)
@@ -426,12 +425,6 @@ class LayoutTest(unittest.TestCase):
                 reaching += [(importer, command) for command in commands
                              if command in _targets(PACKAGE, module, names)]
         self.assertEqual(sorted(set(reaching)), [])
-
-    def test_the_owner_actions_cache_does_not_import_the_forge_claim_command(self):
-        source = PACKAGE / "claims" / "owner_actions.py"
-        reaching = [module for _line, level, module, names in _imports(ast.parse(source.read_text("utf-8")))
-                    if not level and "agent_tools.claims.forge_claim" in _targets(PACKAGE, module, names)]
-        self.assertEqual(reaching, [])
 
 
 class LightLaneRetirementTest(unittest.TestCase):
@@ -480,6 +473,17 @@ class LightLaneRetirementTest(unittest.TestCase):
         self.assertNotIn("tests/test_forge_issue.py", timings)
         self.assertIn('"forge-issue" = "dotnet";', table)
         self.assertNotIn("claims.forge_issue", table)
+
+    def test_the_python_owner_actions_is_retired(self):
+        table = (REPO_ROOT / "lib/agent-tools.nix").read_text()
+        justfile = (REPO_ROOT / "justfile").read_text()
+        timings = json.loads((PACKAGE / "delivery/suite_timings.json").read_text())
+        self.assertEqual(sorted(PACKAGE.rglob("owner_actions.py")), [])
+        self.assertFalse((REPO_ROOT / "tests/test_owner_actions.py").exists())
+        self.assertNotIn("tests/test_owner_actions.py", justfile)
+        self.assertNotIn("tests/test_owner_actions.py", timings)
+        self.assertIn('"owner-actions" = "dotnet";', table)
+        self.assertNotIn("claims.owner_actions", table)
 
     def test_the_launcher_floor_names_no_python_forge_issue(self):
         tree = ast.parse((REPO_ROOT / "tests/test_agent_tools_launchers.py").read_text())
