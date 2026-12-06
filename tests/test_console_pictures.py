@@ -1330,6 +1330,18 @@ class PictureAskTest(PictureCase):
         self.assertEqual(self.rows("questions.asked"), [])
         self.assertEqual(self.entries(), [])
 
+    def test_ask_with_a_round_too_large_refuses_the_size_before_reading_a_missing_file(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        missing = self.store.parent / "missing.png"
+        round_ = {"questions": [
+            {**self.Q, "pictures": [{"file": str(missing), "line": "\u00e9" * 140}] * 8}
+            for _ in range(10)]}
+        got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, round_))
+        self.assertEqual((got.returncode, got.stdout, got.stderr), (
+            1, "", "sprint: refused before sending: the round is larger than "
+            f"{service.MAX_ASK_BYTES} bytes\n"))
+
     def test_ask_measures_the_dry_run_it_sends_with_one_id_per_distinct_content(self):
         svc = self.open()
         sid = self.approved(svc)

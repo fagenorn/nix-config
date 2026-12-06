@@ -939,8 +939,9 @@ uploading)` passes them to `_checked_ask`, which skips the ownership check (`PIC
 `PICTURE_UNKNOWN`) for exactly those ids, the ones the command is about to upload; every other picture is
 checked as above. The round's picture rule (#1092), `Refused(LOOK_WITHOUT_PICTURE)`
 for the first question whose ask or context names screenshots, a `.png` file or a screenshots folder
-and carries no picture, is `sprints.checked_round`'s; a dry run passes `files_withheld` and skips it,
-because the round it checks has its `file` members left out and `sprint ask` has already applied the rule to the whole round.
+and carries no picture, and `LOOK_PAIR` for a look card without its before/after pair, are `sprints.checked_round`'s; a dry
+run passes `files_withheld` and skips them only without `uploading` (a body whose round has its `file` members left out,
+which `sprint ask` has already judged whole); with `uploading` the round is whole and both rules apply.
 `answer_question(project_id, sprint_id, round_id, index, choice, text)`, under the lock, raises
 `Refused(NOT_OPEN)` unless the sprint is open and of that project, `ENDED` unless
 `sprints.takes_questions`, `UNKNOWN_QUESTION` unless
@@ -9595,7 +9596,7 @@ class ConsoleService(ActionPermit):
                     raise sprints.Refused(sprints.REPEATS_OPEN.format(
                         n=n, round=open_.round_id, index=open_.index))
         for n, old in replaced.items():
-            if sprints.unchanged(checked["questions"][n - 1], old):
+            if sprints.unchanged(checked["questions"][n - 1], old, checked["blocker"]):
                 raise sprints.Refused(sprints.REPLACES_UNCHANGED.format(
                     n=n, round=old.round_id, index=old.index))
         return sprint, checked
@@ -9605,7 +9606,7 @@ class ConsoleService(ActionPermit):
         """The question count of a round `ask_questions` would take now; nothing is written."""
         with self._ingest:
             return len(self._checked_ask(
-                sprint_id, secret, round_, True, uploading)[1]["questions"])
+                sprint_id, secret, round_, not uploading, uploading)[1]["questions"])
 
     def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int]:
         """Append one `questions.asked` event for an approved sprint; the round's id and size."""

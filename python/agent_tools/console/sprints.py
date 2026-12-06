@@ -419,7 +419,7 @@ question's number and ask; a round read back from the log (`limits=False`) and a
 names the first question whose `replaces` equals an earlier question's (also with `limits=False`).
 `REPLACES_REFUSED` is the service's refusal of a mark that names no open question of the sprint, and
 `REPLACES_UNCHANGED` (#2332) its refusal, after `REPEATS_OPEN`, of a replacing question for which
-`unchanged(asked, old)` holds: the checked question equals the open `Question` it names in its question,
+`unchanged(asked, old, blocker)` holds: the checked question and its round's `blocker` equal the open `Question` it names in its question,
 context, blocks, options, recommended, `needs_words`, `need`, the look's issue, pr, head and approve, and
 its pictures' picture, line and pair in order; every other member is left out of the comparison. `PICTURE_UNKNOWN`
 and `PICTURE_FOREIGN` name the service's refusals of a picture it does not hold or another sprint sent. A brief and
@@ -2005,15 +2005,17 @@ def checked_round(round_: dict, *, limits: bool = True, files_withheld: bool = F
     return {"blocker": blocker, "questions": checked}
 
 
-def unchanged(asked: dict, old: Question) -> bool:
+def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
     """Whether a checked question says what the open question `old` it replaces already says.
 
-    It compares only the members a manager can change on a card: the ask, context, blocks, options,
+    `blocker` is the checked round's flag, which the card shows as "stops all work". It compares only
+    the members a manager can change on a card: the round's `blocker`, the ask, context, blocks, options,
     recommendation, `needs_words` (as a set: the card only asks whether an option is in it), `need`,
     `owner_only`, `consequential`, the `action`, the look's issue, pr, head and approve, and the
     pictures' picture, line and pair in order."""
     look = asked.get("look")
-    return (asked["question"] == old.question and asked.get("context") == old.context
+    return (blocker == old.blocker
+            and asked["question"] == old.question and asked.get("context") == old.context
             and asked["blocks"] == old.blocks and asked["options"] == list(old.options)
             and asked["recommended"] == old.recommended
             and set(asked.get("needs_words", ())) == set(old.needs_words)

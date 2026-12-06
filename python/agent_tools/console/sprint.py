@@ -138,7 +138,8 @@ belongs to the sprint, and the sprint's state, stay the console's to decide: bef
 anything it asks the console to check the round (`"dry_run": true`, which writes nothing), naming
 each held-back `file` by its content hash (the sha256 of its bytes, which is its id) and listing
 those ids in `"uploading"`, so a refusal there, an unchanged `replaces` included, is exit 1 with
-nothing uploaded. The size check measures that dry-run body, the larger of the two.
+nothing uploaded. The size check runs twice: on the round with placeholder ids before any file is read, and
+on the dry-run body as sent, the larger of the two.
 
 On success it prints `sprint: round <id> sent, <n> questions` (`1 question` when n is 1) and exit
 0; a 200 answer without integer `round` and `questions` is `sprint: refused 200: unreadable
@@ -1034,6 +1035,11 @@ def send_part(args: argparse.Namespace, sprint: str, secret: str, what: str, val
         # An id is as long as its placeholder, so the whole request's size is known before an upload.
         if len(json.dumps({"sprint_id": sprint, "secret": secret, what: named}).encode()) > limit:
             raise Refused(f"sprint: refused before sending: the {what} is larger than {limit} bytes")
+        # An id is as long as its placeholder, so the whole request's size is known before a file is read.
+        if len(json.dumps({"sprint_id": sprint, "secret": secret, "round": named}).encode()
+               ) > service.MAX_ASK_BYTES:
+            raise Refused("sprint: refused before sending: the round is larger than "
+                          f"{service.MAX_ASK_BYTES} bytes")
         check_header_secret(secret)
         files = [read_picture(Path(m["file"])) for m in members]
         # The console judges the named pictures and the sprint's state now, so a refusal leaves
@@ -1091,6 +1097,11 @@ def send_round(args: argparse.Namespace, sprint: str) -> str:
             sprints.checked_round(named)
         except sprints.Refused as error:
             raise Refused(f"sprint: refused before sending: {error}") from error
+        # An id is as long as its placeholder, so the whole request's size is known before a file is read.
+        if len(json.dumps({"sprint_id": sprint, "secret": secret, "round": named}).encode()
+               ) > service.MAX_ASK_BYTES:
+            raise Refused("sprint: refused before sending: the round is larger than "
+                          f"{service.MAX_ASK_BYTES} bytes")
         check_header_secret(secret)
         files = [read_picture(Path(m["file"])) for m in members]
         # A picture's id is the sha256 of its bytes, so the console judges the whole round now, an
