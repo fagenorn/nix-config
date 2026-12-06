@@ -38,8 +38,8 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@v4
       - uses: DeterminateSystems/flake-checker-action@v5
 
-  # `Nix Eval` is one of the four contexts `.github/branch-protection.json` requires on `main` once
-  # `just protect-main` is applied (with `Agent Workflow Tests` and `.NET Solution`, below, and `Conformance`).
+  # `Nix Eval` is one of the five contexts `.github/branch-protection.json` requires on `main` once
+  # `just protect-main` is applied (with `Agent Workflow Tests`, `Agent Workflow Tests .NET` and `.NET Solution`, below, and `Conformance`).
   # Renaming it, or a `strategy:` or `uses:`, leaves that context unreportable and blocks every merge;
   # a `needs:`, a `continue-on-error:` or a step `if:` lets it report green without evaluating anything.
   # tests/test_branch_protection.py pins all of that against .github/branch-protection.json; run it after edits.
@@ -110,27 +110,40 @@ jobs:
           HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$exe" commands > "$RUNNER_TEMP/commands.txt"
           grep -qx commands "$RUNNER_TEMP/commands.txt"
       # The recorded claims corpus replays against the executable just built (the package path is already
-      # in the store), in two runs: the claim, usage, help, land and owner-actions verbs, then the owner-action
+      # in the store), in two runs: the claim, usage, help, land, owner-actions and rollback verbs, then the owner-action
       # verbs of forge-claim. A differing case, or a missing forge-claim or owner-actions row, fails the job. Each
-      # count is pinned (185 and 71) so a case removed from the corpus fails it too. The 185 are the 73 claim, usage
+      # count is pinned (188 and 71) so a case removed from the corpus fails it too. The 188 are the 73 claim, usage
       # and help cases, the 29 one-shot land cases, the 5 land/acquire-wait/ cases, the 13 land/forget/ cases, the 5
-      # land/hold/ cases and the 60 owner-actions/ cases. The owner-action prefix ends in a slash,
-      # or it would also name the 60 `owner-actions/` cases, which the first run already replays. The last
-      # of them, rollback/, refreshes on the built executable and then reads the cache with the previous
-      # generation's Python statusline, passed as --previous-owner-actions: the python/ of the last commit that
-      # held it (the commit before the Python owner-actions was deleted), fetched by sha and extracted by git archive.
+      # land/hold/ cases, the 60 owner-actions/ cases and the 3 rollback/ cases. A rollback case writes with the
+      # executable and reads back with the previous generation's Python (`--previous-forge-claim`, on the fake clock
+      # by its launcher): the previous generation must read what this one wrote. That generation is a pinned commit
+      # of `main` (the pull request's base line, the one hosts roll back to), not the tree: the tree's Python
+      # forge-claim is deleted by this change, and a `main` sha survives any rebase of the branch. Its `python/` and
+      # `tests/claims_parity_clock.py` are fetched by sha and extracted by git archive, and the launcher runs with
+      # PYTHONPATH at the archived `python/`. Re-pin it to a newer `main` commit only if `main`'s Python Claims code
+      # or that launcher changes first. The last of the owner-actions/ cases, owner-actions/rollback/, refreshes on
+      # the built executable and then reads the cache with the previous generation's Python statusline, passed as
+      # --previous-owner-actions: the python/ of the last commit that held it (the commit before the Python
+      # owner-actions was deleted), fetched by sha and extracted by git archive into a directory of its own. It is
+      # a second pin because that commit is older than the forge-claim one, whose tree no longer holds the Python
+      # owner-actions. The owner-action prefix ends in a slash,
+      # or it would also name the 60 `owner-actions/` cases, which the first run already replays.
       - name: Replay the claims parity corpus
         run: |
           exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
-          previous=67eeeda7fdc792790ae4893d65f81498da08f096
+          previous=90caf164289fa777eb841608b1d41a7fab337386
           git fetch --no-tags --depth 1 origin "$previous"
           mkdir "$RUNNER_TEMP/previous"
-          git archive --format=tar "$previous" python | tar -x -C "$RUNNER_TEMP/previous"
+          git archive --format=tar "$previous" python tests/claims_parity_clock.py | tar -x -C "$RUNNER_TEMP/previous"
+          previous_owner_actions=67eeeda7fdc792790ae4893d65f81498da08f096
+          git fetch --no-tags --depth 1 origin "$previous_owner_actions"
+          mkdir "$RUNNER_TEMP/previous-owner-actions"
+          git archive --format=tar "$previous_owner_actions" python | tar -x -C "$RUNNER_TEMP/previous-owner-actions"
           code=0
-          python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/ --forge-claim "$exe forge-claim" --owner-actions "$exe owner-actions" --previous-owner-actions "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python $(command -v python3) -m agent_tools.claims.owner_actions" > "$RUNNER_TEMP/parity.txt" || code=$?
+          python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/,rollback/ --forge-claim "$exe forge-claim" --owner-actions "$exe owner-actions" --previous-forge-claim "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python $(command -v python3) $RUNNER_TEMP/previous/tests/claims_parity_clock.py" --previous-owner-actions "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous-owner-actions/python $(command -v python3) -m agent_tools.claims.owner_actions" > "$RUNNER_TEMP/parity.txt" || code=$?
           cat "$RUNNER_TEMP/parity.txt"
           test "$code" = 0
-          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 185 cases, 0 differ"
+          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 188 cases, 0 differ"
           code=0
           python3 tests/claims_parity.py --only owner-action/ --forge-claim "$exe forge-claim" > "$RUNNER_TEMP/parity-owner-action.txt" || code=$?
           cat "$RUNNER_TEMP/parity-owner-action.txt"
@@ -156,19 +169,26 @@ jobs:
           test "$code" = 1
           grep -qx 'dotnet-format-lint: dotnet format would change files' "$RUNNER_TEMP/format.err"
 
-  # Not a required context. The one check that runs the suite's .NET-driven members, `tests/test_*_on_dotnet.py`,
-  # against the built `agent-tools` executable. It restores the `.NET Solution` job's Nix store (same key and
-  # prefix) and never saves it, builds or reuses agent-tools-dotnet, and puts the executable in AGENT_TOOLS_DOTNET.
-  # The shards restore nothing and set nothing: they pass the exception that leaves these members to this job.
-  agent-workflow-tests-dotnet:
-    name: Agent Workflow Tests .NET
+  # The suite's .NET-driven members, `tests/test_*_on_dotnet.py`, run here as shards, against the built `agent-tools`
+  # executable; the eight plain shards below exclude them and set no executable. Each shard restores the `.NET Solution`
+  # job's Nix store (same key and prefix) and never saves it, builds or reuses agent-tools-dotnet, puts the executable in
+  # AGENT_TOOLS_DOTNET and runs the members SUITE_RUNNER_SHARD assigns it from the committed timings. The matrix list is
+  # the one place this shard count is declared, and the join reads it from here. Seven shards hold the members' recorded
+  # 3070 s of member time to about 470 s each, so with the store restore and the build the job stays under the 690 s
+  # that the plain shards' slowest takes on main; a growth of the members' times revisits the count and the timeout.
+  agent-workflow-tests-dotnet-shard:
+    name: Agent Workflow Tests .NET Shard ${{ matrix.shard }}
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        # Full history, as in the shards: suite modules build fixtures from pinned ancestor commits.
+        # Full history, as in the plain shards: suite modules build fixtures from pinned ancestor commits.
         with:
           fetch-depth: 0
       - name: Install Nix
@@ -190,20 +210,44 @@ jobs:
           printf '%s\n' "$commands"
           printf '%s\n' "$commands" | grep -qx forge-issue
       - name: Run the .NET-driven agent workflow tests
-        # The runner writes each member's time for the next step to upload, as the shards do (ADR-delivery-015).
+        # The runner writes this shard's suite time and every member's time for the next step to upload (ADR-delivery-015).
         env:
           SUITE_RUNNER_JOBS: "4"
           SUITE_RUNNER_REPORT: suite-timing/suite-timing.json
+          SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests-on-dotnet
-      # Its own artifact: the required check's join reads only the shards' (`suite-timing-shard-*`) and must not wait for this
-      # job. With no `tests/test_*_on_dotnet.py` member the recipe runs nothing and writes no report.
-      - name: Upload .NET timing
+      # The one step if: a suite job may carry (ADR-delivery-015 D8). The artifact's prefix is the .NET shards' own, so the
+      # plain join (`suite-timing-shard-*`) never reads it and this job's join reads no plain shard's.
+      - name: Upload shard timing
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: suite-timing-dotnet-attempt-${{ github.run_attempt }}-${{ job.status }}
+          name: suite-timing-dotnet-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-${{ job.status }}
           path: suite-timing/suite-timing.json
-          if-no-files-found: ignore
+          if-no-files-found: error
+
+  # The required context `Agent Workflow Tests .NET`; everything the Nix Eval comment says applies here. It runs whatever
+  # its shards concluded, because a job skipped after a failed need reports success to branch protection, and it fails
+  # naming each shard that failed or wrote no report. Its joined report is for the log only: the timing comparison reads
+  # the plain shards' report.
+  agent-workflow-tests-dotnet:
+    name: Agent Workflow Tests .NET
+    needs: agent-workflow-tests-dotnet-shard
+    if: ${{ always() && github.event_name != 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Download shard timings
+        uses: actions/download-artifact@v4
+        with:
+          pattern: suite-timing-dotnet-shard-*
+          path: suite-timing/dotnet-shards
+      - name: Join the shards
+        env:
+          SHARDS_RESULT: ${{ needs.agent-workflow-tests-dotnet-shard.result }}
+        run: PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join --workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-dotnet-shard --shards-dir suite-timing/dotnet-shards --artifact-prefix suite-timing-dotnet-shard- --out suite-timing/dotnet-joined.json --needs-result "$SHARDS_RESULT"
 
   # The suite's shards: each runs the members SUITE_RUNNER_SHARD assigns it from the committed timings.
   # The matrix list is the one place the shard count is declared, and the join reads it from here.

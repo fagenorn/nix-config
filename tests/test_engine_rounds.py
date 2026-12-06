@@ -1,7 +1,7 @@
 """Contract tests for the round stops of `engine deliver`: a stop declaring `round` is continued by the
 engine itself, and the rounds it has recorded reach the steps that declare the ledger input `rounds`.
 
-Every set is a toy procedure over the stand-in project commands of tests/test_engine_deliver.py.
+Every set is a toy procedure over the stand-in project commands of tests/test_engine_deliver_on_dotnet.py.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from agent_tools.delivery import (engine_graders, engine_housekeeping, engine_le
 from agent_tools.system import forge_api
 from tests.engine_procedure_copies import PROCEDURES
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_engine_deliver import EngineProject, run_continued, step
+from tests.test_engine_deliver_on_dotnet import EngineProject, run_continued, step
 
 TIER = "integration"  # every case runs `engine deliver` against the stand-in command
 

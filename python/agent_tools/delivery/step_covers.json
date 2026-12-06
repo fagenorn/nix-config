@@ -9,7 +9,7 @@
       "members": [
         "tests/test_engine_land_*.py",
         "tests/test_engine_stubbed_landing*.py",
-        "tests/test_engine_look_land.py",
+        "tests/test_engine_look_land_on_dotnet.py",
         "tests/test_engine_look_shape.py"
       ]
     },
@@ -60,7 +60,7 @@
       "members": [
         "tests/test_engine_outline*.py",
         "tests/test_engine_stubbed_planned*.py",
-        "tests/test_engine_plan_facts.py"
+        "tests/test_engine_plan_facts_on_dotnet.py"
       ]
     },
     "close-out": {
@@ -72,7 +72,7 @@
       ],
       "members": [
         "tests/test_engine_stubbed_close_out*.py",
-        "tests/test_engine_close_out_main_red.py"
+        "tests/test_engine_close_out_main_red_on_dotnet.py"
       ]
     },
     "setup": {
@@ -82,9 +82,9 @@
       ],
       "members": [
         "tests/test_engine_check.py",
-        "tests/test_engine_cut_continue.py",
+        "tests/test_engine_cut_continue_on_dotnet.py",
         "tests/test_engine_direct_procedures.py",
-        "tests/test_engine_stubbed_run.py"
+        "tests/test_engine_stubbed_run_on_dotnet.py"
       ]
     },
     "prove": {
@@ -98,9 +98,9 @@
         "python/agent_tools/delivery/fail_proof.py"
       ],
       "members": [
-        "tests/test_engine_fail_proof.py",
-        "tests/test_engine_fail_proof_stop.py",
-        "tests/test_engine_prove_error_answer.py"
+        "tests/test_engine_fail_proof_on_dotnet.py",
+        "tests/test_engine_fail_proof_stop_on_dotnet.py",
+        "tests/test_engine_prove_error_answer_on_dotnet.py"
       ]
     },
     "caps": {

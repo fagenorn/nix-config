@@ -4,7 +4,7 @@ using static AgentTools.Claims.Tests.ForgeLandWorld;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>forge-claim <c>land acquire --lease</c> (D13): the lease ref the holding answers write at the lock. Ports
-/// the lease write of test_an_acquired_lease_is_written_moved_and_released of tests/test_forge_land_lease.py.</summary>
+/// the lease write of test_an_acquired_lease_is_written_moved_and_released of the removed Python test_forge_land_lease.</summary>
 public sealed class ForgeLandLeaseWriteTests
 {
     private const string Leases = "refs/agent-locks/land-lease/main/";

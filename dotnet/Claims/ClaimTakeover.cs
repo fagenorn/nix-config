@@ -2,7 +2,7 @@ using global::System.Text.RegularExpressions;
 
 namespace AgentTools.Claims;
 
-/// <summary>The pure rules of <c>agent_tools.claims.claim_takeover</c> over an <see cref="IClaimHost"/>: who the caller is,
+/// <summary>The pure rules of the removed Python <c>claim_takeover</c> over an <see cref="IClaimHost"/>: who the caller is,
 /// whether a claim is one the caller may take over now (<see cref="Qualifies"/>) or was parked for it
 /// (<see cref="HandoverEligible"/>), and whether a holder is a batch.</summary>
 public static partial class ClaimTakeover

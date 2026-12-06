@@ -165,9 +165,9 @@ class ShipReleaseContractsTest(unittest.TestCase):
         after the release PR is opened, keeps the lock across the confirmation stop and
         releases it on every other stop but `release_busy`, a timed-out or killed acquire
         included; under the lock the one CI wait watches every required check of the release
-        pull request for up to 30 minutes, and the re-preview stays the judge; Phase 4 acquires again on a lock refusal. Both forms
-        parse against the live `forge-claim` parser."""
-        from agent_tools.claims import forge_claim
+        pull request for up to 30 minutes, and the re-preview stays the judge; Phase 4 acquires again on a lock refusal. Each
+        `forge-claim land` form is one the recorded corpus holds a case for, answered by the .NET tool as a call, not a
+        usage error; a form with no such case fails."""
         phase3 = self.skill.split("## Phase 3", 1)[1].split("\n## ", 1)[0]
         acquire = ("`forge-claim land acquire --repo <slug> --branch <integration> --sha <commit> "
                    "--release --wait --follow-head`")
@@ -211,19 +211,27 @@ class ShipReleaseContractsTest(unittest.TestCase):
         self.assertIn("A shell variable does not survive between calls; never expand one.",
                       self.skill.split("## Phase 0", 1)[1].split("\n## ", 1)[0])
         self.assertIn("the run's `sync` and `lock`", self.skill.split("## Phase 5", 1)[1])
+        recorded = json.loads((REPO_ROOT / "tests/fixtures/claims-parity/forge-claim.json")
+                              .read_text(encoding="utf-8"))["cases"]
+
+        def answered(argv):
+            """The recorded cases of this call form, which the tool answered as a call and not as a usage error."""
+            words = argv[:next((i for i, word in enumerate(argv) if word.startswith("-")), len(argv))]
+            form = " ".join([*words, *sorted({word for word in argv if word.startswith("-")})])
+            return [case["name"] for case in recorded if case["form"] == form
+                    and json.loads(case["result"]["stdout"]).get("error") != "usage"]
+
         for form in (acquire, release):
             argv = [("octo/widgets" if part == "<slug>" else "dev" if part == "<integration>"
                      else "a" * 40 if part == "<commit>" else part)
                     for part in shlex.split(form.strip("`"))[1:]]
-            args = forge_claim.build_parser().parse_args(argv)
-            self.assertEqual((args.command, args.branch), ("land", "dev"))
-        self.assertTrue(forge_claim.build_parser().parse_args(
-            ["land", "acquire", "--repo", "o/r", "--branch", "dev", "--sha", "a" * 40,
-             "--release", "--wait"]).release)
-        follow = [forge_claim.build_parser().parse_args(
-            ["land", "acquire", "--repo", "o/r", "--branch", "dev", "--sha", "a" * 40, "--release",
-             "--wait", *flag]).follow_head for flag in ((), ("--follow-head",))]
-        self.assertEqual(follow, [False, True])
+            self.assertEqual(argv[:2], ["land", argv[1]])
+            self.assertTrue(answered(argv), f"no recorded case answers {form}")
+        base = ["land", "acquire", "--repo", "o/r", "--branch", "dev", "--sha", "a" * 40, "--release", "--wait"]
+        self.assertTrue(answered(base), "no recorded case answers the resume form")
+        self.assertTrue(answered([*base, "--follow-head"]), "no recorded case answers the follow-head form")
+        self.assertEqual(answered(["land", "acquire", "--repo", "o/r", "--branch", "dev", "--sha", "a" * 40,
+                                   "--release", "--wait", "--never-recorded"]), [])  # an unrecorded flag finds none
 
     def test_release_examples_parse_and_cover_every_subcommand(self):
         from agent_tools.release import release

@@ -6,7 +6,7 @@ reports whether every sprint of the queue reads moving, none "quiet" or with the
 
 The queue counts only confirmed open pull requests, every one of them among those `read_pulls`
 returned: the holders (read with `holding` true), united with the live waiters, the pull requests of
-the waiter registrations (`refs/agent-locks/land-wait/<branch>/<since>-<pr>-<beat>`, forge_land_lock
+the waiter registrations (`refs/agent-locks/land-wait/<branch>/<since>-<pr>-<beat>`, ADR-claims-012
 D12) that are live (`-QUEUE_SKEW <= forge_now() - beat <= QUEUE_LIVE`, the limits of `land_lock_adapter`) and whose `<pr>` is one of the
 read open pull requests. A registration whose pull request is not among them (closed, merged, or not
 read) is unresolved and counts nothing (D12 skips a closed one too). A live waiter is long when it has

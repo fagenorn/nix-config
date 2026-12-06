@@ -3,7 +3,7 @@ using Xunit;
 
 namespace AgentTools.Console.Tests;
 
-/// <summary>The registry readings of <c>tests/test_claim_takeover_readings.py</c>'s <c>UnreadableRegistryTest</c>, over fake
+/// <summary>The registry readings of <c>UnreadableRegistryTest</c> of the removed Python test_claim_takeover_readings, over fake
 /// <c>/proc</c> and registry trees with permission denials injected (so a privileged run reads as an unprivileged one): a read that fails reads unreadable, never gone.</summary>
 public sealed class RegistryReadingsTests : IDisposable
 {

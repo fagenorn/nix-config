@@ -3,7 +3,7 @@ using Xunit;
 
 namespace AgentTools.Console.Tests;
 
-/// <summary>The registry readings of <c>ReadingTest</c> of tests/test_forge_claims_takeover.py, against the real
+/// <summary>The registry readings of <c>ReadingTest</c> of the removed Python test_forge_claims_takeover, against the real
 /// <see cref="SessionRegistry"/> over a temporary home, <c>/proc</c> and machine-id tree. Its ports, one per Python test:
 /// <c>test_a_session_missing_from_a_fully_read_registry_reads_gone</c>, <c>test_a_recorded_session_whose_process_is_absent_reads_gone</c>,
 /// <c>test_a_running_session_reads_running</c>, <c>test_a_well_formed_start_time_mismatch_reads_gone</c>,

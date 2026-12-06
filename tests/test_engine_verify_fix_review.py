@@ -9,7 +9,7 @@ finding is `review-spent` and a new one is briefed to the second fix as the comm
 judges the steps (`JUDGED`) from those transitions: a step it names is walked here and run at step level elsewhere
 (`verified-tree` in `tests/test_verified_tree.py` and `tests/test_verified_tree_narrowed.py`, `verify-rounds` in
 `tests/test_verify_rounds.py`, the graders in `tests/test_engine_graders.py`); the whole stubbed delivery of
-`tests/test_engine_verify_retest.py` keeps the one walk of the route through the real shell."""
+`tests/test_engine_verify_retest_on_dotnet.py` keeps the one walk of the route through the real shell."""
 
 from __future__ import annotations
 

@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>The forge world of the land tests, as <c>Base</c> of tests/test_forge_land_lock.py over <c>ForgeWorld</c>: the ref
+/// <summary>The forge world of the land tests, as <c>Base</c> of the removed Python test_forge_land_lock over <c>ForgeWorld</c>: the ref
 /// store of <see cref="ForgeRefsWorld"/> with the pull-request listings, the closing issues and the claim comments of a
 /// land lock scripted. <see cref="Pulls"/> registers what the forge answers for a sha the way GitHub gives it: the commit
 /// lookup lists only open pull requests (a commit outside the default branch), the closed listing has the closed ones, and

@@ -23,7 +23,7 @@ from tests.engine_stubbed_world import DEFAULT_BODY
 from tests.guard_policy_world import GuardPolicyWorld, install_platform_manifest_in_environ
 from tests.outline_runs import RunTree
 from tests.test_engine_check import load
-from tests.test_engine_default_entry import read_issue
+from tests.test_engine_default_entry_on_dotnet import read_issue
 from tests.test_engine_outline_route_steps import INPUTS
 
 TIER = "integration"  # the stack-sync step runs in process over a real git project with a local bare origin

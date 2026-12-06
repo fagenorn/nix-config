@@ -7,7 +7,7 @@ namespace AgentTools.Claims.Tests;
 
 /// <summary>forge-claim <c>land acquire --release --wait</c> (ADR-claims-009, D5, D6, issue 901): a release pull request waits for
 /// the lock of its head branch, follows its own head with <c>--follow-head</c> and releases its own lock when its head moved. Ports
-/// the ReleaseWaitTest cases and the wait cases of SyncHolderTest of tests/test_forge_land_lock.py, on a <see cref="FakeLandClock"/>.
+/// the ReleaseWaitTest cases and the wait cases of SyncHolderTest of the removed Python test_forge_land_lock, on a <see cref="FakeLandClock"/>.
 /// Release pull request 20 is at A; lander 12 holds the lock at B.</summary>
 public sealed class ForgeLandReleaseWaitTests
 {

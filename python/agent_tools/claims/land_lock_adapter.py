@@ -14,7 +14,7 @@ import json
 import subprocess
 
 NAME = "forge-claim"
-ROW = "claims.forge_claim"
+ROW = "dotnet"
 LOCK_PREFIX = "refs/agent-locks/land/"
 BEAT_PREFIX = "refs/agent-locks/land-beat/"
 WAIT_PREFIX = "refs/agent-locks/land-wait/"
@@ -26,7 +26,10 @@ QUEUE_LIVE = 390  # a registration not refreshed for this long is dead
 QUEUE_SKEW = 60  # a registration whose beat is this far ahead of the forge's clock is dead
 
 
-def land(argv):
-    """Run the land lock child once and return the one JSON line it printed."""
-    out = subprocess.run(argv, capture_output=True, text=True, check=False)
+def land(argv, timeout=None):
+    """Run the land lock child once and return the one JSON line it printed.
+
+    `timeout` (seconds) bounds a caller that must not hang on the child; `subprocess.TimeoutExpired` is the caller's to catch.
+    """
+    out = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=timeout)
     return json.loads(out.stdout)

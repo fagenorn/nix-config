@@ -7,8 +7,8 @@ using static AgentTools.Claims.Tests.ForgeLandWorld;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>The classification of a lock against its pull requests: <c>classify</c>, <c>_kind</c> and <c>_on_branch</c> of
-/// agent_tools.claims.forge_land_lock, as the HeadClassificationTest and ReleaseHolderTest tests of
-/// tests/test_forge_land_lock.py pin them (the rows of the tables are theirs). A lander's <c>acquire</c> is a later slice:
+/// the removed Python forge_land_lock, as the HeadClassificationTest and ReleaseHolderTest tests of
+/// the removed Python test_forge_land_lock pin them (the rows of the tables are theirs). A lander's <c>acquire</c> is a later slice:
 /// the answers here are read through <c>status</c>, which classifies with no pull request of its own.</summary>
 public sealed class ForgeLandClassifyTests
 {

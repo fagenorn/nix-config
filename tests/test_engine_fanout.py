@@ -31,7 +31,7 @@ from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.outline_runs import AT, RunTree
 from tests.test_engine_check import SHIPPED_OK, broken_copy, editing, run_check
 from tests.test_engine_check import step as check_step
-from tests.test_engine_deliver import EngineProject, step
+from tests.test_engine_deliver_on_dotnet import EngineProject, step
 from tests.test_engine_session import (
     DRAFT_REPLY, RESULT_NORMAL, canned_result, copy_roles, install_stub, standards_suffix,
 )

@@ -8,7 +8,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>CliTest and NoHostClockTest of tests/test_forge_claim.py: the command as a whole, one JSON line and its exit
+/// <summary>CliTest and NoHostClockTest of the removed Python test_forge_claim: the command as a whole, one JSON line and its exit
 /// code. The Python runs the module as a child process; here the command runs in-process over the same worlds.</summary>
 public sealed class ForgeClaimCliTests
 {
@@ -86,7 +86,7 @@ public sealed class ForgeClaimCliTests
     [Fact]
     public void TheCommandReadsNoHostClock()
     {
-        // The Python scans forge_claim.py for the host clock's spellings; the .NET has no clock seam to patch, so the same scan
+        // The Python scanned forge_claim.py (removed) for the host clock's spellings; the .NET has no clock seam to patch, so the same scan
         // runs over the sources of the verbs and the command.
         var claims = Path.Combine(Path.GetDirectoryName(SourceFile())!, "..", "Claims");
         var sources = Directory.GetFiles(claims, "ForgeClaim*.cs");
