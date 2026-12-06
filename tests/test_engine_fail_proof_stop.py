@@ -12,7 +12,9 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+from pathlib import Path
 
+from agent_tools.delivery import engine_ledger, engine_shell
 from agent_tools.delivery.engine_core import RunCommand, StartSession, Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
@@ -96,6 +98,38 @@ class FailProofStopTests(Landing):
         prompt = (direct / "sessions" / "lite-review.1.prompt.md").read_text(encoding="utf-8")
         self.assertIn(json.dumps(BEHAVIOUR), prompt)
 
+
+    def test_three_entries_at_the_same_stop_naming_nothing_new_end_with_one_card_and_no_fourth_entry(self):
+        blocked = {"reply": {**DOCUMENTS["reply"], "status": "blocked", "documents": []}, "same_head": {}}
+        again = {"reply": BUILT["reply"], "same_head": {}}
+        run = self.stubbed(tests="declared", replies={
+            "implement": BUILT, "implement#2": again, "implement#3": again, "implement#4": again,
+            "prove-answer": blocked, "prove-answer#2": blocked, "prove-answer#3": blocked})
+        self.finish(run, "test-passes", "owner-decision")
+        answer = Path(run.tmp) / "answer.txt"
+        answer.write_text("keep going\n", encoding="utf-8")
+
+        lines = [self.stopped(run, run.deliver(answer=answer), "prove-unresolved", "owner-decision") for _ in range(3)]
+
+        root = run.runs()[0]
+        calls = lambda: [e for e in run.events(root) if e["event"] == "call" and e["step"] == "direct-lane"]
+        held, events = (root / engine_ledger.HOLDER_FILE).read_bytes(), (root / "events.jsonl").read_bytes()
+        self.assertEqual([line.get("repeated") for line in lines], [None, None, 3])
+        self.assertIn("third build entry in a row to reach the stop prove-unresolved", lines[2]["detail"])
+        self.assertIn("raise one card for the owner", lines[2]["detail"])
+        stops = [e for e in run.events(root) if e["event"] == "stop_reached"]
+        self.assertEqual([e.get("repeated") for e in stops], [None, None, None, 3])
+        self.assertEqual(len(calls()), 4)
+        self.assertEqual([e for child in run.children(root) for e in run.events(child)
+                          if e["event"] == "stop_reached" and "repeated" in e], [])
+
+        refused = run.deliver()
+
+        self.assertEqual(refused.returncode, engine_shell.EXIT_REFUSED, refused.stdout + refused.stderr)
+        self.assertIn("three build entries in a row", refused.stdout + refused.stderr)
+        self.assertEqual((root / engine_ledger.HOLDER_FILE).read_bytes(), held)
+        self.assertEqual((root / "events.jsonl").read_bytes(), events)
+        self.assertEqual(len(calls()), 4)
 
     def test_a_run_whose_only_passing_tests_are_untouched_goes_on_to_the_review_with_warnings(self):
         run = self.stubbed(tests="untouched", extra_files={GUARDS: GUARDS_BASE}, replies={"implement": HELPED})

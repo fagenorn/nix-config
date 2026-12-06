@@ -510,6 +510,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             if open_runs:
                 engine_migrate.finish(open_runs[0])  # a swap cut by a kill: `procedure/` may be absent or old
             replaced, edited = engine_runs.replacement(open_runs, reading, identity)
+            engine_rounds.refuse_repeated(open_runs, replaced, answer)  # before any write: the run's files keep their bytes
             if answer is not None and not (open_runs and replaced is None):
                 engine_rounds.refuse_answer(open_runs, replaced)
             if open_runs and replaced is None:
@@ -862,10 +863,13 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
             step = walk.transitions[-1].step
             named = engine_rounds.stop_names(run_dir, ledger, walk.transitions[-1])
             look = engine_rounds.stop_look(run_dir, ledger, walk.transitions[-1])
+            repeated = (run.get(engine_ledger.PARENT_MEMBER) is None and steps.get(step, {}).get("kind") == "call"
+                        and engine_rounds.repeated_stop(ledger, action.name, action.need, named))
             return _stop(run_dir, step, action.name, action.need,
                          f"The {name} procedure stopped at step {step} with "
                          f"{action.name}, which needs {action.need}."
-                         + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look)
+                         + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look,
+                         repeated)
         _refuse_when_ending(run_dir, action.step)
         if (now := installed_fingerprint()) != scope.installed:
             return _engine_updated(run_dir, action.step, scope, now)
@@ -982,33 +986,39 @@ def _dropped_sentence(run_dir: Path, stop_name: str) -> str:
 
 def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
                 requested: bool, named: list[dict] | None = None,
-                look: dict | None = None) -> tuple[int, dict]:
+                look: dict | None = None, repeated: bool = False) -> tuple[int, dict]:
     """Record the stop, the caller holding the publication lock; `requested` says a request ended it.
 
     A request pending for this run is honored in place of `name`, so a request accepted late is
-    never left behind; the file goes once the stop is recorded."""
+    never left behind; the file goes once the stop is recorded. `repeated` marks a repeated stop
+    (`engine_rounds.repeated_stop`), which a request never is."""
     if requested:
         name, need = engine_stop.STOPPED_BY_REQUEST, engine_stop.STOP_NEED
         detail = (f"The {ENTRY} procedure stopped at step {step} on request, "
                   "which needs a retry.")
+    repeated = repeated and not requested
     detail += engine_rounds.unread_sentence(None if name == procedure_terms.ENGINE_UPDATED else engine_rounds.record_unread(run_dir))
+    if repeated:
+        detail += engine_rounds.repeated_sentence(name)
     engine_ledger.append_event(run_dir, {"event": "stop_reached", "at": _now(), "step": step,
                                          "stop": name, "need": need,
                                          **({"named": named} if named and not requested else {}),
-                                         **({"look": look} if look is not None and not requested else {})})
+                                         **({"look": look} if look is not None and not requested else {}),
+                                         **({"repeated": engine_ledger.REPEAT_ENTRIES} if repeated else {})})
     if requested:
         engine_stop.clear(run_dir)
     return EXIT_STOP, {"detail": detail, "end": name, "need": need, "run": run_dir.name,
-                       **({"look": look} if look is not None and not requested else {})}
+                       **({"look": look} if look is not None and not requested else {}),
+                       **({"repeated": engine_ledger.REPEAT_ENTRIES} if repeated else {})}
 
 
 def _stop(run_dir: Path, step: str, name: str, need: str, detail: str,
           stop: Callable[[], bool], named: list[dict] | None = None,
-          look: dict | None = None) -> tuple[int, dict]:
+          look: dict | None = None, repeated: bool = False) -> tuple[int, dict]:
     """The stop that ends the run; recording and the request's removal are one step under the
     publication lock, so no request is published between and a pending one wins."""
     with engine_stop.publication(run_dir):
-        return _record_stop(run_dir, step, name, need, detail, stop(), named, look)
+        return _record_stop(run_dir, step, name, need, detail, stop(), named, look, repeated)
 
 
 def _stopped(run_dir: Path, step: str) -> tuple[int, dict]:

@@ -64,7 +64,15 @@ round repeats), so the `verify` stop names a repeated failure once, in its `stop
 
 Look (issue 2169). A stop reached from a command step whose stored result holds `look`, or through a `call` step
 whose last child stop carries one, records it as `stop_reached.look` (`stop_look`); a stop with none records no
-member, and a request-made stop never carries one."""
+member, and a request-made stop never carries one.
+
+Repeated stop (ADR-delivery-041). The root run's `stop_reached` for a build entry (a stop of a `call` step) is marked
+`repeated` (`repeated_stop`, over the root ledger before the stop is appended) when its need is `owner-decision`, the
+two `stop_reached` events before it, leaving out `engine-updated` ones, are at the same stop, and every finding it
+names is among the findings those two name (it names nothing new; no finding at all names nothing new). A repeated
+stop keeps its procedure stop name and need, carries `repeated` (`engine_ledger.REPEAT_ENTRIES`) in its event and
+result line and ends its detail with `repeated_sentence`. `refuse_repeated` then refuses a continue of the run
+without `--answer`, before anything is written: the owner's answer is the way out of the card."""
 
 from __future__ import annotations
 
@@ -276,6 +284,37 @@ def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
     if last is None or last["event"] != "stop_reached" or last.get("need") != "owner-decision":
         raise engine_runs.Refused(f"--answer needs a run stopped at a stop that needs your decision, and "
                                   f"{run_dir.name} is not")
+
+
+def repeated_stop(ledger: Sequence[Mapping], stop: str, need: str, named: Sequence[Mapping]) -> bool:
+    """Whether the stop `stop` about to be recorded on the root run whose ledger is `ledger` is a repeated one (see
+    the module docstring): `need` is `owner-decision`, the last two `stop_reached` events that are not `engine-updated`
+    are at `stop`, and every finding of `named` occurs in the `named` of those two."""
+    if need != "owner-decision":
+        return False
+    stops = [e for e in ledger if e["event"] == "stop_reached" and e["stop"] != ENGINE_UPDATED][-2:]
+    if len(stops) < 2 or any(e["stop"] != stop for e in stops):
+        return False
+    known = {one["finding"] for e in stops for one in e.get("named", [])}
+    return all(one["finding"] in known for one in named)
+
+
+def repeated_sentence(stop: str) -> str:
+    """The sentence a repeated stop's detail ends with."""
+    return (f" This is the third build entry in a row to reach the stop {stop} naming nothing new: raise one card "
+            "for the owner; the run continues only with the owner's answer (--answer).")
+
+
+def refuse_repeated(open_runs: Sequence[Path], replaced: Path | None, answer: str | None) -> None:
+    """Raise `Refused` when a continue without `answer` would continue the open run that this call does not replace
+    and whose last decisive event is a repeated `stop_reached`. With an answer it never raises."""
+    if answer is not None or replaced is not None or not open_runs:
+        return
+    run_dir = open_runs[0]
+    last = engine_ledger.last_decisive(engine_ledger.replay(run_dir / "events.jsonl"))
+    if last is not None and last["event"] == "stop_reached" and "repeated" in last:
+        raise engine_runs.Refused(f"{run_dir.name} stopped at {last['stop']} three build entries in a row naming "
+                                  "nothing new: continue it only with the owner's answer (--answer)")
 
 
 def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
