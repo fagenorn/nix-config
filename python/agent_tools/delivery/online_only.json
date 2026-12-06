@@ -27,6 +27,7 @@
   "tests/test_engine_stubbed_world.py",
   "tests/test_engine_fail_proof_stop_on_dotnet.py",
   "tests/test_engine_prove_error_answer_on_dotnet.py",
+  "tests/test_engine_prove_resolve_on_dotnet.py",
   "tests/test_engine_fanout.py",
   "tests/test_engine_look_on_dotnet.py",
   "tests/test_engine_outline_refusal_on_dotnet.py",
