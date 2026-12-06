@@ -59,9 +59,9 @@ public sealed partial class ForgeLand
         && processes is not null
         && (owner < int.MinValue || owner > int.MaxValue || !await processes.OwnerAliveAsync((int)owner, request.OwnerStart, cancellationToken));
 
-    /// <summary>D13: keeps the lease of the lock at <c>--sha</c> beating for <c>--seconds</c> (the Python's <c>_hold</c>). Before each
-    /// read an owner that is gone ends the hold as <c>abandoned</c>, so a dead lander's lease lapses; a lock not at <c>--sha</c> is
-    /// <c>not_held</c> (exit 3), which stops the beater; no trusted lease at the sha is <c>unleased</c> and nothing is written.</summary>
+    /// <summary>D13: keeps the lease of the lock at <c>--sha</c> beating for <c>--seconds</c> (the Python's <c>_hold</c>). A gone
+    /// owner ends it <c>abandoned</c>, a lock not at <c>--sha</c> is <c>not_held</c> (exit 3) and no trusted lease is <c>unleased</c>.
+    /// A beat's lease is taken back, and <c>not_held</c> answered, when a release overtook its write; one that cannot be is <c>gh_failed</c>.</summary>
     private async Task<LandOutcome> HoldAsync(LandRequest request, CancellationToken cancellationToken)
     {
         var cached = new List<string>();
@@ -96,10 +96,39 @@ public sealed partial class ForgeLand
                 return new(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "unleased", LockSha: lockSha), ForgeClaimExit.Ok);
             }
 
-            var (since, beat) = await WriteLeaseAsync(
-                request.Repo, request.Branch, Node, prior.Pr, request.Sha, prior.Since, [.. mine.Where(lease => lease.Pr == prior.Pr)], now, null, cancellationToken);
-            var left = (double)request.Seconds - (clock.Now - start);
-            if (left <= 0)
+            BigInteger since = default, beat = default;
+            ForgeError? refused = null;
+            var name = string.Create(CultureInfo.InvariantCulture, $"{LeasePrefixOf(request.Branch)}{prior.Since}-{prior.Pr}-{now}");
+            var attempted = new Waiter(prior.Since, prior.Pr, now, name, request.Sha);
+            try
+            {
+                (since, beat) = await WriteLeaseAsync(
+                    request.Repo, request.Branch, Node, prior.Pr, request.Sha, prior.Since, [.. mine.Where(lease => lease.Pr == prior.Pr)], now, null, cancellationToken);
+            }
+            catch (ForgeError error)
+            {
+                refused = error;
+            }
+
+            lockSha = await ReadLockAfterWriteAsync(request, cancellationToken);
+            if (lockSha != request.Sha) // a release took the lock after the read above, so the lease this beat wrote is deleted again
+            {
+                var left = await DropLeasesAsync(request.Repo, Node, [attempted], cancellationToken);
+                if (left.Count > 0)
+                {
+                    left = await DropLeasesAsync(request.Repo, Node, left, cancellationToken);
+                }
+
+                return left.Count > 0 ? throw new ForgeError("gh_failed", $"{left[0].Ref} was not deleted") : await NotHeldAsync(request, lockSha, cancellationToken);
+            }
+
+            if (refused is not null)
+            {
+                throw refused;
+            }
+
+            var remaining = (double)request.Seconds - (clock.Now - start);
+            if (remaining <= 0)
             {
                 var heldS = new BigInteger((await forge.ServerNowAsync(cancellationToken)).ToUnixTimeSeconds()) - since;
                 return new(
@@ -119,7 +148,23 @@ public sealed partial class ForgeLand
                     ForgeClaimExit.Ok);
             }
 
-            await clock.SleepAsync(TimeSpan.FromSeconds(Math.Min(LeaseBeat, left)), cancellationToken);
+            await clock.SleepAsync(TimeSpan.FromSeconds(Math.Min(LeaseBeat, remaining)), cancellationToken);
+        }
+    }
+
+    /// <summary>The lock's sha after a beat's lease write, read up to three times: a read that fails once must not leave the lease
+    /// of a beat a release overtook, so only the third failure is thrown.</summary>
+    private async Task<string?> ReadLockAfterWriteAsync(LandRequest request, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await ForgeMarkers.ReadRefAsync(forge, request.Repo, LockRef(request.Branch), cancellationToken);
+            }
+            catch (ForgeError) when (attempt < 3)
+            {
+            }
         }
     }
 }

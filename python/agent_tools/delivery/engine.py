@@ -21,7 +21,8 @@ graders or a prompt file exceeds; a breach is reported, never refused, and the c
 prints one line of compact sorted-key JSON, the state one fold of the run's `events.jsonl` derives, with the lock holder
 and whether it lives. It writes nothing and creates no directory:
 
-- exit 0: the folded state (`engine_ledger.RunState.as_json()`) and `strays`, a list of `{pid, cwd}` (`engine_strays`):
+- exit 0: the folded state (`engine_ledger.RunState.as_json()` as `read_state` reads it: no end and no held lock is
+  `no-record`) and `strays`, a list of `{pid, cwd}` (`engine_strays`):
   the live processes with no controlling tty in a worktree the run recorded, empty when there are none or the run's lock
   has a live holder;
 - exit 1: `{"issue": <n>, "run": null}`, no run of that issue (and project);
@@ -60,7 +61,7 @@ one faults; `engine status` reads the root run, never a child:
   `stopped-by-request` (need `retry`), when `engine stop` ended the step in progress;
 - exit 4: `{"detail", "end": null, "need": null, "process": {"pid", "started"}, "run"}`,
   another deliver of the issue holds its run's lock; nothing is written;
-- exit 1, stdout empty and one stderr line: a fault during the run;
+- exit 1, stdout empty and one stderr line: a fault; the ledger records the stop `engine-fault` (need `retry`);
 - exit 2, stdout empty and one stderr line: a usage error, a host whose settings load no
   lifecycle guard hook, a host declaration that does not admit the engine route (printed with its
   reason code first), or a refusal before any run is created or continued (two open runs of the
@@ -129,9 +130,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from agent_tools.delivery import (
-    engine_batch, engine_check, engine_ledger, engine_shell, engine_strays, procedure_terms,
-)
+from agent_tools.delivery import engine_batch, engine_check, engine_ledger, engine_shell, engine_strays, procedure_terms
 
 PROCEDURES_DIR = Path(__file__).with_name("procedures")
 PLAN_ENTRIES = {"blueprint": "deliver", "outline": "outline"}
@@ -208,11 +207,10 @@ def _status(issue: int, project: str | None) -> int:
                 sys.stdout.write(compact({"issue": issue, "run": None}))
                 return 1
             try:
-                state = engine_ledger.fold(
-                    engine_ledger.read_run(run_dir),
-                    engine_ledger.replay(run_dir / "events.jsonl"),
-                    engine_ledger.process_alive,
-                    engine_ledger.read_holder(run_dir))
+                events = engine_ledger.replay(run_dir / "events.jsonl")
+                state = engine_ledger.read_state(engine_ledger.fold(
+                    engine_ledger.read_run(run_dir), events, engine_ledger.process_alive,
+                    engine_ledger.read_holder(run_dir)), events, engine_ledger.lock_holder(run_dir) is not None)
             except (engine_ledger.LedgerError, OSError):
                 if run_dir.exists():
                     raise
