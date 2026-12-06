@@ -145,5 +145,116 @@ class ChangedSince(unittest.TestCase):
         self.assertEqual(sorted(self.recorded()), ["test_a.First.test_two", "test_b.Third.test_five"])
 
 
+VARIABLE_STUB = textwrap.dedent('''\
+    import os
+    import unittest
+
+
+    class Variable(unittest.TestCase):
+        def test_it(self):
+            seen = (os.path.basename(__file__), os.environ.get("MEMBER_TOOL", "<unset>"),
+                    os.environ.get("SUITE_RUNNER_MEMBER_ENV", "<unset>"))
+            with open(os.environ["CASES_TEST_RECORD"], "a", encoding="utf-8") as handle:
+                handle.write(" ".join(seen) + "\\n")
+''')
+
+
+class MemberVariable(unittest.TestCase):
+    """`SUITE_RUNNER_MEMBER_ENV` (issue 2355): a variable for the members its glob matches, made after selection."""
+
+    GLOB = "test_*_on_dotnet.py"
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name)
+        for name in ("test_plain.py", "test_x_on_dotnet.py"):
+            (self.directory / name).write_text(VARIABLE_STUB, encoding="utf-8")
+        git(self.directory, "init", "--quiet")
+        git(self.directory, "add", ".")
+        git(self.directory, "commit", "--quiet", "-m", "base")
+
+    def run_with(self, command: str, *argv: str, env: dict[str, str] | None = None, jobs: int = 2):
+        environment = {key: value for key, value in os.environ.items()
+                       if not key.startswith(("GIT_", "SUITE_RUNNER_", "MEMBER_TOOL"))}
+        environment.update({"PYTHONPATH": PYTHON_PATH, "CASES_TEST_RECORD": str(self.directory / "record.txt"),
+                            **({"SUITE_RUNNER_MEMBER_ENV": f"{self.GLOB}=MEMBER_TOOL={command}"} if command else {}),
+                            **(env or {})})
+        return subprocess.run(
+            [sys.executable, "-m", "agent_tools.delivery.suite_runner", "--jobs", str(jobs), *argv],
+            cwd=self.directory, env=environment, capture_output=True, text=True, check=False)
+
+    def recorded(self) -> list[str]:
+        path = self.directory / "record.txt"
+        return sorted(path.read_text(encoding="utf-8").splitlines()) if path.exists() else []
+
+    def test_the_variable_reaches_only_the_matching_members_and_not_the_setting_itself(self):
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                (self.directory / "record.txt").unlink(missing_ok=True)
+                done = self.run_with("sh -c 'echo /built/tool'", "test_plain.py", "test_x_on_dotnet.py", jobs=jobs)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(self.recorded(), ["test_plain.py <unset> <unset>",
+                                                   "test_x_on_dotnet.py /built/tool <unset>"])
+
+    def test_a_failing_command_skips_the_matching_members_and_the_rest_run(self):
+        done = self.run_with("sh -c 'exit 3'", "test_plain.py", "test_x_on_dotnet.py")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("suite-runner: skipped 1: MEMBER_TOOL is unavailable (sh -c 'exit 3' exited 3): "
+                      "test_x_on_dotnet.py\n", done.stderr)
+        self.assertEqual(self.recorded(), ["test_plain.py <unset> <unset>"])
+
+    def test_a_member_the_changed_since_selection_adds_is_skipped_after_the_selection(self):
+        # Named or not, a member is judged once the runner has selected it: the build cannot run, so it is dropped.
+        (self.directory / "test_x_on_dotnet.py").write_text(VARIABLE_STUB + "# edited\n", encoding="utf-8")
+        done = self.run_with("sh -c 'exit 3'", "--changed-since", "HEAD", "test_x_on_dotnet.py", "test_plain.py")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("skipped 1: MEMBER_TOOL is unavailable (sh -c 'exit 3' exited 3): test_x_on_dotnet.py\n",
+                      done.stderr)
+        self.assertEqual(self.recorded(), ["test_plain.py <unset> <unset>"])
+        (self.directory / "record.txt").unlink()
+        done = self.run_with("sh -c 'exit 3'", "--changed-since", "HEAD", "test_plain.py")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("skipped 1: MEMBER_TOOL is unavailable", done.stderr)
+        self.assertEqual(self.recorded(), ["test_plain.py <unset> <unset>"])
+
+    def test_a_member_the_changed_since_selection_alone_adds_gets_the_variable_or_is_skipped(self):
+        (self.directory / "test_x_on_dotnet.py").write_text(VARIABLE_STUB + "# edited\n", encoding="utf-8")
+        done = self.run_with("sh -c 'echo /built/tool'", "--changed-since", "HEAD")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.recorded(), ["test_x_on_dotnet.py /built/tool <unset>"])
+        (self.directory / "record.txt").unlink()
+        done = self.run_with("sh -c 'exit 3'", "--changed-since", "HEAD", "--results", "out.json")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("suite-runner: nothing left to run\n", done.stdout)
+        self.assertEqual(self.recorded(), [])
+        self.assertEqual(json.loads((self.directory / "out.json").read_text(encoding="utf-8")), {"tests": []})
+
+    def test_a_command_that_cannot_start_skips_the_matching_members(self):
+        done = self.run_with("/nonexistent/tool", "test_plain.py", "test_x_on_dotnet.py")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("(/nonexistent/tool could not start: ", done.stderr)
+        self.assertEqual(self.recorded(), ["test_plain.py <unset> <unset>"])
+
+    def test_a_value_the_environment_has_is_kept_and_an_empty_one_is_made(self):
+        done = self.run_with("sh -c 'exit 3'", "test_x_on_dotnet.py", env={"MEMBER_TOOL": "/given"})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.recorded(), ["test_x_on_dotnet.py /given <unset>"])
+        (self.directory / "record.txt").unlink()
+        done = self.run_with("sh -c 'echo /built/tool'", "test_x_on_dotnet.py", env={"MEMBER_TOOL": ""})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.recorded(), ["test_x_on_dotnet.py /built/tool <unset>"])
+
+    def test_no_matching_member_runs_no_command_and_a_malformed_value_is_a_usage_error(self):
+        done = self.run_with("sh -c 'exit 3'", "test_plain.py")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("skipped", done.stderr)
+        for value in ("test_*.py", "test_*.py=MEMBER_TOOL", "test_*.py=MEMBER_TOOL=", "=MEMBER_TOOL=x",
+                      "test_*.py=not a name=x", "test_*.py=MEMBER_TOOL='"):
+            with self.subTest(value=value):
+                done = self.run_with("", "test_plain.py", env={"SUITE_RUNNER_MEMBER_ENV": value})
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
