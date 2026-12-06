@@ -4067,8 +4067,9 @@ function renderPromoted(view) {
   box.appendChild(el("h2", "sec-h", "Capacity"));
   box.appendChild(list);
 }
-function holds(item) {
-  return item.held_work === 1 ? "holds 1 issue" : "holds " + item.held_work + " issues";
+// What a tracker item holds back, in the words the item carries (#1799); an item stored before it had them says nothing.
+function holdsText(item) {
+  return typeof item.holds_text === "string" && item.holds_text !== "" ? item.holds_text : null;
 }
 function answerLink(item, cls) {
   const a = el("a", cls || "answer", "Answer on the tracker");
@@ -4077,7 +4078,8 @@ function answerLink(item, cls) {
   return a;
 }
 function metaLine(item, tag, cls) {
-  const line = phrase(tag, cls, item.project_id + " \u00b7 waiting ", timeEl("since", item.waiting_since, ""), " \u00b7 " + holds(item));
+  const holdsWords = holdsText(item);
+  const line = phrase(tag, cls, item.project_id + " \u00b7 waiting ", timeEl("since", item.waiting_since, ""), holdsWords === null ? null : " \u00b7 " + holdsWords);
   if (item.stale) {
     line.appendChild(el("span", "", " \u00b7 "));
     line.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
@@ -4099,9 +4101,6 @@ function kindWords(item) {
   node.appendChild(icon(id));
   node.appendChild(el("span", "", word));
   return node;
-}
-function checkLabel(item) {
-  return typeof item.check_id === "string" && item.check_id !== "" ? el("span", "check-id", item.check_id) : null;
 }
 function isOwnerCheck(item) {
   return typeof item.check_id === "string";
@@ -4142,8 +4141,6 @@ function checkHead(node, item) {
 function headLine(item) {
   const line = el("p", "head meta");
   line.appendChild(kindWords(item));
-  const label = checkLabel(item);
-  if (label !== null) line.appendChild(label);
   if (!isRegister(item)) line.appendChild(pathWords(el("span", "proj"), item.project_id));
   if (isQuestion(item) || isRegister(item)) line.appendChild(pathWords(el("span", "sprint-title"), item.title));
   line.appendChild(phrase("span", "wait", "waiting ", timeEl("since", item.waiting_since, "")));
@@ -4155,7 +4152,10 @@ function heldLine(item) {
     return typeof item.refusal === "string" ? el("p", "held fail", item.refusal) : null;
   }
   if (isQuestion(item)) return el("p", "held blocks", "Blocks: " + item.blocks + (item.blocker ? " \u00b7 stops all work" : ""));
-  const line = phrase("p", "held", holds(item));
+  const words = holdsText(item);
+  // A check that already says what it holds back by title in its blocks part does not say it twice.
+  if (words === null || (Array.isArray(item.held_check) && item.held_check.some((p) => p.part === "blocks"))) return null;
+  const line = phrase("p", "held", words);
   if (item.stale) {
     line.appendChild(el("span", "", " \u00b7 "));
     line.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
@@ -5285,13 +5285,15 @@ function checkBox(item, state, lead) {
     box.appendChild(fold);
   }
   if (quiet) {
-    if (lead) box.appendChild(heldLine(item));
+    const held = lead ? heldLine(item) : null;
+    if (held !== null) box.appendChild(held);
     return box;
   }
   const act = el("div", "act");
   const finish = () => {
     if (lead) {
-      box.appendChild(heldLine(item));
+      const held = heldLine(item);
+      if (held !== null) box.appendChild(held);
       act.appendChild(detailFold(item));
     }
     box.appendChild(act);
@@ -5441,10 +5443,9 @@ function itemLine(item) {
   } else {
     const head = el("p", "row-head");
     head.appendChild(kindWords(item));
-    const label = checkLabel(item);
-    if (label !== null) head.appendChild(label);
     head.appendChild(el("b", "", item.headline));
-    const lm = pathWords(el("span", "lm"), item.project_id + " \u00b7 " + (isQuestion(item) ? item.title : holds(item)));
+    const lmWords = isQuestion(item) ? item.title : holdsText(item);
+    const lm = pathWords(el("span", "lm"), item.project_id + (lmWords === null ? "" : " \u00b7 " + lmWords));
     if (item.stale) {
       lm.appendChild(el("span", "", " \u00b7 "));
       lm.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
@@ -5481,7 +5482,7 @@ function answeredBy(item) {
 function answeredLine(item) {
   // A permission card holds no tracker issue, and a colleague gets no tracker link.
   const plain = isPermission(item) || guestDoor;
-  const fold = phrase("details", "done-item", phrase("summary", "", checkLabel(item), el("b", "", item.headline), moreWords(item),
+  const fold = phrase("details", "done-item", phrase("summary", "", el("b", "", item.headline), moreWords(item),
     phrase("span", "when", "answered ", timeEl("ago", item.answered_at || item.waiting_since, ""), ", waiting for the agent"), answeredBy(item)),
     plain ? null : metaLine(item, "p", "meta"));
   fold.dataset.key = "answered:" + itemId(item);

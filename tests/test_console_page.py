@@ -267,7 +267,7 @@ class PageTest(unittest.TestCase):
                           "sentence": "s", "stale": True},
             "inbox": {
                 "open": [
-                    item("X", held_work=3, questions=[
+                    item("X", held_work=3, holds_text='holds back "Which database?"', questions=[
                         {"question": "Which database?", "options": ["sqlite", "postgres"],
                          "chosen": "postgres"},
                         {"question": "Which port?", "options": ["80", "8080"],
@@ -286,7 +286,7 @@ class PageTest(unittest.TestCase):
         self.assertEqual((h1["text"], h1["cls"]), ("2 cards need you", "needs"))
         text = result["inbox"]["text"]
         for expected in ("Question X?", "Which database?", "Which port?",
-                         "chosen: postgres", "holds 3 issues", "waiting ",
+                         "chosen: postgres", 'holds back "Which database?"', "waiting ",
                          "The branch conflicts", "Merge conflict in flake.lock",
                          "Already answered?", "waiting for the agent"):
             self.assertIn(expected, text)
@@ -2442,7 +2442,7 @@ class PageTimeTest(unittest.TestCase):
         quiet = {**project(1, [], quiet=True), "last_activity": "2026-11-08T11:00:00+00:00"}
         first = view([sprinted, quiet])
         first["inbox"]["open"] = [item(
-            "A", waiting_since="2026-11-11T09:00:00+00:00", stale=True,
+            "A", waiting_since="2026-11-11T09:00:00+00:00", stale=True, holds_text='holds back "Importer"',
             read_at="2026-11-10T10:00:00+00:00")]
         first["statement"]["inbox_items"] = 1
         first["digest"] = {
@@ -3658,10 +3658,6 @@ DEMO_QUESTION = "Open the console at 1440 px and say whether the question is rea
 DEMO_REST = "Note anything that hides it."
 
 
-def labels_of(tree: dict) -> list:
-    return [n for n in nodes(tree) if has_class(n, "check-id")]
-
-
 def checked(snap: dict) -> list:
     return [posted(p) for p in checks(snap)]
 
@@ -4096,7 +4092,8 @@ class PageCardTest(unittest.TestCase):
                 self.assertEqual([c for c in primaries[0]["children"] if c["tag"] == "kbd"], [])
 
     def test_the_lead_card_holds_its_held_work_under_the_options_and_its_link_under_detail(self) -> None:
-        lead = item("A", held_work=3, headline="Which host?", questions=ANSWERABLE["questions"])
+        lead = item("A", held_work=3, holds_text='holds back "Importer" and 2 other tasks', headline="Which host?",
+                    questions=ANSWERABLE["questions"])
         (snap,) = render([START, {"frame": frame([lead])}, {"snapshot": True}])
         card = snap["inbox"]["children"][0]
         flat = nodes(card)
@@ -4105,7 +4102,7 @@ class PageCardTest(unittest.TestCase):
         primary = next(i for i, n in enumerate(flat) if has_class(n, "btn-primary"))
         self.assertLess(opts, held)
         self.assertLess(held, primary)
-        self.assertEqual(full(flat[held]), "holds 3 issues")
+        self.assertEqual(full(flat[held]), 'holds back "Importer" and 2 other tasks')
         (link,) = [n for n in flat if n["tag"] == "a"]
         self.assertTrue(has_class(link, "answer"))
         (fold,) = [n for n in flat if n["tag"] == "details"]
@@ -4149,7 +4146,7 @@ class PageRowTest(unittest.TestCase):
             item("C", issue=9, reason="conflict", headline="Landing stopped.", items=["PR #14 conflicts."]),
             item("N", issue=11, reason="needs-label", headline="A check needs a label.", items=["PR #15 needs a label."]),
             check_item("M", "manual-check"),
-            check_item("P", "approval", held_work=2),
+            check_item("P", "approval", held_work=2, holds_text='holds back "Exporter" and 1 other task'),
         ]
         (snap,) = render([START, {"frame": frame(rest_items)}, {"snapshot": True}])
         (rest,) = [n for n in nodes(snap["inbox"]) if has_class(n, "rest")]
@@ -4173,7 +4170,7 @@ class PageRowTest(unittest.TestCase):
             self.assertIn("svg", [c["tag"] for c in kind["children"]])
         self.assertEqual([full(h["children"][1]) for h in heads],
                          ["Landing stopped.", "A check needs a label.", "Question M?", "Question P?"])
-        self.assertIn("holds 2 issues", full(heads[3]["children"][2]))
+        self.assertIn('holds back "Exporter" and 1 other task', full(heads[3]["children"][2]))
 
     def test_a_row_is_never_raised_and_takes_no_primary_action(self) -> None:
         rest, rows = self.rows()
@@ -9542,60 +9539,49 @@ class PanelSigninPageTest(unittest.TestCase):
 
 
 class PageCheckHeadingTest(unittest.TestCase):
-    def test_the_card_is_headed_by_the_ask_with_the_check_id_as_a_label(self) -> None:
-        lead = check_item("A", "manual-check", headline=DEMO_QUESTION, check_id="A3",
-                          detail=DEMO_REST)
+    def test_the_card_is_headed_by_the_ask_with_no_criterion_badge(self) -> None:
+        lead = check_item("A", "manual-check", headline=DEMO_QUESTION, check_id="AC3",
+                          holds_text='holds back "Importer"', detail=DEMO_REST)
         snap = render([START, {"frame": frame([lead])}, {"snapshot": True}])[-1]
         card = snap["inbox"]["children"][0]
         (heading,) = [n for n in nodes(card) if n["tag"] == "h2" and has_class(n, "q")]
         self.assertEqual(full(heading), DEMO_QUESTION)
-        self.assertNotIn("A3", full(heading))
-        (label,) = labels_of(card)
-        self.assertEqual(full(label), "A3")
-        self.assertEqual(label["tag"], "span")
+        self.assertEqual([n for n in nodes(card) if has_class(n, "check-id")], [])
+        self.assertNotIn("AC3", full(card))
         (head,) = [n for n in nodes(card) if n["tag"] == "p" and has_class(n, "head")]
-        classes = [c["cls"].split() for c in head["children"]]
-        at = next(i for i, c in enumerate(head["children"]) if c is label)
-        self.assertIn("kind", classes[at - 1])
+        self.assertEqual([c["cls"].split()[0] for c in head["children"]], ["kind", "proj", "wait"])
         self.assertIn(DEMO_REST, full(card))
         self.assertEqual(full(card).count(DEMO_QUESTION), 1)
+        self.assertEqual(full(card).count('holds back "Importer"'), 1)
+        self.assertNotIn("holds 1 issue", full(card))
 
-    def test_a_row_puts_the_check_id_beside_its_headline(self) -> None:
+    def test_a_row_and_an_answered_line_carry_no_check_id_and_the_row_says_what_it_holds_back(self) -> None:
+        done = check_item("Z", "manual-check", answered=True, headline=DEMO_QUESTION,
+                          check_id="AC5", answered_at="2026-11-11T10:00:00+00:00")
         snap = render([START, {"frame": frame([ANSWERABLE, check_item(
-            "B", "manual-check", headline=DEMO_QUESTION, check_id="A4")])},
-            {"snapshot": True}])[-1]
+            "B", "manual-check", headline=DEMO_QUESTION, check_id="AC4",
+            holds_text='holds back "Exporter"')], answered=[done])}, {"snapshot": True}])[-1]
+        self.assertEqual([n for n in nodes(snap["inbox"]) if has_class(n, "check-id")], [])
+        self.assertNotIn("AC4", full(snap["inbox"]))
+        self.assertNotIn("AC5", full(snap["inbox"]))
         (head,) = [n for n in nodes(snap["inbox"]) if n["tag"] == "p" and has_class(n, "row-head")
                    and any(c["tag"] == "b" and c["text"] == DEMO_QUESTION for c in n["children"])]
-        kids = head["children"]
-        self.assertTrue(has_class(kids[0], "kind"))
-        self.assertTrue(has_class(kids[1], "check-id"))
-        self.assertEqual(full(kids[1]), "A4")
-        self.assertEqual((kids[2]["tag"], kids[2]["text"]), ("b", DEMO_QUESTION))
-
-    def test_an_answered_check_line_starts_with_its_check_id(self) -> None:
-        done = check_item("Z", "manual-check", answered=True, headline=DEMO_QUESTION,
-                          check_id="A5", answered_at="2026-11-11T10:00:00+00:00")
-        snap = render([{"start": {"focused": False, "clock": NOW_MS}},
-                       {"frame": frame([], answered=[done])}, {"snapshot": True}])[-1]
+        self.assertEqual([c["tag"] for c in head["children"]], ["span", "b", "span", "span"])
+        self.assertIn('holds back "Exporter"', full(head["children"][2]))
         (fold,) = [n for n in nodes(snap["inbox"]) if n["tag"] == "details" and has_class(n, "done-item")]
         (summary,) = [c for c in fold["children"] if c["tag"] == "summary"]
-        self.assertEqual([(c["tag"], c["cls"]) for c in summary["children"]],
-                         [("span", "check-id"), ("b", ""), ("span", "when")])
-        self.assertEqual(summary["children"][0]["text"], "A5")
+        self.assertEqual([(c["tag"], c["cls"]) for c in summary["children"]], [("b", ""), ("span", "when")])
 
-    def test_an_item_without_a_check_id_has_no_label(self) -> None:
-        opened = [ANSWERABLE, check_item("M", "manual-check"),
-                  check_item("N", "manual-check", check_id=""),
-                  check_item("V", "verdict", check_id=""),
-                  item("C", reason="conflict", headline="Landing stopped on a merge conflict.",
-                       items=["x"])]
-        done = item("Z", answered=True, headline="Which database?",
-                    answered_at="2026-11-11T10:00:00+00:00")
-        snap = render([{"start": {"focused": False, "clock": NOW_MS}},
-                       {"frame": frame(opened, answered=[done])}, {"snapshot": True}])[-1]
-        self.assertEqual(labels_of(snap["inbox"]), [])
-        (heading,) = [n for n in nodes(snap["inbox"]) if n["tag"] == "h2" and has_class(n, "q")]
-        self.assertEqual(full(heading), "Which host?")
+    def test_a_held_line_is_left_out_when_the_card_names_its_blocks_or_has_no_holds_text(self) -> None:
+        named = check_item("A", "manual-check", holds_text='holds back "Importer"',
+                           held_check=[{"part": "blocks", "text": 'It holds back "Importer"'}])
+        stored = check_item("B", "manual-check")
+        for card_item in (named, stored):
+            snap = render([START, {"frame": frame([card_item])}, {"snapshot": True}])[-1]
+            card = snap["inbox"]["children"][0]
+            self.assertEqual([n for n in nodes(card) if has_class(n, "held")], [])
+            self.assertNotIn("holds ", full(card).replace("holds back", ""))
+            self.assertNotIn("issue", full(card))
 
 PIC_CHECK = check_item("P", "manual-check", headline=DEMO_QUESTION, check_id="A3", pictures=[
     {"id": A, "line": "before-1440.png", "pair": None},
