@@ -29,7 +29,7 @@ from agent_tools.delivery.engine_commands import (
     Injection, UnknownCommand, argument, command_text, grade, run)
 from agent_tools.delivery.engine_guard import Hook, Unavailable, locate
 from agent_tools.delivery.procedure_terms import load_commands
-from agent_tools.system.siblings import sibling_argv
+from agent_tools.system.siblings import DotnetToolUnset, sibling_argv
 from tests.engine_fixture import narrowed_subprocess
 from tests.engine_guards import (
     GUARD_NAME, STANDIN_GUARD, interrupt_main_when, payloads, script, standin_guard,
@@ -54,15 +54,15 @@ def table(**entries: dict) -> CommandTable:
 
 class TableTest(unittest.TestCase):
     def test_a_platform_id_takes_each_argument_as_the_flag_its_member_names(self):
-        invocation = table().invocation("forge-claim", "acquire", (
-            ("run.repo", "o/r"), ("run.issue", 7),
-            ("run.holder", "h/7-20261122T000000Z-abcd"),
-            ("preflight.branch", "issue-7-x"), ("preflight.worktree_path", "/w")))
+        with mock.patch.dict(os.environ, {"AGENT_TOOLS_DOTNET": "/x/agent-tools"}):
+            invocation = table().invocation("forge-claim", "acquire", (
+                ("run.repo", "o/r"), ("run.issue", 7),
+                ("run.holder", "h/7-20261122T000000Z-abcd"),
+                ("preflight.branch", "issue-7-x"), ("preflight.worktree_path", "/w")))
         self.assertEqual(invocation, Invocation(
-            (*sibling_argv("claims.forge_claim"), "acquire", "--repo", "o/r", "--issue", "7",
+            ("/x/agent-tools", "forge-claim", "acquire", "--repo", "o/r", "--issue", "7",
              "--holder", "h/7-20261122T000000Z-abcd", "--branch", "issue-7-x",
              "--worktree-path", "/w"), "/root"))
-        self.assertEqual(invocation.argv[0], sys.executable)
 
     def test_diff_scope_keeps_its_positional_range(self):
         self.assertEqual(
@@ -131,19 +131,21 @@ class TableTest(unittest.TestCase):
         self.assert_platform_mirrors(
             (REPO_ROOT / "lib/agent-tools.nix").read_text("utf-8"), PLATFORM_MODULES)
 
-    def test_a_dotnet_forge_claim_row_runs_the_dotnet_tool_with_its_name(self):
-        dotnet = {**PLATFORM_MODULES, "forge-claim": "dotnet"}
-        rows_text = (REPO_ROOT / "lib/agent-tools.nix").read_text("utf-8").replace(
-            '"forge-claim" = "claims.forge_claim";', '"forge-claim" = "dotnet";')
+    def test_the_forge_claim_mirror_is_the_dotnet_row_and_runs_the_dotnet_tool(self):
+        rows_text = (REPO_ROOT / "lib/agent-tools.nix").read_text("utf-8")
         self.assertIn('"forge-claim" = "dotnet";', rows_text)
+        self.assertEqual(PLATFORM_MODULES["forge-claim"], "dotnet")
+        self.assert_platform_mirrors(rows_text, PLATFORM_MODULES)
         environ = {key: value for key, value in os.environ.items() if key != "AGENT_PLATFORM_ROOT"}
         environ["AGENT_TOOLS_DOTNET"] = "/x/agent-tools"
         with mock.patch.dict(os.environ, environ, clear=True):
-            invocation = CommandTable(dotnet, {}, "/root").invocation(
+            invocation = table().invocation(
                 "forge-claim", "acquire", (("run.repo", "o/r"), ("run.issue", 7)))
         self.assertEqual(invocation, Invocation(
             ("/x/agent-tools", "forge-claim", "acquire", "--repo", "o/r", "--issue", "7"), "/root"))
-        self.assert_platform_mirrors(rows_text, dotnet)
+        del environ["AGENT_TOOLS_DOTNET"]
+        with mock.patch.dict(os.environ, environ, clear=True), self.assertRaises(DotnetToolUnset):
+            table().invocation("forge-claim", "acquire", (("run.repo", "o/r"), ("run.issue", 7)))
 
 
 class LifecycleTest(unittest.TestCase):
@@ -291,13 +293,12 @@ class WallBoundTest(unittest.TestCase):
 
 
     def test_a_dotnet_row_with_no_dotnet_tool_is_a_refused_result_that_starts_nothing(self):
-        dotnet = {**PLATFORM_MODULES, "forge-claim": "dotnet"}
         environ = {key: value for key, value in os.environ.items()
                    if key not in ("AGENT_PLATFORM_ROOT", "AGENT_TOOLS_DOTNET")}
         on_start = mock.Mock()
         with mock.patch.dict(os.environ, environ, clear=True), \
                 mock.patch.object(engine_commands.subprocess, "Popen") as popen:
-            ran = run(CommandTable(dotnet, {}, "/root"), "forge-claim", "park",
+            ran = run(table(), "forge-claim", "park",
                       (("run.repo", "o/r"), ("run.issue", 7)),
                       guard=Unavailable("no guard"), on_start=on_start)
         self.assertEqual(ran.outcome, "refused")

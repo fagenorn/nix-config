@@ -11,7 +11,7 @@ namespace AgentTools.Claims.Tests;
 /// <summary>forge-claim <c>land keep</c> (ADR-claims-013): the keeper that beats the return registration of a kept place.
 /// Ports test_the_keeper_beats_the_registration_every_minute_and_ends_when_it_is_gone,
 /// test_a_forget_that_runs_between_a_keepers_read_and_its_write_leaves_no_registration and
-/// test_a_keeper_that_cannot_take_back_its_late_beat_reports_the_ref_that_survives of tests/test_forge_land_return.py.</summary>
+/// test_a_keeper_that_cannot_take_back_its_late_beat_reports_the_ref_that_survives of the removed Python test_forge_land_return.</summary>
 public sealed class ForgeLandKeepTests
 {
     private const string Returns = "refs/agent-locks/land-return/main/";

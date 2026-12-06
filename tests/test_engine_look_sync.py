@@ -21,9 +21,9 @@ counted. The owner-fix prompt is rendered by `engine_session.render_prompt` from
 
 Commands whose branch has a step-level test elsewhere are not run again: `probe`, `merge-of` and `fixed` in
 `tests/test_landing.py`, the look-answer grader in `tests/test_engine_graders.py`, the answer read in
-`tests/test_look_approval.py`, the claim renewal in `tests/test_forge_claim.py`. The route the engine's shell takes
+`tests/test_look_approval.py`, the claim renewal in `dotnet/Claims.Tests`. The route the engine's shell takes
 between the steps (result storage, launch counting) stays with the whole stubbed deliveries of
-`tests/test_engine_look.py` and `tests/test_engine_look_moves.py`."""
+`tests/test_engine_look_on_dotnet.py` and `tests/test_engine_look_moves.py`."""
 
 from __future__ import annotations
 

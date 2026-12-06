@@ -34,7 +34,7 @@ from agent_tools.delivery import (
 from tests.engine_guards import standin_guard
 from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 from tests.test_engine_commands import project, table
-from tests.test_engine_deliver import ANY_SENTENCE, EngineProject, step
+from tests.test_engine_deliver_on_dotnet import ANY_SENTENCE, EngineProject, step
 from tests.test_engine_keep_alive import KEEP_ALIVE
 from tests.test_engine_session import (
     LAUNCHER_STANDIN, RESULT_API_ERROR, STUB, RESULT_MISSING, RESULT_NORMAL, after,

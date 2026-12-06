@@ -1605,7 +1605,7 @@ class RecipeTest(unittest.TestCase):
 
     def test_a_setup_procedure_selects_the_stubbed_run_that_walks_the_setup_transitions(self):
         selected = self.selected_by_the_recipe([f"{DELIVERY}/procedures/setup.json"])
-        self.assertIn("tests/test_engine_" + "stubbed_run.py", selected)
+        self.assertIn("tests/test_engine_" + "stubbed_run_on_dotnet.py", selected)
 
     def test_every_engine_module_is_named_by_a_step_or_the_catch_all_of_the_table(self):
         table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))

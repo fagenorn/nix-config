@@ -6,7 +6,7 @@ using static AgentTools.Claims.Tests.ForgeLandWorld;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>forge-claim <c>land acquire --wait</c> and the leases of the holder (D13): the first in line takes over a lock whose
-/// holder's lease stopped beating, and no other waiter does. Ports the takeover cases of LeaseTest of tests/test_forge_land_lease.py
+/// holder's lease stopped beating, and no other waiter does. Ports the takeover cases of LeaseTest of the removed Python test_forge_land_lease
 /// on a <see cref="FakeLandClock"/> and a forge clock that follows it. The caller is pull request 11 at A; 12 holds the lock at B.</summary>
 public sealed class ForgeLandLeaseTakeoverTests
 {

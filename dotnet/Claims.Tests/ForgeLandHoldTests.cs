@@ -11,7 +11,7 @@ namespace AgentTools.Claims.Tests;
 /// <summary>forge-claim <c>land hold --seconds N</c> (D13): the beater that keeps the lease of the lock at <c>--sha</c> beating.
 /// Ports test_hold_beats_every_sixty_seconds_while_the_lock_is_at_its_sha, test_hold_answers_not_held_once_the_lock_moved,
 /// test_hold_with_no_lease_answers_unleased_and_writes_nothing, test_a_beater_whose_owner_is_gone_stops_beating_and_lets_the_lease_lapse
-/// and test_a_beater_with_a_live_owner_beats_to_its_end of tests/test_forge_land_lease.py.</summary>
+/// and test_a_beater_with_a_live_owner_beats_to_its_end of the removed Python test_forge_land_lease.</summary>
 public sealed class ForgeLandHoldTests
 {
     private const string Leases = "refs/agent-locks/land-lease/main/";

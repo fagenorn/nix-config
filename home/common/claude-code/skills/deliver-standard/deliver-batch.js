@@ -1579,7 +1579,7 @@ ${RULES}`, `land-merge-${n}`, { ...lifecycleClerk, schema: withRenew(LAND_MERGE_
 // Any surprise before the merge step sweeps and falls back to land(), as does a merge refused as behind once a read
 // shows the car still open; any other surprise in the merge step stops its members, because the car may be merged.
 const TRAIN_MAX = 3
-// forge_land_lock.py lets another host take over a lock it watched unchanged for IDLE_AFTER, 45 minutes, and a train's
+// The land lock (dotnet/Claims, ForgeLand) lets another host take over a lock it watched unchanged for IDLE_AFTER, 45 minutes, and a train's
 // lock never changes: an acquire at the same sha answers already_held and restarts no waiter's watch. The one long wait
 // of a train is its car checks: TRAIN_CHECKS_WAIT_MIN, plus TRAIN_CHECKS_MORE_MIN once per train when a car is still
 // pending with no failed check. The two waits, 46 minutes, are longer than the idle bound, so every checks step

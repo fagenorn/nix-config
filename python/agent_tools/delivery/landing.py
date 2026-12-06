@@ -236,7 +236,7 @@ waiting); any other value is ignored. The lock wait is the `--bound` of the `for
 
 Every lock call is one `forge-claim land` child, run and graded by `lock_child` (the answer's `verdict` and `error`, not
 an exit status). `free` reads `land status` only when a lock step held a sha, passing one of them. `release` ends the
-attempt with one `land forget --repo --branch --pr <opened pr>` child. Landing imports no `forge_land_lock`.
+attempt with one `land forget --repo --branch --pr <opened pr>` child. The land lock itself is the .NET `forge-claim` (dotnet/Claims, `ForgeLand`); landing runs it only as a child.
 
 `criteria_close(body)` and `placement(repo_root, issue)` are the policy the engine's later
 steps import: whether the issue's criteria let a pull request close it, and the branch, the
@@ -290,7 +290,7 @@ FORCED_RULE = land_tally.FORCED_RULE
 RELEASE_ENDS = ("done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
                 "checks-fix-review", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended",
                 "merge", "unreleased-lock", "awaiting-look", "main-red")
-# The poll's clock and sleep, module level so a test can move time (as forge_land_lock does).
+# The poll's clock and sleep, module level so a test can move time.
 monotonic = time.monotonic
 sleep = time.sleep
 PULL_FIELDS = "number,headRefOid,baseRefName,url"
