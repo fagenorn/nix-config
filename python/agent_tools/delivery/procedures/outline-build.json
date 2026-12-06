@@ -52,7 +52,7 @@
      "in": ["run.stopped", "run.answered", "prove.named", "prove.verdict"],
      "on": {"stop": "task", "answer": "prove-fix", "resolve": "prove-resolve", "exhausted": "prove-unresolved"}},
     {"id": "prove-resolve", "stage": "building", "kind": "agent", "role": "implementer", "prompt": "prove-resolve.md", "reply": "restack-resolve.reply.json", "outcome_from": "status", "worktree": {"path": "preflight.worktree_path", "branch": "preflight.branch"}, "holds": "run", "mutates": true, "max_visits": 1,
-     "in": ["run.issue", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "prove.files"],
+     "in": ["run.issue", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "prove.files", "prove.tip"],
      "on": {"done": "prove", "blocked": "prove-conflict", "no-reply": "prove-refused", "out-of-bounds": "prove-refused", "exhausted": "prove-refused"}},
     {"id": "prove-conflict", "stage": "building", "kind": "decide", "grader": "prove-gate", "holds": "run",
      "in": ["run.stopped", "prove.named", "prove.verdict"],

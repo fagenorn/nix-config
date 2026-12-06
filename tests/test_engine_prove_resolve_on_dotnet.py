@@ -40,12 +40,15 @@ BOTH_TESTS = OWN_TEST + "\n" + MAIN_TEST
 OPPOSED_TEST = "def check_farewell():\n    return False\n"  # main's change to the same function: it cannot hold with OWN_TEST
 
 
+TRIED_TIP = "0123456789abcdef0123456789abcdef01234567"  # the commit the proof tried, which the resolver is given
+
+
 def conflicting(*files: str) -> dict:
     """The proof's refusal for files that conflict with origin/main, in the shape of run 2204's `prove.1.json`."""
     return {"verdict": "error", "measured": False,
             "reason": f"the branch b conflicts with origin/main in {', '.join(files)}: merge origin/main into it in /w, "
                       "resolve those files, commit and continue",
-            "tests": [], "passing": [], "files": list(files),
+            "tests": [], "passing": [], "files": list(files), "tip": TRIED_TIP,
             "named": [{"finding": f, "restates": "a file that conflicts with origin/main"} for f in files]}
 
 
@@ -63,7 +66,8 @@ RESOLVE_SHAPE = {
     "reply": "restack-resolve.reply.json", "outcome_from": "status",
     "worktree": {"path": "preflight.worktree_path", "branch": "preflight.branch"}, "holds": "run", "mutates": True,
     "max_visits": 1,
-    "in": ["run.issue", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "prove.files"],
+    "in": ["run.issue", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "prove.files",
+           "prove.tip"],
     "on": {"done": "prove", "blocked": "prove-conflict", "no-reply": "prove-refused", "out-of-bounds": "prove-refused",
            "exhausted": "prove-refused"}}
 CONFLICT_SHAPE = {
@@ -109,6 +113,9 @@ class ProveResolveRunTest(OutlineScenario):
         prompt = (child / "sessions" / "prove-resolve.1.prompt.md").read_text(encoding="utf-8")
         self.assertIn(NEW_TEST, prompt)
         self.assertIn("origin/main", prompt)
+        tip = self.stored(child, "prove")["tip"]  # the proof's own tried commit reaches the session, not a re-read ref
+        self.assertRegex(tip, r"^[0-9a-f]{40}$")
+        self.assertIn(f"the commit the proof tried is {tip}", prompt)
         landed = subprocess.run([REAL_GIT, "--git-dir", str(run.bare), "show", f"main:{NEW_TEST}"],
                                 capture_output=True, text=True)  # the delivered branch is gone: read what main holds
         self.assertEqual((landed.returncode, landed.stdout), (0, BOTH_TESTS), landed.stderr)
@@ -150,6 +157,7 @@ class ProveResolveRouteTests(Replayed):
         self.assertEqual((args["preflight.worktree_path"], args["preflight.branch"], args["preflight.integration_branch"]),
                          ("/w", "b", "main"))
         self.assertEqual(args["prove.files"], CONFLICTED["files"])
+        self.assertEqual(args["prove.tip"], TRIED_TIP)  # the resolver is given the commit tried, not a ref that may move
         self.assertIsInstance(again.action, RunCommand)
         self.assertEqual((again.action.step, again.action.visit), ("prove", 2))
         self.assertEqual(edges_of(done)[-5:], [("prove", "error"), ("prove-failed", "resolve"), ("prove-resolve", "done"),
@@ -219,21 +227,21 @@ class ProveResolveRouteTests(Replayed):
 
         for needle in ("git -C <worktree> merge --no-ff <tip>",
                        "git -C <worktree> merge-base --is-ancestor <tip> HEAD",
-                       "Do not fetch",  # the commit the proof tried is the one merged: the conflicts stay the named ones
-                       "rev-parse origin/{{preflight.integration_branch}}",
+                       "Do not fetch and do not read origin/{{preflight.integration_branch}}",
+                       "the commit the proof tried is {{prove.tip}}",  # merged as given: the conflicts stay the named ones
                        "ls-files --others --ignored --exclude-standard",  # the proof's ignored-file check, on the tip
                        "If the files left conflicted are not exactly {{prove.files}}",
                        "Where the two cannot both stand, do not choose one",
                        "{{prove.files}}", "Do not push."):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
-        for forgotten in ("keep the issue's own intent", "git -C <worktree> fetch"):
+        for forgotten in ("keep the issue's own intent", "git -C <worktree> fetch", "rev-parse origin/"):
             self.assertNotIn(forgotten, text)
         self.assertLess(len(raw.encode("utf-8")), 8192)
 
     def test_the_resolve_prompt_leaves_a_merge_already_in_progress_alone(self):
         text = re.sub(r"\s+", " ", (PROCEDURES / "prove-resolve.md").read_text(encoding="utf-8"))
-        guard = text.split("rev-parse -q --verify MERGE_HEAD succeeds", 1)[1].split("Do not fetch", 1)[0]
+        guard = text.split("rev-parse -q --verify MERGE_HEAD succeeds", 1)[1].split("Do not fetch and", 1)[0]
 
         self.assertIn("never run merge --abort", guard)
         self.assertIn("return status blocked", guard)

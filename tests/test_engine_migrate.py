@@ -227,17 +227,20 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                 del item["on"]["resolve"]
         path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
-    def test_a_build_interrupted_just_after_its_proof_recorded_a_conflict_is_migrated_and_reaches_the_resolution(self):
+    def migrated_after_a_recorded_conflict(self, token: str, **extra) -> object:
+        """Migrate a build saved right after its proof recorded a conflict (with `extra` members); the action pending then."""
         conflicted = {"verdict": "error", "measured": False, "reason": "conflicts", "tests": [], "passing": [],
-                      "files": ["a.py"], "named": [{"finding": "a.py", "restates": "a file that conflicts with origin/main"}]}
-        walked = [("preflight", "clear", BUILD_PREFLIGHT), ("lanes", "one", {}),
+                      "files": ["a.py"], "named": [{"finding": "a.py", "restates": "a file that conflicts with origin/main"}],
+                      **extra}
+        walked =[("preflight", "clear", BUILD_PREFLIGHT), ("lanes", "one", {}),
                   ("build-slices", "done", {"items": [{"end": "done", "item": 1, "run": "/r"}]}),
                   ("implement", "built", BUILT), ("prove", "error", conflicted)]
-        older, source = self.procedures("before-prove-resolve", self.before_prove_resolve_edit), self.procedures("source")
+        older = self.procedures(f"before-prove-resolve-{token}", self.before_prove_resolve_edit)
+        source = self.procedures(f"source-{token}")
         run = engine_ledger.create_run(
             project="project", issue=7, procedure="outline-build", procedures_dir=older, platform_revision="revision",
             host="host", inputs={**INPUTS, "root_dir": str(self.base), "documents": "[]"},
-            now=datetime(2026, 11, 29, tzinfo=timezone.utc), token="ef56", root=self.base / "runs")
+            now=datetime(2026, 11, 29, tzinfo=timezone.utc), token=token, root=self.base / "runs")
         seen: dict[str, int] = {}
         for step, outcome, result in walked:
             seen[step] = visit = seen.get(step, 0) + 1
@@ -256,8 +259,18 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         self.assertIsInstance(result, engine_migrate.Migrated, result)
         self.assertIn("outline-build/prove-failed", result.changed)
         self.assertEqual(engine_migrate.digest(run / "procedure"), sums_digest(source))
-        action = engine_migrate._pending(run, run / "procedure", engine_ledger.read_run(run))
+        return engine_migrate._pending(run, run / "procedure", engine_ledger.read_run(run))
+
+    def test_a_build_interrupted_just_after_its_proof_recorded_a_conflict_is_migrated_and_reaches_the_resolution(self):
+        action = self.migrated_after_a_recorded_conflict("ef56", tip="0123456789abcdef0123456789abcdef01234567")
+
         self.assertEqual((type(action), action.step), (engine_core.StartSession, "prove-resolve"))
+        self.assertEqual(dict(action.args)["prove.tip"], "0123456789abcdef0123456789abcdef01234567")
+
+    def test_a_conflict_recorded_with_no_tried_commit_is_migrated_and_proved_again_not_resolved_blind(self):
+        action = self.migrated_after_a_recorded_conflict("ef57")
+
+        self.assertEqual((type(action), action.step), (engine_core.RunCommand, "prove"))
 
     def test_a_copy_that_checks_is_kept_and_nothing_is_written(self):
         run = self.run_of(self.procedures("current"))

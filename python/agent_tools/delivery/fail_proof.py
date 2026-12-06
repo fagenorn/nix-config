@@ -14,7 +14,7 @@ text, written only when it can tell. A result row keeps the `text` of the run wi
 
 Every call prints one JSON object on one stdout line with a `verdict`. Exit 0 for `proved`,
 `passing` and `unmeasured`, 1 for `error`, 2 for usage. An `error` result always carries `reason`, `tests`,
-`passing` and `named` (`named` empty unless a sync conflict names its files).
+`passing` and `named` (`named` empty unless a sync conflict names its files, and then `files` and `tip`, the commit tried).
 
     fail-proof prove --repo-root <path> --integration-branch <name> (--head <sha> | --branch <name>)
                      --run-dir <path> [--documents <json>]
@@ -177,10 +177,9 @@ def local_tip(root: Path, branch: str) -> str:
 class SyncConflict(ProofError):
     """The merge of the integration branch into a behind branch left unmerged paths; it is aborted."""
 
-    def __init__(self, reason: str, files: list[str], ref: str):
+    def __init__(self, reason: str, files: list[str], ref: str, tip: str):
         super().__init__(reason)
-        self.files = files
-        self.ref = ref
+        self.files, self.ref, self.tip = files, ref, tip
 
 
 def worktree_of(root: Path, branch: str) -> Path | None:
@@ -296,7 +295,7 @@ def sync_branch(root: Path, branch: str, integration_branch: str) -> str | None:
                              f"abort it first ({aborted.stderr.strip() or aborted.returncode})")
     if files:
         raise SyncConflict(f"the branch {branch} conflicts with {ref} in {', '.join(files)}: merge {ref} into it in "
-                           f"{worktree}, resolve those files, commit and continue", files, ref)
+                           f"{worktree}, resolve those files, commit and continue", files, ref, tip)
     raise ProofError(f"git merge: {merged.stderr.strip() or merged.stdout.strip() or merged.returncode}")
 
 
@@ -618,7 +617,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except SyncConflict as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
-                                   "tests": [], "passing": [], "files": error.files,
+                                   "tests": [], "passing": [], "files": error.files, "tip": error.tip,
                                    "named": [{"finding": name, "restates": f"a file that conflicts with {error.ref}"}
                                              for name in error.files]})
         return 1

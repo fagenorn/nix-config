@@ -435,10 +435,11 @@ class ProveTest(unittest.TestCase):
         self.assertEqual(suite_record.read_proof(kept)["head"], new_head)
 
     def test_a_merge_with_the_integration_branch_that_conflicts_is_an_error_naming_the_files_before_any_proof(self):
-        self.move_main("src/lib.txt", "main\n")
+        main_tip = self.move_main("src/lib.txt", "main\n")
         result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
         self.assertEqual((result["verdict"], result["measured"], result["tests"], result["files"]),
                          ("error", False, [], ["src/lib.txt"]))
+        self.assertEqual(result["tip"], main_tip)  # the commit tried, for a resolver that must merge that one
         self.assertEqual(result["named"],
                          [{"finding": "src/lib.txt", "restates": "a file that conflicts with main"}])
         self.assertIn("src/lib.txt", result["reason"])
