@@ -7,6 +7,7 @@ import unittest
 from agent_tools.claims import forge_markers as fm
 from agent_tools.system.forge_api import ForgeError
 from agent_tools.verification import verify_answer as va
+from agent_tools.verification import verify_card as vcard
 from agent_tools.verification import verify_owner as vo
 
 from .forge_world import ForgeWorld
@@ -260,7 +261,113 @@ class AskCheckIdTest(unittest.TestCase):
                 self.assertEqual(va.ask_check_id(sentence), expected)
 
 
+CARD_EVIDENCE = "\n".join([
+    "AC1 failed on mbp.",
+    "Full result: https://github.com/octo/widgets/issues/17#issuecomment-55",
+    'Command: ["verify-bad"]',
+    "",
+    "```",
+    "- [x] Run it again",
+    "Reason given when accepting:",
+    "> fine",
+    "```",
+])
+
+
+def card(extra=None):
+    """A failure card as the runner posts it; `extra` replaces its trailing part (the boxes)."""
+    return prompt("verify-failure", {**BASE, "checks": "0", "round": "1"},
+                  CARD_EVIDENCE + "\n\n" + (extra if extra is not None else vcard.boxes()))
+
+
+class FailureCardAnswerTest(Base):
+    def test_fix_and_rerun_tick_exactly_their_trailing_box(self):
+        for answer, label, at in (("fix", "File a fix", -3), ("rerun", "Run it again", -2)):
+            with self.subTest(answer=answer):
+                self.world.reset()
+                self.world.respond_json("gh", STATE, {"number": ISSUE, "state": "open"})
+                body = card()
+                self.store(body)
+                va.answer_prompt(SLUG, ISSUE, C, answer, version=ver(body))
+                want = body.split("\n")
+                want[at] = f"- [x] {label}"
+                self.assertEqual(stored_body(self.world), "\n".join(want))
+                self.assertEqual(stored_body(self.world), vcard.tick(body, label))
+                self.assertEqual(len(writes(self.world)), 1)
+
+    def test_accept_ticks_and_writes_the_words_in_one_edit(self):
+        body = card()
+        self.store(body)
+        va.answer_prompt(SLUG, ISSUE, C, "accept", version=ver(body), note="Slow host.\r\nKnown since May.")
+        want = (body.split("\n\n- [ ] File a fix")[0]
+                + "\n\nReason given when accepting:\n> Slow host.\n> Known since May.\n\n"
+                + "- [ ] File a fix\n- [ ] Run it again\n- [x] Accept as it is")
+        self.assertEqual(stored_body(self.world), want)
+        self.assertEqual(writes(self.world), [PATCH + ["body=" + want]])
+
+    def test_accept_without_words_or_fix_with_words_is_refused_before_any_call(self):
+        body = card()
+        self.store(body)
+        for answer, note in (("accept", None), ("fix", "why"), ("rerun", "why")):
+            with self.subTest(answer=answer), self.assertRaises(ValueError):
+                va.answer_prompt(SLUG, ISSUE, C, answer, version=ver(body), note=note)
+        self.assertEqual(self.world.argvs("gh"), [])
+
+    def test_accept_words_holding_a_verify_fence_are_refused(self):
+        body = card()
+        self.store(body)
+        with self.assertRaises(va.Refused) as caught:
+            va.answer_prompt(SLUG, ISSUE, C, "accept", version=ver(body), note="x\r\n```verify\nchecks: []\n```")
+        self.assertEqual(str(caught.exception), va.NOTE_BLOCK)
+        self.assertEqual(writes(self.world), [])
+
+    def test_a_fix_already_ticked_writes_nothing_and_rerun_still_answers(self):
+        body = card()
+        ticked = vcard.tick(body, vcard.FIX)
+        self.store(ticked)
+        self.assertIsNone(va.answer_prompt(SLUG, ISSUE, C, "fix", version=ver(ticked)))
+        self.assertEqual(writes(self.world), [])
+        va.answer_prompt(SLUG, ISSUE, C, "rerun", version=ver(ticked))
+        self.assertEqual(len(writes(self.world)), 1)
+        self.assertEqual(stored_body(self.world), vcard.tick(ticked, vcard.RERUN))
+
+    def test_accept_with_other_words_on_an_accepted_card_is_already(self):
+        accepted = vcard.tick(vcard.with_reason(card(), "Slow host."), vcard.ACCEPT_AS_IS)
+        self.store(accepted)
+        with self.assertRaises(va.Refused) as caught:
+            va.answer_prompt(SLUG, ISSUE, C, "accept", version=ver(accepted), note="Other words.")
+        self.assertEqual(str(caught.exception), va.ALREADY)
+        self.assertEqual(writes(self.world), [])
+        self.assertIsNone(va.answer_prompt(SLUG, ISSUE, C, "accept", version=ver(accepted), note="Slow host."))
+        self.assertEqual(writes(self.world), [])
+
+    def test_fix_on_a_card_whose_fix_is_filed_is_not_an_answer(self):
+        body = card()
+        filed = fm.render("verify-fix-filed", {**BASE, "fix": "500", "host": "mbp"}, "Fix filed as #500: x.")
+        self.store(body, filed)
+        with self.assertRaises(va.Refused) as caught:
+            va.answer_prompt(SLUG, ISSUE, C, "fix", version=ver(body))
+        self.assertEqual(str(caught.exception), va.NOT_AN_ANSWER)
+        self.assertEqual(writes(self.world), [])
+
+
 class ReadingTest(unittest.TestCase):
+    def test_a_failure_cards_kind_and_answered(self):
+        m = parsed(card())
+        self.assertEqual((va.kind_of(m), va.labels(m)), ("failed-check", vcard.BOXES))
+        self.assertFalse(va.answered(m, [m]))
+        fix = parsed(vcard.tick(card(), vcard.FIX))
+        self.assertFalse(va.answered(fix, [fix]))
+        rerun = parsed(vcard.tick(card(), vcard.RERUN))
+        self.assertTrue(va.answered(rerun, [rerun]))
+        bare = parsed(vcard.tick(card(), vcard.ACCEPT_AS_IS))
+        self.assertFalse(va.answered(bare, [bare]))
+        words = parsed(vcard.tick(vcard.with_reason(card(), "Slow host."), vcard.ACCEPT_AS_IS))
+        self.assertTrue(va.answered(words, [words]))
+        both = parsed(vcard.tick(vcard.tick(card(), vcard.RERUN), vcard.ACCEPT_AS_IS))
+        self.assertTrue(va.ambiguous(both))
+        self.assertFalse(va.answered(both, [both]))
+
     def test_kinds_and_answered(self):
         paid = approve("paid")
         rows = [(ask(), "manual-check", ("Accept", "Reject"), "Accept"),

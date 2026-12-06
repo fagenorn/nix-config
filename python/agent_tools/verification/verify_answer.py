@@ -13,7 +13,14 @@ A runner prompt is an `owner-action` marker of a `verify-*` reason that carries 
 `verify_owner.ask_sentence`, else `""`; the console's inbox reader uses it to head a manual check by its
 own question (#1046). The answers each reason takes (`ANSWERS`): a manual check (ASK) takes `passed`, `failed` or `note`; a verdict (DECISION)
 takes `passed` or `failed`; an approval (APPROVE) takes `approve`; a stale check (STALE) takes `keep` or
-`drop`; an act prompt (ACT) has no box and takes none.
+`drop`; an act prompt (ACT) has no box and takes none; a failure card (FAILURE, issue 2290) takes `fix`,
+`rerun` or `accept`, through `answers_of`: only those whose box the card carries, and not `fix` while a live
+`verify-fix-filed` marker of its block stands. The card's boxes and words are read and written only in its
+answer section (`verify_card`), never in the runner's output above it. `rerun` ticks `Run it again`, `fix`
+ticks `File a fix` (the card stays open, `OPEN_ANSWERS`), and `accept` carries the owner's words
+(`WORDS_ANSWERS`: `note` and `accept`): it ticks `Accept as it is` and writes the words as a quoted reason
+block above the boxes, in the one edit. The card is answered when `Run it again` is ticked, or `Accept as it
+is` is ticked with a reason; both ticked is ambiguous.
 
 The box each answer ticks: (ASK, passed) `Accept`, (ASK, failed) `Reject`, (DECISION, passed)
 `Accept as passed`, (DECISION, failed) `Close as not verified`, (APPROVE, approve) `Run it`, (STALE,
@@ -46,7 +53,7 @@ console retries the owner path on a transport failure (ADR-console-032), so a re
 succeeds instead of answering 409; a note is never idempotent, because it posts.
 
 The checks, in order, each a `Refused` with its text as the reason, before the one write: the arguments
-first (`ValueError`, before any call: `note` is given exactly when `answer` is `note` and is a non-blank
+first (`ValueError`, before any call: `note` is given exactly when `answer` is `note` or `accept` and is a non-blank
 `str` of at most `MAX_NOTE_CHARS` characters); the parent issue (a reply that is not an object with a
 string `state` is `ForgeError("payload_invalid")`; any state but `open` is `CLOSED`); the prompt, among
 the `TRUSTED` (OWNER, MEMBER) comments only and live in that listing (`GONE`); the answer is one the
@@ -64,16 +71,23 @@ from agent_tools.claims import forge_markers
 from agent_tools.claims.forge_markers import Marker
 from agent_tools.system import forge_api
 from agent_tools.system.forge_api import ForgeError
-from agent_tools.verification import verify_issues, verify_owner
+from agent_tools.verification import verify_card, verify_issues, verify_owner
 from agent_tools.verification.verify_block import FENCE
-from agent_tools.verification.verify_owner import ACT, APPROVE, ASK, DECISION, STALE
+from agent_tools.verification.verify_owner import ACT, APPROVE, ASK, DECISION, FAILURE, STALE
 
 TRUSTED: tuple[str, ...] = verify_issues.TRUSTED
 SETTLED_STATES = ("pass", "hit")
 CLOSED_OUTCOMES = ("verified", "expired")
 ANSWERS: dict[str, tuple[str, ...]] = {ASK: ("passed", "failed", "note"), DECISION: ("passed", "failed"),
-                                       APPROVE: ("approve",), STALE: ("keep", "drop"), ACT: ()}
-KINDS = {ASK: "manual-check", ACT: "act", DECISION: "verdict", STALE: "stale-check", APPROVE: "approval"}
+                                       APPROVE: ("approve",), STALE: ("keep", "drop"), ACT: (),
+                                       FAILURE: ("fix", "rerun", "accept")}
+KINDS = {ASK: "manual-check", ACT: "act", DECISION: "verdict", STALE: "stale-check", APPROVE: "approval",
+         FAILURE: "failed-check"}
+# The box of a failure card each answer ticks.
+CARD_LABEL = {"fix": verify_owner.FIX, "rerun": verify_owner.RERUN, "accept": verify_owner.ACCEPT_AS_IS}
+# The answers that carry the owner's words, and those after which the item stays open for another answer.
+WORDS_ANSWERS = ("note", "accept")
+OPEN_ANSWERS = ("note", "fix")
 PAID_KIND = "paid-approval"
 MAX_NOTE_CHARS = 600
 KEPT = "kept"
@@ -118,6 +132,8 @@ def content_version(marker: Marker) -> str:
 def labels(marker: Marker) -> tuple[str, ...]:
     """The runner's own answer boxes of the prompt."""
     reason = marker.fields.get("reason")
+    if reason == FAILURE:
+        return verify_card.box_labels(marker.body)
     if reason == ASK:
         return verify_owner.ACCEPT, verify_owner.REJECT
     if reason == DECISION:
@@ -182,8 +198,25 @@ def held_settled(comments: Sequence[tuple[int, str, str]]) -> bool:
     return True
 
 
+def answers_of(prompt: Marker, markers: Sequence[Marker]) -> tuple[str, ...]:
+    """The answers `prompt` takes now: for a failure card those whose box it carries, less `fix` while a live
+    `verify-fix-filed` marker of its block stands in `markers`; for any other reason `ANSWERS[reason]`."""
+    reason = prompt.fields["reason"]
+    if reason != FAILURE:
+        return ANSWERS[reason]
+    boxes = labels(prompt)
+    filed = verify_issues.live_one(list(markers), verify_issues.FIX_FILED, {"block": prompt.fields.get("block", "")})
+    return tuple(a for a in ANSWERS[FAILURE] if CARD_LABEL[a] in boxes and not (a == "fix" and filed is not None))
+
+
+def _card_ticked(card: Marker, label: str) -> bool:
+    return verify_card.ticked(card.body, label)
+
+
 def ambiguous(marker: Marker) -> bool:
     """Whether both boxes of the prompt are ticked, which the runner keeps pending."""
+    if marker.fields.get("reason") == FAILURE:
+        return _card_ticked(marker, verify_owner.RERUN) and _card_ticked(marker, verify_owner.ACCEPT_AS_IS)
     boxes = labels(marker)
     return len(boxes) == 2 and verify_owner.answer(marker, *boxes) == "ambiguous"
 
@@ -193,13 +226,24 @@ def answered(marker: Marker, markers: Sequence[Marker]) -> bool:
     reason = marker.fields.get("reason")
     if reason == ACT:
         return False
+    if reason == FAILURE:
+        return not ambiguous(marker) and (
+            _card_ticked(marker, verify_owner.RERUN)
+            or (_card_ticked(marker, verify_owner.ACCEPT_AS_IS) and verify_card.reason_words(marker.body) is not None))
     if reason == APPROVE:
         return verify_owner.ticked(marker, verify_owner.RUN_IT) or verify_owner.consumed(markers, marker.comment_id)
     return verify_owner.answer(marker, *labels(marker)) in ("yes", "no")
 
 
-def _says(prompt: Marker, answer: str) -> bool:
-    """Whether `prompt` already carries exactly `answer`: its box ticked, and for a two-box prompt only that one."""
+def _says(prompt: Marker, answer: str, note: str | None = None) -> bool:
+    """Whether `prompt` already carries exactly `answer`: its box ticked, and for a two-box prompt only that one.
+
+    A failure card says `accept` only with the very words of `note` written."""
+    if prompt.fields.get("reason") == FAILURE:
+        if answer == "accept":
+            return (_card_ticked(prompt, verify_owner.ACCEPT_AS_IS)
+                    and verify_card.reason_words(prompt.body) == verify_card.words_of(note or ""))
+        return answer in CARD_LABEL and _card_ticked(prompt, CARD_LABEL[answer])
     if answer not in BOX_OF:
         return False
     boxes = labels(prompt)
@@ -222,8 +266,8 @@ def note_body(slug: str, issue: int, comment_id: int, note: str) -> str:
 
 
 def _check_arguments(answer: str, note: str | None) -> None:
-    if (answer == "note") != (note is not None):
-        raise ValueError("a note is given exactly when the answer is note")
+    if (answer in WORDS_ANSWERS) != (note is not None):
+        raise ValueError("a note is given exactly when the answer is note or accept")
     if note is not None and (not isinstance(note, str) or not note.strip() or len(note) > MAX_NOTE_CHARS):
         raise ValueError(f"a note is a non-blank string of at most {MAX_NOTE_CHARS} characters")
 
@@ -245,10 +289,13 @@ def answer_prompt(slug: str, issue: int, comment_id: int, answer: str, *, versio
         return
     if prompt is None or not is_runner_prompt(prompt) or not forge_markers.is_live(prompt, markers):
         raise Refused(GONE)
-    if answer not in ANSWERS[prompt.fields["reason"]]:
+    if answer not in answers_of(prompt, markers):
         raise Refused(NOT_AN_ANSWER)
+    card = prompt.fields["reason"] == FAILURE
+    if card and _says(prompt, answer, note):
+        return
     if answered(prompt, markers):
-        if _says(prompt, answer):
+        if not card and _says(prompt, answer):
             return
         raise Refused(ALREADY)
     if ambiguous(prompt):
@@ -264,6 +311,19 @@ def answer_prompt(slug: str, issue: int, comment_id: int, answer: str, *, versio
         forge_markers.post(slug, issue, body)
     elif answer == "keep":
         forge_markers.end(slug, issue, comment_id, KEPT)
+    elif card:
+        text = prompt.body
+        if answer == "accept":
+            if FENCE.search(verify_card.words_of(note)):
+                raise Refused(NOTE_BLOCK)
+            if not verify_card.ticked(text, verify_owner.ACCEPT_AS_IS):
+                text = verify_card.tick(text, verify_owner.ACCEPT_AS_IS)
+            written = None if text is None else verify_card.with_reason(text, note)
+        else:
+            written = verify_card.tick(text, CARD_LABEL[answer])
+        if written is None:
+            raise Refused(CHANGED)
+        forge_markers.edit(slug, comment_id, written)
     else:
         ticked = verify_owner.tick(prompt.body, labels(prompt)[BOX_OF[answer]])
         if ticked is None:

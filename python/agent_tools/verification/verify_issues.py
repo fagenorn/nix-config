@@ -47,6 +47,10 @@ FAIL_RUN = "verify-fail-run"
 # the check: only the notes after the latest of it or a result count.
 FAIL_CLEARED = "verify-fail-cleared"
 FAIL_RUNS = 3
+# The fix a failure card's owner asked for (issue 2290): `verify-fix-filed` names the fix issue filed for a block
+# (fields `block`, `fix`, `host`; its sentence is the line the card shows), and `verify-fix-of` marks that fix issue
+# as the one filed for the block's held issue.
+FIX_FILED, FIX_OF = "verify-fix-filed", "verify-fix-of"
 
 
 @dataclass(frozen=True)

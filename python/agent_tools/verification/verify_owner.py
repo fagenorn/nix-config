@@ -6,7 +6,8 @@ identity (an ended prompt still counts as posted) and says why a live prompt is 
 process, reads no clock and calls no forge: every function takes the markers it judges.
 
 Each prompt is an `owner-action` marker (`reason` `verify-ask`, `verify-approve`, `verify-act`,
-`verify-decision` or `verify-stale-check`, with `block` and `check`), posted once per identity
+`verify-decision`, `verify-stale-check` or `verify-failure`, with `block` and `check`; a failure
+card also names its `checks`, read by `card_checks`), posted once per identity
 ever, ended prompts included (plan D1), with its boxes (plan D5). Who honours a tick, how an
 approve prompt is bound to its command by the `run` digest and consumed once, by the named host
 only, through a `verify-run consumed=<id>` marker, and how a changed command is ended `changed` and
@@ -43,10 +44,13 @@ LABEL = forge_owner_action.LABEL
 # (`forge_owner_action.REASONS`, issue 636, posts `decision` markers with no `block` or `check`).
 ASK, APPROVE, ACT = "verify-ask", "verify-approve", "verify-act"
 DECISION, STALE = "verify-decision", "verify-stale-check"
-REASONS = (ASK, APPROVE, ACT, DECISION, STALE)
+# The failure card (issue 2290): one prompt for a failed or expired held check, answered by its three boxes.
+FAILURE = "verify-failure"
+REASONS = (ASK, APPROVE, ACT, DECISION, STALE, FAILURE)
 ACCEPT, REJECT = "Accept", "Reject"
 RUN_IT = "Run it"
 PASSED, NOT_VERIFIED = "Accept as passed", "Close as not verified"
+FIX, RERUN, ACCEPT_AS_IS = "File a fix", "Run it again", "Accept as it is"
 STALE_AGE = timedelta(days=7)
 SEEN = "verify-seen"
 REPORTS = (verify_issues.RESULT, verify_issues.DUE, verify_issues.WINDOW, SEEN)
@@ -78,6 +82,18 @@ def last_report(markers: Iterable[Marker], host: str) -> str:
     """`last_seen` as a date, or `never`."""
     seen = last_seen(markers, host)
     return "never" if seen is None else f"{seen:%Y-%m-%d}"
+
+
+def card_checks(marker: Marker) -> list[int]:
+    """The checks a failure card covers: its `checks` field split on `+`, ascending, without repeats.
+
+    With no `checks` field it is the `check` field when that is all digits; any part that is not all
+    digits gives `[]`."""
+    text = marker.fields.get("checks", marker.fields.get("check", ""))
+    parts = text.split("+") if "checks" in marker.fields else [text]
+    if not all(part.isascii() and part.isdigit() for part in parts):
+        return []
+    return sorted({int(part) for part in parts})
 
 
 def box(label: str, ticked: bool = False) -> str:

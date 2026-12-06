@@ -1015,9 +1015,19 @@ class ParseCheckRequestTest(unittest.TestCase):
         self.assertEqual(self.parse({**self.BASE, "answer": "approve", "confirm": "octo/widgets#7"}),
                          (P, "octo/widgets#7/1", "approve", "v1", None, "octo/widgets#7"))
         for word in answer.CHECK_ANSWERS:
-            if word != "note":
+            if word not in verify_answer.WORDS_ANSWERS:
                 self.assertEqual(self.parse({**self.BASE, "answer": word})[2], word)
         self.assertEqual(self.parse({**self.BASE, "confirm": "x" * 200})[5], "x" * 200)
+
+    def test_accept_carries_words_and_fix_and_rerun_carry_none(self):
+        self.assertEqual(self.parse({**self.BASE, "answer": "accept", "note": "why"})[2:5], ("accept", "v1", "why"))
+        for name, body in {"accept without words": {**self.BASE, "answer": "accept"},
+                           "fix with words": {**self.BASE, "answer": "fix", "note": "why"},
+                           "rerun with words": {**self.BASE, "answer": "rerun", "note": "why"}}.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.parse(body)
+        for word in ("fix", "rerun"):
+            self.assertEqual(self.parse({**self.BASE, "answer": word})[2], word)
 
     def test_anything_else_is_a_value_error(self):
         no_answer = {k: v for k, v in self.BASE.items() if k != "answer"}
