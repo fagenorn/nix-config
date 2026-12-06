@@ -4738,8 +4738,10 @@ function startCheck(item, state, answer, extra) {
 function dropDrafts(id, names) {
   for (const name of names) drafts.delete(id + "\n" + name);
 }
+// A daily held-checks card (#2276) holds its members as answerable items of their own: every lookup of an item by id reads them too.
+const withMembers = (items) => items.flatMap((i) => i.reason === "held_checks" ? [i, ...i.checks] : [i]);
 function openItem(id) {
-  return lastView === null ? undefined : [...lastView.inbox.open, ...comingUp(lastView)].find((i) => itemId(i) === id);
+  return lastView === null ? undefined : withMembers([...lastView.inbox.open, ...comingUp(lastView)]).find((i) => itemId(i) === id);
 }
 function withdrawn(id, state) {
   if (!roundWords(state.pending)) return answers.delete(id);
@@ -4787,7 +4789,9 @@ async function sendAnswer(id, state, item) {
   try {
     const headers = { "X-Console-Token": token, "Content-Type": "application/json" };
     const body = JSON.stringify(state.pending.body);
-    const response = state.pending.round
+    const response = state.pending.acceptAll
+      ? await fetch("/api/check-accept-all", { method: "POST", headers, body })
+      : state.pending.round
       ? await fetch("/api/round-answer", { method: "POST", headers, body })
       : state.pending.retry
         ? await fetch("/api/adoption-register", { method: "POST", headers, body })
@@ -5406,7 +5410,70 @@ function boxState(item) {
   // A question has no tracker page to answer on, so every one keeps its box; the keys go to one item only.
   return isQuestion(item) || isRegister(item) || itemId(item) === currentId || state.phase !== "choosing" ? state : null;
 }
+// The daily card of the checks that need a person (#2276): a row per member with its own evidence and answers, then one Accept all.
+let rowSink = null;
+function startAcceptAll(card, state) {
+  if (!choosable(state)) return false;
+  return begin(card, state, { acceptAll: true, words: "Accepted, waiting for the agent to pick them up",
+    body: { project_id: card.project_id, card: card.key, members: card.accept_all.members } });
+}
+function memberRow(member) {
+  const row = el("li", "held-member");
+  row.dataset.key = itemId(member);
+  if (guestDoor && member.steer === true) row.dataset.steer = "1";
+  if (rowSink !== null) rowSink.set(itemId(member), row);
+  const head = el("p", "row-head");
+  head.appendChild(kindWords(member));
+  const label = checkLabel(member);
+  if (label !== null) head.appendChild(label);
+  head.appendChild(el("b", "", member.headline));
+  row.appendChild(head);
+  checkHead(row, member);
+  const colleague = typeof member.to === "string";
+  if (colleague) row.appendChild(phrase("p", "held-with", "With " + member.to + " until ", timeEl("day", member.to_owner_at, "")));
+  // A member the colleague may not answer holds no answer state: nothing a later frame could send.
+  const state = readOnly(member) ? { phase: "choosing", picks: [], q: 0 } : answerState(member);
+  row.appendChild(answerBox(member, state, false));
+  if (readOnly(member) && !colleague) row.appendChild(guestWait(member));
+  return row;
+}
+function heldMembers(card) {
+  const box = el("div", "held-members");
+  const list = el("ul", "held-list");
+  for (const member of card.checks) list.appendChild(memberRow(member));
+  box.appendChild(list);
+  if (card.accept_all === null || card.accept_all === undefined) return box;
+  const state = answerState(card);
+  const act = el("div", "act");
+  const accept = actionButton("ans-accept-all btn-quiet", "Accept all (" + card.accept_all.count + ")", () => {
+    if (!accept.disabled && startAcceptAll(card, state)) redraw();
+  });
+  accept.disabled = ["waiting", "sending", "sent"].includes(state.phase);
+  act.appendChild(accept);
+  box.appendChild(act);
+  const status = el("div", "act");
+  statusLine(status, state, card);
+  box.appendChild(status);
+  return box;
+}
+function heldCard(card, lead) {
+  const node = lead ? el("article", "card lead held-card") : el("li", "row held-card");
+  if (lead) {
+    node.appendChild(headLine(card));
+    node.appendChild(el("h2", "q", card.headline));
+  } else {
+    const head = el("p", "row-head");
+    head.appendChild(kindWords(card));
+    head.appendChild(el("b", "", card.headline));
+    head.appendChild(pathWords(el("span", "lm"), card.project_id));
+    head.appendChild(phrase("span", "lw", "waiting ", timeEl("since", card.waiting_since, "")));
+    node.appendChild(head);
+  }
+  node.appendChild(heldMembers(card));
+  return node;
+}
 function leadItem(item) {
+  if (item.reason === "held_checks") return heldCard(item, true);
   const card = el("article", "card lead");
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", isRegister(item) ? "q reg" : "q"), item.headline));
@@ -5434,6 +5501,7 @@ function leadItem(item) {
   return card;
 }
 function itemLine(item) {
+  if (item.reason === "held_checks") return heldCard(item, false);
   const line = el("li", "row");
   if (isRegister(item)) {
     line.appendChild(headLine(item));
@@ -5508,6 +5576,12 @@ function comingLines(into, items, guest) {
   const list = el("ul", "done");
   for (const item of items) {
     const fold = phrase("details", "done-item coming", phrase("summary", "", el("b", "", "Coming up: " + item.headline), el("span", "", item.not_ready.text)));
+    if (item.reason === "held_checks") {
+      fold.dataset.key = "coming:" + itemId(item);
+      fold.appendChild(heldMembers(item));
+      list.appendChild(el("li")).appendChild(fold);
+      continue;
+    }
     // A check that also waits keeps its wait-only line: nobody answers it until it is due, blocked or not.
     const state = answerable(item) && item.not_ready.wait === undefined ? answerState(item) : null; fold.dataset.key = "coming:" + itemId(item);
     if (item.not_ready.wait) fold.appendChild(waitLine(item.not_ready.wait, "p", guest));
@@ -5556,7 +5630,7 @@ function keyStrip(current, open) {
       entry([el("kbd", "", "Enter")], questions.length > 0 ? " sends your choice or what you typed" : " sends what you typed");
     } else if (picksComplete(current.item, current.state)) entry([el("kbd", "", "Enter")], " send answer");
   }
-  if (open.some((item) => { const s = answers.get(stateId(item)); return s !== undefined && s.phase === "waiting"; })) {
+  if (withMembers(open).some((item) => { const s = answers.get(stateId(item)); return s !== undefined && s.phase === "waiting"; })) {
     entry([el("kbd", "", "Esc")], " undo");
   }
   if (entries.length === 0) return null;
@@ -5658,9 +5732,9 @@ function drawInbox(view, guest = null) {
   // A sign-in card shown with no inbox item keeps its typed code like any open item's draft.
   // The open panel's rows keep their typed codes the same way.
   const coming = guest === null ? comingUp(view) : [];
-  const present = new Set([...open, ...coming, ...signins, ...(accountsOpen ? profiles.map((p) => accountItem(p, view)) : [])].map(stateId));
+  const present = new Set([...withMembers(open), ...withMembers(coming), ...signins, ...(accountsOpen ? profiles.map((p) => accountItem(p, view)) : [])].map(stateId));
   // A frame that shows a sent item open again supersedes the page's own "sent"; a redraw of the same view does not.
-  const reopened = new Set(fresh ? [...tracked, ...coming].filter(answerable).map(itemId) : []);
+  const reopened = new Set(fresh ? withMembers([...tracked, ...coming]).filter((i) => answerable(i) || (i.reason === "held_checks" && i.accept_all != null)).map(itemId) : []);
   for (const [id, state] of answers) {
     if (state.kind === "brief") {
       if (!present.has(id)) dropBriefState(id, state, briefs);
@@ -5697,6 +5771,7 @@ function drawInbox(view, guest = null) {
   currentId = current === null ? null : itemId(current.item);
   // The element that holds each open item's card, so the key hint lands on the card it acts on.
   const cardOf = new Map();
+  rowSink = cardOf;
   placeBriefCards(section, briefs);
   for (const item of briefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
   const seat = (item, card) => {
@@ -5771,7 +5846,7 @@ function drawInbox(view, guest = null) {
   hintHost = null;
   const strip = guest === null ? keyStrip(current, open) : null;
   if (strip !== null) {
-    const owner = current !== null ? current.item : open.find((item) => { const s = answers.get(stateId(item)); return s !== undefined && s.phase === "waiting"; });
+    const owner = current !== null ? current.item : withMembers(open).find((item) => { const s = answers.get(stateId(item)); return s !== undefined && s.phase === "waiting"; });
     const host = owner === undefined ? undefined : cardOf.get(stateId(owner));
     if (host !== undefined) {
       seatHint(strip, host);
@@ -7216,8 +7291,11 @@ function ownerWords(text, whole) {
   return [lead.replace(/\bYour\b/g, "The owner's").replace(/\byour\b/g, "the owner's").replace(/\byou\b/g, "the owner"), ...rest].join(": ");
 }
 function renderGuestStatement(view) {
-  const steer = view.inbox.open.filter((item) => item.steer === true).length;
-  const n = view.statement.inbox_items - steer;
+  // A daily held-checks card counts by its members' addressees, never as the remainder under the owner (#2276).
+  const cards = view.inbox.open.filter((item) => item.reason === "held_checks");
+  const singles = view.inbox.open.filter((item) => item.reason !== "held_checks" && item.steer === true).length;
+  const steer = singles + cards.filter((card) => card.waits_on_you === true).length;
+  const n = view.statement.inbox_items - cards.length - singles + cards.filter((card) => card.waits_on_owner === true).length;
   const sentence = view.statement.sentence;
   const stale = typeof sentence === "string" && sentence.startsWith(STALE_LEAD);
   const none = "Nothing " + (stale || view.statement.stale === true ? "known " : "") + "waits on the owner";
