@@ -762,7 +762,7 @@ which a refusal does not change: it reads paused until its end), else `moving`; 
 "paused" or, with a `turn_until`, "paused until". A host-slot wait, CI, the land lock and an idle sprint are all moving.
 `turns` (#1806) is null with no running sprint; else over the running sprints of every project entry, quiet groups included,
 `text` is the count line (`turns.count_line`: the sprints by turn in rank order, an empty turn left out, "1 waits on you",
-"2 wait on you", "1 on the lead", "4 moving on their own", "1 paused until", "<n> paused, the first until" when several are
+"2 wait on you", "1 on the lead", "4 moving on their own", "<n> may be stuck" (#2270: the moving sprints whose `turn_text` is "may be stuck", counted apart right after the moving part, which counts only the rest and is left out when none is left), "1 paused until", "<n> paused, the first until" when several are
 paused and one has a time, else "<n> paused"), `until` the earliest pause time the line names (the page writes it in weekday form)
 and `order` the running sprints' ids by rank owner, lead, moving, paused, in the view's order within a rank (`turns.order`).
 `faults_text` is "1 problem users are hitting" or "<n> problems users are hitting" for the sprint's open live faults, null with none.

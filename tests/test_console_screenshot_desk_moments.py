@@ -4,7 +4,9 @@
 `console_screenshot_desk_moments` as a second command, and a failing run of either fails the recipe.
 """
 import os
+import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -18,12 +20,16 @@ from agent_tools.console import pictures
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from . import console_screenshots as shots
 from . import console_screenshot_desk_moments as moments
+from .test_console_screenshot_clock import chromium_or_skip
 
 TIER = "fast"
 
 JUSTFILE = Path(__file__).resolve().parents[1] / "justfile"
 STATES_RUN = '-m tests.console_screenshots --out "$dir" || code=$?'
 MOMENTS_RUN = '-m tests.console_screenshot_desk_moments --out "$dir" || code=$?'
+PHONE_RUN = ('-m tests.console_screenshots --out "$dir" --states desk-rows,desk-row-open --widths 390 || code=$?')
+FIT_RUN = ('CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" '
+           '"$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows || code=$?')
 
 
 def recipe_block() -> list[str]:
@@ -52,9 +58,20 @@ class DeskMomentsCommandTest(unittest.TestCase):
         self.assertLess(text.index(STATES_RUN), text.index(MOMENTS_RUN))
         self.assertEqual(block[-1].strip(), 'exit "$code"')
 
+    def test_the_recipe_shoots_the_desk_rows_and_the_opened_row_at_390_after_the_moments(self):
+        text = "\n".join(recipe_block())
+        self.assertIn(PHONE_RUN, text)
+        self.assertLess(text.index(MOMENTS_RUN), text.index(PHONE_RUN))
+        self.assertLess(text.index(PHONE_RUN), text.index(FIT_RUN))
+
+    def test_the_recipe_runs_the_desk_rows_fit_with_a_chromium_required_after_the_moments(self):
+        text = "\n".join(recipe_block())
+        self.assertIn(FIT_RUN, text)
+        self.assertLess(text.index(MOMENTS_RUN), text.index(FIT_RUN))
+
     def run_recipe(self, **codes: int) -> tuple[int, list[str]]:
         """Run the recipe's own lines from its `dir=` line on, the interpreter replaced by a stub that exits with the
-        status its module is given (`states`, `moments`), and return the recipe's status and the modules it ran."""
+        status its module is given (`states`, `moments`, `rows`), and return the recipe's status and the commands it ran."""
         block = recipe_block()
         start = next(i for i, line in enumerate(block) if line.strip().startswith('dir="{{out}}"'))
         body = [line.strip().replace("{{out}}", "").replace("{{agent_tools_path}}", "unused") for line in block[start:]]
@@ -62,24 +79,48 @@ class DeskMomentsCommandTest(unittest.TestCase):
             root = Path(tmp)
             (root / "bin").mkdir()
             stub = root / "bin" / "python3"
-            stub.write_text('#!/bin/sh\necho "$2" >> "$CALLS"\n'
-                            'case "$2" in tests.console_screenshots) exit "$STATES_CODE";;\n'
-                            'tests.console_screenshot_desk_moments) exit "$MOMENTS_CODE";; esac\nexit 99\n')
+            stub.write_text('#!/bin/sh\ncase "$2" in tests.console_screenshots) echo "$2${5:+ $6 $8}" >> "$CALLS"; exit "$STATES_CODE";;\n'
+                            'tests.console_screenshot_desk_moments) echo "$2" >> "$CALLS"; exit "$MOMENTS_CODE";;\n'
+                            'unittest) echo "$2 $3 chromium_required=${CONSOLE_REQUIRE_CHROMIUM:-}" >> "$CALLS";'
+                            ' exit "$ROWS_CODE";; esac\nexit 99\n')
             stub.chmod(0o755)
             script = root / "recipe.sh"
             script.write_text("\n".join(["set -euo pipefail", f'py="{root}"', 'browsers="unused"', *body]) + "\n")
             done = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30, env={
                 "PATH": os.environ["PATH"], "HOME": tmp, "CALLS": str(root / "calls"),
-                "STATES_CODE": str(codes.get("states", 0)), "MOMENTS_CODE": str(codes.get("moments", 0))})
-            calls = (root / "calls").read_text().split()
+                "STATES_CODE": str(codes.get("states", 0)), "MOMENTS_CODE": str(codes.get("moments", 0)),
+                "ROWS_CODE": str(codes.get("rows", 0))})
+            calls = (root / "calls").read_text().splitlines()
         return done.returncode, calls
 
-    def test_the_recipe_exits_with_the_status_of_whichever_command_failed_and_runs_both(self):
-        both = ["tests.console_screenshots", "tests.console_screenshot_desk_moments"]
-        self.assertEqual(self.run_recipe(), (0, both))
-        self.assertEqual(self.run_recipe(states=3), (3, both), "the states failing still lets the moments be drawn")
-        self.assertEqual(self.run_recipe(moments=4), (4, both))
+    def test_the_recipe_exits_with_the_status_of_whichever_command_failed_and_runs_every_command(self):
+        ran = ["tests.console_screenshots", "tests.console_screenshot_desk_moments",
+               "tests.console_screenshots desk-rows,desk-row-open 390", "unittest tests.test_console_screenshots_desk_rows chromium_required=1"]
+        self.assertEqual(self.run_recipe(), (0, ran))
+        self.assertEqual(self.run_recipe(states=3), (3, ran), "the states failing still lets the moments be drawn")
+        self.assertEqual(self.run_recipe(moments=4), (4, ran))
+        self.assertEqual(self.run_recipe(rows=5), (5, ran), "a fit that fails (no Chromium included) fails the recipe")
         self.assertNotEqual(self.run_recipe(states=3, moments=4)[0], 0)
+
+
+class RequiredChromiumTest(unittest.TestCase):
+    def without_playwright(self) -> None:
+        patch = mock.patch.dict(sys.modules, {"playwright.sync_api": None})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_missing_browser_skips_the_test_unless_the_run_requires_one(self):
+        self.without_playwright()
+        fit = next(line for line in recipe_block() if "tests.test_console_screenshots_desk_rows" in line)
+        (variable,) = re.findall(r"\b([A-Z][A-Z_]*)=1\b", fit)  # the one switch the recipe sets on the fit run
+        with mock.patch.dict(os.environ):
+            os.environ.pop(variable, None)
+            with self.assertRaises(unittest.SkipTest):
+                chromium_or_skip(self)
+            os.environ[variable] = "1"
+            with self.assertRaises(AssertionError) as caught:
+                chromium_or_skip(self)
+        self.assertNotIsInstance(caught.exception, unittest.SkipTest)
 
 
 class DeskMomentsJudgeTest(unittest.TestCase):

@@ -52,7 +52,7 @@ SPRINT_COUNT = 7
 WAIT_AHEAD = 2 * 3600.0
 DESK_MILESTONES = {"Speed up the nightly build": "the cached build",
                    "Tidy the release notes": "the notes page"}
-_REFUSED = "merge refused: the checks failed on the pull request"
+_REFUSED = "merge refused: the checks failed"
 _QUIET = 45 * MINUTE
 LONG_AGO = 10 * 3600.0  # past the digest's eight hours
 
