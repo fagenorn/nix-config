@@ -656,7 +656,8 @@ DOTNET_EXECUTABLE_RUN = "\n".join([
     '"$exe" commands > "$RUNNER_TEMP/commands.txt"',
     'grep -qx commands "$RUNNER_TEMP/commands.txt"',
 ])
-DOTNET_CHECK = "agent-workflow-tests-dotnet"
+DOTNET_CHECK = "agent-workflow-tests-dotnet-shard"
+DOTNET_JOIN_JOB = "agent-workflow-tests-dotnet"
 DOTNET_CHECK_BUILD = "\n".join([
     "exe=\"$(nix build --no-link --print-out-paths "
     "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
@@ -724,7 +725,16 @@ CI_STEP_CLASSES = {
      "--command just agent-workflow-tests-on-dotnet"):
         ("not-lint", "the suite's .NET-driven members, the test member agent-workflow-tests-on-dotnet"),
     ("ci.yaml", DOTNET_CHECK, "actions/upload-artifact@v4"):
-        ("not-lint", "uploads the .NET-driven members' suite timing report"),
+        ("not-lint", "uploads the .NET shard's suite timing report"),
+    ("ci.yaml", DOTNET_JOIN_JOB, CHECKOUT): SETUP,
+    ("ci.yaml", DOTNET_JOIN_JOB, "actions/download-artifact@v4"):
+        ("not-lint", "downloads the .NET shards' suite timing reports"),
+    ("ci.yaml", DOTNET_JOIN_JOB,
+     "PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
+     "--workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-dotnet-shard "
+     "--shards-dir suite-timing/dotnet-shards --artifact-prefix suite-timing-dotnet-shard- "
+     '--out suite-timing/dotnet-joined.json --needs-result "$SHARDS_RESULT"'):
+        ("not-lint", "joins the .NET shard reports and fails naming each failed shard"),
     ("ci.yaml", "agent-workflow-tests-shard", CHECKOUT): SETUP,
     ("ci.yaml", "agent-workflow-tests-shard", INSTALL): SETUP,
     ("ci.yaml", "agent-workflow-tests", CHECKOUT): SETUP,
