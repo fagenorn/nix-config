@@ -59,7 +59,7 @@ EVENT_MEMBERS = {
 }
 EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"),
                   "transition_taken": ("dropped", "named"), "process_started": ("answered", "cwd"),
-                  "stop_reached": ("named", "look"),
+                  "stop_reached": ("named", "look", "repeated"),
                   "run_continued": ("step", "visit", "answer")}
 
 
@@ -133,7 +133,7 @@ MEMBER_CHECKS = {
     "findings": lambda v: isinstance(v, list) and all(isinstance(one, dict) for one in v),
     "answered": lambda v: v is True, "cause": lambda v: v in STOP_CAUSES,
     "ended": lambda v: isinstance(v, list) and all(_int(one, 1) for one in v),
-    "cwd": lambda v: isinstance(v, str) and os.path.isabs(v),
+    "cwd": lambda v: isinstance(v, str) and os.path.isabs(v), "repeated": lambda v: _int(v, 3) and v == 3,
     "state": lambda v: v in ("open", "closed"), "digest": _text(re.compile(r"^[0-9a-f]{16}$"))}
 
 _SHA256 = _text(re.compile(r"[0-9a-f]{64}"))

@@ -53,6 +53,17 @@ class LaneRouteTest(Scenario):
         self.assertEqual([c for c in run.children(run.runs()[0])
                           if json.loads((c / "run.json").read_text("utf-8"))["procedure"] == "look"], [])
 
+    def test_three_dirty_stops_during_setup_are_never_a_repeated_stop_and_a_continue_needs_no_answer(self):
+        run = self.stubbed(body=LOOK_BODY, replies=REFUSED_REPLIES)
+        run.world.git(run.fixture.root, "worktree", "add", "--no-track", "-b", run.branch,
+                      str(run.worktree_path), "origin/main")
+        (run.worktree_path / "scratch.txt").write_text("keep\n", encoding="utf-8")
+
+        lines = [self.stopped(run, run.deliver(), "dirty", "owner-decision") for _ in range(4)]
+
+        self.assertEqual(["repeated" in line for line in lines], [False] * 4)
+        self.assertNotIn("repeated", [key for e in run.events(run.runs()[0]) if e["event"] == "stop_reached" for key in e])
+
     def test_a_continued_run_reattaches_a_worktree_left_on_a_clean_detached_head_at_the_tip(self):
         run = self.stubbed(body=LOOK_BODY, replies=REFUSED_REPLIES)
         run.world.git(run.fixture.root, "worktree", "add", "--no-track", "-b", run.branch,
