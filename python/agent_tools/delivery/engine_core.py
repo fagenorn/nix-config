@@ -125,8 +125,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from agent_tools.delivery import engine_graders
-from agent_tools.delivery.engine_actions import (
-    Action, Done, Graded, Replay, RunCall, RunCommand, RunGroup, StartSession, Stop, Transition)
+from agent_tools.delivery.engine_actions import Action, Done, Graded, Replay, RunCall, RunCommand, RunGroup, StartSession, Stop, Transition
 
 EXHAUSTED = "exhausted"
 EVENT_TYPES = ("entered", "outcome", "continued", "reentered")

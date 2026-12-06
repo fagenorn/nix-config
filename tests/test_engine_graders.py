@@ -225,6 +225,8 @@ class GraderTest(unittest.TestCase):
         ("verify-narrowing", again(narrowing()), "rerun-failed-only"),
         ("verify-narrowing", again(narrowing(**{"fix-review.whitespace_insignificant": False})), "rerun-failed-only"),
         ("verify-narrowing", narrowing(**{"round.clean": False}), "rerun-all"),
+        ("verify-answered", {"run.answered": "verify-fix"}, "answer"),
+        ("verify-answered", {"run.answered": None}, "stop"),
         ("direct-settled", settled("findings", [MINOR]), "clean"),
         ("direct-settled", settled("findings", [NAMED]), "findings"),
         ("direct-settled", settled("findings", [UNNAMED]), "unusable"),
@@ -254,6 +256,28 @@ class GraderTest(unittest.TestCase):
         ("look-reviewed", {"owner-review.verdict": "findings", "owner-review.findings": []}, "findings"),
         ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": None}, "findings"),
     ]
+
+    def test_verify_answered_answers_only_an_answer_given_at_a_verify_stop(self):
+        grade = GRADERS["verify-answered"].grade
+        for stopped in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review"):
+            with self.subTest(answered=stopped):
+                self.assertEqual(grade({"run.answered": stopped}), "answer")
+        for stopped in (None, "task", "look-fix"):
+            with self.subTest(answered=stopped):
+                self.assertEqual(grade({"run.answered": stopped}), "stop")
+        self.assertEqual(grade({"run.answered": "verify-fix", "run.rounds": []}), "answer")
+        self.assertEqual(grade({"run.answered": "verify-fix", "run.rounds": [{"round": 1, "findings": []}]}), "stop")
+
+    def test_verify_answered_names_the_restated_findings_of_the_spent_round_only_when_it_stops(self):
+        names = GRADERS["verify-answered"].names
+        one = {"finding": "test: a", "restates": "round 1"}
+        spent = {"run.answered": None, "run.rounds": [], "round.named": [one, {"finding": "x"}, "y"]}
+        self.assertEqual(names(spent), (one,))
+        self.assertEqual(names({**spent, "run.answered": "verify"}), ())
+        for held in (None, "x", {"finding": "test: a", "restates": "round 1"}):
+            with self.subTest(held=held):
+                self.assertEqual(names({**spent, "round.named": held}), ())
+        self.assertEqual(names({"run.answered": None}), ())
 
     def test_the_narrowing_grader_reruns_all_when_the_round_cannot_bind(self):
         grader = GRADERS["verify-narrowing"]

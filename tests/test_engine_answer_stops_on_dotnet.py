@@ -99,7 +99,7 @@ class AnswerStopsTest(Scenario):
             run = self.run_of(name)
             document = json.loads((PROCEDURES / f"{name}.json").read_text(encoding="utf-8"))
             for stop, spec in document["stops"].items():
-                if spec["need"] != "owner-decision":
+                if spec["need"] != "owner-decision" or spec.get("answerable") is False:
                     continue
                 with self.subTest(procedure=name, stop=stop):
                     self.seeded(run, stop, spec["need"], spec["reenter"])
@@ -112,6 +112,24 @@ class AnswerStopsTest(Scenario):
                     taken += 1
         self.assertGreater(taken, 40)
         self.assertIn("close-out", shipped_procedures())
+
+    def test_an_answer_at_each_declared_not_answerable_stop_is_refused(self):
+        refused_at = 0
+        for name in shipped_procedures():
+            run = self.run_of(name)
+            for stop, spec in stops_of(name).items():
+                if spec.get("answerable") is not False:
+                    continue
+                with self.subTest(procedure=name, stop=stop):
+                    engine_ledger.append_event(run, {"event": "stop_reached", "at": NOW, "step": spec["reenter"],
+                                                     "stop": stop, "need": spec["need"], "answerable": False})
+
+                    with self.assertRaises(engine_runs.Refused) as refused:
+                        engine_rounds.refuse_answer([run], None)
+
+                    self.assertIn("takes no answer", str(refused.exception))
+                    refused_at += 1
+        self.assertEqual(refused_at, 74)
 
     def test_an_answer_at_a_retry_or_nothing_stop_is_still_refused(self):
         run = self.run_of("direct")
@@ -206,8 +224,8 @@ class AnswerStopsTest(Scenario):
         self.assertEqual(self.first_continued(run, built[-1]), "preflight")
 
     def test_an_answer_given_at_a_continue_that_stops_procedure_moved_is_reported_unrecorded(self):
-        run = self.stubbed(lock_release_fails=True)
-        self.stopped(run, run.deliver(engine=older_engine(run.tmp)), "unreleased-lock", "owner-decision")
+        run = self.stubbed(replies={"implement#1": BLOCKED})
+        self.stopped(run, run.deliver(engine=older_engine(run.tmp)), "task", "owner-decision")
         root = run.runs()[0]
         answer = Path(run.tmp) / "answer.txt"
         answer.write_text(ANSWER, encoding="utf-8")

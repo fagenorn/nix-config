@@ -33,10 +33,11 @@ checks, so the Spend page's Time section reads "Most waiting ...: checking ... a
 from __future__ import annotations
 
 import json
-import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from agent_tools.delivery import engine_ledger
 
 from .console_screenshot_controls import END_FOLD, END_OPEN, PHONE_WIDTH, SPRINT_FOLD
 
@@ -299,6 +300,9 @@ SPEND_RUNS = {
 }
 
 
+_HELD_LOCKS: list[int] = []  # the lock descriptors stay open for the life of the process, as a running engine's does
+
+
 def write_lane_runs(root: Path, project: str, now_s: float, runs: dict = LANE_RUNS, unit: float = HOUR) -> None:
     """One run ledger per issue of `runs` under `root` (times in `unit`s before now): its `run.json`, its `events.jsonl` and a lock this process holds."""
     root.mkdir(parents=True, exist_ok=True)
@@ -317,7 +321,8 @@ def write_lane_runs(root: Path, project: str, now_s: float, runs: dict = LANE_RU
                 event = {**event, "until": _stamp(now_s + until[1] * unit)}
             lines.append(json.dumps({"at": _stamp(now_s - ago * unit), **event}, sort_keys=True, separators=(",", ":")))
         (run / "events.jsonl").write_text("\n".join(lines) + "\n")
-        (run / "lock").write_text(json.dumps({"pid": os.getpid(), "started": _stamp(first)}, separators=(",", ":")))
+        # A poll reads the lock as `engine status` does, so a file naming this process is no engine unless it holds the lock (#2328).
+        _HELD_LOCKS.append(engine_ledger.take_run_lock(run, _stamp(first)))
 
 
 def seed_desk_lanes(seed: _Seed, web: str) -> None:

@@ -51,6 +51,15 @@ class EngineDeliveryContractTest(unittest.TestCase):
         self.assertNotIn("look-not-on-engine", self.text)
         self.assertNotIn("lane: direct", step)
 
+    def test_a_stop_that_takes_no_answer_is_never_put_to_the_owner_in_a_single_run_either(self) -> None:
+        step = _flat(self.after.partition("4. Report the new issues")[2].partition("\n5. ")[0])
+        _, _, after = step.partition("follow the `deliver-direct` skill's Session paragraph")
+        self.assertTrue(after, "the single-run delegation to the Session paragraph is gone")
+        sentence = after.partition(" Render the table")[0]
+        for needle in ("`answerable: false`", "never put to the owner", "single run or a batch", "plain `engine deliver <n>`"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, sentence)
+
     def test_the_manager_never_starts_the_engine_on_a_declared_issue(self) -> None:
         step = _flat(self.after.partition("4. Report the new issues")[2].partition("\n5. ")[0])
         self.assertIn("Check `sprint recap` before each start and never start `engine deliver` for an issue listed under `live_faults`", step)

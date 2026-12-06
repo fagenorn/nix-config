@@ -3,7 +3,7 @@
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
   "inputs": ["holder", "issue", "range", "repo"],
   "stops": {"needs-owner": {"need": "owner-decision", "reenter": "draft"},
-            "claim-lost": {"need": "owner-decision", "reenter": "scope"},
+            "claim-lost": {"need": "owner-decision", "reenter": "scope", "answerable": false},
             "step-failed": {"need": "retry", "reenter": "draft"}},
   "steps": [
     {"id": "scope", "stage": "setup", "kind": "command", "command": "diff-scope",

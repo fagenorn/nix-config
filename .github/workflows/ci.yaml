@@ -208,7 +208,14 @@ jobs:
           mkdir "$RUNNER_TEMP/dotnet-home"
           commands="$(HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$AGENT_TOOLS_DOTNET" commands)"
           printf '%s\n' "$commands"
-          printf '%s\n' "$commands" | grep -qx forge-issue
+          # Every command the command table maps to .NET is read from the table, never listed here.
+          rows="$(nix eval --raw '.#packages.x86_64-linux.agent-platform.dotnetCommands' --apply 'rows: builtins.concatStringsSep "\n" rows')"
+          test -n "$rows"
+          missing=0
+          for row in $rows; do
+            printf '%s\n' "$commands" | grep -qx "$row" || { echo "the executable does not list the .NET command $row" >&2; missing=1; }
+          done
+          test "$missing" = 0
       - name: Run the .NET-driven agent workflow tests
         # The runner writes this shard's suite time and every member's time for the next step to upload (ADR-delivery-015).
         env:
