@@ -879,6 +879,24 @@ class CriteriaFormTest(unittest.TestCase):
         self.assertEqual((code, known["verdict"]), (0, "clear"), known)
 
 
+    def test_an_issue_with_no_checkbox_criteria_answers_no_criteria_naming_the_reason(self):
+        for body in ("Add a greeting.\n",
+                     "Add a greeting.\n\n## Acceptance criteria\n\nThe greeting prints.\n",
+                     "Add a greeting.\n\n## Acceptance criteria\n\n```\n- [ ] [code] The greeting prints.\n```\n"):
+            with self.subTest(body=body):
+                code, answer = self.criteria_form(body)
+                self.assertEqual((code, answer["verdict"]), (0, "no-criteria"), answer)
+                self.assertIn("no acceptance criteria", answer["detail"])
+                self.assertIn(issue_setup.CRITERIA_FORM, answer["detail"])
+                self.assertEqual(answer["named"], [{
+                    "finding": "no acceptance criteria",
+                    "restates": "the close-out criteria check, which finds no checkbox line under an Acceptance "
+                                "criteria heading outside a fence"}])
+        code, plain = self.criteria_form("Add a greeting.\n\n## Acceptance criteria\n\n- AC1: The greeting prints.\n")
+        self.assertEqual((code, plain["verdict"]), (0, "plain"), plain)
+        self.assertNotIn("named", plain)
+
+
 class OutlineCommandsTest(unittest.TestCase):
     def setUp(self):
         self.world = GuardPolicyWorld(self)

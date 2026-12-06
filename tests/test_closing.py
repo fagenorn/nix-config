@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import closing, holding
+from agent_tools.delivery import issue_setup
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_block
 
@@ -342,6 +343,47 @@ class HoldFactsTest(HoldTest):
         self.respond_body(OPEN_BODY)
         self.assertEqual(self.facts("c" * 40), (0, {"verdict": "absent-merge"}))
         self.assertEqual(self.landing.forge.argvs("gh"), [ISSUE_READ])
+
+
+class StartCloseOutCriteriaTest(HoldTest):
+    """Issue 2305: no body the start check accepts reaches close-out with an empty criteria list."""
+
+    def facts(self, merge: str) -> tuple[int, dict]:
+        return self.call("hold-facts", "--repo-root", str(self.root), "--repo", SLUG, "--issue", str(ISSUE),
+                         "--pr", "7", "--merge-commit", merge)
+
+    def start(self) -> dict:
+        out = StringIO()
+        with mock.patch.dict(os.environ, self.env), redirect_stdout(out):
+            status = issue_setup.main(["criteria-form", "--repo-root", str(self.root), "--repo", SLUG,
+                                       "--issue", str(ISSUE)])
+        self.assertEqual(status, 0)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, out.getvalue())
+        return json.loads(lines[0])
+
+    def test_no_body_the_start_check_accepts_reaches_close_out_with_an_empty_criteria_list(self):
+        merge, forge = self.merge(), self.landing.forge
+        forge.comment_store(SLUG, ISSUE, [], labels=[])
+        forge.respond_json("gh", BLOCKING, [])
+        forge.respond_json("gh", PR_VIEW, {"headRefOid": HEAD, "headRefName": "b", "statusCheckRollup": []})
+        greeting = "The greeting prints."
+        rows = (
+            ("Add a greeting.\n", "no-criteria", "open", []),
+            (f"Add a greeting.\n\n## Acceptance criteria\n\n{greeting}\n", "no-criteria", "open", []),
+            (f"## Acceptance criteria\n\n```\n- [ ] [code] {greeting}\n```\n", "no-criteria", "closes", None),
+            (f"## Acceptance criteria\n\n- AC1: {greeting}\n", "plain", "open", []),
+            (f"## Acceptance criteria\n\n- [ ] [code] {greeting}\n", "clear", "closes", None),
+            (f"### Acceptance criteria\n\n- [ ] [code] {greeting}\n", "clear", "open",
+             [{"id": "AC1", "kind": "code", "text": greeting}]),
+        )
+        for body, start, hold, criteria in rows:
+            with self.subTest(body=body):
+                self.respond_body(body)
+                answer = self.start()
+                _, facts = self.facts(merge)
+                self.assertEqual((answer["verdict"], facts["verdict"], facts.get("criteria")), (start, hold, criteria))
+                self.assertFalse(answer["verdict"] == "clear" and facts["verdict"] == "open" and facts["criteria"] == [])
 
 
 class HoldLookTest(HoldTest):

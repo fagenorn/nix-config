@@ -186,6 +186,16 @@ class OutlineRouteTest(Replayed):
         self.assertEqual(undeclared.action, Stop("setup", "owner-decision", "criteria"))
         self.assertEqual(self.edges(undeclared), [("criteria", "undeclared")])
 
+    def test_a_body_with_no_checkbox_criteria_stops_the_default_and_outline_entries_at_setup_before_start(self):
+        events = reported("criteria", "no-criteria", {"detail": "the issue has no acceptance criteria"})
+
+        outline = self.replay(events)
+        default = self.replayed("default", load(PROCEDURES, "default"), INPUTS, (events,))
+
+        for replay in (outline, default):
+            self.assertEqual(replay.action, Stop("setup", "owner-decision", "criteria"))
+            self.assertEqual(self.edges(replay), [("criteria", "no-criteria")])
+
     def test_one_revision_with_findings_again_ends_at_plan_refused(self):
         replay = self.replay(to_the_design_review(UNPROVEN, fixed=OUTLINE), reviewed(DESIGN_FINDINGS),
                              opened(DESIGN_FINDINGS, OUTLINE), revised(OUTLINE), rereviewed(DESIGN_FINDINGS))
