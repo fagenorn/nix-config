@@ -210,8 +210,9 @@ class FakeSpawner:
                  held: tuple[int, ...] = (), killed: tuple[int, ...] = (), stopped: tuple[int, ...] = (),
                  unlanded: tuple[int, ...] = (), failed: tuple[int, ...] = (),
                  slow: dict[int, int] | None = None, repeated: tuple[int, ...] = (),
-                 plain_stops: tuple[int, ...] = ()) -> None:
+                 plain_stops: tuple[int, ...] = (), repeated_syncs: tuple[int, ...] = ()) -> None:
         self.started: list[int] = []
+        self.repeated_syncs = repeated_syncs
         self.repeated = repeated
         self.plain_stops = plain_stops
         self.unlanded = unlanded
@@ -245,6 +246,9 @@ class FakeSpawner:
         elif issue in self.repeated or issue in self.plain_stops:
             child = FakeChild(engine_batch.EXIT_STOP, {"end": "prove-unresolved", "need": "owner-decision", "run": None,
                                                        "detail": "D", **({"repeated": 3} if issue in self.repeated else {})})
+        elif issue in self.repeated_syncs:
+            child = FakeChild(engine_batch.EXIT_STOP, {"end": "sync", "need": "owner-decision", "run": None,
+                                                       "detail": "D", "repeated": 3})
         elif issue in self.conflicts:
             child = FakeChild(engine_batch.EXIT_STOP, {"end": "sync", "need": "owner-decision", "run": None,
                                                        "detail": f"Issue #{issue} met a conflict in a.txt."})
@@ -438,6 +442,20 @@ class EngineBatchStepTest(unittest.TestCase):
                 self.assertNotIn("owner_ask", rows[42])
                 continued, *_ = engine_batch._replay(directory)
                 self.assertEqual(continued[41]["owner_ask"], rows[41]["owner_ask"])
+
+    def test_a_child_at_a_repeated_sync_stop_returns_the_repeated_ask_not_the_conflict_one_and_posts_nothing(
+            self) -> None:
+        for unattended in (False, True):
+            with self.subTest(unattended=unattended):
+                directory, ledger, intake = self.batch(f"20260101T00000{int(unattended)}Z-repeated-sync")
+                post = FakePost()
+                rows: dict[int, dict] = {}
+                self.drive(directory, ledger, FakeSpawner(repeated_syncs=(41,)),
+                           list(intake.eligible), rows, [], post, unattended=unattended)
+
+                self.assertEqual(post.calls, [])
+                self.assertEqual(rows[41]["owner_ask"], {"reason": "repeated", "items": ["#41: D"]})
+                self.assertEqual((rows[41]["end"], rows[41]["need"]), ("sync", "owner-decision"))
 
     def test_an_issue_waiting_on_a_blocker_that_ends_open_stays_open_and_is_admitted_once_the_batch_continues(
             self) -> None:

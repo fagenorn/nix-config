@@ -616,7 +616,7 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
         for issue, child in list(running.items()):
             if child.process.poll() is not None:
                 row, code = _ended(issue, child)
-                if row["end"] == SYNC and row["need"] == engine_shell.OWNER_DECISION:
+                if row["end"] == SYNC and row["need"] == engine_shell.OWNER_DECISION and "owner_ask" not in row:
                     row = _conflict(issue, row, directory, slug, unattended, post)
                 ledger.append("ended", exit=code, **row)
                 del running[issue]
