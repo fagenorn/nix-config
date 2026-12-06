@@ -42,8 +42,7 @@ BLOCK_TAGS = (
     "legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|"
     "table|tbody|td|tfoot|th|thead|title|tr|track|ul")
 ATTRIBUTE = r"""\s+[A-Za-z_:][\w:.-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?"""
-# CommonMark HTML blocks 1-5 end at a marker on a line; 6 and 7 end at a blank line (7 cannot
-# interrupt a paragraph).
+# CommonMark HTML blocks 1-5 end at a marker on a line; 6 and 7 end at a blank line (7 cannot interrupt a paragraph).
 HTML_MARKED = (
     (re.compile(r" {0,3}<(?:pre|script|style|textarea)(?:\s|>|$)", re.I),
      re.compile(r"</(?:pre|script|style|textarea)>", re.I)),
