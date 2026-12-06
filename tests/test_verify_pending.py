@@ -931,6 +931,20 @@ class ExecuteTest(unittest.TestCase):
         self.assertEqual(vx.run_argv({"script": "s/c.sh", "args": ["x"]}, bindings, export, wt),
                          ([str(wt / "s/c.sh"), "x"], wt))
 
+    def test_run_argv_appends_a_command_runs_arguments_as_their_own_members(self):
+        export, wt = Path("/tmp/export-1"), Path("/tmp/wt")
+        bindings = {"commands": {"q": {"argv": ["just", "query"], "cwd": "/tmp/export-1/sub", "env": []}}}
+        self.assertEqual(vx.run_argv({"command": "q", "args": ["a b", "24"]}, bindings, export, wt),
+                         (["just", "query", "a b", "24"], wt / "sub"))
+        self.assertEqual(vx.command_argv({"command": "q"}, bindings["commands"]["q"]), ["just", "query"])
+
+    def test_unattended_commands_add_only_the_commands_declaring_parameters(self):
+        bindings = {"workflow": {"verification": ["lint", "test"]},
+                    "commands": {"lint": {"argv": ["l"]}, "test": {"argv": ["t"]}, "smoke": {"argv": ["s"]},
+                                 "zq": {"argv": ["z"], "parameters": QUERY_PARAMETERS},
+                                 "aq": {"argv": ["a"], "parameters": QUERY_PARAMETERS}}}
+        self.assertEqual(vx.unattended_commands(bindings), ["lint", "test", "aq", "zq"])
+
 
 @contextlib.contextmanager
 def child_environments():
@@ -2033,6 +2047,15 @@ class CommandTest(PassBase):
 
     def test_a_held_block_whose_arguments_the_pinned_contract_refuses_runs_nothing(self):
         self.assert_block_invalid({"command": "readonly-query", "args": ["relay-outcomes", "999"]})
+
+    def test_a_held_command_check_with_arguments_runs_the_command_with_exactly_those_argv_members(self):
+        self.add_query_command()
+        self.world.respond("verify-ok", ["relay-outcomes", "24"], exit=0, stdout="verify-ok ran\n")
+        self.hold(check(run={"command": "readonly-query", "args": ["relay-outcomes", "24"]}))
+        code, lines, _ = self.cli("run", "--host", "mbp")
+        self.assertEqual(code, 0, lines)
+        self.assertIn(line(None, None, "closed", "verified"), lines)
+        self.assertEqual(self.world.argvs("verify-ok"), [["relay-outcomes", "24"]])
 
     def test_an_unresolvable_project_is_reported(self):
         empty = self.root.parent / "empty"

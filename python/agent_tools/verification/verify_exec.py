@@ -78,7 +78,10 @@ class Gate:
 
 
 def gate(check: Mapping, verification: Sequence[str]) -> Gate:
-    """The first refusal of an unattended run, or `Gate(True, "due")`."""
+    """The first refusal of an unattended run, or `Gate(True, "due")`.
+
+    `verification` lists the command ids an unattended run may start (`unattended_commands`).
+    """
     run = check.get("run") or {}
     if check.get("kind") != "evidence" or "ask" in run or "act" in run:
         return Gate(False, "owner_check")
@@ -227,11 +230,30 @@ def execute(argv: Sequence[str], cwd: Path, timeout: float = TIMEOUT, anchor: st
     return Result(proc.returncode, out or "", err or "", False)
 
 
+def command_argv(run: Mapping, entry: Mapping) -> list[str]:
+    """The declared argv of a command followed by the block's arguments, each its own member.
+
+    The arguments were judged by the lint against the contract's declared parameters when the block
+    was read, and are handed over as data: never joined into a string, never split, never a shell line.
+    """
+    return [*entry["argv"], *run.get("args", [])]
+
+
+def unattended_commands(bindings: Mapping) -> list[str]:
+    """The command ids an unattended run may start: the verification list and every command declaring parameters.
+
+    A command declaring parameters runs only through a verify block, which must give its arguments, so
+    the contract author's typed declaration admits it unattended; its effects still gate it.
+    """
+    return [*bindings["workflow"]["verification"],
+            *sorted(name for name, entry in bindings["commands"].items() if "parameters" in entry)]
+
+
 def run_argv(run: Mapping, bindings: Mapping, contract_root: Path, wt: Path) -> tuple[list[str], Path]:
     """The argv and working directory of a `command` or `script` run; nothing else is ever run."""
     if "command" in run:
         command = bindings["commands"][run["command"]]
-        return list(command["argv"]), wt / Path(command["cwd"]).relative_to(contract_root)
+        return command_argv(run, command), wt / Path(command["cwd"]).relative_to(contract_root)
     if "script" in run:
         return [str(wt / run["script"]), *run.get("args", [])], wt
     raise ValueError("a run that is neither a command nor a script has no argv")
