@@ -41,7 +41,7 @@ from tests.engine_outline_fixtures import (CARRIES, CARRIES_FINDINGS, DESIGN_FIN
                                            SLICE_TWO, STATED, TWO_SLICES, UNPROVEN, UNSTATED, UNTESTED)
 from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import UNMEASURED
+from tests.engine_route_walk import BRIEF_FILLED, MARKED, UNMEASURED
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import full_findings
 from tests.forge_world import ForgeWorld
@@ -60,7 +60,9 @@ JUDGED = ("outline.open-findings", "outline.outline-revise", "outline.revise-map
           "outline-build.lite-rereview", "outline-build.escalated-rereview", "outline-build.full-rereview",
           "outline-build.lite-settled", "outline-build.escalated-settled", "outline-build.full-settled",
           "outline-build.lite-repush", "outline-build.escalated-repush", "outline-build.full-repush",
-          "outline-build.lite-reprove", "outline-build.escalated-reprove", "outline-build.full-reprove")
+          "outline-build.lite-reprove", "outline-build.escalated-reprove", "outline-build.full-reprove",
+          "outline-build.lite-brief", "outline-build.escalated-brief", "outline-build.full-brief",
+          "outline-build.lite-mark", "outline-build.escalated-mark", "outline-build.full-mark")
 STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
@@ -75,7 +77,7 @@ FIRST_READ = {"text": "FIRST", "digest": "d1"}
 REREAD = {"text": "REVISED", "digest": "d2"}
 SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_root": "/r"}
 BUILD_PROCEDURE = load(PROCEDURES, "outline-build")
-BUILD_INPUTS = {**INPUTS, "root_dir": "/runs/r", "documents": [], "stopped": None, "rounds": [], "answers": []}
+BUILD_INPUTS = {**INPUTS, "root_dir": "/runs/r", "documents": [], "stopped": None, "answered": None, "rounds": [], "answers": []}
 SHA = "a" * 40
 BUILD_PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "base": "origin/main",
                    "issue_text": BODY, "plan": "", "slices": [1]}
@@ -184,6 +186,16 @@ class OutlineRouteTest(Replayed):
         self.assertEqual(undeclared.action, Stop("setup", "owner-decision", "criteria"))
         self.assertEqual(self.edges(undeclared), [("criteria", "undeclared")])
 
+    def test_a_body_with_no_checkbox_criteria_stops_the_default_and_outline_entries_at_setup_before_start(self):
+        events = reported("criteria", "no-criteria", {"detail": "the issue has no acceptance criteria"})
+
+        outline = self.replay(events)
+        default = self.replayed("default", load(PROCEDURES, "default"), INPUTS, (events,))
+
+        for replay in (outline, default):
+            self.assertEqual(replay.action, Stop("setup", "owner-decision", "criteria"))
+            self.assertEqual(self.edges(replay), [("criteria", "no-criteria")])
+
     def test_one_revision_with_findings_again_ends_at_plan_refused(self):
         replay = self.replay(to_the_design_review(UNPROVEN, fixed=OUTLINE), reviewed(DESIGN_FINDINGS),
                              opened(DESIGN_FINDINGS, OUTLINE), revised(OUTLINE), rereviewed(DESIGN_FINDINGS))
@@ -262,8 +274,11 @@ def group(*members: tuple[str, dict]) -> list[dict]:
 
 
 def fixed_and_rereviewed(route: str, rereview: dict = CLEAN_REREVIEW) -> list[dict]:
-    return (reported(f"{route}-fix", "done", FIXED) + called(f"{route}-repush", "done")
-            + reported(f"{route}-reprove", "unmeasured", UNMEASURED) + reported(f"{route}-rereview", rereview["verdict"], rereview))
+    return (reported(f"{route}-mark", "read", MARKED) + reported(f"{route}-fix", "done", FIXED)
+            + called(f"{route}-repush", "done")
+            + reported(f"{route}-reprove", "unmeasured", UNMEASURED)
+            + reported(f"{route}-brief", "filled", BRIEF_FILLED)
+            + reported(f"{route}-rereview", rereview["verdict"], rereview))
 
 
 class OutlineBuildRouteTest(Replayed):
@@ -275,9 +290,10 @@ class OutlineBuildRouteTest(Replayed):
                                                    ("lite-independent", INDEPENDENT)),
                             fixed_and_rereviewed("lite"))
 
-        self.assertEqual(self.edges(replay)[-7:], [("lite-tally", "findings"), ("lite-fix", "done"),
-                                                   ("lite-fixed", "done"), ("lite-repush", "done"),
-                                                   ("lite-reprove", "unmeasured"), ("lite-rereview", "pass"),
+        self.assertEqual(self.edges(replay)[-9:], [("lite-tally", "findings"), ("lite-mark", "read"),
+                                                   ("lite-fix", "done"), ("lite-fixed", "done"),
+                                                   ("lite-repush", "done"), ("lite-reprove", "unmeasured"),
+                                                   ("lite-brief", "filled"), ("lite-rereview", "pass"),
                                                    ("lite-settled", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
 
@@ -286,9 +302,10 @@ class OutlineBuildRouteTest(Replayed):
                             group(("full-review", full_findings()), ("full-independent", INDEPENDENT)),
                             fixed_and_rereviewed("full"))
 
-        self.assertEqual(self.edges(replay)[-10:], [
+        self.assertEqual(self.edges(replay)[-12:], [
             ("implemented", "full"), ("full-publish", "done"), ("full-group", "pass"), ("full-tally", "findings"),
-            ("full-fix", "done"), ("full-fixed", "done"), ("full-repush", "done"), ("full-reprove", "unmeasured"),
+            ("full-mark", "read"), ("full-fix", "done"), ("full-fixed", "done"), ("full-repush", "done"),
+            ("full-reprove", "unmeasured"), ("full-brief", "filled"),
             ("full-rereview", "pass"), ("full-settled", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
 

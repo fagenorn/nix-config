@@ -71,7 +71,8 @@ SCREENSHOT_OUTPUT = "shots"
 # The stub test-proof commands a fixture may declare (`tests=`): run as `python -c <source> <base> <test paths...>`, each
 # writes `out/results.json` in the common form: `declared` passes every test it is given, `dependent` passes them only
 # while `fixture/farewell.py` (the stub implementer's change) exists, `untouched` passes two cases of each path it is
-# given, both marked `"untouched": true` (tests the change neither adds nor edits).
+# given, both marked `"untouched": true` (tests the change neither adds nor edits), `repaired` passes them only while
+# `fixture/repaired.txt` exists (a repair committed after the proof erred).
 TESTS = {
     "declared": ("import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
                  "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
@@ -85,6 +86,11 @@ TESTS["untouched"] = (
 TESTS["dependent"] = (
     "import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
     "alive = pathlib.Path('fixture/farewell.py').exists()  # the change's non-test file\n"
+    "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
+    "[{'name': name, 'passed': alive, 'seconds': 0.1} for name in sys.argv[2:]]}))\n")
+TESTS["repaired"] = (
+    "import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
+    "alive = pathlib.Path('fixture/repaired.txt').exists()  # the repair a prove-fix session commits\n"
     "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
     "[{'name': name, 'passed': alive, 'seconds': 0.1} for name in sys.argv[2:]]}))\n")
 TESTS_PATHS = ["checks/check_*.py"]

@@ -28,6 +28,8 @@ from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
 from .console_screenshot_controls import END_FOLD, OPEN_SPRINT_FOLDS
+from . import console_screenshot_coming_up as coming_up
+from .console_screenshot_coming_up import CHOSEN_ROW, CHOSEN_ROW_KEY, CHOSEN_TEXT, COMING_UP_FOCUS
 from .test_console_screenshot_clock import chromium_or_skip
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -39,7 +41,7 @@ DESK_READINGS: dict[str, tuple[str, str, str]] = {
     "Fix the settings page": ("lead", "waits on the lead", "merge refused: the checks failed on the pull request"),
     "Keep the importer fast": ("moving", "moving on its own", "Working on 1 issue."),
     "Retire the old exporter": ("moving", "moving on its own", "waiting its turn to merge, position 1"),
-    "Try a new cache": ("moving", "may be stuck", "last seen working on 1 issue."),
+    "Try a new cache": ("moving", "may be stuck", "nothing is running"),
     "Speed up the nightly build": ("paused", "paused", "paused: the lead freed its account for a release"),
     "Tidy the release notes": ("paused", "paused until", "waiting until"),
 }
@@ -48,7 +50,8 @@ DESK_READINGS: dict[str, tuple[str, str, str]] = {
 def fixture_paths(fixture):
     paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled")
              for value in ([getattr(fixture, field.name)] if field.name != "projects"
-                           else list(fixture.projects))]
+                           else list(fixture.projects))
+             if getattr(fixture, field.name) is not None]  # engine_runs is None outside the lanes state
     return paths
 
 
@@ -77,6 +80,8 @@ def fake_browser(present):
             self.waits = []
             self.reads = 0
             self.row_open_reads = 0
+            self.focus_reading = None
+            self.focused = []
             self.phone_fault = False
             self.card = ()
             self.fills = []
@@ -124,7 +129,12 @@ def fake_browser(present):
         def fill(self, selector, text):
             self.fills.append((selector, text))
 
+        def focus(self, selector):
+            self.focused.append(selector)
+
         def evaluate(self, expression, arg=None):
+            if expression == COMING_UP_FOCUS:
+                return self.focus_reading
             if expression == shots.STYLE_PLACE:
                 self.order.append("STYLE_PLACE")
                 self.placed.append(arg)
@@ -1099,9 +1109,34 @@ def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
     return calls
 
 
+class ScreenshotsTest(unittest.TestCase):
+    def test_a_focus_put_back_on_the_first_option_fails_the_coming_up_shot(self) -> None:
+        for chosen, text, missed in ((False, "80", True), (True, CHOSEN_TEXT, False)):
+            with self.subTest(chosen=chosen), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser({CHOSEN_ROW})
+                page.focus_reading = {"chosen": chosen, "key": CHOSEN_ROW_KEY, "text": text}
+                shot = shots._shoot(browser, "http://console.test/", "coming-up", 1440, Path(tmp))
+                self.assertEqual(page.clicks, [CHOSEN_ROW + " > summary", CHOSEN_ROW + " button.opt >> nth=1"])
+                self.assertEqual(page.focused, [CHOSEN_ROW + " button.opt >> nth=1"])
+                self.assertEqual(bool(shot.style), missed)
+                if missed:
+                    self.assertIn("8080", shot.style[0])
+
+    def test_a_console_with_coming_up_but_no_chosen_row_fails_and_one_without_coming_up_reads_nothing(self) -> None:
+        for supported, missed in ((True, True), (False, False)):
+            with self.subTest(supported=supported), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(coming_up, "shows_coming_up", return_value=supported):
+                browser, page = fake_browser({"#inbox details.coming > summary"})  # another Coming up row, not the chosen one
+                shot = shots._shoot(browser, "http://console.test/", "coming-up", 1440, Path(tmp))
+                self.assertEqual((page.clicks, page.focused), (["#inbox details.coming > summary"], []))  # the style step's click only
+                self.assertEqual(len(shot.style), missed)
+                if missed:
+                    self.assertIn(CHOSEN_ROW_KEY, shot.style[0])
+
+
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_sixty_nine_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 69)
+    def test_the_set_is_seventy_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 70)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1296,6 +1331,51 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(page.row_open_reads, 2)
         self.assertEqual([size["width"] for size in page.viewports], [390])
         self.assertEqual(shot.row_open, ())
+
+    def test_the_desk_lanes_state_seeds_three_sprints_ledgers_and_opens_one_row(self) -> None:
+        self.assertIn("desk-lanes", shots.STATES)
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), "desk-lanes", now_s)
+            self.assertEqual(len(sorted(fixture.engine_runs.glob("*/events.jsonl"))), 3)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        sprints = {s["title"]: s for s in all_sprints(view) if s["ended_at"] is None}
+        self.assertEqual(sorted(sprints), ["Fix the settings page", "Keep the importer fast", "Try a new cache"])
+        # Each lane ends where its row's turn stands: the owner's stop, a refused merge, a usage-limit pause.
+        ends = {title: s["lane"]["stretches"][-1]["bucket"] for title, s in sprints.items()}
+        self.assertEqual(ends, {"Fix the settings page": "owner", "Keep the importer fast": "lead",
+                                "Try a new cache": "pause"})
+        self.assertIn("merge-line", [p["bucket"] for p in sprints["Keep the importer fast"]["lane"]["stretches"]])
+        self.assertRegex(view["time"]["text"], r"^7 hours went on waiting for you, mostly .*Fix the settings page$")
+        with tempfile.TemporaryDirectory() as tmp:
+            browser, page = fake_browser(set())
+            shots._shoot(browser, "http://console.test/", "desk-lanes", 1440, Path(tmp))
+        self.assertEqual(page.clicks, [shots.SPRINT_FOLD])
+
+    def test_the_spend_page_state_seeds_two_sprints_ledgers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), "spend-page", now_s)
+            ledgers = sorted(fixture.engine_runs.glob("*/run.json"))
+            issues = sorted(json.loads(path.read_text())["issue"] for path in ledgers)
+            self.assertEqual(len(ledgers), 2)
+            self.assertEqual(len(sorted(fixture.engine_runs.glob("*/events.jsonl"))), 2)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        sprints = {s["title"]: s for s in all_sprints(view) if s["ended_at"] is None}
+        self.assertEqual(sorted(sprints), ["Add resumable uploads", "Keep the importer fast"])
+        # Each sprint reports one of the ledgers' issues, so the Time section has a row for each.
+        self.assertEqual(sorted(next(i["issue"] for i in s["issues"] if i["issue"] in issues) for s in sprints.values()), issues)
+        week = view["host_time"]["week"]
+        self.assertEqual(sorted(r["sprint_id"] for r in week["rows"]), sorted(s["sprint_id"] for s in sprints.values()))
+        self.assertRegex(week["text"], r"^Most waiting in the last 7 days: .* across 2 sprints$")
 
     def test_a_fault_confined_to_390_px_fails_the_desk_row_open_shot_at_every_shot_width(self) -> None:
         for width in (1440, 480):
@@ -2124,6 +2204,16 @@ class ScreenshotFixtureTest(unittest.TestCase):
             code = shots.main(["--out", tmp])
         return code, out.getvalue()
 
+    def test_the_command_fails_with_the_diagnostic_when_the_coming_up_focus_is_lost(self) -> None:
+        for chosen, code in ((False, 1), (True, 0)):
+            with self.subTest(chosen=chosen):
+                browser, page = fake_browser({CHOSEN_ROW})
+                page.focus_reading = {"chosen": chosen, "key": CHOSEN_ROW_KEY, "text": "80"}
+                got, text = self.shoot_main("coming-up", browser)
+                self.assertEqual(got, code)
+                self.assertEqual("coming-up-focus: " in text, code == 1)
+                self.assertEqual("breaks a page style" in text, code == 1)
+
     def test_a_shot_with_a_broken_page_style_fails_the_command(self) -> None:
         browser, page = fake_browser(set())
         page.style = ["held-nowrap: .held.blocks white-space is normal"]
@@ -2908,7 +2998,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 elif state == "stuck":
                     self.assertEqual([s["ball"] for s in running], ["nobody"])
                     self.assertEqual(running[0]["now_text"],
-                                     "last seen working on 1 issue.")
+                                     "nothing is running")
                 elif state == "manager-cannot-hear":
                     self.assertEqual([s["ball"] for s in running], ["owner"])
                     self.assertEqual(
@@ -3149,7 +3239,9 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         sum(1 for d in days[-7:] if d["total"]["dollars"] > 0), 4)
                     self.assertGreaterEqual(
                         len(set().union(*(d["phase"] for d in days[-7:]))), 2)
-                    self.assertIn(running[0]["sprint_id"],
+                    # The state seeds two running sprints (#1796); only the first has a manager session with spend.
+                    spent = next(s for s in running if s["title"] == "Add resumable uploads")
+                    self.assertIn(spent["sprint_id"],
                                   set().union(*(d["sprint"] for d in days[-7:])))
                 elif state in shots.DEEPER_STATES:
                     self.assertGreater(days[-1]["total"]["dollars"], 0)

@@ -115,7 +115,8 @@ class ReviewRouteTest(DirectWalk):
         untouched = unstructured_procedures(Path(self.enterContext(tempfile.TemporaryDirectory())))
 
         def route(review: dict, fix: dict, procedures: Path) -> tuple:
-            to_the_fix = [self.built(), self.lite_group(review), reported("lite-fix", "done", fix),
+            to_the_fix = [self.built(), self.lite_group(review), self.marked("lite"),
+                          reported("lite-fix", "done", fix),
                          self.repushed("lite")]
             at_the_rereview = self.direct(*to_the_fix, procedures=procedures)
             landed = self.direct(*to_the_fix, reported("lite-rereview", "pass", REREVIEW_CLEAN),

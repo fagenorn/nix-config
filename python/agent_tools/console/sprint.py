@@ -92,7 +92,7 @@ a whole number of at least 1, `credential` (a key or account, given as `true`) a
 sprint's start round, as `true`) are optional, and any other member or value is refused (`NEED_SHAPE`). A
 question whose need is a `credential` may offer exactly one option and takes no `needs_words`
 (`CREDENTIAL_WORDS`); every other question offers two to four options. A round with `need` marks is an ordinary
-round: one open round at a time and at most ten questions. The console records the mark, and the close-out
+round: taken beside any open question and at most ten questions. The console records the mark, and the close-out
 lists a need with no `start` as missed at the start. The command sends it as given.
 
 `look` is optional and marks the question as the owner's look at a pull request before merge: the console

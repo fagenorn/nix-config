@@ -867,6 +867,23 @@ class ExecuteTest(unittest.TestCase):
             result = vx.execute(argv, self.dir)
         self.assertEqual((result.exit, result.stdout.strip(), result.timed_out), (75, "None None", False))
 
+    def test_an_anchor_reaches_the_child_without_the_tokens(self):
+        argv = [self.script("a.py", "import os\nprint(os.environ.get('VERIFY_PENDING_ANCHOR'), "
+                                    "os.environ.get('GITHUB_TOKEN'), os.environ.get('GH_TOKEN'))")]
+        env = {"GITHUB_TOKEN": "t", "GH_TOKEN": "t", "VERIFY_PENDING_ANCHOR": "stale"}
+        with mock.patch.dict(os.environ, env):
+            anchored = vx.execute(argv, self.dir, anchor="2026-12-06T07:36:00+00:00")
+            plain = vx.execute(argv, self.dir)
+        self.assertEqual(anchored.stdout.strip(), "2026-12-06T07:36:00+00:00 None None")
+        self.assertEqual(plain.stdout.strip(), "None None None")
+
+    def test_period_end_reads_only_a_until_with_an_offset(self):
+        for text, expected in (('{"verdict": "not_yet", "until": "2026-12-13T07:55:00+00:00"}', "2026-12-13T07:55:00+00:00"),
+                               ('{"verdict": "not_yet"}', None), ('{"until": "2026-12-13T07:55:00"}', None),
+                               ('[1]', None), ('not json', None)):
+            with self.subTest(text=text):
+                self.assertEqual(vx.period_end(text), expected)
+
     def test_timeout_kills_the_process_group(self):
         pidfile = self.dir / "pid"
         argv = [self.script("slow.py", "import subprocess, sys, time\n"
@@ -1266,7 +1283,8 @@ class PassTransitionsTest(PassBase):
         self.assertEqual([m.fields["state"] for m in self.markers("verify-result")], ["fail"])
         self.assertNotIn("verification-failed", self.world.issue()["labels"])
         self.assertEqual([a for a in self.mutations() if "verification-failed" in " ".join(a)], [])
-        self.assertEqual(len([m for m in self.markers("owner-action") if m.fields["reason"] == "verify-decision"]), 1)
+        reasons = [m.fields["reason"] for m in self.markers("owner-action")]
+        self.assertEqual((reasons.count("verify-failure"), reasons.count("verify-decision")), (1, 0))
         self.second_pass_is_silent()
 
     def test_fail_then_pass_changes_state_and_clears_the_label(self):
@@ -1303,7 +1321,7 @@ class PassTransitionsTest(PassBase):
         self.assertEqual(self.markers("verify-result")[0].fields["state"], "hit")
         self.assertEqual(self.markers("verify-closed")[0].body.split("\n")[1], "Verified: AC1.")
 
-    def test_expiry_closes_as_not_verified(self):
+    def test_an_expiry_records_expired_and_keeps_the_issue_open(self):
         due = marker("verify-due", {"block": bkey(check(run={"command": "check-later"})), "check": "0",
                                     "host": "mbp"})
         self.hold(check(run={"command": "check-later"}),
@@ -1312,9 +1330,10 @@ class PassTransitionsTest(PassBase):
             self.run_pass()
         self.assertEqual(self.spawned("verify-later"), 0)
         self.assertEqual(self.markers("verify-result")[0].fields["state"], "expired")
-        self.assertEqual(self.markers("verify-closed")[0].body.split("\n")[1], "Not verified: AC1 expired.")
-        self.assertEqual(self.world.issue()["state_reason"], "not_planned")
+        self.assertEqual(self.markers("verify-closed"), [])
+        self.assertEqual(self.world.issue()["state"], "open")
         self.assertIn("needs-verification", self.world.issue()["labels"])
+        self.assertEqual(len([m for m in self.markers("owner-action") if m.fields["reason"] == "verify-failure"]), 1)
         self.second_pass_is_silent()
 
     def test_not_yet_posts_one_due_marker(self):

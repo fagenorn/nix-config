@@ -41,14 +41,16 @@ The markers a pass writes are `verify-result` (`block`, `check`, `ac`, `state`, 
 `verify-followup`, `verify-followup-of` and `verify-closed` (`block`, `outcome`); the `block` field
 carries the block version of `verify_issues`. One result is posted per state change (P4): `assert`
 checks end `pass` or `fail`, `observe` checks `hit` or `miss`, and an `expires_after_days` window
-(default 21) from the `verify-due` marker ends `expired` when `on_expire` is `close`. A `fail` adds
-the `verification-failed` label (P16) unless `on_fail` is `ask`. A `miss` files one
+(default 21) from the `verify-due` marker, or from its `until` when that is later, ends `expired`, whatever `on_expire` says. A `fail` adds
+the `verification-failed` label (P16) unless `on_fail` is `ask`, which only chooses the label. A `miss` files one
 `verification-follow-up` issue under a `verify-followup` claim and records its number on the
 result (P10): the claim names a host, so after filing a run lists the tagged issues again and
 closes its own when a lower number exists, which leaves one open follow-up when two runs of one
 host overlap, and closes every other tagged follow-up it finds, a duplicate an earlier run left
 open included, before it records the number on the result. The issue closes once through a
-contested `verify-closed` marker when every check has ended (P9), after re-reading that the block
+contested `verify-closed` marker when every check has ended (P9), none of them `fail` or `expired` (those stay for
+the failure card, so nothing closes as not verified in silence; a `rejected` check alone still closes it), after
+re-reading that the block
 the pass ran is still the issue's held block; otherwise the issue stays open with a
 `block_changed` line and the next pass runs the replacement. `verified` removes the delivery labels
 `in-progress` and `agent:ready` (an absent one is a no-op) and `verification-failed`, closes the
@@ -64,9 +66,47 @@ next pass skip work, comes after the step it would strand; a `ForgeError` ends t
 A check only the owner can answer reaches the owner through an `owner-action` prompt (issue 631),
 one comment with check boxes, posted once per identity ever: `verify-ask` (a question for the
 owner), `verify-approve` (a live or paid command awaiting a tick), `verify-act` (something the owner
-must do), `verify-decision` (what to do with a failed or expired check) and `verify-stale-check` (a
+must do), `verify-decision` (an answer to a legacy decision is still honoured, but none is posted any more),
+`verify-failure` (the failure card) and `verify-stale-check` (a
 host-bound check whose host has been silent). Contesting a prompt is once-only, so an ended prompt
-is never posted again. A pass records that a host looked at the issue in a `verify-seen` report
+is never posted again. The tick of an approve prompt covers the check's reruns in that block version while the
+run digest is unchanged (the consumption record names the digest that ran): each rerun re-reads the held block
+under the lease first, a changed command asks afresh, and an unticked round of the same command beside it ends
+`covered`. Only a prompt carrying `covers=reruns` stands: one an earlier runner posted promised a single run and
+is honoured once. A later prompt for another command or block version spends every earlier approval, so
+restoring the old command asks again. An `expired` check over the next runs records its count of the window. The failure card (issue 2290, `verify_card_flow`) is the one prompt for a check that counts
+as failed or ran out of time, whatever `on_fail` and `on_expire` say: it is posted at the end of a pass, one per
+held issue at a time, covers every such check with its output or its numbers and is settled only once every check
+it covers is accounted (`verify_owner.settle_reason`). The runner never edits a card: a card that must show more
+becomes the next round and the old one ends `revised`, and a live unticked legacy decision of a carded check ends
+`carded` (also by a later pass, should the end have failed). A script that declares `# verify-period: fixed` (or `# verify-period: fixed <first-arg>`, for the runs whose first
+argument is that word) measures a period that is already over: the card of its check (its `act` `then` included)
+offers no `Run it again`, ends its sentence on that, and says why in one line above the boxes. A script that cannot
+be read, or is not UTF-8, is never fixed. A failed or expired check whose host is retired still
+gets its card, without `Run it again` and never ended `host_retired`: the card is the only way out of a recorded
+failure. Of several live cards the winner of the highest round stays and the others end `revised`. A card whose
+`File a fix` is ticked is not settled, and the issue does not close, until the fix is filed (a tick that lands after the
+pass read the card's answers is filed by the next pass). A check whose latest result is `fail` or `expired` gets no new approval round (`pending on_card`). Run
+again (the card's `Run it again` box, alone) is honoured by `verify_card_flow.answer_card` right after the retirement
+step: each carded check gets one `rerun` result naming the card (`owner=<card id>`) under its lease, after its live
+`verify-due` is ended `rerun`, so the expiry window restarts; the rerun result carries `anchor`, the forge's time of
+the answer, and every run of that check while the rerun is its latest result gets it as `VERIFY_PENDING_ANCHOR`, so a
+check that measures a period measures the one starting there (when a not-yet answer names the end of that period, as
+`until`, the new `verify-due` carries it and the expiry window waits for it, at most `MAX_PERIOD` after the marker; a
+`verify-due` written before that end was known is ended `until` and replaced by one that carries it); the check then
+runs again in the same pass, a failure
+right after it counts at once, and an ask or act prompt is posted afresh. The card ends `answered` only once every
+check it covers has its result, so a check whose lease was lost is finished by a later pass; with `Accept as it is`
+also ticked nothing is recorded (`pending owner_ambiguous`). `Accept as it is` is honoured the same way only with
+its reason: each carded check gets one `accepted` result naming the card, whose body quotes the owner's words, and a
+tick without words records nothing (`pending reason_missing`). Accept is an issue-level disposition: once no check is
+`fail` or `expired` and some check is `accepted`, the issue closes `completed` with `verify-closed` outcome `accepted`
+(`Accepted as it is: <acs>.`, then `Verified: <acs>.` and `Not checked: <acs>.` when there are such criteria), whatever
+the state of its other checks, which keep their actual results. `File a fix` (`verify_card_flow.file_fix`, also first in
+`answer_card`) files one fix issue per held block version under a per-block lease (`verify-run` with `fix=file`),
+tagged `verify-fix-of` (found again by `filed` after a lost reply, the lowest number standing), under the held
+issue's milestone only when it is open, blocks the held issue by it once and only then records `verify-fix-filed`,
+whose sentence the card shows; the card stays open for run again and accept. A pass records that a host looked at the issue in a `verify-seen` report
 marker, which is what stale-check reads, and sweeps the prompts the freshly read held block no
 longer needs, keeping the `owner-action` label on the issue exactly while one `owner-action` marker
 stands. Every writing pass also keeps `owner-answered` in step with the live decision prompts
@@ -82,6 +122,14 @@ trigger has not fired (`not_yet`, exit 75). The pass writes the one `verify-due`
 follow-up, so the next pass runs the check again. A pass of a check is a `verify-result` and the close, and posts
 no owner prompt.
 
+A check over the next N runs of a workflow (`over`, #2277) is counted by the runner, never by a sprint: `window`
+lists the runs created after the hold (or after the answer of a Run it again) once per pass, and the check's
+command judges the first N, so fewer than N finished runs, or a listing the forge refused with 401 or 429, is
+`could_not_run` (D7). Its command must be in `workflow.verification`; one outside it stays `pending
+command_not_verification`, never asked and never closed (D10). A paid or live one asks for approval only once its
+window is complete, and once (D11). A wait for runs is never offered the stale-check waiver: its
+`expires_after_days` bounds it and an expiry raises the failure card (D12).
+
 An unattended assert check that fails counts as failed only when three passes agree: each of the
 first two failing runs writes a `verify-fail-run` note and a `pending` line (`fail_1_of_3`, `fail_2_of_3`), and the
 third records the `fail`, labels and prompts as before. A pass settles the check, so no later failure counts (it
@@ -96,6 +144,7 @@ clears the streak, and each interrupted run writes one stderr line.
 """
 import json
 import re
+import tempfile
 import types
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -104,8 +153,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from agent_tools.verification import (verify_answer, verify_block, verify_exec, verify_facts, verify_interrupt,
-                                      verify_issues, verify_owner)
+from agent_tools.verification import (verify_answer, verify_block, verify_card, verify_card_flow, verify_exec,
+                                      verify_facts, verify_interrupt, verify_issues, verify_over, verify_owner)
 from agent_tools.claims import forge_markers, forge_owner_action
 from agent_tools.claims.forge_markers import Marker
 from agent_tools.system import forge_api
@@ -120,6 +169,24 @@ LINUX_ONLY = re.compile(
     r"\b(?:systemctl|journalctl|loginctl|nixos-rebuild|nixos-option|nvidia-smi)\b"
     r"|/proc/|/sys/|/etc/(?:os-release|nixos|systemd)\b|/run/(?:current-system|systemd|user|wrappers)\b"
     r"|/usr/lib/systemd")
+# A script's own declaration that it measures a period that is already over, so running it again measures the same
+# one: `# verify-period: fixed` marks every run of the script, `# verify-period: fixed <word>` only the runs whose
+# first argument is `<word>`.
+FIXED_PERIOD = re.compile(r"^# verify-period: fixed(?: (?P<first>\S+))?[ \t\r]*$", re.MULTILINE)
+
+
+def fixed_period_of(text: str, args: Sequence[str]) -> bool:
+    """Whether the script `text` run with `args` declares a fixed period."""
+    return any(found["first"] is None or (bool(args) and args[0] == found["first"])
+               for found in FIXED_PERIOD.finditer(text))
+
+
+def effective_run(check: Mapping) -> Mapping:
+    """The run the runner actually executes for `check`: the `then` of an `act`, else its `run`."""
+    run = check["run"]
+    return run["then"] if "act" in run else run
+
+
 # Delivery labels a verified close drops with NEEDS; removing an absent one is a no-op (404).
 DELIVERY = ("in-progress", "agent:ready")
 FAILED = ("verification-failed", "B60205")
@@ -137,7 +204,7 @@ APPROVE_QUERY = (
     'nodes { number comments(last: 100) { totalCount '
     'nodes { fullDatabaseId authorAssociation body createdAt updatedAt } } } } } }'
 )
-FINAL = ("pass", "hit", "miss", "expired", "rejected")
+FINAL = ("pass", "hit", "miss", "expired", "rejected", "accepted")
 PENDING_OUTCOMES = ("timeout", "exit_unexpected", "interrupted", "interrupted_twice")
 # A run that never judged the check: its tool is missing, its login was refused (401), it hit a rate limit (429)
 # or its trigger has not fired (75). It is recorded as `could_not_run`, never a failure, and run again next pass.
@@ -146,7 +213,10 @@ OWNER_GATES = ("owner_check", "effects_live", "effects_paid")
 # The gate reasons this runner asks the owner about: `OWNER_GATES` plus a command no host runs unattended.
 # `verify_wait` reuses `OWNER_GATES` alone, so the console never mistakes a command check for an owner wait.
 ASKED_GATES = (*OWNER_GATES, "command_not_verification")
-DEFAULT_EXPIRY_DAYS = 21
+DEFAULT_EXPIRY_DAYS = verify_card.DEFAULT_EXPIRY_DAYS
+# The longest a check's own `until` can hold its expiry window open from the time its `verify-due` marker was written:
+# a check names the end of its period, but the runner decides how long it waits for one.
+MAX_PERIOD = timedelta(days=30)
 LEASE = timedelta(minutes=30)
 TRUSTED = verify_issues.TRUSTED
 
@@ -350,13 +420,6 @@ def pass_issue(project: Project, host: str, node: dict, refs: verify_block.Refer
     return run.lines
 
 
-def _fence(text: str) -> str:
-    """`text` inside a fence of backticks one longer than its longest backtick run (at least three)."""
-    longest = max((len(found) for found in re.findall(r"`+", text)), default=0)
-    ticks = "`" * max(3, longest + 1)
-    return f"{ticks}\n{text}\n{ticks}"
-
-
 def _fenced_of(body: str) -> str:
     """The fenced output a result marker carries, or an empty string."""
     lines = body.split("\n")
@@ -374,6 +437,7 @@ class _Pass:
         self.retired = retired
         self.interruptions = interruptions
         self.scripts: dict[tuple[str, str], bool | None] = {}
+        self.bodies: dict[tuple[str, str], str | None] = {}
         self.slug = project.slug
         self.number = node["number"]
         self.node = node
@@ -385,6 +449,7 @@ class _Pass:
         self.states: list[str | None] = []
         self.followups: dict[int, str] = {}
         self.owner_posted = False
+        self.fix_waiting = False
         self.prompted: set[int] = set()
         labels = (node.get("labels") or {}).get("nodes")
         self.labels: set[str] = {n["name"] for n in labels if isinstance(n, dict)
@@ -423,26 +488,30 @@ class _Pass:
                   for c in comments if c.association in TRUSTED]
         self.trusted = [m for m in parsed if m is not None]
         closed = self.live(verify_issues.CLOSED, {"block": self.block_key})
-        if closed is not None and closed.fields.get("outcome") in ("verified", "expired"):
-            verified = closed.fields["outcome"] == "verified"
+        if closed is not None and closed.fields.get("outcome") in ("verified", "expired", "accepted"):
+            outcome = closed.fields["outcome"]
+            completed = outcome in ("verified", "accepted")
             if not self.report:
                 self.owner_sweep()
-                if not self.conclude(verified):
+                if not self.conclude(completed):
                     return
-            return self.line(None, None, "closed", "verified" if verified else "not_verified")
+            return self.line(None, None, "closed", outcome if completed else "not_verified")
         bindings = self.project.bindings
         self.ctx = verify_facts.Context(self.slug, self.project.root, bindings["vcs"]["default_branch"],
                                         bindings["tracker"], self.markers)
         checks = self.block["checks"]
         self.states = [None] * len(checks)
+        self.windows: dict[tuple[str, str], verify_over.Count | str] = {}
         if not self.report:
             self.retire()
+            verify_card_flow.answer_card(self)
         for index, check in enumerate(checks):
             self.check(index, check)
         if not self.report:
             self.report_seen(checks)
             for index, check in enumerate(checks):
                 self.stale(index, check)
+            verify_card_flow.raise_card(self)
             self.owner_sweep()
             self.close()
 
@@ -465,11 +534,11 @@ class _Pass:
             return self.line(index, ac, "pending", "host_retired")
         if not self.report and self.answer(index, check, ac, key, previous):
             return
-        if (not self.report and check.get("on_fail", "label") == "ask" and prev == "fail"
-                and "owner" not in previous.fields):
-            self.decide_fail(index, ac, previous)
         if not (bound == self.host or bound == "any" or (isinstance(bound, list) and self.host in bound)):
             return self.line(index, ac, "pending", "not_this_host")
+        if check.get("over") and "command" in check["run"] \
+                and check["run"]["command"] not in self.project.bindings["workflow"]["verification"]:
+            return self.line(index, ac, "pending", "command_not_verification")  # no judge runs it: never asked
         gate = verify_exec.gate(check, self.project.bindings["workflow"]["verification"])
         if not gate.runnable and (self.report or gate.reason not in ASKED_GATES):
             return self.line(index, ac, "pending", gate.reason)
@@ -509,9 +578,35 @@ class _Pass:
         (a git fetch that failed on this host says nothing of the script), read once per pass."""
         path, commit = run["script"], run.get("at") or self.block["merge"]
         if (commit, path) not in self.scripts:
-            text = verify_exec.script_text(self.project.root, commit, path)
+            text = self.script_body(run)
             self.scripts[commit, path] = None if text is None else LINUX_ONLY.search(text) is None
         return self.scripts[commit, path]
+
+    def script_body(self, run: Mapping, commit: str | None = None) -> str | None:
+        """The text of the script of `run` at `commit` (default: the commit it runs at), None when it cannot be read
+        here or is not UTF-8 (`verify_exec` decodes strictly and its reader catches only `OSError` and
+        `SubprocessError`); read once per pass."""
+        path, commit = run["script"], commit or run.get("at") or self.block["merge"]
+        if (commit, path) not in self.bodies:
+            try:
+                self.bodies[commit, path] = verify_exec.script_text(self.project.root, commit, path)
+            except UnicodeDecodeError:
+                self.bodies[commit, path] = None
+        return self.bodies[commit, path]
+
+    def fixed_period(self, check: Mapping) -> bool:
+        """Whether `check` runs a script that declares a fixed period, at the commit it runs at or at the runner's own
+        commit (a hold pinned before the script was marked still measures the period the mark names); an unreadable
+        script is never fixed."""
+        run = effective_run(check)
+        if "script" not in run:
+            return False
+        args = run.get("args", [])
+        for commit in (None, self.project.commit):
+            body = self.script_body(run, commit)
+            if body is not None and fixed_period_of(body, args):
+                return True
+        return False
 
     def bound(self, check: Mapping) -> str | list[str] | None:
         """The check's effective host (`effective_host` over the check's `host`), None when no host can take it."""
@@ -528,6 +623,8 @@ class _Pass:
         if marker.fields.get("reason") in (verify_owner.APPROVE, verify_owner.STALE) \
                 and any(name in self.retired for name in marker.fields.get("host", "").split("+")):
             return True
+        if marker.fields.get("reason") == verify_owner.FAILURE:
+            return False  # the only way out of a recorded failure, whatever hosts remain: the owner can still accept or fix
         try:
             check = self.block["checks"][int(marker.fields["check"])]
         except (ValueError, IndexError):
@@ -614,21 +711,23 @@ class _Pass:
         """Run the check and record what changed, under its lease; an `approved` run is the owner's one run,
         so its failure counts at once."""
         waiting = self.live(verify_issues.DUE, key)
-        lapsed = waiting is not None and self.lapsed(check, waiting.updated_at)
-        on_expire = check.get("on_expire", "close")
-        if lapsed and on_expire == "close":
-            self.record(index, ac, "expired", None, {}, "", "")
+        # a counted failure is no longer waiting: its card holds the owner's answer, so it never lapses
+        lapsed = waiting is not None and prev not in verify_card.OPEN_STATES and self.lapsed(
+            check, self.due_start(waiting))
+        if lapsed:  # whatever `on_expire` says: the failure card, not a close, is what an expiry raises
+            self.record_expired(index, check, ac)
             return self.line(index, ac, "expired", "changed")
-        if lapsed and on_expire == "ask" and not any(
-                p.fields.get("on") == "expire"
-                for p in verify_owner.prompts(self.markers, verify_owner.DECISION, self.block_key, index)):
-            self.prompt(verify_owner.DECISION, index, {"on": "expire"}, f"{ac} expired: the owner decides.",
-                        self.decision_boxes(), ("on",))
-        outcome, code, output, command, facts = self.run_interruptible(index, check, ac)
+        outcome, code, output, command, facts = self.run_interruptible(index, check, ac, self.rerun_anchor(index))
         if outcome in PENDING_OUTCOMES or outcome in COULD_NOT_RUN:
             could_not = outcome in COULD_NOT_RUN
+            if waiting is not None and "until" in facts and "until" not in waiting.fields:
+                # the period's end is found only now (a week that waited for its activation): the marker that
+                # carries it replaces the one that does not, so the expiry window cannot cut the period short
+                forge_markers.end(self.slug, self.number, waiting.comment_id, "until")
+                waiting = None
             if waiting is None:
-                self.write(verify_issues.DUE, {**key, "host": self.host},
+                until = {"until": facts["until"]} if "until" in facts else {}
+                self.write(verify_issues.DUE, {**key, "host": self.host, **until},
                            f"{ac} could not run on {self.host}: {outcome}." if could_not
                            else f"{ac} is not yet resolved on {self.host}.", key)
             return self.line(index, ac, "could_not_run" if could_not else "pending", outcome)
@@ -639,7 +738,7 @@ class _Pass:
             return self.line(index, ac, state, "unchanged")
         if state != "fail":
             self.clear_fail_runs(ac, key)
-        if state == "fail" and not approved:
+        if state == "fail" and not approved and prev != "rerun":  # a person asked for the run again: it counts at once
             seen = self.fail_runs(key) + 1
             if seen < verify_issues.FAIL_RUNS:
                 if waiting is None:
@@ -648,9 +747,8 @@ class _Pass:
                 self.write_fail_run(index, ac, key, seen)
                 return self.line(index, ac, "pending", f"fail_{seen}_of_{verify_issues.FAIL_RUNS}")
         facts = {**due.facts, **facts}
-        if state == "fail" and check.get("on_fail", "label") == "ask":
-            posted = self.record(index, ac, state, code, facts, command, output)
-            self.decide_fail(index, ac, posted)
+        if state == "fail" and check.get("on_fail", "label") == "ask":  # `ask` only leaves the label off
+            self.record(index, ac, state, code, facts, command, output)
             return self.line(index, ac, state, "fail_ask")
         if state == "fail":
             forge_api.ensure_label(self.slug, *FAILED)
@@ -685,10 +783,66 @@ class _Pass:
 
     # --- running ---------------------------------------------------------------
 
-    def run_interruptible(self, index: int, check: Mapping,
-                          ac: str) -> tuple[str, int | None, str, str, dict[str, str]]:
+    def rerun_anchor(self, index: int) -> str | None:
+        """The time of the answer of a Run it again that is the check's latest live result, else None: every run
+        of the check while that rerun stands gets it, so a run that could not finish keeps it for the next pass."""
+        latest = verify_issues.latest_result(self.markers, self.block_key, index)
+        anchor = latest.fields.get("anchor") if latest is not None and latest.fields.get("state") == "rerun" else None
+        try:
+            verify_block.parse_time(anchor)
+        except ValueError:
+            return None
+        return anchor
+
+    def record_expired(self, index: int, check: Mapping, ac: str) -> Marker:
+        """Record the `expired` result of a check; one over the next runs of a workflow carries the count of its
+        window as of now, so the failure card tells the owner how far the wait got (`2 of 3`). A listing that cannot
+        be read now only leaves the count out: an expiry is never held back by it."""
+        if check.get("over"):
+            try:
+                counted = self.window(check, self.rerun_anchor(index))
+            except ForgeError as error:
+                if error.code == "cancelled":
+                    raise
+                counted = None
+            if isinstance(counted, verify_over.Count):
+                return self.record(index, ac, "expired", None, {}, f"count {check['over']['workflow']}", counted.line)
+        return self.record(index, ac, "expired", None, {}, "", "")
+
+    def window(self, check: Mapping, anchor: str | None) -> verify_over.Count | str:
+        """The runs a check over the next runs of a workflow is judged on, counted once per pass for its anchor.
+
+        `anchor` is the time of the answer of a Run it again, else the hold's time. A listing the forge refused
+        with a login or rate-limit status is the cause string (`unauthorized`, `rate_limited`); any other forge
+        error, a truncated listing included, propagates and ends the issue's pass."""
+        over = check["over"]
+        since = anchor or self.block_at.isoformat()
+        memo = (json.dumps(over, sort_keys=True), since)
+        if memo not in self.windows:
+            try:
+                self.windows[memo] = verify_over.count(self.ctx, over, since)
+            except ForgeError as error:
+                cause = verify_exec.http_cause(error.detail) if error.code == "gh_failed" else None
+                if cause is None:
+                    raise
+                self.windows[memo] = cause
+        return self.windows[memo]
+
+    def due_start(self, due: Marker) -> datetime:
+        """When the expiry window of the `verify-due` marker `due` starts: its time, or the end of the period a
+        not-yet answer named (its `until`) when that is later, so a period check is not expired before it can answer."""
+        until = due.fields.get("until")
+        if until is not None:
+            try:
+                return max(due.updated_at, min(verify_block.parse_time(until), due.updated_at + MAX_PERIOD))
+            except (ValueError, OverflowError):
+                pass
+        return due.updated_at
+
+    def run_interruptible(self, index: int, check: Mapping, ac: str,
+                          anchor: str | None = None) -> tuple[str, int | None, str, str, dict[str, str]]:
         """`run`, started once more after the back-off when a signal ended it; a second signal holds it."""
-        first = self.run(check)
+        first = self.run(check, anchor)
         key = verify_interrupt.key(self.slug, self.number, self.block_key, index)
         if first[0] != "interrupted":
             self.interruptions.clear(key)
@@ -699,7 +853,7 @@ class _Pass:
             signal=verify_exec.signal_of(first[1]),
             next_at=self.interruptions.clock() + timedelta(seconds=wait), then="rerun")
         self.interruptions.sleep(wait)
-        second = self.run(check)
+        second = self.run(check, anchor)
         if second[0] != "interrupted":
             self.interruptions.clear(key)
             return second
@@ -709,8 +863,10 @@ class _Pass:
             signal=verify_exec.signal_of(second[1]), next_at=self.interruptions.next_pass(), then="held")
         return ("interrupted_twice", *second[1:])
 
-    def run(self, check: Mapping) -> tuple[str, int | None, str, str, dict[str, str]]:
-        """The outcome, exit, trimmed output, command line and facts of one run."""
+    def run(self, check: Mapping, anchor: str | None = None) -> tuple[str, int | None, str, str, dict[str, str]]:
+        """The outcome, exit, trimmed output, command line and facts of one run. A script or command run gets
+        `anchor` as the child's `VERIFY_PENDING_ANCHOR`; a probe ignores it. A not-yet run whose answer names the
+        end of its period (`until`) returns it as its one fact."""
         run, expect = check["run"], check.get("expect")
         if "probe" in run:
             try:
@@ -722,20 +878,37 @@ class _Pass:
                 return cause, None, verify_exec.trim(error.detail), f"probe {run['probe']}", {}
             outcome = verify_exec.classify(verify_exec.Result(probe.exit, probe.output, "", False), expect)
             return outcome, probe.exit, verify_exec.trim(probe.output), f"probe {run['probe']}", probe.facts
+        counted = None
+        if check.get("over"):
+            counted = self.window(check, anchor)
+            label = f"count {check['over']['workflow']}"
+            if isinstance(counted, str):
+                return counted, None, "", label, {}
+            if counted.runs is None:
+                return "not_yet", None, counted.line, label, {}
         commit = self.project.commit if "command" in run else (run.get("at") or self.block["merge"])
         try:
-            with verify_exec.workspace(self.project.root, commit) as wt:
+            with tempfile.TemporaryDirectory() as scratch, \
+                    verify_exec.workspace(self.project.root, commit) as wt:
                 argv, cwd = verify_exec.run_argv(run, self.project.bindings, self.project.contract_root, wt)
-                result = verify_exec.execute(argv, cwd)
+                given: dict[str, str] = {} if anchor is None else {"anchor": anchor}
+                if counted is not None:
+                    given["runs"] = str(Path(scratch) / "runs.json")
+                    Path(given["runs"]).write_text(json.dumps(counted.runs), encoding="utf-8")
+                result = verify_exec.execute(argv, cwd, **given)
         except verify_exec.WorkspaceError:
             return "exit_unexpected", None, "", "", {}
         output = verify_exec.trim(result.stdout + result.stderr)
+        if counted is not None:
+            output = verify_exec.trim(f"{result.stdout}{result.stderr}".rstrip("\n") + "\n" + counted.line)
         outcome = verify_exec.could_not_run(result) or verify_exec.classify(result, expect)
-        return outcome, result.exit, output, json.dumps(argv), {}
+        end = verify_exec.period_end(result.stdout) if outcome == "not_yet" else None
+        return outcome, result.exit, output, json.dumps(argv), {"until": end} if end else {}
 
     def record(self, index: int, ac: str, state: str, code: int | None, facts: Mapping[str, str],
-               command: str, output: str, **extra: str) -> Marker:
-        """Post one result marker and note the check's new state; `extra` fields follow the host."""
+               command: str, output: str, *, words: str = "", **extra: str) -> Marker:
+        """Post one result marker and note the check's new state; `extra` fields follow the host. `words` is the
+        owner's reason of an accepted result: the body then quotes them instead of a command and its output."""
         fields = {"block": self.block_key, "check": str(index), "ac": ac, "state": state,
                   "host": self.host, **extra}
         if code is not None:
@@ -744,7 +917,9 @@ class _Pass:
             value = facts.get(name)
             if isinstance(value, str) and re.fullmatch(forge_markers.VALUE, value):
                 fields[name] = value
-        extra = f"Command: {command}\n\n{_fence(output)}" if command else ""
+        extra = f"Command: {command}\n\n{verify_card.fence(output)}" if command else ""
+        if words:
+            extra = verify_card.quoted(words)
         body = forge_markers.render(verify_issues.RESULT, fields, f"{ac} {state} on {self.host}.", extra)
         comment_id = forge_markers.post(self.slug, self.number, body)
         self.states[index] = state
@@ -766,7 +941,7 @@ class _Pass:
                 return
             claim = won.winner
         tag_fields = {"issue": str(n), "block": self.block_key, "check": str(index)}
-        found = self.filed(claim, tag_fields)
+        found = self.filed(claim.updated_at, tag_fields)
         if not found:
             forge_api.ensure_label(self.slug, *FOLLOW_UP)
             body = forge_markers.render(
@@ -776,7 +951,7 @@ class _Pass:
                 self.slug, f"Follow-up: {ac} of #{n} observed below target", body, (FOLLOW_UP[0],))
             # The claim names a host, not a run, so another run on this host may have listed none
             # too and filed its own: the lowest number stands (CR-2).
-            found = [*self.filed(claim, tag_fields), created]
+            found = [*self.filed(claim.updated_at, tag_fields), created]
         number = min(found)
         # Every other follow-up is closed here, not only the one this run created: a run that
         # stopped before closing its own duplicate leaves it for the next run to close (COR-003).
@@ -787,35 +962,47 @@ class _Pass:
         forge_markers.edit(self.slug, result.comment_id, forge_markers.with_fields(result, followup=str(number)))
         self.followups[index] = str(number)
 
-    def filed(self, claim: Marker, tag_fields: Mapping[str, str]) -> list[int]:
-        """The numbers of the trusted follow-up issues tagged with `tag_fields`, closed ones included."""
+    def filed(self, since: datetime, tag_fields: Mapping[str, str], label: str = FOLLOW_UP[0],
+              kind: str = verify_issues.FOLLOWUP_OF) -> list[int]:
+        """The numbers of the trusted issues of `label` updated since `since` whose first line is a `kind` marker
+        with exactly `tag_fields`, closed ones included: the follow-ups, or with `label` and `kind` of the fix
+        (`verify_card_flow.file_fix`), the fixes."""
         found = []
-        for issue in forge_api.list_issues(self.slug, FOLLOW_UP[0], claim.updated_at):
+        for issue in forge_api.list_issues(self.slug, label, since):
             if issue.get("author_association") not in TRUSTED or isinstance(issue.get("number"), bool) \
                     or not isinstance(issue.get("number"), int):
                 continue
             tag = forge_markers.parse({"id": issue["number"], "body": issue.get("body"),
                                        "updated_at": issue.get("updated_at")})
-            if tag is not None and tag.kind == verify_issues.FOLLOWUP_OF and tag.fields == tag_fields:
+            if tag is not None and tag.kind == kind and tag.fields == tag_fields:
                 found.append(issue["number"])
         return found
 
     # --- owner prompts (issue 631) ---------------------------------------------
 
+    def rerun_at(self, index: int) -> int:
+        """The comment id of the newest live `rerun` result of the check in this block, else 0."""
+        return max((m.comment_id for m in self.markers if m.kind == verify_issues.RESULT
+                    and m.fields.get("block") == self.block_key and m.fields.get("check") == str(index)
+                    and m.fields.get("state") == "rerun" and forge_markers.is_live(m, self.markers)), default=0)
+
     def prompt(self, reason: str, index: int, fields: Mapping[str, str], sentence: str, extra: str,
-               match_keys: Sequence[str] = ()) -> bool:
+               match_keys: Sequence[str] = (), *, identity: Sequence[str] | None = None, after: int = 0) -> bool:
         """Post one prompt unless one of its identity was ever posted, ended ones included.
+
+        The identity is `reason`, `block` and `check` plus `match_keys`, or exactly the keys of `identity` when given.
+        Only a prompt with a comment id greater than `after` counts: run again asks a check afresh.
 
         The prompt is posted first and the comments re-read after; the smallest comment of the
         identity wins and a loser deletes its own, so racing runners and a pass holding an old
         listing leave exactly one prompt. `forge_markers.write` would not do: its contest ignores
         ended markers, so it would post again once the first prompt was answered and ended."""
         all_fields = {"reason": reason, "block": self.block_key, "check": str(index), **fields}
-        match = {k: all_fields[k] for k in ("reason", "block", "check", *match_keys)}
+        match = {k: all_fields[k] for k in (identity if identity is not None else ("reason", "block", "check", *match_keys))}
         body = forge_markers.render(verify_owner.KIND, all_fields, sentence, extra)
         own = forge_markers.post(self.slug, self.number, body)
         reread = forge_markers.list_markers(self.slug, self.number, TRUSTED)
-        first = min([m.comment_id for m in verify_owner.same_identity(reread, match)] + [own])
+        first = min([m.comment_id for m in verify_owner.same_identity(reread, match) if m.comment_id > after] + [own])
         if first != own:
             forge_markers.delete(self.slug, own)
             return False
@@ -853,8 +1040,8 @@ class _Pass:
             return
         now = self.ctx.now()
         due = self.live(verify_issues.DUE, {"block": self.block_key, "check": str(index)})
-        if due is not None and now >= due.updated_at + verify_owner.STALE_AGE:
-            cause = "unresolved"
+        if due is not None and not check.get("over") and now >= due.updated_at + verify_owner.STALE_AGE:
+            cause = "unresolved"  # a wait for runs is bounded by `expires_after_days`, never waived
         elif host != self.host and now >= max(
                 self.block_at, verify_owner.last_seen(self.trusted, host) or self.block_at) + verify_owner.STALE_AGE:
             cause = "silent"
@@ -886,16 +1073,19 @@ class _Pass:
         """Ask the owner once, with `text` and the fired trigger above the boxes, then wait.
 
         An unanswered ask lapses like an approval (`expire_waiting`) and `answer` settles it."""
-        asked = verify_owner.prompts(self.markers, verify_owner.ASK, self.block_key, index)
+        start = self.rerun_at(index)  # run again asks afresh: only the prompts after its result count
+        asked = [p for p in verify_owner.prompts(self.markers, verify_owner.ASK, self.block_key, index)
+                 if p.comment_id > start]
         if asked:
-            waiting = verify_owner.live_prompts(self.markers, (verify_owner.ASK,), self.block_key, index)
+            waiting = [p for p in verify_owner.live_prompts(self.markers, (verify_owner.ASK,), self.block_key, index)
+                       if p.comment_id > start]
             if self.expire_waiting(index, check, ac, key, previous, waiting):
                 return
             return self.line(index, ac, "pending", "owner_waiting")
         trigger = f"Trigger fired: {verify_owner.trigger_words(check['when'])}."
         won = self.prompt(verify_owner.ASK, index, {"host": self.host}, verify_owner.ask_sentence(ac),
                           f"{text}\n\n{trigger}\n\n{verify_owner.box(verify_owner.ACCEPT)}\n"
-                          f"{verify_owner.box(verify_owner.REJECT)}")
+                          f"{verify_owner.box(verify_owner.REJECT)}", after=start)
         self.line(index, ac, "pending", "owner_asked" if won else "owner_waiting")
 
     def ask_command(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
@@ -912,26 +1102,17 @@ class _Pass:
                 "No host runs this command unattended, so perform it by hand and answer below.")
         self.ask(index, check, ac, key, previous, text)
 
-    def decision_boxes(self) -> str:
-        return f"{verify_owner.box(verify_owner.PASSED)}\n{verify_owner.box(verify_owner.NOT_VERIFIED)}"
-
-    def decide_fail(self, index: int, ac: str, result: Marker) -> None:
-        """Post the owner's decision on the fail `result` unless one for that result was ever posted."""
-        mark = str(result.comment_id)
-        if any(p.fields.get("on") == "fail" and p.fields.get("result") == mark
-               for p in verify_owner.prompts(self.markers, verify_owner.DECISION, self.block_key, index)):
-            return
-        self.prompt(verify_owner.DECISION, index, {"on": "fail", "result": mark}, f"{ac} failed: the owner decides.",
-                    self.decision_boxes(), ("on", "result"))
-
     def act(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
             prev: str | None, due: verify_facts.Due) -> None:
         """A due act check: ask the owner once to act, and only on a later pass run its `then`."""
         run = check["run"]
-        if not verify_owner.prompts(self.markers, verify_owner.ACT, self.block_key, index):
+        start = self.rerun_at(index)  # run again asks afresh: only the prompts after its result count
+        if not [p for p in verify_owner.prompts(self.markers, verify_owner.ACT, self.block_key, index)
+                if p.comment_id > start]:
             won = self.prompt(verify_owner.ACT, index, {"host": self.host},
                               f"{ac} needs the owner to act on {self.host}; the runner then checks it.",
-                              f"{_fence(run['act'])}\n\nThen: {self.command_text(run['then'])}")
+                              f"{verify_card.fence(run['act'])}\n\nThen: {self.command_text(run['then'])}",
+                              after=start)
             return self.line(index, ac, "pending", "owner_asked" if won else "owner_waiting")
         then_check = {**check, "kind": "evidence", "run": run["then"]}
         gate = verify_exec.gate(then_check, self.project.bindings["workflow"]["verification"])
@@ -969,11 +1150,12 @@ class _Pass:
 
     def approve(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
                 prev: str | None, due: verify_facts.Due) -> None:
-        """A due live or paid check: ask once per round, and run it once for each ticked box.
+        """A due live or paid check: ask once per round, run it for a ticked box, and rerun it under that approval.
 
         The box is bound to the digest of the run and command entry this pass would execute, so a
         contract edited after the prompt needs a new prompt and a new tick. A tick is consumed
-        by a `verify-run` marker its winner never deletes, under the check's lease."""
+        by a `verify-run` marker its winner never deletes, under the check's lease; later passes
+        run the check again under that consumed approval (`run_standing`) while its digest stands."""
         rest = verify_exec.gate({**check, "effects": "none"}, self.project.bindings["workflow"]["verification"])
         if rest.reason == "command_not_verification":
             return self.ask_command(index, check, ac, key, previous, check["run"])  # no tick runs it: a person does
@@ -987,20 +1169,33 @@ class _Pass:
                 forge_markers.end(self.slug, self.number, p.comment_id, "changed")
         waiting = [p for p in live if p.fields.get("run") == digest
                    and not verify_owner.consumed(self.markers, p.comment_id)]
+        covering = verify_owner.standing(self.markers, self.block_key, index, digest)
         ticked = next((p for p in waiting if verify_owner.ticked(p, verify_owner.RUN_IT)), None)
         if ticked is not None:
             return self.consume(index, check, ac, key, previous, prev, due, ticked, digest)
+        if covering is not None:
+            waiting = []  # an unticked round of a command already approved is covered: the sweep ends it
         if self.expire_waiting(index, check, ac, key, previous, waiting):
             return
         if waiting:
             return self.line(index, ac, "pending", "owner_waiting")
+        if prev in verify_card.OPEN_STATES:  # the failure card is the one prompt of a failed check
+            return self.line(index, ac, "pending", "on_card")
+        if check.get("over"):  # a window still open asks for nothing: the unapproved run only waits and notes it
+            counted = self.window(check, self.rerun_anchor(index))
+            if isinstance(counted, str) or counted.runs is None:
+                return self.run_leased(index, check, ac, key, previous, prev, due)
+        if covering is not None:
+            return self.run_standing(index, check, ac, key, previous, prev, due, digest)
         host = check["host"]
         host_text = "+".join(host) if isinstance(host, list) else host
         round_no = len(verify_owner.prompts(self.markers, verify_owner.APPROVE, self.block_key, index)) + 1
         won = self.prompt(
             verify_owner.APPROVE, index,
-            {"host": host_text, "effects": check["effects"], "round": str(round_no), "run": digest},
-            f"{ac} has {check['effects']} effects: tick the box to run it once on {host_text}.",
+            {"host": host_text, "effects": check["effects"], "round": str(round_no), "run": digest,
+             "covers": verify_owner.COVERS_RERUNS},
+            f"{ac} has {check['effects']} effects: tick the box to run it on {host_text}. "
+            "One tick covers its reruns until the check or its command changes.",
             f"Command: {self.command_text(run)}\n\n{verify_owner.box(verify_owner.RUN_IT)}", ("round",))
         self.line(index, ac, "pending", "owner_asked" if won else "owner_waiting")
 
@@ -1009,17 +1204,11 @@ class _Pass:
         """Apply `expires_after_days` to a check that waits for a tick; True when it added the check's line.
 
         The check has waited since the earliest of its `verify-due` marker and its unticked
-        approve prompts. A lapsed check never runs: `on_expire: close` records `expired`, and
-        `ask` posts the decision once and keeps waiting for the answer."""
+        approve prompts. A lapsed check never runs: it records `expired` whatever `on_expire` says, and the failure
+        card is what asks the owner."""
         since = [m.updated_at for m in (self.live(verify_issues.DUE, key), *waiting) if m is not None]
-        if not since or not self.lapsed(check, min(since)):
-            return False
-        if check.get("on_expire", "close") != "close":
-            if check.get("on_expire") == "ask" and not any(
-                    p.fields.get("on") == "expire"
-                    for p in verify_owner.prompts(self.markers, verify_owner.DECISION, self.block_key, index)):
-                self.prompt(verify_owner.DECISION, index, {"on": "expire"}, f"{ac} expired: the owner decides.",
-                            self.decision_boxes(), ("on",))
+        counted = previous is not None and previous.fields.get("state") in verify_card.OPEN_STATES
+        if counted or not since or not self.lapsed(check, min(since)):  # a counted failure waits on its card
             return False
         lease = self.take_lease(ac, key)
         if lease is None:
@@ -1029,7 +1218,7 @@ class _Pass:
             if not self.unchanged_since(index, previous):
                 self.line(index, ac, "pending", "lost_contest")
             else:
-                self.record(index, ac, "expired", None, {}, "", "")
+                self.record_expired(index, check, ac)
                 self.line(index, ac, "expired", "changed")
         finally:
             forge_markers.delete(self.slug, lease)
@@ -1038,7 +1227,10 @@ class _Pass:
     def lapsed(self, check: Mapping, since: datetime) -> bool:
         """Whether a check that has waited since `since` is past its `expires_after_days`."""
         days = check.get("expires_after_days") or DEFAULT_EXPIRY_DAYS
-        return self.ctx.now() >= since + timedelta(days=days)
+        try:
+            return self.ctx.now() >= since + timedelta(days=days)
+        except OverflowError:  # a `since` so far ahead that its window has no end the clock can name
+            return False
 
     def consume(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
                 prev: str | None, due: verify_facts.Due, ticked: Marker, digest: str) -> None:
@@ -1057,12 +1249,34 @@ class _Pass:
                     or verify_owner.consumed(self.markers, ticked.comment_id):
                 return self.line(index, ac, "pending", "owner_waiting")
             mark = str(ticked.comment_id)
-            won = self.write(verify_issues.RUN, {"consumed": mark, "host": self.host, "run": digest},
+            won = self.write(verify_issues.RUN, {"consumed": mark, "host": self.host, "run": digest,
+                                                 "of_block": self.block_key, "of_check": str(index)},
                              f"{self.host} consumes approval {mark}.", {"consumed": mark})
             if not won.won:
                 return self.line(index, ac, "pending", "lost_contest")
             self.settle(index, check, ac, key, prev, due, approved=True)
             forge_markers.end(self.slug, self.number, ticked.comment_id, "consumed")
+        finally:
+            forge_markers.delete(self.slug, lease)
+
+    def run_standing(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
+                     prev: str | None, due: verify_facts.Due, digest: str) -> None:
+        """Run the check again under the approval already consumed for it, under the check's lease.
+
+        The block is re-read first and the standing approval read again from the fresh markers, so a block the
+        owner replaced, or a consumption record that no longer names `digest`, runs nothing. It writes no consumption
+        marker: the approval was consumed once."""
+        lease = self.take_lease(ac, key)
+        if lease is None:
+            return self.line(index, ac, "pending", "lost_contest")
+        try:
+            if not self.unchanged_since(index, previous):
+                return self.line(index, ac, "pending", "lost_contest")
+            if not self.current():
+                return self.line(index, ac, "pending", "block_changed")
+            if verify_owner.standing(self.markers, self.block_key, index, digest) is None:
+                return self.line(index, ac, "pending", "owner_waiting")
+            self.settle(index, check, ac, key, prev, due, approved=True)
         finally:
             forge_markers.delete(self.slug, lease)
 
@@ -1145,6 +1359,9 @@ class _Pass:
                 continue  # another writer's owner-action (a batch's, issue 636) is never this sweep's to end
             why = (verify_owner.settle_reason(m, fresh, held_key, FINAL)
                    or ("host_retired" if self.obsolete(m) else None) or ("closed" if closing else None))
+            if why in ("answered", "resolved") and not closing and verify_card_flow.fix_pending(m, fresh):
+                self.fix_waiting = True  # a fix asked after this pass read the card's answers: file it first
+                continue
             if why is not None:
                 forge_markers.end(self.slug, self.number, m.comment_id, why)
                 gone.add(m.comment_id)
@@ -1159,12 +1376,22 @@ class _Pass:
     def close(self) -> None:
         checks, states = self.block["checks"], self.states
         acs = [check["ac"] for check in checks]
-        expired = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state == "expired"))
+        if any(state in verify_card.OPEN_STATES for state in states):
+            return  # the issue stays open for the failure card
+        if self.fix_waiting:
+            return  # a card still asks for a fix: the next pass files it before the issue closes
         rejected = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state == "rejected"))
-        if expired or rejected:
-            parts = [f"{', '.join(names)} {word}" for names, word in ((expired, "expired"), (rejected, "rejected"))
-                     if names]
-            outcome, sentence = "expired", f"Not verified: {'; '.join(parts)}."
+        if "accepted" in states:  # the owner's issue-level disposition, whatever a legacy `rejected` result says
+            accepted = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state == "accepted"))
+            unchecked = list(dict.fromkeys(ac for ac, state in zip(acs, states) if state not in FINAL))
+            passed = [ac for ac in dict.fromkeys(acs) if ac not in accepted and ac not in unchecked
+                      and all(state in ("pass", "hit") for a, state in zip(acs, states) if a == ac)]
+            outcome = "accepted"
+            sentence = f"Accepted as it is: {', '.join(accepted)}." + (
+                f" Verified: {', '.join(passed)}." if passed else "") + (
+                f" Not checked: {', '.join(unchecked)}." if unchecked else "")
+        elif rejected:
+            outcome, sentence = "expired", f"Not verified: {', '.join(rejected)} rejected."
         elif all(state in ("pass", "hit", "miss") for state in states) and all(
                 index in self.followups for index, state in enumerate(states) if state == "miss"):
             verified = [ac for ac in dict.fromkeys(acs)
@@ -1178,8 +1405,8 @@ class _Pass:
         block = {"block": self.block_key}
         if not self.write(verify_issues.CLOSED, {**block, "outcome": outcome}, sentence, block).won:
             return
-        if self.conclude(outcome == "verified"):
-            self.line(None, None, "closed", "verified" if outcome == "verified" else "not_verified")
+        if self.conclude(outcome in ("verified", "accepted")):
+            self.line(None, None, "closed", outcome if outcome in ("verified", "accepted") else "not_verified")
 
     def fresh_held(self) -> tuple[str | None, set[str] | None]:
         """This issue's held block key and label names from a fresh listing, `(None, None)` when

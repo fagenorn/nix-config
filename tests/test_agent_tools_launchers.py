@@ -50,9 +50,9 @@ TIMEOUT_SECONDS = 60
 # full set, which the command table in lib/agent-tools.nix owns (#175 D8).
 LAUNCHER_FLOOR = ("adopt-project", "adr-number", "agent-model-matrix", "artifact-budget", "conformance",
                   "context-map-lint", "diff-scope",
-                  "owner-actions", "resolve-project")
+                  "resolve-project")
 # The rows of that table whose value is "dotnet": a launcher of the platform's .NET executable.
-DOTNET_LAUNCHER_FLOOR = ("forge-claim", "forge-issue")
+DOTNET_LAUNCHER_FLOOR = ("forge-claim", "forge-issue", "owner-actions")
 # Legacy commands may treat --help as misuse, including parser-backed commands
 # with help disabled; pin each existing exit/stdout/stderr contract.
 MISUSE_USAGE = {"context-map-lint": "Usage: context-map-lint --repo-root "}
@@ -344,6 +344,23 @@ class AgentToolsLauncherTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(done.stdout.startswith("usage: forge-issue [-h] {create,link,read} ..."),
                         done.stdout[:200])
+
+    def test_the_dotnet_owner_actions_statusline_is_blank_on_an_empty_state_root(self):
+        # The checkout has a GitHub origin, so the statusline reaches the fleet registry, which the empty
+        # state root lacks: an absent registry is the empty fleet, and nothing is printed.
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw) / "home"
+            checkout = Path(raw) / "checkout"
+            (checkout / ".git").mkdir(parents=True)
+            (checkout / ".git" / "config").write_text(
+                '[remote "origin"]\n\turl = https://github.com/octo/widgets.git\n', encoding="utf-8")
+            (home / ".agents").mkdir(parents=True)
+            self.assertEqual(list((home / ".agents").iterdir()), [])
+            env = dict(self.hostile_env(), HOME=str(home))
+            done = subprocess.run([str(self.root / ".agents/bin/owner-actions"), "statusline"], env=env,
+                                  cwd=self.hostile, input=json.dumps({"cwd": str(checkout)}),
+                                  capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))  # blank: the corpus records "" for an empty state root
 
     def test_an_inherited_startup_hook_is_not_loaded(self):
         env = dict(self.dependency_env(), DOTNET_STARTUP_HOOKS=str(self.hostile / "missing-hook.dll"))

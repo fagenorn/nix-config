@@ -918,13 +918,14 @@ class PictureRetentionTest(PictureCase):
         sid = self.approved(svc)
         picture_id = self.stored(svc, sid, PIXEL)
         member = {"picture": picture_id, "line": "the header"}
-        round_ = {"questions": [{**PictureRoundTest.Q, "pictures": [member]}]}
 
-        def ask(blocker):
+        def ask(question):
+            round_ = {"questions": [{**PictureRoundTest.Q, "question": question,
+                                     "pictures": [member]}]}
             body = json.dumps({"sprint_id": sid, "secret": self.secret(sid),
-                               "round": {**round_, "blocker": blocker}}).encode()
+                               "round": round_}).encode()
             return support.post_page(svc.address, "/api/ask", JSON, body)
-        self.assertEqual(ask(False)[0], 200)
+        self.assertEqual(ask(PictureRoundTest.Q["question"])[0], 200)
         now[0] = "2026-04-02T00:00:00.000000+00:00"
         svc.retain()
         self.assertEqual(self.rows(PICTURE_STORED), [])
@@ -932,7 +933,7 @@ class PictureRetentionTest(PictureCase):
         svc.close()
         svc = self.start(log_clock=lambda: now[0])
         self.assertEqual(self.entries(), [picture_id])
-        status, _, answer = ask(True)
+        status, _, answer = ask("Does the header read right after the restart?")
         self.assertEqual(status, 200, answer)
         self.assertEqual(len(self.rows("questions.asked")), 2)
 
@@ -1333,12 +1334,14 @@ class PictureAskTest(PictureCase):
         sid = self.approved(svc)
         a = self.stored(svc, sid, PIXEL)
         self.assertEqual(self.ask(svc, sid, {"questions": [self.Q]}).returncode, 0)
+        (asked,) = [row[0] for row in support.log_rows(self.store) if row[2] == "questions.asked"]
         good = self.write("good.png", WIDE)
         round_ = {"questions": [{**self.Q, "pictures": [
             {"file": str(good), "line": "the file"}, {"picture": a, "line": "the named one"}]}]}
         got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, round_))
+        reason = sprints.REPEATS_OPEN.format(n=1, round=asked, index=0)
         self.assertEqual((got.returncode, got.stdout, got.stderr),
-                         (1, "", f"sprint: refused 409: {sprints.ROUND_OPEN}\n"))
+                         (1, "", f"sprint: refused 409: {reason}\n"))
         self.assertEqual(len(self.rows("picture.stored")), 1)
 
     def test_a_mixed_round_with_a_known_picture_is_sent_whole(self):

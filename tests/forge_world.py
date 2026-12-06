@@ -45,7 +45,8 @@ reaches it, and one that matches no entry at or past the cursor runs unscheduled
 reads the comments now and `wait_cursor(n)` blocks until `n` entries have run. Given `labels`
 (issue 630) the store also holds the issue's state, labels and created issues, posted comments
 carry `author_association` `OWNER`, and the fake serves the GraphQL listing, label add and
-remove, close, issue creation, the labelled issue listing and the closed issue listing (`issues?state=closed&per_page=100`), and the comment list and POST of a created issue
+remove, close, issue creation (labels, then optionally one final `-F milestone=<digits>`, stored as the created
+entry's `milestone`, an int or None), the labelled issue listing and the closed issue listing (`issues?state=closed&per_page=100`), and the comment list and POST of a created issue
 number (its `comments`, ids from the store's one counter, kept in that created entry; a seeded entry without a
 `comments` member is left to the registered responses), and the GraphQL listing also returns each open created issue
 labelled `needs-verification` with its comments; `fail_once` names operations
@@ -315,11 +316,16 @@ if tool == "gh" and (state / "store.json").exists():
                     and argv[3][len(prefix):].isdigit() and argv[4] == "-f"
                     and argv[5] == "state=closed" and argv[6] == "-f" and argv[7].startswith("state_reason=")):
                 return "close", (int(argv[3][len(prefix):]), argv[7][len("state_reason="):]), None
-            if (len(argv) >= 8 and len(argv) % 2 == 0 and argv[:4] == ["api", "-X", "POST", "repos/" + slug + "/issues"]
+            tail = argv[8:]
+            milestone = None
+            if len(tail) >= 2 and tail[-2] == "-F" and tail[-1].startswith("milestone=") and tail[-1][10:].isdigit():
+                milestone, tail = int(tail[-1][len("milestone="):]), tail[:-2]
+            if (len(argv) >= 8 and len(tail) % 2 == 0 and argv[:4] == ["api", "-X", "POST", "repos/" + slug + "/issues"]
                     and argv[4] == "-f" and argv[5].startswith("title=") and argv[6] == "-f"
                     and argv[7].startswith("body=")
-                    and all(a == "-f" for a in argv[8::2]) and all(a.startswith("labels[]=") for a in argv[9::2])):
-                return "create_issue", (argv[5][6:], argv[7][5:], [a[len("labels[]="):] for a in argv[9::2]]), None
+                    and all(a == "-f" for a in tail[0::2]) and all(a.startswith("labels[]=") for a in tail[1::2])):
+                return "create_issue", (argv[5][6:], argv[7][5:], [a[len("labels[]="):] for a in tail[1::2]],
+                                        milestone), None
             if argv == ["api", "--paginate", "--slurp", "repos/" + slug + "/issues?state=closed&per_page=100"]:
                 return "list_closed", None, None
             if (len(argv) == 4 and argv[:3] == ["api", "--paginate", "--slurp"]
@@ -406,10 +412,11 @@ if tool == "gh" and (state / "store.json").exists():
                 made[0]["state"], made[0]["state_reason"] = "closed", reason
             out = {"state": "closed"}
         elif kind == "create_issue":
-            title, issue_body, labels = target
+            title, issue_body, labels, milestone = target
             number = st["next_issue"]
             st["next_issue"] += 1
             st["created"].append({"number": number, "title": title, "body": issue_body, "labels": labels,
+                                  "milestone": milestone,
                                   "author_association": "OWNER", "updated_at": store["clock"],
                                   "state": "open", "state_reason": None, "comments": []})
             out = {"number": number}

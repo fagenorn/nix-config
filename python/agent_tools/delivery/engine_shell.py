@@ -166,8 +166,10 @@ and before anything is written, a call with no open run, one at another stop (a 
 the run. A continue that appends no `run_continued` is a `Fault`; one that stops at `procedure-moved` says the answer is unrecorded.
 A standing answer (`engine_rounds.standing_answer`) is appended (`answer_section`, unless the template holds `{{run.answers}}`)
 to the brief of every agent step the run or a child run launches until the root's next stop or done, and the step's first spawn
-records `answered: true` on its `process_started`; a root run that ends with none read appends `answer_unread` once just before
-the stop or `run_done` (`record_unread`) and ends the result line's detail with a sentence naming the stop.
+records `answered: true` on its `process_started` (so does a command that lists `run.answers` in its `in`); a root run that
+ends with none read appends `answer_unread` once just before the stop or `run_done` (`record_unread`) and ends the result
+line's detail with a sentence naming the stop. A run whose unread answer has no reader on its route stops at
+`unread-answer` (`engine_rounds.route_reads`); a continue from a call whose one child stopped at `again` carries it (`engine_carry`).
 
 A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets one
 `stop_reached` named `superseded` (need `nothing`) at its last entered step (`deliver` when it entered none) and one
@@ -213,7 +215,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from agent_tools.delivery import (
-    brief_evidence, cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
+    brief_evidence, cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
     engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
     engine_session, engine_slots, engine_stop, engine_strays, engine_migrate, host_admission, procedure_terms,
     rule_reader, session_spend, stacked_branch,
@@ -221,7 +223,8 @@ from agent_tools.delivery import (
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
 from agent_tools.delivery.engine_ledger import (
-    creation_lock_path, lock_creation as _lock_creation, lock_holder, release as _release, take_run_lock as _take_run_lock,
+    creation_lock_path, lock_creation as _lock_creation, lock_holder, now as _now, release as _release,
+    take_run_lock as _take_run_lock,
 )
 from agent_tools.delivery.engine_runs import Refused, load as _load
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -273,12 +276,11 @@ def _host() -> str:
     return socket.gethostname().split(".")[0] or "unknown"
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _record(run_dir: Path, kind: str, **members: object) -> None:
+    engine_ledger.append_event(run_dir, {"event": kind, "at": _now(), **members})
 
 
-def core_events(run_dir: Path, ledger: list[dict],
-                computed: frozenset[str] = frozenset()) -> list[dict]:
+def core_events(run_dir: Path, ledger: list[dict], computed: frozenset[str] = frozenset()) -> list[dict]:
     """The core's events for a run's ledger events; every other ledger event is skipped.
 
     An `outcome_graded` of a step in `computed` (a group, graded by the core) is skipped. A `procedure_reentered` is a
@@ -290,8 +292,7 @@ def core_events(run_dir: Path, ledger: list[dict],
         if event["event"] == "step_entered":
             events.append({"type": "entered", "step": event["step"]})
         elif event["event"] == "run_continued":
-            events.append({"type": "continued", "step": event.get("step"),
-                           "visit": event.get("visit")})
+            events.append({"type": "continued", "step": event.get("step"), "visit": event.get("visit")})
         elif event["event"] == "procedure_reentered":
             visits: dict[str, int] = {}
             for earlier in ledger[:position]:  # the highest visit any event recorded for each step, decides included
@@ -374,8 +375,7 @@ def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: s
         raise (absent or Refused(str(error))) from error
     if document.get("refusals"):
         first = document["refusals"][0]
-        message = (f"procedure {first['procedure']}, step {first['step']}: "
-                   f"{first['defect']}, {first['detail']}")
+        message = f"procedure {first['procedure']}, step {first['step']}: {first['defect']}, {first['detail']}"
         raise ProcedureRefused(message, document)
     if absent:
         raise absent
@@ -429,21 +429,18 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
     project = snapshot["project"]["id"]
     clock = clock or (lambda: datetime.now(timezone.utc))
     identity = engine_housekeeping.tracker_identity(snapshot["bindings"]["tracker"])
-    tracker_factory = ((lambda: tracker) if tracker is not None else
-                       (lambda: engine_housekeeping.default_tracker(
-                           snapshot["bindings"]["tracker"], snapshot["project"]["root"])))
+    tracker_factory = ((lambda: tracker) if tracker is not None else (lambda: engine_housekeeping.default_tracker(
+        snapshot["bindings"]["tracker"], snapshot["project"]["root"])))
     guard = _guard()
     if isinstance(guard, engine_guard.Unavailable):
         # Refused before the runs root or any run is created; a held run lock answers first.
         try:
-            running = _running(engine_ledger.find_runs(engine_ledger.runs_root(), issue, project),
-                               issue)
+            running = _running(engine_ledger.find_runs(engine_ledger.runs_root(), issue, project), issue)
         except (engine_ledger.LedgerError, OSError, KeyError) as error:
             raise Refused(str(error)) from error
         if running is not None:
             return running
-        raise Refused(f"the host's settings load no lifecycle guard hook, so no run starts: "
-                      f"{guard.reason}")
+        raise Refused(f"the host's settings load no lifecycle guard hook, so no run starts: {guard.reason}")
     supplied = {"issue": issue, "repo": snapshot["bindings"]["tracker"].get("repo_slug"),
                 "repo_root": snapshot["project"]["root"]}
     reading = engine_runs.read_issue(lambda: reader or engine_housekeeping.default_issue_reader(
@@ -461,8 +458,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         if _validate(staged / "procedure", table, caps=True, entry=entry)["inputs"] != procedure["inputs"]:
             raise Refused(f"the {entry} procedure changed while its run was created")
         if reading is not None:  # the baseline a later call compares the issue with (`engine_runs.moved`)
-            engine_ledger.append_event(staged, {"event": "issue_read", "at": _now(),
-                                                "state": reading.state, "digest": reading.digest})
+            _record(staged, "issue_read", state=reading.state, digest=reading.digest)
         held.append(_take_run_lock(staged, holder["started"]))
         stacked = None if batch is None else Path(batch) / "stacks" / f"{issue}.json"
         if stacked is not None and os.path.lexists(stacked):  # only an absent file means unstacked (issue 2176)
@@ -522,16 +518,17 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                     engine_rounds.refuse_answer(open_runs, replaced)
                 try:
                     _validate(run_dir / "procedure", table, entry=recorded["procedure"])
+                    if engine_migrate.lags(run_dir / "procedure", procedures_dir, recorded["procedure"]):  # issue 2301
+                        raise ProcedureRefused("a stop of the run's copy re-enters another step than the active procedures'", {})
                 except ProcedureRefused:  # the copy it records is checked
                     moved = engine_migrate.migrate(run_dir, procedures_dir, table)
-                    if isinstance(moved, engine_migrate.Kept):
+                    if isinstance(moved, engine_migrate.Kept) and not engine_migrate.lags(run_dir / "procedure", procedures_dir, recorded["procedure"]):
                         raise
                     moved = moved if isinstance(moved, engine_migrate.Moved) else None
                 inputs = recorded["inputs"]
                 continued = True
             else:
-                procedure = checked if checked is not None else _validate(
-                    procedures_dir, table, caps=True, entry=entry)
+                procedure = checked if checked is not None else _validate(procedures_dir, table, caps=True, entry=entry)
                 now = datetime.now(timezone.utc)
                 token = "".join(secrets.choice(engine_ledger.TOKEN_ALPHABET) for _ in range(4))
                 host = _host()
@@ -650,8 +647,7 @@ def _end_family(run_dir: Path) -> None:
 
 def _end_leftover(run_dir: Path) -> None:
     """End the process group a killed engine left running for the run's interrupted visit."""
-    state = engine_ledger.fold(engine_ledger.read_run(run_dir),
-                               engine_ledger.replay(run_dir / "events.jsonl"),
+    state = engine_ledger.fold(engine_ledger.read_run(run_dir), engine_ledger.replay(run_dir / "events.jsonl"),
                                engine_stop.same_process)
     if state.process is not None and state.alive:
         engine_stop.end_leftover(state.process["pid"])
@@ -714,7 +710,7 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
 
     def end_waits() -> None:
         for wait in engine_resume.open_waits(ledger):  # no run_continued closes what the killed engine left open
-            engine_ledger.append_event(run_dir, {"event": "wait_ended", "at": _now(), "wait": wait})
+            _record(run_dir, "wait_ended", wait=wait)
 
     if (isinstance(action, engine_core.StartSession)
             and engine_resume.resumed(run_dir, ledger, action.step, action.visit) is not None
@@ -730,27 +726,22 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
         if point is None:
             end_waits()
             return  # the pending action was never entered, so nothing is rewound
-    event = {"event": "run_continued", "at": _now(), "step": point.step}
-    if point.visit is not None:
-        event["visit"] = point.visit
-    if answer is not None:
-        event["answer"] = answer
-    engine_ledger.append_event(run_dir, event)
+    if (isinstance(action, engine_core.Stop) and point.stale
+            and (again := engine_core.again(procedure, inputs, events)) is not None and same_read(point.stale)):
+        point = again  # an unchanged read leaves the stop's `again` step to re-enter
+    carry = engine_carry.carried_child(run_dir, ledger, procedure, read_head)
+    given = {"visit": point.visit, "answer": answer, "carry": carry}
+    _record(run_dir, "run_continued", step=point.step, **{k: v for k, v in given.items() if v is not None})
 
 
-def _record_grades(run_dir: Path, ledger: list[dict],
-                   graded: tuple[engine_core.Graded, ...]) -> None:
+def _record_grades(run_dir: Path, ledger: list[dict], graded: tuple[engine_core.Graded, ...]) -> None:
     """Record each group grade the ledger lacks: its `outcome_graded`, then its `transition_taken`."""
     recorded = {(e["step"], e["visit"]) for e in ledger if e["event"] == "outcome_graded"}
     for grade in graded:
         if (grade.step, grade.visit) in recorded:
             continue
-        engine_ledger.append_event(run_dir, {"event": "outcome_graded", "at": _now(),
-                                             "step": grade.step, "visit": grade.visit,
-                                             "outcome": grade.outcome})
-        engine_ledger.append_event(run_dir, {"event": "transition_taken", "at": _now(),
-                                             "step": grade.step, "visit": grade.visit,
-                                             "outcome": grade.outcome, "to": grade.target})
+        _record(run_dir, "outcome_graded", step=grade.step, visit=grade.visit, outcome=grade.outcome)
+        _record(run_dir, "transition_taken", step=grade.step, visit=grade.visit, outcome=grade.outcome, to=grade.target)
 
 
 @dataclass(frozen=True)
@@ -833,6 +824,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
     steps = {item["id"]: item for item in procedure["steps"]}
     computed = engine_core.group_ids(procedure)
     ran = 0
+    first = True  # the answered-continue check below is made for the first step and for each call over no item
     while True:
         ledger = engine_ledger.replay(run_dir / "events.jsonl")
         inputs = engine_rounds.run_inputs(run_dir, procedure, run["inputs"])
@@ -849,7 +841,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                 if stop():
                     return _record_stop(run_dir, walk.transitions[-1].step, "", "", "", True)
                 unread = engine_rounds.record_unread(run_dir)
-                engine_ledger.append_event(run_dir, {"event": "run_done", "at": _now()})
+                _record(run_dir, "run_done")
             return EXIT_DONE, {
                 "detail": " ".join([f"The {name} procedure reached done after {ran} step "
                                     f"{'visit' if ran == 1 else 'visits'}.", *engine_ledger.reports(run_dir, _load)])
@@ -870,70 +862,57 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                          f"The {name} procedure stopped at step {step} with "
                          f"{action.name}, which needs {action.need}."
                          + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look,
-                         repeated)
+                         engine_carry.stop_head(run_dir, procedure, action.name, read_head), repeated)
+        empty = isinstance(action, engine_core.RunCall) and action.items == ()  # launches no child: its items are known now
+        if ((first or empty) and engine_rounds.unread_standing(run_dir) is not None and not engine_rounds.route_reads(
+                run_dir / "procedure", procedure, action.step, empty)):
+            return _stop(run_dir, action.step, procedure_terms.UNREAD_ANSWER, procedure_terms.UNREAD_ANSWER_NEED,
+                         "The run did not go on: no step it would run next reads your instruction, so it stopped "
+                         "before it. Continue without an answer to go on.", stop)
+        first = False
         _refuse_when_ending(run_dir, action.step)
         if (now := installed_fingerprint()) != scope.installed:
             return _engine_updated(run_dir, action.step, scope, now)
         action = _forced(action, steps, recheck)
-        if renew_first and "keep_alive" in procedure:
-            renew_first = False
-            try:
+        mutable = ([member["step"] for member in steps[action.step]["members"]]
+                   if isinstance(action, engine_core.RunGroup)
+                   else [action.step] if isinstance(action, (engine_core.StartSession, engine_core.RunCommand)) else [])
+        try:
+            if renew_first and "keep_alive" in procedure:
+                renew_first = False
                 _unpark(run_dir, table, procedure, inputs, action.step, action.visit, stop)
-            except engine_stop.Stopped:
-                return _stopped(run_dir, action.step)
-        if isinstance(action, engine_core.StartSession):
-            try:
-                if steps[action.step].get("mutates") is True and "keep_alive" in procedure:
-                    lost = _renew(run_dir, table, procedure, inputs, action.step, action.visit,
-                                  stop)
-                    if lost is not None:
-                        return lost
-                stopped = _visit_session(
-                    run_dir, table.root, steps[action.step], action, scope,
-                    resumed=engine_resume.resumed(run_dir, ledger, action.step, action.visit))
-            except engine_stop.Stopped:
-                return _stopped(run_dir, action.step)
-            if stopped is not None:
-                return stopped
-            ran += 1
-        elif isinstance(action, engine_core.RunCommand):
-            try:
-                if steps[action.step].get("mutates") is True and "keep_alive" in procedure:
-                    lost = _renew(run_dir, table, procedure, inputs, action.step, action.visit,
-                                  stop)
-                    if lost is not None:
-                        return lost
+            if "keep_alive" in procedure and any(steps[each].get("mutates") is True for each in mutable):
+                lost = _renew(run_dir, table, procedure, inputs, action.step, action.visit, stop)
+                if lost is not None:
+                    return lost
+            if isinstance(action, engine_core.StartSession):
+                stopped = _visit_session(run_dir, table.root, steps[action.step], action, scope,
+                                         resumed=engine_resume.resumed(run_dir, ledger, action.step, action.visit))
+                if stopped is not None:
+                    return stopped
+                ran += 1
+            elif isinstance(action, engine_core.RunCommand):
                 _visit(run_dir, table, steps[action.step], action, stop, installed=scope.installed)
-            except engine_stop.Stopped:
-                return _stopped(run_dir, action.step)
-            except _Updated as changed:
-                return _engine_updated(run_dir, action.step, scope, changed.now)
-            ran += 1
-        elif isinstance(action, engine_core.RunGroup):
-            try:
-                if "keep_alive" in procedure and any(
-                        steps[member["step"]].get("mutates") is True
-                        for member in steps[action.step]["members"]):
-                    lost = _renew(run_dir, table, procedure, inputs, action.step, action.visit,
-                                  stop)
-                    if lost is not None:
-                        return lost
+                ran += 1
+            elif isinstance(action, engine_core.RunGroup):
                 _group(run_dir, table, steps, action, scope)
-            except engine_stop.Stopped:
-                return _stopped(run_dir, action.step)
-            except engine_session.EngineStop as ended:
-                return _engine_stop_ended(run_dir, action.step, ended, stop)
-            ran += len(action.members)
-        elif isinstance(action, engine_core.RunCall):
-            try:
+                ran += len(action.members)
+            elif isinstance(action, engine_core.RunCall):
                 _call(run_dir, table, run, steps[action.step], action, scope)
-            except engine_stop.Stopped:
-                return _stopped(run_dir, action.step)
-            except engine_session.EngineStop as ended:
-                return _engine_stop_ended(run_dir, action.step, ended, stop)
-        else:
-            raise Fault(f"step {action.step} needs {type(action).__name__}, "
-                        "which the engine does not run yet")
+            else:
+                raise Fault(f"step {action.step} needs {type(action).__name__}, which the engine does not run yet")
+        except engine_stop.Stopped:
+            return _stopped(run_dir, action.step)
+        except _Updated as changed:
+            if not isinstance(action, engine_core.RunCommand):
+                raise
+            return _engine_updated(run_dir, action.step, scope, changed.now)
+        except engine_session.EngineStop as ended:
+            if not isinstance(action, (engine_core.RunGroup, engine_core.RunCall)):
+                raise
+            # the engine's own stop of a group or call, recorded once its members or children ended: a member's
+            # step names it, else the group's or call's
+            return _stop(run_dir, ended.step or action.step, ended.name, ended.need, ended.detail, stop)
 
 
 def _engine_updated(run_dir: Path, step: str, scope: _Scope, now: Mapping[str, str | None]) -> tuple[int, dict]:
@@ -958,16 +937,14 @@ def _record_core_transitions(run_dir: Path, ledger: list[dict], walk: engine_cor
     Keyed by step and the core's visit number, which a rewind never reuses; a command visit
     writes its own in `_visit`, so this holds the `decide` and exhausted-entry transitions.
     A group's grade is `_record_grades`'s, with its transition, and is left out."""
-    taken = {(event["step"], event["visit"]) for event in ledger
-             if event["event"] == "transition_taken"}
+    taken = {(event["step"], event["visit"]) for event in ledger if event["event"] == "transition_taken"}
     taken |= {(grade.step, grade.visit) for grade in walk.graded}
     for transition in walk.transitions:
         if (transition.step, transition.visit) not in taken:
-            engine_ledger.append_event(run_dir, {
-                "event": "transition_taken", "at": _now(), "step": transition.step,
-                "visit": transition.visit, "outcome": transition.outcome, "to": transition.target,
-                **({"dropped": list(transition.dropped)} if transition.dropped else {}),
-                **({"named": list(transition.named)} if transition.named else {})})
+            _record(run_dir, "transition_taken", step=transition.step, visit=transition.visit,
+                    outcome=transition.outcome, to=transition.target,
+                    **({"dropped": list(transition.dropped)} if transition.dropped else {}),
+                    **({"named": list(transition.named)} if transition.named else {}))
 
 
 def _dropped_sentence(run_dir: Path, stop_name: str) -> str:
@@ -987,38 +964,35 @@ def _dropped_sentence(run_dir: Path, stop_name: str) -> str:
 
 def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
                 requested: bool, named: list[dict] | None = None,
-                look: dict | None = None, repeated: bool = False) -> tuple[int, dict]:
+                look: dict | None = None, head: str | None = None, repeated: bool = False) -> tuple[int, dict]:
     """Record the stop, the caller holding the publication lock; `requested` says a request ended it.
 
     A request pending for this run is honored in place of `name`, so a request accepted late is
     never left behind; the file goes once the stop is recorded."""
     if requested:
         name, need = engine_stop.STOPPED_BY_REQUEST, engine_stop.STOP_NEED
-        detail = (f"The {ENTRY} procedure stopped at step {step} on request, "
-                  "which needs a retry.")
+        detail = f"The {ENTRY} procedure stopped at step {step} on request, which needs a retry."
     repeated = repeated and not requested
     detail += engine_rounds.unread_sentence(None if name == procedure_terms.ENGINE_UPDATED else engine_rounds.record_unread(run_dir))
     if repeated:
         detail += engine_rounds.repeated_sentence(name)
-    engine_ledger.append_event(run_dir, {"event": "stop_reached", "at": _now(), "step": step,
-                                         "stop": name, "need": need,
-                                         **({"named": named} if named and not requested else {}),
-                                         **({"look": look} if look is not None and not requested else {}),
-                                         **({"repeated": engine_ledger.REPEAT_ENTRIES} if repeated else {})})
+    shown = {"look": look} if look is not None and not requested else {}
+    again = {"repeated": engine_ledger.REPEAT_ENTRIES} if repeated else {}
+    _record(run_dir, "stop_reached", step=step, stop=name, need=need,
+            **({"named": named} if named and not requested else {}),
+            **({"head": head} if head and not requested else {}), **shown, **again)
     if requested:
         engine_stop.clear(run_dir)
-    return EXIT_STOP, {"detail": detail, "end": name, "need": need, "run": run_dir.name,
-                       **({"look": look} if look is not None and not requested else {}),
-                       **({"repeated": engine_ledger.REPEAT_ENTRIES} if repeated else {})}
+    return EXIT_STOP, {"detail": detail, "end": name, "need": need, "run": run_dir.name, **shown, **again}
 
 
 def _stop(run_dir: Path, step: str, name: str, need: str, detail: str,
           stop: Callable[[], bool], named: list[dict] | None = None,
-          look: dict | None = None, repeated: bool = False) -> tuple[int, dict]:
+          look: dict | None = None, head: str | None = None, repeated: bool = False) -> tuple[int, dict]:
     """The stop that ends the run; recording and the request's removal are one step under the
     publication lock, so no request is published between and a pending one wins."""
     with engine_stop.publication(run_dir):
-        return _record_stop(run_dir, step, name, need, detail, stop(), named, look, repeated)
+        return _record_stop(run_dir, step, name, need, detail, stop(), named, look, head, repeated)
 
 
 def _stopped(run_dir: Path, step: str) -> tuple[int, dict]:
@@ -1044,35 +1018,32 @@ def request_stop(run_dir: Path) -> dict | None:
         return holder
 
 
+def _keep_alive(run_dir: Path, table: CommandTable, procedure: dict, inputs: dict, step: str, visit: int,
+                stop: Callable[[], bool], attempt: int) -> tuple[engine_commands.Ran, str]:
+    """Run the keep-alive once and record its verdict (`failed` for a renewal with a non-zero exit)."""
+    keep_alive = procedure["keep_alive"]
+    args = tuple((path, inputs[path.split(".", 1)[1]]) for path in keep_alive["in"])
+    ran = engine_commands.run(table, keep_alive["command"], keep_alive.get("subcommand"), args, guard=_guard(),
+                              on_start=lambda pid: None, timeout=KEEP_ALIVE_SECONDS, stop=stop)
+    verdict = "failed" if ran.outcome == "renewed" and ran.exit_code != 0 else ran.outcome
+    _record(run_dir, "keep_alive_ran", step=step, visit=visit, attempt=attempt, verdict=verdict)
+    return ran, verdict
+
+
 def _unpark(run_dir: Path, table: CommandTable, procedure: dict, inputs: dict,
             step: str, visit: int, stop: Callable[[], bool]) -> None:
     """Run the keep-alive once as a continued run starts, which removes the `stopped` mark its claim was parked with.
 
     Its verdict is recorded and never stops the run: a run that stopped before it held a claim is `not_held` here,
     and a claim another holder took is found by the renewal before the next step that mutates."""
-    keep_alive = procedure["keep_alive"]
-    args = tuple((path, inputs[path.split(".", 1)[1]]) for path in keep_alive["in"])
-    ran = engine_commands.run(table, keep_alive["command"], keep_alive.get("subcommand"),
-                              args, guard=_guard(), on_start=lambda pid: None,
-                              timeout=KEEP_ALIVE_SECONDS, stop=stop)
-    verdict = "failed" if ran.outcome == "renewed" and ran.exit_code != 0 else ran.outcome
-    engine_ledger.append_event(run_dir, {"event": "keep_alive_ran", "at": _now(), "step": step,
-                                         "visit": visit, "attempt": 1, "verdict": verdict})
+    _keep_alive(run_dir, table, procedure, inputs, step, visit, stop, 1)
 
 
 def _renew(run_dir: Path, table: CommandTable, procedure: dict, inputs: dict,
            step: str, visit: int, stop: Callable[[], bool]) -> tuple[int, dict] | None:
     """None when the claim is renewed before visit `visit` of `step`, else the `claim-lost` stop."""
-    keep_alive = procedure["keep_alive"]
-    args = tuple((path, inputs[path.split(".", 1)[1]]) for path in keep_alive["in"])
     for attempt in (1, 2):
-        ran = engine_commands.run(table, keep_alive["command"], keep_alive.get("subcommand"),
-                                  args, guard=_guard(), on_start=lambda pid: None,
-                                  timeout=KEEP_ALIVE_SECONDS, stop=stop)
-        verdict = "failed" if ran.outcome == "renewed" and ran.exit_code != 0 else ran.outcome
-        engine_ledger.append_event(run_dir, {
-            "event": "keep_alive_ran", "at": _now(), "step": step,
-            "visit": visit, "attempt": attempt, "verdict": verdict})
+        ran, verdict = _keep_alive(run_dir, table, procedure, inputs, step, visit, stop, attempt)
         if verdict == "renewed":
             _refuse_when_ending(run_dir, step)  # the engine may have begun ending during the renewal
             return None
@@ -1085,8 +1056,7 @@ def _renew(run_dir: Path, table: CommandTable, procedure: dict, inputs: dict,
                         + ran.stderr.decode("utf-8", "replace").split()) or "no output"
     need = procedure["stops"][procedure_terms.CLAIM_LOST]["need"]
     return _stop(run_dir, step, procedure_terms.CLAIM_LOST, need,
-                 f"The claim was not renewed before step {step}, the keep-alive "
-                 f"answered {verdict}: {text}.", stop)
+                 f"The claim was not renewed before step {step}, the keep-alive answered {verdict}: {text}.", stop)
 
 
 def _graded(run_dir: Path, step: dict, visit: int, outcome: str, *, bound: bool = False,
@@ -1099,25 +1069,17 @@ def _graded(run_dir: Path, step: dict, visit: int, outcome: str, *, bound: bool 
     (`member=True`) is its outcome alone, which the group's `pass` entries judge; the group takes the transition.
     `graded` and `moved` name the event a kill left, which a continue does not write again."""
     name = step["id"]
-    if member:
-        if outcome == engine_core.EXHAUSTED:
-            raise Fault(f"step {name} reported the reserved outcome {outcome}")
-        if not graded:
-            engine_ledger.append_event(run_dir, {"event": "outcome_graded", "at": _now(),
-                                                 "step": name, "visit": visit, "outcome": outcome})
-        return
-    unmapped = outcome == engine_core.EXHAUSTED or outcome not in step["on"]
+    if member and outcome == engine_core.EXHAUSTED:
+        raise Fault(f"step {name} reported the reserved outcome {outcome}")
+    unmapped = not member and (outcome == engine_core.EXHAUSTED or outcome not in step["on"])
     if unmapped and not bound:
         raise Fault(f"step {name} has no mapping for the outcome {outcome}")
     if not graded:
-        engine_ledger.append_event(run_dir, {"event": "outcome_graded", "at": _now(),
-                                             "step": name, "visit": visit, "outcome": outcome})
+        _record(run_dir, "outcome_graded", step=name, visit=visit, outcome=outcome)
     if unmapped:
         raise Fault(f"step {name} has no mapping for the outcome {outcome}")
-    if not moved:
-        engine_ledger.append_event(run_dir, {"event": "transition_taken", "at": _now(),
-                                             "step": name, "visit": visit, "outcome": outcome,
-                                             "to": step["on"][outcome]})
+    if not member and not moved:
+        _record(run_dir, "transition_taken", step=name, visit=visit, outcome=outcome, to=step["on"][outcome])
 
 
 def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.RunCommand,
@@ -1127,17 +1089,18 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
     mutate and ended while they differ raises `_Updated` before anything is recorded: a check it ran on the changed
     files is not a result, and the reloaded engine runs the step again."""
     name, visit = action.step, action.visit
-    engine_ledger.append_event(run_dir, {"event": "step_entered", "at": _now(), "step": name,
-                                         "visit": visit, "stage": step["stage"]})
+    _record(run_dir, "step_entered", step=name, visit=visit, stage=step["stage"])
     wait = step.get("wait")
     if wait:
-        engine_ledger.append_event(run_dir, {"event": "wait_started", "at": _now(),
-                                             "wait": wait, "until": None})
+        _record(run_dir, "wait_started", wait=wait, until=None)
+
+    reads = "run.answers" in step.get("in", ()) and engine_rounds.standing_answer(run_dir) is not None  # handed the answer
 
     def run(command: str, subcommand: str | None, timeout: float) -> engine_commands.Ran:
         with engine_process_events.recording(run_dir, name, visit, _now):
             ran = engine_commands.run(table, command, subcommand, action.args, guard=_guard(), model=action.model,
-                                      on_start=lambda pid: engine_process_events.started(run_dir, name, visit, pid, _now),
+                                      on_start=lambda pid: engine_process_events.started(
+                                          run_dir, name, visit, pid, _now, answered=reads),
                                       timeout=timeout, stop=stop)
         engine_process_events.command_ended(run_dir, name, visit, ran, _now)
         return ran
@@ -1152,8 +1115,8 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
     if ran is None:
         ran = run(action.command, action.subcommand, table.wall_seconds(action.command))
     if wait:
-        engine_ledger.append_event(run_dir, {"event": "wait_ended", "at": _now(), "wait": wait})
-    after = read_head(table.root) if step["holds"] == "head" else None
+        _record(run_dir, "wait_ended", wait=wait)
+    after =read_head(table.root) if step["holds"] == "head" else None
     try:
         if (installed is not None and step.get("mutates") is not True
                 and (now := installed_fingerprint()) != installed):
@@ -1174,31 +1137,26 @@ def _forward(diagnostic: bytes) -> None:
 
 def _grade_command(run_dir: Path, step: dict, name: str, visit: int,
                    ran: engine_commands.Ran, head: str | None, member: bool) -> None:
+    outcome = procedure_terms.OUT_OF_BOUNDS if ran.timed_out else ran.outcome
+    result = {"bound": "wall-time"} if ran.timed_out else ran.result
+    engine_ledger.store_result(run_dir, step=name, visit=visit, result=result, at=_now(), wall_seconds=ran.wall_seconds,
+                               turns=0, tokens=dict(NO_TOKENS), spend_usd=0, head=head, outcome=outcome)
     if ran.timed_out:
-        engine_ledger.store_result(run_dir, step=name, visit=visit, result={"bound": "wall-time"},
-                                   at=_now(), wall_seconds=ran.wall_seconds, turns=0,
-                                   tokens=dict(NO_TOKENS), spend_usd=0, head=head,
-                                   outcome=procedure_terms.OUT_OF_BOUNDS)
-        _graded(run_dir, step, visit, procedure_terms.OUT_OF_BOUNDS, bound=True, member=member)
+        _graded(run_dir, step, visit, outcome, bound=True, member=member)
         return
-    engine_ledger.store_result(run_dir, step=name, visit=visit, result=ran.result, at=_now(),
-                               wall_seconds=ran.wall_seconds, turns=0, tokens=dict(NO_TOKENS),
-                               spend_usd=0, head=head, outcome=ran.outcome)
     if ran.outcome == procedure_terms.OUT_OF_BOUNDS:  # only the engine grades a fired bound
         raise Fault(f"step {name} has no mapping for the outcome {ran.outcome}")
     _graded(run_dir, step, visit, ran.outcome, member=member)
     taken = ran.result.get("takeover") if isinstance(ran.result, dict) else None
     if (step.get("command"), step.get("subcommand")) == ("forge-claim", "acquire") and isinstance(taken, dict) \
             and taken.get("reason") == "handover" and isinstance(taken.get("claim"), int):
-        engine_ledger.append_event(run_dir, {"event": "claim_handover", "at": _now(), "claim": taken["claim"],
-                                             "holder": taken.get("holder")})
+        _record(run_dir, "claim_handover", claim=taken["claim"], holder=taken.get("holder"))
 
 
 def _member(run_dir: Path, table: CommandTable, step: dict,
             action: engine_core.RunCommand | engine_core.StartSession, scope: _Scope) -> None:
     if isinstance(action, engine_core.StartSession):
-        stopped = _visit_session(run_dir, table.root, step, action, scope, member=True)
-        if stopped is not None:
+        if (stopped := _visit_session(run_dir, table.root, step, action, scope, member=True)) is not None:
             line = stopped[1]
             raise engine_session.EngineStop(line["end"], line["need"], line["detail"], step["id"])
     else:
@@ -1208,18 +1166,15 @@ def _member(run_dir: Path, table: CommandTable, step: dict,
 def _group(run_dir: Path, table: CommandTable, steps: dict[str, dict],
            action: engine_core.RunGroup, scope: _Scope) -> None:
     """Run the members beside each other; the group's grade is recorded by `_record_grades`."""
-    engine_ledger.append_event(run_dir, {"event": "step_entered", "at": _now(),
-                                         "step": action.step, "visit": action.visit,
-                                         "stage": steps[action.step]["stage"]})
-    pool = ThreadPoolExecutor(max_workers=len(action.members))
+    _record(run_dir, "step_entered", step=action.step, visit=action.visit, stage=steps[action.step]["stage"])
+    pool =ThreadPoolExecutor(max_workers=len(action.members))
     futures = []
     try:
         with engine_session.reaping():
             try:
                 try:
                     for member in action.members:
-                        futures.append(pool.submit(_member, run_dir, table,
-                                                   steps[member.step], member, scope))
+                        futures.append(pool.submit(_member, run_dir, table, steps[member.step], member, scope))
                 except RuntimeError as error:
                     raise Fault(f"step {action.step} could not start a member: {error}") from error
                 pool.shutdown(wait=True)
@@ -1245,35 +1200,44 @@ def _owed_at_entry(run_dir: Path, run: dict, action: engine_core.RunCall) -> boo
     return isinstance(pending, engine_core.RunCall) and pending.recheck
 
 
+def _reenter_child(run_dir: Path, table: CommandTable, run: dict, child_dir: Path, held: list[int]) -> None:
+    """Take the run lock of a child run that exists, migrate its procedure copy and record where it re-enters."""
+    creation = _lock_creation(run["issue"])
+    try:
+        held.append(_take_run_lock(child_dir, _now()))
+    finally:
+        os.close(creation)
+    migration = engine_migrate.migrate(child_dir, run_dir / "procedure", table)
+    if isinstance(migration, engine_migrate.Moved):
+        _end_family(child_dir)  # its interrupted session stops before the stop reaches the owner
+        raise engine_session.EngineStop(procedure_terms.PROCEDURE_MOVED, procedure_terms.PROCEDURE_MOVED_NEED,
+                                        _moved_detail(child_dir, migration))
+    _continue(child_dir, table, engine_ledger.read_run(child_dir)["inputs"])
+
+
 def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
            action: engine_core.RunCall, item: object, index: int, count: int,
            scope: _Scope) -> dict:
     """Walk the child run for one item (the one its `call` event names, else a new one) and keep its end."""
     held: list[int] = []
-    named = engine_resume.named_children(engine_ledger.replay(run_dir / "events.jsonl"),
-                                         action.step, action.visit).get(index)
+    ledger = engine_ledger.replay(run_dir / "events.jsonl")
+    named = engine_resume.named_children(ledger, action.step, action.visit).get(index)
+    adopted = engine_carry.carried(ledger, action.step) if named is None and index == 0 and action.items is None else None
+    if adopted is not None and engine_carry.resting(adopted, read_head) is None:
+        adopted = None  # the branch moved since the carrying continue: the call builds a child of its own
     try:
-        if named is not None:
-            child_dir = engine_ledger.runs_root() / named
-            end = engine_resume.ended(child_dir)
+        if named is not None or adopted is not None:
+            child_dir = engine_ledger.runs_root() / (named or adopted)
+            end = engine_resume.ended(child_dir) if named is not None else None
             if end is not None:
                 return {"end": end, "item": item, "run": named}
-            creation = _lock_creation(run["issue"])
-            try:
-                held.append(_take_run_lock(child_dir, _now()))
-            finally:
-                os.close(creation)
-            migration = engine_migrate.migrate(child_dir, run_dir / "procedure", table)
-            if isinstance(migration, engine_migrate.Moved):
-                _end_family(child_dir)  # its interrupted session stops before the stop reaches the owner
-                raise engine_session.EngineStop(procedure_terms.PROCEDURE_MOVED, procedure_terms.PROCEDURE_MOVED_NEED,
-                                                _moved_detail(child_dir, migration))
-            _continue(child_dir, table, engine_ledger.read_run(child_dir)["inputs"])
+            _reenter_child(run_dir, table, run, child_dir, held)
+            if adopted is not None:  # named only now: a kill before this leaves the carry in force, none after it
+                _record(run_dir, "call", step=action.step, visit=action.visit, child=adopted, index=0, items=count)
         else:
             child = _load(run_dir / "procedure" / f"{action.procedure}.json")
-            inputs = {name: item if name == "item" and action.items is not None
-                      else run["inputs"][name] for name in child["inputs"]
-                      if name not in engine_rounds.LEDGER_INPUTS}
+            inputs = {name: item if name == "item" and action.items is not None else run["inputs"][name]
+                      for name in child["inputs"] if name not in engine_rounds.LEDGER_INPUTS}
             creation = _lock_creation(run["issue"])
             try:
                 child_dir = engine_ledger.create_run(
@@ -1285,9 +1249,8 @@ def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
             finally:
                 os.close(creation)
             try:
-                engine_ledger.append_event(run_dir, {
-                    "event": "call", "at": _now(), "step": action.step, "visit": action.visit,
-                    "child": child_dir.name, "index": index, "items": count})
+                _record(run_dir, "call", step=action.step, visit=action.visit, child=child_dir.name, index=index,
+                        items=count)
             except BaseException:
                 # Published but never named by the parent and never walked: leave no unnamed child.
                 # A write that failed only at its fsync did name it: that child stays.
@@ -1312,8 +1275,7 @@ def _call(run_dir: Path, table: CommandTable, run: dict, step: dict,
     ledger = engine_ledger.replay(run_dir / "events.jsonl")
     if not any(e["event"] == "step_entered" and (e["step"], e["visit"]) == (action.step, action.visit)
                for e in ledger):  # a continued call is entered already
-        engine_ledger.append_event(run_dir, {"event": "step_entered", "at": _now(), "step": action.step,
-                                             "visit": action.visit, "stage": step["stage"]})
+        _record(run_dir, "step_entered", step=action.step, visit=action.visit, stage=step["stage"])
     published = engine_resume.published_ends(run_dir, ledger, action.step, action.visit)
     if published is not None:  # a killed engine published the result and never recorded it: record, run nothing
         outcome = engine_core.call_outcome([entry["end"] for entry in published])
@@ -1331,8 +1293,7 @@ def _call(run_dir: Path, table: CommandTable, run: dict, step: dict,
         try:
             while (index := admission.take()) is not None:
                 try:
-                    entries[index] = _child(run_dir, table, run, step, action, items[index],
-                                            index, len(items), scope)
+                    entries[index] = _child(run_dir, table, run, step, action, items[index], index, len(items), scope)
                     admission.ended(entries[index]["end"])
                 except Exception as error:
                     errors[index] = error
@@ -1358,8 +1319,7 @@ def _call(run_dir: Path, table: CommandTable, run: dict, step: dict,
                         thread.start()
                         running.append(ended)
                 except RuntimeError as error:
-                    raise Fault(f"step {action.step} could not start a child worker: "
-                                f"{error}") from error
+                    raise Fault(f"step {action.step} could not start a child worker: {error}") from error
                 drain()
             except Exception:
                 admission.fail()
@@ -1374,21 +1334,13 @@ def _call(run_dir: Path, table: CommandTable, run: dict, step: dict,
         engine_session.raise_first([errors[index] for index in sorted(errors)])
     ends = [entries[index] for index in sorted(entries)]
     if len(entries) != len(items) and not (sequential and any(entry["end"] != "done" for entry in ends)):
-        raise Fault(f"step {action.step} stops before its items are all run: "
-                    "the engine is ending")
+        raise Fault(f"step {action.step} stops before its items are all run: the engine is ending")
     outcome = engine_core.call_outcome([entry["end"] for entry in ends])
     engine_ledger.store_result(run_dir, step=action.step, visit=action.visit,
                                result={"items": ends, **engine_resume.returned(step, ends, child_visits)}, at=_now(),
                                wall_seconds=time.monotonic() - started, turns=0,
                                tokens=dict(NO_TOKENS), spend_usd=0, outcome=outcome)
     _graded(run_dir, step, action.visit, outcome)
-
-
-def _engine_stop_ended(run_dir: Path, step: str, ended: engine_session.EngineStop,
-                       stop: Callable[[], bool]) -> tuple[int, dict]:
-    """The engine's own stop of a group or a call, recorded once its members or children have
-    ended, so it is the run's last event; a member's step names it, else the group's or call's."""
-    return _stop(run_dir, ended.step or step, ended.name, ended.need, ended.detail, stop)
 
 
 def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.StartSession,
@@ -1415,49 +1367,35 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
     staged = run_dir / "procedure"
     schema = _load(staged / action.reply)
     if resumed is None:
-        engine_ledger.append_event(run_dir, {"event": "step_entered", "at": _now(), "step": name,
-                                             "visit": visit, "stage": step["stage"]})
+        _record(run_dir, "step_entered", step=name, visit=visit, stage=step["stage"])
         template = (staged / action.prompt).read_text(encoding="utf-8")
         prompt, answered = engine_rounds.with_standing(run_dir, template, engine_session.render_prompt(template, action.args))
         if scope.standards and role.name in STANDARDS_ROLES:  # a resumed session reuses the stored text below
             prompt += "\n\n" + brief_evidence.standards_section(scope.standards)
         session = str(uuid.uuid4())
-        system = engine_ledger.store_session_file(run_dir, f"{name}.{visit}.system.md",
-                                                  role.body.encode("utf-8"))
-        engine_ledger.store_session_file(run_dir, f"{name}.{visit}.prompt.md",
-                                         prompt.encode("utf-8"))
+        system = engine_ledger.store_session_file(run_dir, f"{name}.{visit}.system.md", role.body.encode("utf-8"))
+        engine_ledger.store_session_file(run_dir, f"{name}.{visit}.prompt.md", prompt.encode("utf-8"))
     elif resumed.stop is not None:  # the killed engine's `tool-denied` stop, recorded now: nothing is launched
         return _stop(run_dir, name, procedure_terms.TOOL_DENIED, procedure_terms.TOOL_DENIED_NEED,
                      resumed.stop, scope.stop)
     else:
         session, system, prompt, answered = resumed.session, resumed.system, resumed.text, False
-        if not (run_dir / "sessions" / f"{name}.{visit}.continue-{resumed.attempt}.prompt.md"
-                ).exists():
-            engine_ledger.store_session_file(
-                run_dir, f"{name}.{visit}.continue-{resumed.attempt}.prompt.md",
-                resumed.text.encode("utf-8"))
+        if not (run_dir / "sessions" / f"{name}.{visit}.continue-{resumed.attempt}.prompt.md").exists():
+            engine_ledger.store_session_file(run_dir, f"{name}.{visit}.continue-{resumed.attempt}.prompt.md",
+                                             resumed.text.encode("utf-8"))
 
-    def waiting() -> None:
-        engine_ledger.append_event(run_dir, {"event": "wait_started", "at": _now(),
-                                             "wait": engine_slots.WAIT, "until": None})
-
-    def waited() -> None:
-        engine_ledger.append_event(run_dir, {"event": "wait_ended", "at": _now(),
-                                             "wait": engine_slots.WAIT})
-
-    with engine_slots.hold(scope.slot_root, scope.slots, on_wait=waiting, on_waited=waited):
+    with engine_slots.hold(scope.slot_root, scope.slots,
+                           on_wait=lambda: _record(run_dir, "wait_started", wait=engine_slots.WAIT, until=None),
+                           on_waited=lambda: _record(run_dir, "wait_ended", wait=engine_slots.WAIT)):
         if resumed is None:
-            engine_ledger.append_event(run_dir, {
-                "event": "session_starting", "at": _now(), "step": name, "visit": visit,
-                "session": session, "role": role.name,
-                "account": os.environ.get("CLAUDE_ACCOUNT") or "console"})
+            _record(run_dir, "session_starting", step=name, visit=visit, session=session, role=role.name,
+                    account=os.environ.get("CLAUDE_ACCOUNT") or "console")
         launched, reading, stopped, no_reply = _launch_until_answered(
             run_dir, session_dir, (name, visit, session), prompt, (role, schema, system), scope.stop,
             defer=member, resumed=resumed, answered=answered, worktree=w is not None)
     if stopped is not None:
         return stopped
-    wall = (launched.wall_seconds if launched.timed_out or reading.wall_seconds is None
-            else reading.wall_seconds)
+    wall = launched.wall_seconds if launched.timed_out or reading.wall_seconds is None else reading.wall_seconds
 
     def store(result: dict, outcome: str | None) -> None:
         engine_ledger.store_result(run_dir, step=name, visit=visit, result=result, at=_now(),
@@ -1466,13 +1404,11 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
                                    startup_seconds=engine_session.startup_seconds(launched, reading))
 
     bound = engine_session.WALL_TIME if launched.timed_out else engine_session.CAP_SUBTYPES.get(reading.subtype)
-    if bound is not None:
-        store({"bound": bound, **session_spend.doing(session), **cut_save.record(step, w and session_dir, (name, visit, bound, run_dir.name), Fault)}, procedure_terms.OUT_OF_BOUNDS)
-        _graded(run_dir, step, visit, procedure_terms.OUT_OF_BOUNDS, bound=True, member=member)
-        return None
-    if no_reply:
-        store({}, procedure_terms.NO_REPLY)
-        _graded(run_dir, step, visit, procedure_terms.NO_REPLY, member=member)
+    if bound is not None or no_reply:  # the bound wins when both hold
+        outcome = procedure_terms.OUT_OF_BOUNDS if bound is not None else procedure_terms.NO_REPLY
+        store({} if bound is None else {"bound": bound, **session_spend.doing(session), **cut_save.record(
+            step, w and session_dir, (name, visit, bound, run_dir.name), Fault)}, outcome)
+        _graded(run_dir, step, visit, outcome, bound=bound is not None, member=member)
         return None
     reply = reading.reply
     if reply is None:
@@ -1516,18 +1452,14 @@ def _launch_until_answered(
     if resumed is not None:  # a re-asked launch's use stays in the visit when its re-ask was cut short
         earlier = engine_session.asked_earlier(run_dir / "sessions", name, visit)
 
-    def event(kind: str, **members: object) -> None:
-        engine_ledger.append_event(run_dir, {"event": kind, "at": _now(), **members})
-
     def wait(until: str | None) -> None:
         nonlocal waiting
         if waiting:
-            event("wait_ended", wait=engine_session.USAGE_LIMIT)
-        event("wait_started", wait=engine_session.USAGE_LIMIT, until=until)
+            _record(run_dir, "wait_ended", wait=engine_session.USAGE_LIMIT)
+        _record(run_dir, "wait_started", wait=engine_session.USAGE_LIMIT, until=until)
         waiting = True
 
-    def record(launched: engine_session.Launched, reading: engine_session.Reading,
-               retry: str | None = None) -> None:
+    def record(launched: engine_session.Launched, reading: engine_session.Reading, retry: str | None = None) -> None:
         engine_session.store_record(
             run_dir, (name, visit, session, attempt), launched, reading, schema,
             f".continue-{attempt}" if resumed is not None else ".denied" if asked is not None
@@ -1555,7 +1487,7 @@ def _launch_until_answered(
             raise Fault(f"step {name} was not launched: the host's settings no longer load the "
                         f"lifecycle guard hook: {guard.reason}")
         if attempt > 1:
-            event("session_resuming", step=name, visit=visit, session=session, attempt=attempt)
+            _record(run_dir, "session_resuming", step=name, visit=visit, session=session, attempt=attempt)
         with tempfile.TemporaryDirectory() as scratch:
             answer_path = Path(scratch) / "answer.json"
             env = {**os.environ, engine_session.ANSWER_ENV: str(answer_path)}
@@ -1578,21 +1510,20 @@ def _launch_until_answered(
                 f"until {answer.resumes_at or 'an unknown time'}."))
         account = answer.account or "unknown"
         if started:
-            event("session_answered", step=name, visit=visit, session=session, attempt=attempt,
-                  account=account)
+            _record(run_dir, "session_answered", step=name, visit=visit, session=session, attempt=attempt,
+                    account=account)
         if calls := engine_session.denied_calls(reading):  # a reported refusal outranks a bound
             if (asked is None and not launched.timed_out
                     and reading.subtype not in engine_session.CAP_SUBTYPES
                     and reading.api_failure is None):
                 text = engine_session.denial_prompt(role, calls)
                 record(launched, reading, text)  # the record holds the pending re-ask for a killed engine
-                engine_ledger.store_session_file(
-                    run_dir, f"{name}.{visit}.denied.prompt.md", text.encode("utf-8"))
+                engine_ledger.store_session_file(run_dir, f"{name}.{visit}.denied.prompt.md", text.encode("utf-8"))
                 earlier.append((launched, reading))
                 asked, attempt = calls, attempt + 1
                 continue
             if waiting:
-                event("wait_ended", wait=engine_session.USAGE_LIMIT)
+                _record(run_dir, "wait_ended", wait=engine_session.USAGE_LIMIT)
             return stop_at(launched, reading, procedure_terms.TOOL_DENIED,
                            procedure_terms.TOOL_DENIED_NEED, engine_session.denial_detail(
                                name, tuple(dict.fromkeys((*(asked or ()), *calls)))))
@@ -1606,15 +1537,13 @@ def _launch_until_answered(
             engine_stop.pause(API_RETRY_SECONDS, stop)
             continue
         if reading.api_failure != engine_session.USAGE_LIMIT:
-            if (engine_session.is_miss(reading)
-                    and engine_session.reading_problem(schema, reading) is not None):
+            if engine_session.is_miss(reading) and engine_session.reading_problem(schema, reading) is not None:
                 if missed or asked is not None:
                     no_reply = True
                     break
                 record(launched, reading)
-                engine_ledger.store_session_file(
-                    run_dir, f"{name}.{visit}.resume.prompt.md",
-                    engine_session.REASK_PROMPT.encode("utf-8"))
+                engine_ledger.store_session_file(run_dir, f"{name}.{visit}.resume.prompt.md",
+                                                 engine_session.REASK_PROMPT.encode("utf-8"))
                 earlier.append((launched, reading))
                 missed, text, attempt = True, engine_session.REASK_PROMPT, attempt + 1
                 continue
@@ -1629,7 +1558,7 @@ def _launch_until_answered(
         earlier.append((launched, reading))  # the limited launch's own use stays in the visit
         released, attempt = True, attempt + 1
     if waiting:
-        event("wait_ended", wait=engine_session.USAGE_LIMIT)
+        _record(run_dir, "wait_ended", wait=engine_session.USAGE_LIMIT)
     record(launched, reading)
     launched, reading = engine_session.summed(launched, reading, earlier)
     return launched, session_spend.applied(session, reading), None, no_reply

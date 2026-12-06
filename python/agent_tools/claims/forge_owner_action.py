@@ -2,7 +2,7 @@
 
 The commands that write these markers, `forge-claim owner-action post`, `end` and `status`, are the .NET
 `forge-claim` tool, the one writer (issue 2204); this module keeps only what the in-process callers
-(`console.answer`, `console.inbox`, `claims.owner_actions`, the `verify_*` modules) read and tick.
+(`console.answer`, `console.inbox`, the `verify_*` modules) read and tick.
 
 1. A marker's first line is `<!-- agent:owner-action v1 issue=<n> reason=<reason> holder=<holder> -->`
    (a decision prompt adds `round=<k>`, `opts=<digest of its question and option text, never of

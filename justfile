@@ -198,7 +198,7 @@ agent-instruction-load *args:
 verify host *args:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.verification.verify_pending run --host {{host}} {{args}}
 
-# Shoot the console's sprint states against a fixture console, 138 PNGs into out (default ~/tmp/clarity-screenshots) (#1086).
+# Shoot the console's sprint states against a fixture console, 140 PNGs into out (default ~/tmp/clarity-screenshots), then the four desk moments at 1440 and 390 px (#1086, #2303).
 console-screenshots out="":
   #!/usr/bin/env bash
   set -euo pipefail
@@ -206,7 +206,11 @@ console-screenshots out="":
   py=$(nix build --no-link --print-out-paths --impure --expr "($pkgs).python3.withPackages (ps: [ ps.playwright ])")
   browsers=$(nix build --no-link --print-out-paths --impure --expr "($pkgs).playwright-driver.browsers")
   dir="{{out}}"
-  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "${dir:-$HOME/tmp/clarity-screenshots}"
+  dir="${dir:-$HOME/tmp/clarity-screenshots}"
+  code=0
+  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" || code=$?
+  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshot_desk_moments --out "$dir" || code=$?
+  exit "$code"
 
 # Cut the stubbed delivery after each event and result file of its ledger and continue it (nightly, daily in CI).
 engine-cut-sweep:

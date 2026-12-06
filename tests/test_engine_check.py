@@ -388,6 +388,14 @@ def _superseded_stop(toy: dict) -> None:
     toy["stops"]["superseded"] = {"need": "retry", "reenter": "draft"}
 
 
+def _unread_answer_stop(toy: dict) -> None:
+    toy["stops"]["unread-answer"] = toy["stops"].pop("needs-owner")
+    for item in toy["steps"]:
+        if "on" in item:
+            item["on"] = {outcome: "unread-answer" if target == "needs-owner" else target
+                          for outcome, target in item["on"].items()}
+
+
 def _entry_id_with_newline(toy: dict) -> None:
     step(toy, "scope")["id"] = "scope\n"
 
@@ -481,6 +489,15 @@ CASES = [
     Case("stop_pinned_with_a_non_bool",
          editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned="yes")),
          [("toy", None, "invalid_field")]),
+    Case("stop_again_not_a_list",
+         editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again="draft")),
+         [("toy", None, "invalid_field")]),
+    Case("stop_again_empty",
+         editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again=[])),
+         [("toy", None, "invalid_field")]),
+    Case("stop_again_names_no_step",
+         editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again=["nowhere"])),
+         [("toy", None, "unknown_target")]),
     Case("unknown_command_id",
          editing("toy", _set(lambda toy: step(toy, "scope"), "command", "nope")),
          [("toy", "scope", "unknown_command")]),
@@ -619,6 +636,8 @@ CASES = [
     Case("worktree_not_an_object", editing("toy", _set(lambda toy: step(toy, "draft"), "worktree", "run.issue")),
          [("toy", "draft", "invalid_field")]),
     Case("stop_named_superseded",editing("toy", _superseded_stop),
+         [("toy", None, "invalid_field")]),
+    Case("stop_named_unread_answer", editing("toy", _unread_answer_stop),
          [("toy", None, "invalid_field")]),
     Case("no_reply_to_a_reader_of_the_reply", editing("toy", _no_reply_to_review),
          [("toy", "children", "unproduced_input"), ("toy", "review-a", "unproduced_input"),
@@ -848,6 +867,12 @@ class ToyProcedureTest(unittest.TestCase):
     def test_a_pinned_stop_is_accepted(self):
         directory = broken_copy(
             editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned=True)))
+        code, out = check(str(directory))
+        self.assertEqual((code, out), (0, SHIPPED_OK))
+
+    def test_a_stop_again_list_is_accepted(self):
+        directory = broken_copy(
+            editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again=["draft"])))
         code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
@@ -1310,6 +1335,8 @@ SHIPPED_MEMBERS = {
     "full-review": ({}, CLEAN, UNNAMED),
     "escalated": ({}, CLEAN, UNNAMED),
     "early": ({"head": "h", "commit": "c", "digest": "d"},),
+    **{f"{route}-brief": ({"diff": "git diff s..c"},) for route in ("lite", "escalated", "full")},
+    **{f"{route}-mark": ({"began_from": "s"},) for route in ("lite", "escalated", "full")},
     "lite-independent": ({"findings": []},),
     "full-independent": ({"findings": []},),
     **{f"{route}-rereview": ({}, {"findings": []}, UNNAMED, *ROUND_REPLIES) for route in ("lite", "escalated", "full")},
@@ -1333,11 +1360,14 @@ SHIPPED_MEMBERS = {
 # `repush` call step, entered once per visit of its group or re-review, is bounded the same way.
 #
 # A walk starts at the first step, so a step only a continue re-enters (`reverified` and `look-reverified`, which a checks stop
-# names as its `reenter`) is on no walk, and `verification`, entered once per walk, never outlasts its bound
-# of 2 (the landing gate's `merged` answer sends a walk back to it, and so back to `look-gate`, which is why that one is
-# walked); `tests/test_engine_verify_checks_continue.py` replays the continue through both steps.
-CONTINUE_ENTERED = tuple((step, outcome) for step in ("reverified", "look-reverified")
-                         for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted"))
+# names as its `reenter`, and `continue-sync`, which a verification stop names) is on no walk, and `verification`, entered
+# once per walk, never outlasts its bound of 4 (the landing gate's `merged` answer sends a walk back to it, and so back to
+# `look-gate`, which is why that one is walked); `tests/test_engine_verify_checks_continue.py` replays the continue through
+# the first two steps and `tests/test_engine_continue_sync.py` through the third.
+CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverified")
+                      for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted")),
+                    *(("continue-sync", outcome)
+                      for outcome in ("stacked", "current", "merged", "behind", "error", "refused", "exhausted")))
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
 # `prove-unresolved` (`run.stopped`), which no walk from the start is; `tests/test_engine_fail_proof_stop_on_dotnet.py` replays it
 # in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.
@@ -1345,7 +1375,7 @@ PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
 UNREACHABLE_EXHAUSTED = {
     "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-verify", "exhausted"),
-                ("stack-sync-build", "exhausted")),
+                ("stack-sync-build", "exhausted"), ("resync-verify", "exhausted")),  # on the cycle `continue-sync` closes
     "direct": PROVE_ANSWER_ROUTE + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
@@ -1462,9 +1492,10 @@ class ShippedProcedureTest(unittest.TestCase):
         self.assertEqual([s["id"] for s in setup["steps"] if s.get("mutates")], ["worktree"])
         self.assertEqual(step(setup, "worktree")["check"],
                          {"command": "issue-setup", "subcommand": "worktree-check"})
-        # only the two planner sessions: they renew the claim before a long session and write no tracked file
+        # the two planner sessions renew the claim before a long session and write no tracked file; `continue-sync` renews it
+        # before the merge commit it makes in the worktree (issue 2301), its own command being its check
         self.assertEqual([s["id"] for s in load(PROCEDURES, "deliver")["steps"] if s.get("mutates")],
-                         ["plan", "plan-revise"])
+                         ["plan", "plan-revise", "continue-sync"])
 
     def test_each_setup_outcome_reaches_the_programs_stop(self):
         setup = load(PROCEDURES, "setup")

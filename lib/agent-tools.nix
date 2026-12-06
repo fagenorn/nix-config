@@ -7,7 +7,7 @@
 # engine procedure may run, and tests/test_engine_commands.py pins the mirror to these rows.
 # The revision record is the flake revision a project's lock pins (adoption's lock entry).
 # The package links the .NET solution's agent-tools executable at libexec/agent-platform/agent-tools, on no
-# PATH. A row whose value is "dotnet" (today forge-issue and forge-claim) is a launcher that execs it with the
+# PATH. A row whose value is "dotnet" (today forge-issue, forge-claim and owner-actions) is a launcher that execs it with the
 # row's name as its subcommand (ADR-system-007); lib/agent-platform-check.nix pins the link and that its `commands` lists
 # every such row.
 {
@@ -115,7 +115,7 @@ let
     "memory-floor" = "hosts.memory_floor";
     "node-lint" = "delivery.node_lint";
     "omlx-memory-watch" = "hosts.omlx_memory_watch";
-    "owner-actions" = "claims.owner_actions";
+    "owner-actions" = "dotnet";
     "plan-amend" = "delivery.plan_amend";
     "program-copies" = "delivery.program_copies";
     "pr-green" = "verification.pr_green";

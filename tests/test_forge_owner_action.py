@@ -58,7 +58,7 @@ def box_body(questions=QUESTIONS, ticks=(), clears=None, round_no=1, rec=None):
 
 
 CALLERS = ("python/agent_tools/console/answer.py", "python/agent_tools/console/inbox.py",
-           "python/agent_tools/claims/owner_actions.py", "python/agent_tools/verification/verify_checks.py",
+           "python/agent_tools/verification/verify_checks.py",
            "python/agent_tools/verification/verify_owner.py", "python/agent_tools/verification/verify_run.py")
 
 

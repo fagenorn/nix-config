@@ -344,6 +344,49 @@ class VerifyPromptTableTest(unittest.TestCase):
         self.assertEqual((item["question"], item["detail"]), (ASK_TEXT, ""))
 
 
+CARD_SENTENCE = "A check failed: file a fix, run it again, or accept it as it is with a reason."
+CARD_EVIDENCE = "\n".join([
+    "AC1 failed on mbp.",
+    "Full result: https://github.com/octo/widgets/issues/17#issuecomment-55",
+    'Command: ["verify-bad"]',
+    "",
+    "```",
+    "- [x] Run it again",
+    "Reason given when accepting:",
+    "> fine",
+    "```",
+])
+CARD_BOXES = "- [ ] File a fix\n- [ ] Run it again\n- [ ] Accept as it is"
+FIX_SENTENCE = "Fix filed as #500: Fix a failed check of #17: Faster boot."
+
+
+class FailureCardItemTest(unittest.TestCase):
+    def card(self):
+        return verify_body("verify-failure", {"checks": "0", "round": "1"}, CARD_SENTENCE,
+                           CARD_EVIDENCE + "\n\n" + CARD_BOXES)
+
+    def items(self, *more):
+        return read(page([issue_node(17, [comment_node(C1 + 17, self.card()), *more])]))
+
+    def test_a_failure_card_is_one_item_with_its_output_and_three_answers(self):
+        items = self.items()
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["kind"], "failed-check")
+        self.assertEqual(items[0]["answers"], ["fix", "rerun", "accept"])
+        self.assertEqual(items[0]["detail"], CARD_EVIDENCE)
+        self.assertIs(items[0]["answered"], False)
+        self.assertEqual(items[0]["question"], CARD_SENTENCE)
+
+    def test_a_filed_fix_is_named_on_the_card_and_leaves_run_again_and_accept(self):
+        filed = fm.render("verify-fix-filed", {"block": "10.abc", "fix": "500", "host": "mbp"}, FIX_SENTENCE)
+        items = self.items(comment_node(C1 + 18, filed))
+        self.assertEqual(items[0]["answers"], ["rerun", "accept"])
+        self.assertEqual(items[0]["detail"], CARD_EVIDENCE + "\n\n" + FIX_SENTENCE)
+        ended = self.items(comment_node(C1 + 18, filed), comment_node(C1 + 19, fm.end_body(C1 + 18, "stale")))
+        self.assertEqual(ended[0]["answers"], ["fix", "rerun", "accept"])
+        self.assertEqual(ended[0]["detail"], CARD_EVIDENCE)
+
+
 DEMO_ASK = ("Open the console at 1440 px and say whether the question is readable at a glance. "
             "Note anything that hides it.")
 DEMO_QUESTION = "Open the console at 1440 px and say whether the question is readable at a glance."

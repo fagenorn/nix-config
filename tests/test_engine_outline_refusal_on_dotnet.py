@@ -29,6 +29,8 @@ PLAIN_BODY = ("Add a greet() function to the fixture module, next to `secrets/x.
               "## Acceptance criteria\n\n- AC1: greet() returns the greeting\n- AC2: greet() takes a name\n"
               "- AC3: greet() is documented\n")
 
+NO_CRITERIA_BODY = "Add a greet() function to the fixture module, next to `secrets/x.yaml`.\n"
+
 JUDGED = ("outline.criteria", "default.criteria", "outline.start", "outline.plan-preflight", "outline.outline", "outline.outline-mapped",
           "outline.outline-proven", "outline.outline-tested", "outline.outline-fix", "outline.fix-mapped", "outline.fix-proven",
           "outline.fix-tested",
@@ -146,6 +148,31 @@ class OutlineRefusalTest(OutlineScenario):
         self.assertIn("start", entered)
         self.assertIn("plan", entered)
         self.assertNotIn("criteria", entered)
+
+    def test_an_issue_with_no_checkbox_criteria_stops_at_setup_on_the_outline_routes_before_any_claim_or_session(self):
+        named = [{"finding": "no acceptance criteria",
+                  "restates": "the close-out criteria check, which finds no checkbox line under an Acceptance "
+                              "criteria heading outside a fence"}]
+        for route, plan in (("outline", "outline"), ("default", None)):
+            with self.subTest(route=route):
+                run = self.outlined(body=NO_CRITERIA_BODY)
+
+                line = self.stopped(run, run.deliver(plan=plan), "setup", "owner-decision")
+
+                root = run.runs()[0]
+                self.assertTrue(line["detail"].startswith(
+                    f"The {route} procedure stopped at step criteria with setup, which needs owner-decision. "
+                    "no acceptance criteria restates the close-out criteria check"), line["detail"])
+                self.assertEqual([e.get("named") for e in run.events(root) if e["event"] == "stop_reached"], [named])
+                found = self.stored(root, "criteria")
+                self.assertEqual(found["verdict"], "no-criteria")
+                self.assertIn("no acceptance criteria", found["detail"])
+                self.assertEqual([e["step"] for e in run.events(root) if e["event"] == "step_entered"], ["criteria"])
+                for directory in run.run_dirs():
+                    if (directory / "events.jsonl").is_file():
+                        kinds = {e["event"] for e in run.events(directory)}
+                        self.assertNotIn("session_starting", kinds)
+                self.assertEqual(run.claims(), [])
 
     def test_the_outline_reply_has_exactly_the_ruled_members(self):
         schema = json.loads((PROCEDURES / "outline.reply.json").read_text("utf-8"))

@@ -3,4 +3,5 @@
 # of a verify run's process tree and the time it was reached. verify-pending runs it from the repository
 # root at the commit the block names, so `python` below is that commit's source.
 # Exit 0 met, 1 not met, 75 not yet.
+# verify-period: fixed
 PYTHONPATH=python exec python3 -m agent_tools.hosts.omlx_memory_verify_day "$@"

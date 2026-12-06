@@ -1,6 +1,6 @@
 # agent_tools — the agent helper package
 
-Every agent-workflow helper is a module of one standard-library Python package, `agent_tools`; this file is its overview. A command's contract is its module docstring, or for a `"dotnet"` row the head comment of its .NET command class (forge-issue: `dotnet/Claims/ForgeIssueCommand.cs`; forge-claim: `dotnet/Claims/ForgeClaimCommand.cs`), so read the code's own head, not a copy of it.
+Every agent-workflow helper is a module of one standard-library Python package, `agent_tools`; this file is its overview. A command's contract is its module docstring, or for a `"dotnet"` row the head comment of its .NET command class (forge-issue: `dotnet/Claims/ForgeIssueCommand.cs`; forge-claim: `dotnet/Claims/ForgeClaimCommand.cs`; owner-actions: `dotnet/Claims/OwnerActionsCommand.cs`), so read the code's own head, not a copy of it.
 
 ## Layout
 

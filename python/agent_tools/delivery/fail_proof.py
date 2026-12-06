@@ -13,7 +13,8 @@ a row may also carry `"text"`, a non-empty string (anything else is an `error`):
 text, written only when it can tell. A result row keeps the `text` of the run with the change
 
 Every call prints one JSON object on one stdout line with a `verdict`. Exit 0 for `proved`,
-`passing` and `unmeasured`, 1 for `error`, 2 for usage.
+`passing` and `unmeasured`, 1 for `error`, 2 for usage. An `error` result always carries `reason`, `tests`,
+`passing` and `named` (`named` empty unless a sync conflict names its files).
 
     fail-proof prove --repo-root <path> --integration-branch <name> (--head <sha> | --branch <name>)
                      --run-dir <path> [--documents <json>]
@@ -578,8 +579,10 @@ def main(argv: list[str] | None = None) -> int:
         result = prove(args.repo_root, args.integration_branch, args.head, args.run_dir, args.branch,
                        args.documents)
     except resolve_project.ContractError as error:
-        resolve_project.emit_json({"verdict": "error", "measured": False, "error": {
-            "code": error.code, "repair_id": error.repair_id, "violations": error.violations}})
+        resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
+                                   "tests": [], "passing": [], "named": [], "error": {
+                                       "code": error.code, "repair_id": error.repair_id,
+                                       "violations": error.violations}})
         return 1
     except SyncConflict as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
@@ -589,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except ProofError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
-                                   "tests": [], "passing": [],
+                                   "tests": [], "passing": [], "named": [],
                                    **({"unmeasured": error.unmeasured} if error.unmeasured else {})})
         return 1
     resolve_project.emit_json(result)

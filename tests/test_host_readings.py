@@ -772,6 +772,7 @@ class RunReadsEachHostOnce(unittest.TestCase):
         "tests.test_proof_run_units": ("proof-run",),
         "tests.test_test_upkeep_schedule": ("suite-upkeep",),
         "tests.test_github_runners": ("runners", "runner-triples"),
+        "tests.test_runner_verify_slot": ("runner-verify-slot", "runner-verify-slot-built"),
         "tests.test_platform_package_hosts": ("agent-platform",),
         "tests.test_omlx_declaration": ("omlx",),
         "tests.test_omlx_activation_hold": ("omlx",),

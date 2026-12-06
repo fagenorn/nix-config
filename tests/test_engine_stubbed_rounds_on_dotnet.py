@@ -99,6 +99,7 @@ class RoundsTest(Scenario):
                 events.write_text("".join(lines[:cut + 1]), encoding="utf-8")
                 for left in (events.parent / "sessions").glob("lite-fix.2.*"):  # the open fix's launch files
                     left.unlink()
+                (events.parent / "results" / "lite-mark.2.json").unlink()  # the head recorded before the open fix
                 run.answer("lite-fix.2", committing("fixture/third.py", "THIRD = 3\n"))
 
                 self.finish(run, "done")

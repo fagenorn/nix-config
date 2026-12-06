@@ -75,6 +75,20 @@ PREVIOUS_GENERATION = "90caf164289fa777eb841608b1d41a7fab337386"
 PREVIOUS_FORGE_CLAIM = (
     "\"$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python "
     "$(command -v python3) $RUNNER_TEMP/previous/tests/claims_parity_clock.py\"")
+# The last commit that held the Python owner-actions: the owner-actions replay's previous generation is built from
+# its python/. It is older than the forge-claim pin, whose tree no longer holds that module.
+PREVIOUS_OWNER_ACTIONS_GENERATION = "67eeeda7fdc792790ae4893d65f81498da08f096"
+PREVIOUS_OWNER_ACTIONS = (
+    "\"$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous-owner-actions/python "
+    "$(command -v python3) -m agent_tools.claims.owner_actions\"")
+# The step fetches and archives the two pinned commits only: the forge-claim generation with its launcher, then the
+# owner-actions one.
+PINNED_GIT_CALLS = [
+    f"fetch --no-tags --depth 1 origin {PREVIOUS_GENERATION}",
+    f"archive --format=tar {PREVIOUS_GENERATION} python tests/claims_parity_clock.py",
+    f"fetch --no-tags --depth 1 origin {PREVIOUS_OWNER_ACTIONS_GENERATION}",
+    f"archive --format=tar {PREVIOUS_OWNER_ACTIONS_GENERATION} python",
+]
 DOTNET_RUNS = {
     "Checkout": [
         "      - name: Checkout",
@@ -122,14 +136,20 @@ DOTNET_RUNS = {
         '          mkdir "$RUNNER_TEMP/previous"',
         '          git archive --format=tar "$previous" python tests/claims_parity_clock.py '
         '| tar -x -C "$RUNNER_TEMP/previous"',
+        f"          previous_owner_actions={PREVIOUS_OWNER_ACTIONS_GENERATION}",
+        '          git fetch --no-tags --depth 1 origin "$previous_owner_actions"',
+        '          mkdir "$RUNNER_TEMP/previous-owner-actions"',
+        '          git archive --format=tar "$previous_owner_actions" python '
+        '| tar -x -C "$RUNNER_TEMP/previous-owner-actions"',
         "          code=0",
         "          python3 tests/claims_parity.py "
         "--only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/,rollback/ "
         "--forge-claim \"$exe forge-claim\" --owner-actions \"$exe owner-actions\" "
-        f"--previous-forge-claim {PREVIOUS_FORGE_CLAIM} > \"$RUNNER_TEMP/parity.txt\" || code=$?",
+        f"--previous-forge-claim {PREVIOUS_FORGE_CLAIM} --previous-owner-actions {PREVIOUS_OWNER_ACTIONS} "
+        "> \"$RUNNER_TEMP/parity.txt\" || code=$?",
         '          cat "$RUNNER_TEMP/parity.txt"',
         '          test "$code" = 0',
-        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 187 cases, 0 differ"',
+        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 188 cases, 0 differ"',
         "          code=0",
         "          python3 tests/claims_parity.py --only owner-action/ "
         "--forge-claim \"$exe forge-claim\" > \"$RUNNER_TEMP/parity-owner-action.txt\" || code=$?",
@@ -270,14 +290,14 @@ class DotnetSolutionJobTest(unittest.TestCase):
             step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
         # (last line and exit of the claim run, last line and exit of the owner-action run, whether the step passes)
         for claims, owner, passes in (
-            (("parity: 187 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
-            (("parity: 186 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 187 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 187 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 187 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
-            (("parity: 187 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
-            (("parity: 187 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
-            (("parity: 187 cases, 0 differ", 0), ("parity: 187 cases, 0 differ", 0), False),
+            (("parity: 188 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
+            (("parity: 187 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 188 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 188 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 188 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
+            (("parity: 188 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
+            (("parity: 188 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
+            (("parity: 188 cases, 0 differ", 0), ("parity: 188 cases, 0 differ", 0), False),
         ):
             with self.subTest(claims=claims, owner=owner), tempfile.TemporaryDirectory() as scratch:
                 bin_dir = Path(scratch, "bin")
@@ -297,6 +317,7 @@ class DotnetSolutionJobTest(unittest.TestCase):
                     env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": scratch}, timeout=60,
                 )
                 self.assertEqual(passes, done.returncode == 0, done.stdout + done.stderr)
+                self.assertEqual(Path(scratch, "git.log").read_text().splitlines(), PINNED_GIT_CALLS)
 
     def test_the_rollback_replay_reads_the_previous_forge_claim_from_a_pinned_main_commit(self):
         sha = PREVIOUS_GENERATION
@@ -306,7 +327,10 @@ class DotnetSolutionJobTest(unittest.TestCase):
         self.assertNotIn("python3 tests/claims_parity_clock.py", script)  # never the tree's launcher
         self.assertEqual(1, script.count("--previous-forge-claim "))
         self.assertIn(f"--previous-forge-claim {PREVIOUS_FORGE_CLAIM} ", script)
-        # The step fetches and archives the pinned sha only, then passes the archived launcher and python/.
+        self.assertIn(f"previous_owner_actions={PREVIOUS_OWNER_ACTIONS_GENERATION}\n", script)
+        self.assertEqual(1, script.count("--previous-owner-actions "))
+        self.assertIn(f"--previous-owner-actions {PREVIOUS_OWNER_ACTIONS} ", script)
+        # The step fetches and archives the pinned shas only, then passes the archived launcher and python/.
         with tempfile.TemporaryDirectory() as scratch:
             bin_dir = Path(scratch, "bin")
             bin_dir.mkdir()
@@ -317,16 +341,14 @@ class DotnetSolutionJobTest(unittest.TestCase):
             (bin_dir / "python3").write_text(
                 "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/python.log\"\necho 'a/case: same'\n"
                 "case \"$*\" in\n  *--only\\ owner-action/\\ *) echo 'parity: 71 cases, 0 differ';;\n"
-                "  *) echo 'parity: 187 cases, 0 differ';;\nesac\n")
+                "  *) echo 'parity: 188 cases, 0 differ';;\nesac\n")
             for tool in bin_dir.iterdir():
                 tool.chmod(0o755)
             done = subprocess.run(
                 ["bash", "-e", "-o", "pipefail", "-c", script], cwd=scratch, capture_output=True, text=True,
                 env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": scratch}, timeout=60)
             self.assertEqual(0, done.returncode, done.stdout + done.stderr)
-            self.assertEqual(Path(scratch, "git.log").read_text().splitlines(),
-                             [f"fetch --no-tags --depth 1 origin {sha}",
-                              f"archive --format=tar {sha} python tests/claims_parity_clock.py"])
+            self.assertEqual(Path(scratch, "git.log").read_text().splitlines(), PINNED_GIT_CALLS)
             replay = Path(scratch, "python.log").read_text().splitlines()[0]
             self.assertIn(f"--previous-forge-claim {shutil.which('env') or '/usr/bin/env'} "
                           f"PYTHONPATH={scratch}/previous/python ", replay)
@@ -338,6 +360,10 @@ class DotnetSolutionJobTest(unittest.TestCase):
         self.assertEqual(f"{sha}\n", git("rev-parse", "--verify", f"{sha}^{{commit}}").stdout)
         for path in ("python/agent_tools/claims/forge_claim.py", "tests/claims_parity_clock.py"):
             self.assertEqual(0, git("cat-file", "-e", f"{sha}:{path}").returncode, path)
+        # The owner-actions pin is a commit of main too, and its tree holds the Python owner-actions the replay runs.
+        older = PREVIOUS_OWNER_ACTIONS_GENERATION
+        self.assertEqual(0, git("merge-base", "--is-ancestor", older, "origin/main").returncode)
+        self.assertEqual(0, git("cat-file", "-e", f"{older}:python/agent_tools/claims/owner_actions.py").returncode)
 
     def test_the_pinned_previous_generation_holds_the_python_claims_modules_and_head_holds_none(self):
         gone = ("python/agent_tools/claims/forge_claim.py", "python/agent_tools/claims/claim_takeover.py",

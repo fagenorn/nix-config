@@ -90,7 +90,7 @@ kept project's root (so no unmanaged entry, no other repository); `deliveries` k
 kept session; `prompted_sprints` (the ids of sprints with an open permission card, never the card) keeps
 the ids of a kept sprint, so a guest's view raises no held-sprint card for a sprint the owner already has a
 card for; `engine_runs` keeps the runs of a listed project, and `engine_lines` is reset so a guest
-sees no engine run line while its sprint reads their movement. `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
+sees no engine run line while its sprint reads their movement, and `past_records` (the owner's gone check records a lane keeps, #1795) is reset so a guest's view has no lane. `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
 empty value whether or not it was given, except `prompt_items`: the permission cards of a listed project whose
 `sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other. The input set is closed: a key of none of the three sets
 is refused with `ValueError("unscoped view input <name>")`, so a view input added later must be
@@ -141,7 +141,7 @@ the `yours` rule to a sprint's label as `pool_view` does to a row's, so every pr
 colleague's account, counted or duplicate, reads `yours` for him. No profile name, address,
 organisation or
 proxy account id reaches a guest, and `spend` stays None: money is the owner's bill, and a spend
-per account or per project would show work on projects the colleague is not listed for.
+per account or per project would show work on projects the colleague is not listed for. `host_time` (#1796) stays None too: the scoped inputs carry no engine ledger events, and `scrub` clears it, since the host's minutes are the spend page's, the owner's (ADR-console-112).
 `picture_ids(view)` is the set of every picture id in the scoped view, found by walking every list
 stored under a key `pictures` or `goal_pictures` (a sprint's goal pictures): a picture read is answered to a guest only for an id this walk
 finds in that guest's scoped view.
@@ -271,7 +271,7 @@ OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
     "pin_launches": (), "registration": None, "adoption_items": (), "release_items": (), "prompt_items": (), "retry_items": (),
     "apply_items": (), "confirm_items": (), "trust_items": (), "failure_items": (),
     "project_questions": None, "sharing": None, "engine_lines": False,
-    "moves": None, "host_alerts": None})
+    "moves": None, "host_alerts": None, "past_records": None})
 PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
                              "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
@@ -926,7 +926,7 @@ def scrub(view: Mapping, pool: Mapping | None = None,
     shown = EMPTY_POOL if pool is None else pool
     scrubbed.update({"unmanaged": [], "profile_sessions": {}, "signin_runs": {},
                      "accounts_added": [], "pin": None, "pin_launches": [],
-                     "registration": None, "digest": None, "activation": None, "spend": None,
+                     "registration": None, "digest": None, "activation": None, "spend": None, "host_time": None,
                      "host_alerts": None, "capacity": dict(EMPTY),
                      "own_signin": None if own_signin is None else dict(own_signin),
                      "pool": {**shown, "accounts": [dict(row) for row in shown["accounts"]]}})

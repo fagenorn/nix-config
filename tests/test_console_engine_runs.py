@@ -203,6 +203,33 @@ class ReadingTest(unittest.TestCase):
 
 
 class EngineRunsTest(unittest.TestCase):
+    def test_a_poll_carries_each_shown_runs_events_with_its_child_runs_in_time_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            older, shown, child = "41-20261121T150000Z-aa11", RUN_ID, "41-20261121T160100Z-cd34"
+            make_run(root, older, "moving.jsonl", sequence=1)
+            make_run(root, shown, None, sequence=2)
+            make_run(root, child, None, sequence=3, parent=shown, holder=None)
+            root_events = [dict(at="2026-11-21T16:00:00Z", event="step_entered", stage="landing", step="land", visit=1),
+                           dict(at="2026-11-21T16:03:00Z", event="step_entered", stage="landing", step="land", visit=2)]
+            child_events = [dict(at="2026-11-21T16:01:00Z", event="step_entered", stage="landing", step="lock", visit=1),
+                            dict(at="2026-11-21T16:02:00Z", event="wait_started", wait="lock", until=None)]
+            (root / shown / "events.jsonl").write_bytes(b"".join(line(**e) for e in root_events))
+            (root / child / "events.jsonl").write_bytes(b"".join(line(**e) for e in child_events))
+            reader = EngineRuns(root, alive=LIVE)
+            polled = reader.poll()
+            self.assertEqual([state.run for state in polled.states], [shown])
+            self.assertEqual(sorted(polled.events), [older, shown], "the issue's older root run has its events apart (P15)")
+            self.assertEqual([state.run for state in polled.earlier], [older])
+            self.assertEqual(list(polled.roots[older]), list(polled.events[older]))
+            self.assertEqual([event["at"] for event in polled.events[shown]],
+                             ["2026-11-21T16:00:00Z", "2026-11-21T16:01:00Z", "2026-11-21T16:02:00Z", "2026-11-21T16:03:00Z"])
+            self.assertEqual(list(polled.events[shown]), sorted(root_events + child_events, key=lambda e: e["at"]))
+            self.assertEqual(list(polled.roots[shown]), root_events, "the root's own events apart from its children's")
+            with (root / child / "events.jsonl").open("ab") as handle:
+                handle.write(line(at="2026-11-21T16:02:30Z", event="wait_ended", wait="lock"))
+            self.assertEqual([event["at"] for event in reader.poll().events[shown]][3], "2026-11-21T16:02:30Z")
+
     def test_a_slice_conflict_stop_reads_as_work_overlapping_other_work_or_main(self):
         state = bare_state(stage="building", stop={"name": "slice-conflict", "need": "owner-decision"},
                            last_event=LAST_AT)
@@ -217,7 +244,7 @@ class SprintEngineTest(unittest.TestCase):
     def test_a_moving_run_of_the_sprints_issue_moves_it_and_names_its_sessions(self):
         self.assertEqual(self.read("sprint-moving.jsonl", LIVE), SprintEngine(
             moving=True, waits=frozenset(), sessions=frozenset({"eng-s1"}), issues=frozenset({41}),
-            stages=((41, "building", "building"),)))
+            stages=((41, "building", "building"),), moving_issues=(41,)))
 
     def test_a_waiting_run_gives_its_wait_kind_and_does_not_read_moving(self):
         self.assertEqual(self.read("sprint-checks.jsonl", LIVE), SprintEngine(
@@ -516,25 +543,21 @@ def stopped_state(need):
 
 
 class NeedsYouTest(unittest.TestCase):
-    """A stopped run that asks for the owner counts in the heading, so the page never disagrees with its line."""
+    """A stopped run shows on its project's run line only and counts nothing in the heading (#2303, ADR-console-111)."""
 
     def derive(self, *states):
         projects = [view.ProjectState("acme/app", "/srv/app", 1, "2026-11-21T10:00:00Z", 0)]
         return view.derive_view(states=projects, now_ms=LAST_MS, engine_runs=list(states))
 
-    def test_each_stop_that_asks_for_the_owner_counts_once_and_names_a_sentence(self):
+    def test_a_stop_that_asks_for_the_owner_counts_nothing_and_stays_on_its_run_line(self):
         for need in ("owner-decision", "owner-look", "retry"):
             with self.subTest(need=need):
-                statement = self.derive(stopped_state(need))["statement"]
-                self.assertEqual((statement["inbox_items"], statement["headline"]),
-                                 (1, "1 thing needs you"))
-                self.assertEqual(statement["sentence"], view.ENGINE_SENTENCE)
-
-    def test_stops_of_two_issues_count_twice(self):
-        statement = self.derive(stopped_state("owner-decision"),
-                                bare_state(run="42-20261121T160000Z-ab12", issue=42, stage="landing",
-                                           stop={"name": "claim-lost", "need": "retry"}))["statement"]
-        self.assertEqual((statement["inbox_items"], statement["headline"]), (2, "2 things need you"))
+                derived = self.derive(stopped_state(need), bare_state(run="42-20261121T160000Z-ab12", issue=42,
+                                                                      stage="landing", last_event=LAST_AT,
+                                                                      stop={"name": "claim-lost", "need": need}))
+                statement = derived["statement"]
+                self.assertEqual((statement["inbox_items"], statement["headline"]), (0, inbox.DONE_HEADLINE))
+                self.assertEqual([r["need"] for r in derived["entries"][0]["engine_runs"]], [need, need])
 
     def test_a_run_that_asks_nothing_of_the_owner_counts_none(self):
         states = (stopped_state("nothing"), live_state(), bare_state(stage="landing", done=True, last_event=LAST_AT),
@@ -636,6 +659,22 @@ class ServiceLineTest(unittest.TestCase):
         svc.poll_engine_runs()
         self.assertEqual(len(support.log_rows(self.store)), rows)
 
+    def test_the_hosts_time_counts_an_earlier_run_of_the_issue_the_poll_no_longer_shows(self):
+        runs = self.root / "runs"
+        for name, sequence, events in (
+                ("41-20261121T130000Z-aa11", 1, (("2026-11-21T13:00:00Z", "step_entered", dict(stage="building", step="build", visit=1)),
+                                                 ("2026-11-21T13:30:00Z", "wait_started", dict(wait="checks", until=None)),
+                                                 ("2026-11-21T14:30:00Z", "wait_ended", dict(wait="checks")),
+                                                 ("2026-11-21T14:40:00Z", "run_done", {}))),
+                (RUN_ID, 2, (("2026-11-21T16:00:00Z", "step_entered", dict(stage="planning", step="plan", visit=1)),))):
+            run_dir = make_run(runs, name, None, project=self.project, sequence=sequence, holder=None)
+            (run_dir / "events.jsonl").write_bytes(b"".join(line(at=at, event=kind, **rest) for at, kind, rest in events))
+        svc = support.service(self, self.store, self.registry, engine_runs_root=runs,
+                              clock=lambda: datetime(2026, 11, 21, 17, 0, tzinfo=timezone.utc).timestamp())
+        svc.poll_engine_runs()
+        week = json.loads(svc.view_bytes)["host_time"]["week"]
+        self.assertEqual(week["buckets"]["working-checks"], 60.0, "the first run's hour of checks, though the second run is the one shown")
+
     def test_an_unreadable_run_warns_once_and_keeps_its_line(self):
         runs = self.root / "runs"
         run_dir = self.make_run(runs, self.holder())
@@ -693,6 +732,10 @@ class ServiceLineTest(unittest.TestCase):
         self.assertEqual(scoped["engine_runs"], (live_state(),))
         self.assertIs(scoped["engine_lines"], False)
         self.assertIs(guest.scoped({"states": []}, frozenset({"acme/app"}))["engine_lines"], False)
+
+    def test_a_guest_scope_takes_the_owners_past_records_and_drops_them(self):
+        scoped = guest.scoped({"states": [], "past_records": {("acme/app", "k", "t"): object()}}, frozenset({"acme/app"}))
+        self.assertIsNone(scoped["past_records"])
 
     def test_without_a_runs_root_no_engine_run_is_read(self):
         home = self.root / "home"

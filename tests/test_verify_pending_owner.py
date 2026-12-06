@@ -118,7 +118,8 @@ class PromptOnceTest(OwnerBase):
         prompt = self.three_passes("verify-approve", lambda p: self.tick(p.comment_id, "Run it"))
         digest = vo.run_digest({"command": "check-ok"}, {"argv": ["verify-ok"], "cwd": ".", "env": []})
         self.assertEqual(prompt.fields, {"reason": "verify-approve", "block": bkey(ok_check(effects="live")),
-                                         "check": "0", "host": "mbp", "effects": "live", "round": "1", "run": digest})
+                                         "check": "0", "host": "mbp", "effects": "live", "round": "1", "run": digest,
+                                         "covers": "reruns"})
         self.assertIn('Command: ["verify-ok"]', prompt.body)
         self.assertEqual((self.spawned("verify-ok"), self.results()), (1, ["pass"]))
 
@@ -297,10 +298,11 @@ class ApproveConsumeTest(OwnerBase):
         self.assertEqual(self.run_pass("mbp")[0], line(0, "AC1", "pass", "changed"))
         self.assertEqual(self.spawned("verify-ok"), 1)
         self.assertEqual([m.fields for m in self.consumptions()],
-                         [{"consumed": str(prompt.comment_id), "host": "mbp", "run": prompt.fields["run"]}])
+                         [{"consumed": str(prompt.comment_id), "host": "mbp", "run": prompt.fields["run"],
+                           "of_block": prompt.fields["block"], "of_check": "0"}])
         self.assertEqual(self.world.issue()["state"], "closed")
 
-    def test_two_runs_of_the_named_host_consume_one_tick_once_and_a_rerun_needs_a_new_tick(self):
+    def test_two_runs_of_the_named_host_consume_one_tick_once_and_its_rerun_needs_no_new_tick(self):
         later = check(effects="live", run={"command": "check-later"})
         self.hold(later)
         self.run_pass()
@@ -310,13 +312,10 @@ class ApproveConsumeTest(OwnerBase):
         self.race(node, "mbp", "mbp")
         self.assertEqual((self.spawned("verify-later"), len(self.consumptions())), (1, 1))
         self.run_pass()
-        self.assertEqual(self.spawned("verify-later"), 1)
-        rounds = self.prompts("verify-approve")
-        self.assertEqual([p.fields["round"] for p in rounds], ["1", "2"])
-        self.assertEqual([p.comment_id for p in self.live_prompts()], [rounds[1].comment_id])
-        self.tick(rounds[1].comment_id, "Run it")
-        self.run_pass()
-        self.assertEqual((self.spawned("verify-later"), len(self.consumptions())), (2, 2))
+        self.assertEqual(self.spawned("verify-later"), 2)
+        self.assertEqual([p.fields["round"] for p in self.prompts("verify-approve")], ["1"])
+        self.assertEqual(len(self.consumptions()), 1)
+        self.assertEqual([p for p in self.live_prompts() if p.fields["reason"] == "verify-approve"], [])
 
     def test_a_command_changed_after_the_prompt_needs_a_new_prompt_and_a_new_tick(self):
         self.hold(ok_check(effects="live"))
@@ -393,23 +392,25 @@ class ApproveConsumeTest(OwnerBase):
         self.assertIn("exit 0", asked.body)
         self.assertIn('{"pointer": "/ready", "equals": true}', asked.body)
 
-    def test_a_consumed_box_left_live_by_a_failed_run_is_never_run_again(self):
+    def test_a_consumed_box_left_live_by_a_failed_run_is_never_consumed_twice(self):
         live = ok_check(effects="live")
         self.hold(live)
         self.run_pass()
         prompt, = self.prompts("verify-approve")
         self.tick(prompt.comment_id, "Run it")
         self.world.append_comment(stored_comment(300, marker(
-            "verify-run", {"consumed": str(prompt.comment_id), "host": "mbp", "run": prompt.fields["run"]})))
+            "verify-run", {"consumed": str(prompt.comment_id), "host": "mbp", "run": prompt.fields["run"],
+                           "of_block": prompt.fields["block"], "of_check": "0"})))
         self.run_pass()
-        self.assertEqual(self.spawned("verify-ok"), 0)
+        self.assertEqual(self.spawned("verify-ok"), 1)  # it runs under the standing approval
+        self.assertEqual(len(self.consumptions()), 1)  # the injected record only
         self.assertNotIn(prompt.comment_id, [p.comment_id for p in self.live_prompts()])
 
 
 class ClosingEndsPromptsTest(OwnerBase):
     """An issue that closes keeps no live prompt and no owner-action label, whichever way it closes."""
 
-    def test_closing_as_not_verified_ends_a_waiting_ask_and_drops_the_label(self):
+    def test_an_expiry_leaves_the_issue_open_with_the_ask_live_beside_one_card(self):
         later = check(ac="AC2", run={"command": "check-later"})
         self.hold(ask_check(expires_after_days=90), later)  # the ask outlives the later check's window
         self.run_pass()  # the ask is posted and the later check opens its window
@@ -418,11 +419,11 @@ class ClosingEndsPromptsTest(OwnerBase):
         self.world.respond("gh", ["api", "--include", "rate_limit"],
                            stdout="HTTP/2.0 200 OK\r\nDate: Fri, 04 Dec 2026 10:00:00 GMT\r\n\r\n{}")
         self.run_pass()  # the later check outlives its window; the ask is still unanswered
-        self.assertEqual(self.markers("verify-closed")[0].fields["outcome"], "expired")
-        self.assertEqual(self.world.issue()["state_reason"], "not_planned")
-        self.assertEqual(self.live_prompts(), [])
-        self.assertIn(post_end(prompt.comment_id, "closed"), self.world.argvs("gh"))
-        self.assertNotIn("owner-action", self.world.issue()["labels"])
+        self.assertEqual(self.markers("verify-closed"), [])
+        self.assertEqual(self.world.issue()["state"], "open")
+        card, = self.prompts("verify-failure")
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [prompt.comment_id, card.comment_id])
+        self.assertIn("owner-action", self.world.issue()["labels"])
         self.no_human_required()
 
     def test_a_delayed_pass_on_a_closed_issue_leaves_no_prompt_and_no_label(self):
@@ -439,89 +440,75 @@ class ClosingEndsPromptsTest(OwnerBase):
 
 
 class QuietFailureTest(OwnerBase):
-    """AC4: without `ask`, a failure and an expiry stay off the owner's list; with it they become decisions."""
+    """A failure and an expiry raise one failure card, whatever `on_fail` and `on_expire` say; they post no decision."""
 
     def due_long_ago(self, c):
         due = marker("verify-due", {"block": bkey(c), "check": "0", "host": "mbp"})
         return [stored_comment(11, due, at="2026-10-15T10:00:00Z")]
 
-    def test_a_failing_assert_check_without_on_fail_ask_adds_no_owner_action(self):
+    def test_a_failing_assert_check_raises_one_card_and_the_owner_action_label(self):
         self.hold(check(run={"command": "check-bad"}))
         for _ in range(3):
             self.run_pass()
-        self.assertEqual((self.prompts(), self.label_calls()), ([], []))
-        self.assertEqual(self.world.issue()["labels"], ["needs-verification", "verification-failed"])
+        self.assertEqual([p.fields["reason"] for p in self.prompts()], ["verify-failure"])
+        self.assertEqual(self.label_calls(), [OA_ADD])
+        self.assertEqual(self.world.issue()["labels"], ["needs-verification", "verification-failed", "owner-action"])
 
-    def test_an_expired_check_without_on_expire_ask_adds_no_owner_action(self):
+    def test_an_expired_check_raises_one_card_and_the_owner_action_label(self):
         later = check(run={"command": "check-later"})
         self.hold(later, extra=self.due_long_ago(later))
         self.run_pass()
         self.assertEqual(self.results(), ["expired"])
-        self.assertEqual((self.prompts(), self.label_calls()), ([], []))
+        self.assertEqual([p.fields["reason"] for p in self.prompts()], ["verify-failure"])
+        self.assertEqual(self.label_calls(), [OA_ADD])
 
-    def test_on_fail_ask_posts_one_decision_and_accept_passes(self):
+    def test_on_fail_ask_posts_one_card_and_a_later_pass_of_the_check_ends_it(self):
         bad = check(run={"command": "check-bad"}, on_fail="ask")
         self.hold(bad)
         self.earlier_fails()
         self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "fail_ask")])
-        fail, = self.markers("verify-result")
-        decision, = self.prompts("verify-decision")
-        self.assertEqual(decision.fields, {"reason": "verify-decision", "block": bkey(bad), "check": "0", "on": "fail",
-                                           "result": str(fail.comment_id)})
+        card, = self.prompts("verify-failure")
+        self.assertEqual(card.fields["block"], bkey(bad))
+        self.assertEqual(self.prompts("verify-decision"), [])
         self.assertEqual(self.label_calls(), [OA_ADD])
         mark = len(self.world.argvs("gh"))
         self.run_pass()
         self.assertEqual(self.prompt_posts(mark), [])
-        self.tick(decision.comment_id, "Accept as passed")
-        self.assertEqual(self.run_pass()[0], line(0, "AC1", "pass", "owner_answered"))
+        self.world.respond("verify-bad", [], exit=0)
+        self.assertEqual(self.run_pass()[0], line(0, "AC1", "pass", "changed"))
         self.assertEqual(self.results(), ["fail", "pass"])
         self.assertEqual(self.label_calls(), [OA_ADD, OA_REMOVE])
         self.assertEqual(self.world.issue()["state"], "closed")
 
-    def test_a_fail_decision_lost_after_the_fail_was_recorded_is_posted_by_the_next_pass(self):
+    def test_a_card_lost_after_the_fail_was_recorded_is_posted_by_the_next_pass(self):
         bad = check(run={"command": "check-bad"}, on_fail="ask")
         self.hold(bad)
         self.earlier_fails()
         with mock.patch.object(vr._Pass, "prompt", side_effect=fm.ForgeError("gh_failed", "HTTP 502")):
-            self.assertEqual(self.run_pass(), [line(None, None, "skipped", "forge_error")])
+            self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "fail_ask"),
+                                               line(None, None, "skipped", "forge_error")])
         fail, = self.markers("verify-result")
         self.assertEqual((self.prompts(), self.label_calls()), ([], []))
         self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "unchanged")])
-        decision, = self.prompts("verify-decision")
-        self.assertEqual((decision.fields["on"], decision.fields["result"]), ("fail", str(fail.comment_id)))
+        card, =self.prompts("verify-failure")
+        self.assertIn(f"#issuecomment-{fail.comment_id}", card.body)
         self.assertIn("owner-action", self.world.issue()["labels"])
         mark = len(self.world.argvs("gh"))
         self.run_pass()
         self.assertEqual(self.prompt_posts(mark), [])
 
-    def test_on_expire_ask_posts_one_decision_and_close_rejects(self):
+    def test_on_expire_ask_raises_one_card_and_the_expired_check_is_never_run_again(self):
         later = check(run={"command": "check-later"}, on_expire="ask")
         self.hold(later, extra=self.due_long_ago(later))
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
-        decision, = self.prompts("verify-decision")
-        self.assertEqual(decision.fields["on"], "expire")
-        self.run_pass()
-        self.assertEqual((len(self.prompts("verify-decision")), self.spawned("verify-later")), (1, 2))
-        self.tick(decision.comment_id, "Close as not verified")
-        self.assertEqual(self.run_pass()[0], line(0, "AC1", "rejected", "owner_answered"))
-        self.assertEqual(self.markers("verify-closed")[0].body.split("\n")[1], "Not verified: AC1 rejected.")
-        self.assertEqual(self.world.issue()["state_reason"], "not_planned")
-        self.assertNotIn("owner-action", self.world.issue()["labels"])
-
-    def test_an_expiry_decision_stays_open_through_a_later_failure(self):
-        later = check(run={"command": "check-later"}, on_expire="ask")
-        self.hold(later, extra=self.due_long_ago(later))
-        self.run_pass()
-        decision, = self.prompts("verify-decision")
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "expired", "changed")])
+        card, = self.prompts("verify-failure")
+        self.assertEqual(self.prompts("verify-decision"), [])
         self.world.respond("verify-later", [], exit=1, stdout="verify-later failed\n")
-        self.earlier_fails()
-        self.assertEqual(self.run_pass()[0], line(0, "AC1", "fail", "changed"))
-        self.assertEqual([p.comment_id for p in self.live_prompts()], [decision.comment_id])
-        self.assertNotIn(post_end(decision.comment_id, "answered"), self.world.argvs("gh"))
-        self.assertIn("owner-action", self.world.issue()["labels"])
-        self.tick(decision.comment_id, "Close as not verified")
-        self.assertEqual(self.run_pass()[0], line(0, "AC1", "rejected", "owner_answered"))
-        self.assertEqual(self.world.issue()["state"], "closed")
+        for _ in range(3):
+            self.assertEqual(self.run_pass(), [line(0, "AC1", "expired", "resolved")])
+        self.assertEqual((self.spawned("verify-later"), self.results()), (0, ["expired"]))
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
+        self.assertEqual(self.world.issue()["state"], "open")
 
     def test_an_act_then_outside_verification_is_asked_after_the_act_and_never_run(self):
         act = check(kind="human", reason="hands", run={"act": "Plug it in", "then": {"command": "nix-activate"}})
@@ -545,35 +532,35 @@ class ApprovalProgressTest(OwnerBase):
         self.advance("2026-11-20T10:00:00Z")
         self.assertEqual(self.run_pass()[0], line(0, "AC1", "expired", "changed"))
         self.assertEqual((self.results(), self.spawned("verify-ok")), (["expired"], 0))
-        self.assertEqual(self.world.issue()["state"], "closed")
-        self.assertEqual(self.live_prompts(), [])
+        self.assertEqual(self.world.issue()["state"], "open")
+        card, = self.prompts("verify-failure")
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
 
-    def test_an_approval_unticked_after_a_run_that_was_not_yet_met_expires(self):
+    def test_an_approved_check_that_stays_not_yet_reruns_without_a_new_prompt_and_expires(self):
         later = check(effects="live", run={"command": "check-later"}, expires_after_days=7)
         self.hold(later)
         self.run_pass()
         first, = self.prompts("verify-approve")
         self.tick(first.comment_id, "Run it")
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])  # round 2, left unticked
+        for _ in range(2):
+            self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
+        self.assertEqual(len(self.prompts("verify-approve")), 1)
         self.advance("2026-11-20T10:00:00Z")
         self.assertEqual(self.run_pass()[0], line(0, "AC1", "expired", "changed"))
-        self.assertEqual((self.results(), self.spawned("verify-later")), (["expired"], 1))
+        self.assertEqual((self.results(), self.spawned("verify-later")), (["expired"], 2))
+        self.assertEqual(len(self.prompts("verify-failure")), 1)
 
-    def test_an_unticked_approval_past_expiry_with_on_expire_ask_posts_one_decision_and_never_runs(self):
+    def test_an_unticked_approval_past_expiry_with_on_expire_ask_raises_one_card_and_never_runs(self):
         waiting = ok_check(effects="paid", expires_after_days=7, on_expire="ask")
         self.hold(waiting)
         self.run_pass()
         self.advance("2026-11-20T10:00:00Z")
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_waiting")])
-        decision, = self.prompts("verify-decision")
-        self.assertEqual(decision.fields["on"], "expire")
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "expired", "changed")])
+        self.assertEqual((len(self.prompts("verify-failure")), self.prompts("verify-decision")), (1, []))
         mark = len(self.world.argvs("gh"))
         self.run_pass()
         self.assertEqual(self.prompt_posts(mark), [])
-        self.tick(decision.comment_id, "Close as not verified")
-        self.assertEqual(self.run_pass()[0], line(0, "AC1", "rejected", "owner_answered"))
-        self.assertEqual(self.spawned("verify-ok"), 0)
+        self.assertEqual((self.spawned("verify-ok"), self.results()), (0, ["expired"]))
 
     def test_an_unanswered_ask_expires_once_its_check_has_waited_past_expires_after_days(self):
         self.hold(ask_check(expires_after_days=7))
@@ -582,18 +569,18 @@ class ApprovalProgressTest(OwnerBase):
         self.advance("2026-11-20T10:00:00Z")
         self.assertEqual(self.run_pass()[0], line(0, "AC1", "expired", "changed"))
         self.assertEqual(self.results(), ["expired"])
-        self.assertEqual(self.world.issue()["state"], "closed")
-        self.assertEqual(self.live_prompts(), [])
+        self.assertEqual(self.world.issue()["state"], "open")
+        card, = self.prompts("verify-failure")
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
 
-    def test_an_unanswered_ask_past_expiry_with_on_expire_ask_posts_one_decision(self):
+    def test_an_unanswered_ask_past_expiry_with_on_expire_ask_raises_one_card_not_a_decision(self):
         self.hold(ask_check(expires_after_days=7, on_expire="ask"))
         self.run_pass()
         self.advance("2026-11-20T10:00:00Z")
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_waiting")])
-        decision, = self.prompts("verify-decision")
-        self.assertEqual(decision.fields["on"], "expire")
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "expired", "changed")])
+        self.assertEqual((len(self.prompts("verify-failure")), self.prompts("verify-decision")), (1, []))
         self.run_pass()
-        self.assertEqual(len(self.prompts("verify-decision")), 1)
+        self.assertEqual(len(self.prompts("verify-failure")), 1)
 
     def test_a_live_act_then_is_approved_and_run_once_ticked(self):
         act = check(kind="human", reason="hands", effects="live",
@@ -962,20 +949,22 @@ class RetiredPromptTest(OwnerBase):
         self.hold(check(host="old-box", run={"script": "scripts/fails.sh"}, on_fail="ask"))
         self.earlier_fails(host="new-box", retired=RETIRED)
         self.assertEqual(self.run_pass("new-box", retired=RETIRED), [line(0, "AC1", "fail", "fail_ask")])
-        decision, = self.live_prompts()
-        self.assertEqual(decision.fields["reason"], "verify-decision")
+        card, = self.live_prompts()
+        self.assertEqual(card.fields["reason"], "verify-failure")
         script.unlink()  # a host whose git fetch of the merge commit failed
         for host in ("mbp", "new-box"):
             with self.subTest(host=host):
                 self.run_pass(host, retired=RETIRED)
                 self.assertEqual(self.markers("end"), [])
-                self.assertEqual([p.comment_id for p in self.live_prompts()], [decision.comment_id])
+                self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
 
-    def test_a_retired_check_that_failed_gets_no_decision_prompt(self):
+    def test_a_retired_check_that_failed_gets_no_decision_prompt_but_its_card(self):
         c = ok_check(host="old-box", effects="live", on_fail="ask")
         self.hold(c, extra=[stored_comment(11, result(bkey(c), 0, "fail", host="old-box"))])
         self.assertEqual(self.run_pass("mbp", retired=RETIRED), [line(0, "AC1", "pending", "host_retired")])
         self.assertEqual(self.prompts("verify-decision"), [])
+        card, = self.prompts("verify-failure")
+        self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
 
     def test_a_final_result_stands_after_retirement(self):
         c = ask_check(host="old-box")

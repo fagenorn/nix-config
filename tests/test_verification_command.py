@@ -677,14 +677,20 @@ DOTNET_PARITY_REPLAY = "\n".join([
     'git fetch --no-tags --depth 1 origin "$previous"',
     'mkdir "$RUNNER_TEMP/previous"',
     'git archive --format=tar "$previous" python tests/claims_parity_clock.py | tar -x -C "$RUNNER_TEMP/previous"',
+    "previous_owner_actions=67eeeda7fdc792790ae4893d65f81498da08f096",
+    'git fetch --no-tags --depth 1 origin "$previous_owner_actions"',
+    'mkdir "$RUNNER_TEMP/previous-owner-actions"',
+    'git archive --format=tar "$previous_owner_actions" python | tar -x -C "$RUNNER_TEMP/previous-owner-actions"',
     "code=0",
     'python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/,rollback/ '
     '--forge-claim "$exe forge-claim" --owner-actions "$exe owner-actions" '
     '--previous-forge-claim "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python $(command -v python3) '
-    '$RUNNER_TEMP/previous/tests/claims_parity_clock.py" > "$RUNNER_TEMP/parity.txt" || code=$?',
+    '$RUNNER_TEMP/previous/tests/claims_parity_clock.py" '
+    '--previous-owner-actions "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous-owner-actions/python '
+    '$(command -v python3) -m agent_tools.claims.owner_actions" > "$RUNNER_TEMP/parity.txt" || code=$?',
     'cat "$RUNNER_TEMP/parity.txt"',
     'test "$code" = 0',
-    'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 187 cases, 0 differ"',
+    'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 188 cases, 0 differ"',
     "code=0",
     'python3 tests/claims_parity.py --only owner-action/ --forge-claim "$exe forge-claim" '
     '> "$RUNNER_TEMP/parity-owner-action.txt" || code=$?',

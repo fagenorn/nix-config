@@ -99,10 +99,15 @@
   "issue-branch": null,
   "issue-setup": {
     "subcommands": {
+      "branch-head": [
+        "read",
+        "error"
+      ],
       "criteria-form": [
         "clear",
         "plain",
         "undeclared",
+        "no-criteria",
         "error"
       ],
       "note": [
@@ -182,6 +187,12 @@
         "read",
         "error"
       ],
+      "rereview-brief": [
+        "filled",
+        "empty",
+        "unfillable",
+        "error"
+      ],
       "stack-landed": [
         "free",
         "waiting",
@@ -189,6 +200,13 @@
         "merged",
         "conflict",
         "dropped",
+        "error"
+      ],
+      "integration-sync": [
+        "stacked",
+        "current",
+        "merged",
+        "behind",
         "error"
       ],
       "stack-sync": [

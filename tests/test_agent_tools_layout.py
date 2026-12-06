@@ -23,7 +23,6 @@ SHARED = "system"
 # this table.
 ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "claims": frozenset({
-        "agent_tools.project_contract.agent_platform",  # owner_actions
     }),
     "console": frozenset({
         "agent_tools.project_contract.agent_platform",  # service, permission
@@ -50,7 +49,9 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.verification.suite_record",  # suite_time
         "agent_tools.verification.verify_checks",  # live_fault_check
         "agent_tools.verification.verify_answer",  # answer, inbox, service
-        "agent_tools.verification.verify_owner",  # view
+        "agent_tools.verification.verify_card",  # inbox
+        "agent_tools.verification.verify_issues",  # inbox
+        "agent_tools.verification.verify_owner",  # view, inbox
         "agent_tools.verification.verify_wait",  # inbox
         "agent_tools.hosts.host_alerts",  # console
         "agent_tools.hosts.host_alerts_panel",  # console, service
@@ -87,6 +88,9 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.release.release_profile",  # guard_policy
     }),
     "hosts": frozenset({
+        "agent_tools.project_contract.agent_platform",  # memory_floor_check
+        "agent_tools.verification.forge_issue_runtime",  # memory_floor_check
+        "agent_tools.verification.verify_checks",  # memory_floor_check
         "agent_tools.claims.land_lock_adapter",  # omlx_restart_card
         "agent_tools.delivery.cleanup_issue",  # omlx_restart_card
         "agent_tools.delivery.verify_history",  # omlx_memory_day
@@ -412,7 +416,9 @@ class LayoutRuleTest(unittest.TestCase):
 
 class LayoutTest(unittest.TestCase):
     def test_no_module_outside_claims_imports_a_claims_command(self):
-        commands = ("agent_tools.claims.owner_actions",)
+        """Unchanged rule, kept as a regression guard: both commands' Python modules are deleted (each runs on .NET),
+        and no module outside claims imports either name before or after."""
+        commands = ("agent_tools.claims.forge_claim", "agent_tools.claims.owner_actions")
         reaching = []
         for source in sorted(PACKAGE.rglob("*.py")):
             relative = source.relative_to(PACKAGE)
@@ -473,6 +479,17 @@ class LightLaneRetirementTest(unittest.TestCase):
         self.assertNotIn("tests/test_forge_issue.py", timings)
         self.assertIn('"forge-issue" = "dotnet";', table)
         self.assertNotIn("claims.forge_issue", table)
+
+    def test_the_python_owner_actions_is_retired(self):
+        table = (REPO_ROOT / "lib/agent-tools.nix").read_text()
+        justfile = (REPO_ROOT / "justfile").read_text()
+        timings = json.loads((PACKAGE / "delivery/suite_timings.json").read_text())
+        self.assertEqual(sorted(PACKAGE.rglob("owner_actions.py")), [])
+        self.assertFalse((REPO_ROOT / "tests/test_owner_actions.py").exists())
+        self.assertNotIn("tests/test_owner_actions.py", justfile)
+        self.assertNotIn("tests/test_owner_actions.py", timings)
+        self.assertIn('"owner-actions" = "dotnet";', table)
+        self.assertNotIn("claims.owner_actions", table)
 
     def test_the_launcher_floor_names_no_python_forge_issue(self):
         tree = ast.parse((REPO_ROOT / "tests/test_agent_tools_launchers.py").read_text())

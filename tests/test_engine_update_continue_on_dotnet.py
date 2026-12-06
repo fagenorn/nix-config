@@ -89,7 +89,69 @@ def with_renamed_step(tmp: Path, procedure: str, step: str, renamed: str) -> Pat
     return source
 
 
+def with_stop_reentering(tmp: Path, procedure: str, stop: str, step: str) -> Path:
+    """A copy of the shipped procedures, every one of them checking, whose `procedure` stop `stop` re-enters `step`."""
+    source = tmp / f"procedures-{procedure}-{stop}-{step}"
+    shutil.copytree(PROCEDURES, source)
+    path = source / f"{procedure}.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["stops"][stop]["reenter"] = step
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    return source
+
+
+def with_landing_stop_moved(tmp: Path) -> Path:
+    """A copy of the shipped procedures, every one of them checking, whose `deliver` lands a contended lock at the
+    `main-red` stop and whose `main-red` and `land-contended` stops re-enter `land-gate`: the shipped ledger walk reaches
+    `land-contended` and re-enters `verification`, another stop and another re-entry."""
+    source = tmp / "procedures-landing-stop-moved"
+    shutil.copytree(PROCEDURES, source)
+    path = source / "deliver.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for step in document["steps"]:
+        if step["id"] == "landing":
+            step["on"]["land-contended"] = "main-red"
+    for stop in ("main-red", "land-contended"):
+        document["stops"][stop]["reenter"] = "land-gate"
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    return source
+
+
 class EngineUpdateContinueTest(Scenario):
+    def test_a_run_whose_copy_checks_and_lags_but_whose_ledger_reaches_another_stop_through_the_source_continues_on_its_copy(self):
+        run = self.stubbed(forge_events=("steal-lock",))
+        self.stopped(run, run.deliver(with_landing_stop_moved(run.tmp)), "main-red", "retry")
+        root = run.runs()[0]
+        started_on = sums_digest(root / "procedure")
+        run.forge.ref_store(run.fixture.slug, {})  # the other pull request's lock is released
+
+        done = run.deliver()  # the shipped procedures reach `land-contended` through the same ledger: another stop
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.line(done)["end"], "done")
+        self.assertEqual(run.pulls()[0]["state"], "MERGED")
+        self.assertEqual([e for e in run.events(root) if e["event"] == "procedure_migrated"], [])
+        self.assertEqual(sums_digest(root / "procedure"), started_on)
+
+    def test_a_run_whose_copy_checks_but_whose_stop_re_enters_another_step_than_the_active_procedures_is_migrated(self):
+        run = self.stubbed(forge_events=("steal-lock",))
+        self.stopped(run, run.deliver(with_stop_reentering(run.tmp, "deliver", "land-contended", "land-gate")),
+                     "land-contended", "retry")
+        root = run.runs()[0]
+        started_on = sums_digest(root / "procedure")
+        run.forge.ref_store(run.fixture.slug, {})  # the other pull request's lock is released
+
+        done = run.deliver()  # the shipped procedures: the same stop re-enters `verification`
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.line(done)["end"], "done")
+        self.assertEqual(run.pulls()[0]["state"], "MERGED")
+        migrated = [e for e in run.events(root) if e["event"] == "procedure_migrated"]
+        self.assertEqual([(e["from"], e["to"], e["changed"]) for e in migrated], [(started_on, source_digest(PROCEDURES), [])])
+        self.assertEqual(sums_digest(root / "procedure"), source_digest(PROCEDURES))
+        continued = [e for e in run.events(root) if e["event"] == "run_continued"]
+        self.assertEqual(continued[-1]["step"], "verification")
+
     def test_a_run_stopped_mid_landing_before_an_outcome_was_added_continues_to_a_merge_and_records_its_migration(self):
         run = self.stubbed(forge_events=("steal-lock",))
         older = older_engine(run.tmp)

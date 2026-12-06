@@ -64,6 +64,15 @@ blocker's `tip`. Its blocker has landed (`stacked_branch.blocker_state`) and HEA
 aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dropped`, naming `#<blocker>`; a git failure is
 `error`.
 
+`integration-sync --holder <h> --issue <n> --branch <b> --worktree-path <p>` is the re-entry sync of a continued verification
+(issue 2301): it takes `origin/<integration>` into the branch when the branch is behind it. A stacked run is `stacked`, with its
+`blocker`, read before any fetch and left to `stack-sync`. A worktree not on `<b>` is `error`, before any fetch. Else the
+integration branch is fetched by an explicit refspec (a failed fetch is `error`, never `current`); HEAD already holding
+`origin/<integration>` is `current`; else `fail_proof.sync_branch` merges it in (`--no-ff --commit`, its result checked):
+`merged` with `head`, and `behind`, the commits the branch was behind. A conflict is aborted, leaving HEAD, the index and the
+tree as they were; a merge in progress is left untouched; an ignored local file at a path main adds is never overwritten; each
+is `behind`, with `files` (empty unless a conflict) and one `named` entry (`finding` the gap, `restates` the reason).
+
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
 `absent` there, so a recheck runs `worktree`, which reattaches it.
@@ -175,8 +184,12 @@ naming the refusal. A plan-refused stop re-enters this step.
 (`- [ ] [code|evidence|human|note] ... — measured: ...`); `undeclared` when an `[evidence]` criterion's
 `command:` (`issue_body.command_clause`) is an id the contract at `--repo-root` does not declare, whose `detail`
 names each criterion and id and says to fix the id, name a declared command, or write the check in prose for a person
-(a prose command is `clear`: the hold asks for it later, issue 2183); a refused contract is `refused` or `error`;
-otherwise `clear`.
+(a prose command is `clear`: the hold asks for it later, issue 2183); `no-criteria` when the body holds no checkbox
+criterion as `holding.criteria` reads it (the reader close-out's `hold-facts` grades by: the first `Acceptance criteria`
+section, outside fences), checked after `plain`, whose `detail` says the issue has no acceptance criteria, names the first `Acceptance criteria` heading's line
+(`issue_body.first_acceptance_heading`) when there is one, so the owner fixes that section, and names the
+checkbox form and whose `named` (finding `no acceptance criteria`) the stop line names (issue 2305);
+a refused contract is `refused` or `error`; otherwise `clear`.
 
 `outline-built --holder <h> --issue <n>` prints the build result of all slices, `{verdict: "built", status: "done",
 start_head, commit, acceptance, sensitive, ineligible: false, notes, tests}`: the first slice's start, the head of the
@@ -206,6 +219,16 @@ read by `look_marker`, and the repository's `.github/lane-paths.json`. That file
 `{"version": 1, "sets": {<name>: [<entry>, ...]}}`: each name matches `[a-z0-9][a-z0-9-]*`,
 each set is a non-empty list of path entries (a directory ends in `/`; no leading `/`, no `.`
 or `..` segment). A missing or malformed file declares no lane paths, so every issue is standard.
+
+`branch-head --worktree-path <p> --branch <b>` prints `{verdict: "read", began_from}`, the full sha of the local
+branch (`rereview_brief.branch_head`), read before a fix starts. A worktree that is not a repository, or a branch it
+does not hold, is `error` `git_failed`.
+
+`rereview-brief --worktree-path <p> --branch <b> --began-from <h> --start-head <s> --commit <c> --notes <text>` (all
+six required) prints the verdict of `rereview_brief.judge` on a fix's reported start head, commit and notes against the
+head it began from: `filled`, `empty` or `unfillable`, whose result shapes and causes are that module's contract. A
+worktree that is not a repository, a branch it does not hold, or a `--began-from` that names no commit is `error`
+`git_failed`. It only reads git.
 """
 
 from __future__ import annotations
@@ -223,8 +246,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (engine_graders, engine_ledger, issue_branch, issue_reads, lane_rule, look_marker, outline_lanes,
-                                  outline_record, planner_reads, router, stacked_branch, stdin_args)
+from agent_tools.delivery import (engine_graders, engine_ledger, holding, issue_branch,issue_reads, lane_rule, look_marker, outline_lanes,
+                                  outline_record, planner_reads, rereview_brief, router, stacked_branch, stdin_args)
+from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
 
@@ -453,6 +477,38 @@ def stack_landed(args: argparse.Namespace) -> dict:
     return {**out, **_merge_in(path, target, f"Merge {target} into {{here}}", f"{target}, which holds #{stack.blocker}")}
 
 
+def integration_sync(args: argparse.Namespace) -> dict:
+    """Take `origin/<integration>` into the worktree's branch when it is behind (see `integration-sync`)."""
+    stack = run_stack(args.holder)
+    if stack is not None:
+        return {"verdict": "stacked", "blocker": stack.blocker,
+                "detail": f"the run is stacked on #{stack.blocker}: its blocker sync takes the integration branch in"}
+    path = args.worktree_path
+    integration = _resolve(path)["bindings"]["vcs"]["integration_branch"]
+    if _git(path, "branch", "--show-current").stdout.strip() != args.branch:
+        raise Failure("git_failed", f"{path} is not checked out on the branch {args.branch}")
+    target = f"origin/{integration}"
+    try:  # an explicit refspec: a restricted `remote.origin.fetch` leaves the tracking ref stale
+        proof.fetch_integration(Path(path), integration)
+    except proof.ProofError as error:
+        raise Failure("git_failed", str(error)) from None
+    behind = int(_git(path, "rev-list", "--count", f"HEAD..{target}").stdout.strip())
+    if behind == 0:
+        return {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
+    gap = f"the branch is {behind} {'commit' if behind == 1 else 'commits'} behind {target}"
+    files: list[str] = []
+    try:
+        head = proof.sync_branch(Path(path), args.branch, integration)
+    except proof.SyncConflict as conflict:
+        files, reason = conflict.files, f"merging {target} conflicts in {', '.join(conflict.files)}"
+    except proof.ProofError as error:
+        reason = str(error)
+    else:
+        return {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
+    return {"verdict": "behind", "behind": behind, "files": files, "detail": f"{gap}; {reason}",
+            "named": [{"finding": gap, "restates": reason}]}
+
+
 def own_base(holder: str | None, repo_root: str, integration: str) -> str:
     """The revision the run's own work is measured from: `origin/<integration>`, or for a stacked run its blocker's
     current tip (`stacked_branch.own_base`), so no review shows the blocker's change."""
@@ -554,6 +610,19 @@ def _entry(entry: object) -> bool:
 
 
 CRITERIA_FORM = "- [ ] [code|evidence|human|note] ... \u2014 measured: ..."
+def _no_criteria(first: int | None) -> tuple[str, dict]:
+    """The `detail` and `named` of the `no-criteria` answer: `first` is the line of the first `Acceptance criteria`
+    heading outside a fence, the only section close-out reads, or None when the body has none."""
+    if first is None:
+        place, restates = ("no checkbox line stands under an `Acceptance criteria` heading outside a fence",
+                           "no checkbox line under an Acceptance criteria heading outside a fence")
+    else:
+        place = (f"no checkbox line stands under the first `Acceptance criteria` heading (line {first}), outside a "
+                 "fence, and the close-out reads only that first section")
+        restates = (f"no checkbox line under the first Acceptance criteria heading (line {first}) outside a fence")
+    detail = (f"the issue has no acceptance criteria: {place}, so nothing could grade the change at close-out. Add each "
+              f"as a checkbox line of the form `{CRITERIA_FORM}`")
+    return detail, {"finding": "no acceptance criteria", "restates": f"the close-out criteria check, which finds {restates}"}
 
 
 def criteria_form(args: argparse.Namespace) -> dict:
@@ -562,17 +631,21 @@ def criteria_form(args: argparse.Namespace) -> dict:
     except forge_api.ForgeError as error:
         raise _forge_failure(error) from None
     plain = issue_body.plain_ids(body)
-    if not plain or issue_body.acceptance_criteria(body) or lane_rule.criteria(body):
-        undeclared = _undeclared_commands(args.repo_root, body)
-        if undeclared:
-            named = "; ".join(f"{ac} names `{command}`" for ac, command in undeclared)
-            return {"verdict": "undeclared",
-                    "detail": f"the contract declares no command for an evidence criterion: {named}. Fix the id, name a "
-                              "command the contract declares, or write the check in prose for a person to perform"}
-        return {"verdict": "clear", "detail": "the acceptance criteria are in the checkbox form or absent"}
-    return {"verdict": "plain",
-            "detail": f"the acceptance criteria {', '.join(plain)} are plain lines, which the outline route does not read; "
-                      f"write each as a checkbox line of the form `{CRITERIA_FORM}`"}
+    criteria = holding.criteria(body)
+    if plain and not criteria and not lane_rule.criteria(body):
+        return {"verdict": "plain",
+                "detail": f"the acceptance criteria {', '.join(plain)} are plain lines, which the outline route does not read; "
+                          f"write each as a checkbox line of the form `{CRITERIA_FORM}`"}
+    if not criteria:
+        detail, named = _no_criteria(issue_body.first_acceptance_heading(body))
+        return {"verdict": "no-criteria", "detail": detail, "named": [named]}
+    undeclared = _undeclared_commands(args.repo_root, body)
+    if undeclared:
+        named = "; ".join(f"{ac} names `{command}`" for ac, command in undeclared)
+        return {"verdict": "undeclared",
+                "detail": f"the contract declares no command for an evidence criterion: {named}. Fix the id, name a "
+                          "command the contract declares, or write the check in prose for a person to perform"}
+    return {"verdict": "clear", "detail": "the acceptance criteria are in the checkbox form"}
 
 
 def _undeclared_commands(repo_root: str, body: str) -> list[tuple[str, str]]:
@@ -596,6 +669,21 @@ def lane(args: argparse.Namespace) -> dict:
     chosen = lane_rule.choose(body, marked=look_marker.read_look(body).marked,
                               lane_paths=lane_paths(args.repo_root))
     return {"verdict": chosen.lane, "reason": chosen.reason}
+
+
+def rereview_brief_check(args: argparse.Namespace) -> dict:
+    try:
+        return rereview_brief.judge(args.worktree_path, args.branch, args.began_from, args.start_head, args.commit,
+                                    args.notes)
+    except rereview_brief.Unreadable as error:
+        raise Failure("git_failed", str(error)) from None
+
+
+def branch_head(args: argparse.Namespace) -> dict:
+    try:
+        return rereview_brief.branch_head(args.worktree_path, args.branch)
+    except rereview_brief.Unreadable as error:
+        raise Failure("git_failed", str(error)) from None
 
 
 def _post(repo: str, issue: int, body: str) -> dict:
@@ -1342,11 +1430,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--branch", required=True)
     sub.add_argument("--worktree-path", required=True)
     sub.add_argument("--holder")
-    for name in ("stack-sync", "stack-landed"):
+    for name in ("stack-sync", "stack-landed", "integration-sync"):
         sub = commands.add_parser(name)
         sub.add_argument("--holder", required=True)
         sub.add_argument("--issue", required=True, type=number)
         sub.add_argument("--worktree-path", required=True)
+        if name == "integration-sync":
+            sub.add_argument("--branch", required=True)
     for name in ("worktree", "worktree-check"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo-root", required=True)
@@ -1392,16 +1482,24 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
     sub.add_argument("--issue", required=True, type=number)
+    sub = commands.add_parser("rereview-brief")
+    for option in ("--worktree-path", "--branch", "--began-from", "--start-head", "--commit", "--notes"):
+        sub.add_argument(option, required=True)
+    sub = commands.add_parser("branch-head")
+    for option in ("--worktree-path", "--branch"):
+        sub.add_argument(option, required=True)
     return parser
 
 
-COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-sync": stack_sync, "stack-landed": stack_landed, "worktree": worktree,
+COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-sync": stack_sync, "stack-landed": stack_landed, "integration-sync": integration_sync,
+            "worktree": worktree,
             "worktree-check": worktree_check, "note": note, "plan-read": plan_read,
             "plan-note": plan_note, "read": read, "lane": lane, "criteria-form": criteria_form, "outline-read": outline_read,
             "outline-note": outline_note, "outline-note-check": outline_note_check,
             "outline-preflight": outline_preflight, "open-findings": open_findings,
             "outline-lanes": outline_lane_worktrees, "outline-lane": outline_lane, "outline-slice": outline_slice,
-            "outline-merge": outline_merge, "outline-built": outline_built}
+            "outline-merge": outline_merge, "outline-built": outline_built, "rereview-brief": rereview_brief_check,
+            "branch-head": branch_head}
 
 
 def main(argv: list[str] | None = None) -> int:

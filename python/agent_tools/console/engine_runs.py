@@ -28,7 +28,7 @@ needs a reading of the process table that a console poll does not take. The rule
 - P6. The newest root run of each (project, issue) is shown once it entered a step; a done run or one stopped
   with need `nothing` leaves the page a day after its last event.
 - P7. A fan-out reads `building task n of m` from the newest `call` event since the last step entered.
-- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; a need but `nothing` counts in the heading.
+- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; it shows on its project's run line only and is not counted in the heading (#2303, ADR-console-111).
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
   issues are its engine sessions. A run of the project whose `starter` (the session id in `run.json`) is the sprint's
@@ -54,12 +54,21 @@ needs a reading of the process table that a console poll does not take. The rule
   last child by name, its highest visit), null while none is stored; a result that cannot be read is reported as
   unreadable and skipped. The entry carries both, and the page shows `tests not measured: <reason>` for a false one.
 
+- P14. A poll carries, on `EnginePoll.events`, each shown run's family events by run id (issue 1795): the shown root run's events and
+  those of the child runs descending from it, merged in `at` order (a tie keeps the root first, then the children by name), from the
+  tails already kept; a run no longer shown has none, and a child that cannot be read adds none. `EnginePoll.roots` carries the shown root's own
+  events apart: a child's `run_done` ends the child, never the run. They are the time of the sprint lanes.
+
+- P15. A poll carries, on `EnginePoll.earlier`, the issue's older root runs (every root run of a project and issue but its newest) as
+  `RunState`s, ordered by project, issue and run id (#1796); their family events and own events are on `events` and `roots` by run id.
+  They are the time of the host's earlier weeks; no line, entry, count or ended-run log reads them.
+
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
 
 import json
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, NamedTuple
 
@@ -207,7 +216,8 @@ def project_lines(states: Iterable[RunState], now_ms: int | None,
 @dataclass(frozen=True)
 class SprintEngine:
     """What the engine runs of a sprint's issues say about the sprint: moving, open waits, sessions, issues shown,
-    and `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting."""
+    `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting, and `moving_issues`, the
+    issues whose shown run reads `moving`."""
 
     moving: bool = False
     waits: frozenset[str] = frozenset()
@@ -216,6 +226,7 @@ class SprintEngine:
     limit_until: str | None = None
     stages: tuple[tuple[int, str, str], ...] = ()
     stopped: bool = False
+    moving_issues: tuple[int, ...] = ()
 
     @property
     def moves(self) -> bool:
@@ -266,6 +277,7 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
                   now_ms: int | None, is_manager: Callable[[str], bool] | None = None) -> SprintEngine:
     """The reading of the runs of `project` whose issue is in `issues` or that `is_manager` admits the starter of; see P9."""
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
+    building: set[int] = set()
     for state in states:
         if state.project != project or (state.issue not in issues and not _started(state, is_manager)):
             continue
@@ -277,6 +289,8 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
         if kind in ("moving", "waiting"):
             stages.append((state.issue, state.stage, stage_text(state)))
         moving = moving or kind == "moving"
+        if kind == "moving":
+            building.add(state.issue)
         stopped = stopped or (kind == "stopped" and state.stop["need"] != "nothing")  # type: ignore[index]
         if kind == "waiting":
             waits.add(state.wait["wait"])  # type: ignore[index]
@@ -284,7 +298,7 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
                 limits.append(state.wait["until"])  # type: ignore[index]
     return SprintEngine(moving, frozenset(waits), frozenset(sessions), frozenset(shown),
                         min(limits, key=lambda until: parse_rfc3339_utc(until), default=None),
-                        tuple(sorted(stages)), stopped)
+                        tuple(sorted(stages)), stopped, tuple(sorted(building)))
 
 
 @dataclass(frozen=True)
@@ -293,6 +307,9 @@ class EnginePoll:
 
     states: tuple[RunState, ...]
     unreadable: tuple[tuple[str, str], ...]
+    events: Mapping[str, tuple[dict, ...]] = field(default_factory=dict)  # by shown run id: its family's events in `at` order (P14)
+    roots: Mapping[str, tuple[dict, ...]] = field(default_factory=dict)  # by shown run id: the root run's own events (P14)
+    earlier: tuple[RunState, ...] = ()  # the issue's older root runs; their events are in `events` and `roots` (P15)
 
 
 @dataclass(frozen=True)
@@ -364,12 +381,16 @@ class EngineRuns:
                 newest[key] = (order, name)
         chosen = {name for _, name in newest.values()}
         descendants = {name: root for name in parents if (root := _root_of(name, parents)) in issue_of}
+        older = set(issue_of) - chosen
         for cache in (self._tails, self._states):
-            for name in [name for name in cache if name not in chosen and name not in descendants]:
+            for name in [name for name in cache if name not in chosen and name not in descendants and name not in older]:
                 del cache[name]
         for name in sorted(chosen):
             self._fold(name, unreadable)
+        for name in sorted(older):
+            self._fold(name, [])  # an older run that cannot be read is skipped, never reported
         child_sessions: dict[str, list[str]] = {}
+        family: dict[str, list[tuple[dict, ...]]] = {}
         delivered: dict[str, list[DeliveryRerun]] = {}
         proofs: dict[str, tuple[bool, str]] = {}
         for name in sorted(chosen):
@@ -378,6 +399,8 @@ class EngineRuns:
                 proofs[name] = found
         for name, root in sorted(descendants.items()):
             events = self._child_events(name, unreadable)
+            if root in chosen or root in older:
+                family.setdefault(root, []).append(events)
             if root in chosen:
                 child_sessions.setdefault(root, []).extend(
                     event["session"] for event in events
@@ -401,7 +424,13 @@ class EngineRuns:
                         session for session in child_sessions.get(name, ()) if session not in known)))
         states = sorted((self._states[name] for name in chosen if name in self._states),
                         key=lambda state: (state.project, state.issue))
-        return EnginePoll(tuple(states), tuple(sorted(unreadable)))
+        earlier = sorted((self._states[name] for name in older if name in self._states),
+                         key=lambda state: (state.project, state.issue, state.run))
+        shown = {state.run: tuple(sorted((event for part in (self._tails[state.run].events, *family.get(state.run, ()))
+                                          for event in part), key=lambda event: parse_rfc3339_utc(event["at"])))
+                 for state in (*states, *earlier) if state.run in self._tails}
+        roots = {state.run: tuple(self._tails[state.run].events) for state in (*states, *earlier) if state.run in self._tails}
+        return EnginePoll(tuple(states), tuple(sorted(unreadable)), shown, roots, tuple(earlier))
 
     def _names(self) -> list[str]:
         try:

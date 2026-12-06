@@ -28,13 +28,18 @@ Fields. The top level holds `v` (the integer 1), `merge` (the merge commit, a 40
 lowercase hex sha) and `checks` (a non-empty list). A check holds `ac` (an acceptance criterion id
 such as `AC1`), `kind` (`evidence` or `human`), `host` (a hostname, `any`, or a non-empty list of
 distinct hostnames), `when`, `run`, and the optional `expect`, `effects`, `mode`, `on_fail`,
-`expires_after_days`, `on_expire` and `reason`. Every object is closed: a member outside the
+`expires_after_days`, `on_expire`, `reason` and `over`. Every object is closed: a member outside the
 grammar is refused `unknown_field`, a missing required one `missing_field`, a malformed value
 `invalid_value`. The optional fields default as follows, and the defaults are documented, not
 enforced by the lint (the runner applies them): `effects: none` (the others are `live` and
 `paid`), `mode: assert` (`observe` reports a metric instead of gating), `on_fail: label` (or
-`ask`), `expires_after_days: 21` counted from when the check became due (an integer of at least
-1), `on_expire: close` (closed as not verified; or `ask`).
+`ask`; it chooses only whether the `verification-failed` label is added), `expires_after_days: 21` counted from
+when the check became due (an integer of at least 1), `on_expire: close` (or `ask`; an expiry no longer closes the
+issue as not verified: either value raises the failure card). `over` (`{runs, workflow, branch?}`, with a
+`command` or `script` run only) declares a check over the next `runs` runs of `workflow`: the runner counts them
+and hands them to the check's run, which judges them (`verify_run`); a `command` must be one of the project's
+verification commands, which the lint cannot see, so the runner holds any other at `command_not_verification`
+and never asks it of the owner.
 
 `when`. A non-empty object of these members: `deployed_includes` and `released_includes` (a sha),
 `ci_run_includes` (`{workflow, branch, sha}`, all three required), `not_before` (an ISO 8601 time
@@ -172,8 +177,10 @@ TOP_FIELDS = ("v", "merge", "checks")
 TOP_REQUIRED = ("v", "merge", "checks")
 CHECK_FIELDS = (
     "ac", "kind", "host", "when", "run", "expect", "effects", "mode",
-    "on_fail", "expires_after_days", "on_expire", "reason",
+    "on_fail", "expires_after_days", "on_expire", "reason", "over",
 )
+OVER_FIELDS = ("runs", "workflow", "branch")
+OVER_REQUIRED = ("runs", "workflow")
 CHECK_REQUIRED = ("ac", "kind", "host", "when", "run")
 WHEN_FIELDS = ("deployed_includes", "released_includes", "ci_run_includes", "not_before", "days_after")
 CI_FIELDS = ("workflow", "branch", "sha")
@@ -527,6 +534,22 @@ def check_reason(check: dict, path: str, errors: list) -> None:
         errors.append(finding(reason_path, "reason_not_allowed", "an evidence check takes no reason"))
 
 
+def check_over(check: dict, path: str, errors: list) -> None:
+    where = join(path, "over")
+    over = check["over"]
+    if not closed_object(over, where, OVER_FIELDS, OVER_REQUIRED, errors):
+        return
+    if "runs" in over and not (is_int(over["runs"]) and over["runs"] >= 1):
+        invalid(errors, join(where, "runs"), "must be an integer of at least 1")
+    for member in ("workflow", "branch"):
+        if member in over and not is_text(over[member]):
+            invalid(errors, join(where, member), "must be a non-empty string")
+    run = check.get("run")
+    if isinstance(run, dict) and not any(form in run for form in ("command", "script")) \
+            and any(form in run for form in ("probe", "ask", "act")):
+        invalid(errors, where, "a count over the next runs needs a command or script run")
+
+
 def check_one(check: object, path: str, merge: object, errors: list, refs: References) -> None:
     if not closed_object(check, path, CHECK_FIELDS, CHECK_REQUIRED, errors):
         return
@@ -542,6 +565,8 @@ def check_one(check: object, path: str, merge: object, errors: list, refs: Refer
         check_run(check["run"], join(path, "run"), check.get("kind"), merge, errors, refs)
     if "expect" in check:
         check_expect(check["expect"], join(path, "expect"), errors)
+    if "over" in check:
+        check_over(check, path, errors)
     for name, choices in (("effects", EFFECTS), ("mode", MODES), ("on_fail", ON_FAIL), ("on_expire", ON_EXPIRE)):
         if name in check:
             check_choice(check[name], join(path, name), choices, errors)
