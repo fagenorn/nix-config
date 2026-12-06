@@ -529,7 +529,8 @@ def read_titles(slug: str, numbers: Iterable[int], *,
                 call: Callable[[list[str]], Any] | None = None,
                 cancelled: Callable[[], bool] = lambda: False) -> dict[int, str]:
     """The titles of the smallest `MAX_TITLES_PER_CALL` askable numbers, in one call (asked again in halves
-    when a number does not resolve, see `_read_halving`); a number that fails alone stays untitled; raises `ForgeError`."""
+    when a number does not resolve, see `_read_halving`); a number that fails alone stays untitled; raises
+    `ForgeError`."""
     return _read_halving(askable(numbers)[:MAX_TITLES_PER_CALL], lambda batch: titles_argv(slug, batch),
                          titles_from_answer, call, cancelled)
 
