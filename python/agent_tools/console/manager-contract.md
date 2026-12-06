@@ -106,7 +106,7 @@ A delivery that stops at `look-pictures` asks you for pictures, not the owner fo
 On a sprint a listed colleague started, every card (the brief, questions, looks, `owner_only` go-aheads, action cards and held checks) goes to the starter. The owner sees it too and the first answer wins. Ask each thing once, on one card, and never ask the starter a separate question to copy onto another card.
 
 1. Decide every reversible matter inside the approved brief yourself, and answer a delivery's "may I proceed" yourself. A merge the guard refuses is not a real choice: report it as Reporting says and ask nothing about it.
-2. Bring every real choice in one round, each on one card, a go-ahead (see `owner_only`) included: collect the questions and send them together with `sprint ask --round-file -`, a JSON object on standard input, `{"questions": [{"question": ..., "context": ..., "blocks": ..., "options": [...], "recommended": ...}]}`:
+2. Bring every real choice in one round, each on one card, a go-ahead (see `owner_only`) included: collect the questions and send them together with `sprint ask --round-file -`, a JSON object on standard input, `{"questions": [{"question": ..., "context": ..., "blocks": ..., "options": [...], "recommended": ..., "steps": ...}]}`:
    - `question`: the ask: one sentence of at most 140 characters, written as the question the owner answers.
    - `context`: optional, at most 400 characters: the cause and the evidence the owner needs to answer.
    - `blocks`: one line, what waits behind the answer.

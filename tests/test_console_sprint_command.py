@@ -1663,6 +1663,7 @@ class ManagerContractTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, item)
         self.assertNotIn("on every card that asks the owner to do more than pick an option", item)
+        self.assertIn('"recommended": ..., "steps": ...}]}', questions)  # the round template shows steps
 
     def test_the_contract_says_what_follows_an_approval(self):
         text = CONTRACT.read_text(encoding="utf-8")

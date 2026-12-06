@@ -190,7 +190,7 @@ class EngineNeedsTest(unittest.TestCase):
                    engine_needs.Entry(13, "Supply the logo", False, late=True),
                    engine_needs.Entry(12, "credential: " + "word " * 200, True)]
         checked = sprints.checked_round(engine_needs.start_round(entries).round)
-        for entry, question in zip(entries, checked["questions"]):
+        for entry, question in zip(entries, checked["questions"], strict=True):
             with self.subTest(entry.text[:20]):
                 self.assertTrue(question["steps"].strip())
                 self.assertLessEqual(len(question["steps"]), sprints.MAX_STEPS_CHARS)

@@ -197,6 +197,23 @@ class QuestionRouteTest(QuestionRoutes):
                 self.assertIn(number.encode(), body)
         self.assertEqual(self.rows("questions.asked"), [])
 
+    def test_a_twin_may_gain_steps_but_not_become_an_exact_copy_of_the_other_twin(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        secret = self.secret(sid)
+        twins = [{**Q0, "context": "The resume job reads it first"},
+                 {**Q0, "context": "The report job reads it later"}]
+        status, _, body = self.ask(svc, sid, secret, {"questions": twins})
+        self.assertEqual(status, 200, body)
+        first = json.loads(body)["round"]
+        copy = {**twins[1], "replaces": {"round": first, "index": 0}}
+        got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, secret, {"questions": [copy]}))
+        self.assertEqual((got[0], got[2]), (
+            409, sprints.REPEATS_OPEN.format(n=1, round=first, index=1).encode() + b"\n"))
+        steps = {**twins[0], "steps": "1. Pick one", "replaces": {"round": first, "index": 0}}
+        status, _, body = self.ask(svc, sid, secret, {"questions": [steps]})
+        self.assertEqual(status, 200, body)
+
     def test_a_round_with_a_context_logs_it_and_the_view_question_keeps_it(self):
         svc = self.open()
         sid = self.approved(svc)
