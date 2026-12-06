@@ -112,12 +112,12 @@ class EngineDeliveryContractTest(unittest.TestCase):
         self.assertNotIn("in place of pictures", step)
         self.assertNotIn("take none yourself", step)
         reason = "the before run exited 3: browser missing"
-        look = {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this head"}
+        look = {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this version"}
         pair = [{"picture": "1" * 64, "line": "before", "pair": "before"},
                 {"picture": "2" * 64, "line": "after", "pair": "after"}]
         card = {"question": "Does the settings page look right?", "context": f"The project's screenshot command failed: {reason}",
-                "blocks": "the settings slice", "options": ["Approve this head", "Ask for changes"],
-                "recommended": "Approve this head", "look": look}
+                "blocks": "the settings slice", "options": ["Approve this version", "Ask for changes"],
+                "recommended": "Approve this version", "look": look}
         kept = sprints.checked_round({"questions": [{**card, "pictures": pair}]})["questions"][0]
         self.assertEqual((kept["context"], kept["look"]["head"]), (card["context"], "a" * 40))
         with self.assertRaises(sprints.Refused) as caught:

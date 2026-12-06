@@ -35,7 +35,7 @@ Two repo-specific helpers in `lib/helpers.nix` drive almost everything — under
 | L1 | ProjectContract | System |
 | L0 | System (the forge transport: the `gh` calls) | none |
 
-Each shared format has one owner module and, while its area is half moved, exactly one writer. Python writes every format today except the command ids, the owner-actions cache and the profile `.claude.json` that `claude-account add` creates. The slice that flips the row of a format's writing command changes its Writer cell to .NET in the same change.
+Each shared format has one owner module and, while its area is half moved, exactly one writer. Python writes every format today except the command ids, the profile `.claude.json` that `claude-account add` creates, and the rows below whose Writer is .NET (the owner-actions cache, written by the .NET `owner-actions`; and the `claim` markers and the `end` markers that end a claim or a Claims owner action, the Claims owner-action markers, and the land refs, all written by the .NET `forge-claim`). An owner's tick edit of a decision prompt (Console's `answer.py`) edits a marker that .NET posted and ends; it is not a second writer of the row. The slice that flips the row of a format's writing command changes its Writer cell to .NET in the same change.
 
 | Format | Owner project · module | Writer |
 |---|---|---|
@@ -49,7 +49,12 @@ Each shared format has one owner module and, while its area is half moved, exact
 | Claude profile `.claude.json`, created by `claude-account add` | Console · `ClaudeProfiles` | `claude-account` shell (`jq` copies an existing `~/.claude.json`) |
 | Claude trust files, updated after creation | Console · `FolderTrust` | Python |
 | `needs-verification` label | Verification · `HeldIssues` | Python |
-| `<!-- agent:... -->` markers | Claims · `ForgeMarkers` | Python |
+| `claim` markers, and the `end` markers that end a claim or a Claims owner action | Claims · `ForgeMarkers` | .NET |
+| Verification and Console `end` markers | Claims · `ForgeMarkers` | Python |
+| The remaining `agent:` marker kinds other than `owner-action` | Claims · `ForgeMarkers` | Python |
+| Claims `owner-action` markers (`decision`, `conflict`, `needs-label`) | Claims · `OwnerAction` | .NET |
+| Verification `owner-action` markers (`verify-*`) | Claims · `ForgeMarkers` | Python |
+| Land refs `refs/agent-locks/land*/` | Claims · `ForgeLand` | .NET |
 | Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json` | Claims · `OwnerActionsCache` | .NET |
 | Issue-body acceptance criteria | Claims · `IssueBody` | Python |
 | Fleet registry `registry.json`, `.agents/state` root | ProjectContract · `AgentPlatform` | Python |

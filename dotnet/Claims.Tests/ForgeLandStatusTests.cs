@@ -6,7 +6,7 @@ namespace AgentTools.Claims.Tests;
 
 /// <summary>forge-claim <c>land status</c>: free, held_by or stale, with the holder derived from the pull request's claim, and
 /// never a write. Ports ReleaseStatusTest.test_status_verdicts_and_no_writes, StaleDecisionTest.test_status_is_held_by_not_stale
-/// and the status and lander-view tests of SyncHolderTest of tests/test_forge_land_lock.py.</summary>
+/// and the status and lander-view tests of SyncHolderTest of the removed Python test_forge_land_lock.</summary>
 public sealed class ForgeLandStatusTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;

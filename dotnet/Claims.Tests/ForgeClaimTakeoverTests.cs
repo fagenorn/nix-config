@@ -10,7 +10,7 @@ namespace AgentTools.Claims.Tests;
 /// <see cref="IClaimHost"/> that reads what each test needs; ClaimHostTests drives the production host through a takeover.
 /// <see cref="AClaimOfTheCallersHolderRecordingAnotherGoneSessionIsTakenOverInPlace"/> is also the port of
 /// <c>test_a_new_session_of_the_same_holder_takes_over_a_gone_session</c> of <c>TakeoverRecoveryTest</c> in
-/// tests/test_forge_claims_takeover.py, with its second call the "after the handoff" row of
+/// the removed Python test_forge_claims_takeover, with its second call the "after the handoff" row of
 /// <c>test_the_same_session_of_the_same_holder_stays_already_held</c>; ForgeClaimTakeoverRecoveryTests ports the rest of that class.</summary>
 public sealed class ForgeClaimTakeoverTests
 {

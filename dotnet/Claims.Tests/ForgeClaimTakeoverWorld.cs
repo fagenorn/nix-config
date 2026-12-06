@@ -6,7 +6,7 @@ using Verdict = AgentTools.Claims.SessionReading;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>The takeover world of the forge-claim tests, as <c>TakeoverWorld</c> of tests/test_forge_claims_takeover.py: the whole
+/// <summary>The takeover world of the forge-claim tests, as <c>TakeoverWorld</c> of the removed Python test_forge_claims_takeover: the whole
 /// <see cref="ForgeClaimCommand"/> over <see cref="ForgeClaimWorld"/> and the production <see cref="ClaimHost"/>, whose identity
 /// comes from an environment map, whose worktree report comes from a git script answering <c>origin</c>, <c>worktree list</c> and
 /// <c>status</c>, and whose liveness is a <see cref="ScriptedLiveness"/>. Every test therefore reads the JSON line the user sees.

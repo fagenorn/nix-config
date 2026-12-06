@@ -9,7 +9,7 @@ namespace AgentTools.Claims.Tests;
 
 /// <summary>forge-claim <c>land acquire</c>, one shot: the free lock created, the held one reported, the moved or closed one
 /// swapped by compare-and-swap, and the swap's read-back. Ports AcquireTest, StaleDecisionTest.test_one_shot_acquire_never_takes_an_open_lock,
-/// the acquire tests of CasTransportTest, ConcurrencyTest and ClockTest of tests/test_forge_land_lock.py. A wrong host clock
+/// the acquire tests of CasTransportTest, ConcurrencyTest and ClockTest of the removed Python test_forge_land_lock. A wrong host clock
 /// cannot be set here: the lock reads none, which <see cref="VerdictsReadNoClock"/> pins instead.</summary>
 public sealed class ForgeLandAcquireTests
 {

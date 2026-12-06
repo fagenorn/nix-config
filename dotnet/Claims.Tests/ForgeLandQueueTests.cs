@@ -8,7 +8,7 @@ namespace AgentTools.Claims.Tests;
 
 /// <summary>forge-claim <c>land acquire --wait</c> with the waiters' queue (D12, issues 1018 and 1204): the attempt asks the queue
 /// before it writes, the first in line reads the lock between two polls, and the registration is kept or left by how the wait ends.
-/// Ports the wait-loop cases of QueueTest of tests/test_forge_land_lock.py, on a <see cref="FakeLandClock"/> and a forge clock that
+/// Ports the wait-loop cases of QueueTest of the removed Python test_forge_land_lock, on a <see cref="FakeLandClock"/> and a forge clock that
 /// follows it. The caller is pull request 11 at A; pull request 12 holds the lock at B; the other waiters are 13 at D and 14 at C.</summary>
 public sealed class ForgeLandQueueTests
 {

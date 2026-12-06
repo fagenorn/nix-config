@@ -3,7 +3,7 @@ using Xunit;
 
 namespace AgentTools.Console.Tests;
 
-/// <summary><c>RunnerProcessTest</c> of tests/test_claim_takeover_old_shape.py, against the real <see cref="SessionRegistry"/> over a
+/// <summary><c>RunnerProcessTest</c> of the removed Python test_claim_takeover_old_shape, against the real <see cref="SessionRegistry"/> over a
 /// temporary home, <c>/proc</c> and machine-id tree: a batch's runner is the nearest ancestor of this process that a record shows running.
 /// Its ports: <c>test_ancestors_follow_the_parent_chain_up_to_init</c> (AncestorsFollowTheParentChainUpToInit),
 /// <c>test_ancestors_without_procfs_ask_ps</c> (AncestorsWithoutProcfsAskPs) and, for the "none registered" subtest of

@@ -1,5 +1,5 @@
-"""The shared base of the moved-main landing modules (`tests/test_engine_land_moved_main.py`,
-`tests/test_engine_land_forced_wait.py` and `tests/test_engine_land_forced_wait_report.py`): the `MovedMain` case, with the
+"""The shared base of the moved-main landing modules (`tests/test_engine_land_moved_main_on_dotnet.py`,
+`tests/test_engine_land_forced_wait_on_dotnet.py` and `tests/test_engine_land_forced_wait_report_on_dotnet.py`): the `MovedMain` case, with the
 stubbed runs whose `main` moves once under the pull request, and the fixture files they move it with."""
 
 from __future__ import annotations

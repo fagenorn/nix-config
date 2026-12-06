@@ -6,7 +6,7 @@ planned issue through the outline fix and the design revise and rereview, each r
 `GRADERS` itself, and a continue is the `continued` event the stop's own `reenter` names. The answer a continued review
 round is given, with the findings the stop named, is rendered into the fix and re-review prompts by
 `tests/test_engine_direct_procedures.py`, and the answer's record on the continue is `tests/test_engine_rounds.py`'s.
-The cases of the entry's own routes, and its one whole delivery, are `tests/test_engine_default_entry.py`."""
+The cases of the entry's own routes, and its one whole delivery, are `tests/test_engine_default_entry_on_dotnet.py`."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import Replayed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_world import DEFAULT_BODY
-from tests.test_engine_default_entry import read_issue, synced
+from tests.test_engine_default_entry_on_dotnet import read_issue, synced
 from tests.test_engine_outline_route_steps import (FIRST_READ, INPUTS, PREFLIGHT, called, opened, planned, reviewed,
                                                    revised, rereviewed)
 
