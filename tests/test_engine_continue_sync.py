@@ -13,13 +13,16 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
-from agent_tools.delivery import engine_core, engine_rounds
+from agent_tools.delivery import engine_core, engine_ledger, engine_rounds
 from agent_tools.delivery.engine_core import RunCall, RunCommand, Stop
 from tests.engine_look_support import edges_of, ended, events_of, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.land_ledger_support import LedgerMaker
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.integration_sync_world import SyncWorld
 from tests.test_engine_verify_checks_continue import BODY, PLANNED, PREFLIGHT
@@ -32,7 +35,8 @@ NAMES = ("deliver", "default", "outline")
 STEPS = StepCoverage(PROCEDURES, NAMES, only=tuple(f"{name}.continue-sync" for name in NAMES))
 STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command": "issue-setup",
         "subcommand": "integration-sync", "holds": "run", "max_visits": 4,
-        "in": ["run.holder", "run.issue", "start.worktree_path"],
+        "mutates": True, "check": {"command": "issue-setup", "subcommand": "integration-sync"},
+        "in": ["run.holder", "run.issue", "start.branch", "start.worktree_path"],
         "on": {"stacked": "stack-sync-verify", "current": "verification", "merged": "verification", "behind": "out-of-date",
                "error": "out-of-date", "refused": "out-of-date", "exhausted": "out-of-date"}}
 VERIFY_STOPS = ("verify", "verify-unrelated", "verify-fix", "verify-fix-review")
@@ -79,7 +83,7 @@ def continue_at(procedure: dict, inputs: dict, events: list[dict]) -> tuple[engi
     return point, engine_core.replay(procedure, inputs, events).action
 
 
-class ContinueSyncTest(unittest.TestCase):
+class ContinueSyncTest(LedgerMaker, unittest.TestCase):
     def run(self, result=None):
         STEPS.select(self.id())  # the runner runs only the tests it selected: select on the coverage of this module
         return super().run(result)
@@ -101,7 +105,8 @@ class ContinueSyncTest(unittest.TestCase):
     def run_sync(self, world: SyncWorld, procedure: dict, action, holder: str) -> tuple[int, dict]:
         self.assertIsInstance(action, RunCommand)
         self.assertEqual((action.step, action.command, action.subcommand), ("continue-sync", "issue-setup", "integration-sync"))
-        values = {"run.holder": holder, "run.issue": "7", "start.worktree_path": str(world.worktree)}
+        values = {"run.holder": holder, "run.issue": "7", "start.branch": world.BRANCH,
+                  "start.worktree_path": str(world.worktree)}
         return world.run(step_argv(procedure, "continue-sync", values))
 
     def each(self, world: SyncWorld, holder: str):
@@ -143,10 +148,13 @@ class ContinueSyncTest(unittest.TestCase):
                     self.assertEqual(stops[stop], {"need": need, "reenter": "verification"}, stop)
                 by_id = {each["id"]: each for each in document["steps"]}
                 self.assertEqual(by_id["continue-sync"], STEP)
+                # the engine renews the claim, enforced, before a pending mutating step of a procedure with a keep-alive
+                self.assertTrue(by_id["continue-sync"]["mutates"] is True and "keep_alive" in document)
                 self.assertEqual(steps.index("continue-sync") + 1, steps.index("stack-sync-verify"))
                 self.assertEqual(by_id["verification"]["max_visits"], 4)
 
     def test_a_continue_whose_merge_conflicts_stops_out_of_date_naming_the_gap(self):
+        self.use_home(Path(self.enterContext(tempfile.TemporaryDirectory())))
         world = SyncWorld(self)
         before = world.commit("shared.txt", "own\n", "own change")
         world.advance_main("shared.txt", "main")
@@ -157,7 +165,12 @@ class ContinueSyncTest(unittest.TestCase):
             self.assertEqual((answer["verdict"], answer["behind"], answer["files"]), ("behind", 1, ["shared.txt"]))
             self.assertEqual(world.head(), before)
             self.assertEqual(replay.action, Stop("out-of-date", "owner-decision", "continue-sync"))
-            self.assertIn("the branch is 1 commit behind origin/main", engine_rounds.named_sentence(answer["named"]))
+            run = self.run_of("deliver")  # the stop's card is read from the ledger: the stored result and the stop transition
+            self.visit(run, "continue-sync", replay.transitions[-1].visit, answer["verdict"], answer)
+            named = engine_rounds.stop_names(run, engine_ledger.replay(run / "events.jsonl"), replay.transitions[-1])
+            self.assertEqual(named, answer["named"])
+            self.assertIn("the branch is 1 commit behind origin/main", engine_rounds.named_sentence(named))
+            self.assertIn("conflicts in shared.txt", engine_rounds.named_sentence(named))
             again = engine_core.reentry(procedure, inputs, events, None)
             self.assertEqual((again.step, again.visit, again.stale), ("continue-sync", 1, ()))
 

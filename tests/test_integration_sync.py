@@ -4,6 +4,7 @@ project with a local bare origin."""
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.integration_sync_world import SyncWorld
@@ -95,6 +96,60 @@ class IntegrationSyncTest(unittest.TestCase):
         code, answer = w.sync(w.unstacked)
 
         self.assertEqual((code, answer["verdict"]), (1, "error"), answer)
+
+
+    def test_a_mergeoptions_of_no_commit_still_commits_the_merge(self):
+        w = self.w
+        tip = w.advance_main("main.txt", "main")
+        w.git("config", f"branch.{w.BRANCH}.mergeOptions", "--no-commit")
+        before = w.head()
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"]), (0, "merged"), answer)
+        self.assertFalse(self.merge_head())
+        self.assertNotEqual(w.head(), before)
+        self.assertEqual(answer["head"], w.head())
+        self.assertEqual(w.worktree_git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode, 0)
+
+    def test_a_restricted_fetch_refspec_still_takes_the_remote_integration_tip_in(self):
+        w = self.w
+        w.git("config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+        tip = w.advance_main("main.txt", "main")
+        self.assertNotEqual(w.git("rev-parse", "origin/main"), tip)  # the tracking ref is stale before the command
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["behind"]), (0, "merged", 1), answer)
+        self.assertEqual(w.worktree_git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode, 0)
+
+    def test_a_worktree_on_another_branch_is_an_error_and_nothing_is_fetched_or_merged(self):
+        w = self.w
+        w.advance_main("main.txt", "main")
+        w.worktree_git("switch", "-c", "elsewhere")
+        before, tracking, issue = w.head(), w.git("rev-parse", "origin/main"), w.git("rev-parse", f"refs/heads/{w.BRANCH}")
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"]), (1, "error"), answer)
+        self.assertEqual((w.head(), w.git("rev-parse", "origin/main")), (before, tracking))
+        self.assertEqual(w.git("rev-parse", f"refs/heads/{w.BRANCH}"), issue)
+        self.assertFalse(self.merge_head())
+
+    def test_an_ignored_local_file_at_a_path_main_adds_is_never_overwritten(self):
+        w = self.w
+        before = w.head()
+        w.advance_main("secret.txt", "from main\n")
+        (Path(w.root) / ".git" / "info" / "exclude").write_text("secret.txt\n", encoding="utf-8")
+        (w.worktree / "secret.txt").write_text("only copy\n", encoding="utf-8")
+
+        code, answer = w.sync(w.unstacked)
+
+        self.assertEqual((code, answer["verdict"], answer["behind"]), (0, "behind", 1), answer)
+        self.assertIn("secret.txt", answer["named"][0]["restates"])
+        self.assertEqual((w.worktree / "secret.txt").read_text(encoding="utf-8"), "only copy\n")
+        self.assertEqual(w.head(), before)
+        self.assertFalse(self.merge_head())
 
 
 if __name__ == "__main__":

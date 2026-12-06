@@ -1492,9 +1492,10 @@ class ShippedProcedureTest(unittest.TestCase):
         self.assertEqual([s["id"] for s in setup["steps"] if s.get("mutates")], ["worktree"])
         self.assertEqual(step(setup, "worktree")["check"],
                          {"command": "issue-setup", "subcommand": "worktree-check"})
-        # only the two planner sessions: they renew the claim before a long session and write no tracked file
+        # the two planner sessions renew the claim before a long session and write no tracked file; `continue-sync` renews it
+        # before the merge commit it makes in the worktree (issue 2301), its own command being its check
         self.assertEqual([s["id"] for s in load(PROCEDURES, "deliver")["steps"] if s.get("mutates")],
-                         ["plan", "plan-revise"])
+                         ["plan", "plan-revise", "continue-sync"])
 
     def test_each_setup_outcome_reaches_the_programs_stop(self):
         setup = load(PROCEDURES, "setup")

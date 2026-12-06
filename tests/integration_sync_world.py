@@ -97,5 +97,5 @@ class SyncWorld:
 
     def sync(self, holder: str) -> tuple[int, dict]:
         """`issue-setup integration-sync` for `holder` over the worktree."""
-        return self.run(["integration-sync", "--holder", holder, "--issue", str(ISSUE),
+        return self.run(["integration-sync", "--holder", holder, "--issue", str(ISSUE), "--branch", BRANCH,
                          "--worktree-path", str(self.worktree)])
