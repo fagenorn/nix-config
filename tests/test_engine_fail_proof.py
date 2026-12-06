@@ -40,7 +40,7 @@ PROVED = {"verdict": "proved", "measured": True, "reason": "", "passing": [],
           "tests": [{"name": "checks/check_greet.py", "passes_with_change": True,
                      "fails_without_change": True, "seconds": 0.5}]}
 ERRORED = {"verdict": "error", "measured": False, "reason": "the run with the change wrote no readable results",
-           "tests": [], "passing": []}
+           "tests": [], "passing": [], "named": []}
 
 
 CHANGED_TEST = "checks/check_farewell.py"
@@ -156,8 +156,8 @@ class ProveRouteTests(DirectWalk):
 
         self.assertEqual(direct.action, Stop("task", "owner-decision", "implement"))
         self.assertEqual(build.action, Stop("task", "owner-decision", "lanes"))
-        for replay in (direct, build):
-            self.assertEqual(edges_of(replay)[-1], ("prove", "error"))
+        self.assertEqual(edges_of(direct)[-1], ("prove", "error"))
+        self.assertEqual(edges_of(build)[-2:], [("prove", "error"), ("prove-failed", "stop")])
 
     def test_the_step_proves_the_built_head_against_the_integration_branch_in_the_runs_directory(self):
         for name in ("direct", "outline-build"):

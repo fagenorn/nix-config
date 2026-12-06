@@ -57,7 +57,9 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   `prove-unresolved`, the stops of the fail proof, else stop. A continued run walks its steps again from the start, so
   this is what sends a proof that still passes to the `prove-answer` step, once the owner has been told, and not to the
   stop again. `names` lists, for `stop`, the restated findings of the proof (`prove.named`), so the stop `test-passes` names
-  each test that still passes.
+  each test that still passes. Also answer when it is `task` and `prove.verdict` is `error`: the `outline-build` step
+  `prove-failed` reads the verdict, so an erring proof of a run continued from `task` goes to `prove-fix` (issue 2318);
+  the `prove-gate` step reads no verdict.
 - `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and
   every slice carries a non-blank test and a non-blank assertion; else unproven.
 - `outline-tested`: an outline's slices (read by the suffix `.slices`) -> untested when a slice lacks a non-blank
@@ -515,7 +517,8 @@ PROVE_STOPS = ("test-passes", "prove-unresolved")
 
 
 def _prove_gate(results: Mapping[str, object]) -> str:
-    return "answer" if results.get("run.stopped") in PROVE_STOPS else "stop"
+    stopped = results.get("run.stopped")
+    return "answer" if stopped in PROVE_STOPS or (stopped == "task" and results.get("prove.verdict") == "error") else "stop"
 
 
 def _prove_names(results: Mapping[str, object]) -> tuple[dict, ...]:
