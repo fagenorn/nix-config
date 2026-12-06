@@ -33,7 +33,7 @@ class SpendTimeRenderTest(unittest.TestCase):
         self.assertFalse(section["hidden"])
         lead = section["children"][1]
         self.assertEqual((lead["tag"], lead["cls"]), ("p", "time-lead"))
-        self.assertEqual(lead["text"], "Most waiting today: CI, 6 h across 2 sprints")
+        self.assertEqual(lead["text"], "Most waiting today: checking, 6 h across 2 sprints")
 
         buckets = {cells(r)[0]: cells(r)[1:] for r in find(section, "li", "time-bucket")}
         self.assertEqual(buckets, {"building": ["5 h", "7 h"], "checking": ["6 h", "10 h"],

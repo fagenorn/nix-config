@@ -780,9 +780,9 @@ else `legend` is the same as `time`'s and `today` (UTC midnight to now) and `wee
 `{"buckets": {bucket: minutes}, "unknown", "rows": [{"sprint_id", "project_id", "title", "buckets", "unknown"}, ...], "text"}`.
 Each running or finished sprint's tasks are placed over the span (`sprint_time.place_task`), each engine run once, for the first sprint (by id) that
 shows it; the runs of a registered project no sprint shows are one row with `sprint_id` and `project_id` null and the title `OUTSIDE_TITLE`.
-`rows` hold the rows with a placed minute, most waiting first (the wait set `HOST_WAITS`: checks named "CI", merge line, owner, lead and idle),
+`rows` hold the rows with a placed minute, most waiting first (the wait set `HOST_WAITS`: checking, in line to merge, waiting on you, waiting on the lead and idle or stuck),
 and `buckets` and `unknown` are the sums of the rows. `unknown` is `sprint_time`'s: the minutes inside a task's own span that no signal
-places. `text` is "Most waiting today: CI, 6 h across 2 sprints" (the largest wait bucket by its words, its amount, and the sprints with minutes in
+places. `text` is "Most waiting today: checking, 6 h across 2 sprints" (the largest wait bucket by its table label (`LANE_WORDS`), its amount, and the sprints with minutes in
 it; the 7-day sentence reads "in the last 7 days", an outside row is no sprint), or "Nothing waited today." / "Nothing waited in the last 7 days." when no wait reached half a minute.
 `ended_at` is `sprints.ended_at` for every route to done (a stop, a closing, or a latest report of
 phase `done`), so the `done` state and `ended_at` never disagree; `stoppable` is true exactly when
@@ -2121,9 +2121,8 @@ def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: 
     return found, {"legend": [{"bucket": b, "words": LANE_WORDS[b]} for b in sprint_time.BUCKETS], "text": text}
 
 
-# The buckets a host-time span ranks as waiting, in the order a tie is decided, with the words each is named by (ADR-console-112).
-HOST_WAITS = {sprint_time.WORKING_CHECKS: "CI", sprint_time.MERGE_LINE: "the merge line", sprint_time.OWNER: "you",
-              sprint_time.LEAD: "the lead", sprint_time.IDLE: "idle time"}
+# The buckets a host-time span ranks as waiting, in the order a tie is decided; the sentence names one by its table label, `LANE_WORDS` (ADR-console-112).
+HOST_WAITS = (sprint_time.WORKING_CHECKS, sprint_time.MERGE_LINE, sprint_time.OWNER, sprint_time.LEAD, sprint_time.IDLE)
 HOST_WEEK_DAYS = 6
 OUTSIDE_TITLE = "Outside a sprint"
 
@@ -2145,7 +2144,7 @@ def _host_span(rows: list[dict], label: str) -> dict:
     else:
         sprints = sum(1 for r in shown if r["sprint_id"] is not None and r["buckets"][biggest] > 0)
         across = " outside a sprint" if sprints == 0 else f" across {sprints} sprint{'' if sprints == 1 else 's'}"
-        text = f"Most waiting {label}: {HOST_WAITS[biggest]}, {_hours(buckets[biggest])}{across}"
+        text = f"Most waiting {label}: {LANE_WORDS[biggest]}, {_hours(buckets[biggest])}{across}"
     return {"buckets": buckets, "unknown": sum(r["unknown"] for r in shown), "rows": shown, "text": text}
 
 

@@ -26,7 +26,7 @@ sit on the view's last 24 hours, so the biggest wait is the owner's seven. Its s
 enlarged lane is drawn beside two closed lanes. A base console draws the same three rows without lanes: its before picture.
 
 `spend-page` (#1796) seeds two running sprints on `owner/web` the same way (`SPEND_RUNS`, times in minutes), each with a run that waited on
-checks, so the Spend page's Time section reads "Most waiting ...: CI ... across 2 sprints" and a base console draws the page without it.
+checks, so the Spend page's Time section reads "Most waiting ...: checking ... across 2 sprints" and a base console draws the page without it.
 
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
@@ -287,7 +287,7 @@ def _stamp(at: float) -> str:
 
 
 # The engine runs of the `spend-page` sprints (#1796), in the same shape with each time in minutes before now: the first sprint
-# reports issue 12 and the second issue 22, and each waited on checks, so the Time section's sentence names CI across two sprints.
+# reports issue 12 and the second issue 22, and each waited on checks, so the Time section's sentence names checking across two sprints.
 SPEND_RUNS = {
     12: [(18, {"event": "step_entered", "stage": "building", "step": "build", "visit": 1}),
          (14, {"event": "wait_started", "wait": "checks", "until": None}),

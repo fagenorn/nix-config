@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from agent_tools.console import guest, sprint_time
-from agent_tools.console.view import InboxRecord, derive_view
+from agent_tools.console.view import InboxRecord, _host_span, derive_view
 from agent_tools.delivery.engine_ledger import RunState
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
@@ -85,8 +85,8 @@ class ViewHostTimeTest(unittest.TestCase):
         week = [(IDS["b"], "p00", title, minutes(working_build=300, working_checks=360, owner=60), 0.0),
                 (IDS["a"], "p00", title, minutes(working_build=120, working_checks=240), 0.0)]
         for name, span, rows, text in (
-                ("today", host["today"], today, "Most waiting today: CI, 6 h across 2 sprints"),
-                ("week", host["week"], week, "Most waiting in the last 7 days: CI, 10 h across 2 sprints")):
+                ("today", host["today"], today, "Most waiting today: checking, 6 h across 2 sprints"),
+                ("week", host["week"], week, "Most waiting in the last 7 days: checking, 10 h across 2 sprints")):
             with self.subTest(name):
                 self.assertEqual(rows_of(span), rows)
                 self.assertEqual(span["text"], text)
@@ -94,6 +94,14 @@ class ViewHostTimeTest(unittest.TestCase):
                 self.assertEqual(span["buckets"], {b: sum(row[3][b] for row in rows) for b in sprint_time.BUCKETS})
         self.assertEqual(host["today"]["buckets"], minutes(working_build=300, working_checks=360, owner=60))
         self.assertEqual(host["week"]["buckets"], minutes(working_build=420, working_checks=600, owner=60))
+
+    def test_the_headline_names_every_wait_bucket_by_the_words_of_its_table_row(self):
+        legend = {e["bucket"]: e["words"] for e in view_of()["host_time"]["legend"]}
+        for bucket in WAITS:
+            with self.subTest(bucket):
+                row = {"sprint_id": IDS["a"], "project_id": "p00", "title": "t", "buckets": minutes(**{bucket.replace("-", "_"): 90}),
+                       "unknown": 0.0}
+                self.assertEqual(_host_span([row], "today")["text"], f"Most waiting today: {legend[bucket]}, 1 h 30 across 1 sprint")
 
     def test_a_run_no_sprint_claims_is_its_own_row_and_a_run_two_sprints_claim_counts_once(self):
         loose = run_of(30)
@@ -107,7 +115,7 @@ class ViewHostTimeTest(unittest.TestCase):
                          [(None, "Outside a sprint", minutes(working_build=60, idle=180))])
         self.assertEqual(today["buckets"]["working-checks"], 360, "run 10 is counted once, not once for each sprint")
         self.assertEqual(today["buckets"], {b: sum(r["buckets"][b] for r in today["rows"]) for b in sprint_time.BUCKETS})
-        self.assertEqual(today["text"], "Most waiting today: CI, 6 h across 2 sprints")
+        self.assertEqual(today["text"], "Most waiting today: checking, 6 h across 2 sprints")
 
     def test_a_run_goes_to_the_sprint_whose_life_covers_it_not_to_an_ended_one_with_an_earlier_id(self):
         old, now = "1" * 16, "9" * 16
@@ -129,7 +137,7 @@ class ViewHostTimeTest(unittest.TestCase):
         today = view_of(sprints={}, runs=[loose], events=events, records={("p00", "w30"): deferred})["host_time"]["today"]
         (outside,) = today["rows"]
         self.assertEqual(outside["buckets"], minutes(working_build=120, working_checks=120), "a waiting record is not owner time")
-        self.assertEqual(today["text"], "Most waiting today: CI, 2 h outside a sprint")
+        self.assertEqual(today["text"], "Most waiting today: checking, 2 h outside a sprint")
 
     def test_the_headline_rounds_half_a_minute_up_as_the_page_table_does(self):
         run = run_of(31)
@@ -137,7 +145,7 @@ class ViewHostTimeTest(unittest.TestCase):
                             ev("wait_ended", 330 / 3600, wait="checks"))}
         today = view_of(sprints={}, runs=[run], events=events, records={})["host_time"]["today"]
         self.assertEqual(today["buckets"]["working-checks"], 0.5)
-        self.assertEqual(today["text"], "Most waiting today: CI, 1 min outside a sprint")
+        self.assertEqual(today["text"], "Most waiting today: checking, 1 min outside a sprint")
 
     def test_a_wait_crossing_utc_midnight_or_the_week_start_counts_only_the_part_inside_each_span(self):
         # NOW is 14:00 UTC on 12 Nov: today starts 14 h back and the week 158 h back (midnight of 6 Nov), not 24 h and 168 h.
@@ -154,7 +162,7 @@ class ViewHostTimeTest(unittest.TestCase):
         host = view_of(sprints=sprints, runs=[RUNS[0]], events=events, records={}, engine_earlier=[first])["host_time"]
         self.assertEqual([(r["sprint_id"], r["buckets"]["working-checks"]) for r in host["today"]["rows"]], [(IDS["a"], 240.0)])
         self.assertEqual([(r["sprint_id"], r["buckets"]["working-checks"]) for r in host["week"]["rows"]], [(IDS["a"], 480.0)])
-        self.assertEqual(host["week"]["text"], "Most waiting in the last 7 days: CI, 8 h across 1 sprint")
+        self.assertEqual(host["week"]["text"], "Most waiting in the last 7 days: checking, 8 h across 1 sprint")
 
     def test_there_is_no_host_time_without_a_clock_or_ledgers_and_a_guests_view_has_none(self):
         self.assertIsNone(view_of(events={})["host_time"])
