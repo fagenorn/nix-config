@@ -14,7 +14,7 @@ from agent_tools.claims import forge_markers as fm
 from agent_tools.claims import forge_owner_action as foa
 from agent_tools.console import digest
 from agent_tools.console import contract_draft
-from agent_tools.console import approve, folder_trust, inbox, register, release_card
+from agent_tools.console import approve, card_entries, folder_trust, inbox, register, release_card
 from agent_tools.console import spend
 from agent_tools.console import idle, view
 from agent_tools.console.deliveries import (
@@ -67,8 +67,11 @@ from agent_tools.console.sprints import (
 )
 from .test_console_sprints import (
     PARTS as PARTS_ROW,
+    QUESTION as QUESTION_ROW,
     REPORT as REPORT_ROW,
+    SECOND as SECOND_ROW,
     approved as approved_row,
+    asked as asked_row,
     at as at_row,
     ms as ms_row,
     reported as reported_row,
@@ -1715,7 +1718,7 @@ class SprintReportViewTest(unittest.TestCase):
                 records = {("p00", "k1"): check_item("p00", "k1", 30, blocking)}
                 shown = entry(line(HELD_SPRINT, R + 4 * MIN, records))
                 self.assertEqual((shown["ball"], shown["ball_text"]),
-                                 ("manager", "manager working"))
+                                 ("manager", "moving on its own"))
                 self.assertEqual(shown["now_text"], "Working on 1 issue.")
                 self.assertEqual(shown["waiting"], 0)
                 self.assertEqual(shown["state"], "on_track")
@@ -1942,6 +1945,19 @@ class QuestionViewTest(unittest.TestCase):
         self.assertEqual(shown["statement"]["sentence"], QUESTION_SENTENCE)
         self.assertEqual(QUESTION_SENTENCE,
                          "Choose an option with its number and press Enter, or answer in your own words.")
+
+    def test_a_replacing_question_keeps_the_first_waiting_time_through_two_replacements(self):
+        rows = [stated_row(1, "p00", A, "make the importer resumable"),
+                sent_row(2, A, 1, PARTS_ROW), approved_row(3, A, 1),
+                asked_row(4, A, [QUESTION_ROW]),
+                asked_row(5, A, [SECOND_ROW]),
+                asked_row(6, A, [{**QUESTION_ROW, "context": "now with a reason",
+                                  "replaces": {"round": 4, "index": 0}}]),
+                asked_row(7, A, [{**QUESTION_ROW, "context": "now with two reasons",
+                                  "replaces": {"round": 6, "index": 0}}])]
+        shown = derive_view([state("p00", 1)], sprints=sprint_states(rows))["inbox"]["open"]
+        self.assertEqual([(i["round"], i["waiting_since"]) for i in shown],
+                         [(7, at_row(4)), (5, at_row(5))])
 
     def test_a_question_names_the_options_that_need_words_by_index(self):
         state_ = asked(started(A))
@@ -2185,6 +2201,34 @@ class SprintMovementViewTest(unittest.TestCase):
         self.assertEqual(entry(line(failed, T0_MS + MIN))["ball"], "owner")
 
 
+class StatementWordsTest(unittest.TestCase):
+    """The heading's sub-line says where to answer in plain words (#1799, ADR-console-033)."""
+
+    def shown(self, *items):
+        records = {(i["project_id"], i["key"]): InboxRecord(i, "t1", "u1") for i in items}
+        return derive_view([state("p", 1)], records)["statement"]
+
+    def test_the_heading_sub_line_says_where_to_answer_in_plain_words(self):
+        check = {**item("p", "ka"), "reason": "verify-act", "kind": "act", "answers": []}
+        sentence = self.shown(check)["sentence"]
+        self.assertEqual(sentence, NEEDS_SENTENCE)
+        self.assertEqual(sentence, "Answer each one on GitHub: its card has the link.")
+        self.assertTrue(CHOOSE_SENTENCE.endswith("or answer on GitHub."))
+        all_out = derive_view([state("p", 1)], capacity={**EMPTY, "all_out": True})["statement"]
+        self.assertEqual(all_out["headline"], "No account has allowance left")
+        for said in (sentence, CHOOSE_SENTENCE, all_out["headline"], all_out["sentence"]):
+            with self.subTest(said=said):
+                self.assertNotIn("tracker", said)
+                self.assertNotIn("profile", said)
+
+    def test_a_held_sprint_beside_a_github_card_says_where_each_is_answered(self):
+        mixed = card_entries.HELD_MIXED_SENTENCE
+        self.assertIn("GitHub", mixed)
+        self.assertIn("link", mixed)
+        self.assertIn("sprint below", mixed)
+        self.assertNotIn("tracker", mixed)
+
+
 def moving(**kw):
     return {"p00": ProjectMovement(**kw)}
 
@@ -2208,7 +2252,8 @@ class SprintWaitViewTest(unittest.TestCase):
                                   now - MIN, LocalReading((), False))}
         shown = self.shown(movement)
         self.assertEqual(shown["state"], "on_track")
-        self.assertEqual((shown["ball"], shown["ball_text"]), ("manager", "manager working"))
+        self.assertEqual((shown["ball"], shown["ball_text"]),
+                         ("manager", "waiting for GitHub's automatic checks on the proposed change"))
         self.assertEqual(shown["now_text"], "waiting for GitHub's automatic checks on the proposed change")
         self.assertNotIn("may be stuck", json.dumps(shown))
         with self.subTest("not the sprint's pull request"):
@@ -2239,6 +2284,20 @@ class SprintWaitViewTest(unittest.TestCase):
         self.assertEqual(shown["state"], "on_track")
         self.assertEqual(shown["ball"], "manager")
         self.assertEqual(shown["now_text"], "waiting for a release step")
+
+    def test_a_sprint_only_waiting_on_a_release_does_not_read_manager_working(self):
+        movement = moving(release_ms=self.now - MIN)
+        idle = self.shown(movement)
+        self.assertEqual((idle["ball"], idle["ball_text"]), ("manager", "waiting for a release step"))
+        self.assertNotIn("manager working", json.dumps(idle))
+        working = self.shown(movement, sessions=[working_session])
+        self.assertEqual((working["ball"], working["ball_text"]), ("manager", "manager working"))
+
+    def test_a_working_manager_known_by_session_id_alone_reads_manager_working(self):
+        known = dataclasses.replace(self.base, manager_session="m2")
+        renamed = session("m2", "working", name="a renamed session")
+        shown = self.shown(moving(release_ms=self.now - MIN), sessions=[renamed], sprint_state=known)
+        self.assertEqual((shown["ball"], shown["ball_text"]), ("manager", "manager working"))
 
     def test_a_delivery_waiting_for_or_holding_the_land_lock_reads_waiting_its_turn_to_merge(self):
         now = self.now
@@ -2932,7 +2991,7 @@ class SprintViewTest(unittest.TestCase):
             "type": "sprint", "sprint_id": "a" * 16,
             "title": "make the importer resumable", "goal": "make the importer resumable",
             "state": "drafting", "state_text": "drafting the brief",
-            "ball": "manager", "ball_text": "manager working", "held_since": None, "now_text": "drafting the brief",
+            "ball": "manager", "ball_text": "moving on its own", "held_since": None, "now_text": "drafting the brief",
             "now_until": None, "now_reason": None, "stated_until": None,
             "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "faults_text": None, "lane": None,
             "stated_at": T0, "started_by": None, "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
@@ -3530,6 +3589,8 @@ class SigninViewTest(unittest.TestCase):
         self.assertEqual(shown["statement"]["inbox_items"], len(reasons))
         alone = derive_view([], release_items=[RELEASE_ITEM])
         self.assertEqual(alone["statement"]["inbox_items"], 1)
+        self.assertEqual(alone["statement"]["sentence"], view.RELEASE_SENTENCE)
+        self.assertNotIn("GitHub", view.RELEASE_SENTENCE)
 
     def test_an_adoption_item_sets_its_sentence_and_needs_no_registered_project(self):
         shown = derive_view([], adoption_items=[ADOPTION_ITEM])

@@ -34,8 +34,7 @@ from typing import Sequence
 HOST_ADMISSION_INTERFACE_VERSION = 1
 DECLARATION_SCHEMA_VERSION = 1
 
-# `direct` is reserved by the runtime for single-owner control; it never
-# appears in the declaration (D3).
+# `direct` is reserved by the runtime for single-owner control; it never appears in the declaration (D3).
 DIRECT_ROUTE = "direct"
 ROUTE_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 
@@ -280,9 +279,8 @@ def load_declaration() -> dict:
         value = json.loads(text, object_pairs_hook=_unique_object,
                            parse_constant=_reject_non_finite)
     except (ValueError, RecursionError) as error:
-        # `JSONDecodeError` is a `ValueError`, as is an integer literal past
-        # CPython's conversion limit; deep nesting raises `RecursionError`.
-        # Each is unparseable input, never a crash.
+        # `JSONDecodeError` is a `ValueError`, as is an integer literal past CPython's conversion limit; deep nesting
+        # raises `RecursionError`. Each is unparseable input, never a crash.
         raise _invalid(f"not JSON: {error}") from None
     return copy.deepcopy(validate_declaration(value))
 

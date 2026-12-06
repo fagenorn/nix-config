@@ -258,13 +258,14 @@ summary { min-height: 24px; }
 .report-group { margin: 4px 0 0; }
 .report-label, .report-task { display: block; }
 .report-label { color: var(--ov2); }
+.sprint-detail .report-notes { margin: 4px 0 0; color: var(--ov2); }
 .report-issue { color: var(--lav); font-size: .75rem; text-underline-offset: 3px; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; }
 .work-line { display: flex; min-width: 0; white-space: pre; }
 .work-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .sprint .title-line { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
 .sprint-goal-full { color: var(--text); overflow-wrap: anywhere; }
 .sprint .age, .sprint .manager, .sprint .until, .sprint .status-age { color: var(--ov2); }
-.sp-head { cursor: pointer; flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) fit-content(40%); column-gap: 12px; row-gap: 2px; align-items: start; }
+.sp-head { cursor: pointer; flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) max-content; column-gap: 12px; row-gap: 2px; align-items: start; }
 .sp-status { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 0 8px; }
 .sp-prog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; font-size: .8125rem; color: var(--sub0); }
 .pips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; padding-top: 3px; }
@@ -275,7 +276,7 @@ summary { min-height: 24px; }
 .pip.pip-delivery { border: 1.5px solid var(--green); background: var(--green); box-shadow: inset 0 0 0 1.5px var(--base); }
 .pip.pip-queued { border: 1.5px solid var(--s2); }
 .pip.pip-held { background: linear-gradient(90deg, var(--yellow) 0 3.5px, transparent 3.5px 5.5px, var(--yellow) 5.5px 9px); border-radius: 1.5px; }
-.sprint-ball { font-weight: 600; }
+.sprint-ball { font-weight: 600; white-space: nowrap; }
 .sp-faults { grid-column: 2 / -1; margin: 0; color: var(--red); }
 .st-go { color: var(--green); }
 .st-wait { color: var(--yellow); }
@@ -859,8 +860,13 @@ function sprintDetail(sprint, lead = [], thread = []) {
   fold.appendChild(el("summary", "", reported || closed ? "Show the report" : "Show the goal"));
   for (const node of lead) fold.appendChild(node);
   const grouped = Array.isArray(sprint.report_groups) ? reportGroups(sprint.report_groups) : null;
-  if (grouped !== null) fold.appendChild(grouped);
-  if (reported) fold.appendChild(el("p", "report-status", sprint.status));
+  // The manager's note lines (status, Next, Task list) sit together under their own label; the report's pictures follow Next, or the whole block.
+  const task = typeof sprint.milestone === "string" ? el("p", "milestone", "Task list: " + sprint.milestone) : null;
+  const notes = [reported ? el("p", "report-status", sprint.status) : null, typeof sprint.next === "string" ? el("p", "next", "Next: " + sprint.next) : null];
+  const labelled = grouped !== null && sprint.report_groups.length > 0 && (task !== null || notes.some((n) => n !== null));
+  const pics = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
+  const label = labelled ? el("p", "report-notes", "The manager's notes") : null;
+  for (const node of [grouped, label, ...notes, ...(labelled ? [task, pics] : [pics, task])]) if (node !== null) fold.appendChild(node);
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
   const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
   if (goalPictures !== null) fold.appendChild(goalPictures);
@@ -886,12 +892,6 @@ function sprintDetail(sprint, lead = [], thread = []) {
       list.appendChild(row);
     }
     fold.appendChild(list);
-  }
-  if (typeof sprint.next === "string") fold.appendChild(el("p", "next", "Next: " + sprint.next));
-  const reportPictures = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
-  if (reportPictures !== null) fold.appendChild(reportPictures);
-  if (typeof sprint.milestone === "string") {
-    fold.appendChild(el("p", "milestone", "Task list: " + sprint.milestone));
   }
   for (const node of thread) fold.appendChild(node);
   if (closed) {
@@ -3429,9 +3429,10 @@ function phrase(tag, cls, ...parts) {
   for (const part of parts) if (part !== null) node.appendChild(typeof part === "string" ? el("span", "", part) : part);
   return node;
 }
-function outWords(p, cls) {
-  if (p.out_until === null || p.out_until === undefined) return phrase("span", cls, "out, reset unknown");
-  return phrase("span", cls, "out until ", timeEl("weekday", p.out_until, ""));
+// The words are the view's own (#1799, capacity.CAPACITY_WORDS); the page adds only the reset time, formatted in the browser's zone.
+function outWords(p, cls, words) {
+  if (p.out_until === null || p.out_until === undefined) return phrase("span", cls, words.out_unknown);
+  return phrase("span", cls, words.out_until + " ", timeEl("weekday", p.out_until, ""));
 }
 function lapsedReset(p) {
   const stamp = p.state === "out" ? p.out_until : p.next_reset;
@@ -3527,11 +3528,11 @@ function renderCapacity(view) {
     const state = el("span", "cap-state " + tone);
     state.appendChild(icon(mark));
     if (cap.all_out && typeof cap.resumes_at === "string" && Number.isFinite(Date.parse(cap.resumes_at))) {
-      state.appendChild(phrase("span", "", "out until ", timeEl("weekday", cap.resumes_at, "")));
-    } else state.appendChild(el("span", "", word));
+      state.appendChild(phrase("span", "", cap.words.out_until + " ", timeEl("weekday", cap.resumes_at, "")));
+    } else state.appendChild(el("span", "", cap.all_out ? cap.words.out_unknown : word));
     nodes.push(state);
   } else if (cap.profiles.some(excludedProfile) && cap.profiles.every((p) => excludedProfile(p) || signedOut(p))) {
-    nodes.push(el("span", "cap-none", "every profile excluded"));
+    nodes.push(el("span", "cap-none", cap.words.every_excluded));
   } else if (need === 0) {
     // Only signed-out profiles stand in the pool (a colleague's, since the owner's would count in need): the pool waits on a sign-in, it is not unread.
     const standing = cap.profiles.filter((p) => counted(p) && !excludedProfile(p));
@@ -3540,7 +3541,7 @@ function renderCapacity(view) {
       : cap.profiles.some(counted) ? "no reading yet" : "no accounts"));
   }
   if (need > 0) {
-    nodes.push(el("span", "cap-need", (nodes.length ? ", " : "") + need + (need === 1 ? " needs sign-in" : " need sign-in")));
+    nodes.push(el("span", "cap-need", (nodes.length ? ", " : "") + (need === 1 ? cap.words.need_one : cap.words.need_many.replace("{n}", String(need)))));
   }
   box.replaceChildren(...nodes);
 }
@@ -3556,14 +3557,14 @@ function accountRow(shown, view) {
   row.appendChild(who);
   const owner = ownerMark("acct-owner", p);
   if (owner !== null) row.appendChild(owner);
-  if (excludedProfile(p)) row.appendChild(el("span", "acct-excl", "excluded"));
+  if (excludedProfile(p)) row.appendChild(el("span", "acct-excl", view.capacity.words.excluded));
   if (pinnedProfile(p)) row.appendChild(el("span", "acct-pin-mark", "pinned"));
   const detail = el("p", "acct-detail");
   const out = p.state === "out";
-  if (signedOut(p)) detail.appendChild(el("span", "acct-week", "signed out"));
+  if (signedOut(p)) detail.appendChild(el("span", "acct-week", view.capacity.words.signed_out));
   else if (p.state === "unknown") detail.appendChild(el("span", "acct-week", "no reading yet"));
   else if (out || p.state === "reset") {
-    detail.appendChild(out ? outWords(p, "acct-week") : el("span", "acct-week", "reset, not yet used"));
+    detail.appendChild(out ? outWords(p, "acct-week", view.capacity.words) : el("span", "acct-week", "reset, not yet used"));
     if (known(p.week_left)) detail.appendChild(el("span", "acct-week-left", p.week_left + "% of the week left"));
   } else detail.appendChild(el("span", "acct-week", known(p.week_left) ? p.week_left + "% of the week left" : "week unknown"));
   if (known(p.five_hour_left)) detail.appendChild(el("span", "acct-five", p.five_hour_left + "% of 5 hours"));
@@ -4060,15 +4061,21 @@ function renderPromoted(view) {
   if (!cap.all_out) return;
   const list = el("ul");
   for (const p of cap.profiles.filter(counted)) {
-    if (excludedProfile(p)) list.appendChild(el("li", "cap-excluded", p.profile + " excluded"));
-    else if (signedOut(p)) list.appendChild(el("li", "cap-signed-out", p.profile + " signed out"));
-    else list.appendChild(phrase("li", "cap-out", p.profile + " ", outWords(p, "")));
+    const named = cap.words.account + " " + p.profile + ": ";
+    if (excludedProfile(p)) list.appendChild(el("li", "cap-excluded", named + cap.words.excluded));
+    else if (signedOut(p)) list.appendChild(el("li", "cap-signed-out", named + cap.words.signed_out));
+    else list.appendChild(phrase("li", "cap-out", named, outWords(p, "", cap.words)));
   }
   box.appendChild(el("h2", "sec-h", "Capacity"));
   box.appendChild(list);
 }
-function holds(item) {
-  return item.held_work === 1 ? "holds 1 issue" : "holds " + item.held_work + " issues";
+// What a tracker item holds back, in the words the item carries (#1799); an item stored before it had them says nothing.
+function holdsText(item) {
+  return typeof item.holds_text === "string" && item.holds_text !== "" ? item.holds_text : null;
+}
+// What a check holds back, unless its blocks part already says it by title: it is not said twice.
+function shownHoldsText(item) {
+  return Array.isArray(item.held_check) && item.held_check.some((p) => p.part === "blocks") ? null : holdsText(item);
 }
 function answerLink(item, cls) {
   const a = el("a", cls || "answer", "Answer on the tracker");
@@ -4077,7 +4084,8 @@ function answerLink(item, cls) {
   return a;
 }
 function metaLine(item, tag, cls) {
-  const line = phrase(tag, cls, item.project_id + " \u00b7 waiting ", timeEl("since", item.waiting_since, ""), " \u00b7 " + holds(item));
+  const holdsWords = holdsText(item);
+  const line = phrase(tag, cls, item.project_id + " \u00b7 waiting ", timeEl("since", item.waiting_since, ""), holdsWords === null ? null : " \u00b7 " + holdsWords);
   if (item.stale) {
     line.appendChild(el("span", "", " \u00b7 "));
     line.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
@@ -4099,9 +4107,6 @@ function kindWords(item) {
   node.appendChild(icon(id));
   node.appendChild(el("span", "", word));
   return node;
-}
-function checkLabel(item) {
-  return typeof item.check_id === "string" && item.check_id !== "" ? el("span", "check-id", item.check_id) : null;
 }
 function isOwnerCheck(item) {
   return typeof item.check_id === "string";
@@ -4142,8 +4147,6 @@ function checkHead(node, item) {
 function headLine(item) {
   const line = el("p", "head meta");
   line.appendChild(kindWords(item));
-  const label = checkLabel(item);
-  if (label !== null) line.appendChild(label);
   if (!isRegister(item)) line.appendChild(pathWords(el("span", "proj"), item.project_id));
   if (isQuestion(item) || isRegister(item)) line.appendChild(pathWords(el("span", "sprint-title"), item.title));
   line.appendChild(phrase("span", "wait", "waiting ", timeEl("since", item.waiting_since, "")));
@@ -4155,9 +4158,11 @@ function heldLine(item) {
     return typeof item.refusal === "string" ? el("p", "held fail", item.refusal) : null;
   }
   if (isQuestion(item)) return el("p", "held blocks", "Blocks: " + item.blocks + (item.blocker ? " \u00b7 stops all work" : ""));
-  const line = phrase("p", "held", holds(item));
+  const words = shownHoldsText(item);
+  if (words === null && !item.stale) return null;
+  const line = phrase("p", "held", words);
   if (item.stale) {
-    line.appendChild(el("span", "", " \u00b7 "));
+    if (words !== null) line.appendChild(el("span", "", " \u00b7 "));
     line.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
   }
   return line;
@@ -4165,7 +4170,7 @@ function heldLine(item) {
 function detailFold(item) {
   const fold = el("details", "item-detail");
   fold.dataset.key = "detail:" + itemId(item);
-  fold.appendChild(el("summary", "detail-open btn-quiet", "Detail"));
+  fold.appendChild(el("summary", "detail-open btn-quiet", "Where to answer"));
   fold.appendChild(answerLink(item));
   return fold;
 }
@@ -5194,7 +5199,7 @@ function typedArea(cls, label, placeholder) {
 function noteBox(item, state, box) {
   const review = item.kind === "owner-review";
   const area = typedArea("note-text field-area", "Note", review ? "What is not right yet" : "Write a note");
-  const send = actionButton("ans-note btn-quiet", review ? "Not yet" : "Send note", () => {
+  const send = actionButton("ans-note btn-quiet", review ? "Send what is not right" : "Send note", () => {
     const text = area.value;
     if (text.trim() === "") return;
     if (startCheck(item, state, "note", { note: text })) redraw();
@@ -5285,13 +5290,15 @@ function checkBox(item, state, lead) {
     box.appendChild(fold);
   }
   if (quiet) {
-    if (lead) box.appendChild(heldLine(item));
+    const held = lead ? heldLine(item) : null;
+    if (held !== null) box.appendChild(held);
     return box;
   }
   const act = el("div", "act");
   const finish = () => {
     if (lead) {
-      box.appendChild(heldLine(item));
+      const held = heldLine(item);
+      if (held !== null) box.appendChild(held);
       act.appendChild(detailFold(item));
     }
     box.appendChild(act);
@@ -5441,10 +5448,9 @@ function itemLine(item) {
   } else {
     const head = el("p", "row-head");
     head.appendChild(kindWords(item));
-    const label = checkLabel(item);
-    if (label !== null) head.appendChild(label);
     head.appendChild(el("b", "", item.headline));
-    const lm = pathWords(el("span", "lm"), item.project_id + " \u00b7 " + (isQuestion(item) ? item.title : holds(item)));
+    const lmWords = isQuestion(item) ? item.title : shownHoldsText(item);
+    const lm = pathWords(el("span", "lm"), item.project_id + (lmWords === null ? "" : " \u00b7 " + lmWords));
     if (item.stale) {
       lm.appendChild(el("span", "", " \u00b7 "));
       lm.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
@@ -5481,7 +5487,7 @@ function answeredBy(item) {
 function answeredLine(item) {
   // A permission card holds no tracker issue, and a colleague gets no tracker link.
   const plain = isPermission(item) || guestDoor;
-  const fold = phrase("details", "done-item", phrase("summary", "", checkLabel(item), el("b", "", item.headline), moreWords(item),
+  const fold = phrase("details", "done-item", phrase("summary", "", el("b", "", item.headline), moreWords(item),
     phrase("span", "when", "answered ", timeEl("ago", item.answered_at || item.waiting_since, ""), ", waiting for the agent"), answeredBy(item)),
     plain ? null : metaLine(item, "p", "meta"));
   fold.dataset.key = "answered:" + itemId(item);
@@ -7285,8 +7291,8 @@ function renderPool(view) {
     }
     else if (pool.state === "tight") line.appendChild(el("span", "", "The pool is tight: one account has room."));
     else if (typeof pool.resumes_at === "string") {
-      line.appendChild(phrase("span", "", "Every account is out until ", timeEl("weekday", pool.resumes_at, ""), "."));
-    } else line.appendChild(el("span", "", "Every account is out; when one comes back is unknown."));
+      line.appendChild(phrase("span", "", pool.words.pool_out_until + " ", timeEl("weekday", pool.resumes_at, ""), "."));
+    } else line.appendChild(el("span", "", pool.words.pool_out_unknown));
   } else {
     line.appendChild(el("span", "", pool.accounts.length === 0 ? "No accounts in the pool."
       : !pool.accounts.some((row) => row.in_use === true) ? "No account is in use."
@@ -7300,7 +7306,7 @@ function renderPool(view) {
       const item = el("li", row.label === "yours" ? "pool-account pool-yours" : "pool-account");
       item.appendChild(el("b", "", row.label));
       if (row.in_use !== true) item.appendChild(el("span", "pool-status", "not in use"));
-      else if (row.state === "out") item.appendChild(outWords(row, "pool-status"));
+      else if (row.state === "out") item.appendChild(outWords(row, "pool-status", pool.words));
       else if (row.state === "reset") item.appendChild(el("span", "pool-status", "reset, not yet used"));
       else if (row.state === "unknown") item.appendChild(el("span", "pool-status", "no reading yet"));
       if (row.state !== "unknown") {

@@ -20,9 +20,11 @@ sentence. `sprint_turn` maps that rule to a turn, so the label and the sentence 
 The turns rank owner, lead, moving, paused (`RANK`), the order the desk lists them in; that order is separate from the order
 the turn is decided in. An ended sprint has no turn.
 
-`count_line` and `order` read the running sprints' entries (each with its `turn`, `turn_until` and `sprint_id`): the count
-line says how many sprints wait on each turn, in rank order and leaving out an empty turn, and `order` lists their ids by
-rank, keeping the given order within a rank.
+`count_line` and `order` read the running sprints' entries (each with its `turn`, `turn_text`, `turn_until` and
+`sprint_id`): the count line says how many sprints wait on each turn, in rank order and leaving out an empty turn, and
+`order` lists their ids by rank, keeping the given order within a rank. A moving sprint whose `turn_text` is `STUCK_TEXT`
+is counted apart (#2270), as "<n> may be stuck" right after the moving part: the moving part counts only the sprints that
+move and is left out when none does. The sprint keeps its rank, so `order` and the row labels are unchanged.
 """
 from collections.abc import Iterable, Mapping
 from datetime import datetime
@@ -96,8 +98,11 @@ def faults_text(count: int) -> str | None:
 
 
 def _count(turn: str, n: int, earliest: str | None) -> str:
-    """One turn's part of the count line: its number and the words for that many sprints."""
+    """One turn's part of the count line: its number and the words for that many sprints (`STUCK_TEXT` for the moving
+    sprints that may be stuck, counted apart from the rest of the moving ones)."""
     one = n == 1
+    if turn == STUCK_TEXT:
+        return f"{n} {STUCK_TEXT}"
     if turn == OWNER:
         return f"{n} {'waits' if one else 'wait'} on you"
     if turn == LEAD:
@@ -115,8 +120,12 @@ def count_line(sprints: Iterable[Mapping]) -> tuple[str, str | None] | None:
         return None
     times = [s["turn_until"] for s in running if s["turn"] == PAUSED and s.get("turn_until") is not None]
     earliest = min(times, key=datetime.fromisoformat, default=None)
-    parts = [_count(turn, n, earliest) for turn in sorted(RANK, key=RANK.__getitem__)
-             if (n := sum(1 for s in running if s["turn"] == turn))]
+
+    def kind(s: Mapping) -> str:
+        return STUCK_TEXT if s["turn"] == MOVING and s.get("turn_text") == STUCK_TEXT else s["turn"]
+    kinds = [*sorted(RANK, key=RANK.__getitem__)]
+    kinds.insert(kinds.index(MOVING) + 1, STUCK_TEXT)
+    parts = [_count(turn, n, earliest) for turn in kinds if (n := sum(1 for s in running if kind(s) == turn))]
     return ", ".join(parts), earliest
 
 

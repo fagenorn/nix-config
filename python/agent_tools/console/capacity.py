@@ -112,6 +112,15 @@ Each entry also carries `"owner"` (#1343, ADR-console-087), always present, afte
 gives the profile, else None. The owner's page shows it beside the row; it changes no aggregate and
 no other member, and without `owners` every entry's `owner` is None.
 
+`capacity_view` also returns `"words"` (#1799, ADR-console-033): a copy of `CAPACITY_WORDS`, the fixed
+phrases the strip, the promoted list, the account rows and the guest pool line say, so the page composes none
+of them. `account` is the prefix of a named row; `out_until` and `out_unknown` say an account has no allowance
+left (with and without a known reset); `signed_out` and `excluded` say why an account is not counted;
+`every_excluded` is the strip's word when every account is excluded; `need_one` and `need_many` (whose `{n}`
+the page fills in) name how many accounts need signing in; `pool_out_until` and `pool_out_unknown` are the
+guest pool's line. The page appends only the reset time, which it formats in the browser's own zone, so
+`EMPTY` carries the table too and `guest.pool_view` passes it on as `pool.words`.
+
 The quota move's choice of target (`room_for_move`, `move_account`, `move_note`) follows the view, below it.
 """
 
@@ -391,6 +400,20 @@ def _of_left(reading: Reading, one: signin_state.SignIn, left: tuple[str, str | 
     return reading.seq == one.account_seq
 
 
+CAPACITY_WORDS = MappingProxyType({
+    "account": "account",
+    "out_until": "no allowance left until",
+    "out_unknown": "no allowance left, reset time unknown",
+    "signed_out": "signed out",
+    "excluded": "excluded",
+    "every_excluded": "every account excluded",
+    "need_one": "1 account needs signing in",
+    "need_many": "{n} accounts need signing in",
+    "pool_out_until": "No account has allowance left until",
+    "pool_out_unknown": "No account has allowance left; when one comes back is unknown.",
+})
+
+
 def capacity_view(profiles: Iterable[str], state: CapacityState, now: float,
                   signins: Mapping[str, signin_state.SignIn] | None = None,
                   excluded: Collection[str] = frozenset(),
@@ -447,6 +470,7 @@ def capacity_view(profiles: Iterable[str], state: CapacityState, now: float,
         "resumes_at": min(until) if all_out and until else None,
         "no_reading": f"{unknown} with no reading yet" if unknown else None,
         "profiles": entries,
+        "words": dict(CAPACITY_WORDS),
     }
 
 
