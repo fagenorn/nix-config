@@ -129,6 +129,28 @@ class LookCheckTest(unittest.TestCase):
         self.assertEqual({"issue": 7, "keys": ["octo/widgets#7/ac1"], "pr": 50,
                           "status": "not_met"}, out)
 
+    def test_an_owner_review_check_inside_the_held_checks_card_is_not_met(self):
+        held = {"type": "inbox_item", "reason": "held_checks", "kind": "held-checks",
+                "key": "held-checks/p/2026-11-16", "checks": [card("octo/widgets#8/ac1", issue=8), card()]}
+        code, out = self.run_check(state=lambda url: view(open=[held]))
+        self.assertEqual(1, code)
+        self.assertEqual({"issue": 7, "keys": ["octo/widgets#7/ac1"], "pr": 50,
+                          "status": "not_met"}, out)
+
+    def test_an_owner_review_check_a_colleague_holds_is_not_met(self):
+        held = {"type": "inbox_item", "reason": "held_checks", "kind": "held-checks",
+                "key": "held-checks/p/2026-11-16", "checks": [card()]}
+        state = view()
+        state["inbox"]["coming_up"] = [held]
+        code, out = self.run_check(state=lambda url: state)
+        self.assertEqual((1, ["octo/widgets#7/ac1"]), (code, out["keys"]))
+
+    def test_a_not_ready_owner_review_item_in_coming_up_does_not_count(self):
+        state = view()
+        state["inbox"]["coming_up"] = [card()]
+        code, out = self.run_check(state=lambda url: state)
+        self.assertEqual((0, "met"), (code, out["status"]))
+
     def test_cards_of_other_issues_or_kinds_do_not_count(self):
         code, out = self.run_check(state=lambda url: view(open=[
             card("octo/widgets#8/ac1", issue=8), card("octo/widgets#7/ask", kind="verify-ask")]))

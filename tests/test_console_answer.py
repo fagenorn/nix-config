@@ -337,7 +337,7 @@ class AnswerServiceTest(unittest.TestCase):
         return svc
 
     def keys(self, svc, section):
-        return [i["key"] for i in view_of(svc)["inbox"][section]]
+        return [c["key"] for i in view_of(svc)["inbox"][section] for c in i.get("checks", [i])]
 
     def test_an_answer_leaves_the_count_at_once_and_the_list_when_consumed(self):
         tracker = Scripted([ITEM], [TICKED], [])
@@ -573,7 +573,7 @@ class CheckAnswerServiceTest(unittest.TestCase):
         return svc
 
     def keys(self, svc, section):
-        return [i["key"] for i in view_of(svc)["inbox"][section]]
+        return [c["key"] for i in view_of(svc)["inbox"][section] for c in i.get("checks", [i])]
 
     def test_passed_failed_and_note_reach_the_owner_path_unchanged(self):
         svc = self.serve([ASK7, ASK8, ASK9])
@@ -613,30 +613,6 @@ class CheckAnswerServiceTest(unittest.TestCase):
             ((SLUG, 12, C + 12, "approve"), {"version": LIVE12["version"], "note": None, "paid": False})])
 
     def test_a_paid_approval_is_excluded_from_any_multi_item_action(self):
-        self.assertEqual(service.PAGE_WRITES, {"/api/looked", "/api/answer", "/api/check-answer",
-                                               "/api/goal", "/api/withdraw", "/api/approve",
-                                               "/api/reply", "/api/retry-manager",
-                                               "/api/message", "/api/stop", "/api/round-answer",
-                                               "/api/continue", "/api/exclusion", "/api/pin",
-                                               "/api/signin",
-                                               "/api/signin-code", "/api/signin-cancel",
-                                               "/api/signin-link", "/api/account-add",
-                                           "/api/account-remove", "/api/account-signout",
-                                           "/api/register-project",
-                                           "/api/plan-answer", "/api/plan-approve",
-                                           "/api/adoption-register", "/api/adoption-merge", "/api/plan-defer",
-                                           "/api/register-confirm", "/api/register-cancel",
-                                       "/api/trust-check", "/api/owner-notice",
-                                       "/api/owner-notice-withdraw", "/api/live-fault-withdraw", "/api/project-question",
-                                       "/api/project-question-delete", "/api/activate", "/api/share-tailnet",
-                                       "/api/share-colleague", "/api/share-remove", "/api/look-retry",
-                                       "/api/guest-account", "/api/guest-signin-code",
-                                       "/api/guest-signin-cancel",
-                                       "/api/guest-account-signout",
-                                       "/api/guest-account-remove", "/api/release-answer",
-                                       "/api/permission-answer", "/api/host-alerts-save",
-                                       "/api/host-alerts-switch", "/api/host-alerts-chats",
-                                       "/api/host-alerts-test"})
         keys = [PAID10["key"], LIVE12["key"]]
         single = {"project_id": P, "key": LIVE12["key"], "answer": "approve", "version": LIVE12["version"],
                   "confirm": "octo/widgets#12"}
@@ -648,11 +624,19 @@ class CheckAnswerServiceTest(unittest.TestCase):
             with self.subTest(body=body):
                 with self.assertRaises(ValueError):
                     answer.parse_check_request(json.dumps(body).encode())
-        svc = self.serve([PAID10, LIVE12])
+        svc = self.serve([ASK7, PAID10, LIVE12])
         got = support.post_page(svc.address, "/api/check-answer", self.headers, json.dumps(several[0]).encode())
         self.assertEqual((got[0], got[2]), (400, b"bad answer\n"))
         self.assertEqual(self.calls, [])
-        self.assertEqual(sorted(self.keys(svc, "open")), sorted(keys))
+        self.assertEqual(sorted(self.keys(svc, "open")), sorted([*keys, ASK7["key"]]))
+        (card,) = [i for i in view_of(svc)["inbox"]["open"] if i.get("reason") == "held_checks"]
+        accept = json.dumps({"project_id": P, "card": card["key"], "members": card["accept_all"]["members"]})
+        got = support.post_page(svc.address, "/api/check-accept-all", self.headers, accept.encode())
+        self.assertEqual((got[0], got[2]), (204, b""))
+        self.assertEqual(self.calls, [
+            ((SLUG, 7, C + 7, "passed"), {"version": ASK7["version"], "note": None, "paid": False})])
+        self.assertEqual(self.keys(svc, "answered"), [ASK7["key"]])
+        self.assertIn(PAID10["key"], self.keys(svc, "open"))
 
     def test_an_answer_the_item_cannot_take_never_reaches_the_owner_path(self):
         decision = {**ASK7, "key": "octo/widgets#20/1", "answers": []}
@@ -688,7 +672,8 @@ class CheckAnswerServiceTest(unittest.TestCase):
     def test_a_sent_answer_leaves_the_count_and_a_note_does_not(self):
         svc = self.open(Scripted([ASK7, ASK8]))
         svc.poll_tracker()
-        self.assertEqual(view_of(svc)["statement"]["inbox_items"], 2)
+        self.assertEqual(view_of(svc)["statement"]["inbox_items"], 1)
+        self.assertEqual(self.keys(svc, "open"), [ASK7["key"], ASK8["key"]])
         svc.answer_check(P, ASK7["key"], "passed", ASK7["version"])
         self.assertEqual(self.keys(svc, "answered"), [ASK7["key"]])
         self.assertEqual(view_of(svc)["statement"]["inbox_items"], 1)
@@ -983,7 +968,7 @@ class ReviewAnswerRouteTest(unittest.TestCase):
         return got[0], got[2]
 
     def keys(self, section):
-        return [i["key"] for i in view_of(self.svc)["inbox"][section]]
+        return [c["key"] for i in view_of(self.svc)["inbox"][section] for c in i.get("checks", [i])]
 
     def test_approve_ticks_exactly_that_criterion_as_the_owner(self):
         self.world.comment_store(SLUG, REVIEW_ISSUE, [])

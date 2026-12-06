@@ -72,7 +72,7 @@ public sealed class ForgeClaimBatchTakeoverTests
     [Fact]
     public async Task ABatchClaimWhoseRunnerLivesIsNotTakenOver()
     {
-        var world = World(BatchClaim(Batch, LiveRunner), Old);
+        var world = World(BatchClaim(Batch, LiveRunner), StaleOnly);
 
         var (exit, line) = await world.AcquireAsync(Token, holder: BatchTaker);
 
@@ -161,7 +161,7 @@ public sealed class ForgeClaimBatchTakeoverTests
             "a start time with no pid" => ClaimBody(DeadHolder, F("branch", Branch), F("session", Dead), F("sprint", Sprint), F("pstart", "976")),
             _ => ClaimBody(Batch, F("branch", Branch), F("session", Dead), F("sprint", Sprint), F("pstart", "976")),
         };
-        var world = World(body, Old);
+        var world = World(body, StaleOnly);
         world.Liveness.Read(Dead, SessionReading.Gone);
 
         var (exit, line) = await world.AcquireAsync(Token);

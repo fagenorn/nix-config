@@ -251,6 +251,21 @@ def _read_status(project: Mapping[str, Any], after: datetime) -> str | None:
     return "not_read" if began is None or began < after else None
 
 
+def _checks(view: Mapping[str, Any]) -> list:
+    """Every check the view carries: an open item, or a member of a held-checks card (#2276) in `inbox.open` or,
+    when a colleague holds it, `inbox.coming_up`. A not-ready single item in `coming_up` is not a raised card."""
+    inbox_view = view.get("inbox") or {}
+    found = []
+    for item in inbox_view.get("open") or []:
+        members = item.get("checks") if isinstance(item, dict) else None
+        found.extend(members if isinstance(members, list) else [item])
+    for item in inbox_view.get("coming_up") or []:
+        members = item.get("checks") if isinstance(item, dict) else None
+        if isinstance(members, list):
+            found.extend(members)
+    return found
+
+
 def judge_state(view: Mapping[str, Any], repo: str, issue: int, pr: int, after: datetime,
                 looks: frozenset[int], slug_of: Callable[[str], str | None]) -> tuple[int, dict]:
     """The verdict of the console's view for the landing: `(exit code, output)`."""
@@ -261,7 +276,7 @@ def judge_state(view: Mapping[str, Any], repo: str, issue: int, pr: int, after: 
         return NOT_YET, {**who, "status": "not_registered"}
     if None not in statuses:
         return NOT_YET, {**who, "status": statuses[0]}
-    items = (view.get("inbox") or {}).get("open") or []
+    items = _checks(view)
     keys = sorted(str(item.get("key")) for item in items if isinstance(item, dict)
                   and str(item.get("repo", "")).lower() == repo.lower()
                   and item.get("issue") == issue and item.get("kind") == REVIEW_KIND

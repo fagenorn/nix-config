@@ -17,7 +17,8 @@ public sealed record ReleaseRequest(string Repo, BigInteger Issue, string Holder
 public sealed record ParkRequest(string Repo, BigInteger Issue, string Holder, string Stop)
     : ForgeClaimRequest("park", Repo, Issue, Holder);
 
-/// <summary><c>status</c>: reports the claim, honouring a ticked release box first and posting the stale-claim owner-action.</summary>
+/// <summary><c>status</c>: reports the claim, honouring a ticked release box first; a stale claim asks nobody, and one idle for
+/// 72 hours is released.</summary>
 public sealed record StatusRequest(string Repo, BigInteger Issue, string Holder)
     : ForgeClaimRequest("status", Repo, Issue, Holder);
 

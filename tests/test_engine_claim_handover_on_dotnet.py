@@ -70,7 +70,7 @@ class ClaimHandoverTest(Scenario):
                                           "need": "nothing"})
 
     def test_a_run_stopped_for_a_decision_hands_its_claim_to_a_fresh_run_and_an_old_program_acquire_of_the_same_sprint(self):
-        run = self.stubbed(lock_release_fails=True)
+        run = self.stubbed(lock_release_fails=True, forge_clock=True, forge_clock_at="2026-11-06T10:00:00Z")
         run.env["CONSOLE_SPRINT_ID"] = SPRINT
         self.stopped(run, run.deliver(), STOP, "owner-decision")
         stopped_root = run.runs()[0]
