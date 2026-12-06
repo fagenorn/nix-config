@@ -1,7 +1,8 @@
 """A run stopped for the owner's decision parks its claim, and a fresh run of the same sprint takes it over (issue 2059).
 
 Each case runs `engine deliver` as a child process against a built fixture project and a fake tracker
-(`tests/engine_stubbed_world.py`); the direct `forge-claim` calls are made against the same fake tracker.
+(`tests/engine_stubbed_world.py`); the direct `forge-claim` calls are made against the same fake tracker, by the .NET tool
+`AGENT_TOOLS_DOTNET` names (the `forge-claim` row is `dotnet`), as the engine's own claim children are.
 """
 
 from __future__ import annotations
@@ -14,11 +15,12 @@ import unittest
 
 from agent_tools.claims import forge_markers
 from agent_tools.delivery import engine_ledger
+from agent_tools.system import siblings
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
-from tests.engine_stubbed_world import IMPLEMENTED, REPO_ROOT, StubbedRun
+from tests.engine_stubbed_world import IMPLEMENTED, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
@@ -43,12 +45,14 @@ def tearDownModule() -> None:
 class ClaimHandoverTest(Scenario):
     def forge_claim(self, run: StubbedRun, verb: str, holder: str, sprint: str | None, *extra: str) -> tuple[int, dict]:
         """One `forge-claim` call on the fake tracker, as a session of `sprint` (none when None)."""
-        env = {**run.env, "PYTHONPATH": str(REPO_ROOT / "python")}
+        env = dict(run.env)
         env.pop("CONSOLE_SPRINT_ID", None)
         if sprint is not None:
             env["CONSOLE_SPRINT_ID"] = sprint
+        argv = siblings.platform_argv("forge-claim", "dotnet", env)
+        self.assertEqual(argv, [env["AGENT_TOOLS_DOTNET"], "forge-claim"])  # never `-m agent_tools.claims.forge_claim`
         done = subprocess.run(
-            [sys.executable, "-m", "agent_tools.claims.forge_claim", verb, "--repo", run.fixture.slug,
+            [*argv, verb, "--repo", run.fixture.slug,
              "--issue", str(run.issue), "--holder", holder, *extra],
             cwd=run.fixture.root, env=env, capture_output=True, text=True, timeout=300)
         self.assertEqual(len(done.stdout.splitlines()), 1, done.stdout + done.stderr)
