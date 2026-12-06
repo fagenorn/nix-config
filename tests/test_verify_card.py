@@ -104,6 +104,50 @@ class CardSentenceTest(unittest.TestCase):
                 self.assertEqual(verify_card.card_sentence(states), head + tail)
 
 
+REASON_LINES = {
+    (1, 1): "Run it again is not offered: this check measures a period that is already over, "
+            "so a new run would measure the same one.",
+    (3, 3): "Run it again is not offered: these checks measure periods that are already over, "
+            "so a new run would measure the same ones.",
+    (1, 3): "Run it again is not offered: 1 of these checks measures a period that is already over, "
+            "so a new run would measure the same one.",
+    (2, 3): "Run it again is not offered: 2 of these checks measure periods that are already over, "
+            "so a new run would measure the same ones.",
+}
+NO_RERUN_BOXES = (verify_card.FIX, verify_card.ACCEPT_AS_IS)
+
+
+class CardWithoutRunAgainTest(unittest.TestCase):
+    def test_the_sentence_drops_run_it_again_with_its_box(self):
+        self.assertEqual(verify_card.card_sentence(["fail"], rerun=False),
+                         "A check failed: file a fix, or accept it as it is with a reason.")
+        self.assertEqual(verify_card.card_sentence(["fail"], rerun=False), "A check failed" + verify_card.NO_RERUN_TAIL)
+        self.assertEqual(verify_card.card_sentence(["fail"]), SENTENCE)
+
+    def test_the_reason_line_names_how_many_checks_cannot_run_again(self):
+        for (fixed, covered), want in REASON_LINES.items():
+            with self.subTest(fixed=fixed, covered=covered):
+                self.assertEqual(verify_card.no_rerun_line(fixed, covered), want)
+
+    def test_the_note_stands_just_above_the_boxes(self):
+        line = verify_card.no_rerun_line(1, 1)
+        sentence, extra = verify_card.card_text(FIELDS, [part(1, "out")], labels=NO_RERUN_BOXES, note=line)
+        self.assertEqual(sentence, "A check failed" + verify_card.NO_RERUN_TAIL)
+        self.assertTrue(extra.endswith("\n\n" + line + "\n\n" + verify_card.boxes(NO_RERUN_BOXES)))
+        self.assertEqual(verify_card.evidence(render(sentence, extra)).split("\n")[-1], line)
+
+    def test_a_card_without_a_note_is_what_it_was(self):
+        _, extra = verify_card.card_text(FIELDS, [part(1, "out")])
+        self.assertTrue(extra.endswith("```\n\n" + verify_card.boxes()))
+
+    def test_the_reason_and_sentence_are_plain_words(self):
+        from agent_tools.console import sprint
+        self.assertEqual(sprint.words_found("A check failed" + verify_card.NO_RERUN_TAIL), [])
+        for key in REASON_LINES:
+            with self.subTest(key=key):
+                self.assertEqual(sprint.words_found(verify_card.no_rerun_line(*key)), [])
+
+
 class CardTextTest(unittest.TestCase):
     def test_a_failed_check_shows_its_head_link_command_and_output_above_the_boxes(self):
         sentence, extra = verify_card.card_text(FIELDS, [part(1, "line one\nline two")])

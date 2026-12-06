@@ -79,6 +79,23 @@ class FixTest(FailureCardBase):
         self.assertTrue(item["detail"].endswith(LINE))
         self.assertEqual(item["answers"], ["rerun", "accept"])
 
+    def test_a_fixed_period_card_files_its_fix_and_then_offers_only_accept(self):
+        script = self.world.checkout / "scripts" / "fixed.sh"
+        script.write_bytes(b"#!/bin/sh\n# verify-period: fixed\nexit 1\n")
+        script.chmod(0o755)
+        self.hold(check(run={"script": "scripts/fixed.sh"}))
+        self.earlier_fails()
+        self.run_pass()
+        card, = self.prompts("verify-failure")
+        self.serve()
+        self.tick(card.comment_id, "File a fix")
+        self.run_pass()
+        self.assertEqual((len(self.created()), len(self.links()), len(self.filed())), (1, 1, 1))
+        self.assertEqual(self.world.issue()["state"], "open")
+        item, = self.inbox_items()
+        self.assertEqual(item["answers"], ["accept"])
+        self.assertTrue(item["detail"].endswith(LINE))
+
     def test_a_closed_sprint_or_none_files_the_fix_under_no_milestone(self):
         for milestone in ({"number": 3, "state": "closed"}, None):
             with self.subTest(milestone=milestone):
