@@ -111,7 +111,7 @@ class DirectProcedureTest(unittest.TestCase):
         direct = {s["id"]: s["worktree"] for s in load(PROCEDURES, "direct")["steps"] if "worktree" in s}
         self.assertEqual(direct, {"implement": named, "prove-answer": named, "lite-fix": named, "escalated-fix": named,
                                   "full-fix": named})
-        outline = {"outline-build.json": {name: named for name in ("prove-answer", "lite-fix", "escalated-fix", "full-fix")},
+        outline = {"outline-build.json": {name: named for name in ("prove-answer", "prove-fix", "lite-fix", "escalated-fix", "full-fix")},
                    "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}}}
         for path in sorted(PROCEDURES.glob("*.json")):
             if path.name in ("direct.json", "command_verdicts.json"):
@@ -560,7 +560,8 @@ class DirectProcedureTest(unittest.TestCase):
                         "id": f"{route}-brief", "stage": "final review", "kind": "command", "command": "issue-setup",
                         "subcommand": "rereview-brief", "holds": "run",
                         "in": ["preflight.worktree_path", "preflight.branch", f"{route}-mark.began_from",
-                               f"{route}-fix.start_head", f"{route}-fix.commit", f"{route}-fix.notes"],
+                               f"{route}-fix.start_head", f"{route}-fix.commit", f"{route}-fix.notes",
+                               f"{'full' if route == 'full' else 'lite'}-checks.head"],
                         "on": {"filled": f"{route}-rereview", "empty": f"{route}-rereview", "unfillable": "direct-fix",
                                "error": "direct-fix", "refused": "direct-fix"}})
                     entering = {s["id"] for s in steps.values()

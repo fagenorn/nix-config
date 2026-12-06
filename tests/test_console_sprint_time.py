@@ -126,13 +126,27 @@ class SprintTimeTest(unittest.TestCase):
         for task in tasks:
             self.assertEqual(sum(task.minutes.values()) + task.unplaced, WINDOW_MINUTES)
 
-        sprint_b, unplaced_b = st.sprint_minutes([lock_stop, retry])
+        sprint_b, unplaced_b, _ = st.sprint_minutes([lock_stop, retry])
         self.assertEqual(sprint_b, minutes(working_build=275, merge_line=60, owner=50, idle=65, lead=270))
         self.assertEqual(unplaced_b, 240)
-        sprint_c, unplaced_c = st.sprint_minutes([usage, dead, nothing])
+        sprint_c, unplaced_c, _ = st.sprint_minutes([usage, dead, nothing])
         self.assertEqual(sprint_c, minutes(working_build=720, working_review=120, pause=120, idle=240))
         self.assertEqual(unplaced_c, 240)
-        self.assertEqual(st.sprint_minutes([build]), (build.minutes, build.unplaced))
+        self.assertEqual(st.sprint_minutes([build]), (build.minutes, build.unplaced, build.unknown))
+
+    def test_unknown_counts_only_the_unplaced_minutes_inside_the_tasks_own_span(self):
+        gap = ([entered(hm(1), "building"), entered(hm(2), "a stage no bucket names"), entered(hm(4), "final review"),
+                ev("run_done", hm(6))], [], [], True)
+        task = place(gap)
+        self.assertEqual(stretches(task), [("working-build", "01:00", "02:00"), ("working-review", "04:00", "06:00")])
+        # 02:00-04:00 lies between two placed stages: unknown. 00:00-01:00 (before the first event) and 06:00-08:00
+        # (after run_done) lie outside the task's span: unplaced only.
+        self.assertEqual(task.unknown, 120)
+        self.assertEqual(task.unplaced, 300)
+        self.assertEqual(place(([], [], [], True)).unknown, 0)
+        self.assertEqual(place(BUILD_REVIEW_CHECKS).unknown, 0, "the minutes after its run_done are not unknown")
+        self.assertEqual(place(DEAD_ENGINE).unknown, 0, "the minutes before its first event are not unknown")
+        self.assertEqual(st.sprint_minutes([task, place(gap)])[2], 240)
 
     def test_a_sprints_lane_takes_the_highest_ranked_bucket_of_its_tasks_each_minute(self):
         lane = st.sprint_lane([place(LOCK_STOP_AND_REFUSAL), place(RETRY_AND_REFUSAL)])

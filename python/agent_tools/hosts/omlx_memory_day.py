@@ -21,10 +21,19 @@ at least the declared one, `peak_verify_runs >= 2` and `peak_ci_jobs >= 1` is me
 figures `day`, `peak_others_gib`, `others_budget_gib`, `loaded_samples`, `samples`,
 `peak_verify_runs`, `peak_ci_jobs` and `omlx_jetsam_priority`; none is `{"verdict": "not_yet",
 "full_days": n}`.
+
+`--anchor ISO` (or the environment variable `VERIFY_PENDING_ANCHOR`, which wins when it is set and
+not empty) measures from a moment instead of the watcher's `since`: the text must carry a UTC offset
+(`Z` counts), else it is exit 2. Only a peaks line whose `day` is later than both `since` and the
+anchor's local date is judged, so the anchor's own day never is. Every anchored answer carries
+`"anchor"` (the text as given), and an anchored not-yet answer also carries `"until"`: the local
+midnight that starts the second local day after the anchor's date, the first moment a full day
+after the anchor can have ended.
 """
 
 import argparse
 import json
+import os
 import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -33,6 +42,7 @@ from agent_tools.delivery import verify_history, verify_slot
 
 STATE_NAME = "memory-watch.json"
 PEAKS_NAME = "memory-peaks.jsonl"
+ANCHOR_ENV = "VERIFY_PENDING_ANCHOR"
 NOT_YET = 75
 NOT_MET = 1
 MET = 0
@@ -78,9 +88,26 @@ def _not_met(line: dict) -> str | None:
     return None
 
 
-def decide_day(since: str, lines: list[dict], runs: list[dict]) -> tuple[int, dict]:
-    """The exit code and the JSON answer for the peaks `lines` after `since` and the verify `runs`."""
-    days = sorted((line for line in lines if line["day"] > since), key=lambda line: line["day"])
+def _anchor(text: str | None) -> datetime | None:
+    """The moment `text` names, None for no text, ValueError when it carries no UTC offset."""
+    if not text:
+        return None
+    moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError(f"anchor {text!r} has no UTC offset")
+    return moment
+
+
+def _until(anchor: datetime) -> str:
+    """The local midnight that starts the second local day after the anchor's date."""
+    return datetime.combine(anchor.astimezone().date() + timedelta(days=2), time.min).astimezone().isoformat()
+
+
+def decide_day(since: str, lines: list[dict], runs: list[dict],
+               anchor: datetime | None = None) -> tuple[int, dict]:
+    """The exit code and the JSON answer for the peaks `lines` after `since` (and `anchor`) and the verify `runs`."""
+    first = since if anchor is None else max(since, anchor.astimezone().date().isoformat())
+    days = sorted((line for line in lines if line["day"] > first), key=lambda line: line["day"])
     for line in days:
         reason = _not_met(line)
         if reason is not None:
@@ -96,7 +123,10 @@ def decide_day(since: str, lines: list[dict], runs: list[dict]) -> tuple[int, di
                 "others_budget_gib": line["others_budget_gib"], "loaded_samples": line["loaded_samples"],
                 "samples": line["samples"], "peak_verify_runs": peak_runs,
                 "peak_ci_jobs": line["peak_ci_jobs"], "omlx_jetsam_priority": line["omlx_jetsam_priority"]}
-    return NOT_YET, {"verdict": "not_yet", "full_days": len(days)}
+    answer = {"verdict": "not_yet", "full_days": len(days)}
+    if anchor is not None:
+        answer["until"] = _until(anchor)
+    return NOT_YET, answer
 
 
 def _read_state(directory: Path) -> tuple[str, list[dict]] | None:
@@ -118,14 +148,21 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="omlx-memory-day", description=__doc__.splitlines()[0])
     parser.add_argument("--state-dir", type=Path, default=Path.home() / ".omlx/memory")
     parser.add_argument("--slot-history", type=Path, default=None)
+    parser.add_argument("--anchor", default=None)
     args = parser.parse_args(argv)
+    text = os.environ.get(ANCHOR_ENV) or args.anchor
     try:
+        anchor = _anchor(text)
         state = _read_state(args.state_dir)
         if state is None:
             code, answer = NOT_YET, {"verdict": "not_yet", "full_days": 0}
+            if anchor is not None:
+                answer["until"] = _until(anchor)
         else:
             history = args.slot_history or verify_history.history_path(verify_slot.slot_dir())
-            code, answer = decide_day(state[0], state[1], verify_history.read(history)[0])
+            code, answer = decide_day(state[0], state[1], verify_history.read(history)[0], anchor)
+        if anchor is not None:
+            answer["anchor"] = text
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"omlx-memory-day: {error}", file=sys.stderr)
         return UNREADABLE

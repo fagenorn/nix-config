@@ -15,7 +15,9 @@ contest and deletes its own.
 
 `Run it again` is honoured only while some host can run every check of the card (`rerunnable`): a card posted while
 its host was live may outlive it, and a live card whose ticked box no host can honour is replaced by a card without
-the box. A check whose recorded run again no host ran (its host retired since) is open again for a new card.
+the box. A check whose script declares a fixed period (`verify_run.FIXED_PERIOD`) cannot run again either
+(`can_run_again`): a card covering one has no box, and says why in one line above the boxes. A check whose recorded run again no host ran (its host retired since) is open again for a new card. The rerun result
+names the time of the answer (`anchor`, the card's last edit, kept whichever pass honours it), and the check run again measures from it.
 
 The runner never edits a card: the console's one write is the only edit of a card's answer section, and an edit is a
 whole-body PATCH with no condition, so two writers of one comment would lose each other's update.
@@ -36,6 +38,7 @@ every page of its blockers), and only then does a `verify-fix-filed` marker name
 sentence as the card's last line and offers no second fix. The card stays open for run again and accept.
 """
 from collections.abc import Sequence
+from datetime import datetime
 
 from agent_tools.claims import forge_markers
 from agent_tools.claims.forge_markers import Marker
@@ -99,9 +102,14 @@ def answer_card(run) -> None:
 
 
 def rerunnable(run, card: Marker) -> bool:
-    """Whether some host can run again every check of `card`: none that nobody takes."""
+    """Whether some host can run again every check of `card`: none that nobody takes or that measures a fixed period."""
     checks = run.block["checks"]
-    return all(run.bound(checks[i]) is not None for i in verify_owner.card_checks(card) if i < len(checks))
+    return all(can_run_again(run, checks[i]) for i in verify_owner.card_checks(card) if i < len(checks))
+
+
+def can_run_again(run, check) -> bool:
+    """Whether `check` can be run again: some host takes it, and its script does not declare a fixed period."""
+    return run.bound(check) is not None and not run.fixed_period(check)
 
 
 def _open(run, index: int) -> bool:
@@ -111,6 +119,16 @@ def _open(run, index: int) -> bool:
     return state in verify_card.OPEN_STATES or (state == "rerun" and run.bound(run.block["checks"][index]) is None)
 
 
+def answered_at(run, card: Marker) -> datetime:
+    """The forge's time of the owner's answer on `card`: the card's last edit, which only the owner's tick makes (the
+    runner never edits a card), never the time of the pass that honours it, so a pass that resumes a day later still
+    measures the period that started at the tick. The pass's own listing carries only the time a comment was posted,
+    so the edit time is read from a fresh listing; capped at the pass's time."""
+    fresh = next((m for m in forge_markers.list_markers(run.slug, run.number, verify_issues.TRUSTED)
+                  if m.comment_id == card.comment_id), card)
+    return min(fresh.updated_at, run.ctx.now())
+
+
 def settle_card(run, card: Marker, state: str, words: str = "") -> bool:
     """Record `state` for each check of `card` not yet accounted, under the check's lease; True when every check
     of the card is accounted afterwards. It never ends the card: the pass's sweep ends it once all are accounted,
@@ -118,6 +136,7 @@ def settle_card(run, card: Marker, state: str, words: str = "") -> bool:
     carries."""
     key, checks = run.block_key, run.block["checks"]
     recorded = False
+    answered = answered_at(run, card) if state == "rerun" else None
     for index in verify_owner.card_checks(card):
         if index >= len(checks) or accounted(run.markers, key, card, index):
             continue
@@ -134,7 +153,8 @@ def settle_card(run, card: Marker, state: str, words: str = "") -> bool:
             if state == "rerun":  # the expiry window restarts: its due marker goes before the result lands
                 for due in forge_markers.contest(run.markers, verify_issues.DUE, match):
                     forge_markers.end(run.slug, run.number, due.comment_id, "rerun")
-            run.record(index, ac, state, None, {}, "", "", words=words, owner=str(card.comment_id))
+            extra = {"anchor": answered.isoformat()} if answered is not None else {}
+            run.record(index, ac, state, None, {}, "", "", words=words, owner=str(card.comment_id), **extra)
             recorded = True
         finally:
             forge_markers.delete(run.slug, lease)
@@ -288,7 +308,8 @@ def raise_card(run) -> None:
     covered = sorted(set(needing) | ({i for i in verify_owner.card_checks(current) if i in opened}
                                      if current is not None else set()))
     filed = verify_issues.live_one(markers, verify_issues.FIX_FILED, {"block": key})
-    runnable = all(run.bound(checks[i]) is not None for i in covered)  # no host can run again a check nobody takes
+    runnable = all(can_run_again(run, checks[i]) for i in covered)  # nobody takes it, or its period is over
+    fixed = sum(1 for i in covered if run.fixed_period(checks[i]))
     labels = tuple(label for label in verify_card.BOXES
                    if (label != verify_owner.FIX or filed is None) and (label != verify_owner.RERUN or runnable))
     ticked = (verify_owner.FIX,) if filed is None and any(
@@ -296,7 +317,8 @@ def raise_card(run) -> None:
     parts = [_part(run, markers, i, checks[i]) for i in covered]
     fields = {"reason": verify_owner.FAILURE, "block": key, "check": str(covered[0]),
               "checks": "+".join(map(str, covered)), "round": str(len(cards) + 1)}
-    sentence, extra = verify_card.card_text(fields, parts, labels, ticked)
+    note = verify_card.no_rerun_line(fixed, len(covered)) if fixed else None
+    sentence, extra = verify_card.card_text(fields, parts, labels, ticked, note=note)
     won = run.prompt(verify_owner.FAILURE, covered[0], {"checks": fields["checks"], "round": fields["round"]},
                      sentence, extra, identity=("reason", "block", "round"))
     if not won:

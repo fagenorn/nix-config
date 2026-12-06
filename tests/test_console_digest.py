@@ -510,7 +510,7 @@ class DigestTest(unittest.TestCase):
         found = moments(rows, {}, waiting)
         self.assertEqual([(m.seq, m.sentence) for m in found if m.kind == SPRINT_STATE_MOMENT], [
             (4, f"The sprint for owner/p00 changed to waiting on you: {goal}"),
-            (5, f"The sprint for owner/p00 changed to manager working: {goal}"),
+            (5, f"The sprint for owner/p00 changed to moving on its own: {goal}"),
             (6, f"The sprint for owner/p00 changed to done: {goal}")])
         for m in found:
             self.assertNotIn("on track", m.sentence)
@@ -571,7 +571,7 @@ class DigestTest(unittest.TestCase):
         found = moments(rows, {}, {("owner/p00", "k"): open_item})
         self.assertEqual([(m.seq, m.sentence) for m in found if m.kind == SPRINT_STATE_MOMENT], [
             (5, f"The sprint for owner/p00 changed to waiting on you: {goal}"),
-            (6, f"The sprint for owner/p00 changed to manager working: {goal}")])
+            (6, f"The sprint for owner/p00 changed to moving on its own: {goal}")])
         for m in found:
             self.assertNotIn("nothing running", m.sentence)
             self.assertNotIn("quiet", m.sentence)

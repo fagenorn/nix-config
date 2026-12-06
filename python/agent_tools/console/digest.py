@@ -37,7 +37,8 @@ Event kinds read:
   say nothing; the inbox item speaks.
 - `sprint.reported` (`event_log.SPRINT_REPORTED`, `sprints.py`): a manager's report of its sprint.
   It speaks only when the sprint fold accepted it and the sprint's shown words (the ball words of
-  its block, `sprints.BALL_TEXT` from `view.sprint_ball`, or the ended state's words from
+  its block, `sprints.ball_words` from `view.sprint_ball` (read with no session and no wait, so a report never says
+  "manager working", #1799), or the ended state's words from
   `view.sprint_state`; the open inbox items counted as the page counts them, no clock read) differ
   from the ones before the report (the ball is read with no clock, which always reads moving, so a
   report never names a sprint quiet or nothing running); a refused, ignored or words-repeating
@@ -190,7 +191,7 @@ from agent_tools.console.event_log import (
 from agent_tools.console.sessions import (
     ENDED, GONE, HOOK, LIMIT, SEEN, WORKING, SessionState, session_states)
 from agent_tools.console.sprints import (
-    BALL_TEXT, MANAGER_SESSION_NAME, SprintState, actor_of, goal_title, merge_refused,
+    MANAGER_SESSION_NAME, SprintState, actor_of, ball_words, goal_title, merge_refused,
     sprint_states, sprint_title)
 from agent_tools.console import held_checks
 from agent_tools.console.inbox import addresses_nobody, is_not_ready
@@ -469,7 +470,7 @@ def _shown_words(state: SprintState, waiting: int) -> str:
     """The words a sprint's block shows: its ball words, or its state's once it has ended. The clock
     is not read, so a sprint going quiet is never a change."""
     ball = sprint_ball(state, None, waiting, ())
-    return BALL_TEXT[ball] if ball is not None else sprint_state(state, None, waiting)[1]
+    return ball_words(ball, False, None) if ball is not None else sprint_state(state, None, waiting)[1]
 
 
 def _closing_moment(event: Event, before: Mapping[str, SprintState],

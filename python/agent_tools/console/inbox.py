@@ -206,10 +206,16 @@ is sorted by `key` and holds only JSON-native values; every item is
      "reason", "kind", "question", "detail", "questions": [{"question", "options", "chosen", "recommended"}]
      (decision only), "items": [str] (conflict and needs-label only), "answers": [str], "paid": bool,
      "confirm", "answered", "held_work", "blocking": [int], "blocked_by": [int],
-     "blocked_elsewhere": [str]} and, for a verification prompt or a review item, "version", "check_id"
+     "blocked_elsewhere": [str], "holds_text": str} and, for a verification prompt or a review item, "version", "check_id"
      and "reading" (and, for a review item only, "criterion"; its "comment_id" is None), and for a review item or a
      `verify-ask` prompt "held_check" and "steps_missing"
 (and, once `attach_pictures` has run, "pictures" and "missing_pictures")
+
+`holds_text` is the short phrase a card says of what it holds back: `holds back "<own title>"`, then
+` and "<title>"` for each open blocked task that has one and ` and N other tasks` for those that have none; an
+untitled own task reads `this task` and an untitled pull request `holds back this proposed change`.
+`held_work` stays, for the view's sort. An item stored before this member existed has none until the next
+tracker read of its project rewrites it.
 
 For `decision`, `conflict` and `needs-label` the kind is the reason, `detail` and `confirm` are `""`,
 `answers` is `[]`, `paid` is false and there is no `version`. A verification prompt's `version` is
@@ -294,6 +300,7 @@ QUERY = """query($search: String!, $after: String) {
       }
       ... on PullRequest {
         number
+        title
         comments(last: 100) { totalCount nodes { fullDatabaseId body authorAssociation createdAt updatedAt } }
       }
     }
@@ -515,6 +522,19 @@ def _blocks_line(own: object, blocking: Sequence[int], titles: Mapping[int, str]
     else:
         waiting = f"{', '.join(named[:-1])} and {named[-1]} wait on it."
     return f"It holds back {name}; {waiting}"
+
+
+def _holds_text(node: dict, blocking: Sequence[int], titles: Mapping[int, str]) -> str:
+    """The short phrase an item carries as `holds_text`: its own task by title, then the open tasks it blocks.
+
+    The titles are the ones `_blocks_line` reads; an untitled task of its own is `this task` (`this proposed
+    change` for a pull request) and untitled blocked tasks are counted."""
+    own = node.get("title")
+    named = f'"{cut(" ".join(own.split()), MAX_ASK_CHARS)}"' if isinstance(own, str) and own.strip() else (
+        "this proposed change" if node.get("__typename") == "PullRequest" else "this task")
+    text = f"holds back {named}" + "".join(f' and "{titles[n]}"' for n in blocking if n in titles)
+    rest = len([n for n in blocking if n not in titles])
+    return text + (f" and {rest} other task{'s' if rest > 1 else ''}" if rest else "")
 
 
 def _held_check(own: object, blocking: Sequence[int], titles: Mapping[int, str], parts: Mapping[str, str],
@@ -856,7 +876,9 @@ def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], 
                         item["wait"] = _wait_member(wait)
             else:
                 items.append(_waiting_item(project_id, slug, number, held_work, held, wait, blocks))
+    holds_text = _holds_text(node, blocks, titles)
     for item in items:
+        item["holds_text"] = holds_text
         item["blocked_by"] = list(blockers)
         item["blocked_elsewhere"] = list(elsewhere)
     return sorted(items, key=lambda item: item["key"])

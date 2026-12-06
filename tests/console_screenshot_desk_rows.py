@@ -25,6 +25,9 @@ open check beside it, a run that waited in line to merge and then met a refused 
 sit on the view's last 24 hours, so the biggest wait is the owner's seven. Its shot opens the first row, so the opened row's
 enlarged lane is drawn beside two closed lanes. A base console draws the same three rows without lanes: its before picture.
 
+`spend-page` (#1796) seeds two running sprints on `owner/web` the same way (`SPEND_RUNS`, times in minutes), each with a run that waited on
+checks, so the Spend page's Time section reads "Most waiting ...: checking ... across 2 sprints" and a base console draws the page without it.
+
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
 from __future__ import annotations
@@ -43,12 +46,13 @@ if TYPE_CHECKING:
 MINUTE = 60.0  # console_screenshots' own constant: importing it at run time would be a cycle
 DESK_ROWS_STATE = "desk-rows"
 DESK_ROW_OPEN_STATE = "desk-row-open"
+SPEND_PAGE_STATE = "spend-page"
 DESK_LANES_STATE = "desk-lanes"
 SPRINT_COUNT = 7
 WAIT_AHEAD = 2 * 3600.0
 DESK_MILESTONES = {"Speed up the nightly build": "the cached build",
                    "Tidy the release notes": "the notes page"}
-_REFUSED = "merge refused: the checks failed on the pull request"
+_REFUSED = "merge refused: the checks failed"
 _QUIET = 45 * MINUTE
 LONG_AGO = 10 * 3600.0  # past the digest's eight hours
 
@@ -282,11 +286,24 @@ def _stamp(at: float) -> str:
     return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def write_lane_runs(root: Path, project: str, now_s: float) -> None:
-    """One run ledger per `LANE_RUNS` issue under `root`: its `run.json`, its `events.jsonl` and a lock this process holds."""
+# The engine runs of the `spend-page` sprints (#1796), in the same shape with each time in minutes before now: the first sprint
+# reports issue 12 and the second issue 22, and each waited on checks, so the Time section's sentence names checking across two sprints.
+SPEND_RUNS = {
+    12: [(18, {"event": "step_entered", "stage": "building", "step": "build", "visit": 1}),
+         (14, {"event": "wait_started", "wait": "checks", "until": None}),
+         (3, {"event": "wait_ended", "wait": "checks"})],
+    22: [(17, {"event": "step_entered", "stage": "building", "step": "build", "visit": 1}),
+         (10, {"event": "wait_started", "wait": "checks", "until": None}),
+         (5, {"event": "wait_ended", "wait": "checks"}),
+         (3, {"event": "stop_reached", "need": "owner-decision", "step": "review", "stop": "claim-lost"})],
+}
+
+
+def write_lane_runs(root: Path, project: str, now_s: float, runs: dict = LANE_RUNS, unit: float = HOUR) -> None:
+    """One run ledger per issue of `runs` under `root` (times in `unit`s before now): its `run.json`, its `events.jsonl` and a lock this process holds."""
     root.mkdir(parents=True, exist_ok=True)
-    for issue, events in LANE_RUNS.items():
-        first = now_s - events[0][0] * HOUR
+    for issue, events in runs.items():
+        first = now_s - events[0][0] * unit
         name = f"{issue}-{_stamp(first).replace('-', '').replace(':', '')}-ab12"
         run = root / name
         run.mkdir()
@@ -297,8 +314,8 @@ def write_lane_runs(root: Path, project: str, now_s: float) -> None:
         for ago, event in events:
             until = event.get("until")
             if isinstance(until, tuple):
-                event = {**event, "until": _stamp(now_s + until[1] * HOUR)}
-            lines.append(json.dumps({"at": _stamp(now_s - ago * HOUR), **event}, sort_keys=True, separators=(",", ":")))
+                event = {**event, "until": _stamp(now_s + until[1] * unit)}
+            lines.append(json.dumps({"at": _stamp(now_s - ago * unit), **event}, sort_keys=True, separators=(",", ":")))
         (run / "events.jsonl").write_text("\n".join(lines) + "\n")
         (run / "lock").write_text(json.dumps({"pid": os.getpid(), "started": _stamp(first)}, separators=(",", ":")))
 
@@ -310,3 +327,9 @@ def seed_desk_lanes(seed: _Seed, web: str) -> None:
     seed.sprint(web, "Keep the importer fast", started=10 * HOUR, report=1.5 * HOUR,
                 report_extra={"status": _REFUSED}, issues=[{"issue": 31, "stage": "building"}])
     seed.sprint(web, "Try a new cache", started=9 * HOUR, report=2 * HOUR, issues=[{"issue": 51, "stage": "building"}])
+
+
+def seed_spend_page_sprint(seed: _Seed, web: str) -> tuple[str, ...]:
+    """The `spend-page` state's second sprint, reporting issue 22 whose ledger `SPEND_RUNS` writes."""
+    return (seed.sprint(web, "Keep the importer fast", started=19 * MINUTE, report=2 * MINUTE,
+                        issues=[{"issue": 22, "stage": "building"}])[0],)

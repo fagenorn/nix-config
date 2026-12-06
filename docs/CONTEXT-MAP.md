@@ -100,6 +100,7 @@
 | Outside sprints | Console |
 | Owner prompt | Verification |
 | Owner-action marker | Claims |
+| Period anchor | Verification |
 | Permission card | Console |
 | Picture | Console |
 | Pinned profile | Console |
@@ -136,6 +137,7 @@
 | Routed set | Delivery |
 | Router | Delivery |
 | Row check | Guard |
+| Run count check | Verification |
 | Session | Console |
 | Sign-in state | Console |
 | Spend | Console |

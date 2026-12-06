@@ -118,7 +118,8 @@ class PromptOnceTest(OwnerBase):
         prompt = self.three_passes("verify-approve", lambda p: self.tick(p.comment_id, "Run it"))
         digest = vo.run_digest({"command": "check-ok"}, {"argv": ["verify-ok"], "cwd": ".", "env": []})
         self.assertEqual(prompt.fields, {"reason": "verify-approve", "block": bkey(ok_check(effects="live")),
-                                         "check": "0", "host": "mbp", "effects": "live", "round": "1", "run": digest})
+                                         "check": "0", "host": "mbp", "effects": "live", "round": "1", "run": digest,
+                                         "covers": "reruns"})
         self.assertIn('Command: ["verify-ok"]', prompt.body)
         self.assertEqual((self.spawned("verify-ok"), self.results()), (1, ["pass"]))
 
@@ -304,10 +305,11 @@ class ApproveConsumeTest(OwnerBase):
         self.assertEqual(self.run_pass("mbp")[0], line(0, "AC1", "pass", "changed"))
         self.assertEqual(self.spawned("verify-ok"), 1)
         self.assertEqual([m.fields for m in self.consumptions()],
-                         [{"consumed": str(prompt.comment_id), "host": "mbp", "run": prompt.fields["run"]}])
+                         [{"consumed": str(prompt.comment_id), "host": "mbp", "run": prompt.fields["run"],
+                           "of_block": prompt.fields["block"], "of_check": "0"}])
         self.assertEqual(self.world.issue()["state"], "closed")
 
-    def test_two_runs_of_the_named_host_consume_one_tick_once_and_a_rerun_needs_a_new_tick(self):
+    def test_two_runs_of_the_named_host_consume_one_tick_once_and_its_rerun_needs_no_new_tick(self):
         later = check(effects="live", run={"command": "check-later"})
         self.hold(later)
         self.run_pass()
@@ -317,13 +319,10 @@ class ApproveConsumeTest(OwnerBase):
         self.race(node, "mbp", "mbp")
         self.assertEqual((self.spawned("verify-later"), len(self.consumptions())), (1, 1))
         self.run_pass()
-        self.assertEqual(self.spawned("verify-later"), 1)
-        rounds = self.prompts("verify-approve")
-        self.assertEqual([p.fields["round"] for p in rounds], ["1", "2"])
-        self.assertEqual([p.comment_id for p in self.live_prompts()], [rounds[1].comment_id])
-        self.tick(rounds[1].comment_id, "Run it")
-        self.run_pass()
-        self.assertEqual((self.spawned("verify-later"), len(self.consumptions())), (2, 2))
+        self.assertEqual(self.spawned("verify-later"), 2)
+        self.assertEqual([p.fields["round"] for p in self.prompts("verify-approve")], ["1"])
+        self.assertEqual(len(self.consumptions()), 1)
+        self.assertEqual([p for p in self.live_prompts() if p.fields["reason"] == "verify-approve"], [])
 
     def test_a_command_changed_after_the_prompt_needs_a_new_prompt_and_a_new_tick(self):
         self.hold(ok_check(effects="live"))
@@ -400,16 +399,18 @@ class ApproveConsumeTest(OwnerBase):
         self.assertIn("exit 0", asked.body)
         self.assertIn('{"pointer": "/ready", "equals": true}', asked.body)
 
-    def test_a_consumed_box_left_live_by_a_failed_run_is_never_run_again(self):
+    def test_a_consumed_box_left_live_by_a_failed_run_is_never_consumed_twice(self):
         live = ok_check(effects="live")
         self.hold(live)
         self.run_pass()
         prompt, = self.prompts("verify-approve")
         self.tick(prompt.comment_id, "Run it")
         self.world.append_comment(stored_comment(300, marker(
-            "verify-run", {"consumed": str(prompt.comment_id), "host": "mbp", "run": prompt.fields["run"]})))
+            "verify-run", {"consumed": str(prompt.comment_id), "host": "mbp", "run": prompt.fields["run"],
+                           "of_block": prompt.fields["block"], "of_check": "0"})))
         self.run_pass()
-        self.assertEqual(self.spawned("verify-ok"), 0)
+        self.assertEqual(self.spawned("verify-ok"), 1)  # it runs under the standing approval
+        self.assertEqual(len(self.consumptions()), 1)  # the injected record only
         self.assertNotIn(prompt.comment_id, [p.comment_id for p in self.live_prompts()])
 
 
@@ -542,17 +543,18 @@ class ApprovalProgressTest(OwnerBase):
         card, = self.prompts("verify-failure")
         self.assertEqual([p.comment_id for p in self.live_prompts()], [card.comment_id])
 
-    def test_an_approval_unticked_after_a_run_that_was_not_yet_met_expires(self):
+    def test_an_approved_check_that_stays_not_yet_reruns_without_a_new_prompt_and_expires(self):
         later = check(effects="live", run={"command": "check-later"}, expires_after_days=7)
         self.hold(later)
         self.run_pass()
         first, = self.prompts("verify-approve")
         self.tick(first.comment_id, "Run it")
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])  # round 2, left unticked
+        for _ in range(2):
+            self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
+        self.assertEqual(len(self.prompts("verify-approve")), 1)
         self.advance("2026-11-20T10:00:00Z")
         self.assertEqual(self.run_pass()[0], line(0, "AC1", "expired", "changed"))
-        self.assertEqual((self.results(), self.spawned("verify-later")), (["expired"], 1))
+        self.assertEqual((self.results(), self.spawned("verify-later")), (["expired"], 2))
         self.assertEqual(len(self.prompts("verify-failure")), 1)
 
     def test_an_unticked_approval_past_expiry_with_on_expire_ask_raises_one_card_and_never_runs(self):

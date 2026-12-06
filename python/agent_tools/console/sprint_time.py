@@ -31,7 +31,9 @@ A live engine's open waits and stage run to the window's end, a dead engine's en
 A pause stretch also carries the deadline its stated wait or usage limit names (`Stretch.until`), whole even where the window's end clips the stretch.
 
 `TaskTime` holds the stretches, the minutes per bucket (every one of `BUCKETS`, zero when empty) and the `unplaced` minutes;
-the two sum to the window's minutes. `sprint_minutes` sums tasks and `sprint_lane` gives the sprint's per-minute bucket,
+the two sum to the window's minutes. `unknown` is the part of `unplaced` inside the task's own span: the minutes from its first
+event (or the window start) to its end (or the window end) that no layer places. `unplaced` also counts the minutes before the
+first event and after the end, which are no gap in what was seen, so `unknown` never does. `sprint_minutes` sums tasks and `sprint_lane` gives the sprint's per-minute bucket,
 the best-ranked of its tasks (the earlier task on a tie). Nothing is stored: all of it is derived on each view.
 """
 from datetime import datetime
@@ -96,6 +98,7 @@ class TaskTime(NamedTuple):
     minutes: dict[str, float]
     unplaced: float
     segments: list[Segment]
+    unknown: float = 0.0  # the unplaced minutes inside the task's own span, never the ones before its first event or after its end
 
 
 def _time(value: str) -> datetime:
@@ -264,13 +267,14 @@ def place_task(events: Sequence[Mapping], inbox: Iterable[Mapping], holds: Itera
     layers = _layers(ordered, inbox, holds, engine_alive, ended, end)
     segments = _resolve(_clip(layers, span_start, span_end)) if span_start < span_end else []
     minutes = _minutes(segments)
-    return TaskTime(_stretches(segments), minutes, total - sum(minutes.values()), segments)
+    span = (span_end - span_start).total_seconds() / 60 if span_start < span_end else 0.0
+    return TaskTime(_stretches(segments), minutes, total - sum(minutes.values()), segments, span - sum(minutes.values()))
 
 
-def sprint_minutes(tasks: Sequence[TaskTime]) -> tuple[dict[str, float], float]:
-    """The sprint's minutes per bucket and its unplaced minutes: the sum of its tasks'."""
+def sprint_minutes(tasks: Sequence[TaskTime]) -> tuple[dict[str, float], float, float]:
+    """The sprint's minutes per bucket, its unplaced minutes and its unknown minutes: the sum of its tasks'."""
     return ({bucket: sum(task.minutes[bucket] for task in tasks) for bucket in BUCKETS},
-            sum(task.unplaced for task in tasks))
+            sum(task.unplaced for task in tasks), sum(task.unknown for task in tasks))
 
 
 def sprint_lane(tasks: Sequence[TaskTime]) -> list[Stretch]:

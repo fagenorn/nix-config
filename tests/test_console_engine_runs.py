@@ -219,7 +219,9 @@ class EngineRunsTest(unittest.TestCase):
             reader = EngineRuns(root, alive=LIVE)
             polled = reader.poll()
             self.assertEqual([state.run for state in polled.states], [shown])
-            self.assertEqual(list(polled.events), [shown])
+            self.assertEqual(sorted(polled.events), [older, shown], "the issue's older root run has its events apart (P15)")
+            self.assertEqual([state.run for state in polled.earlier], [older])
+            self.assertEqual(list(polled.roots[older]), list(polled.events[older]))
             self.assertEqual([event["at"] for event in polled.events[shown]],
                              ["2026-11-21T16:00:00Z", "2026-11-21T16:01:00Z", "2026-11-21T16:02:00Z", "2026-11-21T16:03:00Z"])
             self.assertEqual(list(polled.events[shown]), sorted(root_events + child_events, key=lambda e: e["at"]))
@@ -656,6 +658,22 @@ class ServiceLineTest(unittest.TestCase):
         rows = len(support.log_rows(self.store))
         svc.poll_engine_runs()
         self.assertEqual(len(support.log_rows(self.store)), rows)
+
+    def test_the_hosts_time_counts_an_earlier_run_of_the_issue_the_poll_no_longer_shows(self):
+        runs = self.root / "runs"
+        for name, sequence, events in (
+                ("41-20261121T130000Z-aa11", 1, (("2026-11-21T13:00:00Z", "step_entered", dict(stage="building", step="build", visit=1)),
+                                                 ("2026-11-21T13:30:00Z", "wait_started", dict(wait="checks", until=None)),
+                                                 ("2026-11-21T14:30:00Z", "wait_ended", dict(wait="checks")),
+                                                 ("2026-11-21T14:40:00Z", "run_done", {}))),
+                (RUN_ID, 2, (("2026-11-21T16:00:00Z", "step_entered", dict(stage="planning", step="plan", visit=1)),))):
+            run_dir = make_run(runs, name, None, project=self.project, sequence=sequence, holder=None)
+            (run_dir / "events.jsonl").write_bytes(b"".join(line(at=at, event=kind, **rest) for at, kind, rest in events))
+        svc = support.service(self, self.store, self.registry, engine_runs_root=runs,
+                              clock=lambda: datetime(2026, 11, 21, 17, 0, tzinfo=timezone.utc).timestamp())
+        svc.poll_engine_runs()
+        week = json.loads(svc.view_bytes)["host_time"]["week"]
+        self.assertEqual(week["buckets"]["working-checks"], 60.0, "the first run's hour of checks, though the second run is the one shown")
 
     def test_an_unreadable_run_warns_once_and_keeps_its_line(self):
         runs = self.root / "runs"

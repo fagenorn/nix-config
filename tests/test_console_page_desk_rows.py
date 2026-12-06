@@ -5,6 +5,8 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agent_tools.console import turns as turns_module
+
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_desk_moments import moment_1, moment_2, moment_3, moment_4
 from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
@@ -142,7 +144,7 @@ class PageDeskRowsTest(unittest.TestCase):
         by["g"] = {**by["g"], "turn": "moving", "turn_text": "moving on its own", "now_text": "starting up",
                    "faults_text": None}
         ids = {n: by[n]["sprint_id"] for n in by}
-        turns = {"text": "1 waits on you, 1 on the lead, 4 moving on their own, 1 paused until",
+        turns = {"text": "1 waits on you, 1 on the lead, 3 moving on their own, 1 may be stuck, 1 paused until",
                  "until": THRESHOLD, "order": [ids[n] for n in "abcdegf"]}
         frame = {**with_sprints([by[n] for n in "fcdaebg"]), "turns": turns}
 
@@ -154,7 +156,7 @@ class PageDeskRowsTest(unittest.TestCase):
         self.assertEqual(titles, list("abcdegf"))
         everything = nodes(snap["projects"])
         (count,) = [n for n in everything if has_class(n, "turn-count")]
-        self.assertEqual(full(count), "1 waits on you, 1 on the lead, 4 moving on their own, 1 paused until Thu 04:30")
+        self.assertEqual(full(count), "1 waits on you, 1 on the lead, 3 moving on their own, 1 may be stuck, 1 paused until Thu 04:30")
         (blocks,) = [n for n in everything if n["tag"] == "ul" and has_class(n, "sprint-blocks")]
         self.assertLess(everything.index(count), everything.index(blocks))
         labels = [[full(n) for n in nodes(line) if has_class(n, "sprint-ball")] for line in sprint_lines(snap)]
@@ -166,6 +168,14 @@ class PageDeskRowsTest(unittest.TestCase):
         snap, titles = drawn(with_sprints([by[n] for n in "fcdaebg"]))
         self.assertEqual(titles, list("fcdaebg"))
         self.assertEqual([n for n in nodes(snap["projects"]) if has_class(n, "turn-count")], [])
+
+    def test_a_sprint_that_may_be_stuck_is_counted_apart_from_the_moving_ones_in_the_drawn_count_line(self) -> None:
+        text, until = turns_module.count_line(SEVEN)
+        frame = {**with_sprints(list(SEVEN)), "turns": {"text": text, "until": until, "order": turns_module.order(SEVEN)}}
+        (snap,) = render([START, {"frame": frame}, {"snapshot": True}])
+        (count,) = [n for n in nodes(snap["projects"]) if has_class(n, "turn-count")]
+        self.assertEqual(full(count), "1 waits on you, 1 on the lead, 2 moving on their own, 1 may be stuck, 2 paused, "
+                                      "the first until Thu 04:30")
 
     def test_closed_rows_draw_lanes_in_four_colour_families_only_when_figures_exist(self) -> None:
         rows = [laned(s) for s in SEVEN[:4]]
