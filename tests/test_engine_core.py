@@ -837,6 +837,105 @@ class ReentryTest(unittest.TestCase):
             next_action(toy(), INPUTS, pair("scope", "ok") + [R("renamed", {"scope": 1})])
 
 
+def skipped_mark(brief_kind: str = "command", mutates: bool = False, mark_subcommand: str | None = "branch-head",
+                 reads: str = "mark.began_from") -> dict:
+    """A `fix` then a `brief` reading `reads` (a member of `mark`) and `fix.start_head`, `mark` a step a re-entry at
+    `fix` skipped (`mark` is never reached)."""
+    brief = {"id": "brief", "stage": "final review", "kind": brief_kind, "holds": "run",
+             "in": [reads, "fix.start_head"], "on": {"filled": "done"}}
+    if brief_kind == "command":
+        brief.update(command="c", **({"mutates": True} if mutates else {}))
+    else:
+        brief.update(role="reviewer", prompt="p.md", reply="r.json", outcome_from="status")
+    fix = {"id": "fix", "stage": "final review", "kind": "agent", "holds": "run", "role": "reviewer",
+           "prompt": "p.md", "reply": "r.json", "outcome_from": "status", "in": [], "on": {"done": "brief"}}
+    mark = {"id": "mark", "stage": "final review", "kind": "command", "holds": "run", "command": "c", "in": [],
+            "on": {"read": "fix"}}
+    if mark_subcommand:
+        mark["subcommand"] = mark_subcommand
+    return {"format": 1, "inputs": [], "stops": {}, "steps": [fix, brief, mark]}
+
+
+class ReentrySkippedStepTest(unittest.TestCase):
+    AFTER_RE_ENTRY = pair("fix", "done", {"start_head": "s1"}) + [R("fix", {"fix": 1})] + pair(
+        "fix", "done", {"start_head": "s2"})
+
+    def test_a_command_reached_after_a_re_entry_reads_a_step_with_no_result_as_blank(self) -> None:
+        action = next_action(skipped_mark(), INPUTS, self.AFTER_RE_ENTRY)
+
+        self.assertIsInstance(action, RunCommand)
+        self.assertEqual(action.step, "brief")
+        self.assertEqual(action.args, (("mark.began_from", ""), ("fix.start_head", "s2")))
+
+    def test_with_no_re_entry_a_read_of_a_step_with_no_result_still_raises(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(skipped_mark(), INPUTS, pair("fix", "done", {"start_head": "s1"}))
+
+    def test_the_step_re_entered_at_still_raises_for_a_step_with_no_result(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(skipped_mark(), INPUTS, pair("fix", "done", {"start_head": "s1"}) + [R("brief", {"fix": 1})])
+
+    def test_a_mutating_command_after_a_re_entry_still_raises(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(skipped_mark(mutates=True), INPUTS, self.AFTER_RE_ENTRY)
+
+    def test_a_non_mutating_command_after_a_re_entry_still_raises_for_a_step_that_is_not_a_mark(self) -> None:
+        # a command that is not a `branch-head` mark (a merge declared without `mutates`, reading a pull request)
+        for subcommand in (None, "pr-create"):
+            with self.subTest(subcommand=subcommand), self.assertRaises(engine_core.CoreError):
+                next_action(skipped_mark(mark_subcommand=subcommand), INPUTS, self.AFTER_RE_ENTRY)
+
+    def test_an_agent_step_after_a_re_entry_still_raises(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(skipped_mark(brief_kind="agent"), INPUTS, self.AFTER_RE_ENTRY)
+
+    def test_a_step_with_a_result_that_lacks_the_member_still_raises_after_a_re_entry(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(skipped_mark(), INPUTS, pair("mark", "read", {}) + self.AFTER_RE_ENTRY)
+
+    def test_a_non_mutating_command_after_a_re_entry_still_raises_for_any_other_member_of_a_step_with_no_result(self) -> None:
+        for member in ("mark.verdict", "mark.start_head", "mark.began_from_head"):
+            with self.subTest(member=member), self.assertRaises(engine_core.CoreError):
+                next_action(skipped_mark(reads=member), INPUTS, self.AFTER_RE_ENTRY)
+
+
+def checked_brief(subcommand: str | None = "rereview-brief", reads: str = "checks.head", mutates: bool = False) -> dict:
+    """A `checks` command then a `brief` command reading `reads` (a member of `checks`)."""
+    checks = {"id": "checks", "stage": "final review", "kind": "command", "holds": "run", "command": "c", "in": [],
+              "on": {"passed": "brief"}}
+    brief = {"id": "brief", "stage": "final review", "kind": "command", "holds": "run", "command": "c",
+             "in": [reads], "on": {"filled": "done"}, **({"subcommand": subcommand} if subcommand else {}),
+             **({"mutates": True} if mutates else {})}
+    return {"format": 1, "inputs": [], "stops": {}, "steps": [checks, brief]}
+
+
+class AbsentHeadTest(unittest.TestCase):
+    def test_a_re_review_brief_reads_the_head_a_checks_result_lacks_as_blank_with_no_re_entry(self) -> None:
+        action = next_action(checked_brief(), INPUTS, pair("checks", "passed", {"verdict": "error"}))
+
+        self.assertIsInstance(action, RunCommand)
+        self.assertEqual((action.step, action.args), ("brief", (("checks.head", ""),)))
+
+    def test_a_re_review_brief_reads_the_head_a_checks_result_carries(self) -> None:
+        action = next_action(checked_brief(), INPUTS, pair("checks", "passed", {"head": "h1"}))
+
+        self.assertEqual(action.args, (("checks.head", "h1"),))
+
+    def test_a_step_that_is_not_a_re_review_brief_still_raises_for_the_head_a_result_lacks(self) -> None:
+        for subcommand in (None, "branch-head", "pr-create"):
+            with self.subTest(subcommand=subcommand), self.assertRaises(engine_core.CoreError):
+                next_action(checked_brief(subcommand), INPUTS, pair("checks", "passed", {"verdict": "error"}))
+
+    def test_a_re_review_brief_still_raises_for_any_other_member_a_result_lacks(self) -> None:
+        for member in ("checks.verdict", "checks.results", "checks.head_of"):
+            with self.subTest(member=member), self.assertRaises(engine_core.CoreError):
+                next_action(checked_brief(reads=member), INPUTS, pair("checks", "passed", {"head": "h1"}))
+
+    def test_a_mutating_re_review_brief_still_raises_for_the_head_a_result_lacks(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(checked_brief(mutates=True), INPUTS, pair("checks", "passed", {"verdict": "error"}))
+
+
 class EventErrorTest(unittest.TestCase):
     def test_an_unknown_event_type_raises(self) -> None:
         cases = (

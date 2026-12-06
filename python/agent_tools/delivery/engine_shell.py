@@ -484,9 +484,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         root = engine_ledger.runs_root()
         if (not os.path.lexists(creation_lock_path(root, issue))
                 and not engine_ledger.find_runs(root, issue, project)):
-            # A new run's set is judged before the runs root or the issue's creation lock
-            # exists; when either exists the judgement waits for the lock, so a running
-            # or open run answers first.
+            # A new run's set is judged before the runs root or the issue's creation lock exists; when either exists the
+            # judgement waits for the lock, so a running or open run answers first.
             checked = _validate(procedures_dir, table, caps=True, entry=entry)
     except (engine_ledger.LedgerError, OSError, KeyError) as error:
         raise Refused(str(error)) from error
