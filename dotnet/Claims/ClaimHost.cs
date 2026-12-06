@@ -69,7 +69,8 @@ public sealed class ClaimHost : IClaimHost
             return new(null, null);
         }
 
-        var status = Git(["-C", worktree, "status", "--porcelain", "-z", "--untracked-files=all"]);
+        // A path that holds a byte that is not UTF-8 cannot be given to git exactly, and a lossy one could name another directory.
+        var status = RepositoryProgram.HasEscapedBytes(worktree) ? null : Git(["-C", worktree, "status", "--porcelain", "-z", "--untracked-files=all"]);
         return new(worktree, status is null ? null : StatusPaths(status));
     }
 

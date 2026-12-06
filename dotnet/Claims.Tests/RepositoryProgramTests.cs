@@ -46,4 +46,17 @@ public sealed class RepositoryProgramTests
             }
         }
     }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void OutputBytesThatAreNotUtf8SurviveAsDistinctText()
+    {
+        // `caf` + byte E9 (not UTF-8), `caf` + a literal backslash and "xe9", `caf` + the UTF-8 bytes of é.
+        var output = RepositoryProgram.Run("/bin/sh", ["-c", "printf 'caf\\351.txt\\000caf\\\\xe9.txt\\000caf\\303\\251.txt'"]);
+
+        Assert.Equal("caf\uDCE9.txt\0caf\\xe9.txt\0caf\u00e9.txt", output);
+        Assert.True(RepositoryProgram.HasEscapedBytes("caf\uDCE9.txt"));
+        Assert.False(RepositoryProgram.HasEscapedBytes("caf\\xe9.txt"));
+        Assert.False(RepositoryProgram.HasEscapedBytes("caf\u00e9 \U0001F600"));
+    }
 }

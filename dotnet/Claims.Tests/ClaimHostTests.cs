@@ -208,6 +208,41 @@ public sealed class ClaimHostTests
     }
 
     [Fact]
+    public void PathsOfBytesThatAreNotUtf8StayDistinctAndNeverAddressAnotherDirectory()
+    {
+        // Git's bytes E9 (not UTF-8) reach the host as U+DCE9 (RepositoryProgram), distinct from the text backslash-x-e-9.
+        var calls = new List<string>();
+        string? Run(string program, IReadOnlyList<string> arguments)
+        {
+            calls.Add(string.Join(" ", arguments));
+            return arguments switch
+            {
+                [_, "remote", ..] => "https://github.com/octo/widgets\n",
+                [_, "worktree", ..] => "worktree /srv/re\uDCE9po\0branch refs/heads/topic\0\0",
+                [_, "-C", "/srv/re\uDCE9po", ..] => throw new InvalidOperationException("a path git cannot be given exactly is never read"),
+                _ => null,
+            };
+        }
+
+        var lossy = Host(Run).WorktreeReport("octo/widgets", "topic");
+
+        Assert.Equal(new WorktreeReport("/srv/re\uDCE9po", null), lossy);
+        Assert.Equal(["--no-optional-locks remote get-url origin", "--no-optional-locks worktree list --porcelain -z"], calls);
+
+        string? Status(string program, IReadOnlyList<string> arguments) => arguments switch
+        {
+            [_, "remote", ..] => "https://github.com/octo/widgets\n",
+            [_, "worktree", ..] => "worktree /w/topic\0branch refs/heads/topic\0\0",
+            [_, "-C", ..] => "?? caf\uDCE9.txt\0?? caf\\xe9.txt\0",
+            _ => null,
+        };
+
+        var exact = Host(Status).WorktreeReport("octo/widgets", "topic");
+
+        Assert.Equal(["caf\uDCE9.txt", "caf\\xe9.txt"], exact.Uncommitted);
+    }
+
+    [Fact]
     public void ABranchlessClaimRunsNoGit()
     {
         var report = Host((_, _) => throw new InvalidOperationException("no git")).WorktreeReport("octo/widgets", null);
