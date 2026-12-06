@@ -3,8 +3,9 @@
 The declaration is read from `eleven-m5.json`, the runners' packages from the evaluated
 `eleven-m5` configuration (`tests/host_readings.py`: a pure evaluation, and on darwin the built packages),
 and the activation step is the fragment of `system.activationScripts.launchd.text` that installs the
-declarations, run with fakes of `install`, `mv` and `chflags` against a scratch root, so it runs on any
-machine, records the owners it asks for, and leaves the modes it asks for on disk.
+declarations, run with fakes of `install`, `mv`, `rm` and `chflags` against a scratch root, so it runs on any
+machine, records the owners it asks for, and leaves the modes it asks for on disk; on darwin one test runs the
+host's own `chflags` instead, since only it shows whether a flag change follows a symlink.
 Run: just agent-workflow-tests
 """
 import json
@@ -27,7 +28,6 @@ TIER = "integration"
 ROOT = Path(__file__).resolve().parents[1]
 DECLARATION = ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json"
 ACCOUNT = "_github-runner-jarbird"
-HOME = "/var/lib/github-runners/eleven-m5-jarbird"
 STATE = "/var/lib/github-runners/eleven-m5-jarbird"
 # Each fake records `<tool> <arguments>`, then does what the call asks of a scratch root and no more: `install`
 # makes directories (mode applied to the last component, parents as a default mkdir -p makes them) or copies a
@@ -85,7 +85,7 @@ class RunnerVerifySlotTest(unittest.TestCase):
     def test_the_launchd_activation_runs_the_fragment(self):
         self.assertIn(self.got["fragment"], self.got["activation"])
 
-    def run_activation(self, prepare=None):
+    def run_activation(self, prepare=None, real_chflags=False):
         """Run the fragment against a scratch root; `prepare(root)` plants what a job left before it runs."""
         root = Path(tempfile.mkdtemp(prefix="runner-verify-slot-"))
         self.addCleanup(subprocess.run, ["rm", "-rf", str(root)])
@@ -94,7 +94,10 @@ class RunnerVerifySlotTest(unittest.TestCase):
             (root / "bin" / name).write_text(body, encoding="utf-8")
             (root / "bin" / name).chmod(0o755)
         text = re.sub(r"/nix/store/[0-9a-z]{32}-coreutils-[^/\s]+/bin/(\w+)", rf"{root}/bin/\1", self.got["fragment"])
-        text = text.replace("/usr/bin/chflags", f"{root}/bin/chflags")
+        if real_chflags:  # immutable flags would block the scratch root's removal
+            self.addCleanup(subprocess.run, ["/usr/bin/chflags", "-R", "nouchg", str(root)])
+        else:
+            text = text.replace("/usr/bin/chflags", f"{root}/bin/chflags")
         text = re.sub(r"(?<![\w.-])/var/lib/", f"{root}/var/lib/", text)
         if prepare:
             prepare(root)
@@ -135,8 +138,48 @@ class RunnerVerifySlotTest(unittest.TestCase):
         state = f"{root}{STATE}"
         first = next(c for c in calls if c[0] == "install" and c[-1].startswith(state))
         self.assertEqual(first[-1], state, "a descendant would create the state dir as a 0755 parent")
-        self.assertEqual(self.options(first), {"-m": "0750", "-o": ACCOUNT, "-g": ACCOUNT})
+        self.assertEqual(self.options(first), {"-m": "0750", "-o": "root", "-g": ACCOUNT})
         self.assertEqual(stat.S_IMODE(Path(state).stat().st_mode), 0o750)
+
+    def test_the_state_dir_is_root_s_from_a_root_owned_parent_until_the_declaration_is_in_place(self):
+        root, calls = self.run_activation()
+        state = f"{root}{STATE}"
+        parent = f"{root}/var/lib/github-runners"
+
+        def first(match):
+            return next(i for i, c in enumerate(calls) if match(c))
+
+        made_parent = first(lambda c: c[0] == "install" and c[-1] == parent)
+        locked = first(lambda c: c[0] == "install" and c[-1] == state)
+        moved = first(lambda c: c[0] == "mv")
+        flagged = first(lambda c: c[0] == "chflags" and c[1:3] == ["-h", "uchg"])
+        handed_back = max(i for i, c in enumerate(calls) if c[0] == "install" and c[-1] == state)
+        self.assertLess(made_parent, locked, "the shared account's parent must be root's before the state dir is used")
+        self.assertLess(locked, moved)
+        self.assertLess(moved, flagged)
+        self.assertLess(flagged, handed_back, "the runner could rename .agents before it is immutable")
+        self.assertEqual(self.options(calls[made_parent]), {"-m": "0755", "-o": "root", "-g": "wheel"})
+        self.assertEqual(self.options(calls[handed_back]), {"-m": "0750", "-o": ACCOUNT, "-g": ACCOUNT})
+
+    def test_a_state_dir_swapped_for_a_symlink_is_never_followed(self):
+        victims = {}
+
+        def plant(root):
+            victim = root / "victim"
+            victim.mkdir(mode=0o700)
+            victim.chmod(0o700)
+            victims["dir"] = victim
+            (root / "var/lib/github-runners").mkdir(parents=True)
+            (root / STATE[1:]).symlink_to(victim)
+
+        root, calls = self.run_activation(plant)
+        victim = victims["dir"]
+        self.assertEqual(list(victim.iterdir()), [], "root wrote through the symlink")
+        self.assertEqual(stat.S_IMODE(victim.stat().st_mode), 0o700, "root re-moded the symlink's target")
+        self.assertEqual([c for c in calls if str(victim) in " ".join(c)], [])
+        state = root / STATE[1:]
+        self.assertFalse(state.is_symlink())
+        self.assertEqual((state / ".agents/share/host-declaration.json").read_bytes(), DECLARATION.read_bytes())
 
     def test_what_the_runner_planted_at_agents_is_never_followed(self):
         victims = {}
@@ -158,6 +201,23 @@ class RunnerVerifySlotTest(unittest.TestCase):
         agents = root / STATE[1:] / ".agents"
         self.assertFalse(agents.is_symlink())
         self.assertEqual((agents / "share/host-declaration.json").read_bytes(), DECLARATION.read_bytes())
+
+    @unittest.skipUnless(platform.system() == "Darwin", "only the host's chflags shows whether it follows a symlink")
+    def test_clearing_flags_never_reaches_through_what_the_runner_planted_at_agents(self):
+        victims = {}
+
+        def plant(root):
+            victim = root / "victim"
+            victim.mkdir()
+            os.chflags(victim, stat.UF_IMMUTABLE)
+            victims["dir"] = victim
+            state = root / STATE[1:]
+            state.mkdir(parents=True)
+            (state / ".agents").symlink_to(victim)
+
+        root, _ = self.run_activation(plant, real_chflags=True)
+        self.assertTrue(os.stat(victims["dir"]).st_flags & stat.UF_IMMUTABLE, "chflags followed the symlink")
+        self.assertTrue(os.stat(root / STATE[1:] / ".agents").st_flags & stat.UF_IMMUTABLE)
 
     def test_a_directory_the_runner_left_at_agents_is_replaced_whole(self):
         def plant(root):
@@ -189,7 +249,12 @@ class RunnerVerifySlotBuiltTest(unittest.TestCase):
 
     def test_only_the_jarbird_runner_has_a_verify_slot_executable_and_it_is_the_launcher(self):
         holders = {name: entries for name, entries in self.got["holders"].items() if entries}
-        self.assertEqual(holders, {"eleven-m5-jarbird": [{"type": "symlink", "sameAsLauncher": True}]})
+        self.assertEqual(list(holders), ["eleven-m5-jarbird"])
+        (entry,) = holders["eleven-m5-jarbird"]
+        link = Path(entry["path"])
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), self.got["launcher"])
+        self.assertTrue(os.access(link, os.X_OK), "the command does not run")
 
 
 if __name__ == "__main__":

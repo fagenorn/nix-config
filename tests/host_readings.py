@@ -301,14 +301,14 @@ PARTS: dict[str, Part] = {
   fragment = c.system.build.githubRunnerHostDeclarations;
   activation = c.system.activationScripts.launchd.text;
 }""", ("eleven-m5",)),
-    # `bin/verify-slot` of each runner's built extra packages: reading them builds them, which a pure evaluation cannot.
+    # `bin/verify-slot` of each runner's built extra packages (checking it exists builds them, which a pure evaluation cannot).
     "runner-verify-slot-built": Part("""c: u: let
   launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.verify-slot}";
 in {
   holders = builtins.mapAttrs (n: r: map (p: {
-    type = (builtins.readDir "${p}/bin").verify-slot;
-    sameAsLauncher = builtins.readFile "${p}/bin/verify-slot" == builtins.readFile launcher;
+    path = "${p}/bin/verify-slot";
   }) (builtins.filter (p: builtins.pathExists "${p}/bin/verify-slot") r.extraPackages)) c.services.github-runners;
+  inherit launcher;
 }""", ("eleven-m5",), needs="darwin-machine"),
     "agent-platform": Part(AGENT_PLATFORM, ALL_HOSTS),
     "omlx": Part("""c: u: let o = c.system.build.omlxConfigure; in {
