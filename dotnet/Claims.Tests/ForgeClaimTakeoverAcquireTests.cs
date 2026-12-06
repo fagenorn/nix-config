@@ -106,7 +106,7 @@ public sealed class ForgeClaimTakeoverAcquireTests
                 break;
         }
 
-        var world = new ForgeClaimTakeoverWorld(Stamped(5, ClaimBody(holder, [.. fields]), Old), Stamped(30, OwnerActionBody(5, holder)));
+        var world = new ForgeClaimTakeoverWorld(Stamped(5, ClaimBody(holder, [.. fields]), StaleOnly), Stamped(30, OwnerActionBody(5, holder)));
         world.StatusReady();
         world.Liveness.Read(Dead, label switch
         {
@@ -140,7 +140,9 @@ public sealed class ForgeClaimTakeoverAcquireTests
 
         var (statusExit, status) = await world.StatusAsync(Token);
 
-        Assert.Equal((0, "stale", 5, 30, false), (statusExit, (string?)status["verdict"], (int?)status["comment_id"], (int?)status["owner_action_comment_id"], (bool?)status["owner_action_posted"]));
+        Assert.Equal((0, "stale", 5), (statusExit, (string?)status["verdict"], (int?)status["comment_id"]));
+        Assert.Empty(status["released_abandoned"]!.AsArray());
+        Assert.DoesNotContain(world.Gh.Mutations(), argv => argv.SequenceEqual(OwnerActionAdd)); // a stale verdict posts no prompt
         Assert.Empty(world.Git.Calls);
     }
 

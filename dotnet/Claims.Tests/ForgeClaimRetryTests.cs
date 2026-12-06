@@ -174,18 +174,20 @@ public sealed class ForgeClaimRetryTests
     }
 
     [Fact]
-    public async Task AStatusRetriedAfterItsOwnerActionPostLostItsReplyPostsOnce()
+    public async Task AStatusRetriedAfterItsAbandonedEndLostItsReplyFinishesTheRelease()
     {
         var world = new ForgeClaimWorld(ForgeMarkersWorld.Comment(5, ClaimBody(Other), "2026-11-01T00:00:00Z"));
         var gh = new Flaky(world) { LoseReplyOf = ["post"] };
 
         var (exit, line) = await Run(gh, Common("status"));
 
-        Assert.Equal(
-            (0, "stale", 40, false),
-            (exit, Str(line, "verdict"), line["owner_action_comment_id"]!.GetValue<int>(), line["owner_action_posted"]!.GetValue<bool>()));
+        Assert.Equal((0, "free"), (exit, Str(line, "verdict")));
+        Assert.Equal([5], line["released_abandoned"]!.AsArray().Select(id => id!.GetValue<int>()));
         Assert.Equal([TimeSpan.FromSeconds(20)], slept);
-        Assert.Equal([(BigInteger)40], world.Live("owner-action").Select(marker => marker.CommentId));
+        Assert.Equal(1, world.Mutations().Count(argv => argv.SequenceEqual(Post(EndBody(5, "abandoned")))));
+        Assert.Equal(ClaimBody(Other, KeyValuePair.Create("released", "abandoned")), world.Body(5));
+        Assert.Empty(world.Live("owner-action"));
+        Assert.Contains(world.Mutations(), argv => argv.SequenceEqual(Remove)); // the in-progress label
     }
 
     /// <summary>Transport faults of tests/forge_world.py: <see cref="Outage"/> fails that many calls (every call when -1)

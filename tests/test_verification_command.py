@@ -683,7 +683,7 @@ DOTNET_PARITY_REPLAY = "\n".join([
     '$(command -v python3) -m agent_tools.claims.owner_actions" > "$RUNNER_TEMP/parity.txt" || code=$?',
     'cat "$RUNNER_TEMP/parity.txt"',
     'test "$code" = 0',
-    'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 185 cases, 0 differ"',
+    'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 187 cases, 0 differ"',
     "code=0",
     'python3 tests/claims_parity.py --only owner-action/ --forge-claim "$exe forge-claim" '
     '> "$RUNNER_TEMP/parity-owner-action.txt" || code=$?',

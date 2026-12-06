@@ -7,12 +7,13 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>StatusTest of tests/test_forge_claim.py against the forge-claim world: the server's clock is the only clock,
-/// 24 hours unrenewed make a claim stale, the stale prompt is posted once, and a ticked release box is honoured by status
+/// 24 hours unrenewed make a claim stale and ask nobody, 72 hours abandoned and released, and a ticked release box is honoured by status
 /// and by acquire. The Python <c>test_the_clock_seam_reaches_both_modules</c> patches the host clock of two Python modules
 /// and has no .NET counterpart: <c>ForgeClaimCliTests</c> holds the no-host-clock test.</summary>
 public sealed class ForgeClaimStatusTests
 {
-    private const string Old = "2026-11-01T00:00:00Z"; // the world's server now is 2026-11-06T10:00:00Z
+    private const string Old = "2026-11-01T00:00:00Z"; // the world's server now is 2026-11-06T10:00:00Z: past the 72 hour abandonment
+    private const string StaleOnly = "2026-11-04T10:00:00Z"; // 48 hours before it: stale, not abandoned
     private const string Sprint = "0123456789abcdef";
     private static readonly IReadOnlyList<string> Push = ["api", $"repos/{Slug}/activity?ref=refs/heads/topic&activity_type=push&per_page=1"];
     private static readonly IReadOnlyList<string> Prs = ["api", $"repos/{Slug}/pulls?state=all&head=octo:topic&per_page=100"];
@@ -44,19 +45,84 @@ public sealed class ForgeClaimStatusTests
         "Is the dock icon bright?\n\n- [ ] Accept\n- [ ] Reject");
 
     [Fact]
-    public async Task StalePostsOneOwnerActionAcrossRepeatCalls()
+    public async Task AStaleClaimPostsNoOwnerActionAndAddsNoLabel()
     {
-        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), "2026-11-05T10:00:00Z"));
+        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), StaleOnly));
 
         var results = new[] { await Status(world), await Status(world) };
 
         Assert.Equal(
-            [(0, "stale", Other, (BigInteger?)40, true), (0, "stale", Other, 40, false)],
-            results.Select(r => (r.Exit, r.Result.Verdict, r.Result.By, r.Result.Status!.OwnerActionCommentId, r.Result.Status.OwnerActionPosted)));
-        Assert.Equal([Post(OwnerActionBody(5, Other))], world.Store.CommentPosts());
-        Assert.Equal(2, world.Mutations().Count(argv => argv.SequenceEqual(OwnerActionAdd))); // reconciled on every stale call
-        Assert.DoesNotContain(world.Mutations(), argv => argv.Contains("PATCH") || argv.Contains("DELETE"));
-        Assert.Equal([Other], world.Live().Select(marker => marker.Fields.Single(pair => pair.Key == "holder").Value));
+            [(0, "stale", Other), (0, "stale", Other)],
+            results.Select(r => (r.Exit, r.Result.Verdict, r.Result.By)));
+        Assert.All(results, r => Assert.Empty(r.Result.Status!.ReleasedAbandoned));
+        Assert.Empty(world.Store.CommentPosts());
+        Assert.DoesNotContain(world.Mutations(), argv => argv.SequenceEqual(OwnerActionAdd));
+        Assert.Equal([Other], Holders(world));
+    }
+
+    [Fact]
+    public async Task AStaleStatusWithdrawsAPromptPostedBefore()
+    {
+        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), StaleOnly), ForgeMarkersWorld.Comment(30, OwnerActionBody(5, Other)));
+
+        var (result, exit) = await Status(world);
+
+        Assert.Equal((0, "stale", Other), (exit, result.Verdict, result.By));
+        Assert.Equal([Post(EndBody(30, "withdrawn")), OwnerActionRemove], world.Mutations());
+        Assert.Empty(world.Live("owner-action"));
+        Assert.Equal([Other], Holders(world));
+    }
+
+    [Fact]
+    public async Task AClaimIdleFor72HoursIsReleasedByStatus()
+    {
+        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), "2026-11-03T10:00:00Z"));
+
+        var (result, exit) = await Status(world);
+
+        Assert.Equal((0, "free"), (exit, result.Verdict));
+        Assert.Equal([(BigInteger)5], result.Status!.ReleasedAbandoned);
+        Assert.Equal([Post(EndBody(5, "abandoned")), Remove, Patch(5, ClaimBody(Other, F("released", "abandoned")))], world.Mutations());
+        Assert.Empty(world.Live());
+    }
+
+    [Fact]
+    public async Task AClaimOneSecondShortOf72HoursIsKeptByStatus()
+    {
+        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), "2026-11-03T10:00:01Z"));
+
+        var (result, exit) = await Status(world);
+
+        Assert.Equal((0, "stale"), (exit, result.Verdict));
+        Assert.Empty(result.Status!.ReleasedAbandoned);
+        Assert.Empty(world.Mutations());
+    }
+
+    [Fact]
+    public async Task AcquireReleasesAnAbandonedClaim()
+    {
+        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), Old));
+
+        var (result, exit) = await Acquire(world);
+
+        Assert.Equal((0, "acquired", (BigInteger?)41), (exit, result.Verdict, result.CommentId)); // the end is comment 40
+        Assert.Equal([(BigInteger)5], result.Acquire!.ReleasedAbandoned);
+        Assert.Equal(
+            [Post(EndBody(5, "abandoned")), Remove, Patch(5, ClaimBody(Other, F("released", "abandoned"))), Post(ClaimBody(Me)), Ensure, Add],
+            world.Mutations());
+        Assert.Equal([Me], Holders(world));
+    }
+
+    [Fact]
+    public async Task AcquireAgainstAStaleButNotAbandonedClaimIsHeldBy()
+    {
+        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), StaleOnly));
+
+        var (result, exit) = await Acquire(world);
+
+        Assert.Equal((3, "held_by", Other), (exit, result.Verdict, result.By));
+        Assert.Empty(result.Acquire!.ReleasedAbandoned);
+        Assert.Empty(world.Mutations());
     }
 
     [Fact]
@@ -122,7 +188,7 @@ public sealed class ForgeClaimStatusTests
     [Fact]
     public async Task AStaleStatusLeavesAVerifyPendingPromptAndItsLabel()
     {
-        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), Old), ForgeMarkersWorld.Comment(31, VerifyPrompt));
+        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), StaleOnly), ForgeMarkersWorld.Comment(31, VerifyPrompt));
 
         var (result, exit) = await Status(world);
 
@@ -215,41 +281,18 @@ public sealed class ForgeClaimStatusTests
     }
 
     [Fact]
-    public async Task AFailedLabelCallIsRepairedWithoutASecondMarker()
-    {
-        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), Old));
-        for (var i = 0; i < 3; i++)
-        {
-            world.FailNext(argv => argv.SequenceEqual(OwnerActionAdd), "gh: Server Error (HTTP 500)");
-        }
-
-        var slept = new List<TimeSpan>();
-        var failed = await Command(world, slept);
-
-        Assert.Equal((1, "error", "gh_failed"), (failed.Exit, Str(failed.Line, "verdict"), Str(failed.Line, "error")));
-        Assert.Equal([TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(40)], slept);
-
-        var repaired = await Command(world, slept);
-
-        Assert.Equal((0, "stale", 40, false), (repaired.Exit, Str(repaired.Line, "verdict"), repaired.Line["owner_action_comment_id"]!.GetValue<int>(), repaired.Line["owner_action_posted"]!.GetValue<bool>()));
-        Assert.Equal([Post(OwnerActionBody(5, Other))], world.Store.CommentPosts());
-        Assert.Equal(4, world.Mutations().Count(argv => argv.SequenceEqual(OwnerActionAdd)));
-    }
-
-    [Fact]
     public async Task ATickAfterTheHolderRenewedReleasesNothing()
     {
-        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), Old));
-        Assert.Equal("stale", (await Status(world)).Result.Verdict);
-        Assert.Equal("renewed", (await Renew(world, Other)).Result.Verdict); // ends marker 40
+        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), StaleOnly), ForgeMarkersWorld.Comment(30, OwnerActionBody(5, Other)));
+        Assert.Equal("renewed", (await Renew(world, Other)).Result.Verdict); // ends marker 30
         var ticked = OwnerActionBody(5, Other, ticked: true);
-        await ForgeMarkers.EditAsync(world.Forge, Slug, 40, ticked, Token); // the owner ticks the old box afterwards
+        await ForgeMarkers.EditAsync(world.Forge, Slug, 30, ticked, Token); // the owner ticks the old box afterwards
 
         var (result, exit) = await Acquire(world);
 
         Assert.Equal((3, "held_by", Other), (exit, result.Verdict, result.By));
         Assert.Empty(result.Acquire!.ReleasedByOwner);
-        Assert.Equal(Patch(40, ticked), world.Mutations()[^1]); // acquire mutated nothing
+        Assert.Equal(Patch(30, ticked), world.Mutations()[^1]); // acquire mutated nothing
         Assert.Equal([Other], Holders(world));
         Assert.Empty(world.Live("owner-action"));
     }
@@ -257,7 +300,7 @@ public sealed class ForgeClaimStatusTests
     [Fact]
     public async Task AcquireAgainstAnUntickedStaleClaimIsHeldBy()
     {
-        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), "2026-10-01T00:00:00Z"), ForgeMarkersWorld.Comment(30, OwnerActionBody(5, Other)));
+        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Other), StaleOnly), ForgeMarkersWorld.Comment(30, OwnerActionBody(5, Other)));
 
         var (result, exit) = await Acquire(world);
 
@@ -328,7 +371,7 @@ public sealed class ForgeClaimStatusTests
 
     [Theory]
     [InlineData(ForgeMarkersWorld.T0, "renewed", "1")]
-    [InlineData(Old, "branch", "other")]
+    [InlineData(StaleOnly, "branch", "other")]
     public async Task TheFreshListingIsJudgedWhenTheBoxStaysTicked(string editedAt, string field, string value)
     {
         // The claim moves between the first listing and the fresh one while its box stays ticked: a renewal (updated_at
@@ -386,23 +429,6 @@ public sealed class ForgeClaimStatusTests
         Assert.Empty(result.Acquire!.ReleasedByOwner);
         Assert.Equal([Other], Holders(world));
         Assert.DoesNotContain(Post(EndBody(5, "owner-action")), world.Mutations(), new ArgvComparer());
-    }
-
-    private static string Str(global::System.Text.Json.Nodes.JsonObject line, string key) => line[key]!.GetValue<string>();
-
-    private static async Task<(int Exit, global::System.Text.Json.Nodes.JsonObject Line)> Command(ForgeClaimWorld world, List<TimeSpan> slept)
-    {
-        var command = new ForgeClaimCommand(
-            new ForgeClaim(world.Forge, new ClaimHost(_ => null, new StubLiveness())),
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<ForgeClaimCommand>.Instance,
-            (delay, _) =>
-            {
-                slept.Add(delay);
-                return Task.CompletedTask;
-            });
-        var output = new StringWriter();
-        var exit = await command.RunAsync(["status", "--repo", Slug, "--issue", Issue.ToString(), "--holder", Me], output, Token);
-        return (exit, (global::System.Text.Json.Nodes.JsonObject)global::System.Text.Json.Nodes.JsonNode.Parse(output.ToString())!);
     }
 
     private sealed class ArgvComparer : IEqualityComparer<IReadOnlyList<string>>

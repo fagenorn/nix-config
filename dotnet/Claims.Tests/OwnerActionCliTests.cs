@@ -12,6 +12,7 @@ namespace AgentTools.Claims.Tests;
 public sealed class OwnerActionCliTests
 {
     private const string Old = "2026-11-01T00:00:00Z"; // the world's server now is 2026-11-06T10:00:00Z
+    private const string StaleOnly = "2026-11-04T10:00:00Z"; // 48 hours before it: stale, not abandoned
     private const string NetworkDown = "Post \"https://api.github.com/graphql\": dial tcp 20.250.119.72:443: connect: network is unreachable";
 
     private readonly List<TimeSpan> slept = [];
@@ -28,7 +29,9 @@ public sealed class OwnerActionCliTests
 
     private static string[] Common(string command) => [command, "--repo", Slug, "--issue", Issue.ToString(), "--holder", Me];
 
-    private static JsonObject Stamped(int id, string body) => ForgeMarkersWorld.Comment(id, body, Old, "OWNER");
+    private static JsonObject Stamped(int id, string body) => StampedAt(id, body, Old);
+
+    private static JsonObject StampedAt(int id, string body, string at) => ForgeMarkersWorld.Comment(id, body, at, "OWNER");
 
     private static IReadOnlyList<BigInteger> LiveIds(ForgeClaimWorld world) => [.. world.Live("owner-action").Select(marker => marker.CommentId)];
 
@@ -60,12 +63,14 @@ public sealed class OwnerActionCliTests
     {
         // The batch keeps its claim while the owner thinks; 24 h later the claim is stale and the relaunch's facts agent runs
         // `forge-claim status` before `owner-action status`.
-        var world = new ForgeClaimWorld(Stamped(5, ClaimBody(Me)), Stamped(30, OwnerActionKit.MarkerBody()));
+        // A stale claim asks nobody, so it adds no marker of its own.
+        var world = new ForgeClaimWorld(StampedAt(5, ClaimBody(Me), StaleOnly), StampedAt(30, OwnerActionKit.MarkerBody(), StaleOnly));
 
         var (exit, line, _) = await Run(world, Common("status"));
 
-        Assert.Equal((0, "stale", 40), (exit, Str(line, "verdict"), line["owner_action_comment_id"]!.GetValue<int>()));
-        Assert.Equal<BigInteger>([30, 40], LiveIds(world)); // the decision marker and the new stale-claim marker
+        Assert.Equal((0, "stale"), (exit, Str(line, "verdict")));
+        Assert.False(line.ContainsKey("owner_action_comment_id"));
+        Assert.Equal<BigInteger>([30], LiveIds(world)); // the decision marker only
         Assert.DoesNotContain(world.Mutations(), argv => argv.SequenceEqual(OwnerActionRemove));
         Assert.DoesNotContain(world.Mutations(), argv => argv.SequenceEqual(Post(EndBody(30, "released"))));
         Assert.Equal("open", Str((await Run(world, OwnerActionKit.Action("status"))).Line, "verdict"));
@@ -78,7 +83,7 @@ public sealed class OwnerActionCliTests
         var world = new ForgeClaimWorld(
             Stamped(3, ClaimBody("h2/b9")),
             Stamped(4, EndBody(3, "done")),
-            Stamped(5, ClaimBody(Me)),
+            StampedAt(5, ClaimBody(Me), StaleOnly),
             Stamped(20, OwnerActionBody(3, "h2/b9")),
             Stamped(30, OwnerActionKit.MarkerBody()));
 
