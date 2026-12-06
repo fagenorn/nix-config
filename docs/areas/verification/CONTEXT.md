@@ -18,8 +18,12 @@ The ending of a run that never judged its check: the tool is missing, the login 
 _Avoid_: soft fail
 
 **Failure card**:
-The one inbox card a held issue gets when a check counts as failed or runs out of time: it shows each such check's output or numbers and offers file a fix, run it again, or accept as it is with a reason. Nothing closes not verified in silence.
+The one inbox card a held issue gets when a check counts as failed or runs out of time: it shows each such check's output or numbers and offers file a fix, run it again, or accept as it is with a reason. Nothing closes not verified in silence. For a check whose period is already over (its script says `# verify-period: fixed`), the card offers only file a fix and accept, and says why in one line.
 _Avoid_: decision prompt
+
+**Period anchor**:
+The moment a period check measures from. Run it again sets it to the time of the answer, so the check measures a period that starts then, and its expiry window waits until that period is over. A hold can name the activation of a merge as the start of memory-floor week (`--activated`). A check reads the answer's time from VERIFY_PENDING_ANCHOR, which beats an anchor the hold names.
+_Avoid_: since date
 
 **Held issue**:
 An issue kept open after its change merged because an evidence criterion is still unproven. It holds a verify block in its hold comment.

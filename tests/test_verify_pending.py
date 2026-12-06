@@ -867,6 +867,23 @@ class ExecuteTest(unittest.TestCase):
             result = vx.execute(argv, self.dir)
         self.assertEqual((result.exit, result.stdout.strip(), result.timed_out), (75, "None None", False))
 
+    def test_an_anchor_reaches_the_child_without_the_tokens(self):
+        argv = [self.script("a.py", "import os\nprint(os.environ.get('VERIFY_PENDING_ANCHOR'), "
+                                    "os.environ.get('GITHUB_TOKEN'), os.environ.get('GH_TOKEN'))")]
+        env = {"GITHUB_TOKEN": "t", "GH_TOKEN": "t", "VERIFY_PENDING_ANCHOR": "stale"}
+        with mock.patch.dict(os.environ, env):
+            anchored = vx.execute(argv, self.dir, anchor="2026-12-06T07:36:00+00:00")
+            plain = vx.execute(argv, self.dir)
+        self.assertEqual(anchored.stdout.strip(), "2026-12-06T07:36:00+00:00 None None")
+        self.assertEqual(plain.stdout.strip(), "None None None")
+
+    def test_period_end_reads_only_a_until_with_an_offset(self):
+        for text, expected in (('{"verdict": "not_yet", "until": "2026-12-13T07:55:00+00:00"}', "2026-12-13T07:55:00+00:00"),
+                               ('{"verdict": "not_yet"}', None), ('{"until": "2026-12-13T07:55:00"}', None),
+                               ('[1]', None), ('not json', None)):
+            with self.subTest(text=text):
+                self.assertEqual(vx.period_end(text), expected)
+
     def test_timeout_kills_the_process_group(self):
         pidfile = self.dir / "pid"
         argv = [self.script("slow.py", "import subprocess, sys, time\n"
