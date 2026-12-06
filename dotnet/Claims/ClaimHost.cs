@@ -1,5 +1,5 @@
 using global::System.Net;
-using global::System.Text.RegularExpressions;
+using AgentTools.System;
 
 namespace AgentTools.Claims;
 
@@ -7,7 +7,7 @@ namespace AgentTools.Claims;
 /// environment, this host's short name, the claimed worktree (three read-only git commands), and the claim's process fields,
 /// whether a holding session provably no longer runs and whether another session may run in a worktree, all three taken from
 /// the <see cref="IHolderLiveness"/> it is given. Every reading that fails is unreadable, never an exception.</summary>
-public sealed partial class ClaimHost : IClaimHost
+public sealed class ClaimHost : IClaimHost
 {
     private readonly Func<string, string?> environment;
     private readonly IHolderLiveness liveness;
@@ -58,7 +58,7 @@ public sealed partial class ClaimHost : IClaimHost
         }
 
         var origin = Git(["remote", "get-url", "origin"]);
-        if (origin is null || GithubSlug(origin) is not { } found || !string.Equals(found, slug, StringComparison.OrdinalIgnoreCase))
+        if (origin is null || GitHubRemote.Slug(origin) is not { } found || !string.Equals(found, slug, StringComparison.OrdinalIgnoreCase))
         {
             return new(null, null);
         }
@@ -74,13 +74,6 @@ public sealed partial class ClaimHost : IClaimHost
     }
 
     private string? Git(IReadOnlyList<string> arguments) => git("git", ["--no-optional-locks", .. arguments]);
-
-    // `owner/name` of a remote URL on the host github.com exactly (the three GitHub spellings), else null.
-    private static string? GithubSlug(string url)
-    {
-        var match = GithubRemote().Match(url.Trim());
-        return match.Success && !match.Groups["slug"].Value.Contains("..", StringComparison.Ordinal) ? match.Groups["slug"].Value : null;
-    }
 
     private static string? WorktreeOf(string listing, string branch)
     {
@@ -131,7 +124,4 @@ public sealed partial class ClaimHost : IClaimHost
 
         return paths;
     }
-
-    [GeneratedRegex(@"\A(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)(?<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?\z", RegexOptions.CultureInvariant)]
-    private static partial Regex GithubRemote();
 }
