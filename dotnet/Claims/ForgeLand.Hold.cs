@@ -59,13 +59,9 @@ public sealed partial class ForgeLand
         && processes is not null
         && (owner < int.MinValue || owner > int.MaxValue || !await processes.OwnerAliveAsync((int)owner, request.OwnerStart, cancellationToken));
 
-    /// <summary>D13: keeps the lease of the lock at <c>--sha</c> beating for <c>--seconds</c> (the Python's <c>_hold</c>). Before each
-    /// read an owner that is gone ends the hold as <c>abandoned</c>, so a dead lander's lease lapses; a lock not at <c>--sha</c> is
-    /// <c>not_held</c> (exit 3), which stops the beater; no trusted lease at the sha is <c>unleased</c> and nothing is written. After each
-    /// lease write, even one that raised a <see cref="ForgeError"/>, the lock is read again: one that is no longer at <c>--sha</c> (a
-    /// <c>release</c> ran between the first read and the write) has the leases at <c>--sha</c> deleted, a deletion that did not stick
-    /// is tried once more, and the answer is <c>not_held</c> with the sha just read; a lease that still stands is a <c>gh_failed</c>
-    /// error that names its ref. A lock still at <c>--sha</c> leaves the write's own error, if it raised one, to be thrown.</summary>
+    /// <summary>D13: keeps the lease of the lock at <c>--sha</c> beating for <c>--seconds</c> (the Python's <c>_hold</c>). A gone
+    /// owner ends it <c>abandoned</c>, a lock not at <c>--sha</c> is <c>not_held</c> (exit 3) and no trusted lease is <c>unleased</c>.
+    /// A beat's lease is taken back, and <c>not_held</c> answered, when a release overtook its write; one that cannot be is <c>gh_failed</c>.</summary>
     private async Task<LandOutcome> HoldAsync(LandRequest request, CancellationToken cancellationToken)
     {
         var cached = new List<string>();
@@ -102,6 +98,8 @@ public sealed partial class ForgeLand
 
             BigInteger since = default, beat = default;
             ForgeError? refused = null;
+            var name = string.Create(CultureInfo.InvariantCulture, $"{LeasePrefixOf(request.Branch)}{prior.Since}-{prior.Pr}-{now}");
+            var attempted = new Waiter(prior.Since, prior.Pr, now, name, request.Sha);
             try
             {
                 (since, beat) = await WriteLeaseAsync(
@@ -112,11 +110,10 @@ public sealed partial class ForgeLand
                 refused = error;
             }
 
-            lockSha = await ForgeMarkers.ReadRefAsync(forge, request.Repo, LockRef(request.Branch), cancellationToken);
-            if (lockSha != request.Sha) // a release took the lock after the read above, so the lease just written is deleted again
+            lockSha = await ReadLockAfterWriteAsync(request, cancellationToken);
+            if (lockSha != request.Sha) // a release took the lock after the read above, so the lease this beat wrote is deleted again
             {
-                var stray = (await ReadLeasesAsync(request.Repo, request.Branch, cancellationToken)).Where(lease => lease.Oid == request.Sha).ToList();
-                var left = await DropLeasesAsync(request.Repo, Node, stray, cancellationToken);
+                var left = await DropLeasesAsync(request.Repo, Node, [attempted], cancellationToken);
                 if (left.Count > 0)
                 {
                     left = await DropLeasesAsync(request.Repo, Node, left, cancellationToken);
@@ -152,6 +149,22 @@ public sealed partial class ForgeLand
             }
 
             await clock.SleepAsync(TimeSpan.FromSeconds(Math.Min(LeaseBeat, remaining)), cancellationToken);
+        }
+    }
+
+    /// <summary>The lock's sha after a beat's lease write, read up to three times: a read that fails once must not leave the lease
+    /// of a beat a release overtook, so only the third failure is thrown.</summary>
+    private async Task<string?> ReadLockAfterWriteAsync(LandRequest request, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await ForgeMarkers.ReadRefAsync(forge, request.Repo, LockRef(request.Branch), cancellationToken);
+            }
+            catch (ForgeError) when (attempt < 3)
+            {
+            }
         }
     }
 }
