@@ -17,6 +17,7 @@ from agent_tools.console import guest, service, sprints as sprint_words, view as
 from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_SENT, GOAL_STATED, INBOX_SEEN, QUESTIONS_ASKED, Event)
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .console_desk_moments import deaf_only
 from .test_console_briefs import PARTS
 from .test_console_guest import at, guest_inputs
 from .test_console_inbox import C1, approve, comment_node, decision, issue_node
@@ -609,6 +610,13 @@ class GuestPageTest(unittest.TestCase):
         shown = sprint_text(page_of(GUEST, [START, {"frame": frame}]))
         self.assertIn("waiting for the owner's answer: " + question, shown)
         self.assertIn("The owner's check: " + question, shown)
+
+    def test_a_sprint_whose_manager_cannot_hear_the_console_never_reads_as_nothing_waiting(self) -> None:
+        self.assertIn(consoleview.DEAF_SENTENCE, GUEST.decode(), "the page mirrors the server's sentence")
+        snap = page_of(GUEST, [START, {"frame": deaf_only()}])
+        (h1,) = [n for n in snap["statement"]["children"] if n["tag"] == "h1"]
+        self.assertEqual(full(h1), consoleview.DEAF_HEADLINE)
+        self.assertIn("waits on the owner", full(snap["projects"]))
 
     def test_a_failed_tracker_read_never_reads_as_an_empty_inbox(self) -> None:
         def headline(frame: dict) -> str:

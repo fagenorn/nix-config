@@ -175,6 +175,18 @@ class SprintTimeTest(unittest.TestCase):
         self.assertEqual(stretches(place((building, [], [st.Hold(st.PAUSED, hm(2), hm(6))], True))),
                          [("working-build", "00:00", "08:00")], "a moving step outranks a stated hold")
 
+    def test_a_stop_in_the_awaiting_look_stage_is_owner_only_while_a_card_is_open(self):
+        stop = [entered(hm(0), "building"), entered(hm(1), "awaiting look"),
+                ev("stop_reached", hm(2), step="look", stop="claim-lost", need="retry")]
+        self.assertEqual(stretches(place((stop, [], [], True))),
+                         [("working-build", "00:00", "01:00"), ("owner", "01:00", "02:00"), ("idle", "02:00", "08:00")],
+                         "the look was waited on until the stop, then no card is open")
+        answered = [{"waiting_since": hm(2), "answered_at": hm(3)}]
+        self.assertEqual(stretches(place((stop, answered, [], True))),
+                         [("working-build", "00:00", "01:00"), ("owner", "01:00", "03:00"), ("idle", "03:00", "08:00")])
+        self.assertEqual(stretches(place((stop, [{"waiting_since": hm(2), "answered_at": None}], [], True))),
+                         [("working-build", "00:00", "01:00"), ("owner", "01:00", "08:00")])
+
     def test_a_pause_still_running_keeps_the_deadline_the_window_clips(self):
         stated = place(([entered(hm(0), "building"), ev("result_stored", hm(5))], [],
                         [st.Hold(st.PAUSED, hm(6), hm(11))], False))

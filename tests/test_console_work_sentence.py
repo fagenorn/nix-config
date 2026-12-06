@@ -128,7 +128,8 @@ class SprintWorkSentenceTest(unittest.TestCase):
         it = reported(with_manager(started(A)), R, issues=((1, "building"), (2, "queued"), (3, "queued")))
         got = view_of(it, R + 40 * MIN, sessions=[idle_session],
                       engine_runs=[engine_state("sprint-moving.jsonl", LIVE, issue=2)])
-        self.assertEqual(got["now_text"], "Working on: \u201cTitle A\u201d and \u201cTitle B\u201d\nNext: \u201cTitle C\u201d")
+        self.assertEqual(got["now_text"], "Building 1 issue: \u201cTitle B\u201d")
+        self.assertEqual(got["work_text"], "Working on: \u201cTitle A\u201d and \u201cTitle B\u201d\nNext: \u201cTitle C\u201d")
         self.assertEqual({row["group"]: row["count"] for row in got["legend"]}, {"delivery": 2, "queued": 1})
         stage = {row["issue"]: row["stage"] for row in got["issues"]}[2]
         self.assertNotIn(stage, ("landed", "held", "queued"))

@@ -1884,7 +1884,8 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     `refused`, every other `other` (the wait sentence, the usage limit's `later` told apart by the entry). `moving` is the
     moving sentence (`deliveries.moving_sentence`): once the sprint is not stopping, drafting or waiting on its brief it
     stands in every sentence below the brief's, whatever rule's label it keeps. `idle` (work queued, no run moving, the
-    sprint quiet, #2303) writes `NOW_IDLE_TEXT` for a card wait and for the last quiet fallback, the rule unchanged."""
+    sprint quiet, #2303, a working session tied to it by a delivery counting as moving) writes `NOW_IDLE_TEXT` for a card
+    wait (a stalled or unprogressed manager's included) and for the last quiet fallback, the rule unchanged."""
     if ended_at(state) is not None:
         return None, None
     brief, report = state.brief, state.report
@@ -1914,9 +1915,9 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
             return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_LOOK_RECORDING_TEXT)
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
     if state.stalled is not None:
-        return RULE_OWNER, moving or NOW_STALLED_TEXT
+        return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_STALLED_TEXT)
     if state.no_progress_at is not None:
-        return RULE_OWNER, moving or NOW_NO_PROGRESS_TEXT
+        return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_NO_PROGRESS_TEXT)
     if quota is not None:
         return RULE_QUOTA, moving or NOW_QUOTA_TEXT
     reason = merge_refused(state)
@@ -2159,7 +2160,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     work = (None if report is None
             else work_words.work_sentence(groups, report.finished, titles, sprint_title(state)))
     idle = (any(group in ("delivery", QUEUED) for _, group in groups) and not engine.moving_issues
-            and sprint_quiet_for(state, now_ms, listed, waits) is not None)
+            and quiet is not None)
     building = (work_words.moving_sentence(engine.moving_issues, titles, sprint_title(state))
                 if engine.moving_issues else None)
     rule, now_text = ((RULE_QUOTA, with_refusal(state, building) if building and shows_moving(state) else move.text)
@@ -2747,8 +2748,10 @@ def derive_view(
                 or bool(lines.get(state.project_id)))
 
     gone = [r for r in (past_records or {}).values() if r.item.get("project_id") in registered]
-    sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*shown, *gone], engine_states,
-                                     engine_events or {}, now_ms, engine_roots or {})
+    # An open card the tracker blocks is not the owner's yet (`coming_up`), so it draws no owner time in a lane.
+    owned_records = [r for r in shown if r.item["answered"] or not inbox.is_not_ready(r.item)]
+    sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*owned_records, *gone],
+                                     engine_states, engine_events or {}, now_ms, engine_roots or {})
     active = _order(s for s in states if is_active(s))
     quiet = _order(s for s in states if not is_active(s))
     open_by_project: dict[str, list[InboxRecord]] = {}

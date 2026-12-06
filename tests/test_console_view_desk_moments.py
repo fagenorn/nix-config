@@ -1,11 +1,17 @@
 """A sprint row reads what is going on, with a wait or an open card beside it and never in its place (#2303)."""
+import dataclasses
 import unittest
 
 from agent_tools.console import view
+from agent_tools.console.deliveries import DeliveryState, IssueStage
+from agent_tools.console.sprints import NOW_DECISION_TEXT
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_desk_moments import STATED_UNTIL, deaf_only, moment_1, moment_2, moment_3, moment_4
-from .test_console_view import entry, out
+from .test_console_engine_runs import LIVE
+from .test_console_sprint_engine import engine_state
+from .test_console_view import A, MIN, R, entry, iso, line, open_item, out, reported, session, started, with_manager
+from .test_console_view_held_sprint import HeldSprintViewTest
 
 TIER = "fast"
 
@@ -29,6 +35,29 @@ class DeskMomentsTest(unittest.TestCase):
     def test_a_stalled_sprint_reads_nothing_is_running_with_or_without_an_open_card(self):
         self.assertEqual(row(moment_3()), ("waits on you", "nothing is running", None))
         self.assertEqual(row(moment_3(answered=True)), ("may be stuck", "nothing is running", None))
+
+    def test_a_delivery_session_working_on_the_sprints_issue_keeps_nothing_is_running_off_the_row(self):
+        held = HeldSprintViewTest.held
+        now = R + 120 * MIN
+        delivering = {("d1", "wf_1"): DeliveryState("d1", "wf_1", 1, (IssueStage(12, "building"),))}
+        card = {("p00", "k1"): open_item("p00", "k1", 13)}
+        for working, text in (("working", NOW_DECISION_TEXT), ("idle", "nothing is running")):
+            with self.subTest(working):
+                got = entry(line(held, now, card, sessions=[session("d1", working)], deliveries=delivering))
+                self.assertEqual((got["turn_text"], got["now_text"]), ("waits on you", text))
+        quiet = entry(line(held, now, sessions=[session("d1", "working")], deliveries=delivering))
+        self.assertNotEqual(quiet["now_text"], "nothing is running", "no card: the quiet fallback keeps its words too")
+
+    def test_a_stalled_manager_or_one_making_no_progress_reads_nothing_is_running_beside_its_card(self):
+        base = reported(with_manager(started(A)), R)
+        for field, value in (("stalled", "launch failed"), ("no_progress_at", iso(R))):
+            with self.subTest(field):
+                got = entry(line(dataclasses.replace(base, **{field: value}), R + 120 * MIN))
+                self.assertEqual((got["ball"], got["turn_text"], got["now_text"]),
+                                 ("owner", "waits on you", "nothing is running"))
+                moving = entry(line(dataclasses.replace(base, **{field: value}), R + 120 * MIN,
+                                    engine_runs=[engine_state("sprint-moving.jsonl", LIVE, issue=4)]))
+                self.assertEqual((moving["turn_text"], moving["now_text"]), ("waits on you", "Building 1 issue"))
 
     def test_the_headline_counts_only_the_open_cards_and_names_a_deaf_sprint_left_alone(self):
         statement = moment_4()["statement"]

@@ -3,6 +3,8 @@
 `console_screenshots.main` draws the sprint states only; `just console-screenshots` then runs
 `console_screenshot_desk_moments` as a second command, and a failing run of either fails the recipe.
 """
+import os
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -49,6 +51,35 @@ class DeskMomentsCommandTest(unittest.TestCase):
         self.assertIn(MOMENTS_RUN, text)
         self.assertLess(text.index(STATES_RUN), text.index(MOMENTS_RUN))
         self.assertEqual(block[-1].strip(), 'exit "$code"')
+
+    def run_recipe(self, **codes: int) -> tuple[int, list[str]]:
+        """Run the recipe's own lines from its `dir=` line on, the interpreter replaced by a stub that exits with the
+        status its module is given (`states`, `moments`), and return the recipe's status and the modules it ran."""
+        block = recipe_block()
+        start = next(i for i, line in enumerate(block) if line.strip().startswith('dir="{{out}}"'))
+        body = [line.strip().replace("{{out}}", "").replace("{{agent_tools_path}}", "unused") for line in block[start:]]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            stub = root / "bin" / "python3"
+            stub.write_text('#!/bin/sh\necho "$2" >> "$CALLS"\n'
+                            'case "$2" in tests.console_screenshots) exit "$STATES_CODE";;\n'
+                            'tests.console_screenshot_desk_moments) exit "$MOMENTS_CODE";; esac\nexit 99\n')
+            stub.chmod(0o755)
+            script = root / "recipe.sh"
+            script.write_text("\n".join(["set -euo pipefail", f'py="{root}"', 'browsers="unused"', *body]) + "\n")
+            done = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30, env={
+                "PATH": os.environ["PATH"], "HOME": tmp, "CALLS": str(root / "calls"),
+                "STATES_CODE": str(codes.get("states", 0)), "MOMENTS_CODE": str(codes.get("moments", 0))})
+            calls = (root / "calls").read_text().split()
+        return done.returncode, calls
+
+    def test_the_recipe_exits_with_the_status_of_whichever_command_failed_and_runs_both(self):
+        both = ["tests.console_screenshots", "tests.console_screenshot_desk_moments"]
+        self.assertEqual(self.run_recipe(), (0, both))
+        self.assertEqual(self.run_recipe(states=3), (3, both), "the states failing still lets the moments be drawn")
+        self.assertEqual(self.run_recipe(moments=4), (4, both))
+        self.assertNotEqual(self.run_recipe(states=3, moments=4)[0], 0)
 
 
 class DeskMomentsJudgeTest(unittest.TestCase):

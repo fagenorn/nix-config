@@ -155,6 +155,40 @@ class ViewLanesTest(unittest.TestCase):
             ("working-checks", shown(5), shown(3), "checking", "checking 2 h 00"),
             ("owner", shown(3), shown(0), "waiting on you", "waiting on you 3 h 00")])
 
+    def test_a_stop_in_the_awaiting_look_stage_and_a_blocked_unanswered_record_draw_idle_not_owner(self):
+        sprints = {IDS["a"]: running(IDS["a"], 1, 22)}
+        stop = dataclasses.replace(run_of(22, "awaiting look"), stop={"name": "claim-lost", "need": "retry"})
+        events = {stop.run: (entered(6, "awaiting look"), ev("stop_reached", 3, step="look", stop="claim-lost", need="retry"))}
+        blocked = record(22, "k22", 3)
+        blocked = dataclasses.replace(blocked, item={**blocked.item, "blocked_by": [99]})
+        cases = {
+            "no card at all": ({}, [("owner", shown(6), shown(3)), ("idle", shown(3), shown(0))]),
+            "a card the tracker blocks": ({("p00", "k22"): blocked},
+                                          [("owner", shown(6), shown(3)), ("idle", shown(3), shown(0))]),
+            "an open card": ({("p00", "k22"): record(22, "k22", 3)}, [("owner", shown(6), shown(0))]),
+            "a card answered after the stop": (
+                {("p00", "k22"): record(22, "k22", 3, answered_hours=2)},
+                [("owner", shown(6), shown(2)), ("idle", shown(2), shown(0))]),
+        }
+        for name, (records, expected) in cases.items():
+            with self.subTest(name):
+                got = derive_view([state("p00", 1)], records, sprints=sprints, now_ms=NOW, engine_runs=[stop],
+                                  engine_events=events)
+                self.assertEqual([(s["bucket"], s["from"], s["to"]) for s in sprints_of(got)[IDS["a"]]["lane"]["stretches"]],
+                                 expected)
+
+    def test_a_stop_whose_only_record_is_blocked_on_the_tracker_draws_idle(self):
+        sprints = {IDS["a"]: running(IDS["a"], 1, 23)}
+        stop = dataclasses.replace(run_of(23, "landing"), stop={"name": "claim-lost", "need": "retry"})
+        events = {stop.run: (entered(5, "landing"), ev("stop_reached", 3, step="land", stop="claim-lost", need="retry"))}
+        blocked = record(23, "k23", 3)
+        blocked = dataclasses.replace(blocked, item={**blocked.item, "blocked_by": [99]})
+        got = derive_view([state("p00", 1)], {("p00", "k23"): blocked}, sprints=sprints, now_ms=NOW, engine_runs=[stop],
+                          engine_events=events)
+        self.assertEqual(lane_of(sprints_of(got)[IDS["a"]]), [
+            ("working-checks", shown(5), shown(3), "checking", "checking 2 h 00"),
+            ("idle", shown(3), shown(0), "idle or stuck", "idle or stuck 3 h 00")])
+
     def test_a_childs_run_done_leaves_the_sprints_lane_running_to_now_when_the_root_continues(self):
         family = {**EVENTS, RUNS[0].run: (*EVENTS[RUNS[0].run], ev("run_done", 10))}
         ends = lambda view: sprints_of(view)[IDS["a"]]["lane"]["stretches"][-1]

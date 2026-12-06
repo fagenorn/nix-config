@@ -14,7 +14,7 @@ over a window `(start, end)` of aware datetimes:
 The buckets follow the row turn of `turns.sprint_turn` (ADR-console-110), so a lane's last stretch agrees with its row:
 
 - `OWNER`: an open inbox record (a stopped run is owner time only through an open record of its issue, #2303) and the
-  awaiting-look stage.
+  awaiting-look stage, except where a stop or a wait cuts it as it cuts the step stage.
 - `LEAD`: only a shown merge refusal.
 - `PAUSE`: a stated pause or wait, and a usage-limit wait to its `until` (or its end, when that comes first).
 - `MERGE_LINE`: a `lock` wait. `WORKING_CHECKS`: a `checks` wait and the verifying and landing stages.
@@ -229,7 +229,8 @@ def _layers(events: Sequence[Mapping], inbox: Iterable[Mapping], holds: Iterable
         stages.append((stage[0], open_end if stage[1] == AWAITING_LOOK else horizon, stage[1]))
     for start, end, name in stages:
         if name == AWAITING_LOOK:
-            add(L_OWNER, OWNER, start, end)
+            for part in _subtract([(start, end)], cuts):
+                add(L_OWNER, OWNER, *part)
         elif name in STAGE_BUCKET:
             for part in _subtract([(start, end)], cuts):
                 add(L_STEP, STAGE_BUCKET[name], *part)
