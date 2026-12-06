@@ -561,6 +561,7 @@ a.spend:hover { color: var(--sub0); text-decoration-line: underline; }
 .pic-failed { display: block; padding: 10px; font-size: .8125rem; color: var(--ov2); cursor: default; }
 .pic-line { margin-top: 4px; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
 .pic-missing, p.check-part { margin: 8px 0 0; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
+p.check-steps { white-space: pre-line; }
 p.reading { margin: 10px 0 0; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .pic-label { display: block; margin-bottom: 4px; font-size: .8125rem; color: var(--ov2); }
 html:has(#viewer:not([hidden])) { overflow: hidden; }
@@ -1845,7 +1846,7 @@ function commandSummary(summary) {
 }
 function permissionCard(item) {
   const card = el("article", "card permission");
-  card.appendChild(el("p", "q", item.headline)); partLines(card, item.card_parts); card.appendChild(el("p", "words", item.words));
+  card.appendChild(el("p", "q", item.headline)); partLines(card, item.card_parts, item.steps_missing === true); card.appendChild(el("p", "words", item.words));
   const command = el("pre", "cmd", item.command);
   if (typeof item.summary !== "object" || item.summary === null) card.appendChild(command);
   else {
@@ -4134,11 +4135,10 @@ function checkPictures(node, item) {
 function readingLine(item) {
   return typeof item.reading === "string" && item.reading !== "" ? el("p", "reading", "Reading: " + item.reading) : null;
 }
-// The lines of a card's parts (#1791, #1798): one `p.check-part check-<part>` each; the missing-steps line also reads `check-missing`.
-const NO_STEPS_LINE = "Your steps: No steps given: ask the manager";
-function partLines(node, parts) {
+// The lines of a card's parts (#1791, #1798): one `p.check-part check-<part>` each; with `missing` (the item's `steps_missing`) the steps line also reads `check-missing`.
+function partLines(node, parts, missing) {
   if (!Array.isArray(parts)) return;
-  for (const p of parts) node.appendChild(el("p", "check-part check-" + p.part + (p.text === NO_STEPS_LINE ? " check-missing" : ""), p.text));
+  for (const p of parts) node.appendChild(el("p", "check-part check-" + p.part + (missing === true && p.part === "steps" ? " check-missing" : ""), p.text));
 }
 function checkHead(node, item) {
   const reading = readingLine(item);
@@ -4247,6 +4247,7 @@ function lookCard(item) {
   const card = el("article", "card look-card");
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", "q"), item.headline));
+  partLines(card, item.card_parts, item.steps_missing === true);
   lookLine(card, item);
   const who = answeredBy(item);
   if (who !== null) card.appendChild(who);
@@ -5023,7 +5024,7 @@ function drawBrief(rec, item, lead) {
   rec.head.textContent = item.project_id + " brief, version " + item.version;
   rec.title.textContent = item.title;
   rec.cardParts.replaceChildren();
-  partLines(rec.cardParts, item.card_parts);
+  partLines(rec.cardParts, item.card_parts, item.steps_missing === true);
   const sprint = sprintOf(item.sprint_id);
   const goal = sprint === null ? null : sprint.goal;
   rec.goalText.textContent = goal === null ? "" : goal;
@@ -5422,7 +5423,7 @@ function leadItem(item) {
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", isRegister(item) ? "q reg" : "q"), item.headline));
   if (isOwnerCheck(item)) checkHead(card, item);
-  if (isQuestion(item)) partLines(card, item.card_parts);
+  if (isQuestion(item)) partLines(card, item.card_parts, item.steps_missing === true);
   if (isQuestion(item) && typeof item.context === "string") card.appendChild(el("p", "context", item.context));
   lookLine(card, item);
   if (isQuestion(item)) {
@@ -5466,7 +5467,7 @@ function itemLine(item) {
     line.appendChild(head);
   }
   if (isOwnerCheck(item)) checkHead(line, item);
-  if (isQuestion(item)) partLines(line, item.card_parts);
+  if (isQuestion(item)) partLines(line, item.card_parts, item.steps_missing === true);
   if (isQuestion(item) && typeof item.context === "string") line.appendChild(el("p", "context", item.context));
   lookLine(line, item);
   if (isQuestion(item)) {

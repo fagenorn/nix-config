@@ -3,8 +3,9 @@
 import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_page import (BRIEF, BRIEF_B, PERMISSION_ITEM, START, Q0, Q1, brief_cards, frame, full, has_class,
-                                look_of, nodes, permission_cards, question, render)
+from .test_console_page import (BRIEF, BRIEF_B, FAILED_LINE, PAGE, PERMISSION_ITEM, START, Q0, Q1, brief_cards, frame,
+                                full, has_class, look_answered, look_cards, look_of, nodes, permission_cards, question,
+                                render)
 
 TIER = "integration"  # the renderer is a Node harness
 
@@ -104,6 +105,35 @@ class PageCardPartsTest(unittest.TestCase):
         (row,) = [n for n in rows if n is not look]
         self.assertEqual([full(n) for n in lines_of(row)], [p["text"] for p in BARE])
         self.assertEqual([has_class(n, "check-missing") for n in lines_of(row)], [True, False])
+
+    def test_steps_keep_their_line_breaks_on_screen(self) -> None:
+        steps = "Your steps: 1. Read both options\n2. Pick one"
+        given = {**Q0, "card_parts": [{"part": "steps", "text": steps}], "steps_missing": False}
+        (snap,) = render([START, {"frame": frame([given])}, {"snapshot": True}])
+        (line,) = lines_of(snap["inbox"])
+        self.assertEqual(full(line), steps)
+        self.assertRegex(PAGE.read_text(encoding="utf-8"), r"(?m)^p\.check-steps \{[^}\n]*white-space: pre-line")
+
+    def test_the_missing_steps_mark_follows_steps_missing_not_the_words(self) -> None:
+        other = {"part": "steps", "text": "Your steps: Keine Schritte angegeben"}
+        said = {"part": "steps", "text": NO_STEPS}
+        missing = {**Q1, "card_parts": [other], "steps_missing": True}
+        written = {**Q0, "card_parts": [said], "steps_missing": False}
+        (snap,) = render([START, {"frame": frame([written, missing])}, {"snapshot": True}])
+        (lead,) = [n for n in nodes(snap["inbox"]) if n["tag"] == "article" and has_class(n, "lead")]
+        (row,) = [n for n in nodes(snap["inbox"]) if n["tag"] == "li" and has_class(n, "row")]
+        self.assertEqual([has_class(n, "check-missing") for n in lines_of(lead)], [False])
+        self.assertEqual([has_class(n, "check-missing") for n in lines_of(row)], [True])
+
+    def test_a_look_card_awaiting_its_retry_still_shows_its_four_parts(self) -> None:
+        failed = {**look_answered("failed", FAILED_LINE), "card_parts": LOOK_PARTS, "steps_missing": False}
+        (snap,) = render([START, {"frame": frame([failed])}, {"snapshot": True}])
+        (card,) = look_cards(snap)
+        flat = nodes(card)
+        lines = lines_of(card)
+        self.assertEqual([full(n) for n in lines], [p["text"] for p in LOOK_PARTS])
+        self.assertLess(flat.index(next(n for n in flat if n["tag"] == "h2")), min(flat.index(n) for n in lines))
+        self.assertEqual(len([n for n in flat if has_class(n, "look-retry")]), 1)
 
 
 if __name__ == "__main__":
