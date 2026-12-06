@@ -8,7 +8,7 @@ Contract:
   the sprint block with its fold opened (`SPRINT_FOLD`, where Tell now sits) and its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
   sprint opens beside Tell the manager, the before picture; `owner-check` is the sprint block with a held
-  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `coming-up` is a ready check beside one not ready (`console_screenshot_coming_up`); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault; after its picture the run reads the report links (`ROW_OPEN_LINKS`) and fails the shot when one of the five is missing or under 24 by 24 px, an untitled task's included, then opens End the sprint, asks a stop, taps the report fold twice and the row's head twice, and fails it when a stopping control sits above the row's last part before the End fold or beside or under Tell, the fold's rule has under 12 px of clear space, or the second tap on either does not close the row and hide Tell; the links and stopping controls are read again at 390 px whatever width the shot is, so a phone-only fault fails the run (#1794); `spend-page` is the `/spend` page over seeded transcripts: a
+  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `coming-up` is a ready check beside a check and a decision that are not ready (`console_screenshot_coming_up`), the decision's line opened and its second option clicked after the style reads, and the run fails when the focus is not on that option after the redraw (#2260); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault; after its picture the run reads the report links (`ROW_OPEN_LINKS`) and fails the shot when one of the five is missing or under 24 by 24 px, an untitled task's included, then opens End the sprint, asks a stop, taps the report fold twice and the row's head twice, and fails it when a stopping control sits above the row's last part before the End fold or beside or under Tell, the fold's rule has under 12 px of clear space, or the second tap on either does not close the row and hide Tell; the links and stopping controls are read again at 390 px whatever width the shot is, so a phone-only fault fails the run (#1794); `spend-page` is the `/spend` page over seeded transcripts: a
   running sprint's manager session, an outside-sprint session and one workflow run, with spend on
   at least four of the last seven days, and a second sprint, each sprint's one engine run with a ledger under `fixture.engine_runs` (`SPEND_RUNS`, #1796), so the page's Time section has a sentence and two rows (a base console draws the page without the section: the before picture); `notices-fold` is `owner/web`'s open Notices fold
   over two sprints whose live-fault claims name one file: on the branch's console the sprint blocks
@@ -297,7 +297,7 @@ from agent_tools.system.forge_api import ForgeError
 from . import console_screenshot_clock as shot_clock, console_screenshot_host_alerts as alert_shot, console_screenshot_stand_ins as stand_ins
 from . import console_screenshot_held_check as held_shot
 from .console_screenshot_actions import ACTION_STATE, seed_action_questions
-from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_ROW, COMING_UP_STATE, coming_up_style_checks, seed_coming_up
+from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_CLOSED_ROW, COMING_UP_ROW, COMING_UP_STATE, CHOSEN_ROW, coming_up_focus_misses, coming_up_style_checks, read_coming_up_focus, seed_coming_up
 from .console_land_queue import land_queue_reader
 from .console_screenshot_desk_rows import (
     DESK_LANES_STATE, DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, REPORT_TASKS, SPEND_PAGE_STATE, SPEND_RUNS, ROW_HEAD, ROW_OPEN_CANCEL, ROW_OPEN_FOLD, ROW_OPEN_LINKS, ROW_OPEN_PARTS, ROW_OPEN_STOP, read_row_open, row_open_misses,
@@ -727,7 +727,7 @@ class StyleCheck:
 
 # The selectors clicked, in order, after a state's picture and before its style reading: the
 # look card opens its first picture in the viewer, so the viewer rows read what the owner sees.
-STYLE_STEPS: dict[str, tuple[str, ...]] = {"look-card": ("button.pic-thumb",), COMING_UP_STATE: (COMING_UP_ROW,)}
+STYLE_STEPS: dict[str, tuple[str, ...]] = {"look-card": ("button.pic-thumb",), COMING_UP_STATE: (COMING_UP_ROW, COMING_UP_CLOSED_ROW)}
 WANTS = frozenset({"equals", "in", "not", "starts", "min", "max", "same_as", "gt",
                    "none_peach", "palette", "tokens", "distinct", "sizes_shared", "fills",
                    "largest_type", "right_edge", "hugs", "track_max", "tracks", "alpha_max",
@@ -2119,6 +2119,7 @@ class Shot:
     broke: tuple[str, ...] = ()
     deeper: tuple | None = None
     row_open: tuple[str, ...] = ()
+    focus: tuple[str, ...] = ()
 
 
 def sandbox_environ(root: Path) -> dict[str, str]:
@@ -3570,12 +3571,14 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
                             page, rows, mutation=row.broken, only=row.name)))
         if state == DESK_ROW_OPEN_STATE and opens_rows():
             row_open = row_open_misses(read_row_open(page, HEIGHT))
+        focus = (coming_up_focus_misses(read_coming_up_focus(page))
+                 if state == COMING_UP_STATE and page.query_selector(CHOSEN_ROW) is not None else ())
     finally:
         page.close()
     return Shot(state, width, path, scroll_width, squeezed, jargon, tell, scroll_y=scroll_y,
                 short=short, ask=ask, goal=goal, acts=acts, thread=thread, reading=reading,
                 card=card, activation=activation, register=register, style=style, checked=checked, broke=broke,
-                deeper=deeper, small=small, row_open=row_open)
+                deeper=deeper, small=small, row_open=row_open, focus=focus)
 
 
 def sheet(browser, paths: Sequence[Path], out: Path) -> Path:
@@ -3747,9 +3750,12 @@ def main(argv: list[str] | None = None) -> int:
     for shot in unopened:
         print(f"console-screenshots: {shot.path.name} breaks the opened sprint row "
               f"({'; '.join(shot.row_open)})")
+    unfocused = [shot for shot in taken if shot.focus]
+    for shot in unfocused:
+        print(f"console-screenshots: {shot.path.name} loses the chosen option's focus ({'; '.join(shot.focus)})")
     return 1 if (wide or squeezed or jargon or closed or unasked or unfilled or unthreaded or unread
                  or undeep or unlined or proposals or uncarded or offrow or scrolled or controlled or broken
-                 or unopened) else 0
+                 or unopened or unfocused) else 0
 
 
 if __name__ == "__main__":

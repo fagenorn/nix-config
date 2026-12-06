@@ -28,6 +28,7 @@ from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
 from .console_screenshot_controls import END_FOLD, OPEN_SPRINT_FOLDS
+from .console_screenshot_coming_up import CHOSEN_INDEX, CHOSEN_ROW, CHOSEN_ROW_KEY, CHOSEN_TEXT, COMING_UP_FOCUS
 from .test_console_screenshot_clock import chromium_or_skip
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -78,6 +79,8 @@ def fake_browser(present):
             self.waits = []
             self.reads = 0
             self.row_open_reads = 0
+            self.focus_reading = None
+            self.focused = []
             self.phone_fault = False
             self.card = ()
             self.fills = []
@@ -125,7 +128,12 @@ def fake_browser(present):
         def fill(self, selector, text):
             self.fills.append((selector, text))
 
+        def focus(self, selector):
+            self.focused.append(selector)
+
         def evaluate(self, expression, arg=None):
+            if expression == COMING_UP_FOCUS:
+                return self.focus_reading
             if expression == shots.STYLE_PLACE:
                 self.order.append("STYLE_PLACE")
                 self.placed.append(arg)
@@ -1098,6 +1106,25 @@ def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
     with tempfile.TemporaryDirectory() as tmp, mock.patch.object(shots, "STYLE_CHECKS", ()):
         shots._shoot(Browser(), "http://console.test/", state, 480, Path(tmp))
     return calls
+
+
+class ScreenshotsTest(unittest.TestCase):
+    def test_a_focus_put_back_on_the_first_option_fails_the_coming_up_shot(self) -> None:
+        for index, text, missed in ((0, "80", True), (CHOSEN_INDEX, CHOSEN_TEXT, False)):
+            with self.subTest(index=index), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser({CHOSEN_ROW})
+                page.focus_reading = {"key": CHOSEN_ROW_KEY, "index": index, "text": text}
+                shot = shots._shoot(browser, "http://console.test/", "coming-up", 1440, Path(tmp))
+                self.assertEqual(page.clicks, [CHOSEN_ROW + " > summary", CHOSEN_ROW + " button.opt >> nth=1"])
+                self.assertEqual(page.focused, [CHOSEN_ROW + " button.opt >> nth=1"])
+                self.assertEqual(bool(shot.focus), missed)
+                if missed:
+                    self.assertIn("8080", shot.focus[0])
+        with tempfile.TemporaryDirectory() as tmp:  # a base console draws no Coming up row: nothing is read, nothing misses
+            browser, page = fake_browser(set())
+            page.focus_reading = {"key": CHOSEN_ROW_KEY, "index": 0, "text": "80"}
+            shot = shots._shoot(browser, "http://console.test/", "coming-up", 1440, Path(tmp))
+        self.assertEqual((page.clicks, page.focused, shot.focus), ([], [], ()))
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
