@@ -503,7 +503,10 @@ row, changes nothing, and so does an answer naming a withdrawn question: no answ
 `index` (ints, not bools) name an unanswered, unwithdrawn question of the sprint: that question's `withdrawn_at`
 becomes the row's `at`. A `questions.asked` row the fold accepts first withdraws each own open question its
 `replaces` marks name (`withdrawn_at` the row's `at`, `replaced_by` the row's `seq`), then adds its questions; a
-mark naming anything else is ignored and the round still folds. `withdrawable(state, round_id, index, others=())`
+mark naming anything else is ignored and the round still folds. An added question whose `replaces` names a
+question that row withdraws gets `first_asked` (#2332), that question's `first_asked` or else its `at`, so the
+time follows a chain of replacements back to the first question; every other question has `first_asked` None
+(read `first_asked or at` for the time a question has been waiting). `withdrawable(state, round_id, index, others=())`
 returns the open question of `state` or raises `Refused`, in this order: `QUESTION_FOREIGN` when the pair is no
 question of `state` but one of a sprint in `others`, else `UNKNOWN_QUESTION`; `ANSWERED_ALREADY`;
 `WITHDRAWN_ALREADY`. (`TAKEN_BACK` is the answer's refusal for a withdrawn question.)
@@ -1231,6 +1234,7 @@ class Question:
     action: QuestionAction | None = None
     action_used_at: str | None = None
     need: dict | None = None
+    first_asked: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2846,6 +2850,12 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
     return state
 
 
+def _first_asked(gone: dict, mark: dict | None) -> str | None:
+    """The time the question a replacing one withdraws was first asked, through its own replacements."""
+    old = None if mark is None else gone.get((mark["round"], mark["index"]))
+    return None if old is None else old.first_asked or old.at
+
+
 def _folded_question(state: SprintState, event: Event) -> SprintState:
     payload = event.payload
     if not takes_questions(state):
@@ -2859,6 +2869,8 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
         except Refused:
             return state
         marks = set(replaced(checked))
+        gone = {(q.round_id, q.index): q for q in state.questions
+                if (q.round_id, q.index) in marks and q.answer is None and q.withdrawn_at is None}
         withdrawn = tuple(
             replace(question, withdrawn_at=event.at, replaced_by=event.seq)
             if (question.round_id, question.index) in marks and question.answer is None
@@ -2874,6 +2886,7 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
                                consequential=row.get("consequential", False) is True,
                                action=QuestionAction(**row["action"]) if "action" in row else None,
                                need=row.get("need"),
+                               first_asked=_first_asked(gone, row.get("replaces")),
                                pictures=tuple(QuestionPicture(p["picture"], p["line"],
                                                               p.get("pair"))
                                               for p in row.get("pictures", ())))
