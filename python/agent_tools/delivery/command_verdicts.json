@@ -107,6 +107,7 @@
         "clear",
         "plain",
         "undeclared",
+        "no-criteria",
         "error"
       ],
       "note": [

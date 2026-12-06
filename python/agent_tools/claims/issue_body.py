@@ -18,6 +18,9 @@ spaces or tabs. `ac_id` is the id a verify block's `ac` uses for a criterion: `A
 `Acceptance criteria` section of `body`, outside fences, in order: a pure reader of what `acceptance_criteria` does not
 read, so a caller can tell an issue whose criteria are written without the checkbox form.
 
+`first_acceptance_heading(body)` is the 1-based line number of the heading `acceptance_criteria` reads from (the first
+`Acceptance criteria` heading outside fences), or None when the body has none.
+
 `measure_clause(text)` is what follows the first `measured:` or `measure:` (any case) in a criterion's text, or None;
 `command_clause(text)` is the `command:` part of a criterion's measure clause with its shape (issue 2183): an
 `id` (a backticked or bare token of an id's characters, `just <id>` read as `<id>`) or `prose` (anything else, a
@@ -146,6 +149,15 @@ def acceptance_criteria(body: str) -> list[Criterion]:
         kind, rest = (tagged.group(1), tagged.group(2)) if tagged else (None, rest)
         criteria.append(Criterion(len(criteria) + 1, box.group(1) != " ", kind, " ".join(rest.split()), number))
     return criteria
+
+
+def first_acceptance_heading(body: str) -> int | None:
+    """The 1-based line number of the first `Acceptance criteria` heading of `body`, outside fences, or None: the
+    section `acceptance_criteria` reads."""
+    for read in body_lines(body):
+        if not read.fenced and _AC_HEADING.match(read.text):
+            return read.number + 1
+    return None
 
 
 def plain_ids(body: str) -> list[str]:

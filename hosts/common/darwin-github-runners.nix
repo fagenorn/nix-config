@@ -20,6 +20,51 @@ let
   tokenGroupOf = e: if e.account == null then "_github-runner" else e.account.name;
 
   accounts = lib.filter (e: e.account != null) config.githubRunners.repos;
+
+  # A job's HOME is its runner's state dir.
+  runnersDir = "/var/lib/github-runners";
+  stateDirOf = e: "${runnersDir}/${hostname}-${e.name}";
+  install = lib.getExe' pkgs.coreutils "install";
+
+  userOf = e: if e.account == null then "_github-runner" else e.account.name;
+  rm = lib.getExe' pkgs.coreutils "rm";
+  mv = lib.getExe' pkgs.coreutils "mv";
+  # Root-built and not writable by the runner's account, so a job (which may run pull-request
+  # code) cannot rewrite its host declaration. The declaration sits at the path the agent
+  # tools read under HOME. Root never acts through a path a runner could have redirected.
+  # `runnersDir` is made root's first: a job of the shared `_github-runner` account owned it,
+  # and could swap another runner's state dir for a symlink to any directory. A symlink left
+  # there before this activation is unlinked, never followed. The state dir is then root's,
+  # group-readable by the runner, for the whole publication, so the runner (which owns the state
+  # dir otherwise) cannot rename `.agents` between the rename and the `uchg`; it is handed back
+  # to the runner's account last. The tree is built under `declarationStaging`, which only root
+  # can write, and moved into place by one `mv -T` (a rename, which never follows a symlink at
+  # its target) after whatever the runner left at `.agents` (a symlink, a directory of its own)
+  # is removed (`rm -rf` follows no symlink). The `uchg` flag then keeps the runner, which owns
+  # the state dir again, from renaming or deleting the directory. The state dir is made first
+  # with nix-darwin's own mode: an `install -d` on a descendant would create it as a 0755
+  # parent, and nix-darwin's later `mkdir -m` leaves an existing directory's mode alone.
+  declarationStaging = "/var/lib/github-runner-host-declarations";
+  hostDeclarations = lib.concatMapStrings (e: ''
+    ${install} -d -m 0755 -o root -g wheel ${declarationStaging}
+    ${rm} -rf ${declarationStaging}/${hostname}-${e.name}
+    ${install} -d -m 0755 -o root -g wheel ${declarationStaging}/${hostname}-${e.name}
+    ${install} -d -m 0755 -o root -g wheel ${declarationStaging}/${hostname}-${e.name}/.agents
+    ${install} -d -m 0755 -o root -g wheel ${declarationStaging}/${hostname}-${e.name}/.agents/share
+    ${install} -m 0644 -o root -g wheel ${e.hostDeclaration} ${declarationStaging}/${hostname}-${e.name}/.agents/share/host-declaration.json
+    ${install} -d -m 0755 -o root -g wheel ${runnersDir}
+    if [ -L ${stateDirOf e} ]; then
+      ${rm} -f ${stateDirOf e}
+    fi
+    ${install} -d -m 0750 -o root -g ${tokenGroupOf e} ${stateDirOf e}
+    if [ -e ${stateDirOf e}/.agents ] || [ -L ${stateDirOf e}/.agents ]; then
+      /usr/bin/chflags -RP nouchg ${stateDirOf e}/.agents
+      ${rm} -rf ${stateDirOf e}/.agents
+    fi
+    ${mv} -T ${declarationStaging}/${hostname}-${e.name}/.agents ${stateDirOf e}/.agents
+    /usr/bin/chflags -h uchg ${stateDirOf e}/.agents
+    ${install} -d -m 0750 -o ${userOf e} -g ${tokenGroupOf e} ${stateDirOf e}
+  '') (lib.filter (e: e.hostDeclaration != null) config.githubRunners.repos);
 in
 {
   options.githubRunners.repos = lib.mkOption {
@@ -40,6 +85,19 @@ in
             type = lib.types.listOf lib.types.str;
             default = [ ];
             description = "Labels added after `nix` and the host name.";
+          };
+          extraPackages = lib.mkOption {
+            type = lib.types.listOf lib.types.package;
+            default = [ ];
+            description = "Packages added to this runner's job PATH only, after the shared ones.";
+          };
+          hostDeclaration = lib.mkOption {
+            type = lib.types.nullOr lib.types.path;
+            default = null;
+            description = ''
+              A host declaration file installed at `$HOME/.agents/share/host-declaration.json`
+              of this runner's jobs, owned by root.
+            '';
           };
           account = lib.mkOption {
             default = null;
@@ -79,8 +137,8 @@ in
     # staff). A runner serving another tenant's repository gets its own `account`:
     # nix-darwin creates each runner's state, log and work dirs `o=`, so a separate
     # account keeps one tenant's jobs away from the other's `.credentials` and work
-    # dirs. Residual: `_github-runner` owns /private/var/lib/github-runners, so an
-    # owner's job could rename another runner's dir but never read it.
+    # dirs. A runner with a host declaration makes /var/lib/github-runners root's at
+    # activation, so no job can rename another runner's dir.
     githubRunners.repos = [
       {
         owner = "fagenorn";
@@ -129,7 +187,8 @@ in
             jq
             unzip
             xz
-          ];
+          ]
+          ++ entry.extraPackages;
         };
       }) config.githubRunners.repos
     );
@@ -182,6 +241,8 @@ in
       ];
     };
 
+    system.build.githubRunnerHostDeclarations = hostDeclarations;
+
     # Runs after nix-darwin has created the runner users (users activate first).
     system.activationScripts.launchd.text = lib.mkBefore (
       lib.concatMapStringsSep "\n" (
@@ -195,6 +256,7 @@ in
         )
       )
       + "\n"
+      + hostDeclarations
     );
   };
 }

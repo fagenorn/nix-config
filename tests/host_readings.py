@@ -291,6 +291,25 @@ PARTS: dict[str, Part] = {
       null;
 }""", DARWIN_HOSTS),
     "runner-triples": Part(runner_triples_apply, DARWIN_HOSTS),
+    "runner-verify-slot": Part("""c: u: {
+  packages = builtins.mapAttrs (n: r: map (p: {
+    name = p.name;
+    mainProgram = p.meta.mainProgram or null;
+    launcher = p.passthru.launcher or null;
+  }) r.extraPackages) c.services.github-runners;
+  launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.verify-slot}";
+  fragment = c.system.build.githubRunnerHostDeclarations;
+  activation = c.system.activationScripts.launchd.text;
+}""", ("eleven-m5",)),
+    # `bin/verify-slot` of each runner's built extra packages (checking it exists builds them, which a pure evaluation cannot).
+    "runner-verify-slot-built": Part("""c: u: let
+  launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.verify-slot}";
+in {
+  holders = builtins.mapAttrs (n: r: map (p: {
+    path = "${p}/bin/verify-slot";
+  }) (builtins.filter (p: builtins.pathExists "${p}/bin/verify-slot") r.extraPackages)) c.services.github-runners;
+  inherit launcher;
+}""", ("eleven-m5",), needs="darwin-machine"),
     "agent-platform": Part(AGENT_PLATFORM, ALL_HOSTS),
     "omlx": Part("""c: u: let o = c.system.build.omlxConfigure; in {
   models = (builtins.fromJSON o.modelSettings);

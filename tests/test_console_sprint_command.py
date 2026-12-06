@@ -82,7 +82,7 @@ class SprintCommandTest(Case):
         self.assertEqual(got.stdout, "sprint: brief version 1 sent\n")
         current = view_of(svc)
         self.assertEqual(current["statement"]["inbox_items"], 1)
-        self.assertEqual(current["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(current["statement"]["headline"], "1 card needs you")
         self.assertEqual([i["key"] for i in current["inbox"]["open"]], ["brief/" + sid])
         self.assertEqual(current["inbox"]["open"][0]["brief"], PARTS)
 

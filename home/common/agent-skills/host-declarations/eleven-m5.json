@@ -5,7 +5,7 @@
   "suite_jobs": 9,
   "verify_repository_slots": {
     "fagenorn/nix-config": 4,
-    "elevenyellow/jarbird": 1
+    "elevenyellow/jarbird": 2
   },
   "verify_memory": {
     "floor_record": "/var/db/memory-watch/floor.json",
