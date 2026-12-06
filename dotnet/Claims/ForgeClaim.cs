@@ -5,7 +5,7 @@ using AgentTools.System;
 
 namespace AgentTools.Claims;
 
-/// <summary>The claim verbs of <c>agent_tools.claims.forge_claim</c> over <see cref="ForgeMarkers"/> and <see cref="Forge"/>:
+/// <summary>The claim verbs of the removed Python <c>forge_claim</c> over <see cref="ForgeMarkers"/> and <see cref="Forge"/>:
 /// one session at a time delivers a forge issue, every fact held in issue comments. A <see cref="ForgeError"/> is the
 /// caller's to answer; every reading of the machine goes through <see cref="IClaimHost"/>.</summary>
 public sealed partial class ForgeClaim(Forge forge, IClaimHost host)

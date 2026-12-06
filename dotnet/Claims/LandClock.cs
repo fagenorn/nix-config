@@ -4,7 +4,7 @@ using global::System.Globalization;
 namespace AgentTools.Claims;
 
 /// <summary>The production <see cref="ILandClock"/>. Under replay (<c>CLAIMS_PARITY_CLOCK</c> names the start, in seconds) it
-/// starts there and a sleep advances it without waiting, as tests/claims_parity_clock.py moves the Python's. Otherwise it is
+/// starts there and a sleep advances it without waiting, as the removed Python launcher claims_parity_clock moves the Python's. Otherwise it is
 /// the host's monotonic clock and <see cref="Task.Delay(TimeSpan, CancellationToken)"/>. It is the only place the land lock
 /// names a host clock.</summary>
 public sealed class LandClock(Func<string, string?> environment) : ILandClock

@@ -12,11 +12,10 @@ from agent_tools.console.view import InboxRecord, derive_view
 
 from .test_console_inbox import PROJECT, comment_node, decision_body, held_issue, page, read
 from .test_console_view import state
-from .test_forge_claim import (OA_ADD, OLD, OTHER, STALE_ONLY, Base, claim_body, comment, common, oa_body, run)
 from .test_verify_pending import ISSUE, SLUG, block, bkey, hold, line, ok_check, stored_comment
 from .test_verify_pending_owner import OwnerBase
 
-TIER = "integration"  # its cases run PassBase passes and the claim tool against ForgeWorld
+TIER = "integration"  # its cases run PassBase passes against ForgeWorld
 
 SEEN_AT = "2026-11-12T10:00:00+00:00"
 
@@ -80,21 +79,16 @@ class StaleCheckReasonTest(OwnerBase):
         self.assertNotIn("stale-check", {d.get("kind") for d in shown_in(view)})
 
 
-class StaleClaimReasonTest(Base):
-    def test_a_stale_claim_posts_no_owner_prompt(self):
-        for label, updated, verdict, released in (("48 hours", STALE_ONLY, "stale", []),
-                                                  ("five days", OLD, "free", [5])):
-            with self.subTest(label):
-                self.fresh_world()
-                self.store(comment(5, claim_body(OTHER), updated), next_id=30)
-                code, out = run(*common("status"))
-                self.assertEqual((code, out["verdict"], out["released_abandoned"]), (0, verdict, released))
-                self.assertNotIn(OA_ADD, self.mutations())
-                self.assertEqual([m for m in self.world.stored()
-                                  if "reason=stale-claim" in m["body"].split("\n", 1)[0]], [])
-        legacy = comment(90, oa_body(5, OTHER))
-        decision = comment(91, decision_body())
-        items = read_stored(self.world.stored(), [legacy, decision], labels=("owner-action",))
+class StaleClaimReasonTest(unittest.TestCase):
+    """A stale claim posts no prompt (the .NET forge-claim tests hold that); one posted before reaches no view."""
+
+    def test_a_stale_claim_prompt_posted_before_reaches_no_console_view(self):
+        legacy_body = fm.render("owner-action", {"issue": str(ISSUE), "reason": "stale-claim", "claim": "5"},
+                                "The claim of h/b has had no renewal, push or pull request activity for 24 hours.",
+                                "- [ ] Release this claim")
+        legacy = stored_comment(90, legacy_body)
+        decision = stored_comment(91, decision_body())
+        items = read_stored([], [legacy, decision], labels=("owner-action",))
         self.assertEqual([i["reason"] for i in items], ["decision"])  # the reader raises no item for a stale claim
         view = view_of(items)
         self.assertEqual([i["key"] for i in view["inbox"]["open"]], [items[0]["key"]])

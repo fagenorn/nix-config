@@ -656,7 +656,8 @@ DOTNET_EXECUTABLE_RUN = "\n".join([
     '"$exe" commands > "$RUNNER_TEMP/commands.txt"',
     'grep -qx commands "$RUNNER_TEMP/commands.txt"',
 ])
-DOTNET_CHECK = "agent-workflow-tests-dotnet"
+DOTNET_CHECK = "agent-workflow-tests-dotnet-shard"
+DOTNET_JOIN_JOB = "agent-workflow-tests-dotnet"
 DOTNET_CHECK_BUILD = "\n".join([
     "exe=\"$(nix build --no-link --print-out-paths "
     "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
@@ -672,18 +673,24 @@ DOTNET_CHECK_DEMO = "\n".join([
 DOTNET_PARITY_REPLAY = "\n".join([
     "exe=\"$(nix build --no-link --print-out-paths "
     "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
-    "previous=67eeeda7fdc792790ae4893d65f81498da08f096",
+    "previous=90caf164289fa777eb841608b1d41a7fab337386",
     'git fetch --no-tags --depth 1 origin "$previous"',
     'mkdir "$RUNNER_TEMP/previous"',
-    'git archive --format=tar "$previous" python | tar -x -C "$RUNNER_TEMP/previous"',
+    'git archive --format=tar "$previous" python tests/claims_parity_clock.py | tar -x -C "$RUNNER_TEMP/previous"',
+    "previous_owner_actions=67eeeda7fdc792790ae4893d65f81498da08f096",
+    'git fetch --no-tags --depth 1 origin "$previous_owner_actions"',
+    'mkdir "$RUNNER_TEMP/previous-owner-actions"',
+    'git archive --format=tar "$previous_owner_actions" python | tar -x -C "$RUNNER_TEMP/previous-owner-actions"',
     "code=0",
-    'python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/ '
+    'python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/,rollback/ '
     '--forge-claim "$exe forge-claim" --owner-actions "$exe owner-actions" '
-    '--previous-owner-actions "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python '
+    '--previous-forge-claim "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python $(command -v python3) '
+    '$RUNNER_TEMP/previous/tests/claims_parity_clock.py" '
+    '--previous-owner-actions "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous-owner-actions/python '
     '$(command -v python3) -m agent_tools.claims.owner_actions" > "$RUNNER_TEMP/parity.txt" || code=$?',
     'cat "$RUNNER_TEMP/parity.txt"',
     'test "$code" = 0',
-    'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 187 cases, 0 differ"',
+    'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 190 cases, 0 differ"',
     "code=0",
     'python3 tests/claims_parity.py --only owner-action/ --forge-claim "$exe forge-claim" '
     '> "$RUNNER_TEMP/parity-owner-action.txt" || code=$?',
@@ -729,7 +736,16 @@ CI_STEP_CLASSES = {
      "--command just agent-workflow-tests-on-dotnet"):
         ("not-lint", "the suite's .NET-driven members, the test member agent-workflow-tests-on-dotnet"),
     ("ci.yaml", DOTNET_CHECK, "actions/upload-artifact@v4"):
-        ("not-lint", "uploads the .NET-driven members' suite timing report"),
+        ("not-lint", "uploads the .NET shard's suite timing report"),
+    ("ci.yaml", DOTNET_JOIN_JOB, CHECKOUT): SETUP,
+    ("ci.yaml", DOTNET_JOIN_JOB, "actions/download-artifact@v4"):
+        ("not-lint", "downloads the .NET shards' suite timing reports"),
+    ("ci.yaml", DOTNET_JOIN_JOB,
+     "PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
+     "--workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-dotnet-shard "
+     "--shards-dir suite-timing/dotnet-shards --artifact-prefix suite-timing-dotnet-shard- "
+     '--out suite-timing/dotnet-joined.json --needs-result "$SHARDS_RESULT"'):
+        ("not-lint", "joins the .NET shard reports and fails naming each failed shard"),
     ("ci.yaml", "agent-workflow-tests-shard", CHECKOUT): SETUP,
     ("ci.yaml", "agent-workflow-tests-shard", INSTALL): SETUP,
     ("ci.yaml", "agent-workflow-tests", CHECKOUT): SETUP,

@@ -8,7 +8,6 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from agent_tools.claims import forge_owner_action as foa
 from agent_tools.console.digest import (
     ANSWER_DIFFERS, BRIEF_APPROVED_MOMENT, BRIEF_SENT_MOMENT, EARLIER_MAX, FIRST_VISIT, LOOKED,
     MERGE_REFUSED_MOMENT, SHOWN,
@@ -24,6 +23,7 @@ from agent_tools.console.sessions import SessionState
 from agent_tools.console.sprints import BALL_OWNER, BALL_TEXT, Observed, sprint_states
 from agent_tools.console.view import InboxRecord
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .test_forge_owner_action import SENTENCES
 
 CASES = json.loads(
     (Path(__file__).parent / "fixtures" / "console" / "digest-events.json").read_text())["cases"]
@@ -123,7 +123,7 @@ class DigestTest(unittest.TestCase):
                     "recommended": None}
 
         payload = {"key": "k", "project_id": "owner/p00", "issue": 7, "reason": "decision",
-                   "question": foa.SENTENCES["decision"],
+                   "question": SENTENCES["decision"],
                    "questions": [asked("Which database?"), asked("Which port?")],
                    "answered": False}
         events = [Event(1, at(5), "inbox.seen", "owner/p00", payload),

@@ -6,7 +6,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary><c>BatchClaimTest</c> and <c>ClaimShapeTest</c> of tests/test_claim_takeover_old_shape.py, through the whole command over the
+/// <summary><c>BatchClaimTest</c> and <c>ClaimShapeTest</c> of the removed Python test_claim_takeover_old_shape, through the whole command over the
 /// production <see cref="ClaimHost"/> (<see cref="ForgeClaimTakeoverWorld"/>): a batch's holder is its runner process, and only a
 /// batch may lack a session. Its ports, one per Python test: <c>test_a_batch_claim_whose_runner_process_is_gone_is_taken_over_at_once</c>,
 /// <c>test_a_batch_claim_whose_runner_lives_is_not_taken_over</c>, <c>test_a_batch_claim_records_the_runner_process_at_acquire</c>,

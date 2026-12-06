@@ -6,7 +6,7 @@ using static AgentTools.Claims.Tests.ForgeLandWorld;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>The waiters' queue of the land lock (ADR-claims-012, ADR-claims-013), on the forge's clock. Ports the ordering cases of
-/// QueueTest of tests/test_forge_land_lock.py: equal since, a beat from the future, two waits of one pull request, a closed or
+/// QueueTest of the removed Python test_forge_land_lock: equal since, a beat from the future, two waits of one pull request, a closed or
 /// unknown waiter, and the return registrations of a landing that freed the lock to sync. The caller is pull request 11 at A; the
 /// other waiters hold D.</summary>
 public sealed class LandQueueTests

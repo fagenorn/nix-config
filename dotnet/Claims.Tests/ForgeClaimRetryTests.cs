@@ -8,7 +8,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>TransientRetryTest of tests/test_forge_claim.py (issue 740): a transport error retries the whole verb, three
+/// <summary>TransientRetryTest of the removed Python test_forge_claim (issue 740): a transport error retries the whole verb, three
 /// tries with the injected sleep of 20 s then 40 s between them, and the tries running out is <c>transient</c>.</summary>
 public sealed class ForgeClaimRetryTests
 {

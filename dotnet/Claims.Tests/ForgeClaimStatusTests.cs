@@ -6,7 +6,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>StatusTest of tests/test_forge_claim.py against the forge-claim world: the server's clock is the only clock,
+/// <summary>StatusTest of the removed Python test_forge_claim against the forge-claim world: the server's clock is the only clock,
 /// 24 hours unrenewed make a claim stale and ask nobody, 72 hours abandoned and released, and a ticked release box is honoured by status
 /// and by acquire. The Python <c>test_the_clock_seam_reaches_both_modules</c> patches the host clock of two Python modules
 /// and has no .NET counterpart: <c>ForgeClaimCliTests</c> holds the no-host-clock test.</summary>

@@ -3,7 +3,7 @@ procedure copy is in a format the engine does not read ends `superseded`, and th
 `engine deliver` call opens a new run from the current procedures.
 
 The hermetic project, the stand-in command and the shared step helpers come from
-tests/test_engine_deliver.py.
+tests/test_engine_deliver_on_dotnet.py.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from tests.outline_runs import RunTree
 from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 from tests.process_liveness import process_alive
 from tests.test_engine_continue import gated
-from tests.test_engine_deliver import EngineProject, run_continued, shape, start_deliver, step
+from tests.test_engine_deliver_on_dotnet import EngineProject, run_continued, shape, start_deliver, step
 from tests.test_engine_session import (
     RESULT_LIMIT, RESULT_MISSING, RESULT_NORMAL, after, agent_step, canned_result, copy_roles,
     install_answers, one_step, write_procedures,

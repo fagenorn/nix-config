@@ -6,7 +6,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>AcquireTest of tests/test_forge_claim.py, for the verb itself, against the forge-claim world with a host that
+/// <summary>AcquireTest of the removed Python test_forge_claim, for the verb itself, against the forge-claim world with a host that
 /// records no session, sprint or process. Its usage test belongs to the command's parser.</summary>
 public sealed class ForgeClaimAcquireTests
 {

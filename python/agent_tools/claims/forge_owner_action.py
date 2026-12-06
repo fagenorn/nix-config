@@ -1,76 +1,31 @@
-"""Owner-action markers a batch posts for the owner (issue 636): `forge-claim owner-action`.
+"""The owner-action marker format (issue 636, decision prompts issue 670): the format half.
 
-Decision prompts are issue 670.
-
-`post`, `end` and `status` each take `--repo <owner/name> --issue <n> --reason
-<decision|conflict|needs-label>`. `post` also takes `--holder <host>/<batch_id>`, and then
-`--items-file <path>` for `conflict` and `needs-label`, or `--questions-file <path>` (and
-optionally `--clears <label>`) for `decision`.
+The commands that write these markers, `forge-claim owner-action post`, `end` and `status`, are the .NET
+`forge-claim` tool, the one writer (issue 2204); this module keeps only what the in-process callers
+(`console.answer`, `console.inbox`, the `verify_*` modules) read and tick.
 
 1. A marker's first line is `<!-- agent:owner-action v1 issue=<n> reason=<reason> holder=<holder> -->`
    (a decision prompt adds `round=<k>`, `opts=<digest of its question and option text, never of
-   the ticks>`, optionally `rec=<n1>.<n2>...` and optionally `clears=<label>`), line 2 is the sentence of its reason. A `conflict`
-   or `needs-label` marker follows with one line `- <item>` per item with its whitespace
-   collapsed (D1). A `decision` prompt is a box prompt: line 2 is `Delivery waits for the owner's
-   choice: tick exactly one box under each question.`, and per question an empty line,
-   `**Q<i>.** <question>` and one line `- [ ] <option>` per option (one option is the approve box
-   of a yes or no); the owner ticks exactly one box under each question (D11). `reason` is
-   `decision`, `conflict` or `needs-label`. `rec` names the recommended option of every question,
-   its 1-based number or `0` for none; it lies outside the `opts` digest, and the page preselects
-   the recommended option (ADR-console-010).
-2. The marker carries no `claim` field (D6): claim retirement (`forge_claim.retire_obsolete`,
-   `retire_owner_actions`) ends only owner-action markers that name a claim, so `forge-claim
-   status`, `renew` and `release` never end one of these.
-3. `post` of `conflict` / `needs-label` never posts while a live marker of the same issue and
-   reason exists (`already_posted` with the smallest live id); otherwise it writes the marker
-   through the marker contest (`posted`, or `already_posted` for the winner when it lost). `post` of
-   `decision` posts a new round (`round` one above the highest round of every trusted decision
-   prompt ever posted, live or ended, so an answered prompt is never reused) unless a live prompt
-   is not yet answered, which it re-adopts (`already_posted` with the smallest such id; D15, D20)
-   unless its `opts` digest is absent or names other questions than the call's (the session
-   answered the old ones), when it is ended (`superseded`) and a new round posted. Both always
-   ensure and add the `owner-action` label afterwards, so a failed label call is repaired by the
-   next `post`. Only trusted markers (`TRUSTED`, authors `OWNER`, `MEMBER` or `COLLABORATOR`) are
-   read for a decision prompt, so an untrusted marker never suppresses a post, ends a prompt or
-   raises the round.
-4. `end` ends every live marker of the reason with an `end` marker (reason `resolved`) and removes
-   the label only when no live owner-action of any reason remains; nothing live is `none` (exit 0),
-   with no mutation. For `decision` it reads trusted markers and also always removes the
-   `owner-answered` label and then the `owner-action` label (when no live trusted owner-action
-   remains), nothing live included, so a retry after an interrupted removal repairs both (D21). A
-   forge error on any step exits 1.
-5. `status` only reads. A decision prompt is `answered` when every one of its questions has exactly
-   one ticked box (`- [x]` or `- [X]`), read from the box lines alone, never from a comment (D1,
-   D15), and only while the question and option text still matches its `opts` digest (a prompt the
-   owner edited, or added box lines to, is `open` and shows no questions: restore the text or end
-   it); a legacy decision prompt (no `**Q` header) is never answered. The verdict is `none` (no
-   live decision prompt), `open` or `answered` (every live one is answered).
-6. `--items-file` holds a JSON array of 1 to `MAX_ITEMS` (20) strings, each non-empty once its
-   whitespace is collapsed; `--questions-file` holds a JSON array of 1 to `MAX_ITEMS` objects with
-   exactly the keys `question` (string) and `options` (1 to `MAX_OPTIONS` (8) distinct strings),
-   likewise collapsed and non-empty, and optionally `recommended` (a string; one equal, collapsed, to
-   one of its question's options is recorded in `rec`, any other string is only a hint and is dropped, so the
-   prompt posts with no recommendation for that question; a value that is not a string is a usage error); `--clears` names a label (recorded as `clears=<label>`) that
-   fits the marker value grammar. Anything else, a missing or unreadable file, `--items-file` with
-   `decision`, or `--questions-file` or `--clears` with another reason, is a usage error before
-   any `gh` call.
-7. Every call prints one JSON object on one stdout line with `command` (`owner-action`), `action`,
-   `repo`, `issue`, `reason`, `verdict` and `comment_id` (the smallest live prompt id or null);
-   `post` adds `holder`, `end` adds `ended` (ascending ids) and `status` adds `items` for
-   `conflict` and `needs-label`, or for `decision` `questions` (every question of every live
-   prompt, id order, as `{question, options, chosen, comment_id}`) and `decisions` (`<question>
-   Chosen: <option>` lines when the verdict is `answered`, else empty). Exit 0 success, 1 a forge
-   error (`verdict: "error"`, `error` the `ForgeError` code, `detail`), 2 usage (`error: "usage"`,
-   `detail`).
-
-The labels `owner-action` and `owner-answered` (color `0E8A16`) are filters; the markers decide.
-Whole-verb transport retry (issue 740) wraps `status` only; `post` and `end` run once.
+   the ticks>`, optionally `rec=<n1>.<n2>...` and optionally `clears=<label>`), line 2 is the sentence of its
+   reason. A `conflict` or `needs-label` marker follows with one line `- <item>` per item. A `decision`
+   prompt is a box prompt: per question an empty line, `**Q<i>.** <question>` and one line `- [ ] <option>`
+   per option (one option is the approve box of a yes or no); the owner ticks exactly one box under each
+   question (D11). `reason` is one of `REASONS`. `rec` names the recommended option of every question, its
+   1-based number or `0` for none; it lies outside the `opts` digest, and the page preselects the
+   recommended option (ADR-console-010).
+2. A decision prompt is `answered` when every one of its questions has exactly one ticked box (`- [x]` or
+   `- [X]`), read from the box lines alone, never from a comment (D1, D15), and only while the question and
+   option text still matches its `opts` digest (`verified_questions`); a legacy decision prompt (no `**Q`
+   header) is never answered. Only trusted markers (`TRUSTED`, authors `OWNER`, `MEMBER` or
+   `COLLABORATOR`) are read for a decision prompt.
+3. `apply_labels` is the single writer of the `owner-action` and `owner-answered` labels (color `0E8A16`),
+   which are filters; the markers decide. `reconcile` is one pass of it over the open issues carrying
+   either label.
 """
 import hashlib
 import json
 import re
 from collections.abc import Collection, Sequence
-from pathlib import Path
 from typing import Any
 
 from agent_tools.claims import forge_markers as fm
@@ -81,106 +36,10 @@ LABEL = ("owner-action", "D93F0B")
 REASONS = ("decision", "conflict", "needs-label")
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 MAX_ITEMS = 20
-MAX_OPTIONS = 8
 ANSWERED_LABEL = ("owner-answered", "0E8A16")
 REC_FIELD = "rec"
 QUESTION_LINE = re.compile(r"\*\*Q(\d+)\.\*\* (.+)")
 BOX_LINE = re.compile(r"\s*[-*] \[( |x|X)\] (.+?)\s*")
-ACTIONS = ("post", "end", "status")
-RESOLVED = "resolved"
-SUPERSEDED = "superseded"
-USAGE = 2
-SENTENCES = {
-    "decision": "Delivery waits for the owner's choice: tick exactly one box under each question.",
-    "conflict": "Landing stopped on a second merge conflict with the integration branch; "
-                "resolve it on the branch, then relaunch the batch.",
-    "needs-label": "A required check needs a label that only the owner applies.",
-}
-
-
-class _ItemsError(Exception):
-    """The items file broke the items invariant; carries the usage detail."""
-
-
-def add_actions(sub: Any) -> None:
-    from agent_tools.claims.forge_claim import HOLDER, REPO, _issue  # forge_claim imports this module
-    actions = sub.add_subparsers(dest="action", required=True)
-    for name in ACTIONS:
-        parser = actions.add_parser(name)
-        parser.add_argument("--repo", required=True, type=REPO)
-        parser.add_argument("--issue", required=True, type=_issue)
-        if name == "post":
-            parser.add_argument("--holder", required=True, type=HOLDER)
-        parser.add_argument("--reason", required=True, choices=REASONS)
-        if name == "post":
-            parser.add_argument("--items-file")
-            parser.add_argument("--questions-file")
-            parser.add_argument("--clears")
-
-
-def result(args: Any, verdict: str, comment_id: int | None = None, **extra: Any) -> dict[str, Any]:
-    return {"command": "owner-action", "action": args.action, "repo": args.repo, "issue": args.issue,
-            "reason": args.reason, "verdict": verdict, "comment_id": comment_id, **extra}
-
-
-def usage_result(argv: list[str], detail: str) -> dict[str, Any]:
-    action = argv[1] if len(argv) > 1 and argv[1] in ACTIONS else None
-    return {"command": "owner-action", "action": action, "repo": None, "issue": None, "reason": None,
-            "verdict": "error", "comment_id": None, "error": "usage", "detail": detail}
-
-
-def _read_json(path: str, what: str) -> Any:
-    try:
-        raw = Path(path).read_text(encoding="utf-8")
-        return json.loads(raw)
-    except (OSError, UnicodeDecodeError) as error:
-        raise _ItemsError(f"{what} file {path!r} is unreadable: {error}") from None
-    except ValueError:
-        raise _ItemsError(f"{what} file {path!r} is not JSON") from None
-
-
-def _read_items(path: str) -> list[str]:
-    value = _read_json(path, "items")
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise _ItemsError("items must be a JSON array of strings")
-    if not 1 <= len(value) <= MAX_ITEMS:
-        raise _ItemsError(f"items must hold 1 to {MAX_ITEMS} entries, not {len(value)}")
-    items = [" ".join(item.split()) for item in value]
-    if not all(items):
-        raise _ItemsError("an item is empty")
-    return items
-
-
-def _read_question_file(path: str) -> list[dict[str, Any]]:
-    value = _read_json(path, "questions")
-    if not isinstance(value, list) or not all(isinstance(q, dict) for q in value):
-        raise _ItemsError("questions must be a JSON array of objects")
-    if not 1 <= len(value) <= MAX_ITEMS:
-        raise _ItemsError(f"questions must hold 1 to {MAX_ITEMS} entries, not {len(value)}")
-    questions = []
-    for raw in value:
-        options = raw.get("options")
-        if (set(raw) not in ({"question", "options"}, {"question", "options", "recommended"})
-                or not isinstance(raw["question"], str)
-                or not isinstance(options, list) or not all(isinstance(o, str) for o in options)):
-            raise _ItemsError("a question needs exactly a string `question` and an array of string `options`")
-        if not 1 <= len(options) <= MAX_OPTIONS:
-            raise _ItemsError(f"a question needs 1 to {MAX_OPTIONS} options, not {len(options)}")
-        question = " ".join(raw["question"].split())
-        collapsed = [" ".join(o.split()) for o in options]
-        if not question or not all(collapsed):
-            raise _ItemsError("a question or an option is empty")
-        if len(set(collapsed)) != len(collapsed):
-            raise _ItemsError("the options of a question must be distinct")
-        recommended = raw.get("recommended")
-        if "recommended" in raw:
-            if not isinstance(recommended, str):
-                raise _ItemsError("a recommended option must be a string")
-            recommended = " ".join(recommended.split())
-            if recommended not in collapsed:
-                recommended = None
-        questions.append({"question": question, "options": collapsed, "recommended": recommended})
-    return questions
 
 
 def render_questions(questions: list[dict]) -> str:
@@ -353,145 +212,3 @@ def reconcile(slug: str, issue: int | None = None) -> list[dict]:
         except forge_api.ForgeError:
             lines.append({**line, "state": "skipped", "reason": "forge_error"})
     return lines
-
-
-def decisions_text(questions: list[dict]) -> str:
-    return "\n".join(f"{q['question']} Chosen: {q['chosen']}" for q in questions)
-
-
-def _match(args: Any) -> dict[str, str]:
-    return {"issue": str(args.issue), "reason": args.reason}
-
-
-def _usage(args: Any, detail: str) -> tuple[int, dict[str, Any]]:
-    return USAGE, result(args, "error", holder=args.holder, error="usage", detail=detail)
-
-
-def _label_owner_action(args: Any) -> None:
-    forge_api.ensure_label(args.repo, *LABEL)
-    forge_api.add_label(args.repo, args.issue, LABEL[0])
-
-
-def _post(args: Any) -> tuple[int, dict[str, Any]]:
-    decision = args.reason == "decision"
-    try:
-        if decision:
-            if args.items_file is not None or args.questions_file is None:
-                raise _ItemsError("--reason decision takes --questions-file and no --items-file")
-            payload: Any = _read_question_file(args.questions_file)
-        else:
-            if args.questions_file is not None or args.items_file is None:
-                raise _ItemsError(f"--reason {args.reason} takes --items-file and no --questions-file")
-            if args.clears is not None:
-                raise _ItemsError("--clears belongs to --reason decision")
-            payload = _read_items(args.items_file)
-        if args.clears is not None and not re.fullmatch(fm.VALUE, args.clears):
-            raise _ItemsError(f"--clears {args.clears!r} is not a label value")
-    except _ItemsError as error:
-        return _usage(args, str(error))
-    if decision:
-        return _post_decision(args, payload)
-    live = fm.contest(fm.list_markers(args.repo, args.issue), KIND, _match(args))
-    if live:
-        verdict, comment_id = "already_posted", live[0].comment_id
-    else:
-        written = fm.write(args.repo, args.issue, KIND, {**_match(args), "holder": args.holder},
-                           SENTENCES[args.reason], _match(args),
-                           "\n".join(f"- {item}" for item in payload))
-        if written.won:
-            verdict, comment_id = "posted", written.own_id
-        else:
-            verdict = "already_posted"
-            comment_id = written.winner.comment_id if written.winner else None
-    _label_owner_action(args)
-    return 0, result(args, verdict, comment_id, holder=args.holder)
-
-
-def _round(marker: fm.Marker) -> int:
-    value = marker.fields.get("round", "0")
-    return int(value) if value.isdigit() else 0
-
-
-def next_round(markers: list[fm.Marker]) -> int:
-    """The round a new decision prompt takes: one above the highest round of every decision marker."""
-    every = [m for m in markers if m.kind == KIND and m.fields.get("reason") == "decision"]
-    return 1 + max((_round(m) for m in every), default=0)
-
-
-def _post_decision(args: Any, questions: list[dict]) -> tuple[int, dict[str, Any]]:
-    markers = fm.list_markers(args.repo, args.issue, TRUSTED)
-    digest = options_digest(questions)
-    unanswered = [m for m in fm.contest(markers, KIND, _match(args)) if not answered(m)]
-    # An unanswered prompt that is not this round's questions (D20) was answered another way, by the
-    # session, or can never be answered (no `opts` digest: a legacy prompt): end it rather than
-    # re-adopt it, or the new questions never reach the forge.
-    for stale in [m for m in unanswered if m.fields.get("opts") != digest]:
-        fm.end(args.repo, args.issue, stale.comment_id, SUPERSEDED)
-    unanswered = [m for m in unanswered if m.fields.get("opts") == digest]
-    if unanswered:
-        verdict, comment_id = "already_posted", unanswered[0].comment_id
-    else:
-        round_no = next_round(markers)
-        match = {**_match(args), "round": str(round_no)}
-        recs = [str(q["options"].index(q["recommended"]) + 1) if q.get("recommended") else "0"
-                for q in questions]
-        fields = {**_match(args), "holder": args.holder, "round": str(round_no), "opts": digest,
-                  **({REC_FIELD: ".".join(recs)} if any(r != "0" for r in recs) else {}),
-                  **({"clears": args.clears} if args.clears else {})}
-        written = fm.write(args.repo, args.issue, KIND, fields, SENTENCES["decision"], match,
-                           render_questions(questions), associations=TRUSTED)
-        if written.won:
-            verdict, comment_id = "posted", written.own_id
-        else:
-            verdict = "already_posted"
-            comment_id = written.winner.comment_id if written.winner else None
-    _label_owner_action(args)
-    return 0, result(args, verdict, comment_id, holder=args.holder)
-
-
-def _end(args: Any) -> tuple[int, dict[str, Any]]:
-    decision = args.reason == "decision"
-    markers = fm.list_markers(args.repo, args.issue, TRUSTED if decision else None)
-    named = [m.comment_id for m in fm.contest(markers, KIND, _match(args))]
-    for comment_id in named:
-        fm.end(args.repo, args.issue, comment_id, RESOLVED)
-    if not named and not decision:
-        return 0, result(args, "none", ended=[])
-    if decision:
-        forge_api.remove_label(args.repo, args.issue, ANSWERED_LABEL[0])
-    if not any(m.kind == KIND and m.comment_id not in named and fm.is_live(m, markers)
-               for m in markers):
-        forge_api.remove_label(args.repo, args.issue, LABEL[0])
-        # A prompt posted after the listing above is live now and was labelled before this removal:
-        # a new listing puts the label back, as `forge_claim.retire_owner_actions` does. The prompts
-        # this call ended stay ended whoever the listing's filter admits as the author of their end.
-        again = fm.list_markers(args.repo, args.issue, TRUSTED if decision else None)
-        if any(m.kind == KIND and m.comment_id not in named and fm.is_live(m, again) for m in again):
-            _label_owner_action(args)
-    if not named:
-        return 0, result(args, "none", ended=[])
-    return 0, result(args, "ended", named[0], ended=named)
-
-
-def _status_decision(args: Any) -> tuple[int, dict[str, Any]]:
-    live = fm.contest(fm.list_markers(args.repo, args.issue, TRUSTED), KIND, _match(args))
-    if not live:
-        return 0, result(args, "none", questions=[], decisions="")
-    questions = [{**q, "comment_id": m.comment_id} for m in live for q in verified_questions(m)]
-    done = all(answered(m) for m in live)
-    return 0, result(args, "answered" if done else "open", live[0].comment_id, questions=questions,
-                     decisions=decisions_text(questions) if done else "")
-
-
-def _status(args: Any) -> tuple[int, dict[str, Any]]:
-    if args.reason == "decision":
-        return _status_decision(args)
-    live = fm.contest(fm.list_markers(args.repo, args.issue), KIND, _match(args))
-    if not live:
-        return 0, result(args, "none", items=[])
-    marker = live[0]
-    return 0, result(args, "open", marker.comment_id, items=marker_items(marker))
-
-
-def run(args: Any) -> tuple[int, dict[str, Any]]:
-    return {"post": _post, "end": _end, "status": _status}[args.action](args)

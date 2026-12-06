@@ -14,7 +14,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine_shell
 from tests.engine_guards import standin_guard
-from tests.test_engine_deliver import ANY_SENTENCE, EngineProject, step
+from tests.test_engine_deliver_on_dotnet import ANY_SENTENCE, EngineProject, step
 from tests.test_engine_fanout import GROUP, stamps
 from tests.test_engine_session import DRAFT_REPLY, RESULT_NORMAL, agent_step, copy_roles, install_stub
 

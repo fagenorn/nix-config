@@ -9,7 +9,7 @@ namespace AgentTools.Claims.Tests;
 
 /// <summary>forge-claim <c>land refresh</c> (D11, issue 971): a holder whose lock stays at one sha moves the beat ref one step
 /// down the first-parent history, so a waiter's idle watch restarts. Ports the one-shot tests of RefreshTest of
-/// tests/test_forge_land_lock.py; the waiter's tests (the train wait and the idle watch) belong to <c>--wait</c>. The lock is at
+/// the removed Python test_forge_land_lock; the waiter's tests (the train wait and the idle watch) belong to <c>--wait</c>. The lock is at
 /// B, held by pull request 12.</summary>
 public sealed class ForgeLandRefreshTests
 {

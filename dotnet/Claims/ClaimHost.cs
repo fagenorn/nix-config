@@ -3,7 +3,7 @@ using AgentTools.System;
 
 namespace AgentTools.Claims;
 
-/// <summary>The production host, as <c>agent_tools.claims.claim_takeover</c> reads this machine: the caller's identity from the
+/// <summary>The production host, as the removed Python <c>claim_takeover</c> reads this machine: the caller's identity from the
 /// environment, this host's short name, the claimed worktree (three read-only git commands), and the claim's process fields,
 /// whether a holding session provably no longer runs and whether another session may run in a worktree, all three taken from
 /// the <see cref="IHolderLiveness"/> it is given. Every reading that fails is unreadable, never an exception.</summary>

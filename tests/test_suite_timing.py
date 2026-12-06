@@ -411,6 +411,26 @@ class JoinCommandTest(unittest.TestCase):
         self.assertIn("suite-timing: shard 7 of 8 failed: it wrote no report", self.lines(result))
         self.assertEqual(self.lines(result)[-1], "suite-timing: failed shards: 3, 7")
 
+    def test_a_join_of_another_artifact_prefix_names_a_failed_and_a_missing_shard_and_reads_no_other_artifact(self):
+        workflow(self.root, "1, 2, 3")
+        prefix = "suite-timing-dotnet-shard-"
+        write_artifact(self.shards, shard_report(1, 3, {"a": 30}), name=f"{prefix}1-attempt-1-success")
+        write_artifact(self.shards, shard_report(2, 3, {"c": 20}, failed=("c",)),
+                       name=f"{prefix}2-attempt-1-failure")
+        arguments = ("join", "--workflow", str(self.root / "ci.yaml"), "--shard-job", "agent-workflow-tests-shard",
+                     "--shards-dir", str(self.shards), "--out", str(self.out), "--needs-result", "failure")
+        result = run_module(self.root, *arguments, "--artifact-prefix", prefix)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.lines(result), [
+            "suite-timing: shard 1 of 3 passed: 1 members in 30s",
+            "suite-timing: shard 2 of 3 failed: 1 of 1 members failed: tests/test_c.py",
+            "suite-timing: shard 3 of 3 failed: it wrote no report",
+            "suite-timing: failed shards: 2, 3"])
+        write_artifact(self.shards, shard_report(3, 3, {"d": 5}))  # a plain shard's artifact, not of this prefix
+        refused = run_module(self.root, *arguments, "--artifact-prefix", prefix)
+        self.assertEqual(self.lines(refused), [
+            f"suite-timing: artifact suite-timing-shard-3-attempt-1-success is not {prefix}<n>-attempt-<a>-<success|failure>"])
+
     def test_a_shard_whose_job_failed_is_named_though_its_report_passed(self):
         workflow(self.root)
         write_artifact(self.shards, shard_report(1, 2, {"a": 30}))

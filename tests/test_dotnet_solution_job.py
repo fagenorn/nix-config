@@ -4,9 +4,10 @@ Pins the job's steps as written (the package build, the tests check and the plan
 formatter proof that expects exit 1 and the verdict line), its attribute lines (hard
 timeout, runner, the condition that runs it on every event but the schedule), that
 only a push saves the Nix store, that Nix Eval restores the same key and prefix and
-never saves, and that the job is the fourth required context. It also pins that the
-tools-path integration test, which `just test-touched` leaves out, runs in a required job
-and that its own limits fit that job's timeout.
+never saves, and that the job is the fourth required context. It also pins that every
+member `just test-touched` leaves out runs in a required job (the `_on_dotnet` members in
+the `Agent Workflow Tests .NET` shards, the rest in the plain shards) and that the
+tools-path integration test's own limits fit the timeout of the job that runs it.
 """
 
 import contextlib
@@ -14,6 +15,7 @@ import importlib
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -28,10 +30,14 @@ from tests.test_branch_protection import (
     REPO_ROOT,
     REQUIRED_CONTEXTS,
     CONFORMANCE_WORKFLOW,
+    DOTNET_FINAL_JOB_NAME,
+    DOTNET_SHARD_JOB,
     SHARD_JOB,
     WORKFLOW,
     job_blocks,
     job_body,
+    dotnet_final_job_problems,
+    dotnet_shard_job_problems,
     job_if_expression,
     required_contexts,
     required_jobs,
@@ -68,8 +74,26 @@ DOTNET_ROOT_BUILDS = [
     ("tests", ".#checks.x86_64-linux.agent-tools-dotnet-tests"),
     ("tests-inputs", ".#checks.x86_64-linux.agent-tools-dotnet-tests.inputDerivation"),
 ]
-# The last commit that held the Python owner-actions: the replay's previous generation is built from its python/.
-PREVIOUS_GENERATION = "67eeeda7fdc792790ae4893d65f81498da08f096"
+# A commit of `main` (the pull request's base line, the generation hosts roll back to) that holds the Python
+# forge-claim and its fake-clock launcher: the replay's previous generation is read from it, never from the tree.
+PREVIOUS_GENERATION = "90caf164289fa777eb841608b1d41a7fab337386"
+PREVIOUS_FORGE_CLAIM = (
+    "\"$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python "
+    "$(command -v python3) $RUNNER_TEMP/previous/tests/claims_parity_clock.py\"")
+# The last commit that held the Python owner-actions: the owner-actions replay's previous generation is built from
+# its python/. It is older than the forge-claim pin, whose tree no longer holds that module.
+PREVIOUS_OWNER_ACTIONS_GENERATION = "67eeeda7fdc792790ae4893d65f81498da08f096"
+PREVIOUS_OWNER_ACTIONS = (
+    "\"$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous-owner-actions/python "
+    "$(command -v python3) -m agent_tools.claims.owner_actions\"")
+# The step fetches and archives the two pinned commits only: the forge-claim generation with its launcher, then the
+# owner-actions one.
+PINNED_GIT_CALLS = [
+    f"fetch --no-tags --depth 1 origin {PREVIOUS_GENERATION}",
+    f"archive --format=tar {PREVIOUS_GENERATION} python tests/claims_parity_clock.py",
+    f"fetch --no-tags --depth 1 origin {PREVIOUS_OWNER_ACTIONS_GENERATION}",
+    f"archive --format=tar {PREVIOUS_OWNER_ACTIONS_GENERATION} python",
+]
 DOTNET_RUNS = {
     "Checkout": [
         "      - name: Checkout",
@@ -115,17 +139,22 @@ DOTNET_RUNS = {
         f"          previous={PREVIOUS_GENERATION}",
         '          git fetch --no-tags --depth 1 origin "$previous"',
         '          mkdir "$RUNNER_TEMP/previous"',
-        '          git archive --format=tar "$previous" python | tar -x -C "$RUNNER_TEMP/previous"',
+        '          git archive --format=tar "$previous" python tests/claims_parity_clock.py '
+        '| tar -x -C "$RUNNER_TEMP/previous"',
+        f"          previous_owner_actions={PREVIOUS_OWNER_ACTIONS_GENERATION}",
+        '          git fetch --no-tags --depth 1 origin "$previous_owner_actions"',
+        '          mkdir "$RUNNER_TEMP/previous-owner-actions"',
+        '          git archive --format=tar "$previous_owner_actions" python '
+        '| tar -x -C "$RUNNER_TEMP/previous-owner-actions"',
         "          code=0",
         "          python3 tests/claims_parity.py "
-        "--only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/ "
+        "--only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/,rollback/ "
         "--forge-claim \"$exe forge-claim\" --owner-actions \"$exe owner-actions\" "
-        "--previous-owner-actions \"$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python "
-        "$(command -v python3) -m agent_tools.claims.owner_actions\" "
+        f"--previous-forge-claim {PREVIOUS_FORGE_CLAIM} --previous-owner-actions {PREVIOUS_OWNER_ACTIONS} "
         "> \"$RUNNER_TEMP/parity.txt\" || code=$?",
         '          cat "$RUNNER_TEMP/parity.txt"',
         '          test "$code" = 0',
-        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 187 cases, 0 differ"',
+        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 190 cases, 0 differ"',
         "          code=0",
         "          python3 tests/claims_parity.py --only owner-action/ "
         "--forge-claim \"$exe forge-claim\" > \"$RUNNER_TEMP/parity-owner-action.txt\" || code=$?",
@@ -266,14 +295,14 @@ class DotnetSolutionJobTest(unittest.TestCase):
             step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
         # (last line and exit of the claim run, last line and exit of the owner-action run, whether the step passes)
         for claims, owner, passes in (
-            (("parity: 187 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
-            (("parity: 184 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 187 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 187 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 187 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
-            (("parity: 187 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
-            (("parity: 187 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
-            (("parity: 187 cases, 0 differ", 0), ("parity: 187 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
+            (("parity: 189 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 190 cases, 0 differ", 0), False),
         ):
             with self.subTest(claims=claims, owner=owner), tempfile.TemporaryDirectory() as scratch:
                 bin_dir = Path(scratch, "bin")
@@ -293,14 +322,67 @@ class DotnetSolutionJobTest(unittest.TestCase):
                     env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": scratch}, timeout=60,
                 )
                 self.assertEqual(passes, done.returncode == 0, done.stdout + done.stderr)
-                sha = PREVIOUS_GENERATION
-                self.assertEqual(Path(scratch, "git.log").read_text().splitlines(),
-                                 [f"fetch --no-tags --depth 1 origin {sha}",
-                                  f"archive --format=tar {sha} python"])
+                self.assertEqual(Path(scratch, "git.log").read_text().splitlines(), PINNED_GIT_CALLS)
+
+    def test_the_rollback_replay_reads_the_previous_forge_claim_from_a_pinned_main_commit(self):
+        sha = PREVIOUS_GENERATION
+        script = "\n".join(line[10:] for line in owned(
+            step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
+        self.assertIn(f"previous={sha}\n", script)
+        self.assertNotIn("python3 tests/claims_parity_clock.py", script)  # never the tree's launcher
+        self.assertEqual(1, script.count("--previous-forge-claim "))
+        self.assertIn(f"--previous-forge-claim {PREVIOUS_FORGE_CLAIM} ", script)
+        self.assertIn(f"previous_owner_actions={PREVIOUS_OWNER_ACTIONS_GENERATION}\n", script)
+        self.assertEqual(1, script.count("--previous-owner-actions "))
+        self.assertIn(f"--previous-owner-actions {PREVIOUS_OWNER_ACTIONS} ", script)
+        # The step fetches and archives the pinned shas only, then passes the archived launcher and python/.
+        with tempfile.TemporaryDirectory() as scratch:
+            bin_dir = Path(scratch, "bin")
+            bin_dir.mkdir()
+            (bin_dir / "nix").write_text("#!/bin/sh\necho /nowhere\n")
+            (bin_dir / "git").write_text(
+                "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/git.log\"\n"
+                "case \"$1\" in archive) tar -cf - -T /dev/null;; esac\n")
+            (bin_dir / "python3").write_text(
+                "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/python.log\"\necho 'a/case: same'\n"
+                "case \"$*\" in\n  *--only\\ owner-action/\\ *) echo 'parity: 71 cases, 0 differ';;\n"
+                "  *) echo 'parity: 190 cases, 0 differ';;\nesac\n")
+            for tool in bin_dir.iterdir():
+                tool.chmod(0o755)
+            done = subprocess.run(
+                ["bash", "-e", "-o", "pipefail", "-c", script], cwd=scratch, capture_output=True, text=True,
+                env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": scratch}, timeout=60)
+            self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+            self.assertEqual(Path(scratch, "git.log").read_text().splitlines(), PINNED_GIT_CALLS)
+            replay = Path(scratch, "python.log").read_text().splitlines()[0]
+            self.assertIn(f"--previous-forge-claim {shutil.which('env') or '/usr/bin/env'} "
+                          f"PYTHONPATH={scratch}/previous/python ", replay)
+            self.assertTrue(replay.split("--previous-forge-claim ")[1].split(" --")[0]
+                            .endswith(f"{scratch}/previous/tests/claims_parity_clock.py"), replay)
+        # The pin is a commit of main, and its tree holds the Python the replay reads and the launcher.
+        git = lambda *args: subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True)
+        self.assertEqual(0, git("merge-base", "--is-ancestor", sha, "origin/main").returncode)
+        self.assertEqual(f"{sha}\n", git("rev-parse", "--verify", f"{sha}^{{commit}}").stdout)
+        for path in ("python/agent_tools/claims/forge_claim.py", "tests/claims_parity_clock.py"):
+            self.assertEqual(0, git("cat-file", "-e", f"{sha}:{path}").returncode, path)
+        # The owner-actions pin is a commit of main too, and its tree holds the Python owner-actions the replay runs.
+        older = PREVIOUS_OWNER_ACTIONS_GENERATION
+        self.assertEqual(0, git("merge-base", "--is-ancestor", older, "origin/main").returncode)
+        self.assertEqual(0, git("cat-file", "-e", f"{older}:python/agent_tools/claims/owner_actions.py").returncode)
+
+    def test_the_pinned_previous_generation_holds_the_python_claims_modules_and_head_holds_none(self):
+        gone = ("python/agent_tools/claims/forge_claim.py", "python/agent_tools/claims/claim_takeover.py",
+                "python/agent_tools/claims/forge_land_lock.py", "tests/claims_parity_clock.py")
+        git = lambda *args: subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True)
+        for path in gone:
+            self.assertEqual(0, git("cat-file", "-e", f"{PREVIOUS_GENERATION}:{path}").returncode, path)
+        listed = git("ls-files", "python/agent_tools/claims", "tests").stdout.splitlines()
+        self.assertEqual([], [path for path in gone if path in listed])
 
     def test_the_job_is_a_required_context(self):
         self.assertIn(DOTNET_CONTEXT, required_contexts())
-        self.assertEqual(DOTNET_CONTEXT, REQUIRED_CONTEXTS[-1])
+        self.assertEqual(DOTNET_CONTEXT, REQUIRED_CONTEXTS[3])  # the fourth; the .NET-driven suite's is the fifth
+        self.assertEqual(5, len(REQUIRED_CONTEXTS))
 
     def test_the_job_runs_on_pull_requests_and_pushes_but_not_the_schedule(self):
         self.assertEqual("github.event_name != 'schedule'",
@@ -316,6 +398,8 @@ class DotnetSolutionJobTest(unittest.TestCase):
 TOOLS_PATH_TEST = "tests/test_dotnet_tools_path.py"
 RUN_RE = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*)$")
 VALUE_OPTIONS = ("--jobs", "--changed-since", "--proof-base", "--results")
+SUITE_RECIPE_NAME = SUITE_RECIPE.removesuffix(" *args:")
+DOTNET_SUITE_RECIPE_NAME = "agent-workflow-tests-on-dotnet"
 
 
 def run_commands(key, path):
@@ -351,14 +435,14 @@ def runs_the_recipe(tokens, index):
     return not prefix or (prefix[:2] == ["nix", "shell"] and prefix[-1] == "--command")
 
 
-def suite_entries_run(command):
-    """The member entries a `just agent-workflow-tests` call that `command` executes passes, options left out;
-    None when it executes none (one that only prints or quotes it counts for nothing)."""
-    if "agent-workflow-tests" not in command:
+def suite_entries_run(command, recipe=SUITE_RECIPE_NAME):
+    """The member entries a `just <recipe>` call that `command` executes passes, options left out; None when it
+    executes none (one that only prints or quotes it, or calls another recipe, counts for nothing)."""
+    if recipe not in command:
         return None
     tokens = shlex.split(command.rstrip("\\ "))
     for index in range(len(tokens) - 1):
-        if tokens[index:index + 2] != ["just", "agent-workflow-tests"] or not runs_the_recipe(tokens, index):
+        if tokens[index:index + 2] != ["just", recipe] or not runs_the_recipe(tokens, index):
             continue
         entries, skip = [], False
         for token in tokens[index + 2:]:
@@ -374,27 +458,28 @@ def suite_entries_run(command):
     return None
 
 
-def suite_jobs_running(member, path=WORKFLOW, justfile_text=None):
-    """The jobs of the workflow whose `run:` command of `just agent-workflow-tests` selects `member`, by job key.
+def suite_jobs_running(member, path=WORKFLOW, justfile_text=None, recipe=SUITE_RECIPE_NAME):
+    """The jobs of the workflow whose `run:` command of `just <recipe>` selects `member`, by job key.
 
-    The runner gets the call's entries first, then the recipe's own, and expands them together.
+    The recipe is one of the two that run the suite runner (`agent-workflow-tests`, the default, and
+    `agent-workflow-tests-on-dotnet`). The runner gets the call's entries first, then the recipe's own (whatever
+    follows the runner's module name in the recipe's body), and expands them together.
     """
     justfile = justfile_text or (REPO_ROOT / "justfile").read_text(encoding="utf-8")
     lines = justfile.splitlines()
-    start = lines.index(SUITE_RECIPE)
-    runner = lines[start + 1].split("agent_tools.delivery.suite_runner", 1)[1].removesuffix(" \\")
-    recipe = [token for token in shlex.split(runner) if not token.startswith("{{")]
-    continuation = []
-    for line in lines[start + 2:]:
+    start = lines.index(f"{recipe} *args:")
+    body = []
+    for line in lines[start + 1:]:
         if not line.startswith("  "):
             break
-        continuation.append(line.strip().removesuffix(" \\"))
-    recipe.extend(shlex.split(" ".join(continuation)))
+        body.append(line.strip().removesuffix("\\").rstrip())
+    runner = " ".join(body).split("agent_tools.delivery.suite_runner", 1)[1]
+    own = [token for token in shlex.split(runner) if not token.startswith("{{")]
     jobs = []
     for key in job_blocks(path):
         for command in run_commands(key, path):
-            entries = suite_entries_run(command)
-            if entries is not None and member in expand([*entries, *recipe], directory_listing(REPO_ROOT)):
+            entries = suite_entries_run(command, recipe)
+            if entries is not None and member in expand([*entries, *own], directory_listing(REPO_ROOT)):
                 jobs.append(key)
                 break
     return jobs
@@ -443,6 +528,17 @@ def runs_in_the_required_shard(member, path=WORKFLOW):
     return SHARD_JOB in suite_jobs_running(member, path)
 
 
+def required_shard_jobs_running(member, path=WORKFLOW):
+    """The shard jobs behind a required context that select `member`: the plain shard job when its
+    `just agent-workflow-tests` call does, the .NET shard job when its `just agent-workflow-tests-on-dotnet` call does."""
+    jobs = []
+    if SHARD_JOB in suite_jobs_running(member, path):
+        jobs.append(SHARD_JOB)
+    if DOTNET_SHARD_JOB in suite_jobs_running(member, path, recipe=DOTNET_SUITE_RECIPE_NAME):
+        jobs.append(DOTNET_SHARD_JOB)
+    return jobs
+
+
 JUSTFILE_TEXT = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
 
 
@@ -465,16 +561,26 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
         self.assertEqual(sorted([*lands, "tests/test_local_suite.py"]), sorted(left_out))
 
     def test_a_required_job_runs_every_online_only_member_on_every_pull_request(self):
-        """Expands the `test-touched` recipe's own online-only exclusions (every `--online-only` and `--online-only-file` entry, globs included) against the suite's members and checks that the required shard job's `just agent-workflow-tests` call selects each file they leave out of the local run, so a member that leaves the local run still runs in a required CI check."""
+        """Expands the `test-touched` recipe's own online-only exclusions (every `--online-only` and `--online-only-file` entry, globs included) against the suite's members and checks that exactly one required shard job selects each file they leave out of the local run: the .NET shard job's `just agent-workflow-tests-on-dotnet` call for an `_on_dotnet` member, the plain shard job's `just agent-workflow-tests` call for any other. Both shard jobs are sound and each is needed by its required context, so a member that leaves the local run still runs in a required CI check."""
         left_out = online_only_members(JUSTFILE_TEXT, REPO_ROOT)
         self.assertTrue(left_out, "the recipe leaves no member out of the local run")
+        self.assertTrue([member for member in left_out if member.endswith("_on_dotnet.py")])
+        self.assertTrue([member for member in left_out if not member.endswith("_on_dotnet.py")])
         for member in left_out:
             with self.subTest(member):
-                self.assertTrue(runs_in_the_required_shard(member), f"{member} is not selected by the required shard job")
+                expected = [DOTNET_SHARD_JOB] if member.endswith("_on_dotnet.py") else [SHARD_JOB]
+                self.assertEqual(expected, required_shard_jobs_running(member),
+                                 f"{member} is not selected by its one required shard job")
         self.assertEqual([], shard_job_problems())  # the shard job runs the whole suite on every event but the schedule
         gate = job_blocks(WORKFLOW)[required_jobs()["Agent Workflow Tests"][1]]
         self.assertIn(f"    needs: {SHARD_JOB}", gate)
         self.assertIn("Agent Workflow Tests", required_contexts())
+        # The .NET shards run their members on every event but the schedule, and their join is required too.
+        self.assertEqual([], dotnet_shard_job_problems())
+        self.assertEqual([], dotnet_final_job_problems())
+        dotnet_gate = job_blocks(WORKFLOW)[required_jobs()[DOTNET_FINAL_JOB_NAME][1]]
+        self.assertIn(f"    needs: {DOTNET_SHARD_JOB}", dotnet_gate)
+        self.assertIn(DOTNET_FINAL_JOB_NAME, required_contexts())
 
     def test_only_a_run_command_that_selects_the_member_counts_as_running_it(self):
         """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""

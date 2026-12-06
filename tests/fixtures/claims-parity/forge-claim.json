@@ -15512,6 +15512,423 @@
     "stdout": "usage: forge-claim owner-action status [-h] --repo REPO --issue ISSUE\n                                       --reason {decision,conflict,needs-label}\n\noptions:\n  -h, --help            show this help message and exit\n  --repo REPO\n  --issue ISSUE\n  --reason {decision,conflict,needs-label}\n",
     "gh": []
    }
+  },
+  {
+   "name": "rollback/acquire-then-status",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ]
+   },
+   "then": {
+    "argv": [
+     "status",
+     "--repo",
+     "octo/widgets",
+     "--issue",
+     "7",
+     "--holder",
+     "host-a/session-a"
+    ],
+    "stdin": null
+   },
+   "form": "acquire --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"takeover\": null, \"verdict\": \"acquired\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=in-progress",
+       "-f",
+       "color=FBCA04"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=in-progress"
+      ],
+      "stdin": ""
+     }
+    ],
+    "then": {
+     "exit": 0,
+     "stdout": "{\"activity_at\": \"2026-11-06T10:00:00Z\", \"by\": \"host-a/session-a\", \"command\": \"status\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"owner_action_comment_id\": null, \"owner_action_posted\": false, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"verdict\": \"held_by\"}\n",
+     "gh": [
+      {
+       "tool": "gh",
+       "argv": [
+        "api",
+        "--paginate",
+        "--slurp",
+        "repos/octo/widgets/issues/7/comments?per_page=100"
+       ],
+       "stdin": ""
+      },
+      {
+       "tool": "gh",
+       "argv": [
+        "api",
+        "--include",
+        "rate_limit"
+       ],
+       "stdin": ""
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "rollback/owner-action-post-then-owner-action-status",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "then": {
+    "argv": [
+     "owner-action",
+     "status",
+     "--repo",
+     "octo/widgets",
+     "--issue",
+     "7",
+     "--reason",
+     "conflict"
+    ],
+    "stdin": null
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=conflict holder=host-a/session-a -->\nLanding stopped on a second merge conflict with the integration branch; resolve it on the branch, then relaunch the batch.\n- Merge conflict in a.txt\n- Merge conflict in b.txt"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ],
+    "then": {
+     "exit": 0,
+     "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": 40, \"issue\": 7, \"items\": [\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"], \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"open\"}\n",
+     "gh": [
+      {
+       "tool": "gh",
+       "argv": [
+        "api",
+        "--paginate",
+        "--slurp",
+        "repos/octo/widgets/issues/7/comments?per_page=100"
+       ],
+       "stdin": ""
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "rollback/land-acquire-then-land-status",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=11"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     },
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "then": {
+    "argv": [
+     "land",
+     "status",
+     "--repo",
+     "octo/widgets",
+     "--branch",
+     "main",
+     "--sha",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "stdin": null
+   },
+   "form": "land acquire --branch --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": 11, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"acquired\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     }
+    ],
+    "then": {
+     "exit": 0,
+     "stdout": "{\"action\": \"status\", \"branch\": \"main\", \"by\": \"host-a/session-a\", \"command\": \"land\", \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": 11, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"held_by\", \"waited_s\": null}\n",
+     "gh": [
+      {
+       "tool": "gh",
+       "argv": [
+        "api",
+        "repos/octo/widgets/git/ref/agent-locks/land/main"
+       ],
+       "stdin": ""
+      },
+      {
+       "tool": "gh",
+       "argv": [
+        "api",
+        "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+       ],
+       "stdin": ""
+      },
+      {
+       "tool": "gh",
+       "argv": [
+        "api",
+        "graphql",
+        "-f",
+        "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+        "-f",
+        "owner=octo",
+        "-f",
+        "name=widgets",
+        "-F",
+        "number=11"
+       ],
+       "stdin": ""
+      },
+      {
+       "tool": "gh",
+       "argv": [
+        "api",
+        "--paginate",
+        "--slurp",
+        "repos/octo/widgets/issues/7/comments?per_page=100"
+       ],
+       "stdin": ""
+      }
+     ]
+    }
+   }
   }
  ]
 }

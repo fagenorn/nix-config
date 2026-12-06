@@ -32,9 +32,9 @@ MARKED_BODY = ("## Acceptance criteria\n\n"
                "- [ ] [code] the heading reads well — measured: a test\n"
                "- [ ] [human] before merge: the settings page — measured: the owner, on the console\n")
 LOOK_Q = {"question": "Does the settings page look right?", "blocks": "the merge of issue 7",
-          "options": ["Approve this head", "Approve with one fix", "Ask for changes"],
-          "recommended": "Approve this head",
-          "look": {"issue": ISSUE, "pr": PR, "head": HEAD, "approve": "Approve this head"}}
+          "options": ["Approve this version", "Approve with one fix", "Ask for changes"],
+          "recommended": "Approve this version",
+          "look": {"issue": ISSUE, "pr": PR, "head": HEAD, "approve": "Approve this version"}}
 
 
 def with_pictures(svc, sid, secret, question=None):
@@ -467,14 +467,14 @@ class LookAnswerTest(QuestionRoutes):
     def test_an_open_look_card_names_what_its_approving_option_records(self):
         svc = self.open()
         sid = self.approved(svc)
-        question = {**with_pictures(svc, sid, self.secret(sid)), "recommended": "Approve this head",
+        question = {**with_pictures(svc, sid, self.secret(sid)), "recommended": "Approve this version",
                     "look": {**LOOK_Q["look"], "approve": "Ask for changes"}}
         status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [question]})
         self.assertEqual(status, 200, body)
         self.assertEqual(
             self.entry(svc, sid)["look"],
             {"issue": ISSUE, "pr": PR, "head": HEAD, "state": "open", "approve_index": 2,
-             "line": 'Choosing "Ask for changes" records your approval of aaaaaaa, '
+             "line": 'Choosing "Ask for changes" records your approval of version aaaaaaa, '
                      'proposed change #12, on task #7.'})
 
     def test_an_open_look_card_is_consequential_without_the_mark(self):
@@ -745,8 +745,8 @@ class LookAnswerTest(QuestionRoutes):
             asked = svc._sprints[sid].questions[0]
             appended = svc.log.append([("question.answered", "owner/p01", {
                 "sprint_id": sid, "goal": svc._sprints[sid].goal, "round": round_id, "index": 0,
-                "question": asked.question, "answer": "Approve this head",
-                "chosen": "Approve this head", "recommended": asked.recommended,
+                "question": asked.question, "answer": "Approve this version",
+                "chosen": "Approve this version", "recommended": asked.recommended,
                 "differs": False,
                 "look": {"issue": ISSUE, "pr": PR, "head": HEAD, "repo": SLUG}})])
         seq = appended[-1].seq
