@@ -11,7 +11,7 @@ import unittest
 from agent_tools.console import service, sprints, view
 from agent_tools.console.deliveries import QUIET_AFTER_MS, IssueStage
 from agent_tools.console.sprints import (
-    BALL_TEXT, CHANGES, NOW_BRIEF_TEXT, NOW_DECISION_TEXT, NOW_DRAFTING_TEXT,
+    BALL_MOVING_TEXT, BALL_TEXT, CHANGES, NOW_BRIEF_TEXT, NOW_DECISION_TEXT, NOW_DRAFTING_TEXT,
     NOW_NO_PROGRESS_TEXT, NOW_PAUSED_TEXT, NOW_PERMISSION_TEXT, NOW_QUOTA_TEXT, NOW_REFUSED_TEXT,
     NOW_STALLED_TEXT, NOW_STARTING_TEXT, NOW_STOPPING_TEXT, NOW_WAIT_TEXT, Question, refused_reason)
 
@@ -487,11 +487,13 @@ class SprintBallViewTest(unittest.TestCase):
         shown = self.shown(s, PAST, manager_session("working"))
         self.assertEqual((shown["ball"], shown["ball_text"]), ("manager", "manager working"))
 
-    def test_a_delivery_run_that_moved_recently_reads_manager_working(self):
-        for moved_ms, ball in ((PAST - MIN, "manager"), (T0_MS, "nobody")):
+    def test_a_delivery_run_that_moved_recently_reads_moving_on_its_own(self):
+        for moved_ms, ball, words in ((PAST - MIN, "manager", "moving on its own"),
+                                      (T0_MS, "nobody", "nothing running, may be stuck")):
             with self.subTest(moved_ms=moved_ms):
                 s = observed(reported(started(A), T0_MS), moved_ms, BUILDING)
-                self.assertEqual(self.shown(s, PAST, manager_session("idle"))["ball"], ball)
+                shown = self.shown(s, PAST, manager_session("idle"))
+                self.assertEqual((shown["ball"], shown["ball_text"]), (ball, words))
 
     def test_movement_inside_the_threshold_reads_manager_working(self):
         s = reported(started(A), T0_MS)
@@ -607,7 +609,8 @@ class SprintBallViewTest(unittest.TestCase):
                 shown = self.shown(s, now, *sessions, **extra)
                 self.assertEqual(shown["now_text"], text)
                 self.assertIn(shown["ball"], BALL_TEXT)
-                self.assertEqual(shown["ball_text"], BALL_TEXT[shown["ball"]])
+                self.assertEqual(shown["ball_text"],
+                                 BALL_MOVING_TEXT if shown["ball"] == "manager" else BALL_TEXT[shown["ball"]])
 
     def test_the_now_sentence_counts_the_issues_in_work_when_no_title_is_known(self):
         run = observed(reported(started(A), T0_MS, issues=((4, "queued"),)), T0_MS + MIN,
@@ -690,7 +693,7 @@ class MergeRefusedViewTest(unittest.TestCase):
         s = reported(with_manager(started(A)), T0_MS, status=self.REFUSAL)
         shown = self.shown(s, T0_MS + MIN)
         self.assertEqual(shown["now_text"], "merge refused: required checks are not green")
-        self.assertEqual((shown["ball"], shown["ball_text"]), ("manager", "manager working"))
+        self.assertEqual((shown["ball"], shown["ball_text"]), ("manager", "moving on its own"))
         self.assertNotEqual(shown["ball"], "owner")
         self.assertEqual(shown["waiting"], 0)
         self.assertEqual(shown["state_text"], "on track")

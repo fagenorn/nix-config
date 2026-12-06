@@ -263,7 +263,8 @@ plus that. The legend under a sprint's grid is `deliveries.progress_text`. The v
 `DONE` and their `_TEXT`; `CLOSED_OUT` is the view's stage for a run's `done` (not a report stage).
 A running sprint's ball (#1086) is `BALL_MANAGER`, `BALL_OWNER`, `BALL_NOBODY`, or, while its report
 states a wait or a pause that holds (#1380), `BALL_WAITING` or `BALL_PAUSED`, worded by
-`BALL_TEXT`, and its now-sentence is one of the `NOW_*_TEXT` constants (among them the wait sentences
+`BALL_TEXT` (the manager's ball by `ball_words`, #1799: "manager working" only while a manager session works,
+else the wait sentence or `BALL_MOVING_TEXT`), and its now-sentence is one of the `NOW_*_TEXT` constants (among them the wait sentences
 `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` (#1110) and `NOW_LOCK_TEXT` (#1184), which reads `NOW_LOCK_POSITION_TEXT` when the sprint's place in the queue is known, #1679)) or
 the work sentence (`deliveries.work_sentence`, prefixed by `NOW_QUIET_TEXT` when nobody has the ball), never the report's status
 line and never shortened. A sprint's check line (#1111) reads `CHECK_LINE_TEXT`. The now-sentence of a report whose status marks a refused merge
@@ -865,6 +866,19 @@ BALL_PAUSED = "paused"
 BALL_TEXT = {BALL_MANAGER: "manager working", BALL_OWNER: "waiting on you",
              BALL_NOBODY: "nothing running, may be stuck",
              BALL_WAITING: "waiting", BALL_PAUSED: "paused"}
+BALL_MOVING_TEXT = "moving on its own"
+
+
+def ball_words(ball: str, manager_working: bool, wait: str | None) -> str:
+    """The words of a sprint's ball (#1799). `BALL_TEXT[ball]` for every ball but the manager's. The manager's reads
+    "manager working" only when `manager_working` (one of the sprint's own manager sessions is listed working), else
+    the wait sentence when one is given, else `BALL_MOVING_TEXT`: a sprint moved by a release step or CI is not
+    a manager at work."""
+    if ball != BALL_MANAGER or manager_working:
+        return BALL_TEXT[ball]
+    return wait if wait else BALL_MOVING_TEXT
+
+
 NOW_STOPPING_TEXT = "finishing what is mid-merge, then stopping"
 NOW_PERMISSION_TEXT = "waiting for you to allow or refuse a command on its card"
 NOW_DEAF_TEXT = "the manager cannot hear the console: bring it back or drop the sprint"

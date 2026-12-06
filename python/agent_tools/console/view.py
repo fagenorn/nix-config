@@ -53,7 +53,8 @@ Wire format, one object:
      "new_replies_text": "<text>" | null,
      "capacity": {"tight": <bool>, "all_out": <bool>, "resumes_at": <ISO time> | null,
                   "no_reading": "<n> with no reading yet" | null,
-                  "profiles": [<profile capacity>, ...]},
+                  "profiles": [<profile capacity>, ...],
+                  "words": {<fixed capacity phrase>: str, ...}},
      "turns": {"text": "<count line>", "until": "<ISO time>" | null, "order": ["<sprint id>", ...]} | null,
      "time": {"legend": [{"bucket", "words"}, ...], "text": "<biggest-wait sentence>"} | null,
      "inbox": {"open": [<inbox item>, ...], "answered": [<inbox item>, ...]},
@@ -120,7 +121,7 @@ and so is each open question of the registration's plan, and each retry, apply, 
 failure or trust card, see below, and each open permission card, and each held sprint card (`held_sprint`);
 a run stopped with a need and a sprint whose manager cannot hear the console count nothing, #2303, ADR-console-111. A manager's
 waiting state alone (a session waiting for an answer or a permission) counts nothing, #1424: only an open permission card does), else
-`ALL_OUT_HEADLINE` when every profile is out of usage, else `STALE_HEADLINE` when a registered
+`ALL_OUT_HEADLINE` ("No account has allowance left", #1799) when every profile is out of usage, else `STALE_HEADLINE` when a registered
 project's tracker cannot be read, else `DEAF_HEADLINE` ("A sprint's manager cannot hear the console", `DEAF_HEADLINE_MANY` for several,
 #1247) with `DEAF_SENTENCE` when a running sprint whose `ball` is `owner` has no card and no item above counts it, else
 `inbox.DONE_HEADLINE` when a project is registered, else "Nothing needs you".
@@ -143,11 +144,13 @@ can answer it), else
 `CHOOSE_SENTENCE` when an open item is a decision with questions (the page can answer it), else
 `ANSWER_SENTENCE` when an open item has answers (a verification prompt the page can answer), else
 `REGISTER_STEP_SENTENCE` when only plan questions with no offered answer are open, else
+`RELEASE_SENTENCE` when only release cards are open (their buttons answer here, no GitHub link), else
 `NEEDS_SENTENCE` when something is open (`card_entries.HELD_MIXED_SENTENCE` beside a held card), else, with no project registered, `ADOPTING_SENTENCE` ("An adoption is
 under way; nothing is waiting on you.") when the view's `registration` (below) is running or holds
 an adoption, else `inbox.done_sentence` (how many sprints are working). The
 all-out promotion never changes `inbox_items`, and the statement keeps exactly its four keys; `next_expected` is `inbox.next_expected`.
-`capacity` is the `capacity_view` the caller passes (`capacity.py` defines its members), else the
+`capacity` is the `capacity_view` the caller passes (`capacity.py` defines its members, among them the `words`
+table of fixed capacity phrases the page shows as they are, #1799), else the
 empty capacity, the same bytes as `capacity_view` over no profile. `stale` is true
 when any registered project's last read failed. An inbox item is every stored member
 except `question`, plus `{"type": "inbox_item", "waiting_since", "stale", "read_at",
@@ -736,7 +739,9 @@ card (`prompted`, #1424; a listed session waiting for an answer or a permission 
 hear the console (below); `manager` ("manager working") while the movement reading moves; else `nobody` ("nothing running, may
 be stuck"), except that a stated pause (`paused`, "paused") or a stated wait whose time is ahead (`waiting`, "waiting";
 `sprints.stated_hold`, #1380) holds it, after the owner's rules and before the movement reading, until the stated time has
-passed. `ball_text` is `BALL_TEXT[ball]`. `now_text` (`sprint_now`) is the first that holds: a stop requested,
+passed. `ball_text` is `sprints.ball_words(ball, manager_working, wait)` (#1799): `BALL_TEXT[ball]`, except that the manager's
+reads "manager working" only when a listed session of the sprint's managers is working, else the wait sentence
+(`sprint_wait`), else `BALL_MOVING_TEXT`. `now_text` (`sprint_now`) is the first that holds: a stop requested,
 `NOW_STOPPING_TEXT`; a manager that cannot hear the console (#1229: the sprint's manager session has `SessionMovement.held`, its
 transcript's last peer message being one the client held and did not deliver), `NOW_DEAF_TEXT`; an open permission card of the
 sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START_TEXT` (`state` stays `drafting`); no brief while its first manager waits for an account with room (a recorded `manager.waiting`), `NOW_QUOTA_TEXT` (the turn is paused until the wait's `until`); no brief or
@@ -975,7 +980,7 @@ from agent_tools.console.sprints import (
     BALL_OWNER,
     BALL_PAUSED,
     BALL_WAITING,
-    BALL_TEXT,
+    ball_words,
     CHECK_LINE_TEXT,
     CLOSED_OUT,
     CLOSING,
@@ -1136,9 +1141,10 @@ _SUMMARY_PARTS = (
     ("idle", (IDLE,)),
 )
 STALE_HEADLINE = "The tracker cannot be read"
-ALL_OUT_HEADLINE = "Every profile is out of usage"
-ALL_OUT_SENTENCE = "Everything resumes at the earliest reset; nothing is asked of you."
-NEEDS_SENTENCE = "Each one links to the tracker, where it is answered."
+ALL_OUT_HEADLINE = "No account has allowance left"
+ALL_OUT_SENTENCE = "Everything resumes when the first account's allowance comes back; nothing is asked of you."
+NEEDS_SENTENCE = "Answer each one on GitHub: its card has the link."
+RELEASE_SENTENCE = "Approve or decline the release on its card."
 BRIEF_SENTENCE = "Press Enter to approve the brief, or write a reply to ask for changes."
 QUESTION_SENTENCE = "Choose an option with its number and press Enter, or answer in your own words."
 MANAGER_SENTENCE = "Try again to start a new manager, or drop the sprint."
@@ -1162,7 +1168,7 @@ ASKING_REASONS = ("register_failed", "register_apply", "register_retry", "regist
                   "register_behind")
 NEEDS_LINE = "Register {name}: needs you"
 REGISTER_TYPE_SENTENCE = "Type the answer on its card and press Enter."
-CHOOSE_SENTENCE = "Choose an option with its number and press Enter, or answer on the tracker."
+CHOOSE_SENTENCE = "Choose an option with its number and press Enter, or answer on GitHub."
 ANSWER_SENTENCE = "Answer it here, or on the tracker."
 WAIT_TEXT = {
     "window_opening": "Waiting for the next check that it works in real use to start its wait: what it waits for has been seen",
@@ -2219,7 +2225,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   engine: engine_runs_module.SprintEngine = engine_runs_module.NO_ENGINE,
                   move: MoveNote | None = None, titles: Mapping[int, str] = EMPTY,
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
-                  lane: Mapping | None = None) -> dict:
+                  lane: Mapping | None = None, manager_known_working: bool = False) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
@@ -2255,6 +2261,9 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     deaf = any(m.held and m.session_id in manager_ids for m in own)
     ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
                        prompted=prompted)
+    wait = sprint_wait(state, now_ms, listed, waits)
+    manager_working = manager_known_working or any(
+        s.state == WORKING and s.session_id in manager_ids for s in sessions)
     quiet = sprint_quiet_for(state, now_ms, [*listed, *associated], waits)
     closed = _closed_ms(state)
     if quiet is not None and closed is not None:
@@ -2273,7 +2282,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                 if engine.moving_issues else None)
     rule, now_text = ((RULE_QUOTA, with_refusal(state, building) if building and shows_moving(state) else move.text)
                       if move is not None else sprint_reading(
-        state, quota, listed, waiting, stages, ball, sprint_wait(state, now_ms, listed, waits),
+        state, quota, listed, waiting, stages, ball, wait,
         failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building, idle=idle))
     limit = rule == RULE_OTHER and "usage-limit" in engine.waits and now_text == engine.later
     first_wait = state.brief is None and state.manager is not None and state.manager.state == WAITING
@@ -2297,7 +2306,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "state": name,
         "state_text": text,
         "ball": ball,
-        "ball_text": None if ball is None else BALL_TEXT[ball],
+        "ball_text": None if ball is None else ball_words(ball, manager_working, wait),
         "held_since": None if held is None else _utc(held),
         "now_text": now_text,
         "now_until": hold[1] if stated else (engine.later_until if now_text == engine.later else None),
@@ -2390,7 +2399,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    moves: Mapping[str, MoveNote] | None = None, titles: Mapping[int, str] = EMPTY,
                    repo: str | None = None, associated: Mapping[str, Sequence[str]] | None = None,
                    permission_held: Collection[str] = (), suite_time: SuiteTime | None = None,
-                   lane_of: Mapping[str, Mapping] | None = None) -> dict:
+                   lane_of: Mapping[str, Mapping] | None = None,
+                   working_managers: Collection[str] = ()) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2416,7 +2426,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               move=(moves or {}).get(s.sprint_id), titles=titles,
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held, repo=repo,
-                              lane=(lane_of or {}).get(s.sprint_id))
+                              lane=(lane_of or {}).get(s.sprint_id),
+                              manager_known_working=s.sprint_id in working_managers)
                 for s in group]
 
     return {
@@ -2812,9 +2823,14 @@ def derive_view(
             owned.setdefault(project_id, []).append(session)
 
     in_sprint: dict[str, list[SessionState]] = {}
+    working_managers: set[str] = set()
     for project_id in sorted({*drafted, *finished}):
+        live_of_project = owned.get(project_id, ())
         for sprint in drafted.get(project_id, []) + finished.get(project_id, []):
             name = session_name(project_id, sprint.sprint_id)
+            if any(s.state == WORKING and (s.name == name or s.session_id == sprint.manager_session)
+                   for s in live_of_project):
+                working_managers.add(sprint.sprint_id)
             mine = [s for s in owned.get(project_id, ()) if s.name == name]
             if mine:
                 in_sprint[sprint.sprint_id] = mine
@@ -2880,7 +2896,8 @@ def derive_view(
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
                               repo=(issue_repos or {}).get(s.project_id),
                               associated=associated, permission_held=permission_held,
-                              suite_time=(suite_time or {}).get(s.project_id), lane_of=sprint_lanes)
+                              suite_time=(suite_time or {}).get(s.project_id), lane_of=sprint_lanes,
+                              working_managers=working_managers)
                for s in active]
     quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
                                     finished=finished.get(s.project_id, ()), capacity=capacity,
@@ -2889,7 +2906,8 @@ def derive_view(
                                     read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
                                     titles=(issue_titles or {}).get(s.project_id, EMPTY),
                                     repo=(issue_repos or {}).get(s.project_id),
-                                    suite_time=(suite_time or {}).get(s.project_id))
+                                    suite_time=(suite_time or {}).get(s.project_id),
+                                    working_managers=working_managers)
                      for s in quiet]
     counted = {s.sprint_id for s in (*briefs, *stalls, *starts, *unprogressed)}
     counted.update(s.sprint_id for s, _ in asked)
@@ -2935,6 +2953,8 @@ def derive_view(
         sentence = ANSWER_SENTENCE
     elif registering and not open_items:
         sentence = REGISTER_STEP_SENTENCE
+    elif releases and open_count == len(releases):
+        sentence = RELEASE_SENTENCE
     elif open_count:
         sentence = card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE
     elif deaf:

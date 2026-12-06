@@ -40,7 +40,7 @@ from agent_tools.console.sprints import (
 HELD_AFTER_MS = 3_600_000
 HELD_HEADLINE = "{title} is holding work and has asked nobody for it"
 HELD_SENTENCE = "Tell the manager what to do from its sprint, or drop the sprint."
-HELD_MIXED_SENTENCE = "Tracker cards link to the tracker; a held sprint is answered from its sprint."
+HELD_MIXED_SENTENCE = "Answer a GitHub card on GitHub through its link, and a held sprint in its own sprint below."
 NOTICE_KIND_TEXT = {"claim": "Files in use", "heads-up": "Heads-up", "hand-off": "Hand-off"}
 NOTICE_UNTIL_TEXT = "until {until}"
 NOTICE_OWNER_TEXT = "for you"

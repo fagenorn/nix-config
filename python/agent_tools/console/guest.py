@@ -100,7 +100,7 @@ console to a guest), the unmanaged list, the per-profile session counts, the sig
 account, pin and registration members, the digest, the activation line, the spend view and the
 capacity profiles, and puts in their place the `pool` member (#1341, ADR-console-086). `pool_view`
 builds it from the owner's capacity view: `POOL_MEMBERS` are `state`, `tight`, `all_out`,
-`resumes_at`, `no_reading` and `accounts`; each account row carries exactly `ACCOUNT_MEMBERS`: a
+`resumes_at`, `no_reading`, `words` and `accounts`; each account row carries exactly `ACCOUNT_MEMBERS`: a
 neutral `label` (`Account <n>`, or `yours` on the page of a colleague holding a profile of that
 account, ADR-console-087), the account's `number` (an `int`, the `<n>` of `Account <n>`, and
 the number of a `yours` row's account too: how a guest names an account in a write, #1345), its
@@ -110,7 +110,7 @@ again as another account, so a destructive write sends both and acts only when t
 `next_reset`, `out_until` and `in_use` (not signed out and not excluded). One row stands for one
 account: a profile whose `duplicate_of` is set (signed in to an address another profile counts) has
 no row and shares its account's label. `tight`, `all_out`, `resumes_at` and `no_reading` are the
-capacity view's own; `state` is None while no row in use has a reading, else `out`, `tight` or
+capacity view's own (`words` is its `words` table, the fixed phrases the pool line says, #1799); `state` is None while no row in use has a reading, else `out`, `tight` or
 `fine`. A number belongs to an account, not a profile (`account_numbers`): the accounts that hold a
 number in the previous numbering keep it, those with an address first, then by their smallest
 profile name, and every other account takes the smallest positive integer none holds, so an alias,
@@ -691,7 +691,7 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
 
 ACCOUNT_MEMBERS = ("label", "number", "ident", "state", "week_left", "five_hour_left", "week_reset",
                    "five_hour_reset", "next_reset", "out_until", "in_use")
-POOL_MEMBERS = ("state", "tight", "all_out", "resumes_at", "no_reading", "accounts")
+POOL_MEMBERS = ("state", "tight", "all_out", "resumes_at", "no_reading", "words", "accounts")
 NUMBERS_FILE = "account-numbers.json"
 STOP_FAILED_TEXT = "could not stop the manager; trying again"
 MANAGER_REASON_TEXT = "the owner has the details"
@@ -815,7 +815,7 @@ def pool_view(capacity: Mapping, numbers: Mapping[str, int],
              else "tight" if capacity["tight"] else "fine")
     return {"state": state, "tight": capacity["tight"], "all_out": capacity["all_out"],
             "resumes_at": capacity["resumes_at"], "no_reading": capacity["no_reading"],
-            "accounts": rows}
+            "words": dict(capacity["words"]), "accounts": rows}
 
 
 EMPTY_POOL: dict = pool_view(EMPTY, {})
