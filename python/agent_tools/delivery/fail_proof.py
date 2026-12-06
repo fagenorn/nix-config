@@ -29,7 +29,8 @@ step reported is model text, which never rides this command's line.
 2. The paths changed between the merge base of the integration branch (`origin/<name>` when the
    remote-tracking ref exists, else the local branch) and `--head` are listed without rename
    detection and split by the `paths` globs, matched as the resolver matches every contract glob.
-   A deleted path is never a test to run.
+   A deleted path is never a test to run, and neither is a path git's exact rename detection (similarity 100)
+   finds renamed with no content change; a renamed file whose content also changed is one (issue 2340).
    A `--branch` call whose change holds a changed test first syncs the branch: with an `origin` remote it fetches the
    integration branch into `refs/remotes/origin/<name>`, and when the integration tip is not an ancestor of the branch
    tip it runs `git merge --no-ff --commit -m 'Merge <ref> into <branch>' <tip>` in the worktree the branch is checked out in, after
@@ -288,6 +289,23 @@ def changed_paths(root: Path, base: str, head: str) -> list[tuple[str, str]]:
     return [(fields[index][0], fields[index + 1]) for index in range(0, len(fields) - 1, 2)]
 
 
+def pure_renames(root: Path, base: str, head: str) -> set[str]:
+    """The new paths of the files renamed from `base` to `head` with no content change."""
+    done = git(root, "--literal-pathspecs", "diff", "--name-only", "-z", "--find-renames=100%",
+               "--diff-filter=R", base, head)
+    return {name for name in done.stdout.split("\0") if name}
+
+
+def select_tests(root: Path, base: str, head: str, globs: list[str]
+                 ) -> tuple[list[tuple[str, str]], dict[str, bool], list[str]]:
+    """(changed paths, whether each is a test, the test paths to run): a deleted or purely renamed path is not run."""
+    changed = changed_paths(root, base, head)
+    is_test = {path: resolve_project.any_path_matches([path], globs) for _status, path in changed}
+    renamed = pure_renames(root, base, head)
+    return changed, is_test, sorted(path for status, path in changed
+                                    if is_test[path] and status != "D" and path not in renamed)
+
+
 def add_checkout(root: Path, checkout: Path, head: str) -> None:
     git(root, "worktree", "add", "--detach", "--force", str(checkout), head)
 
@@ -456,10 +474,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         head = local_tip(root, branch or "")
         keep_for = branch
     base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
-    changed = changed_paths(root, base, head)
-    is_test = {path: resolve_project.any_path_matches([path], declared["paths"])
-               for _status, path in changed}
-    test_paths = sorted(path for status, path in changed if is_test[path] and status != "D")
+    changed, is_test, test_paths = select_tests(root, base, head, declared["paths"])
     if not test_paths:
         return unmeasured(NO_CHANGED_TEST)
     if keep_for is not None:
@@ -471,10 +486,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         if stacked is None:  # the fetch may have moved the integration tip even where nothing was merged
             head = synced or head
             base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
-            changed = changed_paths(root, base, head)
-            is_test = {path: resolve_project.any_path_matches([path], declared["paths"])
-                       for _status, path in changed}
-            test_paths = sorted(path for status, path in changed if is_test[path] and status != "D")
+            changed, is_test, test_paths = select_tests(root, base, head, declared["paths"])
             if not test_paths:
                 return unmeasured(NO_CHANGED_TEST)
     non_test = [(status, path) for status, path in changed if not is_test[path]]

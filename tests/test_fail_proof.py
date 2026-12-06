@@ -140,6 +140,57 @@ class ProveTest(unittest.TestCase):
         return {"paths": ["tests/*"], "run": "prove", "results": {"file": "out/results.json"},
                 **change}
 
+    def branch_from_main(self, name, *moves):
+        """Commit on a new branch off `main` what `moves` does at the root; the new head."""
+        git(self.root, "checkout", "-q", "-b", name, "main")
+        for move in moves:
+            move()
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "x")
+        return git(self.root, "rev-parse", "HEAD")
+
+    def test_a_test_file_only_renamed_is_not_proved_and_one_renamed_with_edits_is(self):
+        self.move_main("tests/same.sh", "same\n")
+        tip = self.move_main("tests/edit.sh", "edit\n")
+
+        def move():
+            git(self.root, "mv", "tests/same.sh", "tests/same_moved.sh")
+            git(self.root, "mv", "tests/edit.sh", "tests/edit_moved.sh")
+            with (self.root / "tests/edit_moved.sh").open("a", encoding="utf-8") as handle:
+                handle.write("more\n")
+
+        moves_head = self.branch_from_main("moves", move)
+        result = self.prove(self.declared(), which=["--head", moves_head])
+        self.assertEqual([row["name"] for row in result["tests"]], ["tests/edit_moved.sh"])
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(), [f"{tip} tests/edit_moved.sh"] * 2)
+
+    def test_a_change_whose_only_test_change_is_a_pure_rename_is_unmeasured(self):
+        onlymove_head = self.branch_from_main(
+            "onlymove", lambda: git(self.root, "mv", "tests/old.sh", "tests/old_moved.sh"),
+            lambda: self.write("src/lib.txt", "newer\n"))
+        result = self.prove(self.declared(), which=["--head", onlymove_head])
+        self.assertEqual((result["verdict"], result["measured"], result["reason"], result["tests"]),
+                         ("unmeasured", False, "no changed test", []))
+        self.assertFalse(self.log.exists())
+
+    def test_a_pure_rename_of_a_non_test_file_is_still_removed_for_the_run_without_the_change(self):
+        self.move_main("src/pre.txt", "2.5")
+        srcmove_head = self.branch_from_main(
+            "srcmove", lambda: git(self.root, "mv", "src/pre.txt", "src/feature.txt"),
+            lambda: self.write("tests/dep.sh", "dep\n"))
+        result = self.prove(self.declared(), which=["--head", srcmove_head])
+        self.assertEqual(result["verdict"], "proved")
+        self.assertEqual(result["tests"], [{"name": "tests/dep.sh", "passes_with_change": True,
+                                            "fails_without_change": True, "seconds": 2.5}])
+
+    def test_a_synced_branch_reselects_without_its_pure_renames(self):
+        git(self.root, "mv", "tests/old.sh", "tests/old_moved.sh")
+        git(self.root, "commit", "-q", "-m", "move")
+        self.move_main("src/other.txt", "other\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"])
+        self.assertEqual(sorted(row["name"] for row in result["tests"]), ["tests/dep.sh", "tests/indep.sh"])
+        self.assertTrue(git(self.root, "log", "-1", "--format=%s", "issue").startswith("Merge "))
+
     def test_each_changed_test_gets_its_outcome_without_the_change_and_its_seconds(self):
         before = (git(self.root, "status", "--porcelain"), git(self.root, "rev-parse", "HEAD"))
         result = self.prove(self.declared())
