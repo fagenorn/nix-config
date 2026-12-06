@@ -19,11 +19,14 @@ processes show as `(name)`.
 `since`, `day`, `peak_used_bytes`, `peak_others_bytes`, `peak_omlx_bytes`,
 `min_available_bytes`, `samples`, `loaded_samples`, `min_loaded_available_bytes`,
 `peak_ci_jobs`, `jetsam_exits`, `jetsam_exit_ats` (the sample time of each of those exits, in order; a state an
-older watcher wrote has fewer times than exits, which a reader takes as not dated), `omlx_runs`, `omlx_jetsam_priority`,
+older watcher wrote has fewer times than exits, which a reader takes as not dated), `jetsam_exit_earliest_ats` (for
+each of those exits the time of the sample before it, the earliest the exit could have happened: an exit is learned
+of at the next sample, so a gap between samples leaves it anywhere between the two; the exit's own time when no sample
+came before), `omlx_runs`, `omlx_jetsam_priority`,
 `low_memory_open` and
 `pending` (alerts not yet delivered, each `{kind, text, logged}`). `DIR/memory-peaks.jsonl`
 gets one line per finished day: `day`, the peaks and minimum in GiB (null where unmeasured),
-`others_budget_gib`, `over_budget`, `jetsam_exits`, `jetsam_exit_ats`, `peak_ci_jobs`, `samples`,
+`others_budget_gib`, `over_budget`, `jetsam_exits`, `jetsam_exit_ats`, `jetsam_exit_earliest_ats`, `peak_ci_jobs`, `samples`,
 `loaded_samples`, `min_loaded_available_gib`, `floor_gib`, `omlx_jetsam_priority` and
 `declared_jetsam_priority`, then `peak_fseventsd_gib` and `fseventsd_restarts`, then for each of
 `sys_footprint`, `process_footprint`, `unowned`, `wired`, `anonymous`, `compressions` and `verify` a
@@ -199,7 +202,7 @@ FLOOR_RECORD = "/var/db/memory-watch/floor.json"
 FLOOR_DEFAULTS = {"floor_kills_seen": None, "floor_unmet_seen": None, "priority_unset_open": False, "priority_mismatch_open": False,
                   "floor_log": []}
 ALERT_DEFAULTS = {"alerts_unconfigured_day": None}
-JETSAM_DEFAULTS = {"jetsam_exit_ats": []}
+JETSAM_DEFAULTS = {"jetsam_exit_ats": [], "jetsam_exit_earliest_ats": []}
 COLIMA_PID_FILE = ".colima/_lima/colima/vz.pid"
 PID_FILE_BYTES = 64
 STATE_NAME = "memory-watch.json"
@@ -349,6 +352,7 @@ def _day_line(state: dict, floor_bytes: int, others_budget_bytes: int, declared:
         "over_budget": peak_others is not None and peak_others > others_budget_bytes,
         "jetsam_exits": state["jetsam_exits"],
         "jetsam_exit_ats": state["jetsam_exit_ats"],
+        "jetsam_exit_earliest_ats": state["jetsam_exit_earliest_ats"],
         "peak_ci_jobs": state["peak_ci_jobs"],
         "samples": state["samples"],
         "loaded_samples": state["loaded_samples"],
@@ -660,6 +664,7 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
                  **omlx_memory_events.EVENT_DEFAULTS, **copy.deepcopy(JETSAM_DEFAULTS), **state,
                  "pending": [dict(entry) for entry in state["pending"]]}
         state["jetsam_exit_ats"] = list(state["jetsam_exit_ats"])
+        state["jetsam_exit_earliest_ats"] = list(state["jetsam_exit_earliest_ats"])
         state["floor_log"] = list(state["floor_log"])
         if state["day"] != day:
             line = _day_line(state, floor_bytes, others_budget_bytes, reading["declared_jetsam_priority"])
@@ -708,6 +713,9 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
             and reading["last_exit_reason"] == "OS_REASON_JETSAM":
         state["jetsam_exits"] += 1
         state["jetsam_exit_ats"].append(at)
+        held = state.get("last_sample")
+        before = held["line"].get("at") if isinstance(held, dict) and isinstance(held.get("line"), dict) else None
+        state["jetsam_exit_earliest_ats"].append(before or at)
         state["pending"].append({
             "kind": "jetsam", "logged": False,
             "text": f"{reading['host']}: the memory killer ended oMLX (runs {runs}). {memory} {SEE}",

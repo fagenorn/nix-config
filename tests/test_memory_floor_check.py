@@ -39,14 +39,16 @@ def stamp(day):
     return datetime.fromisoformat(f"{day}T12:00:00+00:00").timestamp()
 
 
-def peaks_line(day, exits=0, ats=None):
-    """One finished day of the watcher's peaks file: its exits and, when known, the time of each."""
-    return {"day": day, "jetsam_exits": exits, **({} if ats is None else {"jetsam_exit_ats": ats})}
+def peaks_line(day, exits=0, ats=None, earliest=None):
+    """One finished day of the watcher's peaks file: its exits and, when known, the time of each and the time of the
+    sample before it (by default the exit's own time, as when no sample was missed)."""
+    return {"day": day, "jetsam_exits": exits,
+            **({} if ats is None else {"jetsam_exit_ats": ats, "jetsam_exit_earliest_ats": earliest or ats})}
 
 
-def watcher_state(day, exits=0, ats=None, observed=None):
+def watcher_state(day, exits=0, ats=None, observed=None, earliest=None):
     """The watcher's state for `day`: its exits and the time of its last sample (by default noon of `day`)."""
-    return {**peaks_line(day, exits, ats),
+    return {**peaks_line(day, exits, ats, earliest),
             "last_sample": {"day": day, "line": {"at": observed or f"{day}T12:00:00+00:00"}}}
 
 
@@ -180,6 +182,32 @@ class WeekTest(Scratch):
     def test_an_exit_just_before_the_end_on_the_closing_day_counts(self):
         code, answer = self.timed_week(closing=["2026-12-06T11:59:59+00:00"])
         self.assertEqual((code, answer["verdict"], answer["jetsam_exits"]), (1, "not_met", 1))
+
+    def test_an_exit_learned_of_after_the_end_in_a_gap_that_straddles_it_counts(self):
+        # The watcher sampled until 01:00 on the closing day and resumed at 13:00: an exit it dates to 13:00 may have
+        # happened at any time between, so inside the window.
+        for name, closing, quiet in (
+                ("same_day", "2026-12-06T13:00:00+00:00", "2026-12-06T01:00:00+00:00"),
+                ("next_day", "2026-12-07T01:00:00+00:00", "2026-12-06T11:00:00+00:00")):
+            with self.subTest(name):
+                self.arrange_timed()
+                days = THROUGH_DEC_5 + (["2026-12-06"] if name == "next_day" else [])
+                (self.state / "memory-peaks.jsonl").write_text("".join(
+                    json.dumps(peaks_line(day)) + "\n" for day in days))
+                (self.state / "memory-watch.json").write_text(json.dumps(watcher_state(
+                    closing[:10], 1, [closing], observed=closing, earliest=[quiet])))
+                result = self.anchored(anchor=self.NOON, now="2026-12-08T13:00:00+00:00")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(
+                    (json.loads(result.stdout)["verdict"], json.loads(result.stdout)["jetsam_exits"]), ("not_met", 1))
+
+    def test_an_exit_whose_gap_began_at_the_end_is_not_counted(self):
+        self.arrange_timed()
+        (self.state / "memory-watch.json").write_text(json.dumps(watcher_state(
+            "2026-12-06", 1, ["2026-12-06T13:00:00+00:00"], observed="2026-12-06T13:00:00+00:00",
+            earliest=[self.CLOSE])))
+        result = self.anchored(anchor=self.NOON, now="2026-12-07T13:00:00+00:00")
+        self.assertEqual((result.returncode, json.loads(result.stdout)["jetsam_exits"]), (0, 0))
 
     def test_a_day_whose_exits_are_not_all_dated_counts_whole(self):
         lines = [peaks_line(day, 1 if day == "2026-11-29" else 0, [] if day == "2026-11-29" else None)
