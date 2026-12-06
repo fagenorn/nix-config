@@ -202,7 +202,7 @@ class RunnerVerifySlotTest(unittest.TestCase):
         self.assertFalse(agents.is_symlink())
         self.assertEqual((agents / "share/host-declaration.json").read_bytes(), DECLARATION.read_bytes())
 
-    @unittest.skipUnless(platform.system() == "Darwin", "only the host's chflags shows whether it follows a symlink")
+    @unittest.skipUnless(platform.system() == "Darwin", "only the host's chflags shows whether it follows a symlink")  # suppress-standard:B23 only darwin's chflags can follow a symlink; no other host can run it
     def test_clearing_flags_never_reaches_through_what_the_runner_planted_at_agents(self):
         victims = {}
 
@@ -239,7 +239,7 @@ class RunnerVerifySlotTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (root / "var/lib/github-runners").iterdir()), ["eleven-m5-jarbird"])
 
 
-@unittest.skipUnless(platform.system() == "Darwin", "the built packages need a darwin builder")
+@unittest.skipUnless(platform.system() == "Darwin", "the built packages need a darwin builder")  # suppress-standard:B23 the built packages exist only on a darwin builder; CI's linux runs the evaluated tests
 class RunnerVerifySlotBuiltTest(unittest.TestCase):
     """What the runners' packages contain once built, which their metadata does not show."""
 
