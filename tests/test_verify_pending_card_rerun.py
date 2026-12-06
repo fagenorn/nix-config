@@ -77,6 +77,20 @@ class RunAgainTest(OwnerBase):
         self.assertEqual(len(self.prompts("verify-ask")), 2)
         self.assertEqual(len([p for p in self.live_prompts() if p.fields["reason"] == "verify-ask"]), 1)
 
+    def test_run_again_on_a_failed_act_check_ends_the_old_act_prompt(self):
+        self.hold(check(kind="human", reason="hands", run={"act": "Plug the dock in", "then": {"command": "check-bad"}}))
+        self.run_pass()
+        self.run_pass()
+        card, = self.prompts("verify-failure")
+        old_act, = self.prompts("verify-act")
+        self.tick(card.comment_id, "Run it again")
+        self.run_pass()
+        self.run_pass()
+        acts = [p.comment_id for p in self.live_prompts() if p.fields["reason"] == "verify-act"]
+        self.assertEqual(len(self.prompts("verify-act")), 2)
+        self.assertNotIn(old_act.comment_id, acts)
+        self.assertEqual(len(acts), 1)
+
     def test_run_again_sent_from_the_console_is_honoured(self):
         _, card = self.expired_card()
         self.world.respond_json("gh", ["api", f"repos/{SLUG}/issues/{ISSUE}"], {"number": ISSUE, "state": "open"})

@@ -16,6 +16,8 @@ included, and the rule that only the owner's recorded answer or a final state se
 D6; `act` is D10. A failure card is settled differently from every other prompt (issue 2290): only once every check
 it covers is accounted, that is, a live result of the check names the card (`owner=<card id>`) or the check's
 latest result is no longer `fail` or `expired`; it is then `answered` when some result names it, else `resolved`.
+An ask or act prompt older than a live `rerun` result of its check is settled `superseded`: run again asks afresh,
+so the inbox never lists the old prompt beside the new one.
 A pass writes a `verify-seen` report marker for its host, and stale-check reads
 it: a concrete host only, after 7 days, with the `unresolved` and `silent` causes and the `last`
 report date (D7).
@@ -192,6 +194,14 @@ def answered(markers: Iterable[Marker], prompt: Marker) -> bool:
                for m in markers)
 
 
+def rerun_after(markers: Iterable[Marker], prompt: Marker) -> bool:
+    """Whether a live `rerun` result of the prompt's check was posted after the prompt."""
+    markers = list(markers)
+    return any(m.kind == verify_issues.RESULT and m.fields.get("block") == prompt.fields.get("block")
+               and m.fields.get("check") == prompt.fields.get("check") and m.fields.get("state") == "rerun"
+               and m.comment_id > prompt.comment_id and forge_markers.is_live(m, markers) for m in markers)
+
+
 def run_digest(run: Mapping, command: Mapping | None) -> str:
     """A short digest of the `run` a check names and the contract command entry it resolves to."""
     text = json.dumps({"run": run, "command": command}, sort_keys=True, separators=(",", ":"))
@@ -221,6 +231,8 @@ def settle_reason(prompt: Marker, markers: Iterable[Marker], held_key: str | Non
                                  for was_named, r in zip(named, latest)):
             return None
         return "answered" if any(named) else "resolved"
+    if prompt.fields.get("reason") in (ASK, ACT) and rerun_after(markers, prompt):
+        return "superseded"  # run again asks afresh: the new ask or act prompt replaces this one
     if prompt.fields.get("reason") in (ASK, DECISION, STALE):
         if answered(markers, prompt):
             return "answered"
