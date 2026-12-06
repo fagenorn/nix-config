@@ -862,12 +862,18 @@ function sprintDetail(sprint, lead = [], thread = []) {
   const grouped = Array.isArray(sprint.report_groups) ? reportGroups(sprint.report_groups) : null;
   if (grouped !== null) fold.appendChild(grouped);
   // The manager's note lines (status, Next, Task list) sit together under their own label so none reads as the last group's task.
+  // The report's pictures follow the Next line; under a label they wait for the whole block so the lines are never split.
   const notes = [];
   if (reported) notes.push(el("p", "report-status", sprint.status));
   if (typeof sprint.next === "string") notes.push(el("p", "next", "Next: " + sprint.next));
-  if (typeof sprint.milestone === "string") notes.push(el("p", "milestone", "Task list: " + sprint.milestone));
-  if (grouped !== null && sprint.report_groups.length > 0 && notes.length > 0) fold.appendChild(el("p", "report-notes", "The manager's notes"));
+  const task = typeof sprint.milestone === "string" ? el("p", "milestone", "Task list: " + sprint.milestone) : null;
+  const labelled = grouped !== null && sprint.report_groups.length > 0 && (notes.length > 0 || task !== null);
+  const reportPictures = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
+  if (labelled) fold.appendChild(el("p", "report-notes", "The manager's notes"));
   for (const note of notes) fold.appendChild(note);
+  if (!labelled && reportPictures !== null) fold.appendChild(reportPictures);
+  if (task !== null) fold.appendChild(task);
+  if (labelled && reportPictures !== null) fold.appendChild(reportPictures);
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
   const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
   if (goalPictures !== null) fold.appendChild(goalPictures);
@@ -894,8 +900,6 @@ function sprintDetail(sprint, lead = [], thread = []) {
     }
     fold.appendChild(list);
   }
-  const reportPictures = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
-  if (reportPictures !== null) fold.appendChild(reportPictures);
   for (const node of thread) fold.appendChild(node);
   if (closed) {
     fold.appendChild(closingReport(sprint));
