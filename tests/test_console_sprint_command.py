@@ -834,13 +834,14 @@ class SprintCommandTest(Case):
         plain = self.store.parent / "plain.json"
         plain.write_text(json.dumps({"questions": [Q0]}))
         blocker = self.store.parent / "blocker.json"
-        blocker.write_text(json.dumps({"questions": [Q0], "blocker": True}))
+        blocker.write_text(json.dumps({"questions": [Q1], "blocker": True}))
         first = run_sprint("ask", *common, "--round-file", plain)
         self.assertEqual((first.returncode, first.stderr), (0, ""))
         got = self.assert_unchanged(svc, lambda: run_sprint(
             "ask", *common, "--round-file", plain))
         self.assertEqual((got.returncode, got.stdout, got.stderr), (
-            1, "", "sprint: refused 409: a round of questions is already open\n"))
+            1, "", "sprint: refused 409: " + sprints.REPEATS_OPEN.format(
+                n=1, round=self.asked_rows()[0][0], index=0) + "\n"))
         second = run_sprint("ask", *common, "--round-file", blocker)
         self.assertEqual((second.returncode, second.stderr), (0, ""))
         wrong = self.store.parent / "wrong-secret"
@@ -851,6 +852,72 @@ class SprintCommandTest(Case):
         self.assertEqual((got.returncode, got.stdout, got.stderr), (
             1, "", "sprint: refused 403: secret refused\n"))
         self.assertNotIn(secret.read_text().strip(), got.stdout + got.stderr)
+
+    def test_ask_refuses_a_round_repeating_an_open_question_word_for_word(self):
+        svc = self.open()
+        sid = self.goal(svc)
+        secret, r = self.sent_round(svc, sid, {"questions": [Q0]})
+        port = self.port(svc)
+        common = ("--sprint", sid, "--secret-file", secret, "--port", port)
+        (before,) = [i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"]
+        reason = sprints.REPEATS_OPEN.format(n=1, round=r, index=0)
+        for name, round_ in (("plain", {"questions": [Q0]}),
+                             ("blocker", {"questions": [Q0], "blocker": True})):
+            with self.subTest(round=name):
+                path = self.store.parent / f"{name}.json"
+                path.write_text(json.dumps(round_))
+                got = self.assert_unchanged(svc, lambda: run_sprint(
+                    "ask", *common, "--round-file", path))
+                self.assertEqual((got.returncode, got.stdout, got.stderr),
+                                 (1, "", f"sprint: refused 409: {reason}\n"))
+        self.assertEqual(len(self.asked_rows()), 1)
+        (after,) = [i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"]
+        self.assertEqual((after["key"], after["waiting_since"]),
+                         (before["key"], before["waiting_since"]))
+
+    def test_ask_refuses_a_repeat_anywhere_in_the_round_and_a_replace_frees_only_its_own_question(self):
+        svc = self.open()
+        sid = self.goal(svc)
+        secret, r = self.sent_round(svc, sid, {"questions": [Q0, Q1]})
+        port = self.port(svc)
+        common = ("--sprint", sid, "--secret-file", secret, "--port", port)
+        fresh = {**Q1, "question": "Which store keeps the leases?"}
+        mark = {"round": r, "index": 0}
+        cases = (
+            ("second question repeats open index 1", {"questions": [fresh, Q1]}, 2, 1),
+            ("replace does not free another copy of its target",
+             {"questions": [{**Q0, "replaces": mark}, Q0]}, 2, 0),
+            ("replace of index 0 does not free a repeat of index 1",
+             {"questions": [{**Q0, "replaces": mark}, Q1]}, 2, 1),
+        )
+        for name, round_, n, index in cases:
+            with self.subTest(case=name):
+                path = self.store.parent / "case.json"
+                path.write_text(json.dumps(round_))
+                got = self.assert_unchanged(svc, lambda: run_sprint(
+                    "ask", *common, "--round-file", path))
+                reason = sprints.REPEATS_OPEN.format(n=n, round=r, index=index)
+                self.assertEqual((got.returncode, got.stdout, got.stderr),
+                                 (1, "", f"sprint: refused 409: {reason}\n"))
+        self.assertEqual(len(self.asked_rows()), 1)
+
+    def test_ask_takes_a_second_round_beside_an_open_question_and_keeps_its_waiting_time(self):
+        svc = self.open()
+        sid = self.goal(svc)
+        secret, r1 = self.sent_round(svc, sid, {"questions": [Q0]})
+        (first_row,) = self.asked_rows()
+        path = self.store.parent / "second.json"
+        path.write_text(json.dumps({"questions": [Q1]}))
+        got = run_sprint("ask", "--sprint", sid, "--secret-file", secret, "--round-file", path,
+                         "--port", self.port(svc))
+        r2 = self.asked_rows()[-1][0]
+        self.assertEqual((got.returncode, got.stdout, got.stderr),
+                         (0, f"sprint: round {r2} sent, 1 question\n", ""))
+        cards = [i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"]
+        self.assertEqual([c["key"] for c in cards],
+                         [f"question/{sid}/{r1}/0", f"question/{sid}/{r2}/0"])
+        self.assertEqual(cards[0]["waiting_since"], first_row[1])
+        self.assertLess(cards[0]["waiting_since"], cards[1]["waiting_since"])
 
     def test_ask_bad_input_exits_2_and_sends_nothing(self):
         svc = self.open()
@@ -1429,9 +1496,10 @@ class ManagerContractTest(unittest.TestCase):
         self.assertTrue(questions)
         for needle in ("`sprint ask --round-file -`", "reversible", "may I proceed", "one round",
                        "two to four", "`blocks`", "`recommended`", '`"blocker": true`',
-                       "a round of questions is already open", "kind `answer`"):
+                       "kind `answer`"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, questions)
+        self.assertNotIn("a round of questions is already open", questions)
         self.assertIn("`answer`", text.partition("## Every turn")[2].partition("\n## ")[0])
 
     def test_the_contract_says_to_replace_a_question_rather_than_ask_it_again(self):
@@ -1441,12 +1509,22 @@ class ManagerContractTest(unittest.TestCase):
                        "never ask it again", "`sprint withdraw-question --round <id> --index <n>`",
                        "counts from 0", "the owner sees one card",
                        "the manager took this question back",
-                       "until every question of it is answered or taken back",
-                       "while another question of the open round stays open, "
-                       "a replacement round is still refused"):
+                       "A new round adds its questions while earlier ones are open",
+                       "Open questions stay as they are, with their first-asked time, "
+                       "and are never carried again",
+                       "A round repeating an open question word for word is refused "
+                       "with the reason",
+                       "marks only a question that stops all work"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, questions)
-        self.assertNotIn("until every question of it is answered, another round", questions)
+        for gone in ("one open round at a time", "a round of questions is already open",
+                     "until every question of it is answered or taken back",
+                     "until every question of it is answered, another round",
+                     "a replacement round is still refused",
+                     "replaces every one of them still open",
+                     "item 3's rule still applies"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, questions)
 
     def test_the_contract_states_the_title_ask_context_and_option_limits(self):
         text = CONTRACT.read_text(encoding="utf-8")

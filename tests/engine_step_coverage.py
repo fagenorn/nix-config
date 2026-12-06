@@ -67,7 +67,7 @@ COVERAGE_MODULES = (
     "tests.test_engine_outline_refusal",
     "tests.test_engine_default_entry", "tests.test_engine_default_entry_continue", "tests.test_engine_slice_split",
     "tests.test_engine_fail_proof", "tests.test_engine_fail_proof_stop", "tests.test_engine_prove_error_answer",
-    "tests.test_engine_stubbed_stack")
+    "tests.test_engine_stubbed_stack", "tests.test_engine_continue_sync")
 
 
 BaseTypes = type[unittest.TestCase] | tuple[type[unittest.TestCase], ...]
