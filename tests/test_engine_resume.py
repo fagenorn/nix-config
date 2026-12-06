@@ -23,6 +23,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine_core, engine_ledger, engine_resume, engine_session, engine_stop
 from tests.outline_runs import RunTree
+from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 from tests.process_liveness import process_alive
 from tests.test_engine_continue import gated
 from tests.test_engine_deliver import EngineProject, run_continued, shape, start_deliver, step
@@ -57,7 +58,7 @@ def rewrite(path: Path, **members) -> None:
     path.write_text(json.dumps(document), encoding="utf-8")
 
 
-def wait_until(test: unittest.TestCase, predicate, seconds: float = 30) -> None:
+def wait_until(test: unittest.TestCase, predicate, seconds: float = PROCESS_WAIT_SECONDS) -> None:
     deadline = time.monotonic() + seconds
     while not predicate():
         if time.monotonic() > deadline:
@@ -69,19 +70,24 @@ def rfc(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# An orphan sleeper lives until a test ends it (its cleanup reaps it): longer than any wait of a test, so a
+# `gone` that passes proves the engine ended it, never that its own sleep ran out.
+ORPHAN_SLEEP_SECONDS = 3600
+
+
 def orphan_sleeper(test: unittest.TestCase, ignore_term: bool = False) -> int:
     """Start a sleeper in its own session whose parent has exited, so init reaps it; return its pid.
 
     The pid is returned once the sleeper has installed its signal disposition.
     """
     ignore = "signal.signal(signal.SIGTERM, signal.SIG_IGN); " if ignore_term else ""
-    sleeper = f"import signal,time; {ignore}print('ready',flush=True); time.sleep(60)"
+    sleeper = f"import signal,time; {ignore}print('ready',flush=True); time.sleep({ORPHAN_SLEEP_SECONDS})"
     starter = ("import subprocess,sys; "
                f"p=subprocess.Popen([sys.executable,'-c',{sleeper!r}],start_new_session=True,"
                "stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL); "
                "p.stdout.readline(); print(p.pid)")
     out = subprocess.run([sys.executable, "-c", starter], capture_output=True, text=True,
-                         check=True).stdout
+                         check=True, timeout=PROCESS_WAIT_SECONDS).stdout
     pid = int(out)
     test.addCleanup(reap, pid)
     return pid
@@ -179,7 +185,7 @@ class LeftoverTest(unittest.TestCase):
         self.addCleanup(reap, hung["pid"])
         self.addCleanup(reap, hung["child"])
         running.kill()
-        running.wait(10)
+        running.wait(PROCESS_WAIT_SECONDS)
         return project, procedures, log, hung
 
     def test_a_leftover_session_group_is_ended_before_the_continued_run_launches_again(self):
@@ -255,10 +261,7 @@ class StartTimeTest(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 2 * engine_stop.END_SECONDS + 2)
         # The leader may linger as a zombie until init reaps it, and killpg then raises
         # PermissionError on macOS, so poll the zombie-aware liveness rather than the group.
-        deadline = time.monotonic() + 5
-        while process_alive(pid):
-            self.assertLess(time.monotonic(), deadline, f"process {pid} is still alive")
-            time.sleep(0.05)
+        wait_until(self, lambda: not process_alive(pid))
 
 
 class ResumeTest(unittest.TestCase):
@@ -281,7 +284,7 @@ class ResumeTest(unittest.TestCase):
         self.addCleanup(reap, hung["pid"])
         self.addCleanup(reap, hung["child"])
         running.kill()
-        running.wait(10)
+        running.wait(PROCESS_WAIT_SECONDS)
 
     def records(self, log: Path) -> list[dict]:
         return [json.loads(line) for line in log.read_text().splitlines()]
