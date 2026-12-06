@@ -89,6 +89,9 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.release.release_profile",  # guard_policy
     }),
     "hosts": frozenset({
+        "agent_tools.project_contract.agent_platform",  # memory_floor_check
+        "agent_tools.verification.forge_issue_runtime",  # memory_floor_check
+        "agent_tools.verification.verify_checks",  # memory_floor_check
         "agent_tools.claims.forge_owner_action",  # omlx_restart_card
         "agent_tools.delivery.cleanup_issue",  # omlx_restart_card
         "agent_tools.delivery.verify_history",  # omlx_memory_day

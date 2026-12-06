@@ -5,12 +5,13 @@ Run: just agent-workflow-tests
 """
 import json
 import unittest
+from unittest import mock
 
 from agent_tools.claims import forge_markers as fm
-from agent_tools.verification import verify_card, verify_owner, verify_run as vr
+from agent_tools.verification import verify_card, verify_exec as vx, verify_owner, verify_run as vr
 
 from .test_console_inbox import comment_node, held_issue, page, read
-from .test_verify_pending import ISSUE, RETIRED, SLUG, T0, bkey, check, line, marker, ok_check, result, stored_comment
+from .test_verify_pending import ISSUE, RETIRED, REV, SLUG, T0, TIP, bkey, check, line, marker, ok_check, result, stored_comment
 from .test_verify_pending_owner import OwnerBase, post_end
 
 TIER = "integration"  # its cases run PassBase passes against ForgeWorld and spawn real children
@@ -308,3 +309,120 @@ class CardSettlementTest(unittest.TestCase):
                                      (1, "accepted", "20")), "answered")
         self.assertEqual(self.reason((0, "fail", None), (1, "fail", None), (0, "pass", None), (1, "pass", None)),
                          "resolved")
+
+
+ONE_CHECK_LINE = ("Run it again is not offered: this check measures a period that is already over, "
+                  "so a new run would measure the same one.")
+NO_RERUN = (verify_owner.FIX, verify_owner.ACCEPT_AS_IS)
+
+
+class FixedPeriodCardTest(FailureCardBase):
+    """A check whose script declares `# verify-period: fixed` measures a period already over: no Run it again."""
+
+    def fixed_script(self, name, mark):
+        script = self.world.checkout / "scripts" / name
+        script.write_bytes(f"#!/bin/sh\n{mark}\nexit 1\n".encode("utf-8"))
+        script.chmod(0o755)
+
+    def fixed_card(self, name="fixed.sh", mark="# verify-period: fixed", **run):
+        self.fixed_script(name, mark)
+        self.hold(check(run={"script": f"scripts/{name}", **run}))
+        self.earlier_fails()
+        self.run_pass()
+        card, = self.cards()
+        return card
+
+    def test_a_fixed_period_check_gets_a_card_without_run_it_again_and_a_reason_line(self):
+        card = self.fixed_card()
+        self.assertEqual(verify_card.box_labels(card.body), NO_RERUN)
+        self.assertEqual(card.body.split("\n")[1], "A check failed: file a fix, or accept it as it is with a reason.")
+        item, = self.inbox_items()
+        self.assertEqual(item["answers"], ["fix", "accept"])
+        self.assertEqual(item["detail"].split("\n")[-1], ONE_CHECK_LINE)
+
+    def test_a_mark_for_one_first_argument_leaves_the_others_their_run_again(self):
+        for args, offered in ((["week"], True), (["priority"], False)):
+            with self.subTest(args=args):
+                self.setUp()
+                card = self.fixed_card("floor.sh", "# verify-period: fixed priority", args=args)
+                self.assertEqual(verify_card.box_labels(card.body),
+                                 verify_card.BOXES if offered else NO_RERUN)
+                self.assertEqual(ONE_CHECK_LINE in card.body.split("\n"), not offered)
+
+    def pinned_before_the_mark(self, mark, **run):
+        """A failed script held at the older revision `REV`, whose text has no mark, while the runner's own tip `TIP`
+        carries `mark`; the card the pass posts."""
+        self.fixed_script("old.sh", "")
+        texts = {TIP: f"#!/bin/sh\n{mark}\nexit 1\n"}
+        with mock.patch.object(vx, "script_text", lambda root, commit, path: texts.get(commit, "#!/bin/sh\nexit 1\n")):
+            self.hold(check(run={"script": "scripts/old.sh", "at": REV, **run}))
+            self.earlier_fails()
+            self.run_pass()
+        card, = self.cards()
+        return card
+
+    def test_a_hold_pinned_before_the_mark_gets_no_run_it_again(self):
+        card = self.pinned_before_the_mark("# verify-period: fixed")
+        self.assertEqual(verify_card.box_labels(card.body), NO_RERUN)
+        self.assertEqual(verify_card.evidence(card.body).split("\n")[-1], ONE_CHECK_LINE)
+
+    def test_a_hold_pinned_before_a_mark_for_one_first_argument_keeps_run_it_again_for_the_others(self):
+        for args, offered in ((["week"], True), (["priority"], False)):
+            with self.subTest(args=args):
+                self.setUp()
+                card = self.pinned_before_the_mark("# verify-period: fixed priority", args=args)
+                self.assertEqual(verify_card.box_labels(card.body), verify_card.BOXES if offered else NO_RERUN)
+
+    def test_a_fixed_period_act_then_gets_no_run_again(self):
+        self.fixed_script("fixed.sh", "# verify-period: fixed")
+        self.hold(check(kind="human", reason="hands",
+                        run={"act": "Plug it in", "then": {"script": "scripts/fixed.sh"}}))
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "changed")])
+        card, = self.cards()
+        self.assertEqual(verify_card.box_labels(card.body), NO_RERUN)
+        self.assertEqual(verify_card.evidence(card.body).split("\n")[-1], ONE_CHECK_LINE)
+
+    def test_a_ticked_run_again_on_a_fixed_period_card_is_not_honoured(self):
+        self.fixed_script("fixed.sh", "# verify-period: fixed")
+        c = check(run={"script": "scripts/fixed.sh"})
+        key = bkey(c)
+        card = fm.render("owner-action", {"reason": "verify-failure", "block": key, "check": "0", "checks": "0",
+                                          "round": "1"}, "A check failed" + SENTENCE_TAIL,
+                         verify_card.boxes(ticked=(verify_owner.RERUN,)))
+        self.hold(c, extra=[stored_comment(11, result(key, 0, "fail", host="mbp")), stored_comment(12, card)])
+        self.run_pass()
+        self.assertEqual(self.results(), ["fail"])
+        new, = self.live_prompts()
+        self.assertEqual((new.fields["round"], verify_card.box_labels(new.body)), ("2", NO_RERUN))
+
+    def test_accept_still_closes_a_fixed_period_card(self):
+        card = self.fixed_card()
+        self.assertEqual(verify_card.box_labels(card.body), NO_RERUN)
+        fm.edit(SLUG, card.comment_id,
+                verify_card.tick(verify_card.with_reason(card.body, "Known slow week."), "Accept as it is"))
+        self.run_pass()
+        self.assertEqual(self.results()[-1], "accepted")
+        self.assertEqual(self.world.issue()["state"], "closed")
+
+    def test_a_retired_hosts_card_has_no_reason_line(self):
+        c = ok_check(host="old-box", effects="live")
+        self.hold(c, extra=[stored_comment(11, result(bkey(c), 0, "fail", host="old-box"))])
+        self.run_pass("mbp")
+        old, = self.live_prompts()
+        self.tick(old.comment_id, "Run it again")
+        self.run_pass("mbp", retired=RETIRED)
+        card, = self.live_prompts()
+        self.assertNotEqual(card.comment_id, old.comment_id)
+        self.assertTrue(card.body.split("\n")[1].endswith(verify_card.NO_RERUN_TAIL))
+        self.assertFalse([row for row in card.body.split("\n") if row.startswith("Run it again is not offered")])
+
+    def test_a_script_that_is_not_utf8_still_gets_its_card(self):
+        script = self.world.checkout / "scripts" / "odd.sh"
+        script.write_bytes(b"#!/bin/sh\n# verify-period: fixed\n# \xff\nexit 1\n")
+        script.chmod(0o755)
+        self.hold(check(run={"script": "scripts/odd.sh"}))
+        self.earlier_fails()
+        self.run_pass()
+        card, = self.cards()
+        self.assertEqual(verify_card.box_labels(card.body), verify_card.BOXES)

@@ -1,3 +1,4 @@
 #!/bin/sh
 # Verify check: a sprint's manager ran an action the owner approved on a console card, from its own session, after activation.
+# verify-period: fixed
 PYTHONPATH=python exec python3 -m agent_tools.verification.console_approved_action "$@"

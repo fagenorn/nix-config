@@ -41,7 +41,7 @@ The markers a pass writes are `verify-result` (`block`, `check`, `ac`, `state`, 
 `verify-followup`, `verify-followup-of` and `verify-closed` (`block`, `outcome`); the `block` field
 carries the block version of `verify_issues`. One result is posted per state change (P4): `assert`
 checks end `pass` or `fail`, `observe` checks `hit` or `miss`, and an `expires_after_days` window
-(default 21) from the `verify-due` marker ends `expired`, whatever `on_expire` says. A `fail` adds
+(default 21) from the `verify-due` marker, or from its `until` when that is later, ends `expired`, whatever `on_expire` says. A `fail` adds
 the `verification-failed` label (P16) unless `on_fail` is `ask`, which only chooses the label. A `miss` files one
 `verification-follow-up` issue under a `verify-followup` claim and records its number on the
 result (P10): the claim names a host, so after filing a run lists the tagged issues again and
@@ -74,14 +74,22 @@ as failed or ran out of time, whatever `on_fail` and `on_expire` say: it is post
 held issue at a time, covers every such check with its output or its numbers and is settled only once every check
 it covers is accounted (`verify_owner.settle_reason`). The runner never edits a card: a card that must show more
 becomes the next round and the old one ends `revised`, and a live unticked legacy decision of a carded check ends
-`carded` (also by a later pass, should the end have failed). A failed or expired check whose host is retired still
+`carded` (also by a later pass, should the end have failed). A script that declares `# verify-period: fixed` (or `# verify-period: fixed <first-arg>`, for the runs whose first
+argument is that word) measures a period that is already over: the card of its check (its `act` `then` included)
+offers no `Run it again`, ends its sentence on that, and says why in one line above the boxes. A script that cannot
+be read, or is not UTF-8, is never fixed. A failed or expired check whose host is retired still
 gets its card, without `Run it again` and never ended `host_retired`: the card is the only way out of a recorded
 failure. Of several live cards the winner of the highest round stays and the others end `revised`. A card whose
 `File a fix` is ticked is not settled, and the issue does not close, until the fix is filed (a tick that lands after the
 pass read the card's answers is filed by the next pass). A check whose latest result is `fail` or `expired` gets no new approval round (`pending on_card`). Run
 again (the card's `Run it again` box, alone) is honoured by `verify_card_flow.answer_card` right after the retirement
 step: each carded check gets one `rerun` result naming the card (`owner=<card id>`) under its lease, after its live
-`verify-due` is ended `rerun`, so the expiry window restarts; the check then runs again in the same pass, a failure
+`verify-due` is ended `rerun`, so the expiry window restarts; the rerun result carries `anchor`, the forge's time of
+the answer, and every run of that check while the rerun is its latest result gets it as `VERIFY_PENDING_ANCHOR`, so a
+check that measures a period measures the one starting there (when a not-yet answer names the end of that period, as
+`until`, the new `verify-due` carries it and the expiry window waits for it, at most `MAX_PERIOD` after the marker; a
+`verify-due` written before that end was known is ended `until` and replaced by one that carries it); the check then
+runs again in the same pass, a failure
 right after it counts at once, and an ask or act prompt is posted afresh. The card ends `answered` only once every
 check it covers has its result, so a check whose lease was lost is finished by a later pass; with `Accept as it is`
 also ticked nothing is recorded (`pending owner_ambiguous`). `Accept as it is` is honoured the same way only with
@@ -147,6 +155,24 @@ LINUX_ONLY = re.compile(
     r"\b(?:systemctl|journalctl|loginctl|nixos-rebuild|nixos-option|nvidia-smi)\b"
     r"|/proc/|/sys/|/etc/(?:os-release|nixos|systemd)\b|/run/(?:current-system|systemd|user|wrappers)\b"
     r"|/usr/lib/systemd")
+# A script's own declaration that it measures a period that is already over, so running it again measures the same
+# one: `# verify-period: fixed` marks every run of the script, `# verify-period: fixed <word>` only the runs whose
+# first argument is `<word>`.
+FIXED_PERIOD = re.compile(r"^# verify-period: fixed(?: (?P<first>\S+))?[ \t\r]*$", re.MULTILINE)
+
+
+def fixed_period_of(text: str, args: Sequence[str]) -> bool:
+    """Whether the script `text` run with `args` declares a fixed period."""
+    return any(found["first"] is None or (bool(args) and args[0] == found["first"])
+               for found in FIXED_PERIOD.finditer(text))
+
+
+def effective_run(check: Mapping) -> Mapping:
+    """The run the runner actually executes for `check`: the `then` of an `act`, else its `run`."""
+    run = check["run"]
+    return run["then"] if "act" in run else run
+
+
 # Delivery labels a verified close drops with NEEDS; removing an absent one is a no-op (404).
 DELIVERY = ("in-progress", "agent:ready")
 FAILED = ("verification-failed", "B60205")
@@ -174,6 +200,9 @@ OWNER_GATES = ("owner_check", "effects_live", "effects_paid")
 # `verify_wait` reuses `OWNER_GATES` alone, so the console never mistakes a command check for an owner wait.
 ASKED_GATES = (*OWNER_GATES, "command_not_verification")
 DEFAULT_EXPIRY_DAYS = verify_card.DEFAULT_EXPIRY_DAYS
+# The longest a check's own `until` can hold its expiry window open from the time its `verify-due` marker was written:
+# a check names the end of its period, but the runner decides how long it waits for one.
+MAX_PERIOD = timedelta(days=30)
 LEASE = timedelta(minutes=30)
 TRUSTED = verify_issues.TRUSTED
 
@@ -394,6 +423,7 @@ class _Pass:
         self.retired = retired
         self.interruptions = interruptions
         self.scripts: dict[tuple[str, str], bool | None] = {}
+        self.bodies: dict[tuple[str, str], str | None] = {}
         self.slug = project.slug
         self.number = node["number"]
         self.node = node
@@ -530,9 +560,35 @@ class _Pass:
         (a git fetch that failed on this host says nothing of the script), read once per pass."""
         path, commit = run["script"], run.get("at") or self.block["merge"]
         if (commit, path) not in self.scripts:
-            text = verify_exec.script_text(self.project.root, commit, path)
+            text = self.script_body(run)
             self.scripts[commit, path] = None if text is None else LINUX_ONLY.search(text) is None
         return self.scripts[commit, path]
+
+    def script_body(self, run: Mapping, commit: str | None = None) -> str | None:
+        """The text of the script of `run` at `commit` (default: the commit it runs at), None when it cannot be read
+        here or is not UTF-8 (`verify_exec` decodes strictly and its reader catches only `OSError` and
+        `SubprocessError`); read once per pass."""
+        path, commit = run["script"], commit or run.get("at") or self.block["merge"]
+        if (commit, path) not in self.bodies:
+            try:
+                self.bodies[commit, path] = verify_exec.script_text(self.project.root, commit, path)
+            except UnicodeDecodeError:
+                self.bodies[commit, path] = None
+        return self.bodies[commit, path]
+
+    def fixed_period(self, check: Mapping) -> bool:
+        """Whether `check` runs a script that declares a fixed period, at the commit it runs at or at the runner's own
+        commit (a hold pinned before the script was marked still measures the period the mark names); an unreadable
+        script is never fixed."""
+        run = effective_run(check)
+        if "script" not in run:
+            return False
+        args = run.get("args", [])
+        for commit in (None, self.project.commit):
+            body = self.script_body(run, commit)
+            if body is not None and fixed_period_of(body, args):
+                return True
+        return False
 
     def bound(self, check: Mapping) -> str | list[str] | None:
         """The check's effective host (`effective_host` over the check's `host`), None when no host can take it."""
@@ -638,15 +694,22 @@ class _Pass:
         so its failure counts at once."""
         waiting = self.live(verify_issues.DUE, key)
         # a counted failure is no longer waiting: its card holds the owner's answer, so it never lapses
-        lapsed = waiting is not None and prev not in verify_card.OPEN_STATES and self.lapsed(check, waiting.updated_at)
+        lapsed = waiting is not None and prev not in verify_card.OPEN_STATES and self.lapsed(
+            check, self.due_start(waiting))
         if lapsed:  # whatever `on_expire` says: the failure card, not a close, is what an expiry raises
             self.record(index, ac, "expired", None, {}, "", "")
             return self.line(index, ac, "expired", "changed")
-        outcome, code, output, command, facts = self.run_interruptible(index, check, ac)
+        outcome, code, output, command, facts = self.run_interruptible(index, check, ac, self.rerun_anchor(index))
         if outcome in PENDING_OUTCOMES or outcome in COULD_NOT_RUN:
             could_not = outcome in COULD_NOT_RUN
+            if waiting is not None and "until" in facts and "until" not in waiting.fields:
+                # the period's end is found only now (a week that waited for its activation): the marker that
+                # carries it replaces the one that does not, so the expiry window cannot cut the period short
+                forge_markers.end(self.slug, self.number, waiting.comment_id, "until")
+                waiting = None
             if waiting is None:
-                self.write(verify_issues.DUE, {**key, "host": self.host},
+                until = {"until": facts["until"]} if "until" in facts else {}
+                self.write(verify_issues.DUE, {**key, "host": self.host, **until},
                            f"{ac} could not run on {self.host}: {outcome}." if could_not
                            else f"{ac} is not yet resolved on {self.host}.", key)
             return self.line(index, ac, "could_not_run" if could_not else "pending", outcome)
@@ -702,10 +765,32 @@ class _Pass:
 
     # --- running ---------------------------------------------------------------
 
-    def run_interruptible(self, index: int, check: Mapping,
-                          ac: str) -> tuple[str, int | None, str, str, dict[str, str]]:
+    def rerun_anchor(self, index: int) -> str | None:
+        """The time of the answer of a Run it again that is the check's latest live result, else None: every run
+        of the check while that rerun stands gets it, so a run that could not finish keeps it for the next pass."""
+        latest = verify_issues.latest_result(self.markers, self.block_key, index)
+        anchor = latest.fields.get("anchor") if latest is not None and latest.fields.get("state") == "rerun" else None
+        try:
+            verify_block.parse_time(anchor)
+        except ValueError:
+            return None
+        return anchor
+
+    def due_start(self, due: Marker) -> datetime:
+        """When the expiry window of the `verify-due` marker `due` starts: its time, or the end of the period a
+        not-yet answer named (its `until`) when that is later, so a period check is not expired before it can answer."""
+        until = due.fields.get("until")
+        if until is not None:
+            try:
+                return max(due.updated_at, min(verify_block.parse_time(until), due.updated_at + MAX_PERIOD))
+            except (ValueError, OverflowError):
+                pass
+        return due.updated_at
+
+    def run_interruptible(self, index: int, check: Mapping, ac: str,
+                          anchor: str | None = None) -> tuple[str, int | None, str, str, dict[str, str]]:
         """`run`, started once more after the back-off when a signal ended it; a second signal holds it."""
-        first = self.run(check)
+        first = self.run(check, anchor)
         key = verify_interrupt.key(self.slug, self.number, self.block_key, index)
         if first[0] != "interrupted":
             self.interruptions.clear(key)
@@ -716,7 +801,7 @@ class _Pass:
             signal=verify_exec.signal_of(first[1]),
             next_at=self.interruptions.clock() + timedelta(seconds=wait), then="rerun")
         self.interruptions.sleep(wait)
-        second = self.run(check)
+        second = self.run(check, anchor)
         if second[0] != "interrupted":
             self.interruptions.clear(key)
             return second
@@ -726,8 +811,10 @@ class _Pass:
             signal=verify_exec.signal_of(second[1]), next_at=self.interruptions.next_pass(), then="held")
         return ("interrupted_twice", *second[1:])
 
-    def run(self, check: Mapping) -> tuple[str, int | None, str, str, dict[str, str]]:
-        """The outcome, exit, trimmed output, command line and facts of one run."""
+    def run(self, check: Mapping, anchor: str | None = None) -> tuple[str, int | None, str, str, dict[str, str]]:
+        """The outcome, exit, trimmed output, command line and facts of one run. A script or command run gets
+        `anchor` as the child's `VERIFY_PENDING_ANCHOR`; a probe ignores it. A not-yet run whose answer names the
+        end of its period (`until`) returns it as its one fact."""
         run, expect = check["run"], check.get("expect")
         if "probe" in run:
             try:
@@ -743,12 +830,14 @@ class _Pass:
         try:
             with verify_exec.workspace(self.project.root, commit) as wt:
                 argv, cwd = verify_exec.run_argv(run, self.project.bindings, self.project.contract_root, wt)
-                result = verify_exec.execute(argv, cwd)
+                result = verify_exec.execute(argv, cwd) if anchor is None else verify_exec.execute(
+                    argv, cwd, anchor=anchor)
         except verify_exec.WorkspaceError:
             return "exit_unexpected", None, "", "", {}
         output = verify_exec.trim(result.stdout + result.stderr)
         outcome = verify_exec.could_not_run(result) or verify_exec.classify(result, expect)
-        return outcome, result.exit, output, json.dumps(argv), {}
+        end = verify_exec.period_end(result.stdout) if outcome == "not_yet" else None
+        return outcome, result.exit, output, json.dumps(argv), {"until": end} if end else {}
 
     def record(self, index: int, ac: str, state: str, code: int | None, facts: Mapping[str, str],
                command: str, output: str, *, words: str = "", **extra: str) -> Marker:
@@ -1060,7 +1149,10 @@ class _Pass:
     def lapsed(self, check: Mapping, since: datetime) -> bool:
         """Whether a check that has waited since `since` is past its `expires_after_days`."""
         days = check.get("expires_after_days") or DEFAULT_EXPIRY_DAYS
-        return self.ctx.now() >= since + timedelta(days=days)
+        try:
+            return self.ctx.now() >= since + timedelta(days=days)
+        except OverflowError:  # a `since` so far ahead that its window has no end the clock can name
+            return False
 
     def consume(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
                 prev: str | None, due: verify_facts.Due, ticked: Marker, digest: str) -> None:
