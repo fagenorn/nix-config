@@ -15560,7 +15560,7 @@
    "form": "acquire --holder --issue --repo",
    "result": {
     "exit": 0,
-    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"takeover\": null, \"verdict\": \"acquired\"}\n",
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"released_abandoned\": [], \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"takeover\": null, \"verdict\": \"acquired\"}\n",
     "gh": [
      {
       "tool": "gh",
