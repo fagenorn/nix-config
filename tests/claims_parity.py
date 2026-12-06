@@ -7,13 +7,14 @@ per case, with `<what>` the comma-joined parts that differ (`exit`, `stdout`, `g
 `--only` takes one or several comma-separated prefixes (`--only acquire,usage`): a case is replayed
 when its name starts with any of them.
 
-`--forge-claim "<argv prefix>"` and `--owner-actions "<argv prefix>"` name the implementations of
-`forge-claim` and `owner-actions` (the defaults are the Python source entries: for `forge-claim` the
-launcher `tests/claims_parity_clock.py`, which runs `agent_tools.claims.forge_claim` on the fake clock,
-and `python -m agent_tools.claims.owner_actions`). The case's argv is appended to the prefix. `--record` runs each case of `CASES` against that implementation twice, refuses a case whose
-two runs differ, and writes the corpus: it is the one way the corpus changes, and the Python
-changing on purpose is its one reason. The module imports nothing of `agent_tools.claims`, so
-it keeps replaying once the Python is deleted.
+`--forge-claim "<argv prefix>"`, `--owner-actions "<argv prefix>"` and `--previous-owner-actions "<argv prefix>"`
+name the implementations of `forge-claim`, `owner-actions` and the previous generation of `owner-actions` that a
+case's `then` step runs. Only `forge-claim` has a default, the Python source entry: the launcher
+`tests/claims_parity_clock.py`, which runs `agent_tools.claims.forge_claim` on the fake clock. A selection
+holding an `owner-actions` case with no `--owner-actions`, or a case with a `then` step and no
+`--previous-owner-actions`, exits 2 naming the option, and is never skipped. The case's argv is appended
+to the prefix. `--record` runs each case of `CASES` against that implementation twice, refuses a case whose
+two runs differ, and writes the corpus (it needs the same options): it is the one way the corpus changes. The module imports nothing of `agent_tools.claims`.
 
 Each case runs in a fresh temporary sandbox, removed after the case: the stateful fake `gh` of
 `forge_world.py` serves one issue's comments (an unregistered call exits 64, a visible token exits
@@ -25,13 +26,19 @@ reads `<ROOT>` in every recorded argv, stdout and `gh` call.
 The clock: every case's environment carries `CLAIMS_PARITY_CLOCK`, the fake clock's start in seconds
 (`CLOCK_START`). It is the contract an implementation honours: it reads its time from a clock that starts
 there and that `sleep` advances without waiting. `time` is never patched globally, so a `gh` timeout and
-the fake `gh` itself keep real time. A case run that outlasts `REAL_LIMIT` real seconds (far below the land
+the fake `gh` itself keep real time. A case run (its `then` step included, one allowance for both) that outlasts `REAL_LIMIT` real seconds (far below the land
 lock's `POLL`) is killed and printed `<case>: refused (waited on real time)`: replay counts it as
 differing and `--record` refuses to record it.
 
 A case's `refs` arrange key serves the repository's git refs (`ForgeWorld.ref_store`): `{"refs": {<ref>:
 <sha>}, "changes": [{"ref": <ref>, "after": <n>, "value": <sha or null>}]}`. After the n-th read of a ref
 it takes the value, and null deletes it, so a `--wait` sees the lock freed on a chosen poll.
+
+An `owner-actions` case may carry a `then` step, `{"argv": [...], "stdin": <text or null>, "cwd": <path>}` (`cwd` is
+optional and defaults to the main step's), run in the same sandbox after the main step by the implementation
+`--previous-owner-actions` names: the rollback case runs a `refresh` on `--owner-actions`, then the previous
+generation's `statusline` on the cache it wrote. Its exit and stdout are recorded as the result's `then`, and
+a difference there prints as its own part (`then exit`, `then stdout`).
 
 An `owner-actions` case arranges the state root under `HOME`: a fleet registry naming sandbox
 checkouts (`<ROOT>/checkouts/<name>`), each with a `.git/config` carrying its `origin`, and cache
@@ -71,8 +78,8 @@ from forge_world import ForgeWorld  # noqa: E402 -- after the path line
 
 CORPUS = HERE / "fixtures" / "claims-parity"
 SOURCE_ROOT = HERE.parent / "python"
-SOURCE_ENTRY = {"forge-claim": [sys.executable, str(HERE / "claims_parity_clock.py")],
-                "owner-actions": [sys.executable, "-m", "agent_tools.claims.owner_actions"]}
+SOURCE_ENTRY = {"forge-claim": [sys.executable, str(HERE / "claims_parity_clock.py")]}
+OPTIONS = {"owner-actions": "--owner-actions", "previous-owner-actions": "--previous-owner-actions"}
 TOKEN = "harness-token"
 REAL_LIMIT = 30  # real seconds a case run may take: far below the land lock's POLL, far above the slowest case
 CLOCK_START = "1000"  # CLAIMS_PARITY_CLOCK: the fake clock's start, in seconds
@@ -208,12 +215,12 @@ def _arrange(world: ForgeWorld, arrange: dict) -> None:
                       stdout=response.get("stdout", ""), stderr=response.get("stderr", ""))
 
 
-def _run(command: list[str], stdin: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess:
-    """`command` run to completion, or (past `REAL_LIMIT`) killed with its children: `WaitedOnRealTime`."""
+def _run(command: list[str], stdin: str, env: dict[str, str], cwd: Path, deadline: float) -> subprocess.CompletedProcess:
+    """`command` run to completion, or (past the monotonic `deadline`) killed with its children: `WaitedOnRealTime`."""
     child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, env=env, cwd=cwd, start_new_session=True)
     try:
-        stdout, stderr = child.communicate(stdin, timeout=REAL_LIMIT)
+        stdout, stderr = child.communicate(stdin, timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         os.killpg(child.pid, signal.SIGKILL)
         child.communicate()
@@ -221,9 +228,11 @@ def _run(command: list[str], stdin: str, env: dict[str, str], cwd: Path) -> subp
     return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
 
 
-def run_case(case: dict, prefix: list[str]) -> dict:
-    """The result of one case against the implementation `prefix`: exit, stdout and the `gh` calls;
-    `WaitedOnRealTime` when the run outlasts `REAL_LIMIT`."""
+def run_case(case: dict, prefix: list[str], previous: list[str] | None = None) -> dict:
+    """The result of one case against the implementation `prefix` (and a `then` step against `previous`): exit,
+    stdout and the `gh` calls, the `then` step's exit and stdout; `WaitedOnRealTime` when the run outlasts
+    `REAL_LIMIT`."""
+    deadline = time.monotonic() + REAL_LIMIT  # one allowance for the case and its `then` step together
     sandbox = _Sandbox()
     try:
         world = ForgeWorld(sandbox)
@@ -241,7 +250,14 @@ def run_case(case: dict, prefix: list[str]) -> dict:
                "CLAIMS_PARITY_SPAWNED": f"{root}/spawned.jsonl",
                **{key: value.replace(ROOT, root) for key, value in case.get("env", {}).items()}}
         argv = [arg.replace(ROOT, root) for arg in case["argv"]]
-        done = _run([*prefix, *argv], (case.get("stdin") or "").replace(ROOT, root), env, world.checkout)
+        done = _run([*prefix, *argv], (case.get("stdin") or "").replace(ROOT, root), env, world.checkout, deadline)
+        then = case.get("then")
+        if then:
+            if previous is None:
+                raise ValueError(f"{case['name']} has a then step and no previous implementation")
+            after = _run([*previous, *[arg.replace(ROOT, root) for arg in then["argv"]]],
+                         (then.get("stdin") or "").replace(ROOT, root), env,
+                         Path(then["cwd"].replace(ROOT, root)) if "cwd" in then else world.checkout, deadline)
         calls = [{"tool": c["tool"], "argv": c["argv"], "stdin": c["stdin"]} for c in world.calls()]
         result = {"exit": done.returncode, "stdout": done.stdout, "gh": calls}
         spawned = world.state.parent / "spawned.jsonl"
@@ -249,6 +265,8 @@ def run_case(case: dict, prefix: list[str]) -> dict:
             result["spawned"] = [json.loads(line) for line in spawned.read_text(encoding="utf-8").splitlines()]
         if case["arrange"].get("record_cache"):
             result["cache"] = _cache_bytes(world.state.parent)
+        if then:
+            result["then"] = {"exit": after.returncode, "stdout": after.stdout}
         return _normalized(result, root)
     finally:
         sandbox.doCleanups()
@@ -266,9 +284,11 @@ def _argparse_neutral(stdout):
 
 def differences(recorded: dict, got: dict) -> list[str]:
     parts = (("exit", "exit"), ("stdout", "stdout"), ("gh calls", "gh"), ("cache", "cache"), ("spawned", "spawned"))
-    return [name for name, key in parts
-            if (_argparse_neutral(recorded.get(key)) != _argparse_neutral(got.get(key)) if key == "stdout"
-                else recorded.get(key) != got.get(key))]
+    found = [name for name, key in parts
+             if (_argparse_neutral(recorded.get(key)) != _argparse_neutral(got.get(key)) if key == "stdout"
+                 else recorded.get(key) != got.get(key))]
+    then_recorded, then_got = recorded.get("then") or {}, got.get("then") or {}
+    return found + [f"then {key}" for key in ("exit", "stdout") if then_recorded.get(key) != then_got.get(key)]
 
 
 def load_corpus(directory: Path) -> list[tuple[str, dict]]:
@@ -289,13 +309,25 @@ def only_prefixes(only: str) -> tuple[str, ...]:
     return starts
 
 
-def replay(directory: Path, prefixes: dict[str, list[str]], only: str = "") -> int:
+def missing_options(cases: list[tuple[str, dict]], prefixes: dict[str, list[str] | None]) -> list[str]:
+    """The options a selection needs and no implementation was named for: `--owner-actions` for an
+    `owner-actions` case, `--previous-owner-actions` for a case with a `then` step."""
+    needs = {"owner-actions": any(command == "owner-actions" for command, _ in cases),
+             "previous-owner-actions": any("then" in case for _, case in cases)}
+    return [OPTIONS[key] for key, needed in needs.items() if needed and prefixes.get(key) is None]
+
+
+def select_cases(directory: Path, only: str = "") -> list[tuple[str, dict]]:
+    """The cases of the corpus under `directory` whose names start with one of the `only` prefixes."""
     starts = only_prefixes(only)
-    cases = [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(starts)]
+    return [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(starts)]
+
+
+def replay(cases: list[tuple[str, dict]], prefixes: dict[str, list[str]]) -> int:
     differing = 0
     for command, case in cases:
         try:
-            got = run_case(case, prefixes[command])
+            got = run_case(case, prefixes[command], prefixes.get("previous-owner-actions"))
         except WaitedOnRealTime:
             differing += 1
             print(f"{case['name']}: refused (waited on real time)", flush=True)
@@ -318,8 +350,8 @@ def record(directory: Path, prefixes: dict[str, list[str]]) -> int:
     documents: dict[str, list[dict]] = {}
     for command, case in CASES:
         try:
-            first = run_case(case, prefixes[command])
-            second = run_case(case, prefixes[command])
+            first = run_case(case, prefixes[command], prefixes.get("previous-owner-actions"))
+            second = run_case(case, prefixes[command], prefixes.get("previous-owner-actions"))
         except WaitedOnRealTime:
             print(f"{case['name']}: refused (waited on real time), not recorded")
             return 1
@@ -793,7 +825,14 @@ def owner_actions_cases() -> list[tuple[str, dict]]:
     cases += [oa_case(f"usage/{name}", argv) for name, argv in usage]
     helps = [("top-level", ["-h"]), ("top-level-long", ["--help"]), ("refresh", ["refresh", "-h"]),
              ("statusline", ["statusline", "-h"])]
-    return cases + [oa_case(f"help/{name}", argv) for name, argv in helps]
+    cases += [oa_case(f"help/{name}", argv) for name, argv in helps]
+    # The rollback: the executable under test refreshes, then the previous generation reads what it wrote. The
+    # label is dated far ahead so the statusline's age is a stable zero days, whenever the corpus replays.
+    later = node(["owner-action"], [("owner-action", "2999-01-01T00:00:00Z")])
+    cases.append(oa_case("rollback/net-refresh-then-previous-statusline", refresh(), **keep, **mine,
+                         gh=[reply(SLUG, answer([later, node(["owner-action"]), waiting]))]))
+    cases[-1][1]["then"] = {"argv": ["statusline"], "stdin": line(at()), "cwd": at()}
+    return cases
 
 
 BRANCH, DEFAULT = "main", "stable"  # the locked integration branch and the repository's default branch
@@ -958,8 +997,14 @@ def land_cases() -> list[tuple[str, dict]]:
 CASES = forge_cases() + land_cases() + owner_action_cases() + owner_actions_cases()
 
 
-def prefix_of(option: str | None, command: str) -> list[str]:
-    return shlex.split(option) if option else SOURCE_ENTRY[command]
+def prefix_of(option: str | None, command: str) -> list[str] | None:
+    """The argv prefix `option` names, split once; `ValueError` for malformed quoting or an empty executable."""
+    if option is None:
+        return SOURCE_ENTRY.get(command)
+    words = shlex.split(option)
+    if not words or not words[0]:
+        raise ValueError("names no command")
+    return words
 
 
 def main() -> int:
@@ -969,19 +1014,33 @@ def main() -> int:
     parser.add_argument("--only", default="", help="replay only the cases whose name starts with one of these comma-separated prefixes")
     parser.add_argument("--forge-claim", help="the forge-claim implementation's argv prefix, one string")
     parser.add_argument("--owner-actions", help="the owner-actions implementation's argv prefix, one string")
+    parser.add_argument("--previous-owner-actions", help="the argv prefix of the owner-actions that runs a case's "
+                        "`then` step, one string")
     args = parser.parse_args()
-    prefixes = {"forge-claim": prefix_of(args.forge_claim, "forge-claim"),
-                "owner-actions": prefix_of(args.owner_actions, "owner-actions")}
+    prefixes = {}
+    for key, flag, option in (("forge-claim", "--forge-claim", args.forge_claim),
+                              ("owner-actions", "--owner-actions", args.owner_actions),
+                              ("previous-owner-actions", "--previous-owner-actions", args.previous_owner_actions)):
+        try:
+            prefixes[key] = prefix_of(option, key.removeprefix("previous-"))
+        except ValueError as error:
+            parser.error(f"{flag} {error}")
     if args.record:
+        absent = missing_options(CASES, prefixes)
+        if absent:
+            parser.error(f"--record needs {' and '.join(absent)}: no Python entry runs those cases")
         return record(args.corpus, prefixes)
     if not any(args.corpus.glob("*.json")):
         print(f"no corpus under {args.corpus}", file=sys.stderr)
         return 2
     try:
-        only_prefixes(args.only)
+        selected = select_cases(args.corpus, args.only)
     except ValueError as error:
         parser.error(str(error))
-    return replay(args.corpus, prefixes, args.only)
+    absent = missing_options(selected, prefixes)
+    if absent:
+        parser.error(f"the selected cases need {' and '.join(absent)}: no Python entry runs them")
+    return replay(selected, prefixes)
 
 
 if __name__ == "__main__":
