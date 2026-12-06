@@ -199,14 +199,16 @@ public sealed class ForgeClaimTakeoverAcquireTests
             ? new[] { F("branch", Branch), F("session", TakerSession), F("sprint", Sprint), F("pid", "2164"), F("pstart", "976"), F("took", "5") }
             : [F("branch", Branch), F("session", "0f0f0f0f-other"), F("sprint", Sprint), F("pid", "2166"), F("pstart", "976")];
         // The winner lands after the caller's end and release edit, before its own replacement claim, and holds the smaller comment id.
+        global::System.Numerics.BigInteger winner = 0;
         world.Gh.After(
             argv => argv.SequenceEqual(ForgeMarkersWorld.List),
             3,
-            async () => await ForgeMarkers.WriteAsync(world.Gh.Store.Forge, Slug, Issue, "claim", [.. ForgeMarkersWorld.Match, F("holder", batch), .. winning], $"Claimed by {batch}.", ForgeMarkersWorld.Match, cancellationToken: Token));
+            async () => winner = (await ForgeMarkers.WriteAsync(world.Gh.Store.Forge, Slug, Issue, "claim", [.. ForgeMarkersWorld.Match, F("holder", batch), .. winning], $"Claimed by {batch}.", ForgeMarkersWorld.Match, cancellationToken: Token)).OwnId);
 
         var (exit, line) = await world.AcquireAsync(Token, holder: batch);
 
-        Assert.Equal((0, "already_held"), (exit, (string?)line["verdict"]));
+        Assert.NotEqual(0, winner);
+        Assert.Equal((0, "already_held", (int)winner), (exit, (string?)line["verdict"], (int?)line["comment_id"])); // the winner's comment, not the caller's deleted one
         Assert.Equal(winnerIsTheCallersTakeover ? TookFive(["a.py", "new.txt"]) : null, line["takeover"]?.ToJsonString());
     }
 

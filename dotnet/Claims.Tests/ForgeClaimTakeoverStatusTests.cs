@@ -38,7 +38,7 @@ public sealed class ForgeClaimTakeoverStatusTests
         Assert.Equal((0, "takeover-eligible", 5, DeadHolder), (exit, (string?)line["verdict"], (int?)line["comment_id"], (string?)line["by"]));
         Assert.Equal((null, null, false), ((string?)line["activity_at"], (int?)line["owner_action_comment_id"], (bool?)line["owner_action_posted"]));
         Assert.Empty(world.Gh.Mutations());
-        Assert.Equal([ForgeMarkersWorld.List], world.Gh.Calls.Where(argv => !argv.SequenceEqual(Now)));
+        Assert.Equal([ForgeMarkersWorld.List], world.Gh.Calls);
         Assert.False(line.ContainsKey("takeover"));
     }
 

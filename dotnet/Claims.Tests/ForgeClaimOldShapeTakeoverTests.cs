@@ -17,7 +17,8 @@ namespace AgentTools.Claims.Tests;
 /// <c>test_the_callers_own_session_in_the_claimed_worktree_does_not_hold_it</c>, <c>test_a_registry_that_cannot_be_read_whole_keeps_the_claim</c>
 /// and <c>test_a_claim_renewed_during_the_activity_read_is_not_taken_over</c>. The liveness is scripted here, so the registry's side of the worktree
 /// rows arrives as the answer it gives: a session running in the worktree or under it holds it (the Python's two rows are
-/// SessionRegistryTests.ARunningSessionOfAnotherCallerHoldsItsWorktree), a dead session does not (AProvablyDeadSessionDoesNotHoldItsWorktree) and an
+/// SessionRegistryTests.ARunningSessionOfAnotherCallerHoldsItsWorktree, and its sibling directory sharing the worktree's name as a prefix is
+/// SessionRegistryTests.ASessionInASiblingDirectorySharingTheWorktreesPrefixDoesNotHoldIt), a dead session does not (AProvablyDeadSessionDoesNotHoldItsWorktree) and an
 /// unreadable registry holds every worktree (AnUnreadableRegistryHoldsEveryWorktree). The Python's second activity read is the second listing of the
 /// branch's pull requests here, the one that follows its push read.</summary>
 public sealed class ForgeClaimOldShapeTakeoverTests
@@ -178,7 +179,7 @@ public sealed class ForgeClaimOldShapeTakeoverTests
         var (exit, line) = await world.AcquireAsync(Token, holder: sameHolder ? Taker : $"{ThisHost}/batch-8");
 
         Assert.False(TakenOver(exit, line), line.ToJsonString());
-        Assert.DoesNotContain(world.Gh.Mutations(), argv => argv is ["api", "-X", "POST", var path, ..] && path.EndsWith("/comments", StringComparison.Ordinal));
+        Assert.DoesNotContain(world.Gh.Mutations(), argv => argv is ["api", "-X", _, var path, ..] && path.Contains("/comments", StringComparison.Ordinal)); // no post, edit or delete of a comment
         Assert.Equal(2, world.Gh.Calls.Count(argv => argv.SequenceEqual(Prs))); // the renewal landed during the read, not after the takeover
     }
 }

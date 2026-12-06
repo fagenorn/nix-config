@@ -173,7 +173,8 @@ public sealed class ForgeClaimTakeoverRenewTests
         Assert.Equal(Patch(5, ClaimBody(BatchHolder, F("branch", Branch), F("renewed", "1"), F("sprint", Sprint))), world.Gh.Mutations()[0]);
         var before = world.Gh.Mutations().Count;
 
-        // The claim names no session and no process now, so nothing proves its holder gone.
+        // The claim names no session and no process now, so nothing proves its holder gone, with the caller's own session back in its environment.
+        world.Environment["CLAUDE_CODE_SESSION_ID"] = TakerSession;
         var (heldExit, held) = await world.AcquireAsync(Token);
 
         Assert.Equal((3, "held_by", BatchHolder, null), (heldExit, (string?)held["verdict"], (string?)held["by"], held["takeover"]));

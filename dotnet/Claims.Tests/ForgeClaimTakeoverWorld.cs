@@ -143,14 +143,13 @@ internal sealed class GitScript(Func<int> mutations)
 }
 
 /// <summary>A <see cref="StubLiveness"/> that answers per session, per recorded process and per holder: a recorded process is read
-/// before the session, and what neither names reads unreadable. It counts its readings and can answer every later one another way.</summary>
+/// before the session, and what neither names reads unreadable. It counts its readings.</summary>
 internal sealed class ScriptedLiveness : StubLiveness
 {
     private readonly Dictionary<string, Verdict> sessions = [];
     private readonly Dictionary<long, Verdict> processes = [];
     private readonly Dictionary<string, IReadOnlyDictionary<string, string>> fields = [];
     private readonly List<(string Worktree, string Session)> held = [];
-    private (int Reads, Verdict To)? change;
 
     /// <summary>How many times the session was read.</summary>
     public int Reads { get; private set; }
@@ -162,9 +161,6 @@ internal sealed class ScriptedLiveness : StubLiveness
 
     public void ReadPid(long pid, Verdict reading) => processes[pid] = reading;
 
-    /// <summary>From the reading after the <paramref name="reads"/>th on, every reading answers <paramref name="to"/>.</summary>
-    public void ChangeAfter(int reads, Verdict to) => change = (reads, to);
-
     public void ProcessOf(string holder, params KeyValuePair<string, string>[] process) => fields[holder] = process.ToDictionary(pair => pair.Key, pair => pair.Value);
 
     /// <summary>A running session of <paramref name="session"/> works in <paramref name="worktree"/>: it holds the worktree for every caller but itself.</summary>
@@ -174,11 +170,6 @@ internal sealed class ScriptedLiveness : StubLiveness
     {
         Reads++;
         Asked.Add((session, pid));
-        if (change is { } later && Reads > later.Reads)
-        {
-            return later.To;
-        }
-
         if (pid is { } process && processes.TryGetValue(process, out var byProcess))
         {
             return byProcess;

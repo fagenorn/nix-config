@@ -222,6 +222,17 @@ public sealed class SessionRegistryTests : IDisposable
     }
 
     [Fact]
+    public void ASessionInASiblingDirectorySharingTheWorktreesPrefixDoesNotHoldIt()
+    {
+        Register("other", "other-1", "/w/topic-other", 4300, "7");
+        Process(4300, 1, 7);
+        var host = Registry();
+
+        Assert.False(host.WorktreeHeld("/w/topic", Caller));
+        Assert.True(host.WorktreeHeld("/w/topic-other", Caller)); // the record is running: only the path boundary excludes it above
+    }
+
+    [Fact]
     public void ASessionAtADotDotBehindASymlinkHoldsTheDirectoryTheLinkLeadsOutOf()
     {
         // /alias -> /repo/sub, so a session at /alias/.. is in /repo, not in the parent of /alias.
