@@ -538,6 +538,8 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
     `engine_runs` is the `engine_runs` argument's runs of this project as `engine_runs.project_lines` gives them (each with
     its `spend`), in issue order; it is empty without the argument, a run of an unregistered project shows nowhere, and a project with one is active.
     A run stopped with a `need` other than `nothing` shows on its project's run line only and counts nowhere in `inbox_items` or the headline (#2303).
+    A stopped run whose issue the tracker reads closed (the `closed_issues` argument: a project id to the issue numbers read closed, None
+    by default) shows nowhere: no run line, no active project, no count; an open or unknown one shows on its project's run line only (#2357).
     With `engine_lines` false (a guest's view) no engine run line is shown or counted, while the states still feed each sprint's movement.
 
     `suite_time` is present only with a reading (`suite_time.py`): the project's suite seconds over the last weeks, oldest
@@ -2747,6 +2749,7 @@ def derive_view(
     sharing: Mapping | None = None, moves: Mapping[str, MoveNote] | None = None,
     engine_runs: Iterable[engine_runs_module.RunState] | None = None, engine_lines: bool = True,
     issue_titles: Mapping[str, Mapping[int, str]] | None = None, issue_repos: Mapping[str, str] | None = None,
+    closed_issues: Mapping[str, Collection[int]] | None = None,
     suite_time: Mapping[str, SuiteTime] | None = None,
     prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None, host: str | None = None,
     engine_events: Mapping[str, Sequence[Mapping]] | None = None,
@@ -2773,6 +2776,12 @@ def derive_view(
     stale_projects = sorted(p for p in registered if p in health and not health[p].ok)
     engine_states = list(engine_runs or ())
     lines = engine_runs_module.project_lines(engine_states, now_ms, spend) if engine_lines else {}
+    for project_id, closed in (closed_issues or {}).items():
+        kept = [e for e in lines.get(project_id, ()) if not (e["reading"] == "stopped" and e["issue"] in closed)]
+        if kept:
+            lines[project_id] = kept
+        else:
+            lines.pop(project_id, None)
     drafted: dict[str, list[SprintState]] = {}
     finished: dict[str, list[SprintState]] = {}
     for sprint in sorted((sprints or {}).values(), key=lambda s: (-s.stated_seq, s.sprint_id)):

@@ -23,6 +23,19 @@ class StoppedRunViewTest(unittest.TestCase):
         (run_line,) = derived["entries"][0]["engine_runs"]
         self.assertEqual(run_line["text"], "stopped at claim lost, needs your decision")
 
+    def test_a_stopped_run_shows_on_its_projects_line_unless_its_issue_is_closed(self):
+        state = bare_state(project="acme/app", issue=41, stage="landing", last_event=LAST_AT,
+                           stop={"name": "claim-lost", "need": "owner-decision"})
+        for name, closed, shown in (("closed", {"acme/app": {41}}, False), ("open", {"acme/app": set()}, True),
+                                    ("unknown", {}, True)):
+            with self.subTest(name):
+                derived = view.derive_view(states=PROJECTS, now_ms=LAST_MS, engine_runs=[state],
+                                           closed_issues=closed)
+                entry = derived["entries"][0]
+                self.assertEqual(len(entry["engine_runs"]), 1 if shown else 0)
+                self.assertEqual(entry["quiet"], not shown)
+                self.assertEqual(derived["statement"]["inbox_items"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
