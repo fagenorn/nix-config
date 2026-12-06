@@ -1058,6 +1058,14 @@ def validate_commands(commands: dict, violations: list[dict]) -> None:
             entry, pointer, COMMAND_MEMBERS, "commands", violations,
             optional=("parameters",))
         if "parameters" in entry:
+            # A verify block names a command by an id of the block's own grammar, so a
+            # parameterized command whose id falls outside it could never be named.
+            if command_parameters.COMMAND_ID.fullmatch(command_id) is None:
+                violations.append(violation(
+                    pointer,
+                    "names a command that declares parameters, so its id must "
+                    "match [a-z0-9][a-z0-9._-]*, the id a verify block can name",
+                    "contract.commands.parameter_invalid"))
             for found in command_parameters.declaration_violations(
                     entry["parameters"], f"{pointer}/parameters"):
                 violations.append(violation(*found))

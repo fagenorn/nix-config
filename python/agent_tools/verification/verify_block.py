@@ -221,7 +221,7 @@ PROBES = {
     "count_since": (("source", "since", "n"), ("workflow", "branch")),
 }
 COUNT_SOURCES = ("runs", "releases")
-COMMAND_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+COMMAND_ID = command_parameters.COMMAND_ID
 APPROVAL_VERB = re.compile(r"\b(approve|approves|approved|approval|sign[- ]?off|lgtm)\b", re.IGNORECASE)
 APPROVAL_OBJECT = re.compile(r"\b(design|adr|runbook|path[- ]?list|paths|spec|plan)\b", re.IGNORECASE)
 
@@ -401,19 +401,26 @@ def check_args(run: dict, path: str, errors: list) -> None:
     """A script's `args` are data handed to the committed script: a list of strings."""
     if "args" not in run:
         return
+    where = join(path, "args")
     args = run["args"]
-    if not (isinstance(args, list) and all(isinstance(arg, str) and "\0" not in arg for arg in args)):
-        invalid(errors, join(path, "args"), "must be a list of strings")
+    if not isinstance(args, list):
+        invalid(errors, where, "must be a list of strings")
+        return
+    for index, arg in enumerate(args):
+        if not isinstance(arg, str) or "\0" in arg:
+            invalid(errors, f"{where}[{index}]", f"argument {arg!r} must be a string without a NUL character")
 
 
 def check_command_words(args: object, path: str, errors: list) -> None:
     """A command's `args` are a list of plain words; a `just` recipe pastes its parameters into shell
     lines unquoted, so a word that is not plain is refused whatever the contract declares."""
-    if not (isinstance(args, list) and all(isinstance(arg, str) for arg in args)):
+    if not isinstance(args, list):
         invalid(errors, path, "must be a list of strings")
         return
     for index, value in enumerate(args):
-        if not command_parameters.is_argument(value):
+        if not isinstance(value, str):
+            invalid(errors, f"{path}[{index}]", f"argument {value!r} must be a string")
+        elif not command_parameters.is_argument(value):
             errors.append(finding(f"{path}[{index}]", "inline_code",
                                   f"argument {value!r} is not a plain word; an argument is handed over as data, never as shell text"))
 

@@ -538,7 +538,7 @@ class _Pass:
         if not (bound == self.host or bound == "any" or (isinstance(bound, list) and self.host in bound)):
             return self.line(index, ac, "pending", "not_this_host")
         if check.get("over") and "command" in check["run"] \
-                and check["run"]["command"] not in self.project.bindings["workflow"]["verification"]:
+                and check["run"]["command"] not in verify_exec.unattended_commands(self.project.bindings):
             return self.line(index, ac, "pending", "command_not_verification")  # no judge runs it: never asked
         gate = verify_exec.gate(check, verify_exec.unattended_commands(self.project.bindings))
         if not gate.runnable and (self.report or gate.reason not in ASKED_GATES):

@@ -55,6 +55,11 @@ class RefusalTest(unittest.TestCase):
         self.assertTrue(is_argument("24"))
         self.assertFalse(is_argument(24))
 
+    def test_a_quantifier_bound_of_thousands_of_digits_is_refused_without_being_converted(self):
+        huge = {"name": "q", "kind": "pattern", "pattern": "[a-z]{1," + "9" * 4301 + "}"}
+        self.assertIsNone(compile_pattern(huge["pattern"]))
+        self.assertEqual([found[0] for found in declaration_violations([huge], "/p")], ["/p/0/pattern"])
+
     def test_a_valid_declaration_has_no_violation(self):
         self.assertEqual(declaration_violations([CHOICE, HOURS, DAY], "/p"), [])
 

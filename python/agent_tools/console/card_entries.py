@@ -30,8 +30,8 @@ in `inbox_items` and the headline:
 
 The stopped-run card: an engine run stopped with need `owner-decision` raises one card the first time the view reads
 it, whatever the run's age, and no other need raises one (a stop that waits on a look or a retry stays on its project's
-run line alone). It is raised only for a run of a registered project that shows a run line (`engine_runs.engine_entry`
-is not None) and only on a view that shows run lines. It goes when the run is no longer stopped, when a later run of
+run line alone). It is raised for a run of a registered project, whether or not the run has a run line yet (a claim lost
+before the first step entered stops a run that has none), and only on a view that shows run lines. It goes when the run is no longer stopped, when a later run of
 the same task exists (the run with the later last event of a project and task is the one read), or `STOP_CARD_SHOWN_MS`
 after the stop; its run line stays as it was, and with no clock the card stays. The card is one entry of `inbox.open`,
 after the held cards, ordered by `(instant of the stop, run id)`, and counts in `inbox_items` and the headline:
@@ -214,7 +214,6 @@ def stop_cards(states: Iterable[RunState], registered: Collection[str],
     stopped = sorted(
         (state for state in newest.values()
          if state.project in registered and state.stop and state.stop["need"] == "owner-decision"
-         and engine_runs.engine_entry(state, now_ms) is not None
          and (now_ms is None or now_ms - _instant(state).timestamp() * 1000 < STOP_CARD_SHOWN_MS)),
         key=lambda state: (_instant(state), state.run))
     cards = []

@@ -1080,6 +1080,18 @@ class CommandParametersTest(ResolverTestCase):
                     self.PARAMETERS + suffix,
                     [v["pointer"] for v in payload["error"]["violations"]])
 
+    def test_a_parameterized_command_whose_id_no_verify_block_can_name_is_refused_at_the_command(self):
+        for command_id in ("Query", "_query", "query id"):
+            with self.subTest(command_id=command_id):
+                contract = parameterized_contract()
+                commands = contract["bindings"]["commands"]
+                commands[command_id] = commands.pop("readonly-query")
+                code, payload, _ = self.resolve(self.make_root(contract))
+                self.assertEqual(code, 2)
+                self.assertIn(
+                    f"/bindings/commands/{command_id}",
+                    [v["pointer"] for v in payload["error"]["violations"]])
+
     def test_a_command_declaring_parameters_is_refused_where_it_would_run_without_arguments(self):
         def verification(contract):
             workflow = contract["bindings"]["workflow"]

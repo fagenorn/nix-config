@@ -144,7 +144,7 @@ class LintTableTest(unittest.TestCase):
         ("command surplus recipe arg", with_check(run={"command": "nix-build", "args": ["mbp", "", "switch"]}),
          "checks[0].run.args[1]", "inline_code"),
         ("script args not strings", with_check(run={"script": "scripts/x.py", "at": SHA2, "args": [1]}),
-         "checks[0].run.args", "invalid_value"),
+         "checks[0].run.args[0]", "invalid_value"),
         ("deeply nested json", "[" * 200000 + "]" * 200000, "block", "not_json"),
         ("lone surrogate", '{"v": 1, "merge": "' + SHA + '", "checks": [{"ac": "AC1", "kind": "evidence", "host": "mbp", '
                            '"when": {"not_before": "2026-12-01T00:00:00+00:00"}, "run": {"script": "justfile\\udc80", "at": "' + SHA2 + '"}}]}',
@@ -530,9 +530,13 @@ class CommandArgumentsTest(unittest.TestCase):
     def test_omitted_arguments_on_a_command_declaring_parameters_are_refused_naming_each_parameter(self):
         self.refused({"command": "readonly-query"}, "checks[0].run.args", "missing_field", "'query'", "'hours'")
 
-    def test_arguments_that_are_not_a_list_of_strings_are_invalid(self):
-        self.refused({"command": "readonly-query", "args": ["relay-outcomes", 24]},
+    def test_arguments_that_are_not_a_list_are_invalid(self):
+        self.refused({"command": "readonly-query", "args": "relay-outcomes"},
                      "checks[0].run.args", "invalid_value", "list of strings")
+
+    def test_an_argument_that_is_not_a_string_is_refused_naming_it_and_its_index(self):
+        self.refused({"command": "readonly-query", "args": ["relay-outcomes", 169]},
+                     "checks[0].run.args[1]", "invalid_value", "169")
 
     def test_without_a_repo_root_a_word_argument_is_an_unverified_reference(self):
         result, verdict = lint(with_check(run={"command": "readonly-query", "args": ["relay-outcomes", "24"]}))

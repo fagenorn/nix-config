@@ -59,8 +59,14 @@ class StopCardTest(unittest.TestCase):
                 state = stopped_state(stop={"name": "claim-lost", "need": need})
                 self.assertEqual(derive(state)["inbox"]["open"], [])
 
-    def test_a_run_not_yet_shown_raises_no_card(self):
-        self.assertEqual(derive(stopped_state(stage=None))["inbox"]["open"], [])
+    def test_a_run_that_lost_its_claim_before_its_first_step_still_raises_its_card_on_every_read(self):
+        state = stopped_state(stage=None)
+        self.assertIsNone(engine_runs.engine_entry(state, LAST_MS))
+        for read in (LAST_MS, LAST_MS + 1000):
+            with self.subTest(read=read):
+                derived = view.derive_view(states=PROJECTS, now_ms=read, engine_runs=[state])
+                self.assertEqual([item["key"] for item in derived["inbox"]["open"]], ["stopped-run/" + RUN_ID])
+                self.assertEqual(derived["statement"]["inbox_items"], 1)
 
     def test_a_guest_view_raises_no_stop_card(self):
         derived = derive(stopped_state(), engine_lines=False)

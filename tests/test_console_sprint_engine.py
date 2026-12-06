@@ -3,9 +3,11 @@
 Run: just agent-workflow-tests
 """
 
+import dataclasses
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_tools.console import engine_runs, guest, view
@@ -28,6 +30,13 @@ def engine_state(fixture, probe, issue=4, project="p00"):
     with tempfile.TemporaryDirectory() as tmp:
         make_run(tmp, f"{issue}-20261112T100100Z-ab12", fixture, issue=issue, project=project)
         return EngineRuns(Path(tmp), alive=probe).poll().states[0]
+
+
+def stopped_before(read_ms, issue=4, project="p00"):
+    """The `stopped.jsonl` run's state with its stop one second before `read_ms`: a card a reader at
+    `read_ms` finds visible and unexpired, at a positive age."""
+    stop = datetime.fromtimestamp((read_ms - 1000) / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dataclasses.replace(engine_state("stopped.jsonl", LIVE, issue=issue, project=project), last_event=stop)
 
 
 ROOT = "4-20261112T100100Z-ab12"
@@ -206,7 +215,7 @@ if __name__ == "__main__":
 
 class GuestSprintEngineTest(unittest.TestCase):
     def test_a_guests_sprint_reads_its_engine_run_and_the_guest_sees_no_run_line(self):
-        stopped = engine_state("stopped.jsonl", LIVE, issue=5)
+        stopped = stopped_before(NOW, issue=5)
         inputs = {"states": [state("p00", 1)], "sprints": {A: BASE}, "sessions": [idle_session],
                   "now_ms": NOW, "engine_runs": [engine_state("sprint-moving.jsonl", LIVE), stopped]}
         owner = view.derive_view(**inputs)

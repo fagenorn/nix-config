@@ -43,6 +43,8 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 MAX_ATOMS = 16
 MAX_REPEAT = 128
+MAX_BOUND_DIGITS = len(str(MAX_REPEAT))  # a longer bound is refused before it is converted
+COMMAND_ID = re.compile(r"[a-z0-9][a-z0-9._-]*")  # the id a verify block's `command` member may name
 LITERALS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
 CLASS_SINGLES = frozenset(
@@ -98,7 +100,7 @@ def _read_class(pattern: str, start: int) -> tuple[frozenset[str], int] | None:
 def _read_bound(text: str) -> int | None:
     if not text.isascii() or not text.isdigit():
         return None
-    if len(text) > 1 and text[0] == "0":
+    if len(text) > 1 and text[0] == "0" or len(text) > MAX_BOUND_DIGITS:
         return None
     value = int(text)
     return value if value <= MAX_REPEAT else None

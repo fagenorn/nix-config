@@ -7,8 +7,7 @@ from agent_tools.console.deliveries import DeliveryState, IssueStage
 from agent_tools.console.sprints import Manager
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_engine_runs import LIVE
-from .test_console_sprint_engine import engine_state
+from .test_console_sprint_engine import stopped_before
 from .test_console_view import (
     A, MIN, R, T0, T0_MS, U, asked, check_item, derive_view, entry, iso, line, open_item, out,
     permission_item, reported, session, started, state, with_manager, working_session)
@@ -68,7 +67,7 @@ class HeldSprintViewTest(unittest.TestCase):
 
     def test_an_open_card_or_question_clears_it(self):
         now = R + 61 * MIN
-        stopped_run = engine_state("stopped.jsonl", LIVE, issue=12)
+        stopped_run = stopped_before(now, issue=12)
         cases = {
             "question": (line(asked(self.held), now), ["question", "question"]),
             "tracker item": (line(self.held, now, {("p00", "k1"): open_item("p00", "k1", 12)}),
@@ -124,7 +123,7 @@ class HeldSprintViewTest(unittest.TestCase):
             self.assertIsNone(entry(line(case, R + 61 * MIN, capacity=out()))["now_reason"])
 
     def test_a_stopped_engine_run_raises_its_stop_card_and_no_held_card(self):
-        shown = line(self.held, R + 61 * MIN, engine_runs=[engine_state("stopped.jsonl", LIVE, issue=12)])
+        shown = line(self.held, R + 61 * MIN, engine_runs=[stopped_before(R + 61 * MIN, issue=12)])
         self.assertEqual(self.cards(shown), [])
         self.assertIsNone(entry(shown)["held_since"])
         self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["stopped_run"])
