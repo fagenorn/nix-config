@@ -417,7 +417,11 @@ in any case, also written "screen shot", a `.png` file or a folder with a `scree
 question's number and ask; a round read back from the log (`limits=False`) and a check with `files_withheld=True`
 (the service's dry run, whose round has its `file` members left out) skip it. After the questions `REPLACES_TWICE`
 names the first question whose `replaces` equals an earlier question's (also with `limits=False`).
-`REPLACES_REFUSED` is the service's refusal of a mark that names no open question of the sprint. `PICTURE_UNKNOWN`
+`REPLACES_REFUSED` is the service's refusal of a mark that names no open question of the sprint, and
+`REPLACES_UNCHANGED` (#2332) its refusal, after `REPEATS_OPEN`, of a replacing question for which
+`unchanged(asked, old, blocker)` holds: the checked question and its round's `blocker` equal the open `Question` it names in its question,
+context, blocks, options, recommended, `needs_words`, `need`, the look's issue, pr, head and approve, and
+its pictures' picture, line and pair in order; every other member is left out of the comparison. `PICTURE_UNKNOWN`
 and `PICTURE_FOREIGN` name the service's refusals of a picture it does not hold or another sprint sent. A brief and
 a report check their picture list with the same loop (#1091): `checked_pictures(owner, pictures, *, limits=True)`
 with `owner` `"brief"` or `"report"` takes the same steps in the same order and refuses under `PART_PICTURES_SHAPE`,
@@ -435,8 +439,10 @@ it gave one, `"look"` (`{"issue", "pr", "head", "approve"}`, `approve` stripped)
 (`{"round", "index"}`) only when it gave one and `"need"` (`{"issue"}` plus `credential` and `start` as given) only when it gave one. `replaced(checked)` is the `(round, index)` each question's `replaces`
 names in a checked round, in question order. `round_pictures(checked)` is the unique picture ids of a checked round,
 in question then picture order. `parse_ask_request(body)` reads the manager's `{"sprint_id", "secret", "round"}`
-(exactly those keys, plus an optional `"dry_run"` that must be `true`) and returns `(sprint_id, secret, round,
-dry_run)`, `round` an object whose keys are a subset of `questions, blocker`; `parse_round_answer(body)` reads the
+(exactly those keys, plus an optional `"dry_run"` that must be `true` and, only beside it, an optional
+`"uploading"`, a list of unique strings that fully match `PICTURE_ID`) and returns `(sprint_id, secret, round,
+dry_run, uploading)`, `uploading` a frozenset, None unless given (an empty list is given: it says the round is whole), `round` an object whose keys are a subset of
+`questions, blocker`; `parse_round_answer(body)` reads the
 page's body, one or both of `choice` and `text`, and returns `(project_id, sprint_id, round_id, index, choice,
 text)` with an absent one None; `parse_look_retry(body)` reads the page's retry of a look card's approval, exactly
 `{"project_id", "sprint_id", "round": <int >= 1>, "question": <int >= 0>}`, and returns `(project_id, sprint_id,
@@ -497,7 +503,10 @@ row, changes nothing, and so does an answer naming a withdrawn question: no answ
 `index` (ints, not bools) name an unanswered, unwithdrawn question of the sprint: that question's `withdrawn_at`
 becomes the row's `at`. A `questions.asked` row the fold accepts first withdraws each own open question its
 `replaces` marks name (`withdrawn_at` the row's `at`, `replaced_by` the row's `seq`), then adds its questions; a
-mark naming anything else is ignored and the round still folds. `withdrawable(state, round_id, index, others=())`
+mark naming anything else is ignored and the round still folds. An added question whose `replaces` names a
+question that row withdraws gets `first_asked` (#2332), that question's `first_asked` or else its `at`, so the
+time follows a chain of replacements back to the first question; every other question has `first_asked` None
+(read `first_asked or at` for the time a question has been waiting). `withdrawable(state, round_id, index, others=())`
 returns the open question of `state` or raises `Refused`, in this order: `QUESTION_FOREIGN` when the pair is no
 question of `state` but one of a sprint in `others`, else `UNKNOWN_QUESTION`; `ANSWERED_ALREADY`;
 `WITHDRAWN_ALREADY`. (`TAKEN_BACK` is the answer's refusal for a withdrawn question.)
@@ -966,7 +975,9 @@ CREDENTIAL_ANSWER = "this card only asks whether the key is in place: pick its o
 OWNER_ONLY_SHAPE = "question {n}'s owner_only must be true when given"
 CONSEQUENTIAL_SHAPE = "question {n}'s consequential must be true when given"
 WORDS_NEEDED = "say what to change"
-REPEATS_OPEN = "question {n} repeats round {round} question {index}, which is still open: leave it open or re-ask it with replaces"
+REPEATS_OPEN = "question {n} repeats round {round} question {index}, which is still open: leave it open, or replace it with replaces only if the new question changes it"
+REPLACES_UNCHANGED = ("question {n} replaces round {round} question {index} and changes nothing: "
+                      "leave that question open as it is and send only the new questions")
 UNKNOWN_QUESTION = "this question is not known"
 ANSWERED_ALREADY = "this question is already answered"
 QUESTION_FOREIGN = "this question belongs to another sprint"
@@ -1223,6 +1234,7 @@ class Question:
     action: QuestionAction | None = None
     action_used_at: str | None = None
     need: dict | None = None
+    first_asked: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1397,12 +1409,13 @@ def parse_report_request(body: bytes) -> tuple[str, str, dict, bool]:
 ROUND_KEYS = ("questions", "blocker")
 
 
-def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool]:
+def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool, frozenset[str] | None]:
     value = _decoded(body)
     dry_run = isinstance(value, dict) and "dry_run" in value
     if dry_run and value["dry_run"] is not True:
         raise ValueError("dry_run must be true when given")
-    value = _object(body, {"sprint_id", "secret", "round"} | ({"dry_run"} if dry_run else set()),
+    value = _object(body, {"sprint_id", "secret", "round"}
+                    | ({"dry_run"} | ({"uploading"} & set(value)) if dry_run else set()),
                     project=False)
     sprint_id = _sprint_id(value["sprint_id"])
     if not isinstance(value["secret"], str):
@@ -1410,7 +1423,14 @@ def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool]:
     round_ = value["round"]
     if not isinstance(round_, dict) or not set(round_) <= set(ROUND_KEYS):
         raise ValueError(f"round must be an object of {', '.join(ROUND_KEYS)}")
-    return sprint_id, value["secret"], round_, dry_run
+    uploading = value.get("uploading")
+    if uploading is None and "uploading" not in value:
+        return sprint_id, value["secret"], round_, dry_run, None
+    if (not isinstance(uploading, list)
+            or not all(isinstance(one, str) and PICTURE_ID.fullmatch(one) for one in uploading)
+            or len(set(uploading)) != len(uploading)):
+        raise ValueError("uploading must be a list of unique picture ids")
+    return sprint_id, value["secret"], round_, dry_run, frozenset(uploading)
 
 
 def _count(value: object, least: int) -> int:
@@ -1985,6 +2005,37 @@ def checked_round(round_: dict, *, limits: bool = True, files_withheld: bool = F
         if mark is not None and mark in marks[:n - 1]:
             raise Refused(REPLACES_TWICE.format(n=n))
     return {"blocker": blocker, "questions": checked}
+
+
+def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
+    """Whether a checked question says what the open question `old` it replaces already says.
+
+    `blocker` is the checked round's flag, which the card shows as "stops all work". It compares only
+    the members a manager can change on a card: the round's `blocker`, the ask, context, blocks, options,
+    recommendation, `needs_words` (as a set: the card only asks whether an option is in it), `need`,
+    `owner_only`, whether the card is consequential (the mark, or a look, an action or a before/after
+    pair: the card shows the same either way), the `action`, the look's issue, pr, head and approve, and the
+    pictures' picture, line and pair in order."""
+    look = asked.get("look")
+    return (blocker == old.blocker
+            and asked["question"] == old.question and asked.get("context") == old.context
+            and asked["blocks"] == old.blocks and asked["options"] == list(old.options)
+            and asked["recommended"] == old.recommended
+            and set(asked.get("needs_words", ())) == set(old.needs_words)
+            and asked.get("need") == old.need
+            and asked.get("owner_only", False) == old.owner_only
+            and (asked.get("consequential", False) or look is not None or asked.get("action") is not None
+                 or is_look(p.get("pair") for p in asked.get("pictures", ())))
+            == (old.consequential or old.look is not None or old.action is not None
+                or is_look(p.pair for p in old.pictures))
+            and asked.get("action") == (None if old.action is None else
+                                        {"command": old.action.command,
+                                         "approve": old.action.approve})
+            and (look is None) == (old.look is None)
+            and (look is None or look == {"issue": old.look.issue, "pr": old.look.pr,
+                                          "head": old.look.head, "approve": old.look.approve})
+            and [(p["picture"], p["line"], p.get("pair")) for p in asked.get("pictures", ())]
+            == [(p.picture, p.line, p.pair) for p in old.pictures])
 
 
 def replaced(checked: dict) -> list[tuple[int, int]]:
@@ -2814,6 +2865,12 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
     return state
 
 
+def _first_asked(gone: dict, mark: dict | None) -> str | None:
+    """The time the question a replacing one withdraws was first asked, through its own replacements."""
+    old = None if mark is None else gone.get((mark["round"], mark["index"]))
+    return None if old is None else old.first_asked or old.at
+
+
 def _folded_question(state: SprintState, event: Event) -> SprintState:
     payload = event.payload
     if not takes_questions(state):
@@ -2827,6 +2884,8 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
         except Refused:
             return state
         marks = set(replaced(checked))
+        gone = {(q.round_id, q.index): q for q in state.questions
+                if (q.round_id, q.index) in marks and q.answer is None and q.withdrawn_at is None}
         withdrawn = tuple(
             replace(question, withdrawn_at=event.at, replaced_by=event.seq)
             if (question.round_id, question.index) in marks and question.answer is None
@@ -2842,6 +2901,7 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
                                consequential=row.get("consequential", False) is True,
                                action=QuestionAction(**row["action"]) if "action" in row else None,
                                need=row.get("need"),
+                               first_asked=_first_asked(gone, row.get("replaces")),
                                pictures=tuple(QuestionPicture(p["picture"], p["line"],
                                                               p.get("pair"))
                                               for p in row.get("pictures", ())))

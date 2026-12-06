@@ -2248,12 +2248,23 @@ class RoundParseTest(unittest.TestCase):
             return json.dumps({"sprint_id": SID, "secret": "s3cret", "round": ROUND,
                                **changes}).encode()
 
-        self.assertEqual(sprints.parse_ask_request(ask()), (SID, "s3cret", ROUND, False))
+        self.assertEqual(sprints.parse_ask_request(ask()),
+                         (SID, "s3cret", ROUND, False, None))
         self.assertEqual(sprints.parse_ask_request(ask(dry_run=True)),
-                         (SID, "s3cret", ROUND, True))
+                         (SID, "s3cret", ROUND, True, None))
+        ids = ["a" * 64, "b" * 64]
+        self.assertEqual(sprints.parse_ask_request(ask(dry_run=True, uploading=ids)),
+                         (SID, "s3cret", ROUND, True, frozenset(ids)))
+        self.assertEqual(sprints.parse_ask_request(ask(dry_run=True, uploading=[])),
+                         (SID, "s3cret", ROUND, True, frozenset()))
         withheld = json.dumps({"sprint_id": SID, "secret": "s3cret"}).encode()
         for body in (withheld, ask(round=[]), ask(round={**ROUND, "why": 1}), ask(sprint_id="ABC"),
                      ask(secret=5), ask(extra=1),
+                     ask(uploading=ids), ask(dry_run=True, uploading="a" * 64),
+                     ask(dry_run=True, uploading={"a" * 64: 1}), ask(dry_run=True, uploading=[5]),
+                     ask(dry_run=True, uploading=["A" * 64]), ask(dry_run=True, uploading=["a" * 63]),
+                     ask(dry_run=True, uploading=[ids[0], ids[0]]),
+                     ask(dry_run=True, uploading=[[ids[0]]]), ask(dry_run=True, uploading=[{"a": 1}]),
                      ask(dry_run=False), ask(dry_run=1), ask(dry_run="true"), ask(dry_run=None),
                      b'{"sprint_id": "' + SID.encode() + b'", "secret": "a", "secret": "b", '
                      b'"round": {}}'):
