@@ -21,13 +21,6 @@ public sealed class ForgeLandKeepTests
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    /// <summary>A gh that runs <paramref name="before"/> ahead of each call, and may answer it itself.</summary>
-    private sealed class Before(IGh inner, Func<IReadOnlyList<string>, Task<ProcessResult?>> before) : IGh
-    {
-        public async Task<ProcessResult> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken) =>
-            await before(argv) ?? await inner.RunAsync(argv, cancellationToken);
-    }
-
     private static void ServerAt(ForgeLandWorld world, double elapsed) =>
         world.Refs.Scripted.Respond(
             ForgeClaimWorld.Now,

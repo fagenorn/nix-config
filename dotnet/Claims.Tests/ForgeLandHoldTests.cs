@@ -64,12 +64,15 @@ public sealed class ForgeLandHoldTests
         return world;
     }
 
-    private static async Task<(int Exit, JsonObject Out)> Hold(ForgeLandWorld world, FakeLandClock clock, ILandProcesses? processes, params string[] extra)
+    private static Task<(int Exit, JsonObject Out)> Hold(ForgeLandWorld world, FakeLandClock clock, ILandProcesses? processes, params string[] extra) =>
+        Hold(world.Forge, clock, processes, extra);
+
+    private static async Task<(int Exit, JsonObject Out)> Hold(Forge forge, FakeLandClock clock, ILandProcesses? processes, params string[] extra)
     {
         var command = new ForgeClaimCommand(
-            new ForgeClaim(world.Forge, new ClaimHost(_ => null, new StubLiveness())),
+            new ForgeClaim(forge, new ClaimHost(_ => null, new StubLiveness())),
             NullLogger<ForgeClaimCommand>.Instance,
-            land: new ForgeLand(world.Forge, clock, processes));
+            land: new ForgeLand(forge, clock, processes));
         var output = new StringWriter();
         var exit = await command.RunAsync(["land", "hold", "--repo", Slug, "--branch", Branch, "--sha", A, .. extra], output, Token);
         return (exit, (JsonObject)JsonNode.Parse(output.ToString())!);
@@ -180,5 +183,167 @@ public sealed class ForgeLandHoldTests
         Assert.Equal((0, "abandoned"), (exit, answer["verdict"]!.GetValue<string>()));
         Assert.Empty(owners.Asked); // no process has such a pid, so ps is not asked
         Assert.Empty(Beats(world));
+    }
+
+    // The lease ref the beat of Leased(0, 0) writes at 60 s: a new name, not the seeded one.
+    private static readonly string BeatRef = $"{Leases}{Epoch}-11-{Epoch + 60}";
+
+    private static IEnumerable<string> LeaseRefs(ForgeLandWorld world) => world.Refs.Refs().Keys.Where(name => name.StartsWith(Leases, StringComparison.Ordinal));
+
+    /// <summary>A forge whose lock is released by the landing when the beat of <see cref="Leased"/> writes its lease, after the beat's
+    /// read of the lock. <paramref name="lie"/> makes that write apply and still answer failure; <paramref name="then"/> sees each
+    /// call made after the release and may answer it.</summary>
+    private static Forge ReleasedAtTheBeat(ForgeLandWorld world, Func<IReadOnlyList<string>, Task<ProcessResult?>>? then = null, bool lie = false)
+    {
+        var released = false;
+        return new Forge(
+            new ForgeLandWorld.Before(world.Refs, async argv =>
+            {
+                if (released)
+                {
+                    return then is null ? null : await then(argv);
+                }
+
+                if (!argv.Contains($"ref={BeatRef}"))
+                {
+                    return null;
+                }
+
+                released = true;
+                var applied = lie ? await world.Refs.RunAsync(argv, Token) : null;
+                Assert.Equal("released", (await world.Land("release", A, Token)).Out["verdict"]!.GetValue<string>());
+                return applied is null ? null : new ProcessResult(1, "", "gh: boom", false);
+            }),
+            NullLogger<Forge>.Instance);
+    }
+
+    private static ForgeLandWorld LeasedWithSuccessorPull()
+    {
+        var world = Leased(0, 0);
+        world.Pulls(B, LandPull(13, sha: B));
+        ServerAt(world, 60);
+        return world;
+    }
+
+    private static bool Reads(IReadOnlyList<string> argv, string reference) =>
+        argv is ["api", var path] && path == $"repos/{Slug}/git/ref/{reference["refs/".Length..]}";
+
+    private static bool Deletes(IReadOnlyList<string> argv) => argv.Contains($"name={BeatRef}") && argv.Contains("after=" + ForgeMarkers.ZeroOid);
+
+    [Fact]
+    public async Task AReleaseBetweenABeatsReadAndItsWriteLeavesNoLeaseAndTheNextLandingAcquiresAtOnce()
+    {
+        var world = LeasedWithSuccessorPull();
+
+        var (exit, answer) = await Hold(ReleasedAtTheBeat(world), new FakeLandClock(), null, "--seconds", "0");
+
+        Assert.Equal((3, "not_held"), (exit, answer["verdict"]!.GetValue<string>()));
+        Assert.Empty(world.Refs.Refs());
+
+        // the next landing, at B, on the same forge: the free lock is taken on the first poll
+        var clock = new FakeLandClock();
+        var command = new ForgeClaimCommand(
+            new ForgeClaim(world.Forge, new ClaimHost(_ => null, new StubLiveness())),
+            NullLogger<ForgeClaimCommand>.Instance,
+            land: new ForgeLand(world.Forge, clock));
+        var output = new StringWriter();
+        var landed = await command.RunAsync(["land", "acquire", "--repo", Slug, "--branch", Branch, "--sha", B, "--wait", "--lease"], output, Token);
+
+        var acquired = (JsonObject)JsonNode.Parse(output.ToString())!;
+        Assert.Equal((0, "acquired", B), (landed, acquired["verdict"]!.GetValue<string>(), acquired["lock_sha"]!.GetValue<string>()));
+        Assert.Empty(clock.Slept);
+        Assert.Equal(new Dictionary<string, string> { [Ref] = B, [$"{Leases}{Epoch + 60}-13-{Epoch + 60}"] = B }, world.Refs.Refs());
+    }
+
+    [Fact]
+    public async Task ABeatTakesBackOnlyTheLeaseItWroteWhenTheLockIsReacquiredAtItsShaBeforeTheCleanup()
+    {
+        // C1: a landing that took the lock at A again after the release has a lease at A the beat must not delete.
+        var world = LeasedWithSuccessorPull();
+        var successor = $"{Leases}{Epoch + 60}-12-{Epoch + 60}";
+        var lockRead = false;
+        var forge = ReleasedAtTheBeat(world, argv =>
+        {
+            if (lockRead)
+            {
+                lockRead = false;
+                world.Refs.Set(Ref, A);
+                world.Refs.Set(successor, A);
+            }
+            else if (Reads(argv, Ref))
+            {
+                lockRead = true; // the call after this read of the free lock finds the lock taken again
+            }
+
+            return Task.FromResult<ProcessResult?>(null);
+        });
+
+        var (exit, answer) = await Hold(forge, new FakeLandClock(), null, "--seconds", "0");
+
+        Assert.Equal((3, "not_held"), (exit, answer["verdict"]!.GetValue<string>()));
+        Assert.Equal(new Dictionary<string, string> { [Ref] = A, [successor] = A }, world.Refs.Refs());
+    }
+
+    [Fact]
+    public async Task ABeatWhoseFirstReadOfTheLockAfterItsWriteFailsReadsItAgainAndTakesItsLeaseBack()
+    {
+        // I1: `hold` runs once, so a lease left behind here would stand until it lapsed.
+        var world = LeasedWithSuccessorPull();
+        var failed = false;
+        var forge = ReleasedAtTheBeat(world, argv =>
+        {
+            if (failed || !Reads(argv, Ref))
+            {
+                return Task.FromResult<ProcessResult?>(null);
+            }
+
+            failed = true;
+            return Task.FromResult<ProcessResult?>(new ProcessResult(1, "", "gh: boom", false));
+        });
+
+        var (exit, answer) = await Hold(forge, new FakeLandClock(), null, "--seconds", "0");
+
+        Assert.True(failed);
+        Assert.Equal((3, "not_held"), (exit, answer["verdict"]!.GetValue<string>()));
+        Assert.Empty(world.Refs.Refs());
+    }
+
+    [Fact]
+    public async Task ABeatWhoseCreateAppliedButReportedFailureStillTakesItsLeaseBackAfterARelease()
+    {
+        var world = LeasedWithSuccessorPull();
+
+        var (exit, answer) = await Hold(ReleasedAtTheBeat(world, lie: true), new FakeLandClock(), null, "--seconds", "0");
+
+        Assert.Equal((3, "not_held"), (exit, answer["verdict"]!.GetValue<string>()));
+        Assert.Empty(world.Refs.Refs());
+    }
+
+    [Fact]
+    public async Task ADeletionThatFailsOnceIsTriedAgain()
+    {
+        var world = LeasedWithSuccessorPull();
+        var refused = 0;
+        var forge = ReleasedAtTheBeat(world, argv =>
+            Task.FromResult<ProcessResult?>(Deletes(argv) && refused++ == 0 ? new ProcessResult(1, "", "gh: boom", false) : null));
+
+        var (exit, answer) = await Hold(forge, new FakeLandClock(), null, "--seconds", "0");
+
+        Assert.Equal((3, "not_held", 2), (exit, answer["verdict"]!.GetValue<string>(), refused));
+        Assert.Empty(world.Refs.Refs());
+    }
+
+    [Fact]
+    public async Task ADeletionRefusedTwiceIsGhFailedNamingTheLeaseThatStands()
+    {
+        var world = LeasedWithSuccessorPull();
+        var forge = ReleasedAtTheBeat(world, argv => Task.FromResult<ProcessResult?>(Deletes(argv) ? new ProcessResult(1, "", "gh: boom", false) : null));
+
+        var (exit, answer) = await Hold(forge, new FakeLandClock(), null, "--seconds", "0");
+
+        Assert.NotEqual(0, exit);
+        Assert.Equal("gh_failed", answer["error"]!.GetValue<string>());
+        Assert.Contains(BeatRef, answer.ToJsonString());
+        Assert.Equal([BeatRef], LeaseRefs(world));
     }
 }

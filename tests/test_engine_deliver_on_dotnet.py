@@ -434,8 +434,12 @@ class DeliverTest(unittest.TestCase):
         self.assertEqual(faulted.stdout, "")
         self.assertEqual(len(faulted.stderr.splitlines()), 1)
         self.assertIn("maybe", faulted.stderr)
-        last = project.events(project.runs()[0])[-1]
-        self.assertEqual((last["event"], last["step"]), ("result_stored", "a"))
+        events = project.events(project.runs()[0])
+        self.assertEqual((events[-2]["event"], events[-2]["step"]), ("result_stored", "a"))
+        last = events[-1]
+        self.assertEqual((last["event"], last["step"], last["stop"], last["need"]),
+                         ("stop_reached", "a", "engine-fault", "retry"))
+        self.assertIn("maybe", last["fault"])
 
     def test_the_reserved_exhausted_verdict_is_a_fault_with_no_outcome_or_transition(self):
         project = EngineProject(self)
@@ -449,11 +453,15 @@ class DeliverTest(unittest.TestCase):
         self.assertIn("exhausted", faulted.stderr)
         run = project.runs()[0]
         events = project.events(run)
-        self.assertEqual((events[-1]["event"], events[-1]["step"]), ("result_stored", "a"))
+        self.assertEqual((events[-2]["event"], events[-2]["step"]), ("result_stored", "a"))
+        self.assertEqual((events[-1]["event"], events[-1]["step"], events[-1]["stop"]),
+                         ("stop_reached", "a", "engine-fault"))
         self.assertEqual([e for e in events if e["event"] in ("outcome_graded", "transition_taken")],
                          [])
         state = json.loads(project.status(1512).stdout)
-        self.assertEqual((state["stop"], state["done"]), (None, False))
+        self.assertEqual((state["stop"], state["done"]),
+                         ({"name": "engine-fault", "need": "retry",
+                           "fault": faulted.stderr.strip().removeprefix("engine: ")}, False))
 
     def test_a_command_diagnostic_still_reaches_the_engine_stderr(self):
         project = EngineProject(self)
@@ -476,7 +484,9 @@ class DeliverTest(unittest.TestCase):
         self.assertEqual(len(faulted.stderr.splitlines()), 1)
         self.assertIn("out-of-bounds", faulted.stderr)
         events = project.events(project.runs()[0])
-        self.assertEqual((events[-1]["event"], events[-1]["step"]), ("result_stored", "a"))
+        self.assertEqual((events[-2]["event"], events[-2]["step"]), ("result_stored", "a"))
+        self.assertEqual((events[-1]["event"], events[-1]["step"], events[-1]["stop"]),
+                         ("stop_reached", "a", "engine-fault"))
         self.assertEqual([e for e in events if e["event"] in ("outcome_graded", "transition_taken")],
                          [])
 

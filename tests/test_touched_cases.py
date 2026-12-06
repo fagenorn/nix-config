@@ -183,7 +183,8 @@ class StepMap(unittest.TestCase):
 
     def test_a_changed_step_source_names_that_steps_members_and_a_catch_all_source_names_none(self):
         verify_members = [
-            "tests/test_engine_verify_checks_continue.py", "tests/test_engine_verify_continue.py", "tests/test_engine_verify_fix_review.py",
+            "tests/test_engine_verify_checks_continue.py", "tests/test_engine_verify_continue.py",
+            "tests/test_engine_verify_fix_answer_on_dotnet.py", "tests/test_engine_verify_fix_review.py",
             "tests/test_engine_verify_retest_on_dotnet.py", "tests/test_engine_verify_rounds.py",
             "tests/test_engine_verify_rounds_stops_on_dotnet.py", "tests/test_engine_verify_selection.py"]
         with tempfile.TemporaryDirectory() as scratch:

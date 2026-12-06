@@ -4,11 +4,10 @@ Round stop. A stop that declares `round`, a `<step>.<member>` path naming a step
 ends a run. When the walk reaches it the shell records no `stop_reached`, writes no history line and does
 not exit; `next_round` does this and the shell walks on:
 
-1. It appends `review_round {stop, findings}`, `findings` being the member the path names of the latest
-   stored result of its step (`results/<step>.<visit>.json`) keeping only its objects, or `[]` when that
-   member is not a list (the ledger holds a list of objects only, so a string or number is dropped). It
-   appends none when the ledger's last event already is a `review_round` of this stop, which a kill
-   between the two appends left.
+1. It appends `review_round {stop, findings}`, `findings` being the member the path names of the latest stored
+   result of its step (`results/<step>.<visit>.json`) keeping only its objects, or `[]` when that member is not a
+   list (the ledger holds a list of objects only, so a string or number is dropped). It appends none when the
+   ledger's last event already is a `review_round` of this stop, which a kill between the two appends left.
 2. It appends `run_continued {step: <reenter>, visit: <the visit of the reenter step's result the walk
    holds>}`, which rewinds the walk to that step and restores every visit count, so no `max_visits`
    counts rounds. A reenter step that holds no result is a fault.
@@ -25,55 +24,54 @@ to `run.json` or given to a child run:
   as `{"round", "findings"}`, so the decision that opened round k is re-graded, on a replay, on exactly the rounds
   it saw at its first visit, and a walk that restarts before the loop numbers its rounds from 1 again.
 - `answers`: `[{"stop", "text", "named"}]`, one per `run_continued` that carries an `answer`, oldest first, taken
-  from the run's root run (a child run follows its `run.json` `parent` up): the stop it answered (the last
-  `stop_reached` before it), the owner's text and the findings that stop named.
+  from the run's root run (a child run follows its `run.json` `parent` up): the stop it answered (the last `stop_reached`
+  before it), the owner's text and the findings that stop named.
 - `root_dir`: the absolute path of the root run's directory (a child run follows its `run.json` `parent` up).
 - `documents` (ADR-delivery-041): one `{"test", "behaviour"}` per test from the `documents` of every stored
   `prove-answer` result in the root run's family (the root run, then the child runs its `call` events name; within a run
   in ledger order), a later document of a test replacing an earlier one, an entry with a blank `test` or `behaviour`
   dropped, or `[]`. Each carries `text`, the test's row `text` in the latest `prove` result stored before its answer,
   so `fail-proof` applies it only while that text is unchanged; one with no `text` lives only in its own run.
-- `stopped`: the `stop` of the root run's last `stop_reached` other than `engine-updated`, or `None` when it has none.
+- `stopped`: the `stop` of the root run's last `stop_reached` not walked on (`engine-updated`, `engine-fault`), or `None` when it has none.
   A run is continued only from a stop, so inside a continued run it names the stop the owner continued from. A child run
   reads the last such stop before the first `call` event of the root that names it (or its ancestor), so a carried child
   (`engine_carry`) replays its recorded transitions on the value they were graded with. `answered` (2318): the stop the standing answer answered then.
 
 Answer. `engine deliver --answer` continues a run whose last event is a `stop_reached` whose recorded `need` is
 `owner-decision`, and `refuse_answer` refuses every other case under the creation lock (`Refused`, nothing written):
-no open run, a run this call replaces, and a run not at such a stop (a `retry` or `nothing` stop included). The answer
-rides on the `run_continued` the continue appends; a procedure that declares no `answers` input, or a step that never
-reads it, does not refuse it.
+no open run, a run this call replaces, and a run not at such a stop (a `retry` or `nothing` stop included, and a stop
+recorded `answerable: false`, which a continue without an answer takes). The answer rides on the `run_continued` the
+continue appends; a procedure that declares no `answers` input, or a step that never reads it, does not refuse it.
 
 Standing answer. The answer of the root run's last answered `run_continued` stands until the root run's next
 `stop_reached` (an `engine-updated` stop, which a run continues by reload, excepted) or its `run_done`:
-`standing_answer` derives it from the root ledger on each launch and never caches it, and `answer_section` is the
-paragraph `engine_shell` appends to the brief of every agent step the run, or a child run of it, launches while it stands.
-When the root run reaches its next `stop_reached` or `run_done` and no step of it, or of a child run its `call` events named,
-entered with `answered` (a command listing `run.answers` in its `in` records it too; a carried child counts only the events
-after the first `seen` of its `carry`), `record_unread` appends `answer_unread {stop, at}` just before it (so the stop
-stays the last event) and `engine_shell` ends the result line's detail with `unread_sentence`. A run whose answer no step
-has read (`unread_standing`) checks, before its first step and before an `each` call over no item, that the route from
-its pending step has a reader (`route_reads`); with none it stops at the engine's stop `unread-answer` (need
-`owner-decision`) after `record_unread`, and a plain continue walks on.
+`standing_answer` derives it from the root ledger on each launch, and `answer_section` is the paragraph `engine_shell`
+appends to the brief of every agent step the run, or a child run of it, launches while it stands. When the root run
+reaches its next `stop_reached` or `run_done` and no step of it, or of a child run its `call` events named, entered with
+`answered` (a command listing `run.answers` in its `in` records it too; a carried child counts only the events after the
+first `seen` of its `carry`), `record_unread` appends `answer_unread {stop, at}` just before it (so the stop stays the
+last event) and `engine_shell` ends the result line's detail with `unread_sentence`. A run whose answer no step has read
+(`unread_standing`) checks, before its first step and before an `each` call over no item, that the route from its pending
+step has a reader (`route_reads`); with none it stops at the engine's stop `unread-answer` (need `owner-decision`) after
+`record_unread`, and a plain continue walks on.
 
 A procedure that declares no ledger input replays on its `run.json` inputs alone.
 
 Named findings. A transition whose grader names restated findings (`Transition.named`) records them as
 `transition_taken.named`, and the stop it reaches records them as `stop_reached.named` and ends its detail with
-`named_sentence`. A stop reached through a `call` step names the findings of the last `stop_reached` of each
-child run that call visit started (`stop_names`), so the line printed at the root names the finding. A stop reached
-from a command step names the `named` list that step's stored result holds (`verify-rounds` stores the failures a
-round repeats), so the `verify` stop names a repeated failure once, in its `stop_reached.named`.
+`named_sentence`. A stop reached through a `call` step names the findings of the last `stop_reached` of each child run
+that call visit started (`stop_names`). A stop reached from a command step names the `named` list that step's stored
+result holds (`verify-rounds` stores the failures a round repeats), so the `verify` stop names a repeated failure once.
 
-Look (issue 2169). A stop reached from a command step whose stored result holds `look`, or through a `call` step
-whose last child stop carries one, records it as `stop_reached.look` (`stop_look`); a stop with none records no
-member, and a request-made stop never carries one.
+Look (issue 2169). A stop reached from a command step whose stored result holds `look`, or through a `call` step whose last
+child stop carries one, records it as `stop_reached.look` (`stop_look`); a stop with none records no member, and a request-made stop never carries one.
 
 Repeated stop (ADR-delivery-041). The root run's `stop_reached` for a build entry (a `call` step that runs one of the
 `BUILD_PROCEDURES`) is marked `repeated` (`repeated_stop`) when its need is `owner-decision`, the two `stop_reached`
 events before it (not `engine-updated` ones) are at the same stop of the same step, and none of the findings it or the
 second names is new. It keeps its stop name and need, carries `repeated` (`engine_ledger.REPEAT_ENTRIES`) in its event
-and result line and ends its detail with `repeated_sentence`; `refuse_repeated` refuses a continue without `--answer`."""
+and result line and ends its detail with `repeated_sentence`; `refuse_repeated` refuses a continue without `--answer`.
+A stop declared not answerable is never marked repeated."""
 
 from __future__ import annotations
 
@@ -82,21 +80,16 @@ from typing import Mapping, Sequence
 
 from agent_tools.delivery import engine_core, engine_ledger, engine_runs
 from agent_tools.delivery.engine_ledger import now as _now
-from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE
+from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, WALKED_ON
 
 LEDGER_INPUTS = ("answered", "answers", "documents", "root_dir", "rounds", "stopped")
 ANSWER_STEP = "prove-answer"
 PROVE_STEP = "prove"
 BUILD_PROCEDURES = ("direct", "outline-build")
-ENGINE_UPDATED = "engine-updated"
 
 
 def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:
-    """Every round whose continue is recorded, as `{"round", "findings", "from", "until"}` (see the module docstring).
-
-    `from` is the ordinal, among the run's `run_continued` events, of the first one after the round; `until` is the
-    ordinal of the first later one that rewinds to a step entered before the round's own re-entry, else `None`.
-    `round` numbers a round among those standing when it was recorded, so a restart before the loop renumbers."""
+    """Every round whose continue is recorded, as `{"round", "findings", "from", "until"}` (the module docstring's `rounds`)."""
     entered: dict[tuple, int] = {}
     for at, event in enumerate(ledger):
         if event["event"] == "step_entered":
@@ -155,8 +148,8 @@ def _proof_texts(proof: Path | None) -> dict[str, str]:
 
 
 def _stopped(ledger: Sequence[Mapping]) -> str | None:
-    """The stop of the last `stop_reached` of `ledger` other than `engine-updated`, `None` when there is none."""
-    stops = [event["stop"] for event in ledger if event["event"] == "stop_reached" and event["stop"] != ENGINE_UPDATED]
+    """The stop of the last `stop_reached` of `ledger` not walked on (`WALKED_ON`), `None` when there is none."""
+    stops = [event["stop"] for event in ledger if event["event"] == "stop_reached" and event["stop"] not in WALKED_ON]
     return stops[-1] if stops else None
 
 
@@ -202,13 +195,13 @@ def _answers(ledger: Sequence[Mapping]) -> list[dict]:
 
 
 def standing_answer(run_dir: Path, ledger: Sequence[Mapping] | None = None) -> dict | None:
-    """`{"stop", "text"}` of the root run's last answered `run_continued` when no `stop_reached` (other than
-    `engine-updated`) and no `run_done` follows it, else None; a child run's `run_dir` reads its root run's ledger."""
+    """`{"stop", "text"}` of the root run's last answered `run_continued` when no `stop_reached` (not walked on, see
+    `WALKED_ON`) and no `run_done` follows it, else None; a child run's `run_dir` reads its root run's ledger."""
     standing: dict | None = None
     stop: str | None = None
     for event in _root_ledger(run_dir) if ledger is None else ledger:
         if event["event"] == "stop_reached":
-            if event["stop"] != ENGINE_UPDATED:
+            if event["stop"] not in WALKED_ON:
                 standing, stop = None, event["stop"]
         elif event["event"] == "run_done":
             standing = None
@@ -316,7 +309,8 @@ def unrecorded(answer: str | None) -> str:
 def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
     """Raise `Refused` unless `--answer` may continue the issue's open run: it exists, this call does not replace
     it, and its last decisive event (`engine_ledger.last_decisive`) is a `stop_reached` whose recorded
-    `need` is `owner-decision`. What the procedure declares does not matter: an answer no step reads is allowed."""
+    `need` is `owner-decision`. A stop recorded `answerable: false` is refused too (continue it without `--answer`);
+    otherwise what the procedure declares does not matter: an answer no step reads is allowed."""
     if not open_runs:
         raise engine_runs.Refused("--answer has no open run of the issue to continue")
     run_dir = open_runs[0]
@@ -326,13 +320,17 @@ def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
     if last is None or last["event"] != "stop_reached" or last.get("need") != "owner-decision":
         raise engine_runs.Refused(f"--answer needs a run stopped at a stop that needs your decision, and "
                                   f"{run_dir.name} is not")
+    if last.get("answerable") is False:
+        raise engine_runs.Refused(f"--answer cannot continue {run_dir.name}: its stop {last['stop']} takes no answer, "
+                                  "continue it without one")
 
 
-def repeated_stop(ledger: Sequence[Mapping], stop: str, need: str, named: Sequence[Mapping], step: str) -> bool:
+def repeated_stop(ledger: Sequence[Mapping], stop: str, need: str, named: Sequence[Mapping], step: str,
+                  answerable: bool = True) -> bool:
     """Whether the stop `stop` of the build call step `step` (the caller checks) about to be recorded on the root run with
     ledger `ledger` is a repeated one: the module docstring's rule, with `named` the findings it names."""
-    stops = [e for e in ledger if e["event"] == "stop_reached" and e["stop"] != ENGINE_UPDATED][-2:]
-    if need != "owner-decision" or len(stops) < 2 or any(e["stop"] != stop or e["step"] != step for e in stops):
+    stops = [e for e in ledger if e["event"] == "stop_reached" and e["stop"] not in WALKED_ON][-2:]
+    if not answerable or need != "owner-decision" or len(stops) < 2 or any(e["stop"] != stop or e["step"] != step for e in stops):
         return False
     known = {one["finding"] for one in stops[0].get("named", [])}
     return all(one["finding"] in known for one in [*stops[1].get("named", []), *named])

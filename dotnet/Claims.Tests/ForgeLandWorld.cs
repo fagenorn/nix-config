@@ -41,6 +41,13 @@ public sealed class ForgeLandWorld
         Respond();
     }
 
+    /// <summary>A gh that runs <paramref name="before"/> ahead of each call, and may answer it itself.</summary>
+    internal sealed class Before(IGh inner, Func<IReadOnlyList<string>, Task<ProcessResult?>> before) : IGh
+    {
+        public async Task<ProcessResult> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken) =>
+            await before(argv) ?? await inner.RunAsync(argv, cancellationToken);
+    }
+
     public ForgeRefsWorld Refs { get; }
 
     public Forge Forge => Refs.Forge;

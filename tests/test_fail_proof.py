@@ -93,7 +93,7 @@ class ProveTest(unittest.TestCase):
         git(self.root, "init", "-q", "-b", "main")
         self.write("adapter.sh", ADAPTER)
         self.write("src/lib.txt", "old\n")
-        self.write("tests/old.sh", "old\n")
+        self.write("tests/old.sh", "one\ntwo\nthree\nfour\n")
         git(self.root, "add", ".")
         git(self.root, "commit", "-q", "-m", "tip")
         self.tip = git(self.root, "rev-parse", "HEAD")
@@ -139,6 +139,78 @@ class ProveTest(unittest.TestCase):
     def declared(self, **change):
         return {"paths": ["tests/*"], "run": "prove", "results": {"file": "out/results.json"},
                 **change}
+
+    def branch_from_main(self, name, *moves):
+        """Commit on a new branch off `main` what `moves` does at the root; the new head."""
+        git(self.root, "checkout", "-q", "-b", name, "main")
+        for move in moves:
+            move()
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "x")
+        return git(self.root, "rev-parse", "HEAD")
+
+    def test_a_test_file_only_renamed_is_not_proved_and_one_renamed_with_edits_is(self):
+        self.move_main("tests/same.sh", "same\n")
+        tip = self.move_main("tests/edit.sh", "edit\n")
+
+        def move():
+            git(self.root, "mv", "tests/same.sh", "tests/same_moved.sh")
+            git(self.root, "mv", "tests/edit.sh", "tests/edit_moved.sh")
+            with (self.root / "tests/edit_moved.sh").open("a", encoding="utf-8") as handle:
+                handle.write("more\n")
+
+        moves_head = self.branch_from_main("moves", move)
+        result = self.prove(self.declared(), which=["--head", moves_head])
+        self.assertEqual([row["name"] for row in result["tests"]], ["tests/edit_moved.sh"])
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(), [f"{tip} tests/edit_moved.sh"] * 2)
+
+    def test_a_change_whose_only_test_change_is_a_pure_rename_is_unmeasured(self):
+        onlymove_head = self.branch_from_main(
+            "onlymove", lambda: git(self.root, "mv", "tests/old.sh", "tests/old_moved.sh"),
+            lambda: self.write("src/lib.txt", "newer\n"))
+        result = self.prove(self.declared(), which=["--head", onlymove_head])
+        self.assertEqual((result["verdict"], result["measured"], result["reason"], result["tests"]),
+                         ("unmeasured", False, "no changed test", []))
+        self.assertFalse(self.log.exists())
+
+    def test_a_pure_rename_of_a_non_test_file_is_still_removed_for_the_run_without_the_change(self):
+        self.move_main("src/pre.txt", "2.5")
+        srcmove_head = self.branch_from_main(
+            "srcmove", lambda: git(self.root, "mv", "src/pre.txt", "src/feature.txt"),
+            lambda: self.write("tests/dep.sh", "dep\n"))
+        result = self.prove(self.declared(), which=["--head", srcmove_head])
+        self.assertEqual(result["verdict"], "proved")
+        self.assertEqual(result["tests"], [{"name": "tests/dep.sh", "passes_with_change": True,
+                                            "fails_without_change": True, "seconds": 2.5}])
+
+    def test_a_pure_rename_does_not_hide_a_rename_with_edits_whose_path_differs_only_by_a_carriage_return(self):
+        self.move_main("tests/s1.sh", "a\nb\nc\nd\n")
+        tip = self.move_main("tests/s2.sh", "e\nf\ng\nh\n")
+        pure, edited = "tests/x\ry.sh", "tests/x\ny.sh"
+
+        def move():
+            git(self.root, "mv", "tests/s1.sh", pure)
+            git(self.root, "mv", "tests/s2.sh", edited)
+            with (self.root / edited).open("a", encoding="utf-8") as handle:
+                handle.write("i\n")
+
+        head = self.branch_from_main("crlf", move)
+        _changed, _is_test, selected = fail_proof.select_tests(self.root, tip, head, ["tests/*"])
+        self.assertEqual(selected, [edited])
+
+    def test_a_synced_branch_reselects_without_the_renames_the_new_base_makes_pure(self):
+        git(self.root, "mv", "tests/old.sh", "tests/old_moved.sh")
+        self.write("tests/old_moved.sh", "one\ntwo\nthree\nfour\nfive\n")
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-q", "-m", "move with an edit")
+        before = fail_proof.select_tests(self.root, self.tip, git(self.root, "rev-parse", "HEAD"), ["tests/*"])[2]
+        self.assertEqual(before, ["tests/dep.sh", "tests/indep.sh", "tests/old_moved.sh"])
+        main_tip = self.move_main("tests/old.sh", "one\ntwo\nthree\nfour\nfive\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"])
+        self.assertEqual(sorted(row["name"] for row in result["tests"]), ["tests/dep.sh", "tests/indep.sh"])
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(),
+                         [f"{main_tip} tests/dep.sh tests/indep.sh"] * 2)
+        self.assertTrue(git(self.root, "log", "-1", "--format=%s", "issue").startswith("Merge "))
 
     def test_each_changed_test_gets_its_outcome_without_the_change_and_its_seconds(self):
         before = (git(self.root, "status", "--porcelain"), git(self.root, "rev-parse", "HEAD"))
@@ -661,6 +733,95 @@ class ProveTest(unittest.TestCase):
         self.behind_with_origin()
         result, fetches, pauses = self.prove_with_failing_fetches("fatal: repository not found", 2)
         self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("error", 1, 0))
+
+    def test_a_run_that_times_out_names_the_limit_scaled_to_its_files(self):
+        real = subprocess.run
+        seen = []
+
+        def fake(argv, **kwargs):
+            if argv[:2] == ["sh", "adapter.sh"]:
+                seen.append(kwargs["timeout"])
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return real(argv, **kwargs)
+
+        with mock.patch.object(fail_proof.subprocess, "run", side_effect=fake):
+            result = self.prove(self.declared(), expect=1)
+        self.assertEqual((result["verdict"], result["reason"]),
+                         ("error", "the run with the change timed out after 300 s"))
+        self.assertEqual(seen, [300])
+
+    def test_a_set_beyond_the_ceiling_stops_before_any_sync_or_run_naming_its_count(self):
+        for number in range(101):
+            self.write(f"tests/t{number:03d}.sh", "t\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "many")
+        before = git(self.root, "rev-parse", "issue")
+        self.move_main("src/other.txt", "other\n")
+        result = self.prove(self.declared(), expect=1, which=["--branch", "issue"])
+        self.assertEqual(result["reason"], "103 test files to prove need 1545 s at 15 s each, "
+                                           "over the 1500 s ceiling (at most 100 files): split the change")
+        self.assertEqual(git(self.root, "rev-parse", "issue"), before)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(list(self.run_dir.rglob("checkout-*")), [])
+
+    def test_run_2204_shape_proves_only_its_76_changed_files_within_the_ceiling(self):
+        git(self.root, "checkout", "-q", "main")
+        for number in range(63):
+            self.write(f"tests/r{number:02d}.sh", f"r{number:02d}\n")
+        for number in range(10):
+            self.write(f"tests/e{number:02d}.sh", f"e{number:02d}\n")
+        for number in range(6):
+            self.write(f"tests/m{number:02d}.sh", f"m{number:02d}\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "many")
+        tip = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "checkout", "-q", "issue")
+
+        def append(name):
+            with (self.root / name).open("a", encoding="utf-8") as handle:
+                handle.write("edited\n")
+
+        def move():
+            for number in range(63):
+                git(self.root, "mv", f"tests/r{number:02d}.sh", f"tests/r{number:02d}_moved.sh")
+            for number in range(10):
+                append(f"tests/e{number:02d}.sh")
+            for number in range(6):
+                git(self.root, "mv", f"tests/m{number:02d}.sh", f"tests/m{number:02d}_moved.sh")
+                append(f"tests/m{number:02d}_moved.sh")
+            for number in range(60):
+                self.write(f"tests/a{number:02d}.sh", f"a{number:02d}\n")
+
+        shape_head = self.branch_from_main("shape", move)
+        expected = sorted([f"tests/e{n:02d}.sh" for n in range(10)]
+                          + [f"tests/m{n:02d}_moved.sh" for n in range(6)]
+                          + [f"tests/a{n:02d}.sh" for n in range(60)])
+        self.assertEqual(len(expected), 76)
+        real = subprocess.run
+        timeouts = []
+
+        def recording(argv, **kwargs):
+            if argv[:2] == ["sh", "adapter.sh"]:
+                timeouts.append(kwargs["timeout"])
+            return real(argv, **kwargs)
+
+        with mock.patch.object(fail_proof.subprocess, "run", side_effect=recording):
+            result = self.prove(self.declared(), which=["--head", shape_head])
+        self.assertEqual(sorted(row["name"] for row in result["tests"]), expected)
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(),
+                         [f"{tip} {' '.join(expected)}"] * 2)
+        self.assertEqual(timeouts, [1140, 1140])
+
+
+class RunLimitTest(unittest.TestCase):
+    def test_the_limit_is_the_floor_then_grows_per_file_up_to_the_ceiling_and_stops_past_it(self):
+        self.assertEqual([fail_proof.run_limit(count) for count in (1, 20, 21, 76, 100)],
+                         [300, 300, 315, 1140, 1500])
+        with self.assertRaises(fail_proof.ProofError) as raised:
+            fail_proof.run_limit(101)
+        self.assertEqual(str(raised.exception),
+                         "101 test files to prove need 1515 s at 15 s each, "
+                         "over the 1500 s ceiling (at most 100 files): split the change")
 
 
 if __name__ == "__main__":
