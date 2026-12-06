@@ -123,12 +123,13 @@ class HeldSprintViewTest(unittest.TestCase):
         with self.subTest("quota outranks it"):
             self.assertIsNone(entry(line(case, R + 61 * MIN, capacity=out()))["now_reason"])
 
-    def test_a_stopped_engine_run_counts_nothing_beside_a_held_sprint(self):
+    def test_a_stopped_engine_run_raises_its_stop_card_and_no_held_card(self):
         shown = line(self.held, R + 61 * MIN, engine_runs=[engine_state("stopped.jsonl", LIVE, issue=12)])
         self.assertEqual(self.cards(shown), [])
         self.assertIsNone(entry(shown)["held_since"])
+        self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["stopped_run"])
         statement = shown["statement"]
-        self.assertEqual((statement["inbox_items"], statement["headline"]), (0, "You're done for now"))
+        self.assertEqual((statement["inbox_items"], statement["headline"]), (1, "1 card needs you"))
 
     def test_an_owner_check_card_leaves_only_that_card_to_count(self):
         shown = line(self.held, R + 61 * MIN, {("p00", "k1"): check_item("p00", "k1", 13, [])})

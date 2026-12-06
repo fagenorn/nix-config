@@ -217,8 +217,8 @@ class GuestSprintEngineTest(unittest.TestCase):
             self.assertEqual((got["state"], got["ball"], got["now_text"]), reading)
         self.assertEqual(len(owner["entries"][0]["engine_runs"]), 2)
         self.assertEqual(guest_view["entries"][0]["engine_runs"], [])
-        self.assertEqual((owner["statement"]["inbox_items"], guest_view["statement"]["inbox_items"]), (0, 0),
-                         "a stopped run raises no card for either view (ADR-console-111)")
+        self.assertEqual((owner["statement"]["inbox_items"], guest_view["statement"]["inbox_items"]), (1, 0),
+                         "an owner-decision stop raises one card on the owner's view only")
 
     def test_without_engine_lines_no_engine_run_makes_a_project_active(self):
         live = engine_state("sprint-moving.jsonl", LIVE, project="acme/app")

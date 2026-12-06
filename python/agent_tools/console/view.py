@@ -118,7 +118,8 @@ null when `derive_view` is given none.
 The headline is "1 card needs you" or "<n> cards need you", `inbox_items` being the length of `inbox.open` (a waiting brief is one,
 and so is each open question of the registration's plan, and each retry, apply, confirm,
 failure or trust card, see below, and each open permission card, and each held sprint card (`held_sprint`);
-a run stopped with a need and a sprint whose manager cannot hear the console count nothing, #2303, ADR-console-111. A manager's
+a run stopped with need `owner-decision` is one `stopped_run` card (`card_entries`) for a day, counted like any card, while a run stopped
+with another need and a sprint whose manager cannot hear the console count nothing, #2303, ADR-console-111. A manager's
 waiting state alone (a session waiting for an answer or a permission) counts nothing, #1424: only an open permission card does), else
 `ALL_OUT_HEADLINE` when every profile is out of usage, else `STALE_HEADLINE` when a registered
 project's tracker cannot be read, else `DEAF_HEADLINE` ("A sprint's manager cannot hear the console", `DEAF_HEADLINE_MANY` for several,
@@ -529,7 +530,8 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
 
     `engine_runs` is the `engine_runs` argument's runs of this project as `engine_runs.project_lines` gives them (each with
     its `spend`), in issue order; it is empty without the argument, a run of an unregistered project shows nowhere, and a project with one is active.
-    A run stopped with a `need` other than `nothing` shows on its project's run line only and counts nowhere in `inbox_items` or the headline (#2303).
+    A run stopped with a `need` shows on its project's run line, and counts nowhere in `inbox_items` or the headline (#2303), except
+    that a run stopped with need `owner-decision` is also one `stopped_run` card (`card_entries`) for a day, counted like any card.
     With `engine_lines` false (a guest's view) no engine run line is shown or counted, while the states still feed each sprint's movement.
 
     `suite_time` is present only with a reading (`suite_time.py`): the project's suite seconds over the last weeks, oldest
@@ -2892,9 +2894,16 @@ def derive_view(
     deaf = [sprint["sprint_id"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
             if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["sprint_id"] not in counted]
     held = card_entries.held_cards(entries, SENTENCE_STOPS)
+
+    def issue_url(project_id: str, issue: int) -> str | None:
+        repo = (issue_repos or {}).get(project_id)
+        return None if repo is None else ISSUE_URL.format(repo=repo, issue=issue)
+
+    stopped = (card_entries.stop_cards(engine_states, registered, issue_titles or {}, issue_url, now_ms)
+               if engine_lines else [])
     open_count = (len(briefs) + len(stalls) + len(starts) + len(unprogressed) + len(signins) + len(adoptions)
                   + len(releases) + len(prompts) + len(asked) + len(retries) + len(registering) + len(applies) + len(confirms)
-                  + len(failures) + len(trusts) + len(open_items) + len(held))
+                  + len(failures) + len(trusts) + len(open_items) + len(held) + len(stopped))
     all_out = bool(capacity["all_out"])
     headline = _headline(open_count, bool(stale_projects), all_out, len(states), len(deaf))
     next_expected = inbox.next_expected(entries + quiet_entries, headline)
@@ -2920,6 +2929,8 @@ def derive_view(
         sentence = PERMISSION_SENTENCE
     elif held and open_count == len(held):
         sentence = card_entries.HELD_SENTENCE
+    elif stopped and open_count == len(stopped):
+        sentence = card_entries.STOP_SENTENCE
     elif retries or applies or confirms or failures or trusts or any(e["questions"] for e in registering):
         sentence = REGISTER_SENTENCE
     elif any(e["text"] for e in registering):
@@ -2931,7 +2942,8 @@ def derive_view(
     elif registering and not open_items:
         sentence = REGISTER_STEP_SENTENCE
     elif open_count:
-        sentence = card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE
+        sentence = (card_entries.stop_mixed_sentence(held=bool(held), others=open_count > len(held) + len(stopped))
+                    if stopped else (card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE))
     elif deaf:
         sentence = DEAF_SENTENCE
     else:
@@ -2972,6 +2984,7 @@ def derive_view(
                           + [_failed_start_entry(s) for s in starts]
                           + [_progress_entry(s) for s in unprogressed]
                           + held
+                          + stopped
                           + [_signin_entry(e, signin_runs) for e in signins]
                           + adoptions
                           + releases
