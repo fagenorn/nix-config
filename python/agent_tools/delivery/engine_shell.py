@@ -113,7 +113,7 @@ Before every command it runs, keep-alive included, the shell has the lifecycle g
 An outcome the step's `on` does not map is a `Fault` (a fired bound is graded first). A run ends with `run_done` or `stop_reached`, which names the restated findings of its transition (`engine_rounds.stop_names`).
 
 Once the run exists and before its first step, `engine_housekeeping.housekeep` prunes the history and sweeps expired run
-directories; a run that ends in done or a stop, or whose walk raises a `Fault` (`end` `fault`), then appends one history
+directories; a run that ends in done or a stop, or whose walk raises an error (the ledger records the stop `engine-fault`; `end` `fault`), then appends one history
 line (`engine_housekeeping.record_history`) before its lock is released, and so does each child run. Neither changes the call's code or result line.
 
 Single writer: under the issue's creation lock the shell takes `<run>/lock`, an exclusive `flock` held until its walk
@@ -142,14 +142,12 @@ entered is renamed or gone) does not stop the run while the source has its proce
 `procedure_reentered` (`engine_migrate`), the walk starts again at the step it names, and the continue goes on with that
 step, a mutating one checked first. A migration that is `Moved` (the source lacks the run's procedure, or no step of it
 survives, or the ledger reaches another pending action through it) ends a root run at the engine's own stop `procedure-moved` (need `owner-decision`, exit 3, a history line) at its
-last entered step, its copy untouched and every later continue trying again; a child's raises `EngineStop`; each ends
-the leftover process groups of its run family first (a stop request the holder accepted ends the root instead). The command
-outcomes and code are never pinned, they are the running process's. A walk that ends at `engine-updated` (an installed
-file changed since the process started, `engine_reloading`; a command step that does not mutate and ended while one
-changed records no result) is continued by `engine deliver`, which execs the active
-`engine` on PATH (`engine._reload`); with none on PATH the stop stands, and a call walks its child runs on. The
-reloaded engine that continues a run whose last stop is `engine-updated` appends `run_reloaded {from, to}` after the
-continue (`from` the `engine_reloading` event's fingerprint, `to` this process's), which clears the folded stop.
+last entered step, its copy untouched and every later continue trying again; a child's raises `EngineStop`; each ends the leftover process groups of its run family first
+(a stop request the holder accepted ends the root instead). The command outcomes and code are never pinned, they are the running process's. A walk that ends at `engine-updated`
+(an installed file changed since the process started, `engine_reloading`; a command step that does not mutate and ended while one changed records no result) is continued by
+`engine deliver`, which execs the active `engine` on PATH (`engine._reload`); with none on PATH the stop stands, and a call walks its child runs on. The reloaded engine that
+continues a run whose last stop is `engine-updated` appends `run_reloaded {from, to}` after the continue (`from` the `engine_reloading` event's fingerprint, `to` this process's),
+which clears the folded stop.
 
 A root run that ends at a stop of need `owner-decision` parks its claim (`engine_runs.park_claim`: `forge-claim park`, so a
 fresh run of the same host and sprint is handed it); a failed park is logged and never changes the stop. A `forge-claim acquire`
@@ -171,27 +169,22 @@ ends with none read appends `answer_unread` once just before the stop or `run_do
 line's detail with a sentence naming the stop. A run whose unread answer has no reader on its route stops at
 `unread-answer` (`engine_rounds.route_reads`); a continue from a call whose one child stopped at `again` carries it (`engine_carry`).
 
-A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets one
-`stop_reached` named `superseded` (need `nothing`) at its last entered step (`deliver` when it entered none) and one
-history line, and the same call then creates a new run from `--procedures` and runs it; the line printed is the new
-run's. A superseded run is never open, so it is never continued. A copy that differs only in content (its `SHA256SUMS`
-no longer matching) is continued, and a copy that does not parse as a JSON object is refused as before, with nothing
-written. The issue is read once per call, before the creation lock (a failed read is no reading), and a new root run's
-first event is the `issue_read` of it, written to its staged directory. An open run whose issue `engine_runs.moved` (in
-the same tracker) is superseded the same way, unless it entered its landing; the leftover rule ends every run of its
-family and its claim is released first (anything but `released` or `not_held` is a `Refused`, nothing written).
+A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets one `stop_reached` named `superseded` (need `nothing`) at its last
+entered step (`deliver` when it entered none) and one history line, and the same call then creates a new run from `--procedures` and runs it; the line printed is the new
+run's. A superseded run is never open, so it is never continued. A copy that differs only in content (its `SHA256SUMS` no longer matching) is continued, and a copy that does
+not parse as a JSON object is refused as before, with nothing written. The issue is read once per call, before the creation lock (a failed read is no reading), and a new
+root run's first event is the `issue_read` of it, written to its staged directory. An open run whose issue `engine_runs.moved` (in the same tracker) is superseded the same
+way, unless it entered its landing; the leftover rule ends every run of its family and its claim is released first (anything but `released` or `not_held` is a `Refused`,
+nothing written).
 
-A stop request (`engine stop`, `engine_stop`) is the file `<run>/stop-request` naming this lock's holder (`pid` and
-`started`). While a step's process runs (a command, an agent session or the keep-alive), the shell polls it; a request
-for this holder ends that process's group, appends `stop_reached` named `stopped-by-request` (need `retry`) for the
-pending step, then removes the file, and the call exits `EXIT_STOP` with the run left open. The cut visit records no
-result, grade or transition. The API-error retry pause is polled too: a request in it ends the visit at once, with no
-resume. A request is published (`request_stop`) under one lock with the engine's recording of every end of the run
-(`run_done` and each stop) and removal of the file, and the engine checks for a pending request under that lock, so a
-request that was accepted is honored and none outlives the run. A run left at `engine-updated` accepts one while a
-process holds its lock (a reloaded engine walking a call's kept child runs on, or the old engine between that stop and
-its lock release), and honors it the same way: the exec keeps the pid and the reloaded engine takes the lock under the
-`started` of the last holder when that is its own process (`_adopt_started`), so a request in that window still names it.
+A stop request (`engine stop`, `engine_stop`) is the file `<run>/stop-request` naming this lock's holder (`pid` and `started`). While a step's process runs (a command, an
+agent session or the keep-alive), the shell polls it; a request for this holder ends that process's group, appends `stop_reached` named `stopped-by-request` (need `retry`)
+for the pending step, then removes the file, and the call exits `EXIT_STOP` with the run left open. The cut visit records no result, grade or transition. The API-error retry
+pause is polled too: a request in it ends the visit at once, with no resume. A request is published (`request_stop`) under one lock with the engine's recording of every end
+of the run (`run_done` and each stop) and removal of the file, and the engine checks for a pending request under that lock, so a request that was accepted is honored and none
+outlives the run. A run left at `engine-updated` accepts one while a process holds its lock (a reloaded engine walking a call's kept child runs on, or the old engine between
+that stop and its lock release), and honors it the same way: the exec keeps the pid and the reloaded engine takes the lock under the `started` of the last holder when that is
+its own process (`_adopt_started`), so a request in that window still names it.
 
 Exit codes: `engine.py` lists them; `Fault` and `Refused` print nothing on stdout."""
 
@@ -802,12 +795,19 @@ _WALK_ERRORS = (Fault, engine_ledger.LedgerError, engine_core.CoreError, Unknown
 
 def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Callable[[], datetime], recheck: bool = False,
                    renew_first: bool = False) -> tuple[int, dict]:
-    """`_walk` the run, then append its history line: done or a stop, or the fault (any error in `_WALK_ERRORS`)."""
+    """`_walk` the run, then append its history line: done or a stop, or the fault (any other error: the run ends at
+    the stop `engine-fault`, unless the engine is ending). A stop the parent records is re-raised untouched."""
     try:
         code, line = _walk(run_dir, table, scope, recheck, renew_first)
-    except _WALK_ERRORS:
-        engine_housekeeping.record_history(run_dir, clock, fault=True)
+    except (engine_session.EngineStop, engine_stop.Stopped):
         raise
+    except Exception as error:
+        engine_housekeeping.record_history(run_dir, clock, fault=True)
+        if not engine_session.ending():
+            engine_ledger.record_fault(run_dir, error)
+        if isinstance(error, _WALK_ERRORS):
+            raise
+        raise Fault(str(error) or type(error).__name__) from error
     if code in (EXIT_DONE, EXIT_STOP):
         engine_housekeeping.record_history(run_dir, clock)
     return code, line

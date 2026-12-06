@@ -60,7 +60,7 @@ one faults; `engine status` reads the root run, never a child:
   `stopped-by-request` (need `retry`), when `engine stop` ended the step in progress;
 - exit 4: `{"detail", "end": null, "need": null, "process": {"pid", "started"}, "run"}`,
   another deliver of the issue holds its run's lock; nothing is written;
-- exit 1, stdout empty and one stderr line: a fault during the run;
+- exit 1, stdout empty and one stderr line: a fault; the ledger records the stop `engine-fault` (need `retry`);
 - exit 2, stdout empty and one stderr line: a usage error, a host whose settings load no
   lifecycle guard hook, a host declaration that does not admit the engine route (printed with its
   reason code first), or a refusal before any run is created or continued (two open runs of the
