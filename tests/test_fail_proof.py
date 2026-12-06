@@ -227,6 +227,24 @@ class ProveTest(unittest.TestCase):
         self.assertIn("no test ran in tests/indep.sh", result["reason"])
         self.assertEqual(result["unmeasured"], ["tests/indep.sh"])
 
+    def test_every_error_result_carries_a_reason_and_named(self):
+        result = self.prove(self.declared(), expect=1, fail="tests/dep.sh")
+        self.assertEqual(result["verdict"], "error")
+        self.assertTrue(isinstance(result["reason"], str) and result["reason"])
+        self.assertEqual(result["named"], [])
+        out = io.StringIO()
+        refusal = fail_proof.resolve_project.ContractError("unsupported_schema", "fix-contract", [])
+        with mock.patch.object(fail_proof.resolve_project, "resolve", side_effect=refusal), \
+                contextlib.redirect_stdout(out):
+            code = fail_proof.main(["prove", "--repo-root", str(self.root), "--integration-branch", "main",
+                                    "--head", self.head, "--run-dir", str(self.run_dir)])
+        self.assertEqual(code, 1)
+        result = json.loads(out.getvalue())
+        self.assertEqual((result["verdict"], result["reason"], result["named"], result["tests"], result["passing"]),
+                         ("error", "unsupported_schema: fix-contract", [], [], []))
+        self.assertEqual(result["error"], {"code": "unsupported_schema", "repair_id": "fix-contract",
+                                           "violations": []})
+
     def test_a_proof_whose_rows_all_ran_carries_no_unmeasured_member(self):
         result = self.prove(self.declared())
         self.assertNotIn("unmeasured", result)
