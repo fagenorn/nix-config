@@ -924,8 +924,9 @@ picture is not among the sprint's own stored pictures but another sprint has sto
 every sweep holds; a sprint's own pictures also include those a kept `questions.asked` row names, so
 retention does not end the ownership), then
 `Refused(REPEATS_OPEN)` (#2307) for the first question whose ask equals the ask of an open question
-of the sprint that the round's `replaces` marks do not name, a blocker round included, then
-`Refused(ROUND_OPEN)` when a question is open and the round is not a blocker; it appends exactly one
+of the sprint that the round's `replaces` marks do not name, a blocker round included (a round
+with new questions is taken while earlier ones are open, and those rows stay as they are); it
+appends exactly one
 `questions.asked` row `{"sprint_id", "goal", "blocker", "questions"}` (the checked round) plus a
 top-level `"pictures"`, the round's unique picture ids, only when the round names any (the sweep
 keeps those pictures), folds,
@@ -966,9 +967,9 @@ against every other folded sprint (`QUESTION_FOREIGN` or `UNKNOWN_QUESTION`, `AN
 "index", "question"}` (the ask), folds, publishes and returns the row's `seq`; it nudges nobody, and a
 refusal appends and publishes nothing. A round's question may carry `"replaces": {"round", "index"}`:
 `_checked_ask` (so `check_round`, the dry run, too) runs `sprints.withdrawable` for each mark, a refusal
-being `Refused(REPLACES_REFUSED)` naming the question's number, the pair and the reason, and raises
-`ROUND_OPEN` only when the round is not a blocker and some open question is not among
-`sprints.replaced(checked)`; `ask_questions` still appends the one `questions.asked` row, which carries
+being `Refused(REPLACES_REFUSED)` naming the question's number, the pair and the reason; the round is
+taken while other questions stay open; `ask_questions` still appends the one `questions.asked` row,
+which carries
 the marks and withdraws what they name in the fold, and no other row. `answer_question` answers a
 question the manager took back (withdrawn or replaced) with `Refused(TAKEN_BACK)`, checked after
 `NOT_OPEN` and before `ENDED` (withdrawing a done sprint's last open question ends the sprint, and the
@@ -9582,8 +9583,6 @@ class ConsoleService(ActionPermit):
                 if open_.question == question["question"]:
                     raise sprints.Refused(sprints.REPEATS_OPEN.format(
                         n=n, round=open_.round_id, index=open_.index))
-        if standing and not checked["blocker"]:
-            raise sprints.Refused(sprints.ROUND_OPEN)
         return sprint, checked
 
     def check_round(self, sprint_id: str, secret: str, round_: dict) -> int:

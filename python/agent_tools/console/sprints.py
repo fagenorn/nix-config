@@ -460,7 +460,7 @@ picture its kept row names after retention has removed the `picture.stored` row.
 row that applies also reads its pictures back: `Brief.pictures` and `Report.pictures` are the `QuestionPicture`s of
 `checked_pictures(owner, <the logged pictures>, limits=False)`, so a logged line over `MAX_PICTURE_LINE_CHARS` folds
 whole and renders cut, and are `()` when the key is absent or that check refuses; a refusal there never drops the
-brief or the report. The fold does not enforce one open round; the service does. A `question.answered` row applies
+brief or the report. The fold takes every round, as many as are open at once. A `question.answered` row applies
 only when its `round` and `index` (ints, not bools) name an unanswered question of the sprint, its `answer` is a
 string and its `chosen` is null or one of the question's options: the question then keeps `answer`, `chosen`,
 `answered_at` (the row's `at`) and `differs`, computed as `chosen != recommended` (the row's own `differs` is not
@@ -966,7 +966,6 @@ CREDENTIAL_ANSWER = "this card only asks whether the key is in place: pick its o
 OWNER_ONLY_SHAPE = "question {n}'s owner_only must be true when given"
 CONSEQUENTIAL_SHAPE = "question {n}'s consequential must be true when given"
 WORDS_NEEDED = "say what to change"
-ROUND_OPEN = "a round of questions is already open"
 REPEATS_OPEN = ("question {n} repeats round {round} question {index}, which is still open: "
                 "leave it open or re-ask it with replaces")
 UNKNOWN_QUESTION = "this question is not known"

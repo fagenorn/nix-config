@@ -875,6 +875,24 @@ class SprintCommandTest(Case):
         self.assertEqual((after["key"], after["waiting_since"]),
                          (before["key"], before["waiting_since"]))
 
+    def test_ask_takes_a_second_round_beside_an_open_question_and_keeps_its_waiting_time(self):
+        svc = self.open()
+        sid = self.goal(svc)
+        secret, r1 = self.sent_round(svc, sid, {"questions": [Q0]})
+        (first_row,) = self.asked_rows()
+        path = self.store.parent / "second.json"
+        path.write_text(json.dumps({"questions": [Q1]}))
+        got = run_sprint("ask", "--sprint", sid, "--secret-file", secret, "--round-file", path,
+                         "--port", self.port(svc))
+        r2 = self.asked_rows()[-1][0]
+        self.assertEqual((got.returncode, got.stdout, got.stderr),
+                         (0, f"sprint: round {r2} sent, 1 question\n", ""))
+        cards = [i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"]
+        self.assertEqual([c["key"] for c in cards],
+                         [f"question/{sid}/{r1}/0", f"question/{sid}/{r2}/0"])
+        self.assertEqual(cards[0]["waiting_since"], first_row[1])
+        self.assertLess(cards[0]["waiting_since"], cards[1]["waiting_since"])
+
     def test_ask_bad_input_exits_2_and_sends_nothing(self):
         svc = self.open()
         sid = self.goal(svc)
