@@ -5,8 +5,9 @@ procedure's `waited` and `release`): `Walk.go` runs its `landing` command throug
 the fake forge (`ForgeWorld.answer_in_process`), records the visit in a ledger made by `LedgerMaker` under a temporary
 `HOME`, and answers the step's outcome and the step the procedure's `on` maps it to. A step that is not a lock or tally
 step (`fresh`, `merge-pr`, `resync`) is `Walk.stub`bed with the outcome its test needs. `max_visits` is the engine's own
-rule: entry `max_visits + 1` of a step takes `exhausted` with no command run. `forge_land_lock`'s `sleep`,
-`monotonic` and `BOUND` are patched, so a wait of 3000 seconds takes none.
+rule: entry `max_visits + 1` of a step takes `exhausted` with no command run. The land lock is scripted (`Walk.lock`
+is the sha it names): each `forge-claim land` child prints the one JSON line the lock would, so what a step does with
+the lock's answer is run, not the lock's own waits, refs or keeper (the .NET tool's: its ForgeLand tests).
 
 The whole stubbed deliveries of `tests/test_engine_land_lock_on_dotnet.py` and `tests/test_engine_land_lock_wait_on_dotnet.py` keep one run
 of each kind of stop (a merge stop, a `land-contended` stop); these cases hold the branches the others took."""
@@ -21,7 +22,6 @@ from collections import Counter
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.claims import forge_land_lock
 from agent_tools.delivery import engine_ledger, land_tally, landing
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.system import forge_api
@@ -30,11 +30,10 @@ from .engine_look_support import read_argv
 from .engine_procedure_copies import PROCEDURES
 from .forge_world import ForgeWorld
 from .land_ledger_support import LedgerMaker
-from .land_lock_child import InProcessChild, install
-from .test_landing_on_dotnet import (CHECKS_VIEW, ISSUE, LOCK_REF, OTHER, PULL_VIEW, SHA, SLUG, FakeClock, lock_main,
-                           register_lock)
+from .land_lock_child import ScriptedChild, install
+from .test_landing import CHECKS_VIEW, ISSUE, OTHER, PULL_VIEW, SHA, SLUG, lock_main, register_lock
 
-TIER = "fast"  # the forge is the fake gh answered in this process; no repository is built and no child runs
+TIER = "fast"  # the forge is the fake gh answered in this process; no repository is built and the lock child is scripted
 
 HEAD_VIEW = ["pr", "view", "7", "--repo", SLUG, "--json", "headRefOid"]
 STATE_VIEW = ["pr", "view", "7", "--repo", SLUG, "--json", "mergeStateStatus"]
@@ -42,6 +41,7 @@ GREEN = [{"__typename": "CheckRun", "name": "Fixture Checks", "status": "COMPLET
 MERGED_VIEW = {"state": "MERGED", "headRefOid": SHA, "mergeCommit": {"oid": OTHER}}
 OPEN_VIEW = {"state": "OPEN", "headRefOid": SHA, "mergeCommit": None}
 UNIT = "land-attempt"
+SINCE = 1000  # the place in the lock's queue a scripted acquire answers (the first place, kept across a release)
 
 
 def steps(procedure: str) -> dict[str, dict]:
@@ -49,8 +49,8 @@ def steps(procedure: str) -> dict[str, dict]:
 
 
 class Walk(LedgerMaker, unittest.TestCase):
-    """The shared world: an attempt run in a ledger, the fake forge with the land lock free and two open pull requests,
-    the project reads the landing commands make, and the clock of the lock wait."""
+    """The shared world: an attempt run in a ledger, the fake forge with two open pull requests, the project reads the
+    landing commands make, and the scripted land lock, free at the start."""
 
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
@@ -64,20 +64,48 @@ class Walk(LedgerMaker, unittest.TestCase):
         self.forge.answer_in_process(forge_api)
         register_lock(self.forge, None, {SHA: 7, OTHER: 8})
         self.forge.respond_json("gh", ["api", f"repos/{SLUG}/pulls/8"], {"state": "open"})
-        self.beats = iter(range(1, 10_000))
-        self.clock = FakeClock(lambda elapsed: self.forge.set_ref(forge_land_lock.beat_ref("main"),
-                                                                  f"{next(self.beats):040x}"))
-        for name, value in (("BOUND", 3000), ("FAST_POLL", forge_land_lock.POLL), ("monotonic", self.clock.monotonic),
-                            ("sleep", self.clock.sleep)):
-            self.enterContext(mock.patch.object(forge_land_lock, name, value))
+        self.lock: str | None = None  # the sha the scripted land lock names; none is free
+        self.child = ScriptedChild({"acquire": self.acquire, "status": self.status, "release": self.give,
+                                    "forget": {"verdict": "forgotten"}})
+        install(self, self.child)
         # The project contract is read where `checks` names its declared checks and `release` its integration branch.
         self.enterContext(mock.patch.object(landing, "_resolve",
                                             return_value={"bindings": {"vcs": {"merge": {}}}}))
         self.enterContext(mock.patch.object(landing, "placement", return_value={"integration_branch": "main"}))
-        # a release that keeps the delivery's place starts a beater process: none is started here
-        self.keeper = self.enterContext(mock.patch.object(forge_land_lock, "spawn_keeper", return_value=4343))
         self.visits: Counter = Counter()
         self.taken: list[tuple[str, str]] = []
+
+    @staticmethod
+    def sha_of(argv: list[str]) -> str:
+        return argv[argv.index("--sha") + 1]
+
+    def acquire(self, argv: list[str]) -> dict:
+        """Free: taken at the sha. At the sha: held. Another's: after a wait the budgeted `land-contended`, else `held_by`."""
+        sha = self.sha_of(argv)
+        if self.lock is None:
+            self.lock = sha
+            return {"verdict": "acquired", "lock_sha": sha, "pr": 7, "by": None, "since": SINCE}
+        if self.lock == sha:
+            return {"verdict": "already_held", "lock_sha": sha, "pr": 7, "by": None, "since": SINCE}
+        if "--wait" in argv:
+            return {"verdict": "land-contended", "lock_sha": self.lock, "pr": 8, "by": None, "since": SINCE,
+                    "waited_s": 3000, "position": 1}
+        return {"verdict": "held_by", "lock_sha": self.lock, "pr": 8, "by": None}
+
+    def status(self, argv: list[str]) -> dict:
+        if self.lock is None:
+            return {"verdict": "free", "lock_sha": None, "pr": None, "by": None}
+        return {"verdict": "held_by", "lock_sha": self.lock, "pr": 7, "by": None}
+
+    def give(self, argv: list[str]) -> dict:
+        if self.lock != self.sha_of(argv):
+            return {"verdict": "not_held", "lock_sha": self.lock, "pr": None, "by": None}
+        self.lock = None
+        return {"verdict": "released", "lock_sha": None, "pr": None, "by": None}
+
+    def releases(self) -> list[list[str]]:
+        """The `land release` children asked for so far."""
+        return [argv for argv in self.child.argvs if "release" in argv]
 
     def argv(self, spec: dict, **extra: str) -> list[str]:
         """The `landing` arguments of a step: the engine's own resolver turns each path of the step's `in` list into its
@@ -140,7 +168,7 @@ class Walk(LedgerMaker, unittest.TestCase):
         self.assertEqual(self.stub("fresh", "clean"), ("clean", "head"))
         self.forge.respond_json("gh", HEAD_VIEW, {"headRefOid": self.head})
         self.assertEqual(self.go("head"), ("pushed", "recheck"))
-        self.assertEqual(self.forge.refs()[LOCK_REF], self.head)
+        self.assertEqual(self.lock, self.head)
 
     def wait_out(self) -> list[str]:
         """The `lock-wait` step's answers, each `again` followed by the `lock` step, until the budget is spent."""
@@ -181,7 +209,7 @@ class Walk(LedgerMaker, unittest.TestCase):
         self.assertEqual(self.go("merged"), ("merged", "done"))
         self.assertEqual(self.go("waited", "land"), ("none", "release"))
         self.assertEqual(self.release("done"), ("done", "done"))
-        self.assertEqual(self.forge.refs(), {})
+        self.assertIsNone(self.lock)
 
     def merging(self) -> None:
         """Past the lock: `merge-pr` fails and the pull request reads open, so `merge-state` is read next."""
@@ -191,10 +219,6 @@ class Walk(LedgerMaker, unittest.TestCase):
 
 
 class MergeRefusalStepsTest(Walk):
-    def setUp(self):
-        super().setUp()
-        install(self, InProcessChild())  # the land lock's children run in this process, on the walk's clock
-
     def test_three_merge_refusals_for_being_behind_stop_merge_and_free_the_lock(self):
         self.stub("opened", "open", result={"verdict": "open", "pr": 7})
         self.lock_held_at_head()
@@ -209,7 +233,7 @@ class MergeRefusalStepsTest(Walk):
 
         self.assertEqual(self.count(("merge-state", "behind")), 3)
         self.assertEqual(self.release("merge"), ("merge", "merge"))
-        self.assertEqual(self.forge.refs(), {})
+        self.assertIsNone(self.lock)
 
     def test_a_merge_refused_for_being_behind_is_resynced_and_merged_after_a_forced_wait(self):
         self.assertEqual(self.stub("expect", "clean", result={"verdict": "clean", "head": SHA}), ("clean", "push"))
@@ -239,7 +263,7 @@ class MergeRefusalStepsTest(Walk):
             "project lead and owner. This landing waited 0.0 minutes for checks and 0.0 minutes for the land lock."])
         self.assertEqual([wait["rule"] for wait in land_tally.forced_waits(self.holder)], [land_tally.FORCED_RULE])
         self.assertEqual(self.release("done"), ("done", "done"))
-        self.assertEqual(self.forge.refs(), {})
+        self.assertIsNone(self.lock)
 
     def test_an_ordinary_landing_reports_its_gate_and_lock_minutes_to_the_engines_summary(self):
         self.lock_held_at_head()
@@ -260,7 +284,7 @@ class MergeRefusalStepsTest(Walk):
         self.assertEqual(self.go("merge-state"), ("blocked", "policy-unlock"))
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "statusCheckRollup": GREEN})
         self.assertEqual(self.go("policy-unlock"), ("released", "policy"))
-        self.assertNotIn(LOCK_REF, self.forge.refs())  # the checks are polled with the lock free
+        self.assertIsNone(self.lock)  # the checks are polled with the lock free
         self.assertEqual(self.go("policy"), ("green", "main"))
 
         self.assertEqual(self.stub("main", "green"), ("green", "lock"))
@@ -288,16 +312,12 @@ class MergeRefusalStepsTest(Walk):
         self.assertEqual(self.count(("policy", "green")), 1)
         self.assertEqual(self.count(("merge-state", "blocked")), 2)
         self.assertEqual(self.release("merge"), ("merge", "merge"))
-        self.assertEqual(self.forge.refs(), {})
+        self.assertIsNone(self.lock)
 
 
 class LockWaitStepsTest(Walk):
-    def setUp(self):
-        super().setUp()
-        install(self, InProcessChild())  # the land lock's children run in this process, on the walk's clock
-
     def test_a_lock_another_pull_request_holds_is_waited_for_within_the_budget_and_stops_land_contended(self):
-        self.forge.set_ref(LOCK_REF, OTHER)
+        self.lock = OTHER
         self.assertEqual(self.go("lock"), ("contended", "lock-wait"))
 
         waits = self.wait_out()
@@ -309,11 +329,11 @@ class LockWaitStepsTest(Walk):
         self.assertIs(land_tally.lock_budget(answers[:-1] + [answers[-1][:-1]]), True)
         self.assertEqual(steps(UNIT)["lock-wait"]["on"]["spent"], "land-contended")
         self.assertEqual(self.release("land-contended"), ("land-contended", "land-contended"))
-        self.assertEqual(self.forge.refs()[LOCK_REF], OTHER)
+        self.assertEqual(self.lock, OTHER)
 
     def test_a_lock_lost_at_the_re_check_is_waited_for_again(self):
         self.lock_held_at_head()
-        self.forge.set_ref(LOCK_REF, OTHER)
+        self.lock = OTHER
 
         self.assertEqual(self.go("recheck"), ("contended", "relock"))
         self.assertEqual(self.go("relock"), ("contended", "lock-wait"))
@@ -322,27 +342,27 @@ class LockWaitStepsTest(Walk):
         self.assertEqual(waits[0], "again")
         self.assertEqual(waits[-1], "spent")
         self.assertEqual(self.release("land-contended"), ("land-contended", "land-contended"))
-        self.assertEqual(self.forge.refs()[LOCK_REF], OTHER)
+        self.assertEqual(self.lock, OTHER)
 
     def test_a_re_check_that_took_the_lock_again_polls_once_more_and_merges(self):
         self.lock_held_at_head()
-        self.forge.set_ref(LOCK_REF, None)
+        self.lock = None
 
         self.assertEqual(self.go("recheck"), ("retaken", "retake-unlock"))
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "statusCheckRollup": GREEN})
         self.assertEqual(self.go("retake-unlock"), ("released", "retake"))
-        self.assertNotIn(LOCK_REF, self.forge.refs())  # the checks are polled with the lock free
+        self.assertIsNone(self.lock)  # the checks are polled with the lock free
         self.assertEqual(self.go("retake"), ("green", "main"))
         self.assertEqual(self.stub("main", "green"), ("green", "lock"))
         self.lock_held_at_head()
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
-        self.assertEqual(self.forge.refs()[LOCK_REF], SHA)
+        self.assertEqual(self.lock, SHA)
         self.finish()
 
     def test_a_second_retake_stops_land_contended_and_frees_the_lock(self):
         self.lock_held_at_head()
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "statusCheckRollup": GREEN})
-        self.forge.set_ref(LOCK_REF, None)
+        self.lock = None
         self.assertEqual(self.go("recheck"), ("retaken", "retake-unlock"))
         self.assertEqual(self.go("retake-unlock"), ("released", "retake"))
         self.assertEqual(self.go("retake"), ("green", "main"))
@@ -350,37 +370,33 @@ class LockWaitStepsTest(Walk):
         self.assertEqual(self.go("lock"), ("held", "fresh"))
         self.assertEqual(self.stub("fresh", "clean"), ("clean", "head"))
         self.assertEqual(self.go("head"), ("pushed", "recheck"))
-        self.forge.set_ref(LOCK_REF, None)
+        self.lock = None
 
         self.assertEqual(self.go("recheck"), ("retaken", "retake-unlock"))
         self.assertEqual(self.go("retake-unlock"), ("exhausted", "land-contended"))  # the retake allows one entry
 
         self.assertEqual(self.count(("retake", "green")), 1)
         self.assertEqual(self.release("land-contended"), ("land-contended", "land-contended"))
-        self.assertEqual(self.forge.refs(), {})
+        self.assertIsNone(self.lock)
 
 
 class MainRedUnderTheLockStepsTest(Walk):
     """ADR-delivery-033: a landing reads `main` again once it holds the lock; a red one frees the lock, keeping the place,
     and waits as at the first reading."""
 
-    def setUp(self):
-        super().setUp()
-        install(self, InProcessChild())  # the land lock's children run in this process, on the walk's clock
-
     def test_a_main_gone_red_while_the_landing_waited_for_the_lock_frees_it_and_waits_for_main_again(self):
         self.assertEqual(self.go("lock"), ("held", "fresh"))
-        self.assertEqual(self.forge.refs()[LOCK_REF], self.head)
+        self.assertEqual(self.lock, self.head)
 
         self.assertEqual(self.stub("fresh", "red", result={"verdict": "red", "failing": ["Fixture Checks"],
                                                            "commit": OTHER}), ("red", "main-unlock"))
         self.assertEqual(self.go("main-unlock"), ("released", "main-wait"))
 
-        self.assertNotIn(LOCK_REF, self.forge.refs())
+        self.assertIsNone(self.lock)
         self.assertEqual(steps(UNIT)["main-wait"]["on"]["again"], "main")
         self.assertEqual(steps(UNIT)["main"]["on"]["green"], "lock")
         self.assertEqual(self.release("main-red"), ("main-red", "main-red"))
-        self.assertEqual(self.forge.refs().get(LOCK_REF), None)
+        self.assertIsNone(self.lock)
 
     def test_only_an_unlock_leads_to_the_polls_of_the_checks_a_landing_makes_while_it_holds_the_lock(self):
         """`retake` and `policy` poll the pull request's checks for minutes: each is entered from an unlock, never under
@@ -396,17 +412,13 @@ class MainRedUnderTheLockStepsTest(Walk):
 
 class SyncUnlockStepsTest(Walk):
     """ADR-claims-013, ADR-delivery-033: every unlock before a sync or a fix keeps the delivery's place in the land
-    lock's queue, and the lock it takes again is first in line."""
+    lock's queue, and the lock it takes again is first in line. The child is told to keep the place (`--keep-place
+    --since <its first since> --from-step`); its registrations and keeper are the .NET tool's."""
 
-    def setUp(self):
-        super().setUp()
-        self.child = InProcessChild()
-        install(self, self.child)  # the land lock's children run in this process, on the walk's clock
-
-    RETURN = "refs/agent-locks/land-return/main/"
-
-    def returned(self) -> list[str]:
-        return sorted(ref[len(self.RETURN):] for ref in self.forge.refs() if ref.startswith(self.RETURN))
+    def kept(self) -> list[tuple[bool, bool, str | None]]:
+        """For each `land release` child: whether it keeps the place, follows the step's session, and its `--since`."""
+        return [("--keep-place" in argv, "--from-step" in argv,
+                 argv[argv.index("--since") + 1] if "--since" in argv else None) for argv in self.releases()]
 
     def test_a_landing_behind_at_the_lock_frees_it_with_its_place_kept_and_takes_it_again_first(self):
         self.assertEqual(self.go("lock"), ("held", "fresh"))
@@ -416,30 +428,29 @@ class SyncUnlockStepsTest(Walk):
 
         self.assertEqual(self.go("sync-unlock"), ("released", "lock-sync"))
 
-        self.assertNotIn(LOCK_REF, self.forge.refs())
-        self.assertEqual(sorted(name.split("-")[0] for name in self.returned()), sorted(["freed", str(since)]))
-        self.assertEqual(self.keeper.call_count, 1)
-        self.assertEqual(self.keeper.call_args.args[1:3], (7, since))
+        self.assertIsNone(self.lock)
         # the child's parent is this short-lived step, so the keeper is told to follow the session above it
-        released = [argv for argv in self.child.argvs if "release" in argv]
-        self.assertEqual([("--keep-place" in argv, "--from-step" in argv) for argv in released], [(True, True)])
+        self.assertEqual(self.kept(), [(True, True, str(since))])
         self.assertEqual(self.go("lock"), ("held", "fresh"))  # after the sync and the unlocked gate
         self.assertEqual(land_tally.first_since(self.holder), since)  # the ledger's first place is the one kept
         self.assertEqual(land_tally.stored(self.attempt, "lock", 2)["lock"]["since"], since)
-        self.assertEqual(self.returned(), [])  # the lock taken again deletes the registration
 
     def test_each_unlock_before_a_sync_or_a_fix_keeps_the_place_and_the_final_release_deletes_what_is_left(self):
         self.stub("opened", "open", result={"verdict": "open", "pr": 7})
+        since = None
         for step, after in (("sync-unlock", "lock-sync"), ("resync-unlock", "resync"), ("resolve-unlock", "resolve"),
                             ("fix-unlock", "ci-fix")):
             with self.subTest(step):
                 self.assertEqual(self.go("lock")[0], "held")
+                since = since or str(land_tally.first_since(self.holder))
                 self.assertEqual(self.go(step), ("released", after))
-                self.assertEqual(len(self.returned()), 2, self.returned())
-        self.assertEqual(self.keeper.call_count, 4)  # each unlock after the lock was taken again keeps the place anew
+        self.assertEqual(self.kept(), [(True, True, since)] * 4)  # each unlock keeps the place anew
         self.assertEqual(self.release("sync"), ("sync", "sync"))
-        self.assertEqual(self.returned(), [])
-        self.assertEqual(self.forge.refs(), {})
+        self.assertEqual(len(self.kept()), 4)  # the last unlock freed the lock: the final release has none to free
+        forgets = [argv for argv in self.child.argvs if "forget" in argv]  # and ends the registration of pull request 7
+        self.assertEqual([argv[argv.index("--pr") + 1] for argv in forgets], ["7"])
+        self.assertEqual(self.child.argvs[-1], forgets[0])
+        self.assertIsNone(self.lock)
 
     def test_the_unlock_steps_are_reached_from_every_sync_and_fix_route(self):
         attempt = steps(UNIT)
@@ -469,7 +480,6 @@ class MainStepsTest(Walk):
 
     def setUp(self):
         super().setUp()
-        install(self, InProcessChild())  # the land lock's children run in this process, on the walk's clock
         self.sleeps: list[float] = []
         self.enterContext(mock.patch.object(landing, "sleep", self.sleeps.append))
 
@@ -490,7 +500,7 @@ class MainStepsTest(Walk):
         self.assertEqual(land_tally.main_waits(self.attempt), land_tally.MAIN_WAITS)
         self.assertNotIn("lock", [step for step, _ in self.taken])
         self.assertEqual(self.release("main-red"), ("main-red", "main-red"))
-        self.assertEqual(self.forge.refs(), {})
+        self.assertIsNone(self.lock)
         self.assertIn("main-red", steps(UNIT)["main-wait"]["on"].values())
         self.assertEqual(steps("land")["attempt"]["on"]["main-red"], "release")
         self.assertEqual(steps("land")["release"]["on"]["main-red"], "main-red")

@@ -17,7 +17,7 @@ Where the branch of each command decides the route:
   four stops end on (`head-moved`, `checks-fix`, `land`, `unreleased` with the lock the forge refuses to free left in
   place); `pr-merge` runs as the step names it, over a fake forge whose pull request reads merged only after the merge
   call;
-- named at step level in `tests/test_landing_on_dotnet.py` and `tests/test_land_attempt_lock_steps_on_dotnet.py`: `checks` (green, red,
+- named at step level in `tests/test_landing.py` and `tests/test_land_attempt_lock_steps.py`: `checks` (green, red,
   pending, moved), `red` (`fix`), `free` (`released`), `fixed`, the other verdicts of `lock` and `merged`, the lock
   another pull request holds (`contended`, the `lock-budget` waits `again` until `spent`, the `land-contended` stop
   with that lock left in place) and the release over a lock a landing held;
@@ -46,7 +46,7 @@ from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import LedgerMaker
-from tests.test_landing_on_dotnet import CHECKS_VIEW, ISSUE, LOCK_REF, OTHER, PULL_VIEW, SHA, SLUG, lock_main, register_lock
+from tests.test_landing import CHECKS_VIEW, ISSUE, LOCK_REF, OTHER, PULL_VIEW, SHA, SLUG, lock_main, register_lock
 
 TIER = "fast"  # the shipped procedures are replayed in this process, over the fake forge; no repository, no child
 

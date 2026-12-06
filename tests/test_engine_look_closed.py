@@ -6,7 +6,7 @@ closed after a green read or while waiting. Each is replayed in this process.
 (`Replayed` in `tests/engine_look_support.py`): the core grades each decide step with the real `GRADERS` itself, and the
 action it takes next, with the transitions it took, is what each test reads. The module's coverage judges the steps
 (`JUDGED`) from those transitions: a step it names is walked here and run at step level elsewhere (`landing`'s commands
-in `tests/test_landing_on_dotnet.py`, the look-reviewed grader in `tests/test_engine_graders.py`, the answer read in
+in `tests/test_landing.py`, the look-reviewed grader in `tests/test_engine_graders.py`, the answer read in
 `tests/test_look_approval.py`, the claim renewal in `tests/test_forge_claim.py`). The verdicts the replays are given
 are the ones those step-level tests show each command answers: `landing fixed` answers `not-done` for a fix that is
 not one commit on the head (`FixedOneCommitTest`), `landing required` answers `closed` for a pull request that is no

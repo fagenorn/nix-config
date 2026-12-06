@@ -7,7 +7,7 @@ each test reads. The module's coverage judges the `land-attempt` steps (`JUDGED`
 transitions; the conflict, red-check, lock and sweep modules judge the rest. `landing release` runs here through
 `landing.main` with the arguments the shipped `release` step's own `in` list names, over a `LedgerMaker` ledger of the
 attempt's lock steps and the fake forge, so the lock the attempt held at its head is freed by the command itself
-(`landing`'s other commands in `tests/test_landing_on_dotnet.py` and `tests/test_landing_fresh.py`). The route the engine's shell
+(`landing`'s other commands in `tests/test_landing.py` and `tests/test_landing_fresh.py`). The route the engine's shell
 takes between the steps stays with the whole stubbed deliveries of `tests/test_engine_stubbed_landing_on_dotnet.py`."""
 
 from __future__ import annotations

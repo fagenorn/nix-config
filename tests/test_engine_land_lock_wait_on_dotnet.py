@@ -1,6 +1,6 @@
 """Scenario test of the land procedures' wait on the lock another pull request holds, run as a whole stubbed
 `engine deliver` on the fixture project (`tests/engine_stubbed_world.py`). The branches of a lock lost at the re-check
-and of the retake are in-process step tests in `tests/test_land_attempt_lock_steps_on_dotnet.py`. The module checks the coverage
+and of the retake are in-process step tests in `tests/test_land_attempt_lock_steps.py`. The module checks the coverage
 of the `land-attempt` steps it judges (`JUDGED`) from its own run, and its run takes its fixtures from its own
 `FIXTURES`."""
 

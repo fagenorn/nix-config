@@ -6,7 +6,7 @@ Each is replayed in this process.
 each test reads. The module's coverage judges the `land-attempt` steps (`JUDGED`) from those transitions. A step it
 names is walked here and run at step level where its verdict decides the branch: `landing free`, `landing sync-fixes`
 and `landing fixed` run here through `landing.main` with the arguments the shipped step's own `in` list names, over a
-`LedgerMaker` ledger of the steps before them and the fake forge (`landing`'s other commands in `tests/test_landing_on_dotnet.py`:
+`LedgerMaker` ledger of the steps before them and the fake forge (`landing`'s other commands in `tests/test_landing.py`:
 `merge-of` over a conflicted merge in `MergeOfTest`, `probe` in `ProbeTest`). What a stubbed resolver wrote to the
 integration branch is no behaviour of the procedure and is not asserted. The route the engine's shell takes between the
 steps stays with the whole stubbed deliveries of `tests/test_engine_land_red_check_on_dotnet.py` and
@@ -25,7 +25,7 @@ from tests.engine_land_replay import (CONFLICTED, FINDINGS, FIXING, H1, H2, H3, 
 from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.test_landing_on_dotnet import CHECKS_VIEW
+from tests.test_landing import CHECKS_VIEW
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 

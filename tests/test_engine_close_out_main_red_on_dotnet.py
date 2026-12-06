@@ -28,7 +28,7 @@ from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_check import load
-from tests.test_landing_on_dotnet import SLUG
+from tests.test_landing import SLUG
 
 TIER = "integration"  # the first case builds a repository and runs the engine as a child process
 

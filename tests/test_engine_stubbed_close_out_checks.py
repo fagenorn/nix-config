@@ -26,7 +26,7 @@ from tests.engine_route_walk import BRANCH, HEAD, MERGE, CloseOutWalk, edges_of,
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_world import EVIDENCE_BODY, EVIDENCE_CHECK, NOT_BEFORE, REGRADED, drafted
 from tests.forge_world import ForgeWorld
-from tests.test_landing_on_dotnet import ISSUE, SLUG
+from tests.test_landing import ISSUE, SLUG
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 

@@ -6,7 +6,7 @@ answer for that head is fixed. Each is replayed in this process.
 `outcome` events: the core grades each decide step with the real `GRADERS` itself, and the action it takes next, with
 the transitions it took, is what each test reads. The module's coverage judges the `look` steps (`JUDGED`) from those
 transitions: a step it names is walked here and run at step level elsewhere (`landing`'s commands in
-`tests/test_landing_on_dotnet.py`, the look-answer and look-reviewed graders in `tests/test_engine_graders.py`, the answer read in
+`tests/test_landing.py`, the look-answer and look-reviewed graders in `tests/test_engine_graders.py`, the answer read in
 `tests/test_look_approval.py`, the claim renewal in `tests/test_forge_claim.py`). The two commands with no step-level
 test of their branch run here through `landing.main` with the argument list the shipped step's own `in` names, over the
 fake forge: `landing held` over an approval of an earlier head (and over an approval of the head itself), with the real
@@ -35,7 +35,7 @@ from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import LedgerMaker
-from tests.test_landing_on_dotnet import ISSUE, LOCK_REF, OTHER, SHA, SLUG, lock_main, register_lock
+from tests.test_landing import ISSUE, LOCK_REF, OTHER, SHA, SLUG, lock_main, register_lock
 from tests.test_look_approval import CONSOLE, PAGE, cmp, comment
 
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs

@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from agent_tools.delivery import landing
-from tests.test_landing_on_dotnet import (CHECKS_VIEW, FIXTURES, OTHER, SHA, SLUG, FakeClock, LandingWorld, check_run,
+from tests.test_landing import (CHECKS_VIEW, FIXTURES, OTHER, SHA, SLUG, FakeClock, LandingWorld, check_run,
                                 lock_main)
 
 TIER = "integration"

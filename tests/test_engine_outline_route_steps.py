@@ -47,7 +47,7 @@ from tests.engine_stubbed_scenario import full_findings
 from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import AT, NOW, LedgerMaker
 from tests.test_engine_check import load
-from tests.test_landing_on_dotnet import SLUG
+from tests.test_landing import SLUG
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 

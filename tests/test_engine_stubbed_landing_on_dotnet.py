@@ -31,7 +31,7 @@ from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver_on_dotnet import EngineProject, step
-from tests.test_landing_on_dotnet import SLUG, LandingWorld
+from tests.test_landing import SLUG, LandingWorld
 
 TIER = "integration"  # cases build git worktrees and a repository of their own (EngineProject, LandingWorld)
 

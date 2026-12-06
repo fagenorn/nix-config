@@ -6,7 +6,7 @@ the route (reference row 5, `test_one_red_check_gets_one_fix_and_its_review_and_
 (`LandReplay` in `tests/engine_land_replay.py`): the action the core takes next, with the transitions it took, is what
 each test reads. `landing red` and `landing fixed` run here through `landing.main` with the arguments the shipped step's
 own `in` list names, over a `LedgerMaker` ledger of the steps before them, so the verdict each branch turns on is the
-command's own (`landing`'s other commands are run at step level in `tests/test_landing_on_dotnet.py`). The module checks the
+command's own (`landing`'s other commands are run at step level in `tests/test_landing.py`). The module checks the
 coverage of the `land-attempt` steps it judges (`JUDGED`) from the whole delivery's run and from those transitions, and
 the whole delivery takes its fixtures from the module's own `FIXTURES`."""
 

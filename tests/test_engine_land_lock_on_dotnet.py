@@ -1,6 +1,6 @@
 """Scenario test of the land procedures' merge stop, run as a whole stubbed `engine deliver` on the fixture project
 (`tests/engine_stubbed_world.py`). The branches of the merge refusals (a resync, a policy poll, a second policy refusal)
-are in-process step tests in `tests/test_land_attempt_lock_steps_on_dotnet.py`. The module checks the coverage of the
+are in-process step tests in `tests/test_land_attempt_lock_steps.py`. The module checks the coverage of the
 `land-attempt` steps it judges (`JUDGED`) from its own run, and its run takes its fixtures from its own `FIXTURES`."""
 
 from __future__ import annotations

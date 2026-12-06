@@ -2,7 +2,7 @@
 fixture project (`tests/engine_stubbed_world.py`): a run that stops by request at the gate's read of the head its own
 landing sync (clean, or after a reviewed merge fix) made carries on from the next `deliver` and merges on the synced
 head's checks, without verifying that head again and without an owner-decision stop. The branches of `landing prepare`
-that report `synced` are step tests in `tests/test_landing_on_dotnet.py`. The module checks the coverage of the `land-attempt`
+that report `synced` are step tests in `tests/test_landing.py`. The module checks the coverage of the `land-attempt`
 steps it judges (`JUDGED`) from its own runs, and its runs take their fixtures from its own `FIXTURES`."""
 
 from __future__ import annotations

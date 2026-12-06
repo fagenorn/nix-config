@@ -7,7 +7,7 @@ stop at `awaiting-look` and the last head still merges. Each is replayed in this
 `tests/engine_look_support.py`): the core grades each decide step with the real `GRADERS` itself, and the action it takes
 next, with the transitions it took, is what each test reads. A continue is the `continued` event of the step
 `engine_core.reentry` names. The module's coverage judges the `look` steps (`JUDGED`) from those transitions: a step it
-names is walked here and run at step level elsewhere (`landing`'s commands in `tests/test_landing_on_dotnet.py`, the look-answer and
+names is walked here and run at step level elsewhere (`landing`'s commands in `tests/test_landing.py`, the look-answer and
 look-reviewed graders in `tests/test_engine_graders.py`, the answer read in `tests/test_look_approval.py`, the claim
 renewal in `tests/test_forge_claim.py`). The look's own verification is `verify_rounds`' window, which starts after a look
 run that made an owner fix (`tests/test_verify_rounds.py`); a continue that finds the base moved reads the same published

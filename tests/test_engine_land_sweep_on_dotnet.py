@@ -9,7 +9,7 @@ with the arguments the shipped step's own `in` list names, over a `LedgerMaker` 
 and the fake forge (`ForgeWorld.answer_in_process`) with the land lock where the stop left it, so the lock of the
 delivery is freed by the command itself and a lock another pull request took is left. The merge, policy, retake and
 stolen-lock branches are also run with the real lock, merge-state and tally commands in
-`tests/test_land_attempt_lock_steps_on_dotnet.py`; the route the engine's shell takes between the steps stays with the whole
+`tests/test_land_attempt_lock_steps.py`; the route the engine's shell takes between the steps stays with the whole
 stubbed deliveries of `tests/test_engine_land_lock_on_dotnet.py`, `tests/test_engine_land_lock_wait_on_dotnet.py` and
 `tests/test_engine_stubbed_landing_on_dotnet.py`."""
 
@@ -25,7 +25,7 @@ from tests.engine_land_replay import (FINDINGS, H1, H2, H3, REVIEW, SYNCED, Land
 from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.test_landing_on_dotnet import LOCK_REF
+from tests.test_landing import LOCK_REF
 
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 

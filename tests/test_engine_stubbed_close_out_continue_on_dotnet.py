@@ -35,7 +35,7 @@ from tests.forge_world import ForgeWorld
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_closing import LABEL_CREATE, call, store_gh
 from tests.test_engine_check import load
-from tests.test_landing_on_dotnet import ISSUE, SLUG
+from tests.test_landing import ISSUE, SLUG
 
 TIER = "integration"  # the kept delivery builds a repository and runs the engine as a child process
 

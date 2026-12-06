@@ -1,6 +1,6 @@
-"""Contract tests for the `fresh` and `forced-wait` readings of `landing`, split from `tests/test_landing_on_dotnet.py`.
+"""Contract tests for the `fresh` and `forced-wait` readings of `landing`, split from `tests/test_landing.py`.
 
-Their world (`LandingWorld`) and helpers stay in `tests/test_landing_on_dotnet.py`.
+Their world (`LandingWorld`) and helpers stay in `tests/test_landing.py`.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from unittest import mock
 from agent_tools.delivery import engine_ledger
 
 from .land_ledger_support import ZERO_TOKENS, LedgerMaker
-from .test_landing_on_dotnet import SLUG, LandingWorld, commit_text, publish
+from .test_landing import SLUG, LandingWorld, commit_text, publish
 
 TIER = "integration"
 # Every `forced-wait` answer reports the minutes the landing waited (issue 1999); these ledgers hold no visit times.
