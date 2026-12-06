@@ -864,7 +864,8 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
             named = engine_rounds.stop_names(run_dir, ledger, walk.transitions[-1])
             look = engine_rounds.stop_look(run_dir, ledger, walk.transitions[-1])
             repeated = (run.get(engine_ledger.PARENT_MEMBER) is None and steps.get(step, {}).get("kind") == "call"
-                        and engine_rounds.repeated_stop(ledger, action.name, action.need, named))
+                        and steps[step].get("procedure") in engine_rounds.BUILD_PROCEDURES
+                        and engine_rounds.repeated_stop(ledger, action.name, action.need, named, step))
             return _stop(run_dir, step, action.name, action.need,
                          f"The {name} procedure stopped at step {step} with "
                          f"{action.name}, which needs {action.need}."

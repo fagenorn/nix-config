@@ -542,6 +542,15 @@ class TargetText(unittest.TestCase):
         for edited in (appended, between):
             self.assertEqual(self.digest(self.PAIR, "PairTest.test_two"), self.digest(edited, "PairTest.test_two"))
 
+    def test_a_comment_after_the_last_test_leaves_every_digest_unchanged_when_a_test_is_appended(self):
+        commented = self.PAIR + "        # the last assertion above is the whole case\n"
+        appended = commented + "\n    def test_three(self):\n        self.assertTrue(1 == 1)\n"
+        leading = self.PAIR + "\n    # the third case\n    def test_three(self):\n        self.assertTrue(1 == 1)\n"
+
+        for before, after in ((commented, appended), (self.PAIR, leading)):
+            for name in ("PairTest.test_one", "PairTest.test_two"):
+                self.assertEqual(self.digest(before, name), self.digest(after, name))
+
     def test_a_blank_line_inside_a_helper_method_still_changes_the_digest(self):
         base = ("import unittest\n\n\nclass A(unittest.TestCase):\n    def helper(self):\n        x = 1\n        return x\n\n"
                 "    def test_a(self):\n        self.assertTrue(self.helper())\n")

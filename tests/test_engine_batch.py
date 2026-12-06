@@ -427,7 +427,8 @@ class EngineBatchStepTest(unittest.TestCase):
         self.assertTrue(rows[41]["owner_ask"]["items"]
                         and all("#41" in item for item in rows[41]["owner_ask"]["items"]), rows[41])
 
-    def test_a_child_at_a_repeated_stop_returns_one_owner_ask_and_posts_nothing(self) -> None:
+    def test_a_child_at_a_repeated_stop_returns_one_owner_ask_and_an_unattended_batch_posts_one_decision_card(
+            self) -> None:
         for unattended in (False, True):
             with self.subTest(unattended=unattended):
                 directory, ledger, intake = self.batch(f"20260101T00000{int(unattended)}Z-repeated")
@@ -436,14 +437,32 @@ class EngineBatchStepTest(unittest.TestCase):
                 self.drive(directory, ledger, FakeSpawner(repeated=(41,), plain_stops=(42,)),
                            list(intake.eligible), rows, [], post, unattended=unattended)
 
-                self.assertEqual(post.calls, [])
+                self.assertEqual(post.calls, [("example/fixture", 41, "decision", f"testhost/{directory.name}",
+                                               ["#41: D"])] if unattended else [])
                 self.assertEqual(rows[41]["owner_ask"], {"reason": "repeated", "items": ["#41: D"]})
                 self.assertEqual((rows[41]["end"], rows[41]["need"]), ("prove-unresolved", "owner-decision"))
                 self.assertNotIn("owner_ask", rows[42])
                 continued, *_ = engine_batch._replay(directory)
                 self.assertEqual(continued[41]["owner_ask"], rows[41]["owner_ask"])
 
-    def test_a_child_at_a_repeated_sync_stop_returns_the_repeated_ask_not_the_conflict_one_and_posts_nothing(
+    def test_the_decision_card_of_a_repeated_stop_is_posted_as_one_question_with_its_options(self) -> None:
+        captured: dict = {}
+
+        def run(argv, **_kwargs):
+            captured["argv"] = argv
+            captured["file"] = json.loads(Path(argv[argv.index("--questions-file") + 1]).read_text(encoding="utf-8"))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(engine_batch.subprocess, "run", side_effect=run), \
+                mock.patch.object(engine_batch, "platform_argv", return_value=["forge-claim"]):
+            why = engine_batch._post_owner_action("example/fixture", 41, "decision", "h/b", ["#41: D"])
+
+        self.assertIsNone(why)
+        self.assertEqual(captured["file"], [{"question": "#41: D", "options": engine_batch.REPEATED_OPTIONS}])
+        self.assertEqual(captured["argv"][captured["argv"].index("--reason") + 1], "decision")
+        self.assertNotIn("--items-file", captured["argv"])
+
+    def test_a_child_at_a_repeated_sync_stop_returns_the_repeated_ask_and_one_decision_card_not_a_conflict_one(
             self) -> None:
         for unattended in (False, True):
             with self.subTest(unattended=unattended):
@@ -453,7 +472,7 @@ class EngineBatchStepTest(unittest.TestCase):
                 self.drive(directory, ledger, FakeSpawner(repeated_syncs=(41,)),
                            list(intake.eligible), rows, [], post, unattended=unattended)
 
-                self.assertEqual(post.calls, [])
+                self.assertEqual([call[2] for call in post.calls], ["decision"] if unattended else [])
                 self.assertEqual(rows[41]["owner_ask"], {"reason": "repeated", "items": ["#41: D"]})
                 self.assertEqual((rows[41]["end"], rows[41]["need"]), ("sync", "owner-decision"))
 

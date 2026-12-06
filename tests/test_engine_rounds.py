@@ -595,6 +595,16 @@ class DocumentsFamilyTest(unittest.TestCase):
         self.assertEqual(carried, [{"test": "A", "behaviour": "one", "text": "a"},
                                    {"test": "B", "behaviour": "two", "text": "b"}])
 
+    def test_a_document_of_a_row_with_no_text_is_not_carried_to_a_later_entry(self):
+        bare = {"tests": [{"name": "A", "passed": True, "seconds": 0}, {"name": "B", "passed": True, "seconds": 0}]}
+        entries = [[(engine_rounds.PROVE_STEP, bare),
+                    (engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "one"}, {"test": "B", "behaviour": "two"}))],
+                   [(engine_rounds.PROVE_STEP, bare), (engine_rounds.ANSWER_STEP, answer({"test": "B", "behaviour": "three"}))],
+                   [(engine_rounds.PROVE_STEP, bare)]]
+
+        self.assertEqual(self.documents(*entries[:2]), [{"test": "B", "behaviour": "three"}])
+        self.assertEqual(self.documents(*entries), [])
+
     def test_a_malformed_document_is_dropped_and_the_rest_carried(self):
         carried = self.documents(
             [(engine_rounds.ANSWER_STEP, answer({"test": "A", "behaviour": "b"}, {"test": "", "behaviour": "x"},
@@ -731,11 +741,11 @@ class RepeatedStopTest(unittest.TestCase):
 
     def test_a_third_same_stop_naming_nothing_new_is_repeated(self):
         ledger = [named_stop("prove-unresolved"), CONTINUED, named_stop("prove-unresolved"), CONTINUED]
-        self.assertTrue(engine_rounds.repeated_stop(ledger, "prove-unresolved", "owner-decision", []))
+        self.assertTrue(engine_rounds.repeated_stop(ledger, "prove-unresolved", "owner-decision", [], "direct-lane"))
         named = [{"finding": "a.py::A.test_a", "restates": "earlier"}]
-        both = [named_stop("prove-unresolved", "a.py::A.test_a"), CONTINUED,
-                named_stop("prove-unresolved", "a.py::A.test_a", "b.py::B.test_b"), CONTINUED]
-        self.assertTrue(engine_rounds.repeated_stop(both, "prove-unresolved", "owner-decision", named))
+        both = [named_stop("prove-unresolved", "a.py::A.test_a", "b.py::B.test_b"), CONTINUED,
+                named_stop("prove-unresolved", "a.py::A.test_a"), CONTINUED]
+        self.assertTrue(engine_rounds.repeated_stop(both, "prove-unresolved", "owner-decision", named, "direct-lane"))
         self.assertEqual(engine_rounds.repeated_sentence("prove-unresolved"),
                          " This is the third build entry in a row to reach the stop prove-unresolved naming nothing "
                          "new: raise one card for the owner; the run continues only with the owner's answer (--answer).")
@@ -749,13 +759,19 @@ class RepeatedStopTest(unittest.TestCase):
             "a new finding": (same, "owner-decision", new, False),
             "another stop between": ([named_stop("prove-unresolved"), CONTINUED, named_stop("test-passes"), CONTINUED],
                                      "owner-decision", [], False),
+            "a new finding in the second entry, repeated in the third": (
+                [named_stop("prove-unresolved", "a"), CONTINUED, named_stop("prove-unresolved", "b"), CONTINUED],
+                "owner-decision", [{"finding": "b", "restates": "earlier"}], False),
+            "earlier stops of another step": (
+                [{**named_stop("prove-unresolved"), "step": "start"}, CONTINUED,
+                 {**named_stop("prove-unresolved"), "step": "start"}, CONTINUED], "owner-decision", [], False),
             "a need of retry": (same, "retry", [], False),
             "only one earlier stop": ([named_stop("prove-unresolved"), CONTINUED], "owner-decision", [], False),
             "no earlier stop": ([], "owner-decision", [], False),
             "an engine-updated stop between still counts": (updated, "owner-decision", [], True)}
         for label, (ledger, need, named, expected) in cases.items():
             with self.subTest(label):
-                self.assertIs(engine_rounds.repeated_stop(ledger, "prove-unresolved", need, named), expected)
+                self.assertIs(engine_rounds.repeated_stop(ledger, "prove-unresolved", need, named, "direct-lane"), expected)
 
     def test_a_continue_without_an_answer_of_a_repeated_stop_is_refused(self):
         stop = {**named_stop("prove-unresolved"), "repeated": engine_ledger.REPEAT_ENTRIES}
