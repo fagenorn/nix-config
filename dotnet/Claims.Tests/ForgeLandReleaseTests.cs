@@ -27,7 +27,7 @@ public sealed class ForgeLandReleaseTests
     {
         var forge = new Forge(gh, NullLogger<Forge>.Instance);
         var command = new ForgeClaimCommand(
-            new ForgeClaim(forge, new ClaimHost(_ => null)),
+            new ForgeClaim(forge, new ClaimHost(_ => null, new StubLiveness())),
             NullLogger<ForgeClaimCommand>.Instance,
             (span, _) =>
             {
