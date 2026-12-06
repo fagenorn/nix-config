@@ -145,6 +145,31 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
 }
 
 
+CLAIMS_DIR = "python/agent_tools/claims"
+
+# Each tracked file under CLAIMS_DIR -> the port issue that deletes it. A module
+# stays until the port that removes its last caller; the ports run Verification
+# 1848 -> Delivery 1849 -> Console 1850 -> Hosts 1851, and 1851 retires the
+# Python package. A port that deletes a module removes its entry in the same change.
+_ISSUES = "https://github.com/fagenorn/nix-config/issues"
+CLAIMS_PORTS: dict[str, str] = {
+    "__init__.py": f"{_ISSUES}/1851",  # retired with the package
+    "forge_markers.py": f"{_ISSUES}/1850",  # console, delivery, verification
+    "forge_owner_action.py": f"{_ISSUES}/1850",  # console, verification
+    "issue_body.py": f"{_ISSUES}/1850",  # console, delivery
+    "land_lock_adapter.py": f"{_ISSUES}/1851",  # console, delivery, release, hosts.omlx_restart_card
+}
+
+
+def claims_ledger_findings(paths, ledger: Mapping[str, str]) -> list[str]:
+    """One finding per Claims file the ledger lacks, one per listed file absent from paths."""
+    present = {Path(p).name: p for p in paths if Path(p).parent.as_posix() == CLAIMS_DIR}
+    return ([f"{path} is not in CLAIMS_PORTS" for name, path in sorted(present.items())
+             if name not in ledger]
+            + [f"{CLAIMS_DIR}/{name} is in CLAIMS_PORTS but gone" for name in ledger
+               if name not in present])
+
+
 def delivery_targets(targets) -> list[str]:
     """The targets that are the delivery package or a module under it."""
     return sorted(t for t in targets if t == "agent_tools.delivery"
@@ -324,6 +349,13 @@ class SyntheticLayoutTest(unittest.TestCase):
     def test_a_clean_tree_has_no_violations(self):
         self.assertEqual(self.violations(BASE), [])
 
+    def test_an_unlisted_claims_module_is_named(self):
+        paths = [f"{CLAIMS_DIR}/{name}" for name in CLAIMS_PORTS] + [f"{CLAIMS_DIR}/widget.py"]
+        ledger = {**CLAIMS_PORTS, "ghost.py": CLAIMS_PORTS["issue_body.py"]}
+        self.assertEqual(claims_ledger_findings(paths, ledger),
+                         [f"{CLAIMS_DIR}/widget.py is not in CLAIMS_PORTS",
+                          f"{CLAIMS_DIR}/ghost.py is in CLAIMS_PORTS but gone"])
+
     def test_a_planted_cross_area_import_is_refused(self):
         files = {**BASE, "beta/d.py": "from agent_tools.alpha import b\n"}
         self.assertEqual(self.violations(files),
@@ -431,6 +463,13 @@ class LayoutTest(unittest.TestCase):
                 reaching += [(importer, command) for command in commands
                              if command in _targets(PACKAGE, module, names)]
         self.assertEqual(sorted(set(reaching)), [])
+
+    def test_every_claims_module_is_pinned_to_its_port(self):
+        tracked = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "ls-files", CLAIMS_DIR],
+            check=True, capture_output=True, text=True).stdout.split()
+        self.assertEqual(claims_ledger_findings(tracked, CLAIMS_PORTS), [])
+        self.assertNotIn('"claims.', (REPO_ROOT / "lib/agent-tools.nix").read_text())
 
 
 class LightLaneRetirementTest(unittest.TestCase):
