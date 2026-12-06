@@ -440,6 +440,69 @@ class CountSinceTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
 
 
+class _Present:
+    """A reference lookup that finds every command and script, so the grammar alone is judged."""
+
+    def command(self, command_id):
+        return "present"
+
+    def script(self, path, sha):
+        return ("present", "present")
+
+    def flake(self, merge):
+        return None
+
+
+def findings(block):
+    return [(e["field"], e["code"]) for e in verify_block.lint_block(block, refs=_Present())["errors"]]
+
+
+class OverGrammarTest(unittest.TestCase):
+    def test_a_check_over_the_next_runs_with_a_command_lints(self):
+        block = with_check(run={"command": "lint"}, when={"not_before": "2026-12-01T00:00:00+00:00"},
+                           over={"runs": 5, "workflow": "ci.yaml", "branch": "main"})
+        self.assertEqual(findings(block), [])
+
+    def test_a_check_over_the_next_runs_with_a_script_and_no_branch_lints(self):
+        block = with_check(run={"script": "checks/judge"}, over={"runs": 1, "workflow": "12345"})
+        self.assertEqual(findings(block), [])
+
+    def test_over_needs_a_command_or_script_run(self):
+        over = {"runs": 3, "workflow": "ci.yaml"}
+        for name, changes in (
+            ("probe", {"run": {"probe": "deployed_includes", "sha": SHA}}),
+            ("ask", {"kind": "human", "reason": "hands", "run": {"ask": "Is it quiet?"}}),
+            ("act", {"kind": "human", "reason": "hands",
+                     "run": {"act": "Plug it in", "then": {"command": "lint"}}}),
+        ):
+            with self.subTest(form=name):
+                self.assertIn(("checks[0].over", "invalid_value"), findings(with_check(over=over, **changes)))
+
+    def test_over_runs_is_a_count_of_at_least_one(self):
+        for runs in (0, -1, True, "5", 2.5):
+            with self.subTest(runs=runs):
+                block = with_check(run={"command": "lint"}, over={"runs": runs, "workflow": "ci.yaml"})
+                self.assertIn(("checks[0].over.runs", "invalid_value"), findings(block))
+
+    def test_over_workflow_and_branch_are_names(self):
+        def over_findings(over):
+            return findings(with_check(run={"command": "lint"}, over=over))
+
+        self.assertIn(("checks[0].over.workflow", "missing_field"), over_findings({"runs": 3}))
+        for workflow in ("", 5):
+            with self.subTest(workflow=workflow):
+                self.assertIn(("checks[0].over.workflow", "invalid_value"),
+                              over_findings({"runs": 3, "workflow": workflow}))
+        self.assertIn(("checks[0].over.branch", "invalid_value"),
+                      over_findings({"runs": 3, "workflow": "ci.yaml", "branch": ""}))
+
+    def test_over_is_a_closed_object(self):
+        block = with_check(run={"command": "lint"},
+                           over={"runs": 3, "workflow": "ci.yaml", "since": "2026-01-01T00:00:00+00:00"})
+        self.assertIn(("checks[0].over.since", "unknown_field"), findings(block))
+        self.assertIn(("checks[0].over", "invalid_value"), findings(with_check(run={"command": "lint"}, over=[3])))
+
+
 class DocumentedExampleTest(unittest.TestCase):
     def example(self):
         return verify_block.__doc__

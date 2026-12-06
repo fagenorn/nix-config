@@ -12,7 +12,8 @@ anything else, or the 11-minute timeout, leaves the check pending, bar a run a s
 negative exit or 128+N for a signal N as a shell reports a child's, which is `interrupted`; P2: output
 is trimmed, never trusted). A run after Run it again gets the time of the answer as `VERIFY_PENDING_ANCHOR`, and no
 other run has the variable, an inherited one included; a not-yet answer may name `until`, the end of the period the
-check measures (`period_end`). Every git child, the source reader's included, runs without `GITHUB_TOKEN` and
+check measures (`period_end`). A check over the next runs of a workflow gets the path of a file holding the runs the
+runner counted as `VERIFY_PENDING_RUNS`, and no other run has the variable, an inherited one included. Every git child, the source reader's included, runs without `GITHUB_TOKEN` and
 `GH_TOKEN` (P16). No shell is ever involved: a run becomes an argv or
 nothing.
 """
@@ -45,12 +46,13 @@ _INDEX = re.compile(r"0|[1-9][0-9]*")
 
 TOKENS = ("GITHUB_TOKEN", "GH_TOKEN")
 ANCHOR_ENV = "VERIFY_PENDING_ANCHOR"
+RUNS_ENV = "VERIFY_PENDING_RUNS"
 
 
 def child_env(**extra: str) -> dict[str, str]:
-    """`os.environ` without the forge tokens and without `ANCHOR_ENV` (the runner never passes on one it
-    inherited), then `extra`: the one environment every child gets."""
-    env = {key: value for key, value in os.environ.items() if key not in (*TOKENS, ANCHOR_ENV)}
+    """`os.environ` without the forge tokens and without `ANCHOR_ENV` or `RUNS_ENV` (the runner never passes on
+    one it inherited), then `extra`: the one environment every child gets."""
+    env = {key: value for key, value in os.environ.items() if key not in (*TOKENS, ANCHOR_ENV, RUNS_ENV)}
     env.update(extra)
     return env
 
@@ -202,10 +204,13 @@ class Result:
     timed_out: bool
 
 
-def execute(argv: Sequence[str], cwd: Path, timeout: float = TIMEOUT, anchor: str | None = None) -> Result:
+def execute(argv: Sequence[str], cwd: Path, timeout: float = TIMEOUT, anchor: str | None = None,
+            runs: str | None = None) -> Result:
     """Run `argv` in `cwd` with no stdin and no tokens; kill the whole process group on timeout. A run after
-    Run it again gets `anchor`, the time of the answer, as `ANCHOR_ENV`; no other run has the variable."""
-    env = child_env() if anchor is None else child_env(**{ANCHOR_ENV: anchor})
+    Run it again gets `anchor`, the time of the answer, as `ANCHOR_ENV`; a check over the next runs of a workflow
+    gets `runs`, the path of the file holding them, as `RUNS_ENV`; no other run has either variable."""
+    extra = {**({} if anchor is None else {ANCHOR_ENV: anchor}), **({} if runs is None else {RUNS_ENV: runs})}
+    env = child_env(**extra)
     try:
         proc = subprocess.Popen(
             list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
