@@ -136,6 +136,11 @@ call raises `ForgeError("cancelled")`; with no `call` the transport is `forge_ap
 outstanding number was asked, a new round starts from the smallest. It also returns the new asked set, so a
 number the tracker did not answer for never blocks the numbers behind it, and is asked again in the next
 round. `titles_plan` applies that to the report issues of each project's sprints that have not ended. Nothing here is logged or written.
+
+Issue states. `read_issue_states` asks the tracker whether issues are closed, so the console can drop the stopped run of a closed issue. It is the titles read with another query (`states_query`, `states_argv`, `states_from_answer`):
+`issueOrPullRequest(number: n) { ... on Issue { number state } }` per number, and the same halving of a batch that fails with an unresolved number (`_read_halving`, shared with `read_titles`) and the same 
+`MAX_TITLES_PER_CALL`, ascending, one call. It returns number to True when the issue is CLOSED and False when OPEN; a pull request (its node is empty), a null node and a number that does not resolve are left out, which means unknown, and a
+state other than OPEN or CLOSED or a node of another number is `ForgeError("payload_invalid")`. Nothing here is logged or written.
 """
 
 import json
@@ -145,7 +150,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from agent_tools.claims import land_lock_adapter
 from agent_tools.console import sprints
@@ -450,6 +455,7 @@ def read_pulls(slug: str, pattern: str | None, *,
 MAX_TITLES_PER_CALL = 100
 MAX_QUERY_NUMBER = 2 ** 31 - 1
 UNRESOLVED_NUMBER = "Could not resolve to an issue or pull request"
+T = TypeVar("T")
 
 
 def titles_query(numbers: Sequence[int]) -> str:
@@ -489,26 +495,25 @@ def askable(numbers: Iterable[int]) -> list[int]:
     return sorted({number for number in numbers if 0 < number <= MAX_QUERY_NUMBER})
 
 
-def read_titles(slug: str, numbers: Iterable[int], *,
-                call: Callable[[list[str]], Any] | None = None,
-                cancelled: Callable[[], bool] = lambda: False) -> dict[int, str]:
-    """The titles of the smallest `MAX_TITLES_PER_CALL` askable numbers, in one call; raises `ForgeError`.
+def _read_halving(asked: list[int], argv_of: Callable[[list[int]], list[str]],
+                  from_answer: Callable[[object, list[int]], dict[int, T]],
+                  call: Callable[[list[str]], Any] | None, cancelled: Callable[[], bool]) -> dict[int, T]:
+    """One alias query over `asked` through `call`, read by `from_answer`; raises `ForgeError`.
     `gh` fails a whole batch when one number does not resolve (a deleted issue, a typo) and says so
     (`UNRESOLVED_NUMBER`), so only a batch that failed with that is asked again in halves: a number that
-    fails alone is left untitled, the rest keep theirs. Any other failure (the repository, the credential,
+    fails alone is left out, the rest keep theirs. Any other failure (the repository, the credential,
     the rate limit, the transport) is not about the numbers and raises after the one call."""
-    asked = askable(numbers)[:MAX_TITLES_PER_CALL]
     if not asked:
         return {}
     if call is None:
         def call(argv: list[str]) -> Any:
             return forge_api.gh_json(argv, cancelled=cancelled)
 
-    def read(batch: list[int]) -> dict[int, str]:
+    def read(batch: list[int]) -> dict[int, T]:
         if cancelled():
             raise ForgeError("cancelled")
         try:
-            return titles_from_answer(call(titles_argv(slug, batch)), batch)
+            return from_answer(call(argv_of(batch)), batch)
         except ForgeError as error:
             if error.code != "gh_failed" or error.transient or error.exhausted or UNRESOLVED_NUMBER not in error.detail:
                 raise
@@ -518,6 +523,59 @@ def read_titles(slug: str, numbers: Iterable[int], *,
             return {**read(batch[:middle]), **read(batch[middle:])}
 
     return read(asked)
+
+
+def read_titles(slug: str, numbers: Iterable[int], *,
+                call: Callable[[list[str]], Any] | None = None,
+                cancelled: Callable[[], bool] = lambda: False) -> dict[int, str]:
+    """The titles of the smallest `MAX_TITLES_PER_CALL` askable numbers, in one call (asked again in halves
+    when a number does not resolve, see `_read_halving`); a number that fails alone stays untitled; raises `ForgeError`."""
+    return _read_halving(askable(numbers)[:MAX_TITLES_PER_CALL], lambda batch: titles_argv(slug, batch),
+                         titles_from_answer, call, cancelled)
+
+
+def states_query(numbers: Sequence[int]) -> str:
+    lines = [f"    i{n}: issueOrPullRequest(number: {n}) {{ ... on Issue {{ number state }} }}" for n in numbers]
+    return ("query($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n"
+            + "\n".join(lines) + "\n  }\n}")
+
+
+def states_argv(slug: str, numbers: Sequence[int]) -> list[str]:
+    owner, name = slug.split("/", 1)
+    return ["api", "graphql", "-f", "query=" + states_query(numbers), "-f", "owner=" + owner,
+            "-f", "name=" + name]
+
+
+def states_from_answer(answer: object, numbers: Sequence[int]) -> dict[int, bool]:
+    """Each issue's closed flag from `data.repository.i<n>`; a null node, or an empty one (a pull request
+    matches no `... on Issue`), is left out; a state that is not OPEN or CLOSED or a node of another number is
+    `ForgeError("payload_invalid")`."""
+    repository = _dict(_dict(_dict(answer, "answer").get("data"), "data").get("repository"), "repository")
+    closed: dict[int, bool] = {}
+    for number in numbers:
+        node = repository.get(f"i{number}")
+        if node is None:
+            continue
+        node = _dict(node, f"i{number}")
+        if not node:
+            continue
+        if node.get("number") != number or isinstance(node.get("number"), bool):
+            raise _invalid(f"i{number} is another issue")
+        state = node.get("state")
+        if state not in ("OPEN", "CLOSED"):
+            raise _invalid(f"i{number} state is neither open nor closed")
+        closed[number] = state == "CLOSED"
+    return closed
+
+
+def read_issue_states(slug: str, numbers: Iterable[int], *,
+                      call: Callable[[list[str]], Any] | None = None,
+                      cancelled: Callable[[], bool] = lambda: False) -> dict[int, bool]:
+    """Number to True when the issue is closed, False when open, for the smallest `MAX_TITLES_PER_CALL` askable
+    numbers in one call (asked again in halves when a number does not resolve, see `_read_halving`); a pull
+    request, or a number that names nothing, is left out (unknown); raises `ForgeError`."""
+    return _read_halving(askable(numbers)[:MAX_TITLES_PER_CALL], lambda batch: states_argv(slug, batch),
+                         states_from_answer, call, cancelled)
 
 
 def titles_batch(issues: Iterable[int], known: Collection[int],
