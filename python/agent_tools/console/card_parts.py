@@ -93,6 +93,15 @@ def question_parts(question: Question, title: str) -> dict:
                                    question.owner_only, written))
 
 
+def start_steps(credential: bool, options: list[str]) -> str:
+    """The steps of an engine start question (#2343): put the key in place and pick `options[0]` for a credential,
+    else do what is needed and pick `options[0]`, or pick `options[1]` and write the answer."""
+    if credential:
+        return f'1. Put the key in place as the context says\n2. Pick "{options[0]}"'
+    return (f'1. Do what the context says is needed\n2. Pick "{options[0]}", '
+            f'or pick "{options[1]}" and write the answer')
+
+
 def lacking(row: Mapping) -> tuple[str, ...]:
     """The parts the card of a checked question row lacks (`steps`, `what`, `why_you`), empty when it lacks none."""
     texts = _question_texts("look" in row, row.get("action") is not None, bool(row.get("owner_only")),
