@@ -202,8 +202,8 @@ class RunnerVerifySlotTest(unittest.TestCase):
         self.assertFalse(agents.is_symlink())
         self.assertEqual((agents / "share/host-declaration.json").read_bytes(), DECLARATION.read_bytes())
 
-    @unittest.skipUnless(platform.system() == "Darwin", "only the host's chflags shows whether it follows a symlink")  # suppress-standard:B23 only darwin's chflags can follow a symlink; no other host can run it
-    def test_clearing_flags_never_reaches_through_what_the_runner_planted_at_agents(self):
+    @unittest.skipUnless(platform.system() == "Darwin", "only the host's chflags shows whether it follows a symlink")
+    def test_clearing_flags_never_reaches_through_what_the_runner_planted_at_agents(self):  # suppress-standard:B23 only darwin's chflags can follow a symlink; no other host can run it
         victims = {}
 
         def plant(root):
@@ -239,7 +239,7 @@ class RunnerVerifySlotTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (root / "var/lib/github-runners").iterdir()), ["eleven-m5-jarbird"])
 
 
-@unittest.skipUnless(platform.system() == "Darwin", "the built packages need a darwin builder")  # suppress-standard:B23 the built packages exist only on a darwin builder; CI's linux runs the evaluated tests
+@unittest.skipUnless(platform.system() == "Darwin", "the built packages need a darwin builder")
 class RunnerVerifySlotBuiltTest(unittest.TestCase):
     """What the runners' packages contain once built, which their metadata does not show."""
 
@@ -247,7 +247,7 @@ class RunnerVerifySlotBuiltTest(unittest.TestCase):
     def setUpClass(cls):
         cls.got = host_readings.read("eleven-m5", "runner-verify-slot-built")
 
-    def test_only_the_jarbird_runner_has_a_verify_slot_executable_and_it_is_the_launcher(self):
+    def test_only_the_jarbird_runner_has_a_verify_slot_executable_and_it_is_the_launcher(self):  # suppress-standard:B23 the built packages exist only on a darwin builder; CI's linux runs the evaluated tests
         holders = {name: entries for name, entries in self.got["holders"].items() if entries}
         self.assertEqual(list(holders), ["eleven-m5-jarbird"])
         (entry,) = holders["eleven-m5-jarbird"]
