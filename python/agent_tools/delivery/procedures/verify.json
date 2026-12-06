@@ -3,8 +3,8 @@
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
   "inputs": ["holder", "issue", "repo", "repo_root"],
   "stops": {
-    "setup": {"need": "owner-decision", "reenter": "preflight"},
-    "claim-lost": {"need": "owner-decision", "reenter": "preflight"},
+    "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
     "verify": {"need": "owner-decision", "reenter": "checks"},
     "verify-unrelated": {"need": "owner-decision", "reenter": "checks"},
     "verify-fix": {"need": "owner-decision", "reenter": "checks"},

@@ -59,7 +59,7 @@ EVENT_MEMBERS = {
 }
 EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"),
                   "transition_taken": ("dropped", "named"), "process_started": ("answered", "cwd"),
-                  "stop_reached": ("named", "look", "head", "repeated"),
+                  "stop_reached": ("named", "look", "head", "repeated", "answerable"),
                   "run_continued": ("step", "visit", "answer", "carry")}
 
 
@@ -142,6 +142,7 @@ _SHA256 = _text(re.compile(r"[0-9a-f]{64}"))
 _PROCEDURE_STEP = _text(re.compile(r"[a-z][a-z0-9-]*/[a-z][a-z0-9-]*"))
 # The members the ledger validates by the event's type, which take no check by name.
 KIND_CHECKS = {
+    ("stop_reached", "answerable"): lambda v: v is False,
     ("procedure_migrated", "from"): _SHA256, ("procedure_migrated", "to"): _SHA256,
     ("procedure_reentered", "from"): _SHA256, ("procedure_reentered", "to"): _SHA256,
     ("procedure_migrated", "changed"): lambda v: isinstance(v, list) and all(_PROCEDURE_STEP(one) for one in v),

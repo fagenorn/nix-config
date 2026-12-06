@@ -8,7 +8,8 @@ Header. A procedure is an object with these members: `format` (the integer 1, th
 names matching `^[a-z][a-z0-9_]*$`), `stops` (stop name -> object with `need`, one of `NEEDS`, and `reenter`, a step
 id, optional `pinned`, a bool: a continue re-enters a pinned stop's `reenter` step without rewinding to an earlier
 stale result, optional `again`, a non-empty list of distinct step ids: a continue re-enters the latest arrival of
-one of them when the run has one (`engine_core.again`), else the `reenter` step, and optional `round`, a `<step>.<member>` path naming a step of the procedure: a round stop never ends
+one of them when the run has one (`engine_core.again`), else the `reenter` step, optional `answerable`, only `false`, only on an
+`owner-decision` stop: the stop takes no `--answer` (a continue only), and optional `round`, a `<step>.<member>` path naming a step of the procedure: a round stop never ends
 a run, the engine continues it itself (`engine_rounds`), so a parent call's outcomes leave it out) and `steps` (a non-empty list), all required, and `keep_alive`,
 optional (a procedure with none runs no keep-alive): an object with `command`, a command id, optional `subcommand`, and `in`, a list of distinct `run.<input>` paths, the
 one keep-alive command and where its arguments come from. A procedure naming a `keep_alive` declares a stop `claim-lost`. A stop is never named `done`, `exhausted`,
@@ -324,9 +325,13 @@ def _stops(doc: dict, ids: set[str], found: _Findings) -> None:
         if not isinstance(stop, dict):
             found.add("invalid_field", f"stop {name!r} must be an object.")
             continue
-        _members(stop, ("need", "reenter"), ("pinned", "round", "again"), found, None, f"stop {name!r}")
+        _members(stop, ("need", "reenter"), ("pinned", "round", "again", "answerable"), found, None, f"stop {name!r}")
         if "pinned" in stop and not isinstance(stop["pinned"], bool):
             found.add("invalid_field", f"stop {name!r} pinned must be a bool.")
+        if "answerable" in stop and stop["answerable"] is not False:
+            found.add("invalid_field", f"stop {name!r} answerable must be false: an answerable stop declares nothing.")
+        elif "answerable" in stop and stop.get("need") != "owner-decision":
+            found.add("invalid_field", f"stop {name!r} answerable is declared only on an owner-decision stop.")
         if "again" in stop and not (_distinct_strings(stop["again"]) and stop["again"]
                                     and all(_is_text(item) for item in stop["again"])):
             found.add("invalid_field", f"stop {name!r} again must be a non-empty list of distinct step ids.")

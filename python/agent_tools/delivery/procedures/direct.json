@@ -3,9 +3,9 @@
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
   "inputs": ["holder", "issue", "repo", "repo_root", "root_dir", "documents", "stopped", "rounds", "answers"],
   "stops": {
-    "setup": {"need": "owner-decision", "reenter": "preflight"},
-    "claim-lost": {"need": "owner-decision", "reenter": "preflight"},
-    "ineligible": {"need": "owner-decision", "reenter": "preflight"},
+    "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "ineligible": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
     "task": {"need": "owner-decision", "reenter": "implement"},
     "test-passes": {"need": "owner-decision", "reenter": "prove-answer"},
     "prove-unresolved": {"need": "owner-decision", "reenter": "implemented"},

@@ -44,6 +44,7 @@ grader named restated findings (a re-review finding that restates an earlier one
 non-empty list of `{kind, path}`) or `{head, reason}`, `head` a 40-hex commit id; the fold puts it on `RunState.stop`.
 It may carry `repeated` too, the integer `REPEAT_ENTRIES`, when the stop is the third build entry in a row to reach the
 same owner-decision stop naming nothing new (`engine_rounds.repeated_stop`); no other value is accepted.
+It carries `answerable: false` when the procedure declares the stop not answerable (issue 2331); no other value is accepted.
 `review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself
 (`engine_rounds`). `run_continued` names the `step` a continued run re-enters and, when it rewinds, the `visit` it rewinds
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
@@ -165,7 +166,7 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
     "process_started": frozenset(("answered", "cwd")),
-    "stop_reached": frozenset(("named", "look", "head", "repeated")),
+    "stop_reached": frozenset(("named", "look", "head", "repeated", "answerable")),
     "run_continued": frozenset(("step", "visit", "answer", "carry")),
 }
 # Members `append_event` requires beyond what a reader requires, so a ledger
@@ -514,6 +515,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "repeated":
         if not _is_int(value) or value != REPEAT_ENTRIES:
             raise LedgerError("repeated is the repeat count")
+    elif key == "answerable":
+        if value is not False:
+            raise LedgerError("answerable is only false")
     elif key == "cause":
         if value not in STOP_CAUSES:
             raise LedgerError("cause is not a stop cause")
@@ -970,7 +974,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                 wait = None
         elif kind == "stop_reached":
             stop = {"name": event["stop"], "need": event["need"],
-                    **({"look": event["look"]} if "look" in event else {})}
+                    **({"look": event["look"]} if "look" in event else {}),
+                    **({"answerable": False} if "answerable" in event else {})}
         elif kind == "answer_unread":
             answer_unread = event["stop"]
         elif kind == "run_continued":

@@ -3,10 +3,10 @@
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
   "inputs": ["holder", "issue", "item", "repo", "repo_root"],
   "stops": {
-    "setup": {"need": "owner-decision", "reenter": "slice"},
+    "setup": {"need": "owner-decision", "reenter": "slice", "answerable": false},
     "task": {"need": "owner-decision", "reenter": "slice"},
     "split-slice": {"need": "owner-decision", "reenter": "slice"},
-    "claim-lost": {"need": "owner-decision", "reenter": "slice"}
+    "claim-lost": {"need": "owner-decision", "reenter": "slice", "answerable": false}
   },
   "steps": [
     {"id": "slice", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice", "holds": "run",

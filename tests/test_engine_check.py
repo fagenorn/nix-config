@@ -489,6 +489,12 @@ CASES = [
     Case("stop_pinned_with_a_non_bool",
          editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned="yes")),
          [("toy", None, "invalid_field")]),
+    Case("stop_answerable_true",
+         editing("toy", lambda toy: toy["stops"]["needs-owner"].update(answerable=True)),
+         [("toy", None, "invalid_field")]),
+    Case("stop_answerable_on_a_retry_stop",
+         editing("toy", lambda toy: toy["stops"]["step-failed"].update(answerable=False)),
+         [("toy", None, "invalid_field")]),
     Case("stop_again_not_a_list",
          editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again="draft")),
          [("toy", None, "invalid_field")]),
@@ -867,6 +873,12 @@ class ToyProcedureTest(unittest.TestCase):
     def test_a_pinned_stop_is_accepted(self):
         directory = broken_copy(
             editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned=True)))
+        code, out = check(str(directory))
+        self.assertEqual((code, out), (0, SHIPPED_OK))
+
+    def test_a_not_answerable_stop_is_accepted(self):
+        directory = broken_copy(
+            editing("toy", lambda toy: toy["stops"]["needs-owner"].update(answerable=False)))
         code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 

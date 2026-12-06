@@ -45,6 +45,7 @@ STOPS = ["land", "claim-lost", "claim", "head-moved", "checks", "checks-fix", "c
          "unreleased-lock", "awaiting-look", "main-red"]
 
 RETRY = ("claim", "land-contended", "sync-contention", "checks-pending", "main-red")
+NOT_ANSWERABLE = ("land", "claim-lost", "head-moved", "merge", "unreleased-lock")
 
 
 def need_of(stop: str) -> str:
@@ -231,9 +232,10 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(steps["release"]["in"], ["run.repo_root", "run.issue", "run.repo", "run.holder",
                                                   "attempt.items"])
         for name in STOPS:
+            state = {"answerable": False} if name in NOT_ANSWERABLE else {}
             need = need_of(name)
-            self.assertEqual(wrapper["stops"][name], {"need": need, "reenter": "attempt"}, name)
-            self.assertEqual(attempt["stops"][name], {"need": need, "reenter": "renew"}, name)
+            self.assertEqual(wrapper["stops"][name], {"need": need, "reenter": "attempt", **state}, name)
+            self.assertEqual(attempt["stops"][name], {"need": need, "reenter": "renew", **state}, name)
 
     def test_no_step_is_named_as_a_stop_and_each_stop_target_is_a_stop(self):
         for name in ("land", "land-attempt"):
