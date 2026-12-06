@@ -441,7 +441,7 @@ names in a checked round, in question order. `round_pictures(checked)` is the un
 in question then picture order. `parse_ask_request(body)` reads the manager's `{"sprint_id", "secret", "round"}`
 (exactly those keys, plus an optional `"dry_run"` that must be `true` and, only beside it, an optional
 `"uploading"`, a list of unique strings that fully match `PICTURE_ID`) and returns `(sprint_id, secret, round,
-dry_run, uploading)`, `uploading` a frozenset, empty unless given, `round` an object whose keys are a subset of
+dry_run, uploading)`, `uploading` a frozenset, None unless given (an empty list is given: it says the round is whole), `round` an object whose keys are a subset of
 `questions, blocker`; `parse_round_answer(body)` reads the
 page's body, one or both of `choice` and `text`, and returns `(project_id, sprint_id, round_id, index, choice,
 text)` with an absent one None; `parse_look_retry(body)` reads the page's retry of a look card's approval, exactly
@@ -1409,7 +1409,7 @@ def parse_report_request(body: bytes) -> tuple[str, str, dict, bool]:
 ROUND_KEYS = ("questions", "blocker")
 
 
-def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool, frozenset[str]]:
+def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool, frozenset[str] | None]:
     value = _decoded(body)
     dry_run = isinstance(value, dict) and "dry_run" in value
     if dry_run and value["dry_run"] is not True:
@@ -1423,7 +1423,9 @@ def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool, frozenset[str]
     round_ = value["round"]
     if not isinstance(round_, dict) or not set(round_) <= set(ROUND_KEYS):
         raise ValueError(f"round must be an object of {', '.join(ROUND_KEYS)}")
-    uploading = value.get("uploading", [])
+    uploading = value.get("uploading")
+    if uploading is None and "uploading" not in value:
+        return sprint_id, value["secret"], round_, dry_run, None
     if (not isinstance(uploading, list)
             or not all(isinstance(one, str) and PICTURE_ID.fullmatch(one) for one in uploading)
             or len(set(uploading)) != len(uploading)):
@@ -2011,7 +2013,8 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
     `blocker` is the checked round's flag, which the card shows as "stops all work". It compares only
     the members a manager can change on a card: the round's `blocker`, the ask, context, blocks, options,
     recommendation, `needs_words` (as a set: the card only asks whether an option is in it), `need`,
-    `owner_only`, `consequential`, the `action`, the look's issue, pr, head and approve, and the
+    `owner_only`, whether the card is consequential (the mark, or a look, an action or a before/after
+    pair: the card shows the same either way), the `action`, the look's issue, pr, head and approve, and the
     pictures' picture, line and pair in order."""
     look = asked.get("look")
     return (blocker == old.blocker
@@ -2021,7 +2024,10 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
             and set(asked.get("needs_words", ())) == set(old.needs_words)
             and asked.get("need") == old.need
             and asked.get("owner_only", False) == old.owner_only
-            and asked.get("consequential", False) == old.consequential
+            and (asked.get("consequential", False) or look is not None or asked.get("action") is not None
+                 or is_look(p.get("pair") for p in asked.get("pictures", ())))
+            == (old.consequential or old.look is not None or old.action is not None
+                or is_look(p.pair for p in old.pictures))
             and asked.get("action") == (None if old.action is None else
                                         {"command": old.action.command,
                                          "approve": old.action.approve})

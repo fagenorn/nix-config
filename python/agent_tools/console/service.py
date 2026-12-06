@@ -925,7 +925,8 @@ every sweep holds; a sprint's own pictures also include those a kept `questions.
 retention does not end the ownership), then `Refused(REPEATS_OPEN)` (#2307) for the first question
 whose ask equals that of an open question its own `replaces` does not name, then
 `Refused(REPLACES_UNCHANGED)` (#2332) for the first question whose `replaces` names an open question that
-`sprints.unchanged` finds it equals (nothing to change: the open card stays as it is); it appends exactly one
+`sprints.unchanged` finds it equals (nothing to change: the open card stays as it is; not for a dry run without `uploading`, whose
+question lacks its file members); it appends exactly one
 `questions.asked` row `{"sprint_id", "goal", "blocker", "questions"}` (the checked round) plus a
 top-level `"pictures"`, the round's unique picture ids, only when the round names any (the sweep
 keeps those pictures), folds,
@@ -934,14 +935,14 @@ A body that also carries `"dry_run": true` runs every one of those refusals thro
 (the same `_checked_ask` under the same lock) and appends and publishes nothing; the 200 answer is
 `{"questions":<n>}` without a round (`sprint ask` sends its round without its `file` members first,
 so a refusal comes before any upload). A dry run may also carry `"uploading": [<picture id>, ...]`, unique
-picture ids and only beside `dry_run` (else 400 `bad round`): `check_round(sprint_id, secret, round_,
+picture ids (an empty list included: the round is whole) and only beside `dry_run` (else 400 `bad round`): `check_round(sprint_id, secret, round_,
 uploading)` passes them to `_checked_ask`, which skips the ownership check (`PICTURE_FOREIGN`,
 `PICTURE_UNKNOWN`) for exactly those ids, the ones the command is about to upload; every other picture is
 checked as above. The round's picture rule (#1092), `Refused(LOOK_WITHOUT_PICTURE)`
 for the first question whose ask or context names screenshots, a `.png` file or a screenshots folder
 and carries no picture, and `LOOK_PAIR` for a look card without its before/after pair, are `sprints.checked_round`'s; a dry
 run passes `files_withheld` and skips them only without `uploading` (a body whose round has its `file` members left out,
-which `sprint ask` has already judged whole); with `uploading` the round is whole and both rules apply.
+which `sprint ask` has already judged whole); with `uploading`, even empty, the round is whole and both rules apply.
 `answer_question(project_id, sprint_id, round_id, index, choice, text)`, under the lock, raises
 `Refused(NOT_OPEN)` unless the sprint is open and of that project, `ENDED` unless
 `sprints.takes_questions`, `UNKNOWN_QUESTION` unless
@@ -9596,17 +9597,20 @@ class ConsoleService(ActionPermit):
                     raise sprints.Refused(sprints.REPEATS_OPEN.format(
                         n=n, round=open_.round_id, index=open_.index))
         for n, old in replaced.items():
-            if sprints.unchanged(checked["questions"][n - 1], old, checked["blocker"]):
+            # A dry run that left its file members out is not the whole question: a picture may be coming.
+            if not files_withheld and sprints.unchanged(checked["questions"][n - 1], old, checked["blocker"]):
                 raise sprints.Refused(sprints.REPLACES_UNCHANGED.format(
                     n=n, round=old.round_id, index=old.index))
         return sprint, checked
 
     def check_round(self, sprint_id: str, secret: str, round_: dict,
-                    uploading: frozenset[str] = frozenset()) -> int:
-        """The question count of a round `ask_questions` would take now; nothing is written."""
+                    uploading: frozenset[str] | None = None) -> int:
+        """The question count of a round `ask_questions` would take now; nothing is written.
+
+        `uploading` None means the round's file members were left out; a set, even an empty one, means it is whole."""
         with self._ingest:
             return len(self._checked_ask(
-                sprint_id, secret, round_, not uploading, uploading)[1]["questions"])
+                sprint_id, secret, round_, uploading is None, uploading or frozenset())[1]["questions"])
 
     def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int]:
         """Append one `questions.asked` event for an approved sprint; the round's id and size."""

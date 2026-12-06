@@ -1251,13 +1251,14 @@ class PictureAskTest(PictureCase):
                          (1, "", f"sprint: refused 409: {reason}\n"))
         self.assertEqual(len(self.rows("picture.stored")), 2)
         self.assertEqual(len(self.rows("questions.asked")), 1)
-        zoomed = {"questions": [{**same["questions"][0], "pictures": [
-            *same["questions"][0]["pictures"],
-            {"file": str(before), "line": "the card, zoomed"}]}]}
-        got = self.ask(svc, sid, zoomed)
+        # Only the bytes behind each file change: the count, captions, order and pairing are the same.
+        swapped = {"questions": [{**same["questions"][0], "pictures": [
+            {"file": str(self.write("before2.png", WIDE)), "line": "the card before", "pair": "before"},
+            {"file": str(self.write("after2.png", PIXEL)), "line": "the card after", "pair": "after"}]}]}
+        got = self.ask(svc, sid, swapped)
         self.assertEqual((got.returncode, got.stderr), (0, ""))
         new = self.rows("questions.asked")[-1][0]
-        self.assertEqual([m["picture"] for m in new["questions"][0]["pictures"]], [a, b, a])
+        self.assertEqual([m["picture"] for m in new["questions"][0]["pictures"]], [b, a])
         (card,) = [i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"]
         new_seq = [row[0] for row in support.log_rows(self.store) if row[2] == "questions.asked"][-1]
         self.assertEqual(card["key"], f"question/{sid}/{new_seq}/0")

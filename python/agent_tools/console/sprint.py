@@ -1035,11 +1035,6 @@ def send_part(args: argparse.Namespace, sprint: str, secret: str, what: str, val
         # An id is as long as its placeholder, so the whole request's size is known before an upload.
         if len(json.dumps({"sprint_id": sprint, "secret": secret, what: named}).encode()) > limit:
             raise Refused(f"sprint: refused before sending: the {what} is larger than {limit} bytes")
-        # An id is as long as its placeholder, so the whole request's size is known before a file is read.
-        if len(json.dumps({"sprint_id": sprint, "secret": secret, "round": named}).encode()
-               ) > service.MAX_ASK_BYTES:
-            raise Refused("sprint: refused before sending: the round is larger than "
-                          f"{service.MAX_ASK_BYTES} bytes")
         check_header_secret(secret)
         files = [read_picture(Path(m["file"])) for m in members]
         # The console judges the named pictures and the sprint's state now, so a refusal leaves

@@ -461,7 +461,12 @@ class QuestionWithdrawTest(QuestionRouteTest):
             body = json.dumps({"sprint_id": sid, "secret": secret, "round": round_, **extra})
             return support.post_page(svc.address, ASK, JSON, body.encode())
 
-        for extra in ({}, {"dry_run": True}):
+        # A dry run that leaves out its file members (no `uploading`) is not the whole question, so
+        # it cannot say nothing changed: the picture may still be coming.
+        got = self.assert_unchanged(svc, lambda: post(
+            {"questions": [{**Q0, "replaces": mark}]}, dry_run=True))
+        self.assertEqual((got[0], got[2]), (200, b'{"questions":1}'))
+        for extra in ({}, {"dry_run": True, "uploading": []}):
             with self.subTest(unchanged=extra):
                 got = self.assert_unchanged(
                     svc, lambda: post({"questions": [{**Q0, "replaces": mark}]}, **extra))
@@ -506,22 +511,36 @@ class QuestionWithdrawTest(QuestionRouteTest):
                         if v is not None}
             round_ = {"questions": [question], **({} if blocker is None else {"blocker": blocker})}
             body = json.dumps({"sprint_id": sid, "secret": secret, "dry_run": True,
-                               "round": round_})
+                               "uploading": [], "round": round_})
             return support.post_page(svc.address, ASK, JSON, body.encode())[0]
 
         for name, changes in (
                 ("the same words in another order", {"needs_words": ["later", "no"]}),
+                ("a consequential mark the action card already has", {"consequential": True}),
                 ("nothing", {})):
             with self.subTest(refused=name):
                 self.assertEqual(dry(**changes), 409)
         for name, changes in (
                 ("the command it authorises", {"action": {
                     "command": "gh secret set API_KEY --repo o/b", "approve": "yes"}}),
-                ("a consequential mark", {"consequential": True}),
                 ("the round now stops all work", {"blocker": True}),
                 ("one word-taking option", {"needs_words": ["no"]})):
             with self.subTest(taken=name):
                 self.assertEqual(dry(**changes), 200)
+
+    def test_a_replacement_that_only_marks_a_plain_question_consequential_is_taken(self):
+        svc = self.open()
+        sid, r = self.asked(svc)
+        secret = self.secret(sid)
+
+        def dry(**card):
+            body = json.dumps({"sprint_id": sid, "secret": secret, "dry_run": True,
+                               "uploading": [], "round": {"questions": [
+                                   {**Q0, "replaces": {"round": r, "index": 0}, **card}]}})
+            return support.post_page(svc.address, ASK, JSON, body.encode())[0]
+
+        self.assertEqual(dry(), 409)
+        self.assertEqual(dry(consequential=True), 200)
 
     def test_a_replacement_that_only_drops_the_owner_only_mark_is_taken(self):
         svc = self.open()
@@ -529,8 +548,9 @@ class QuestionWithdrawTest(QuestionRouteTest):
         secret = self.secret(sid)
 
         def dry(**card):
-            body = json.dumps({"sprint_id": sid, "secret": secret, "dry_run": True, "round": {
-                "questions": [{**Q0, "replaces": {"round": r, "index": 0}, **card}]}})
+            body = json.dumps({"sprint_id": sid, "secret": secret, "dry_run": True,
+                               "uploading": [], "round": {"questions": [
+                                   {**Q0, "replaces": {"round": r, "index": 0}, **card}]}})
             return support.post_page(svc.address, ASK, JSON, body.encode())[0]
 
         self.assertEqual(dry(owner_only=True), 409)
@@ -551,11 +571,13 @@ class QuestionWithdrawTest(QuestionRouteTest):
             card = {**look, **({"pictures": pictures} if pictures else {})}
             body = json.dumps({"sprint_id": sid, "secret": secret, "dry_run": True,
                                "round": {"questions": [card]},
-                               **({"uploading": uploading} if uploading else {})})
+                               **({"uploading": uploading} if uploading is not None else {})})
             return support.post_page(svc.address, ASK, JSON, body.encode())[::2]
 
         refused = (409, sprints.LOOK_PAIR.format(n=1).encode() + b"\n")
         self.assertEqual(dry(None, None), (200, b'{"questions":1}'))
+        # A supplied list, even an empty one, says the round is whole: a look card without its pair is refused.
+        self.assertEqual(dry(None, []), refused)
         self.assertEqual(dry(lone, ["1" * 64]), refused)
         self.assertEqual(dry(pair, ["1" * 64, "2" * 64]), (200, b'{"questions":1}'))
 

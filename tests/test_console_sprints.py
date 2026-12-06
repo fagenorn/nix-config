@@ -2249,9 +2249,9 @@ class RoundParseTest(unittest.TestCase):
                                **changes}).encode()
 
         self.assertEqual(sprints.parse_ask_request(ask()),
-                         (SID, "s3cret", ROUND, False, frozenset()))
+                         (SID, "s3cret", ROUND, False, None))
         self.assertEqual(sprints.parse_ask_request(ask(dry_run=True)),
-                         (SID, "s3cret", ROUND, True, frozenset()))
+                         (SID, "s3cret", ROUND, True, None))
         ids = ["a" * 64, "b" * 64]
         self.assertEqual(sprints.parse_ask_request(ask(dry_run=True, uploading=ids)),
                          (SID, "s3cret", ROUND, True, frozenset(ids)))
