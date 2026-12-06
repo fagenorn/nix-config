@@ -185,10 +185,20 @@ def tracked_files(repo: Path, directory: str) -> list[str]:
 
 
 def command_row_values(table: str) -> dict[str, str]:
-    """Each row of the `commands` attrset in lib/agent-tools.nix: command -> value, quotes dropped."""
+    """Each row of the `commands` attrset in lib/agent-tools.nix: command -> value, quotes dropped.
+
+    The name may be quoted or a bare Nix identifier and the value a quoted or an indented string.
+    Any line of the attrset that is neither a row nor a comment raises, so no row is skipped."""
     block = re.search(r"^  commands = \{\n(.*?)^  \};", table, re.M | re.S).group(1)
-    rows = re.findall(r'^\s*"([^"]+)"\s*=\s*(?:"([^"]*)"|\'\'(.*?)\'\');', block, re.M)
-    return {name: quoted or indented for name, quoted, indented in rows}
+    row = re.compile(r'^[ \t]*(?:"([^"]+)"|([A-Za-z_][\w\'-]*))\s*=\s*(?:"([^"]*)"|\'\'(.*?)\'\');',
+                     re.M | re.S)
+    rest = row.sub("", block)
+    unparsed = [line for line in rest.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")]
+    if unparsed:
+        raise ValueError(f"commands rows not read: {unparsed}")
+    return {quoted or bare: value or indented
+            for quoted, bare, value, indented in row.findall(block)}
 
 
 def delivery_targets(targets) -> list[str]:
@@ -398,6 +408,19 @@ class SyntheticLayoutTest(unittest.TestCase):
         self.assertEqual(command_row_values(table),
                          {"console": "console.console", "forge-markers": "claims.forge_markers",
                           "forge-claim": "dotnet"})
+
+    def test_a_bare_name_claims_command_row_is_read_and_an_unreadable_row_raises(self):
+        table = ('  commands = {\n    forge-markers = "claims.forge_markers";\n'
+                 '    "console" = "console.console";\n  };\n')
+        self.assertEqual(command_row_values(table),
+                         {"forge-markers": "claims.forge_markers", "console": "console.console"})
+        with self.assertRaises(ValueError):
+            command_row_values('  commands = {\n    "a" = lib.mkDefault "claims.forge_markers";\n  };\n')
+
+    def test_a_present_module_pinned_to_an_unrelated_issue_is_a_finding(self):
+        ledger = {"known.py": "https://github.com/fagenorn/nix-config/issues/1"}
+        self.assertEqual(claims_ledger_findings([f"{CLAIMS_DIR}/known.py"], ledger),
+                         [f"{CLAIMS_DIR}/known.py has no port issue"])
 
     def test_a_planted_cross_area_import_is_refused(self):
         files = {**BASE, "beta/d.py": "from agent_tools.alpha import b\n"}
