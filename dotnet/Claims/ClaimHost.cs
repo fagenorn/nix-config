@@ -12,18 +12,21 @@ public sealed class ClaimHost : IClaimHost
     private readonly Func<string, string?> environment;
     private readonly IHolderLiveness liveness;
     private readonly Func<string, IReadOnlyList<string>, string?> git;
+    private readonly Func<string> hostName;
 
-    public ClaimHost(Func<string, string?> environment, IHolderLiveness liveness, Func<string, IReadOnlyList<string>, string?>? git = null)
+    /// <param name="hostName">This machine's name, as <see cref="Dns.GetHostName"/> reads it by default.</param>
+    public ClaimHost(Func<string, string?> environment, IHolderLiveness liveness, Func<string, IReadOnlyList<string>, string?>? git = null, Func<string>? hostName = null)
     {
         this.environment = environment;
         this.liveness = liveness;
         this.git = git ?? RepositoryProgram.Run;
+        this.hostName = hostName ?? Dns.GetHostName;
     }
 
     /// <summary>The holder liveness this host was given.</summary>
     public IHolderLiveness Liveness => liveness;
 
-    public string ThisHost => Dns.GetHostName().Split('.', 2)[0];
+    public string ThisHost => hostName().Split('.', 2)[0];
 
     public IReadOnlyDictionary<string, string> Identity()
     {
