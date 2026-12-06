@@ -810,6 +810,30 @@ class RunTest(RunCase):
         where = str(self.worktree.resolve())
         self.assertEqual(self.logged(), [f"{where} lint", f"{where} test", f"{where} lint"])
 
+    def test_a_command_verify_slot_ends_at_a_declared_1_second_bound_is_a_timeout_in_the_run_record(self):
+        sleeper = "import time;print('building',flush=True);time.sleep(30)"
+        argv = self.command("lint", sleeper)["argv"]
+        self.git("remote", "add", "origin", "git@github.com:example/alpha.git")
+        declaration = json.loads((REPO_ROOT / "home/common/agent-skills/host-declaration.json").read_text())
+        declaration["verify_short_lane"] = {"slots": 1, "bound_seconds": 1,
+                                            "commands": {"example/alpha": [argv]}}
+        (Path(self.env["HOME"]) / ".agents/share/host-declaration.json").write_text(json.dumps(declaration))
+        self.declare({"lint": sleeper})
+
+        answer = self.answer(self.run_verified())
+        stored = json.loads((Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
+                             / "verified-tree-last.json").read_text())["results"][0]
+
+        self.assertEqual(answer["verdict"], "failed")
+        (lint,) = answer["results"]
+        for result in (lint, stored):
+            self.assertEqual((result["id"], result["status"], result["bound_seconds"]), ("lint", "fail", 1))
+            self.assertNotIn("exit", result)
+            self.assertGreaterEqual(result["elapsed_seconds"], 1.0)
+            self.assertEqual(result["elapsed_seconds"], round(result["held_seconds"], 1))
+            first = result["summary"].splitlines()[0]
+            self.assertEqual(first, f"timed out after {result['elapsed_seconds']} s (bound 1 s)")
+
     def test_an_id_whose_condition_matches_no_changed_path_is_skipped_with_its_reason(self):
         reason = "no documentation changed"
         self.declare({"lint": "", "test": ""},
