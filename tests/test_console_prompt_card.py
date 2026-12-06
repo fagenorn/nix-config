@@ -219,7 +219,14 @@ class PromptCardTest(unittest.TestCase):
             "project_id": PROJECT, "sprint_id": SPRINT, "prompt": 3, "title": title,
             "headline": f"The manager of {title} asks to run a command",
             "words": "Create the delivery's worktree", "command": "git worktree add ../w",
-            "summary": None, "answered": False, "waiting_since": AT}])
+            "summary": None, "answered": False, "waiting_since": AT, "steps_missing": False,
+            "card_parts": [
+                {"part": "what", "text": f"What this is: The command the manager of {title} wants to run"},
+                {"part": "why", "text": "Why you: The session runs it only with your yes"},
+                {"part": "steps", "text": "Your steps: Read the command and what it is for, then allow it "
+                                          "once or refuse it"},
+                {"part": "after", "text": "After you answer: Allow runs the command once; refuse tells "
+                                          "the manager no, and so does no answer within 10 minutes"}]}])
         plain = prompt_card.prompts([asked(1)])
         self.assertEqual(prompt_card.inbox_entries(
             list(plain.values()), {SPRINT: state}, {PROJECT: "/srv/p00"})[0]["words"],

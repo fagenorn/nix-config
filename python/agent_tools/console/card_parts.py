@@ -1,0 +1,91 @@
+"""`card_parts`: what a card says it is, why it is the owner's, the steps and what follows (#1798, ADR-console-113).
+
+A pure module with no I/O. Every brief, question (a look card is a question with a `look`) and permission
+entry carries `card_parts`, a list of `{"part", "text"}` in the fixed order `PARTS` (`what`, `why`, `steps`,
+`after`), and `steps_missing`. Each `text` starts with the part's label (`LABELS`).
+
+`question_parts(question, title)`, `brief_parts(sprint)` and `permission_parts(prompt, title)` return
+`{"card_parts": [...], "steps_missing": bool}`. A part the manager wrote (a question's `what`, `why_you`,
+`steps` and `after`) wins; otherwise the console fills what it knows itself, and a part nobody gave is left
+out:
+
+- a brief gets all four;
+- a look card gets what, why you, steps and after (the change merges once the owner approves this head);
+- an action card gets its after (only the approve option with no words runs the one command);
+- an `owner_only` question gets its why;
+- any other question gets its after only (the answer goes to the sprint's manager);
+- a permission card gets all four.
+
+A card with no steps gets the steps line `NO_STEPS` (its text under the label `Your steps: `) and
+`steps_missing` true. The permission card's wait is `manager.PROMPT_HOLD_SECONDS`, never a number restated here.
+
+Imports. This module imports only `console.manager` and `console.sprints`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from agent_tools.console import manager
+from agent_tools.console.sprints import Question, SprintState, sprint_title
+
+PARTS = ("what", "why", "steps", "after")
+LABELS = {"what": "What this is: ", "why": "Why you: ", "steps": "Your steps: ", "after": "After you answer: "}
+NO_STEPS = "No steps given: ask the manager"
+
+BRIEF = {
+    "what": "The plan for {title}",
+    "why": "You approve a plan before the manager starts any work",
+    "steps": "Read the brief, then approve it or ask for changes",
+    "after": "Approve and the manager cuts the work into issues and starts it; ask for changes and it revises the brief first",
+}
+LOOK = {
+    "what": "A change that has to be looked at before it merges",
+    "why": "Only you can judge how it looks",
+    "steps": "Compare the before and after, then approve this head, approve with one fix, or ask for changes",
+    "after": "The change merges once you approve this head",
+}
+ACTION_AFTER = "Only the approve option with no words beside it lets the manager run the one command, once; any other answer does not"
+OWNER_ONLY_WHY = "The manager marked this for you alone"
+ANSWER_AFTER = "Your answer goes to the manager of the sprint"
+PERMISSION = {
+    "what": "The command the manager of {title} wants to run",
+    "why": "The session runs it only with your yes",
+    "steps": "Read the command and what it is for, then allow it once or refuse it",
+    "after": "Allow runs the command once; refuse tells the manager no, and so does no answer within {minutes} minutes",
+}
+
+
+def _result(given: Mapping[str, str | None]) -> dict:
+    """The entry members for the parts that have a text, in `PARTS` order, with the missing-steps line."""
+    parts = {part: text for part, text in given.items() if text}
+    missing = "steps" not in parts
+    if missing:
+        parts["steps"] = NO_STEPS
+    return {"card_parts": [{"part": part, "text": LABELS[part] + parts[part]} for part in PARTS if part in parts],
+            "steps_missing": missing}
+
+
+def question_parts(question: Question, title: str) -> dict:
+    """The parts of a question card: the manager's own, else what the console knows (see the module docstring)."""
+    if question.look is not None:
+        known = dict(LOOK)
+    elif question.action is not None:
+        known = {"after": ACTION_AFTER}
+    else:
+        known = {"after": ANSWER_AFTER}
+    if question.owner_only and "why" not in known:
+        known["why"] = OWNER_ONLY_WHY
+    written = {"what": question.what, "why": question.why_you, "steps": question.steps, "after": question.after}
+    return _result({part: written.get(part) or known.get(part) for part in PARTS})
+
+
+def brief_parts(sprint: SprintState) -> dict:
+    """The four parts of a brief card."""
+    return _result({part: text.format(title=sprint_title(sprint)) for part, text in BRIEF.items()})
+
+
+def permission_parts(prompt: object, title: str) -> dict:
+    """The four parts of a permission card; `prompt` is the held prompt the card is for."""
+    minutes = manager.PROMPT_HOLD_SECONDS // 60
+    return _result({part: text.format(title=title, minutes=minutes) for part, text in PERMISSION.items()})
