@@ -21,6 +21,7 @@ from agent_tools.delivery.engine_commands import CommandTable
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.land_ledger_support import LedgerMaker
 from tests.test_engine_continue_sync import stopped
+from tests.test_engine_outline_route_steps import BUILD_PREFLIGHT, BUILT
 
 TIER = "integration"  # every case runs the procedure check as a process
 
@@ -212,6 +213,51 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                           {"type": "outcome", "step": step, "outcome": outcome, "result": result}]
         action = engine_core.replay(procedure, inputs, continued).action
         self.assertEqual((type(action), action.step, action.visit), (engine_core.StartSession, "presync", 1))
+
+    @staticmethod
+    def before_prove_resolve_edit(directory: Path) -> None:
+        """The outline-build copy as it was before a conflict refusal of the proof was resolved: `prove-failed` and the
+        two `prove-gate` steps map no `resolve`, and the three steps of the resolution are not there."""
+        path = directory / "outline-build.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        gone = ("prove-resolve", "prove-conflict", "prove-refused")
+        document["steps"] = [item for item in document["steps"] if item["id"] not in gone]
+        for item in document["steps"]:
+            if item.get("grader") == "prove-gate":
+                del item["on"]["resolve"]
+        path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+    def test_a_build_interrupted_just_after_its_proof_recorded_a_conflict_is_migrated_and_reaches_the_resolution(self):
+        conflicted = {"verdict": "error", "measured": False, "reason": "conflicts", "tests": [], "passing": [],
+                      "files": ["a.py"], "named": [{"finding": "a.py", "restates": "a file that conflicts with origin/main"}]}
+        walked = [("preflight", "clear", BUILD_PREFLIGHT), ("lanes", "one", {}),
+                  ("build-slices", "done", {"items": [{"end": "done", "item": 1, "run": "/r"}]}),
+                  ("implement", "built", BUILT), ("prove", "error", conflicted)]
+        older, source = self.procedures("before-prove-resolve", self.before_prove_resolve_edit), self.procedures("source")
+        run = engine_ledger.create_run(
+            project="project", issue=7, procedure="outline-build", procedures_dir=older, platform_revision="revision",
+            host="host", inputs={**INPUTS, "root_dir": str(self.base), "documents": "[]"},
+            now=datetime(2026, 11, 29, tzinfo=timezone.utc), token="ef56", root=self.base / "runs")
+        seen: dict[str, int] = {}
+        for step, outcome, result in walked:
+            seen[step] = visit = seen.get(step, 0) + 1
+            engine_ledger.append_event(run, {"event": "step_entered", "at": NOW, "step": step, "visit": visit,
+                                             "stage": "building"})
+            engine_ledger.store_result(run, step=step, visit=visit, result=result, at=NOW, wall_seconds=0, turns=0,
+                                       tokens=dict(NO_TOKENS), spend_usd=0)
+            for event, extra in (("outcome_graded", {}), ("transition_taken", {"to": "next"})):
+                engine_ledger.append_event(run, {"event": event, "at": NOW, "step": step, "visit": visit,
+                                                 "outcome": outcome, **extra})
+
+        refused = engine_check.verdict(run / "procedure", self.table.project_ids(), caps=False)[1]["refusals"]
+        result = engine_migrate.migrate(run, source, self.table)
+
+        self.assertIn("resolve", json.dumps(refused))
+        self.assertIsInstance(result, engine_migrate.Migrated, result)
+        self.assertIn("outline-build/prove-failed", result.changed)
+        self.assertEqual(engine_migrate.digest(run / "procedure"), sums_digest(source))
+        action = engine_migrate._pending(run, run / "procedure", engine_ledger.read_run(run))
+        self.assertEqual((type(action), action.step), (engine_core.StartSession, "prove-resolve"))
 
     def test_a_copy_that_checks_is_kept_and_nothing_is_written(self):
         run = self.run_of(self.procedures("current"))

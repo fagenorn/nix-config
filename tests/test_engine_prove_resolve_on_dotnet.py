@@ -35,7 +35,9 @@ STEPS = StepCoverage(PROCEDURES, ("outline-build",), only=("prove-resolve", "pro
 
 NEW_TEST = "checks/check_farewell.py"
 OWN_TEST = "def check_farewell():\n    return True\n"
-MAIN_TEST = "def check_farewell():\n    return False\n"
+MAIN_TEST = "def check_goodbye():\n    return True\n"  # main's own addition: it and OWN_TEST can both hold
+BOTH_TESTS = OWN_TEST + "\n" + MAIN_TEST
+OPPOSED_TEST = "def check_farewell():\n    return False\n"  # main's change to the same function: it cannot hold with OWN_TEST
 
 
 def conflicting(*files: str) -> dict:
@@ -92,7 +94,7 @@ class ProveResolveRunTest(OutlineScenario):
         build = holding({**IMPLEMENTED, "reply": {**IMPLEMENTED["reply"], "tests": [NEW_TEST]},
                          "commit_again": {"path": NEW_TEST, "text": OWN_TEST},
                          "upstream": {"path": NEW_TEST, "text": MAIN_TEST}})
-        resolve = {"reply": RESOLVED, "merge": {"resolve": {NEW_TEST: OWN_TEST}}}
+        resolve = {"reply": RESOLVED, "merge": {"resolve": {NEW_TEST: BOTH_TESTS}}}
         run = self.outlined({"build": build, "prove-resolve": resolve}, reads=True, tests="dependent")
 
         self.finish(run, "done")
@@ -109,7 +111,22 @@ class ProveResolveRunTest(OutlineScenario):
         self.assertIn("origin/main", prompt)
         landed = subprocess.run([REAL_GIT, "--git-dir", str(run.bare), "show", f"main:{NEW_TEST}"],
                                 capture_output=True, text=True)  # the delivered branch is gone: read what main holds
-        self.assertEqual((landed.returncode, landed.stdout), (0, OWN_TEST), landed.stderr)
+        self.assertEqual((landed.returncode, landed.stdout), (0, BOTH_TESTS), landed.stderr)
+
+    def test_a_main_change_that_cannot_hold_with_the_issues_stops_at_slice_conflict_and_lands_nothing(self):
+        build = holding({**IMPLEMENTED, "reply": {**IMPLEMENTED["reply"], "tests": [NEW_TEST]},
+                         "commit_again": {"path": NEW_TEST, "text": OWN_TEST},
+                         "upstream": {"path": NEW_TEST, "text": OPPOSED_TEST}})
+        run = self.outlined({"build": build, "prove-resolve": {"reply": BLOCKED}}, reads=True, tests="dependent")
+
+        self.finish(run, "slice-conflict", "owner-decision")
+
+        child = self.named(run, "outline-build")[-1]
+        self.assertEqual(len(self.launched(run, "prove-resolve")), 1)
+        self.assertEqual(self.stored(child, "prove")["files"], [NEW_TEST])
+        landed = subprocess.run([REAL_GIT, "--git-dir", str(run.bare), "show", f"main:{NEW_TEST}"],
+                                capture_output=True, text=True)
+        self.assertEqual((landed.returncode, landed.stdout), (0, OPPOSED_TEST), landed.stderr)
 
 
 class ProveResolveRouteTests(Replayed):
@@ -196,17 +213,32 @@ class ProveResolveRouteTests(Replayed):
         self.assertIn("keep_alive", BUILD_PROCEDURE)
         self.assertLessEqual(len(BUILD_PROCEDURE["steps"]), 60)
 
-    def test_the_resolve_prompt_merges_the_integration_branch_once_and_aborts_when_blocked(self):
+    def test_the_resolve_prompt_pins_the_tried_commit_checks_ignored_files_and_blocks_what_cannot_both_hold(self):
         raw = (PROCEDURES / "prove-resolve.md").read_text(encoding="utf-8")
         text = re.sub(r"\s+", " ", raw)
 
-        for needle in ("git -C <worktree> merge --no-ff origin/{{preflight.integration_branch}}",
-                       "git -C <worktree> merge-base --is-ancestor origin/{{preflight.integration_branch}} HEAD",
-                       "leave no merge in progress (git -C <worktree> merge --abort)",
-                       "keep the issue's own intent", "{{prove.files}}", "Do not push."):
+        for needle in ("git -C <worktree> merge --no-ff <tip>",
+                       "git -C <worktree> merge-base --is-ancestor <tip> HEAD",
+                       "Do not fetch",  # the commit the proof tried is the one merged: the conflicts stay the named ones
+                       "rev-parse origin/{{preflight.integration_branch}}",
+                       "ls-files --others --ignored --exclude-standard",  # the proof's ignored-file check, on the tip
+                       "If the files left conflicted are not exactly {{prove.files}}",
+                       "Where the two cannot both stand, do not choose one",
+                       "{{prove.files}}", "Do not push."):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
+        for forgotten in ("keep the issue's own intent", "git -C <worktree> fetch"):
+            self.assertNotIn(forgotten, text)
         self.assertLess(len(raw.encode("utf-8")), 8192)
+
+    def test_the_resolve_prompt_leaves_a_merge_already_in_progress_alone(self):
+        text = re.sub(r"\s+", " ", (PROCEDURES / "prove-resolve.md").read_text(encoding="utf-8"))
+        guard = text.split("rev-parse -q --verify MERGE_HEAD succeeds", 1)[1].split("Do not fetch", 1)[0]
+
+        self.assertIn("never run merge --abort", guard)
+        self.assertIn("return status blocked", guard)
+        self.assertNotIn("merge --abort first", text)
+        self.assertIn("leaving no merge you started in progress", text)
 
 
 if __name__ == "__main__":
