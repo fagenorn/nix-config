@@ -283,6 +283,21 @@ class EngineRunsTest(unittest.TestCase):
                          "stopped at work that overlaps other work or main, needs your decision")
 
 
+class RunTrackerTest(unittest.TestCase):
+    RUN = {"run": "1511-20261121T160231Z-a1b2", "project": "example/project", "issue": 1511}
+
+    def test_the_poll_keeps_the_recorded_tracker_else_a_legacy_runs_repository_as_a_github_identity(self):
+        recorded = {**self.RUN, "tracker": "github:upstream/app", "inputs": {"repo": "fork/app"}}
+        self.assertEqual(engine_runs.run_tracker(recorded), "github:upstream/app")
+        legacy = {**self.RUN, "inputs": {"repo": "upstream/app"}}
+        self.assertEqual(engine_runs.run_tracker(legacy), "github:upstream/app")
+        for bare in ({**self.RUN}, {**self.RUN, "inputs": {}}, {**self.RUN, "inputs": {"repo": 7}},
+                     {**self.RUN, "inputs": {"repo": ""}}):
+            with self.subTest(run=bare):
+                self.assertIsNone(engine_runs.run_tracker(bare))
+        self.assertNotIn("tracker", engine_ledger.fold(legacy, [], lambda pid, started: False).as_json())
+
+
 class SprintEngineTest(unittest.TestCase):
     def read(self, fixture, probe, project="acme/app", issues=(41, 42), now_ms=None):
         return engine_runs.sprint_engine([poll_state(fixture, probe)], project, set(issues), now_ms)

@@ -357,6 +357,18 @@ def _root_of(name: str, parents: dict[str, str]) -> str:
     return name
 
 
+def run_tracker(run: Mapping[str, object]) -> str | None:
+    """The tracker identity the run's `run.json` records; a run from before that member (a legacy one) names its
+    repository only in `inputs.repo`, which reads as the identity of that repository on github.com. None when it
+    records neither."""
+    recorded = run.get("tracker")
+    if isinstance(recorded, str) and recorded:
+        return recorded
+    inputs = run.get("inputs")
+    repo = inputs.get("repo") if isinstance(inputs, Mapping) else None
+    return f"github:{repo}" if isinstance(repo, str) and repo else None
+
+
 def _one_per_head(found: Iterable[DeliveryRerun]) -> list[DeliveryRerun]:
     """One `DeliveryRerun` for each head of one delivery's: its first run, and the members of all its runs (P11)."""
     merged: dict[str, DeliveryRerun] = {}
@@ -439,6 +451,7 @@ class EngineRuns:
                 measured = proofs.get(name)
                 self._states[name] = replace(
                     self._states[name], delivery_reruns=tuple(child_reruns.get(name, ())),
+                    tracker=run_tracker(self._documents[name]),
                     tests_measured=measured[0] if measured else None, tests_reason=measured[1] if measured else None,
                     sessions=known + tuple(dict.fromkeys(
                         session for session in child_sessions.get(name, ()) if session not in known)))
