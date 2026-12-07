@@ -38,7 +38,8 @@ step reported is model text, which never rides this command's line.
    (`<ref>` is `origin/<name>` when that ref exists, else `<name>`). The merge base, the changed paths and the head are
    then read again from the merged tip (and from the fetched tip when nothing was merged), so the proof selects with the integration branch's code and measures only the
    branch's own tests. Every result of that call after a merge it made (`proved`, `passing`, `unmeasured`) carries
-   `"synced": <the merge commit>`, the new head; no merge (the branch held the tip), a stacked run and a `--head` call carry no
+   `"synced": <the merge commit>`, the new head, and so does an `error` raised after the merge (a changed test that fails with the change, a
+   run that did not report, a proof that could not be kept, a timeout); no merge (the branch held the tip), a stacked run and a `--head` call carry no
    `synced`, and the proof record item 8 writes is unchanged. The delivery's merge-review record reads it as the run's own merge
    (`land_tally.MADE`). A branch that already holds the tip, a `--head` call, a change with no changed test and a stacked
    run (its `--run-dir` holds a `stack.json`: it takes in only its blocker's head until the blocker lands,
@@ -126,9 +127,11 @@ NO_TEST_RAN = "no test ran in"
 
 class ProofError(Exception):
     """A step that could not give a proof; its message is the reason. `unmeasured` names the rows of the run that ran no
-    test, kept in the error result beside the genuine failure."""
+    test, kept in the error result beside the genuine failure. `synced` is the merge commit the call made before it failed,
+    kept in the error result so that the merge the run made is still named."""
 
     unmeasured: list[str] = []
+    synced: str | None = None
 
 
 class NoTestsSelected(ProofError):
@@ -482,6 +485,17 @@ def proof_path(root: Path, branch: str) -> Path:
 
 def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: str,
           branch: str | None = None, documents: object = None) -> dict:
+    made: list[str] = []  # the merge commit the call made, once it has: an error after it still names it
+    try:
+        return _prove(repo_root, integration_branch, head, run_dir, branch, documents, made)
+    except ProofError as error:
+        if made and error.synced is None:
+            error.synced = made[0]
+        raise
+
+
+def _prove(repo_root: str, integration_branch: str, head: str | None, run_dir: str,
+           branch: str | None, documents: object, made: list[str]) -> dict:
     snapshot = resolve_project.resolve(repo_root)
     declared = snapshot["bindings"]["workflow"].get("tests")
     if declared is None:
@@ -509,6 +523,8 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         except stacked_branch.StackError as error:
             raise ProofError(str(error)) from None
         synced = None if stacked is not None else sync_branch(root, keep_for, integration_branch)
+        if synced:
+            made.append(synced)
         if stacked is None:  # the fetch may have moved the integration tip even where nothing was merged
             head = synced or head
             base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
@@ -632,7 +648,8 @@ def main(argv: list[str] | None = None) -> int:
     except ProofError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
                                    "tests": [], "passing": [], "named": [],
-                                   **({"unmeasured": error.unmeasured} if error.unmeasured else {})})
+                                   **({"unmeasured": error.unmeasured} if error.unmeasured else {}),
+                                   **({"synced": error.synced} if error.synced else {})})
         return 1
     resolve_project.emit_json(result)
     return 0
