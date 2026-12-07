@@ -812,7 +812,7 @@ and `order` the running sprints' ids by rank owner, lead, moving, paused, in the
 `faults_text` is "1 problem users are hitting" or "<n> problems users are hitting" for the sprint's open live faults, null with none.
 `lane` (#1795) is `{"stretches": [{"bucket", "from", "to", "words", "label", "until"}, ...]}` for a running sprint with a placed minute in the
 last 24 hours, else null (an ended sprint, no ledger kept for its issues, a guest's view, or no `now_ms`). Its stretches come from
-`sprint_time.sprint_lane` over the sprint's tasks and its activity (`derive_view`'s `activity`: the working and delivery-moving intervals of the sessions `is_manager_session` ties to the sprint, drawn as working time just above idle, so a sprint with activity and no engine run has a lane too, #2399) (each shown engine run of its issues, with the events `derive_view`'s `engine_events`
+`sprint_time.sprint_lane` over the sprint's tasks and its activity (`derive_view`'s `activity`: the working and delivery-moving intervals of the sessions `sprint_session` ties to the sprint (its current manager and any earlier manager the log named for it) and of the deliveries naming its issues, whichever session runs them, drawn as working time just above idle, so a sprint with activity and no engine run has a lane too, #2399) (each shown engine run of its issues, with the events `derive_view`'s `engine_events`
 holds for the run id (its child runs' included; only `engine_roots`' own events, when it has the run, end the task), the issue's owner inbox records outside the sprint's check lines, and the sprint's hold history (`SprintState.holds`: each pause, stated wait and merge refusal its reports stated, from the report that first stated it, a repeat never moving it), in time order, clipped to the 24 hours before `now_ms`: `bucket` is one of `sprint_time.BUCKETS`, `from` and `to` ISO times,
 `words` the bucket's words for hover (`LANE_WORDS`) and `label` the words with the length ("waiting on you 9 h 50") for a stretch of at
 least `LABEL_MINUTES` minutes, else null, and `until` the ISO deadline a pause stretch states (a stated wait's time or a usage limit's) when it lies past `to`, else null. A minute no signal places has no stretch (ADR-console-110). The last stretch's bucket agrees with
@@ -1941,12 +1941,12 @@ def sprint_progress(sprint: SprintState, activity: ActivityFold, deliveries: Map
                     runs: Iterable[engine_runs_module.RunState], events: Mapping[str, Sequence[Mapping]],
                     now_ms: int | None) -> tuple[int | None, int | None]:
     """`(answered_ms, moved_ms)` of a sprint for `no_progress_shown` (#2399). `answered_ms` is the latest working moment of
-    the sessions `is_manager_session` ties to it (`activity`; an interval still open reads `now_ms`, else its start). `moved_ms`
+    the sessions `sprint_session` ties to it (`activity`; an interval still open reads `now_ms`, else its start). `moved_ms`
     is the latest `DeliveryState.moved_ms` of a run of its project that its manager session runs or that names one of its issues,
     the sprint's own kept `moved_ms` (the same movement, which outlives a run that ended since the last poll), or the latest event of an engine run it claims (`_claimed_runs`). Only a working reading or a movement counts, so the row
     a nudge itself causes (a resume's idle SessionStart) never does."""
     worked = [now_ms if stop is None and now_ms is not None else stop if stop is not None else start
-              for session_id, spans in activity.working.items() if is_manager_session(sprint, session_id)
+              for session_id, spans in activity.working.items() if sprint_session(sprint, activity, session_id)
               for start, stop in spans]
     moved = sprint_delivery_moves(sprint, deliveries)
     if sprint.moved_ms is not None:  # kept after a run ends (`delivery.gone`), so a run that moved and ended between polls counts
@@ -2235,16 +2235,24 @@ def _sprint_tasks(sprint: SprintState, records: Sequence[InboxRecord], runs: Ite
 NO_ACTIVITY = ActivityFold()
 
 
+def sprint_session(sprint: SprintState, activity: ActivityFold, session_id: str) -> bool:
+    """Whether `session_id` is a manager of `sprint`: its current one (`is_manager_session`) or one the log named for it
+    (`ActivityFold.managed`), so an earlier manager's time stays the sprint's after a takeover."""
+    return is_manager_session(sprint, session_id) or activity.managed.get(session_id) == (sprint.project_id, sprint.sprint_id)
+
+
 def _sprint_active(sprint: SprintState, activity: ActivityFold, end: datetime) -> list[tuple[datetime, datetime]]:
-    """The working and delivery-moving intervals of the sessions `is_manager_session` ties to `sprint`; an open one runs to `end`."""
-    found = []
+    """The working and delivery-moving intervals of the sprint's manager sessions (`sprint_session`) and of the deliveries of its
+    issues (`sprint_issue_numbers`) whichever session runs them, all of its project; an open one runs to `end`."""
+    spans: list[tuple[int, int | None]] = []
     for intervals in (activity.working, activity.delivery):
-        for session_id, spans in intervals.items():
-            if is_manager_session(sprint, session_id):
-                found.extend((datetime.fromtimestamp(start / 1000, timezone.utc),
-                              end if stop is None else datetime.fromtimestamp(stop / 1000, timezone.utc))
-                             for start, stop in spans)
-    return found
+        spans.extend(span for session_id, found in intervals.items() if sprint_session(sprint, activity, session_id)
+                     for span in found)
+    named = sprint_issue_numbers(sprint)
+    spans.extend(span for (project, issue), found in activity.issues.items()
+                 if project in (None, sprint.project_id) and issue in named for span in found)
+    return [(datetime.fromtimestamp(start / 1000, timezone.utc),
+             end if stop is None else datetime.fromtimestamp(stop / 1000, timezone.utc)) for start, stop in spans]
 
 
 def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: Sequence[engine_runs_module.RunState],

@@ -181,6 +181,27 @@ class ViewLanesTest(unittest.TestCase):
         self.assertEqual(lane_of(sprints_of(alone)[IDS["a"]]), [
             ("working-build", shown(2), shown(1), "building", "building 1 h 00")], "activity alone gives a lane")
 
+    def test_a_workers_delivery_of_the_sprints_issue_and_an_earlier_manager_are_the_sprints_working_time(self):
+        busy = dataclasses.replace(titled(reported(started(IDS["a"]), R, issues=((20, "building"),)), "Busy one"),
+                                   project_id="p00", manager_session="m2", manager_short_id=None)
+        stop = dataclasses.replace(run_of(20, "landing"), stop={"name": "claim-lost", "need": "retry"})
+        events = {stop.run: (entered(6, "landing"), ev("stop_reached", 3, step="land", stop="claim-lost", need="retry"))}
+        hour = 60 * MIN
+
+        def buckets(activity):
+            got = sprints_of(derive_view([state("p00", 1)], {}, sprints={IDS["a"]: busy}, now_ms=NOW, engine_runs=[stop],
+                                         engine_events=events, activity=activity))
+            return [s["bucket"] for s in got[IDS["a"]]["lane"]["stretches"]]
+
+        self.assertEqual(buckets(Fold())[-1], "idle")
+        worker = Fold(issues={("p00", 20): ((NOW - 2 * hour, NOW),)})
+        self.assertEqual(buckets(worker)[-1], "working-build", "a worker delivering issue 20 is the sprint's time")
+        self.assertEqual(buckets(Fold(issues={("p00", 21): ((NOW - 2 * hour, NOW),)}))[-1], "idle", "another issue is not")
+        self.assertEqual(buckets(Fold(issues={("p01", 20): ((NOW - 2 * hour, NOW),)}))[-1], "idle", "nor is another project's")
+        earlier = Fold(working={"m1": ((NOW - 2 * hour, NOW - hour),)}, managed={"m1": ("p00", IDS["a"])})
+        self.assertEqual(buckets(earlier)[-2:], ["working-build", "idle"], "an earlier manager's working time stays after a takeover")
+        self.assertEqual(buckets(Fold(working={"m1": ((NOW - 2 * hour, NOW - hour),)}))[-1], "idle")
+
     def test_a_stopped_run_with_no_card_draws_idle_and_the_one_with_a_card_draws_owner(self):
         sprints = {IDS["a"]: running(IDS["a"], 2, 20), IDS["b"]: running(IDS["b"], 1, 21)}
         stops = [dataclasses.replace(run_of(issue, "landing"), stop={"name": "claim-lost", "need": "retry"})

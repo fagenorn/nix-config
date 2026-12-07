@@ -21,9 +21,9 @@ def ms(minutes: float) -> int:
     return int(EPOCH.timestamp() * 1000) + int(minutes * MIN)
 
 
-def row(kind: str, minutes: float, payload: dict) -> Event:
+def row(kind: str, minutes: float, payload: dict, project: str | None = None) -> Event:
     at = (EPOCH + timedelta(minutes=minutes)).isoformat()
-    return Event(0, at, kind, None, payload)
+    return Event(0, at, kind, project, payload)
 
 
 def seen(minutes: float, state: str, session_id: str = "s-1") -> Event:
@@ -96,6 +96,39 @@ class ActivityFoldTest(unittest.TestCase):
         self.assertEqual(pruned.working, {"s-1": ((ms(20), ms(30)), (ms(40), None))})
         self.assertEqual(pruned.delivery, {"s-1": ((ms(200), ms(200) + deliveries.QUIET_AFTER_MS),)})
         self.assertEqual(activity.fold([seen(50, "idle")], pruned).working, {"s-1": ((ms(20), ms(30)), (ms(40), ms(50)))})
+
+    def test_a_deliverys_movement_is_kept_by_the_issues_it_names_and_a_managers_name_by_its_session(self):
+        sprint = "ab12" * 4
+        name = f"owner/p00 sprint {sprint}"
+
+        def worker(minutes, issues, project="owner/p00", session_id="w-1"):
+            return row("delivery.seen", minutes, {"session_id": session_id, "run_id": "r-1", "moved_ms": ms(minutes),
+                                                  "issues": [{"issue": i} for i in issues]}, project)
+
+        def named(minutes, state="working", session_id="m-1", given=name, project="owner/p00"):
+            return row("session.seen", minutes, {"session_id": session_id, "cwd": "/r", "repo": "/r", "state": state,
+                                                 "name": given}, project)
+
+        quiet = deliveries.QUIET_AFTER_MS
+        log = [worker(1, [12, 13]), worker(2, [12], session_id="w-2"), worker(90, [12]), worker(5, [14], project=None),
+               named(0), named(10, "idle"), named(20, session_id="m-2"), named(30, session_id="m-3", given="no sprint name here"),
+               named(31, session_id="m-4", project="owner/other"), named(32, session_id="m-5", given="owner/p00 sprint short")]
+        whole = activity.fold(log)
+        self.assertEqual(whole.issues, {("owner/p00", 12): ((ms(1), ms(2) + quiet), (ms(90), ms(90) + quiet)),
+                                        ("owner/p00", 13): ((ms(1), ms(1) + quiet),),
+                                        (None, 14): ((ms(5), ms(5) + quiet),)},
+                         "each issue a delivery names, by project, whichever session runs it")
+        self.assertEqual(whole.managed, {"m-1": ("owner/p00", sprint), "m-2": ("owner/p00", sprint)},
+                         "only a session whose name is a sprint's, in its own project")
+        for cut in range(len(log) + 1):
+            with self.subTest(cut=cut):
+                self.assertEqual(activity.fold(log[cut:], activity.fold(log[:cut])), whole)
+        bad = [row("delivery.seen", 1, {"session_id": "w-1", "run_id": "r", "moved_ms": ms(1), "issues": "12"}),
+               row("delivery.seen", 1, {"session_id": "w-1", "run_id": "r", "moved_ms": ms(1), "issues": [4, {"issue": True}, {}]})]
+        self.assertEqual(activity.fold(bad).issues, {})
+        pruned = activity.prune(whole, ms(60))
+        self.assertEqual(pruned.issues, {("owner/p00", 12): ((ms(90), ms(90) + quiet),)})
+        self.assertEqual(pruned.managed, {"m-2": ("owner/p00", sprint)}, "m-1's intervals ended, m-2's is open")
 
 
 if __name__ == "__main__":
