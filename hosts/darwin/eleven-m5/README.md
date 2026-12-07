@@ -402,6 +402,12 @@ the sample line `census_skipped_reads`. The unowned figure then includes the ski
 so it reads higher. A report with no totals or no process is an incomplete census: it records an `error`
 and no figure, and so does a timeout, a failed run or output that is not parseable.
 
+A census record with an `error` is an unread census: the unowned and top-owner figures stay null, never 0. After
+two samples in a row found one, the watcher queues one `census_unread` alert for the episode, naming the census's
+error, the live process count per user and the five command lines held by the most processes, all from one
+`ps -axwwo user=,pid=,args=` listing (a failed listing is said in the alert; `footprint` is never run for it). The
+episode ends at the next census that reads, and a later run of two alerts again.
+
 Each sample line also ends with `events`, what changed since the previous sample. `ram_disk_attached` and
 `ram_disk_detached` come from `hdiutil info -plist` (the `ram://` images, named by their whole disk and
 size, so a disk replaced at the same device by one of another size is a detach and an attach).

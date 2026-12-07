@@ -52,7 +52,7 @@ of the floor record). Their shapes and the baseline, unreadable-source and histo
 `agent_tools.hosts.omlx_memory_events`; the watcher never takes a slot's lock. The state keeps what each
 source last showed in `ci_pids_seen`, `vm_seen`, `ram_disks_seen`, `verify_live_seen` and `history_seen`.
 RAM disks, CI jobs and live verify runs are snapshots: one that starts and ends between two samples is not
-recorded. A failed `hdiutil`, an unreadable pid file or an unreadable history is not a failed reading. A census is fresh when its `error` is null,
+recorded. A failed `hdiutil`, an unreadable pid file or an unreadable history is not a failed reading. A census record with an `error` is unread; a missing, non-JSON or stale record is neither read nor unread. A census is fresh when its `error` is null,
 its three figures are integers and its `at` is within 150 s of the sample. A finished day deletes the
 files more than 14 days older than the new day. The state holds `census_peaks` (each figure's largest
 `{bytes, at}`; a later equal value keeps the earlier time; the three vm figures fold on every sample,
@@ -72,7 +72,12 @@ An alert is queued when the service's `runs` changed and its last exit reason is
 killer's (`jetsam`), and when available memory falls under the floor while a model is loaded
 (`low_memory`, once per episode). `unowned_memory` is queued once per episode when a fresh census's
 unowned memory is over `--unowned-alert-gib` (strictly); an unowned figure at or under the line closes
-the episode, and a sample without a fresh census changes nothing. `verify_tree` is queued once per
+the episode, and a sample without a fresh census changes nothing. `census_unread` is queued once per
+episode when two samples in a row (`census_unread_streak`) found an unread census: it carries the census's `error`,
+the live process count per user and the five command lines held by the most processes with their counts, from one
+`ps -axwwo user=,pid=,args=` listing (`agent_tools.hosts.omlx_census_unread`; never `footprint`), or says the listing
+failed. A fresh census ends the streak and the episode (`census_unread_open`), so a later run of two alerts again; an
+unread census leaves every figure derived from the census null. `verify_tree` is queued once per
 `verify_run` event whose `tree_peak_bytes` is an integer strictly over `--verify-alert-gib` (a finite
 number above 0): each history line is read once, so a run alerts once, whatever day its peak belongs
 to. It names the run's first three command words, with the value of a `NAME=value` word replaced by
@@ -175,7 +180,9 @@ from functools import partial
 from pathlib import Path
 
 from agent_tools.delivery import verify_history, verify_slot
-from agent_tools.hosts import host_alerts, omlx_alert_queue, omlx_memory_events, omlx_reactive_restart, omlx_restart_card
+from agent_tools.hosts import (
+    host_alerts, omlx_alert_queue, omlx_census_unread, omlx_memory_events, omlx_reactive_restart, omlx_restart_card,
+)
 
 GIB = 1024**3
 PROG = "omlx-memory-watch"
@@ -194,10 +201,11 @@ SAMPLES_DIR = "samples"
 PEAK_FIGURES = ("sys_footprint", "process_footprint", "unowned", "wired", "anonymous", "compressions", "verify")
 CENSUS_DEFAULTS = {
     "census_peaks": {}, "peak_owners": [], "census_samples": 0, "records_since": None, "records_since_at": None,
-    "unowned_open": False, "last_sample": None,
+    "unowned_open": False, "last_sample": None, "census_unread_streak": 0, "census_unread_open": False,
 }
 VERIFY_DEFAULTS = {"verify_runs": 0, "verify_records_since": None}
 TOP_OWNERS = 5
+UNREAD_ALERT_SAMPLES = 2
 FLOOR_RECORD = "/var/db/memory-watch/floor.json"
 FLOOR_DEFAULTS = {"floor_kills_seen": None, "floor_unmet_seen": None, "priority_unset_open": False, "priority_mismatch_open": False,
                   "floor_log": []}
@@ -656,6 +664,30 @@ def _fold_unowned(state: dict, census: dict | None, reading: dict, alert_bytes: 
         })
 
 
+def _fold_unread(state: dict, found, census: dict | None, reading: dict) -> None:
+    """Count a census record with an `error` as unread; alert once when two in a row are, until a census reads.
+
+    A fresh census ends the run and the episode; a missing, stale or errorless-but-unfresh record changes nothing."""
+    if census is not None:
+        state["census_unread_streak"], state["census_unread_open"] = 0, False
+        return
+    if not (isinstance(found, dict) and found.get("error") is not None):
+        return
+    state["census_unread_streak"] += 1
+    if state["census_unread_streak"] < UNREAD_ALERT_SAMPLES or state["census_unread_open"]:
+        return
+    state["census_unread_open"] = True
+    try:
+        figures = omlx_census_unread.summarize(reading["unread_listing"]())
+    except (ReadingError, ValueError) as error:
+        figures = f"The process listing failed ({error})."
+    state["pending"].append({
+        "kind": "census_unread", "logged": False,
+        "text": f"{reading['host']}: the memory census could not read for {state['census_unread_streak']} samples in a "
+                f"row ({found['error']}), so no process is named as holding memory. {figures} {SEE}",
+    })
+
+
 def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_bytes: int,
            unowned_alert_bytes: int, verify_alert_bytes: int):
     """Fold one reading into the state; answer the new state, the finished day's line or None, and the sample line."""
@@ -678,6 +710,7 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
                         "fseventsd_restarts_seen", "fseventsd_held_open", "fseventsd_failed_open",
                         "floor_kills_seen", "floor_unmet_seen", "priority_unset_open", "priority_mismatch_open",
                         "floor_log", "records_since", "records_since_at", "unowned_open", "last_sample",
+                        "census_unread_streak", "census_unread_open",
                         "verify_records_since", *omlx_memory_events.EVENT_DEFAULTS):
                 carried[key] = state[key]
             state = carried
@@ -741,6 +774,7 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
     _fold_verify(state, events, reading, now, verify_alert_bytes, line)
     _fold_floor(state, reading["floor"], reading, events)
     _fold_unowned(state, census, reading, unowned_alert_bytes)
+    _fold_unread(state, reading["census"], census, reading)
     return state, line, _sample_line(reading, now, census, events)
 
 
@@ -980,6 +1014,7 @@ def take_reading(args, previous: dict | None = None) -> dict:
         "compressions_bytes": None if compressions is None else compressions * page,
         "compressor_bytes": vm["compressor"] * page,
         "census": read_fseventsd_record(args.census_record),
+        "unread_listing": lambda: _run("ps", [args.ps, "-axwwo", "user=,pid=,args="]),
         "observed": _observe(args, processes, (previous or {}).get("history_seen")),
     }
 

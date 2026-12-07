@@ -840,6 +840,103 @@ class FloorRecordTest(WatchCase):
             "eleven-m5: oMLX's jetsam priority could not be set to 100 (put back 2 times); it is 40. " + SEE])
 
 
+class CensusUnreadTest(WatchCase):
+    """Two unread censuses in a row queue one `census_unread` alert, read from a `ps` listing that names each user."""
+
+    ERROR = "footprint timed out after 50 s"
+
+    def setUp(self):
+        super().setUp()
+        self.settings_on()
+        self.users("agent  9001 git status\n")
+
+    def users(self, text, exit_code=0):
+        """The stub `ps` answers the listing with a user column when asked for `user=`, else the plain pid listing."""
+        (self.d / "ps-users.out").write_text(text)
+        self.fake("ps", self.logging_script("ps.log") + (
+            f'case "$*" in *user=*) [ {exit_code} -ne 0 ] && exit {exit_code}; cat "{self.d}/ps-users.out";;'
+            f' *) cat "{self.d}/ps.out";; esac\n'))
+
+    def census(self, error=ERROR, at="2026-11-24T11:59:30"):
+        figures = {"sys_footprint_bytes": 200 * GIB, "process_footprint_bytes": 190 * GIB, "unowned_bytes": GIB,
+                   "processes": 6, "top_owners": [{"name": "omlx", "pid": 5, "bytes": 190 * GIB}]}
+        record = {"at": at, "seconds": 50.0, "footprint_exit": None, "error": error, "warnings": 0,
+                  **({k: None for k in figures} if error else figures), "skipped_reads": None}
+        (self.d / "census.json").write_text(json.dumps(record))
+
+    def run_samples(self, count, start=0):
+        for minute in range(start, start + count):
+            result = self.sample(now=f"2026-11-24T12:{minute:02d}:00")
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def texts(self):
+        return [request["body"]["text"] for request in self.bot.requests]
+
+    def test_two_unread_censuses_name_the_users_and_the_top_five_command_lines(self):
+        commands = [("git status", 6), ("make -j8 all", 5), ("node vitest run", 4), ("python3 -m app", 3),
+                    ("API_KEY=hunter2 curl -s https://example.invalid", 2), ("sleep 1", 1)]
+        rows = [f"agent {pid:>6} {command}" for index, (command, count) in enumerate(commands)
+                for pid in range(1000 * (index + 1), 1000 * (index + 1) + count)]
+        rows += [f"runner {pid:>5} /Users/runner/bin/Runner.Worker" for pid in range(9000, 9003)]
+        self.users("\n".join(rows) + "\n")
+        self.census()
+        self.run_samples(1)
+        self.assertEqual(self.bot.requests, [])
+        self.run_samples(1, start=1)
+        self.assertEqual(self.texts(), [
+            "eleven-m5: the memory census could not read for 2 samples in a row (footprint timed out after 50 s), "
+            "so no process is named as holding memory. Live processes per user: agent 21, runner 3. "
+            "Command lines held by the most processes: 6 x git status; 5 x make -j8 all; 4 x node vitest run; "
+            "3 x /Users/runner/bin/Runner.Worker; 3 x python3 -m app. " + SEE])
+        self.assertNotIn("hunter2", self.texts()[0])
+
+    def test_a_listing_of_4189_git_processes_names_the_user_its_count_and_the_command(self):
+        self.users("".join(f"agent {pid:>6} git -C /Users/agent/repo status --porcelain\n" for pid in range(1, 4190)))
+        self.census()
+        self.run_samples(2)
+        self.assertEqual(len(self.texts()), 1)
+        self.assertIn("agent 4189", self.texts()[0])
+        self.assertIn("4189 x git -C /Users/agent/repo status --porcelain", self.texts()[0])
+
+    def test_a_third_unread_census_adds_no_alert_and_a_read_one_ends_the_episode(self):
+        self.census()
+        self.run_samples(3)
+        self.assertEqual(len(self.texts()), 1)
+        self.assertEqual((self.read_state()["census_unread_streak"], self.read_state()["census_unread_open"]), (3, True))
+        self.census(error=None, at="2026-11-24T12:02:30")
+        self.run_samples(1, start=3)
+        self.assertEqual((self.read_state()["census_unread_streak"], self.read_state()["census_unread_open"]), (0, False))
+        self.census(at="2026-11-24T12:03:30")
+        self.run_samples(1, start=4)
+        self.assertEqual(len(self.texts()), 1)
+        self.run_samples(1, start=5)
+        self.assertEqual(len(self.texts()), 2)
+
+    def test_an_unread_census_leaves_the_unowned_and_owner_figures_null(self):
+        self.put_state(state(day="2026-11-23", samples=1, **{"census_unread_streak": 0}))
+        self.census()
+        self.run_samples(1)
+        saved = self.read_state()
+        self.assertEqual(
+            ([saved["census_peaks"].get(name) for name in ("sys_footprint", "process_footprint", "unowned")],
+             saved["peak_owners"], saved["census_samples"]), ([None, None, None], [], 0))
+        line = json.loads(self.peaks_file.read_text().splitlines()[0])
+        self.assertEqual((line["peak_unowned_gib"], line["peak_unowned_at"], line["peak_owners"]), (None, None, []))
+        record = json.loads((self.state_dir / "samples" / "2026-11-24.jsonl").read_text().splitlines()[0])
+        self.assertEqual((record["unowned_bytes"], record["top_owners"], record["sys_footprint_bytes"]), (None, None, None))
+        self.assertEqual(self.read_state()["census_unread_streak"], 1)
+
+    def test_a_failed_listing_still_sends_the_alert_naming_it_and_never_runs_footprint_for_it(self):
+        self.users("", exit_code=1)
+        self.census()
+        self.run_samples(2)
+        self.assertEqual(self.texts(), [
+            "eleven-m5: the memory census could not read for 2 samples in a row (footprint timed out after 50 s), "
+            "so no process is named as holding memory. The process listing failed (ps exited 1). " + SEE])
+        calls = (self.d / "footprint.log").read_text().splitlines()
+        self.assertTrue(calls and all(call.startswith('["-p", ') for call in calls), calls)
+
+
 class CommandTest(unittest.TestCase):
     def test_the_watcher_is_a_row_of_the_command_table(self):
         lines = (ROOT / "lib" / "agent-tools.nix").read_text().splitlines()
