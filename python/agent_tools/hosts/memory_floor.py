@@ -424,9 +424,8 @@ def local_processes(
 ) -> int:
     """The agent-user processes a kill leaves with a cwd a workload takes, or that hold a verify slot.
 
-    It counts by user, cwd (a root, a git root or an active common git directory, as selection matches them)
-    and holder program alone, never by workload, class or minimum, so a refused launchd-started process in a
-    root is counted, and so is a holder outside every root. Protected pids are not.
+    Counted by user, cwd and holder program alone, never by workload, class or minimum: a refused
+    launchd-started process in a root counts, and so does a holder outside every root. Protected pids do not.
     """
     skip = set(protected) | set(excluded)
     return sum(
