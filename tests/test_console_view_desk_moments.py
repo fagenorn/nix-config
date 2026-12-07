@@ -7,7 +7,7 @@ from agent_tools.console.deliveries import DeliveryState, IssueStage
 from agent_tools.console.sprints import NOW_DECISION_TEXT
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .console_desk_moments import STATED_UNTIL, deaf_only, moment_1, moment_2, moment_3, moment_4
+from .console_desk_moments import STATED_UNTIL, WAIT_REASON, deaf_only, moment_1, moment_2, moment_3, moment_4, moment_5
 from .test_console_engine_runs import LIVE
 from .test_console_sprint_engine import engine_state
 from .test_console_view import A, MIN, R, entry, iso, line, open_item, out, reported, session, started, with_manager
@@ -35,6 +35,22 @@ class DeskMomentsTest(unittest.TestCase):
     def test_a_stalled_sprint_reads_nothing_is_running_with_or_without_an_open_card(self):
         self.assertEqual(row(moment_3()), ("waits on you", "nothing is running", None))
         self.assertEqual(row(moment_3(answered=True)), ("may be stuck", "nothing is running", None))
+
+    def test_an_open_card_beside_a_newer_stated_wait_reads_the_wait_and_its_reason_under_the_owners_label(self):
+        def read(view):
+            got = entry(view)
+            return got["turn_text"], got["now_text"], got["now_until"], got["now_reason"]
+
+        waits = ("waits on you", "waiting until", STATED_UNTIL, WAIT_REASON)
+        self.assertEqual(read(moment_5()), waits)
+        idle = moment_5(now=R + 120 * MIN, until=iso(R + 240 * MIN))
+        self.assertEqual(read(idle), ("waits on you", "waiting until", iso(R + 240 * MIN), WAIT_REASON),
+                         "a quiet sprint with work queued reads the wait, not that nothing is running")
+        for name, view in (("no stated wait", moment_5(until=None, reason=None)),
+                           ("a wait that has passed", moment_5(until=iso(R + 3 * MIN))),
+                           ("a wait with no reason", moment_5(reason=None))):
+            with self.subTest(name):
+                self.assertEqual(read(view), ("waits on you", NOW_DECISION_TEXT, None, None))
 
     def test_a_delivery_session_working_on_the_sprints_issue_keeps_nothing_is_running_off_the_row(self):
         held = HeldSprintViewTest.held

@@ -773,13 +773,14 @@ sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START
 one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner, `NOW_BRIEF_TEXT`; an open question,
 `NOW_QUESTION_TEXT` with the first one's text; a waiting item (`waiting` above 0) while an answered look card's approval failed
 to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT`; any other waiting item,
-`NOW_DECISION_TEXT`; a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; with a run
+`NOW_DECISION_TEXT` (for those three card waits, a stated wait still ahead with its `wait_reason`, #2401, stands in their sentence, `NOW_WAIT_TEXT`
+with `now_until` and `now_reason`, after the moving sentence and before `NOW_IDLE_TEXT`, and the rule stays `owner`, so the label stays "waits on you"); a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; with a run
 that reads `moving` (`SprintEngine.moving_issues`, #2303), the moving sentence (`deliveries.moving_sentence`, "Building 3 issues:
 \u201cA\u201d, \u201cB\u201d and 1 more") in place of every sentence above it that is not a stop, a draft or the brief's, and of every
 one below it, followed by `; ` and the refusal when the merge was refused; else a shown merge refusal (`sprints.merge_refused`),
 `NOW_REFUSED_TEXT` with its reason, below the quota and above every stated hold (#2303; `NOW_QUIET_TEXT` prefixes it when the ball is `nobody`); a stated pause (`sprints.stated_hold`, #1380), `NOW_PAUSED_TEXT` with its reason; a stated wait whose time is ahead
 (or with no clock), `NOW_WAIT_TEXT`, with `now_until` its time and `now_reason` its reason (null for a wait stated without one, and
-under the moving sentence; `stated_until` is the time of that wait whatever sentence shows, which `inbox.next_expected` reads); an unread message the console delivered
+under the moving sentence; beside an open card it stands in the card's sentence only with its reason, above; `stated_until` is the time of that wait whatever sentence shows, which `inbox.next_expected` reads); an unread message the console delivered
 (`sprints.unread`, `delivered_at` set, #1379), `NOW_UNREAD_TEXT`; a wait signal that alone moves
 the sprint (`sprint_wait`), the first of `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` and `NOW_LOCK_TEXT` whose
 signal is inside the window (`NOW_LOCK_POSITION_TEXT`, the place in the queue, in place of `NOW_LOCK_TEXT` when the sprint's
@@ -1958,7 +1959,9 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     moving sentence (`deliveries.moving_sentence`): once the sprint is not stopping, drafting or waiting on its brief it
     stands in every sentence below the brief's, whatever rule's label it keeps. `idle` (work queued, no run moving, the
     sprint quiet, #2303, a working session tied to it by a delivery counting as moving) writes `NOW_IDLE_TEXT` for a card
-    wait (a stalled or unprogressed manager's included) and for the last quiet fallback, the rule unchanged."""
+    wait (a stalled or unprogressed manager's included) and for the last quiet fallback, the rule unchanged. A stated wait
+    still ahead with its reason (`hold` a WAIT_UNTIL and the report's `wait_reason`, #2401) stands in the sentence of the
+    open-question and waiting-item rules after `moving` and before `idle`, the rule `owner` unchanged."""
     if ended_at(state) is not None:
         return None, None
     brief, report = state.brief, state.report
@@ -1977,16 +1980,19 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
         return RULE_OTHER, NOW_DRAFTING_TEXT
     if brief.decision == NONE:
         return RULE_OWNER, NOW_BRIEF_TEXT
+    stated_wait = (hold is not None and hold[0] == WAIT_UNTIL and report is not None
+                   and report.wait_reason is not None)
+    standing = moving or (NOW_WAIT_TEXT if stated_wait else None)
     if questions := open_questions(state):
-        return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_QUESTION_TEXT.format(question=questions[0].question))
+        return RULE_OWNER, standing or (NOW_IDLE_TEXT if idle else NOW_QUESTION_TEXT.format(question=questions[0].question))
     if waiting > 0:
         # An approval the console holds is the owner's Retry on the page (#1260), never an answer on the tracker.
         looks = pending_looks(state)
         if any(question.look_state == LOOK_FAILED for question in looks):
-            return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_LOOK_RETRY_TEXT)
+            return RULE_OWNER, standing or (NOW_IDLE_TEXT if idle else NOW_LOOK_RETRY_TEXT)
         if looks:
-            return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_LOOK_RECORDING_TEXT)
-        return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
+            return RULE_OWNER, standing or (NOW_IDLE_TEXT if idle else NOW_LOOK_RECORDING_TEXT)
+        return RULE_OWNER, standing or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
     if state.stalled is not None:
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_STALLED_TEXT)
     if state.no_progress_at is not None:

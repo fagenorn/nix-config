@@ -6,7 +6,9 @@ sentence. `sprint_turn` maps that rule to a turn, so the label and the sentence 
 - `owner`: an owner rule wrote the sentence (a stop is not one): a manager that cannot hear the console, an open
   permission card, a manager that failed to start, a brief waiting on the owner, an open question, a waiting item, a
   stall or no progress. When a run moves (#2303) the moving sentence ("Building 3 issues: ...") stands in the sentence
-  and the label stays.
+  and the label stays. A stated wait still ahead with
+  its reason (#2401) stands in the sentence of an open question or a waiting item the same way, after the moving
+  sentence, and the label stays "waits on you"; a wait stated without a reason leaves the card's sentence.
 - `paused`: the manager's quota (its sentence, its move note or the moving sentence in their place; until the quota's
   end), and, with no run moving and no refusal shown, a stated pause (no time), a stated wait still ahead (until its
   time) or the delivery's usage-limit sentence (until its end, when it shows one).

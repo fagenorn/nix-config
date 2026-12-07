@@ -12,6 +12,7 @@ NOW = R + 20 * MIN
 TITLES = {"p00": {4: "Resume the import", 5: "Retry on a crash", 6: "Keep a checkpoint"}}
 STATED_UNTIL = iso(R + 120 * MIN)
 MOVING_ISSUES = (4, 5, 6)
+WAIT_REASON = "the project's online checks have not started"
 
 
 def _running(issues=MOVING_ISSUES):
@@ -51,6 +52,15 @@ def moment_4(**extra) -> dict:
     stopped = [bare_state(run=f"{n}-20261121T160000Z-ab12", project="p00", issue=n, stage="landing",
                           last_event=LAST_AT, stop={"name": "claim-lost", "need": "retry"}) for n in range(11, 17)]
     return derive_view([state("p00", 1)], records=records, now_ms=NOW, issue_titles=TITLES, engine_runs=stopped, **extra)
+
+
+def moment_5(until=STATED_UNTIL, reason=WAIT_REASON, now=R + 5 * MIN, **extra) -> dict:
+    """One owner card opened before the report, no run moving, and a report that states a wait ahead with its reason;
+    `now` is inside the quiet window, so the card's own sentence reads unless a later `now` makes the sprint idle."""
+    base = reported(with_manager(started(A)), R)
+    stated = dataclasses.replace(base, report=dataclasses.replace(base.report, wait_until=until, wait_reason=reason))
+    records = {("p00", "k1"): open_item("p00", "k1", 4)}
+    return derive_view([state("p00", 1)], sprints={A: stated}, now_ms=now, issue_titles=TITLES, records=records, **extra)
 
 
 def deaf_only(**extra) -> dict:

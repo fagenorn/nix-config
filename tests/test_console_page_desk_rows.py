@@ -6,9 +6,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_tools.console import turns as turns_module
+from agent_tools.console.sprints import NOW_DECISION_TEXT
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .console_desk_moments import moment_1, moment_2, moment_3, moment_4
+from .console_desk_moments import WAIT_REASON, moment_1, moment_2, moment_3, moment_4, moment_5
 from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
 
 TIER = "fast"
@@ -265,6 +266,18 @@ class PageDeskRowsTest(unittest.TestCase):
                 (shown_label,) = [full(n) for n in outside(line) if has_class(n, "sprint-ball")]
                 (sentence,) = [full(n) for n in outside(line) if has_class(n, "sp-now")]
                 self.assertEqual((shown_label, sentence), (label, building))
+
+    def test_a_closed_row_with_an_open_card_beside_a_stated_wait_shows_the_wait_and_its_reason_beside_its_label(self) -> None:
+        waiting = f"waiting until Thu 12:01: {WAIT_REASON}"
+        for name, derived, sentence in (("a stated wait", moment_5(), waiting),
+                                        ("no stated wait", moment_5(until=None, reason=None), NOW_DECISION_TEXT)):
+            with self.subTest(name):
+                (snap,) = render([START, {"frame": derived}, {"snapshot": True}])
+                (line,) = sprint_lines(snap)
+                (shown_label,) = [full(n) for n in outside(line) if has_class(n, "sprint-ball")]
+                (now,) = [n for n in outside(line) if has_class(n, "sp-now")]
+                self.assertEqual((shown_label, full(now)), ("waits on you", sentence))
+                self.assertEqual(now["title"], sentence)
 
     def test_a_stalled_closed_row_shows_nothing_is_running_beside_its_label(self) -> None:
         (snap,) = render([START, {"frame": moment_3()}, {"snapshot": True}])
