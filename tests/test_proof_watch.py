@@ -219,8 +219,50 @@ class RecordTest(unittest.TestCase):
                                     "end": "interrupted", "run": None, "issue": None,
                                     "at": "2026-12-03T14:00:01Z"})
 
+    def test_a_format_that_is_not_the_int_one_is_not_an_end_for_recovery_or_the_watch(self):
+        for name, format_ in (("true", True), ("one point zero", 1.0)):
+            with self.subTest(name):
+                write_lines(self.attempts, [
+                    started_line("c" * 32, "2026-12-02T14:00:01Z"),
+                    {"format": format_, "attempt": "c" * 32, "event": "ended", "code": 0, "end": "done",
+                     "run": "r", "issue": 3, "at": "2026-12-02T14:03:01Z"}])
 
-TZ = timezone(timedelta(hours=-8))
+                found = proof_watch.days(proof_run.records(self.attempts), fixture=FIXTURE,
+                                         now=datetime(2026, 12, 2, 20, 0, tzinfo=timezone.utc),
+                                         since=date(2026, 12, 2), tz=timezone.utc)
+                closed = proof_run.close_interrupted(
+                    self.attempts, datetime(2026, 12, 3, 14, 0, 1, tzinfo=timezone.utc))
+
+                self.assertEqual(found[-1].state, "running")
+                self.assertEqual(closed, ["c" * 32])
+
+    def test_the_latest_proven_revision_never_reads_the_torn_tail(self):
+        proven = self.tmp / "proven.jsonl"
+        good = json.dumps({"format": 1, "revision": SHA_A})
+        torn = json.dumps({"format": 1, "revision": SHA_B})
+
+        proven.write_text(f"{good}\n{torn}", "utf-8")
+        self.assertEqual(proof_run.latest_proven(proven), SHA_A)
+
+        proven.write_text(f"{good}\n{torn}\n", "utf-8")
+        self.assertEqual(proof_run.latest_proven(proven), SHA_B)
+
+        proven.write_text(json.dumps({"format": True, "revision": SHA_B}) + "\n", "utf-8")
+        self.assertIsNone(proof_run.latest_proven(proven))
+
+    def test_a_daily_run_is_not_unmoved_against_a_torn_proven_tail(self):
+        proven = self.tmp / "proven.jsonl"
+        proven.write_text(json.dumps({"format": 1, "issue": 3, "project": FIXTURE,
+                                      "proven": "2026-12-01T00:00:00Z", "revision": SHA_B, "run": "r"}),
+                          "utf-8")
+
+        with self.assertRaises(AssertionError):
+            prove_unmoved(self.tmp, now=datetime(2026, 12, 4, 14, 0, 1, tzinfo=timezone.utc))
+
+        self.assertNotIn("unmoved", [line["event"] for line in read_lines(self.attempts)])
+
+
+TZ =timezone(timedelta(hours=-8))
 DAYS_NOW = datetime(2026, 12, 5, 18, 0, tzinfo=timezone.utc)
 WEEK_NOW = datetime(2026, 12, 9, 18, 0, tzinfo=timezone.utc)
 REPO = Path(__file__).resolve().parents[1]
@@ -314,6 +356,15 @@ class DaysTest(unittest.TestCase):
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0].question, "The daily proof run attempt aaaaaaaaaaaa of o/fixture on "
                                             "2026-12-02 ended interrupted (code none).")
+
+    def test_a_successful_retry_does_not_turn_an_interrupted_day_green(self):
+        day = date(2026, 12, 3)
+        lines = interrupted(day, "a" * 32) + daily(day, "b" * 32, at="15:00:01")
+
+        found = self.read(lines, since=day, now=datetime(2026, 12, 3, 20, 0, tzinfo=timezone.utc))
+
+        self.assertEqual(found[0].state, "red")
+        self.assertEqual([red.attempt for red in found[0].reds], ["a" * 32])
 
     def test_a_started_line_with_no_end_is_running_and_raises_nothing(self):
         lines = daily(date(2026, 12, 5), ended=False)
@@ -486,6 +537,27 @@ class WeekTest(unittest.TestCase):
 
         code, report = self.week(self.rest(day) + [started, {**other, "attempt": "a" * 32}])
         self.assertEqual((code, report["days"][3]["met"]), (0, True))
+
+    def test_a_retry_that_ends_well_meets_the_week_for_an_interrupted_day(self):
+        day = date(2026, 12, 5)
+
+        code, report = self.week(self.rest(day) + interrupted(day, "a" * 32)
+                                 + daily(day, "b" * 32, at="15:00:01"))
+
+        self.assertEqual(code, 0)
+        self.assertEqual((report["days"][3]["met"], report["days"][3]["state"]), (True, "red"))
+
+    def test_the_week_cli_exits_two_when_the_record_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(proof_run, "attempts_path", return_value=Path(directory)), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = proof_watch.main(["week", "--fixture", FIXTURE])
+
+        self.assertEqual(code, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
+        self.assertTrue(err.getvalue().startswith("proof-watch: "))
 
     def test_the_week_cli_refuses_a_bad_fixture(self):
         for argv in (["week"], ["week", "--fixture", "nope"], ["month", "--fixture", FIXTURE]):
@@ -775,8 +847,54 @@ class WatcherTest(unittest.TestCase):
         self.assertEqual(found, [])
         self.assertEqual(fake.calls(), [[], [], [], []])
 
+    def test_a_pending_card_outside_the_window_is_retried_until_it_is_raised(self):
+        write_lines(self.attempts, greens(*span(date(2026, 11, 3), date(2026, 12, 5))))
+        self.seed("2026-11-01", pending={"missing/2026-11-02": 5})
+        fake = FakeForge(posts=[False, True])
+        watcher = self.watcher(fake)
+        key = "missing/2026-11-02"
+
+        first = watcher(threading.Event())
+
+        self.assertEqual((first, fake.posts), ([], [(5, key)]))
+        self.assertEqual(self.saved()["pending"], {key: 5})
+        self.assertEqual(watcher(threading.Event()), [key])
+        self.assertEqual(fake.posts, [(5, key), (5, key)])
+        self.assertEqual((self.saved()["pending"], self.saved()["raised"]), ({}, [key]))
+        self.assertEqual(watcher(threading.Event()), [])
+        self.assertEqual(self.saved()["raised"], [])
+
+    def test_the_first_pass_before_the_deadline_still_raises_that_days_cards(self):
+        seven = datetime(2026, 12, 6, 15, 0, tzinfo=timezone.utc)
+        nine = datetime(2026, 12, 6, 17, 0, tzinfo=timezone.utc)
+        write_lines(self.attempts, [])
+        fake = FakeForge()
+
+        self.assertEqual(self.watcher(fake, now=lambda: seven)(threading.Event()), [])
+        self.assertEqual(self.saved()["since"], "2026-12-06")
+        self.assertEqual(self.watcher(fake, now=lambda: nine)(threading.Event()),
+                         ["missing/2026-12-06"])
+
+    def test_a_watch_state_that_cannot_be_read_is_kept_and_the_pass_fails(self):
+        key = self.one_missing_day()
+        self.seed("2026-12-04", raised=["missing/2026-12-03"], pending={key: 7})
+        before = self.seen.read_bytes()
+        real = Path.read_text
+
+        def unreadable(path, *arguments, **keywords):
+            if path == self.seen:
+                raise PermissionError(13, "denied")
+            return real(path, *arguments, **keywords)
+
+        fake = FakeForge()
+        with mock.patch.object(Path, "read_text", unreadable), self.assertRaises(OSError):
+            self.watcher(fake)(threading.Event())
+
+        self.assertEqual(self.seen.read_bytes(), before)
+        self.assertEqual(fake.calls(), [[], [], [], []])
+
     def test_the_seen_record_keeps_only_keys_inside_the_window(self):
-        write_lines(self.attempts, greens(*span(date(2026, 11, 28), date(2026, 12, 5))))
+        write_lines(self.attempts, greens(*span(date(2026, 11, 1), date(2026, 12, 5))))
         self.seed("2026-11-01", raised=["missing/2026-11-01", "missing/2026-12-04"],
                   pending={"missing/2026-11-02": 5})
         fake = FakeForge()

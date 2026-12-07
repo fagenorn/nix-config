@@ -11,8 +11,9 @@ first end of an attempt wins.
 `days` reads the local dates from `max(today - lookback, since)` through today, ascending, and `[]`
 when `since` is after today. The window is not clamped to the first line of the record: an empty
 record still reads every day, and a gap at the window's start has its card. A day is, by precedence,
-`green` (an attempt ended with an int `code` 0 and `end` `done`), `red` (an attempt ended otherwise,
-an interrupted close included), `running` (an attempt with no end), `unmoved`, `missing` (no counted
+`red` when an attempt was closed as interrupted (a successful retry of the day does not turn it green,
+though it still meets the week), else `green` (an attempt ended with an int `code` 0 and `end` `done`),
+`red` (an attempt ended otherwise), `running` (an attempt with no end), `unmoved`, `missing` (no counted
 line and now at or after the day's deadline) or `pending`. The deadline is the scheduled time
 (`SCHEDULED`, the launchd start of the proof run) plus `START_GRACE`. A day is `late` when now is at or
 after its deadline and no counted line of the day is at or before it; `reds` are the day's attempts
@@ -25,7 +26,8 @@ per red attempt (key `red/<day>/<attempt>`), and nothing else.
 `unmoved` line or a started attempt whose own ended line has an `end` other than `interrupted`,
 whatever else it holds; the week is met when every day is. `main` prints one compact sorted-key line
 `{"days": [{"day", "met", "state"}...], "state": "met" | "not_met"}` and exits 0 met, 1 not met; a
-usage error is exit 2 with stdout empty and one stderr line `proof-watch: <reason>`.
+usage error, or a record that cannot be read, is exit 2 with stdout empty and one stderr line
+`proof-watch: <reason>`.
 
 The watch. `Watcher` is the console's pass over the record, run every `WATCH_SECONDS` by `start` (a daemon
 thread, `WATCH_THREAD`, shaped as the lock bump's loop: a pass that raises prints
@@ -37,10 +39,14 @@ non-blocking flock on `<seen>.lock` for the rest of the pass (busy: the pass rai
 consoles never post one card twice.
 
 The seen record `proof-watch.json` under the engine root is `{"format": 1, "since": "YYYY-MM-DD",
-"raised": [<key>...], "pending": {<key>: <issue>}}`; a missing or damaged file reads as empty. `since` is
-set once, to `first_watched_day` of the first pass (the first day whose deadline that pass can still
-see coming), so a gap in the record from before the watch raises nothing. Keys whose day is before
-`today - LOOKBACK_DAYS` are pruned, and any change (that pruning included) is written at once, with a
+"raised": [<key>...], "pending": {<key>: <issue>}}`; a missing or damaged file reads as empty, but a
+file that cannot be read (an `OSError` other than missing) fails the pass with the file untouched. `since`
+is set once, to `first_watched_day` of the first pass (the first day whose deadline, `deadline`, that pass
+has not reached), so a gap in the record from before the watch raises nothing. `raised` keys whose day is
+before `today - LOOKBACK_DAYS` are pruned; a `pending` key is kept past that while its card is still
+found, the day reading reaching back to the oldest pending day, so a card whose post kept failing is
+retried until it is raised; a pending key whose card is no longer found is pruned once outside the
+window. Any change (that pruning included) is written at once, with a
 temporary file and `os.replace`, before any card, so a quiet pass still drops expired keys. `raised`
 holds a key whose card is on the forge for good; `pending` holds the issue filed for a key whose prompt
 is not yet confirmed posted.
@@ -147,20 +153,16 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _format_one(line: Mapping) -> bool:
-    return _is_int(line.get("format")) and line["format"] == proof_run.FORMAT
-
-
 def _group(lines: Sequence[Mapping], fixture: str, tz: tzinfo | None) -> dict[date, list[_Entry]]:
     """The counted lines by local day, in record order, each started attempt paired with its own end."""
     ends: dict[str, Mapping] = {}
     for line in lines:
         attempt = line.get("attempt")
-        if _format_one(line) and line.get("event") == "ended" and isinstance(attempt, str):
+        if proof_run.format_one(line) and line.get("event") == "ended" and isinstance(attempt, str):
             ends.setdefault(attempt, line)
     grouped: dict[date, list[_Entry]] = {}
     for line in lines:
-        if (not _format_one(line) or line.get("mode") != "daily" or line.get("project") != fixture
+        if (not proof_run.format_one(line) or line.get("mode") != "daily" or line.get("project") != fixture
                 or line.get("event") not in ("started", proof_run.UNMOVED)):
             continue
         try:
@@ -188,7 +190,7 @@ def _read(day: date, entries: Sequence[_Entry], now: datetime, tz: tzinfo | None
     cutoff = deadline(day, tz)
     late = now >= cutoff and not any(entry.at <= cutoff for entry in entries)
     reds: list[Red] = []
-    green = running = unmoved = False
+    green = running = unmoved = cut = False
     for entry in entries:
         if entry.event == proof_run.UNMOVED:
             unmoved = True
@@ -198,7 +200,10 @@ def _read(day: date, entries: Sequence[_Entry], now: datetime, tz: tzinfo | None
             green = True
         else:
             reds.append(_red(entry.attempt, entry.ended))
-    if green:
+            cut = cut or entry.ended.get("end") == proof_run.INTERRUPTED
+    if cut:
+        state = RED
+    elif green:
         state = GREEN
     elif reds:
         state = RED
@@ -294,13 +299,9 @@ def seen_path() -> Path:
 
 
 def first_watched_day(first: datetime, tz: tzinfo | None = None) -> date:
-    """The first day whose scheduled run `first` is not past: its own date before `SCHEDULED`, else the next."""
+    """The first day whose deadline `first` has not reached: its own date before `deadline`, else the next."""
     day = first.astimezone(tz).date()
-    if tz is not None:
-        scheduled = datetime.combine(day, SCHEDULED, tzinfo=tz)
-    else:
-        scheduled = datetime.combine(day, SCHEDULED).astimezone()
-    return day if first < scheduled else day + timedelta(days=1)
+    return day if first < deadline(day, tz) else day + timedelta(days=1)
 
 
 def _utc_now() -> datetime:
@@ -316,10 +317,14 @@ def _key_day(key: str) -> date | None:
 
 
 def _load(path: Path) -> dict:
-    """The seen record, or an empty one when it is missing or damaged."""
+    """The seen record, or an empty one when it is missing or damaged; a read that fails raises `OSError`."""
     empty: dict = {"since": None, "raised": [], "pending": {}}
     try:
-        found = json.loads(path.read_text("utf-8"))
+        text = path.read_text("utf-8")
+    except FileNotFoundError:
+        return empty
+    try:
+        found = json.loads(text)
         since = found["since"]
         raised, pending = found["raised"], found["pending"]
         if (found.get("format") != SEEN_FORMAT or not isinstance(since, str)
@@ -328,7 +333,7 @@ def _load(path: Path) -> dict:
                 or not all(isinstance(key, str) and _is_int(issue) for key, issue in pending.items())):
             return empty
         date.fromisoformat(since)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         return empty
     return {"since": since, "raised": list(dict.fromkeys(raised)), "pending": dict(pending)}
 
@@ -386,13 +391,18 @@ class Watcher:
         floor = today - timedelta(days=LOOKBACK_DAYS)
         record["raised"] = [key for key in record["raised"]
                             if (day := _key_day(key)) is not None and day >= floor]
+        owed = [day for key in record["pending"] if (day := _key_day(key)) is not None]
+        found = cards(days(proof_run.records(attempts), fixture=self.fixture, now=now,
+                           since=date.fromisoformat(record["since"]), tz=self.tz,
+                           lookback=max([LOOKBACK_DAYS, *((today - day).days for day in owed)])),
+                      fixture=self.fixture)
         record["pending"] = {key: issue for key, issue in record["pending"].items()
-                             if (day := _key_day(key)) is not None and day >= floor}
+                             if (day := _key_day(key)) is not None
+                             and (day >= floor or any(card.key == key for card in found))}
         if json.dumps(record, sort_keys=True) != before:
             _save(seen, record)
-        found = cards(days(proof_run.records(attempts), fixture=self.fixture, now=now,
-                           since=date.fromisoformat(record["since"]), tz=self.tz),
-                      fixture=self.fixture)
+        found = [card for card in found if card.key in record["pending"]
+                 or ((day := _key_day(card.key)) is not None and day >= floor)]
         posted = []
         for card in found:
             if card.key in record["raised"]:
@@ -480,8 +490,12 @@ def main(argv: list[str] | None = None) -> int:
     except Refusal as error:
         print(f"{COMMAND}: {' '.join(str(error).split())}", file=sys.stderr)
         return proof_run.EXIT_USAGE
-    code, report = week(proof_run.records(proof_run.attempts_path()), fixture=args.fixture,
-                        now=datetime.now(timezone.utc))
+    try:
+        lines = proof_run.records(proof_run.attempts_path())
+    except OSError as error:
+        print(f"{COMMAND}: cannot read the record: {' '.join(str(error).split())}", file=sys.stderr)
+        return proof_run.EXIT_USAGE
+    code, report = week(lines, fixture=args.fixture, now=datetime.now(timezone.utc))
     print(json.dumps(report, sort_keys=True, separators=(",", ":")))
     return code
 

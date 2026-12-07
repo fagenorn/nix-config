@@ -51,8 +51,9 @@ the error goes on, so a failed first scheduled attempt is never replaced by a la
 The proven record. A line `{"format": 1, "issue", "project", "proven", "revision", "run"}` is
 appended only when the engine exits 0 and its result line has `end == "done"`. Any other exit (3 a
 stop, 1 a fault, 2, 4, or an unreadable result line) appends none and is `unproven`.
-`latest_proven` is the revision of the last line that is an object of format 1 with a 40-character
-lowercase hex revision; a torn or foreign line is skipped.
+`latest_proven` is the revision of the last line (read through `records`, so never the torn tail) that is
+an object of format 1 (`format_one`: the int 1, never `true` or `1.0`, here and in the attempt record)
+with a 40-character lowercase hex revision; a torn or foreign line is skipped.
 
 The filing pass. After `prove` has released its lock, every `daily` and `now` run that is not `busy`
 (`unmoved` included) runs `bound_issues.file_pass` against `cleanup_issue.GitHubTracker(<platform
@@ -260,20 +261,17 @@ def lock_path() -> Path:
     return engine_housekeeping.engine_root() / "proof-run.lock"
 
 
+def format_one(line: Mapping) -> bool:
+    """Whether `line`'s `format` is the int 1: neither `true` nor `1.0` is."""
+    value = line.get("format")
+    return isinstance(value, int) and not isinstance(value, bool) and value == FORMAT
+
+
 def latest_proven(path: Path) -> str | None:
-    try:
-        data = Path(path).read_bytes()
-    except FileNotFoundError:
-        return None
     found = None
-    for raw in data.split(b"\n"):
-        try:
-            line = json.loads(raw.decode("utf-8"))
-        except (ValueError, RecursionError):
-            continue
-        revision = line.get("revision") if isinstance(line, dict) else None
-        if (isinstance(line, dict) and line.get("format") == FORMAT and isinstance(revision, str)
-                and REVISION.fullmatch(revision)):
+    for line in records(path):
+        revision = line.get("revision")
+        if format_one(line) and isinstance(revision, str) and REVISION.fullmatch(revision):
             found = revision
     return found
 
@@ -425,7 +423,7 @@ def close_interrupted(attempts: Path, now: datetime) -> list[str]:
 
     Precondition: the caller holds the run lock (through `run_lock` or `upkeep_lock`).
     """
-    found = [line for line in records(attempts) if line.get("format") == FORMAT]
+    found = [line for line in records(attempts) if format_one(line)]
     ended = {name for line in found if line.get("event") == "ended"
              and isinstance(name := line.get("attempt"), str)}
     closed = []
@@ -548,7 +546,7 @@ def observe(fixture: str, *, activated: str, attempts: Path, history: Path,
     started at or after it, and it must end within `OBSERVE_SECONDS` of it.
     """
     first = next((line for line in records(attempts)
-                  if line.get("format") == FORMAT and line.get("event") == "started"
+                  if format_one(line) and line.get("event") == "started"
                   and line.get("mode") == "daily" and line.get("project") == fixture
                   and _after(activated, line.get("at"))), None)
     if first is None:
@@ -556,7 +554,7 @@ def observe(fixture: str, *, activated: str, attempts: Path, history: Path,
                               "state": "not_yet"}
     attempt = first.get("attempt")
     ended = next((line for line in records(attempts)
-                  if line.get("format") == FORMAT and line.get("event") == "ended"
+                  if format_one(line) and line.get("event") == "ended"
                   and line.get("attempt") == attempt), None)
     if ended is None:
         return EXIT_NOT_YET, {"attempt": attempt, "end": None, "issue": None, "run": None,
