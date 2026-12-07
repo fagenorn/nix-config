@@ -86,11 +86,14 @@ tree is never ended.
 A runaway is the one exception, and it needs no memory shortfall. `runaways()` looks only at the agent user's
 processes the floor may signal (not pid 0 or 1, not protected, not launchd-started), groups them under their topmost
 such ancestor by parent links, in a workload or not, and returns each tree of more than `RUNAWAY_PROCESSES` (1000) of
-them, with its root, command, pids (deepest first) and count. The first table of every sample is searched, before the
-run-bound pass and whatever available memory reads, and each runaway is ended through the same grace as any workload
-(reason `runaway`, a synthetic workload `runaway:tree:<root>`); later passes of that sample read the table again.
-A runaway's kill line carries ` runaway_by=tree bound=1000` before ` local_processes=` and no ` class=`, since it spans
-workloads; the record's `runaway_kills` counts them beside `kills`, cumulative and never reset.
+them, with its root, command, pids (deepest first) and count. It also returns the processes sharing one exact command
+line, wherever they sit, when more than 1000 do: root the lowest pid, the command line as its command. The first table
+of every sample is searched, before the run-bound pass and whatever available memory reads, and each runaway is ended
+through the same grace as any workload (reason `runaway`, a synthetic workload `runaway:tree:<root>` or
+`runaway:command`), skipping pids an earlier runaway of the sample signalled and a runaway left with none; later passes
+of that sample read the table again.
+A runaway's kill line carries ` runaway_by=<tree|command> bound=1000` before ` local_processes=` and no ` class=`,
+since it spans workloads; the record's `runaway_kills` counts them beside `kills`, cumulative and never reset.
 A protected process, a launchd-started one, another user's and a runner user's are never in the count or signalled,
 so the bound always leaves something to end.
 
@@ -273,7 +276,10 @@ class Unattributed:
 
 @dataclass(frozen=True)
 class Runaway:
-    """An agent-user tree of more signallable processes than `RUNAWAY_PROCESSES`; `pids` run deepest first."""
+    """More signallable agent-user processes than `RUNAWAY_PROCESSES` in one tree or on one command line.
+
+    `pids` run deepest first.
+    """
 
     owner: str
     root_pid: int
@@ -281,6 +287,7 @@ class Runaway:
     pids: tuple[int, ...]
     size: int
     unread: int = 0
+    by: str = "tree"  # the rule that found it: `tree` or `command`
 
     @property
     def count(self) -> int:
@@ -776,11 +783,13 @@ def unattributed(
 
 
 def runaways(table: dict[int, Proc], owners: Owners, protected: Collection[int]) -> list[Runaway]:
-    """The agent-user trees of more than `RUNAWAY_PROCESSES` processes the floor may signal, largest first.
+    """The agent-user runaways the floor may end: trees, largest first, then one per over-bound command line.
 
     Only a process the floor may signal counts: the agent user's, not pid 0 or 1, not protected, not
-    launchd-started. Trees are grouped under their topmost such ancestor, so another user's or a protected
-    parent splits the count, and no member of a runaway is one the floor may not end.
+    launchd-started. A tree is grouped under its topmost such ancestor, so another user's or a protected
+    parent splits the count. More than `RUNAWAY_PROCESSES` of them sharing one exact command line, wherever
+    they sit, are a runaway rooted at the lowest pid; it may overlap a tree runaway. No member is one the
+    floor may not end.
     """
     left = {
         pid for pid, p in table.items()
@@ -793,7 +802,16 @@ def runaways(table: dict[int, Proc], owners: Owners, protected: Collection[int])
         deepest_first = tuple(sorted(pids, key=lambda pid: (-_depth(table, pid), pid)))
         size, unread = size_of(table, pids)
         found.append(Runaway(owners.agent_user, root, table[root].command, deepest_first, size, unread))
-    return sorted(found, key=lambda r: (-r.count, r.root_pid))
+    found.sort(key=lambda r: (-r.count, r.root_pid))
+    shared: dict[str, list[int]] = {}
+    for pid in sorted(left):
+        shared.setdefault(table[pid].command, []).append(pid)
+    for command, pids in sorted(shared.items(), key=lambda item: item[1][0]):
+        if len(pids) > RUNAWAY_PROCESSES:
+            deepest_first = tuple(sorted(pids, key=lambda pid: (-_depth(table, pid), pid)))
+            size, unread = size_of(table, pids)
+            found.append(Runaway(owners.agent_user, pids[0], command, deepest_first, size, unread, "command"))
+    return found
 
 
 @dataclass(frozen=True)
@@ -1151,13 +1169,19 @@ def enforce_once(
     current = first
     if first is not None:
         # A runaway is ended whatever memory reads; the passes below then read the table again.
+        signalled: set[int] = set()
         for runaway in runaways(first.table, owners, first.protected):
+            pids = tuple(pid for pid in runaway.pids if pid not in signalled)  # an earlier runaway ended those
+            if not pids:
+                continue
+            size, unread = (runaway.size, runaway.unread) if pids == runaway.pids else size_of(first.table, pids)
+            key = f"runaway:tree:{runaway.root_pid}" if runaway.by == "tree" else "runaway:command"
             workload = Workload(
-                f"runaway:tree:{runaway.root_pid}", runaway.owner, runaway.root_pid, runaway.root_command,
-                runaway.pids, runaway.size, CLASSES[0], runaway.unread,
+                key, runaway.owner, runaway.root_pid, runaway.root_command, pids, size, CLASSES[0], unread
             )
+            signalled.update(pids)
             current = fresh = None
-            extra = {"runaway_by": "tree", "runaway_bound": RUNAWAY_PROCESSES}
+            extra = {"runaway_by": runaway.by, "runaway_bound": RUNAWAY_PROCESSES}
             if not end(workload, "runaway", first, extra):
                 unreadable = True
                 break

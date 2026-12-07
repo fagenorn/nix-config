@@ -1100,6 +1100,34 @@ class RunawayTest(unittest.TestCase):
             self.assertEqual([line for line in daemon.lines if "memory_kill" in line], [])
             self.assertEqual(daemon.record.get("runaway_kills", 0), 0)
 
+    def test_1001_agent_processes_sharing_one_command_line_across_small_trees_all_end(self):
+        worktree = "/Users/anis/Projects/jarbird/.worktrees/w1"  # a declared root: its trees are workloads
+
+        def spread(count):
+            """`count` processes of one command line in trees of three, every third tree inside a workload."""
+            return table_of(*(
+                proc(3000 + i, 3000 + i - 1 if i % 3 else 400, 501, worktree if i // 3 % 3 == 0 else SCRATCH, 0.001,
+                     "node fork.js")
+                for i in range(count)
+            ))
+
+        with self.subTest(count=1001):
+            daemon = Daemon([100], spread(1001))  # memory is 84 GiB over the floor
+            daemon.sample()
+            self.assertEqual(sorted(pid for _, pid in daemon.fake.signals), list(range(3000, 4001)))
+            (line,) = [line for line in daemon.lines if "memory_kill" in line]
+            for field in (
+                "reason=runaway", "runaway_by=command", "bound=1000", "processes=1001", "root_pid=3000",
+                'root="node fork.js"',
+            ):
+                self.assertIn(f" {field} ", line)
+            self.assertEqual(daemon.record["runaway_kills"], 1)
+        with self.subTest(count=1000):
+            daemon = Daemon([100], spread(1000))
+            daemon.sample()
+            self.assertEqual(daemon.fake.signals, [])
+            self.assertEqual([line for line in daemon.lines if "memory_kill" in line], [])
+
 
 class CadenceTest(unittest.TestCase):
     def test_the_interval_is_fast_while_memory_falls_or_sits_near_the_floor(self):
