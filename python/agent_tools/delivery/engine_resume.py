@@ -97,6 +97,16 @@ def resumed(run_dir: Path, ledger: list[dict], name: str, visit: int) -> Resumed
                    text=text, attempt=last_attempt if answered else attempt, resume=started, answered=answered)
 
 
+def reask_unsent(run_dir: Path, name: str, visit: int, attempt: int) -> bool:
+    """Whether the visit's stored re-ask (`resume.prompt.md`) is still to be sent: the attempt that stored it, the
+    visit's earliest record, is `attempt`, the answer a continued run replays; a later attempt answered the re-ask."""
+    if not (run_dir / "sessions" / f"{name}.{visit}.resume.prompt.md").exists():
+        return False
+    attempts = [document["attempt"] for path in (run_dir / "sessions").glob(f"{name}.{visit}.*json")
+                if isinstance((document := _recorded(path)).get("attempt"), int)]
+    return min(attempts, default=None) == attempt
+
+
 def _recorded(path: Path) -> dict:
     """A stored session record, `{}` for a file that is no such record."""
     try:

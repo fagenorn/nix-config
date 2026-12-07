@@ -84,7 +84,7 @@ visit with a stored result (graded or not), a recorded stop after its entry (`qu
 `stopped-by-request`) or an all-out last launch is not resumed but rewound to a new visit, its `run_continued` clearing
 the stop and closing an open usage-limit wait; a stored refusal records its `tool-denied` stop and launches nothing, and an
 answered last launch (`session_answered`, its `.answered-<attempt>.answer` stored first) is handled again from that file,
-never launched again; any other launch, or one that saved a re-ask, resumes. A resumed visit appends no `run_continued`, so the continuing
+never launched again (a miss whose re-ask was stored and not sent sends that re-ask once); any other launch, or one that saved a re-ask, resumes. A resumed visit appends no `run_continued`, so the continuing
 call closes every wait the killed engine left open with a `wait_ended` of its kind (a usage-limit or `host-slot` wait)
 before the visit launches. The same holds with earlier results stale when each stale step is a `read` command that
 answers as it did (`engine_resume.unchanged`), and for a `call` visit a killed engine left interrupted (`engine_resume`, `_owed_at_entry`).
@@ -1448,7 +1448,9 @@ def _launch_until_answered(
     attempt, limited, waiting, released, retried, no_reply = (
         1 if resumed is None else resumed.attempt), set(), False, False, False, False
     replay = None if resumed is None else resumed.answered
-    missed = resumed is not None and (replay is None or (run_dir / "sessions" / f"{name}.{visit}.resume.prompt.md").exists())
+    reask_prompt = run_dir / "sessions" / f"{name}.{visit}.resume.prompt.md"
+    missed = resumed is not None and (replay is None or (
+        reask_prompt.exists() and not engine_resume.reask_unsent(run_dir, name, visit, resumed.attempt)))
     text = prompt
     earlier: list[tuple[engine_session.Launched, engine_session.Reading]] = []
     asked = None if resumed is None else engine_session.asked_calls(run_dir / "sessions", name, visit)
@@ -1551,8 +1553,9 @@ def _launch_until_answered(
                     no_reply = True
                     break
                 record(launched, reading)
-                engine_ledger.store_session_file(run_dir, f"{name}.{visit}.resume.prompt.md",
-                                                 engine_session.REASK_PROMPT.encode("utf-8"))
+                if not reask_prompt.exists():  # a killed engine stored it before it sent it
+                    engine_ledger.store_session_file(run_dir, reask_prompt.name,
+                                                     engine_session.REASK_PROMPT.encode("utf-8"))
                 earlier.append((launched, reading))
                 missed, text, attempt = True, engine_session.REASK_PROMPT, attempt + 1
                 continue
