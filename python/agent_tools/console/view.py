@@ -3010,7 +3010,7 @@ def derive_view(
                                      pair[1].round_id, pair[1].index))
     stalls = sorted((s for group in drafted.values() for s in group if s.stalled is not None),
                     key=lambda s: (s.stalled_at, s.sprint_id))
-    progress = {s.sprint_id: sprint_progress(s, activity, deliveries or {}, engine_runs or (), engine_events or {}, now_ms)
+    progress = {s.sprint_id: sprint_progress(s, activity, deliveries or {}, engine_states, engine_events or {}, now_ms)
                 for group in drafted.values() for s in group if s.no_progress_at is not None}
     delivered = {s.sprint_id: max(sprint_delivery_moves(s, deliveries or {}), default=None)
                  for group in drafted.values() for s in group}

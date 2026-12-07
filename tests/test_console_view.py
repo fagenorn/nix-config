@@ -4252,7 +4252,7 @@ class ViewTest(unittest.TestCase):
 
     SID = "a" * 16
 
-    def card(self, nudged=True, activity=None, moved=None, engine=None):
+    def card(self, nudged=True, activity=None, moved=None, engine=None, lazy=False):
         """The view of a running sprint whose card was raised ten minutes in and, when `nudged`, nudged at twenty."""
         from agent_tools.console.activity import Fold
 
@@ -4268,6 +4268,8 @@ class ViewTest(unittest.TestCase):
             ledger = {"engine_runs": [RunState("4-20261112T100100Z-ab12", "p00", 4, "building", "step", None, None, False,
                                                at, None, True, engine_alive=True)],
                       "engine_events": {"4-20261112T100100Z-ab12": ({"event": "step_entered", "at": at, "step": "building", "visit": 1, "stage": "building"},)}}
+            if lazy:  # a generator is read once, so the view must not read it twice
+                ledger["engine_runs"] = iter(ledger["engine_runs"])
         shown = derive_view([state("p00", 1)], sprints={self.SID: stated}, now_ms=T0_MS + 60 * MIN, deliveries=runs, **ledger,
                             activity=Fold(working={"m1": tuple((T0_MS + a * MIN, None if b is None else T0_MS + b * MIN)
                                                                for a, b in activity or ())}))
@@ -4282,7 +4284,8 @@ class ViewTest(unittest.TestCase):
         for label, inputs in (("a manager working after the nudge", {"activity": [(30, 40)]}),
                               ("a manager still working", {"activity": [(5, None)]}),
                               ("a delivery moved after the nudge", {"moved": 30}),
-                              ("an engine run of its issue moved after the nudge", {"engine": 30})):
+                              ("an engine run of its issue moved after the nudge", {"engine": 30}),
+                              ("an engine run of its issue passed as a generator", {"engine": 30, "lazy": True})):
             with self.subTest(label):
                 card, ball, now_text, headline = self.card(**inputs)
                 self.assertFalse(card)
