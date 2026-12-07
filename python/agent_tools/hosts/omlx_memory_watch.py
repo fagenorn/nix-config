@@ -814,9 +814,11 @@ def kill_line(entry: dict) -> str:
     workload = (
         f" workload={urllib.parse.quote(entry['workload'], safe='/:')}" if "workload" in entry else ""
     )
-    tail = (f" class={entry['class']}" if "class" in entry else "") + (
-        f" local_processes={entry['local_processes']}" if "local_processes" in entry else ""
-    ) + (f" unread_processes={entry['unread_processes']}" if entry.get("unread_processes") else "")
+    tail = (
+        (f" unread_processes={entry['unread_processes']}" if entry.get("unread_processes") else "")
+        + (f" class={entry['class']}" if "class" in entry else "")
+        + (f" local_processes={entry['local_processes']}" if "local_processes" in entry else "")
+    )  # the ci-order check reads ` class=<c> local_processes=<n>` at the end of the line
     return (
         f"{entry['at']} memory_kill reason={entry['reason']} owner={entry['owner']}{workload}"
         f" root_pid={entry['root_pid']} root={json.dumps(entry['root_command'][:200])}"
