@@ -303,17 +303,21 @@ SPEND_RUNS = {
 _HELD_LOCKS: list[int] = []  # the lock descriptors stay open for the life of the process, as a running engine's does
 
 
-def write_lane_runs(root: Path, project: str, now_s: float, runs: dict = LANE_RUNS, unit: float = HOUR) -> None:
-    """One run ledger per issue of `runs` under `root` (times in `unit`s before now): its `run.json`, its `events.jsonl` and a lock this process holds."""
+def write_lane_runs(root: Path, project: str, now_s: float, runs: dict = LANE_RUNS, unit: float = HOUR, *,
+                    tracker: str | None = None) -> None:
+    """One run ledger per issue of `runs` under `root` (times in `unit`s before now): its `run.json` (with `tracker` when given), its `events.jsonl` and a lock this process holds."""
     root.mkdir(parents=True, exist_ok=True)
     for issue, events in runs.items():
         first = now_s - events[0][0] * unit
         name = f"{issue}-{_stamp(first).replace('-', '').replace(':', '')}-ab12"
         run = root / name
         run.mkdir()
-        (run / "run.json").write_text(json.dumps({
+        document = {
             "host": "x", "inputs": {}, "issue": issue, "platform_revision": "x", "procedure": "x", "project": project,
-            "run": name, "sequence": issue, "started": _stamp(first)}, separators=(",", ":")))
+            "run": name, "sequence": issue, "started": _stamp(first)}
+        if tracker is not None:
+            document["tracker"] = tracker
+        (run / "run.json").write_text(json.dumps(document, separators=(",", ":")))
         lines = []
         for ago, event in events:
             until = event.get("until")

@@ -19,7 +19,8 @@ TITLES = {21: "Keep the theme after a reload", 22: "Save the settings in one cli
           31: "Import a large file in parts", 32: "Skip rows already imported",
           41: "Resume an upload after a drop", 42: "Show the upload's progress"}
 SCREENSHOT_HOST = "eleven-m5"
-CLOSED_ISSUE, OPEN_ISSUE, UNKNOWN_ISSUE = 21, 22, 23  # the `stopped-runs` state's runs: the tracker reads the first closed, the second open
+# The `stopped-runs` state's runs: the tracker reads the first closed, the second open.
+CLOSED_ISSUE, OPEN_ISSUE, UNKNOWN_ISSUE = 21, 22, 23
 STATES = {CLOSED_ISSUE: True, OPEN_ISSUE: False}
 
 
@@ -36,7 +37,7 @@ def title_kwargs(constructor) -> dict:
 
 
 def state_reader(slug: str, numbers, *, cancelled) -> dict[int, bool]:
-    """Number to True when closed and False when open for the issues this stand-in tracker knows, whatever the repository."""
+    """Number to True when closed, False when open, for the issues this stand-in tracker knows, any repository."""
     return {number: STATES[number] for number in numbers if number in STATES}
 
 
