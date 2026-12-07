@@ -195,7 +195,7 @@ class LookLandTest(LedgerMaker, Replayed):
         self.assertEqual((answering.action.step, dict(answering.action.args)["expect.head"]), ("answer", H2))
         needed = [*asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("shoot", "none")]
         result = self.walk("look", *needed)
-        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "renew"))
+        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         edges = edges_of(result)
         position = -1
         for edge in (("looked", "first"), ("prepare", "unverified"), ("reverify", "done"), ("prepare", "ready"),
@@ -213,7 +213,7 @@ class LookLandTest(LedgerMaker, Replayed):
 
         continued = self.walk("look", *asking)
 
-        self.assertEqual(continued.action, Stop("awaiting-look", "owner-look", "renew"))
+        self.assertEqual(continued.action, Stop("awaiting-look", "owner-look", "look-answered"))
         self.assertEqual(edges_of(continued), [*ASKED, ("standing", "clear"), ("reshoot", "none")])
         self.assertEqual(self.sessions("look", *asking), [])
 
@@ -264,8 +264,8 @@ class LookLandTest(LedgerMaker, Replayed):
         result = self.walk("look", *approved)
 
         self.assertEqual(result.action, Done())
-        self.assertEqual(edges_of(result), [("renew", "renewed"), ("looked", "open"), ("reread", "approved"),
-                                            ("kept", "clear")])
+        self.assertEqual(edges_of(result), [("look-answered", "unanswered"), ("renew", "renewed"), ("looked", "open"),
+                                            ("reread", "approved"), ("kept", "clear")])
         self.assertEqual(self.sessions("look", *approved), [])
 
     def test_a_changes_answer_for_the_head_that_moved_in_land_is_fixed_at_the_first_continue(self):
@@ -277,12 +277,13 @@ class LookLandTest(LedgerMaker, Replayed):
 
         result = self.walk("look", *asked)
 
-        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "renew"))
+        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         edges = edges_of(result)
-        self.assertEqual(edges[:3], [("renew", "renewed"), ("looked", "open"), ("reread", "needed")])
-        self.assertEqual(edges[3:7], [("reasked", "changes"), ("owner-fix", "done"), ("owner-fixed", "committed"),
+        self.assertEqual(edges[:4], [("look-answered", "unanswered"), ("renew", "renewed"), ("looked", "open"),
+                                     ("reread", "needed")])
+        self.assertEqual(edges[4:8], [("reasked", "changes"), ("owner-fix", "done"), ("owner-fixed", "committed"),
                                       ("owner-review", "pass")])
-        self.assertEqual(edges[7], ("owner-graded", "clear"))
+        self.assertEqual(edges[8], ("owner-graded", "clear"))
         self.assertEqual(self.sessions("look", *asked), [("owner-fix", 1), ("owner-review", 1)])
         self.assertEqual(dict(self.walk("look", *fixing).action.args)["expect.head"], H3)
 

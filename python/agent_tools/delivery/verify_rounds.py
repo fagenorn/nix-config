@@ -167,10 +167,12 @@ def _events(run_dir: Path) -> list[dict]:
 
 
 def _window(holder: str, root: Path | None) -> list[Path]:
-    """The verify runs after the delivery's latest look run that entered `owner-fix`, in `delivery_runs` order."""
+    """The verify runs after the delivery's latest look run that entered `owner-fix` or took the transition
+    `("answer-fixed", "committed")` (an answer fix that committed), in `delivery_runs` order."""
     runs = land_tally.delivery_runs(holder, root)
     started = [at for at, run in enumerate(runs) if land_tally._procedure(run) == LOOK
-               and any(e["event"] == "step_entered" and e["step"] == OWNER_FIX for e in _events(run))]
+               and (any(e["event"] == "step_entered" and e["step"] == OWNER_FIX for e in _events(run))
+                    or ("answer-fixed", "committed") in land_tally.transitions(run))]
     return [run for run in runs[started[-1] + 1 if started else 0:] if land_tally._procedure(run) == VERIFY]
 
 

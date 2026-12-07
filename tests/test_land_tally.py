@@ -12,9 +12,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import land_tally
+from agent_tools.delivery import engine_ledger, land_tally
 
-from .land_ledger_support import LedgerMaker
+from .land_ledger_support import AT, LedgerMaker
 
 TIER = "fast"
 
@@ -144,6 +144,24 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         self.call(marked, self.run_of("look", parent=marked))
         self.assertIs(land_tally.looked("host-a/" + marked.name), True)
 
+    def test_answer_read_is_false_while_the_standing_answer_is_unread_and_true_once_a_step_read_it(self):
+        root = self.run_of("deliver")
+        holder = "host-a/" + root.name
+        self.assertIs(land_tally.answer_read(holder), True)  # no answered continue
+        engine_ledger.append_event(root, {"event": "stop_reached", "at": AT, "step": "looking", "stop": "look-fix",
+                                          "need": "owner-decision"})
+        engine_ledger.append_event(root, {"event": "run_continued", "at": AT, "step": "looking",
+                                             "answer": "Keep it.\n"})
+        look = self.run_of("look", parent=root)
+        self.call(root, look)
+
+        self.assertIs(land_tally.answer_read(holder), False)
+
+        engine_ledger.append_event(look, {"event": "process_started", "at": AT, "step": "answer-fix", "visit": 1,
+                                          "pid": 1, "started": AT, "answered": True})
+
+        self.assertIs(land_tally.answer_read(holder), True)
+
     def test_a_commit_is_unreviewed_until_a_review_of_its_kind_passes(self):
         cases = (
             ("look", [("ci-fixed", "committed")], True),
@@ -153,6 +171,16 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
             ("land-attempt", [("merge-of", "review"), ("merge-review", "findings"), ("merge-fixed", "committed"),
                               ("merge-rereview", "findings")], True),
             ("look", [("owner-fixed", "committed"), ("owner-graded", "clear")], False),
+            ("look", [("answer-fixed", "committed")], True),
+            ("look", [("answer-fixed", "committed"), ("answer-review", "pass")], True),
+            ("look", [("answer-fixed", "committed"), ("answer-review", "pass"), ("answer-graded", "findings")], True),
+            ("look", [("answer-fixed", "committed"), ("answer-review", "pass"), ("answer-graded", "clear")], False),
+            ("look", [("answer-fixed", "error")], True),
+            ("look", [("answer-fixed", "refused")], True),
+            ("look", [("answer-fixed", "exhausted")], True),
+            ("look", [("answer-fixed", "error"), ("answer-graded", "clear")], False),
+            ("look", [("answer-fixed", "committed"), ("answer-graded", "findings"), ("answer-fixed", "unchanged")],
+             True),
             ("look", [("merge-of", "clean")], False),
             ("verify", [("fixed", "done")], True),
             ("verify", [("fixed", "unrelated")], True),
@@ -160,15 +188,113 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         )
         self.check_unreviewed(cases)
 
+    def test_an_answer_fix_is_unreviewed_by_the_answer_flag_alone(self):
+        """`answer_unreviewed` follows the answer fix and its `answer-graded` `clear`, and no other kind's commit."""
+        cases = (
+            ("look", [("answer-fixed", "committed")], True),
+            ("look", [("answer-fixed", "error")], True),
+            ("look", [("answer-fixed", "committed"), ("answer-graded", "findings")], True),
+            ("look", [("answer-fixed", "committed"), ("answer-graded", "clear")], False),
+            ("look", [("answer-fixed", "unchanged")], False),
+            ("look", [("answer-fix", "done"), ("answer-fixed", "unchanged")], False),
+            ("look", [("answer-fix", "done"), ("answer-fix", "done"), ("answer-fixed", "unchanged")], True),
+            ("look", [("answer-fix", "done"), ("answer-fix", "done"), ("answer-fixed", "unchanged"),
+                      ("answer-graded", "clear")], False),
+            ("look", [("ci-fixed", "committed")], False),
+            ("look", [("owner-fixed", "committed")], False),
+            ("land-attempt", [("merge-of", "moved")], False),
+            ("verify", [("fixed", "done")], False),
+            ("verify", [("fixed", "unrelated")], False),
+        )
+        for procedure, visits, want in cases:
+            with self.subTest(procedure=procedure, visits=visits):
+                root = self.run_of("deliver")
+                run = self.run_of(procedure, parent=root)
+                self.call(root, run)
+                for at, (step, outcome) in enumerate(visits):
+                    self.visit(run, step, 1 + sum(1 for earlier, _ in visits[:at] if earlier == step), outcome, {})
+                self.assertIs(land_tally.answer_unreviewed("host-a/" + root.name), want)
+
+    def test_a_re_entered_answer_fix_that_changed_nothing_over_an_empty_range_lowers_the_answer_flag(self):
+        """A cut fix re-entered and checked `unchanged` over a placement whose base is its head holds no answer commit:
+        the flag its re-entry raised is lowered. A placement with another base, or none, keeps it raised."""
+        base, other = "b" * 40, "c" * 40
+        cases = (
+            ({"base": base, "head": base}, False),
+            ({"base": base, "head": other}, True),
+            ({}, True),
+        )
+        for placement, want in cases:
+            with self.subTest(placement=placement):
+                root = self.run_of("deliver")
+                run = self.run_of("look", parent=root)
+                self.call(root, run)
+                at = 0
+                for step, outcome, result in (("answer-placed", "placed", placement), ("answer-fix", "done", {}),
+                                              ("answer-placed", "placed", placement), ("answer-fix", "done", {}),
+                                              ("answer-fixed", "unchanged", {})):
+                    at += 1
+                    visit = 1 + (at > 2 and step in ("answer-placed", "answer-fix"))
+                    self.visit(run, step, visit, outcome, result)
+                self.assertIs(land_tally.answer_unreviewed("host-a/" + root.name), want)
+
+    def test_an_answer_fix_is_pending_from_its_entry_until_the_answer_fixed_check_took_a_transition(self):
+        """A run cut after the fixer started and before `answer-fixed` recorded its verdict leaves the fix pending."""
+        cases = (
+            ([], False),
+            ([("enter", "answer-fix")], True),
+            ([("visit", "answer-fix", "done")], True),
+            ([("visit", "answer-fix", "done"), ("visit", "answer-fixed", "committed")], False),
+            ([("visit", "answer-fix", "done"), ("visit", "answer-fixed", "not-done")], False),
+            ([("visit", "answer-fix", "done"), ("visit", "answer-fixed", "committed"), ("enter", "answer-fix")], True),
+        )
+        for visits, want in cases:
+            with self.subTest(visits=visits):
+                root = self.run_of("deliver")
+                run = self.run_of("look", parent=root)
+                self.call(root, run)
+                for kind, step, *outcome in visits:
+                    (self.enter(run, step) if kind == "enter" else self.visit(run, step, 1, outcome[0], {}))
+                self.assertIs(land_tally.answer_fix_pending("host-a/" + root.name), want)
+
+    def test_the_commit_a_moved_relook_covered_is_held_until_a_look_read_passes_it(self):
+        """The `commit` of the latest `answer-fixed` result is kept while the look's last re-entry read of it stopped
+        `moved`: a `looked` that stopped `moved` leaves it held, any other `looked` or `relooked` outcome frees it."""
+        fixed = ("answer-fixed", "committed", {"commit": "a" * 40})
+        cases = (
+            ([fixed], None),
+            ([fixed, ("relooked", "first", {})], None),
+            ([fixed, ("relooked", "moved", {})], "a" * 40),
+            ([fixed, ("relooked", "moved", {}), ("looked", "moved", {})], "a" * 40),
+            ([fixed, ("relooked", "moved", {}), ("looked", "first", {})], None),
+            ([fixed, ("relooked", "moved", {}), ("looked", "open", {})], None),
+            ([fixed, ("relooked", "moved", {}), ("answer-fixed", "committed", {"commit": "b" * 40}),
+              ("relooked", "moved", {})], "b" * 40),
+            ([fixed, ("relooked", "moved", {}), ("answer-fixed", "committed", {"commit": "b" * 40}),
+              ("relooked", "first", {})], None),
+        )
+        for visits, want in cases:
+            with self.subTest(visits=[(step, outcome) for step, outcome, _ in visits]):
+                root = self.run_of("deliver")
+                run = self.run_of("look", parent=root)
+                self.call(root, run)
+                seen: dict[str, int] = {}
+                for step, outcome, result in visits:
+                    seen[step] = seen.get(step, 0) + 1
+                    self.visit(run, step, seen[step], outcome, result)
+                self.assertEqual(land_tally.moved_commit("host-a/" + root.name), want)
+
     def test_a_fix_that_stopped_where_it_may_have_committed_is_unreviewed_until_a_review_passes(self):
         """`untested`, `not-done` and `silent` of a fix step raise the flag a `committed` one does; `unchanged`
         made no commit."""
         cases = [(proc, [(step, outcome)], True)
-                 for proc, step in (("look", "owner-fixed"), ("look", "ci-fixed"), ("land-attempt", "merge-fixed"))
+                 for proc, step in (("look", "owner-fixed"), ("look", "ci-fixed"), ("land-attempt", "merge-fixed"),
+                                    ("look", "answer-fixed"))
                  for outcome in ("untested", "not-done", "silent")]
         cases += [
             ("look", [("owner-fixed", "untested"), ("owner-fixed", "committed"), ("owner-graded", "clear")], False),
             ("look", [("owner-fixed", "unchanged")], False),
+            ("look", [("answer-fixed", "unchanged")], False),
         ]
         self.check_unreviewed(cases)
 

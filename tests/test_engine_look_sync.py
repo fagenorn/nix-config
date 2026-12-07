@@ -153,7 +153,7 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
 
         result = self.replay(*steps)
 
-        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "renew"))
+        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         edges = edges_of(result)
         in_order(edges, ("find-pull", "absent"), ("create", "ok"), ("opened", "open"), ("probe", "behind"),
                  ("presync", "done"), ("merge-of", "clean"), ("prepare", "unverified"), ("reverify", "done"),
@@ -217,7 +217,7 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(verdicts, ["wait", "wait", "spent"])
         result = self.replay(*steps)
 
-        self.assertEqual(result.action, Stop("checks-pending", "retry", "renew"))
+        self.assertEqual(result.action, Stop("checks-pending", "retry", "look-answered"))
         edges = edges_of(result)
         in_order(edges, ("gate", "pending"), ("stalled", "behind"), ("unsettled", "wait"), ("presync", "done"),
                  ("pending", "wait"), ("pending", "spent"))
@@ -240,7 +240,7 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(verdicts, ["wait", "wait", "spent"])
         result = self.replay(*steps)
 
-        self.assertEqual(result.action, Stop("checks-pending", "retry", "renew"))
+        self.assertEqual(result.action, Stop("checks-pending", "retry", "look-answered"))
         edges = edges_of(result)
         self.assertEqual(edges.count(("gate", "pending")), 3)
         self.assertEqual(edges.count(("stalled", "behind")), 3)
@@ -261,7 +261,7 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
 
         result = self.replay(*steps)
 
-        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "renew"))
+        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         in_order(edges_of(result), ("probe", "conflicted"), ("presync", "conflicted"), ("resolve", "done"),
                  ("merge-of", "review"), ("merge-review", "findings"), ("merge-fixes", "fix"),
                  ("merge-fix", "done"), ("merge-fixed", "committed"), ("merge-rereview", "pass"),
@@ -307,7 +307,7 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         result = self.replay(*steps)
 
         self.assertEqual((answer["verdict"], answer["head"], answer["answer"]), ("needed", H3, None))
-        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "renew"))
+        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         edges = edges_of(result)
         in_order(edges, ("reread", "needed"), ("reasked", "changes"), ("owner-fix", "done"), ("probe", "behind"),
                  ("presync", "done"), ("answer", "needed"), ("shoot", "none"))
