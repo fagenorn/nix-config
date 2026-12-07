@@ -189,6 +189,24 @@ class GitDirectoryTest(unittest.TestCase):
         self.assertIn(f" workload=agent:{git_dir} root_pid=10 ", kills[0])
         self.assertIn(" processes=1400 ", kills[0])
 
+    def test_a_process_in_the_common_git_directory_is_a_workload_only_while_its_project_has_a_worktree(self):
+        common = "/Users/anis/Projects/nix-config/.git"
+        table = table_of(proc(10, 1, 501, common + "/objects", 120))
+        protected = protected_pids(table, None, set())
+        has_one = {common + "/worktrees/x"}
+        other = {"/Users/anis/Projects/ninfer/.git/worktrees/x"}
+        for reading, key in ((has_one, "agent:" + common), (set(), None), (other, None)):
+            with self.subTest(reading=sorted(reading)):
+                found, _ = selection(table, OWNERS, protected, git_worktrees=reading)
+                self.assertEqual([w.key for w in found], [key] if key else [])
+
+        for reading, signalled in ((has_one, {10}), (set(), set())):
+            with self.subTest(sampled=sorted(reading)):
+                daemon = daemon_of_roots([10], table)
+                daemon.io = dataclasses.replace(daemon.io, git_worktrees=lambda reading=reading: set(reading))
+                daemon.sample(3)
+                self.assertEqual({pid for _, pid in daemon.fake.signals}, signalled)
+
 
 if __name__ == "__main__":
     unittest.main()

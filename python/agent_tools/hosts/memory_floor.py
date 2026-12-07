@@ -6,7 +6,10 @@ belongs to a declared owner: the agent user, or a CI runner user.
 - An agent-user process is a direct member of the workload `agent:<dir>` when its cwd is inside a
   declared root glob (`<dir>` is the part of the cwd the glob matched), or inside a declared git-root
   glob (`--agent-git-root`, the git directory of an agent worktree, `<project>/.git/worktrees/<name>`),
-  which makes it a direct member of `agent:<that git directory>` just as a cwd in a root does;
+  which makes it a direct member of `agent:<that git directory>` just as a cwd in a root does; so does
+  a cwd equal to or under the project's common git directory `<project>/.git` (outside
+  `<project>/.git/worktrees/*`) while the git-worktrees reading holds a `<project>/.git/worktrees/<name>`,
+  a member of `agent:<project>/.git`, and with no such worktree it falls through as any other cwd;
   otherwise it joins the
   workload of its nearest ancestor, and has none when the walk meets a protected or undeclared
   ancestor, or pid 1. An agent-user process that no root reaches joins `agent:session:<pid>`, rooted
@@ -56,7 +59,7 @@ The selection is pure over a process table, so it runs against stubbed tables. T
 reaches the machine only through `Io`: it samples available memory, ends workloads in class order
 while memory stays under the floor for the declared samples (and any workload over the run bound),
 and records each kill. A reading slower than `fastSampleSeconds` logs one
-`slow_reading reading=<available|services|omlx_pid|table|holders> seconds=<n>` line and is kept in the record
+`slow_reading reading=<available|services|omlx_pid|table|holders|git_worktrees> seconds=<n>` line and is kept in the record
 (`slow_readings`, the count, and `slow_reading_recent`, the last entries), and changes no decision. A floor kill must be able to help:
 the trees of at least the declared minimum that were not yet ended in this sample, added together
 and to available memory, must reach the floor, and then the first of them in class order is ended,
@@ -115,6 +118,7 @@ import ctypes
 import errno
 import fcntl
 import fnmatch
+import glob
 import json
 import os
 import pwd
@@ -269,6 +273,19 @@ def agent_dir_of(cwd: str | None, owners: Owners) -> str | None:
     return root_of(cwd, owners.agent_roots) or root_of(cwd, owners.agent_git_roots)
 
 
+def common_git_dir_of(cwd: str | None, git_worktrees: Collection[str]) -> str | None:
+    """`<project>/.git` when the cwd is in it, outside its `worktrees/*`, and a read git directory is below it."""
+    if not cwd:
+        return None
+    for worktree in git_worktrees:
+        common, found, _ = worktree.rpartition("/worktrees/")
+        if not found or not common.endswith("/.git"):
+            continue
+        if (cwd == common or cwd.startswith(common + "/")) and not cwd.startswith(common + "/worktrees/"):
+            return common
+    return None
+
+
 def protected_pids(table: dict[int, Proc], omlx_pid: int | None, service_pids: set[int]) -> set[int]:
     protected = {0, 1} | set(service_pids)
     if omlx_pid is not None:
@@ -396,7 +413,8 @@ def workloads(
 
 
 def selection(
-    table: dict[int, Proc], owners: Owners, protected: set[int], holders: Collection[int] = frozenset()
+    table: dict[int, Proc], owners: Owners, protected: set[int], holders: Collection[int] = frozenset(),
+    git_worktrees: Collection[str] = frozenset(),
 ) -> tuple[list[Workload], list[Refused]]:
     """The workloads in class order, and the trees refused because launchd started their root."""
     runner_names = dict(owners.runners)
@@ -424,7 +442,7 @@ def selection(
                 found = None  # a cycle's revisit is not memoised: the pids below it are
                 break
             if proc.uid == owners.agent_uid:
-                matched = agent_dir_of(proc.cwd, owners)
+                matched = agent_dir_of(proc.cwd, owners) or common_git_dir_of(proc.cwd, git_worktrees)
                 if matched is not None:
                     found = (f"agent:{matched}", owners.agent_user)
                     assigned[pid] = found
@@ -618,6 +636,7 @@ class Io:
     priority_get: Callable[[int], int | None]
     priority_set: Callable[[int, int], None]
     holders: Callable[[], set[int]] = frozenset
+    git_worktrees: Callable[[], set[str]] = set
     compressor: Callable[[], int | None] = lambda: None
     census: Callable[[], int | None] = lambda: None
 
@@ -768,11 +787,12 @@ def _candidates(
         omlx_pid = _timed(limits, io, record, out, "omlx_pid", io.omlx_pid)
         table = _timed(limits, io, record, out, "table", io.table)
         holders = _timed(limits, io, record, out, "holders", io.holders)
+        git_worktrees = _timed(limits, io, record, out, "git_worktrees", io.git_worktrees)
     except ReadingError as error:
         _complain(error)
         return None
     protected = protected_pids(table, omlx_pid, services)
-    found, refused = selection(table, owners, protected, holders)
+    found, refused = selection(table, owners, protected, holders, git_worktrees)
     _refusals(io, loop, refused, out)
     return Candidates(found, omlx_pid, refused, table, protected, holders)
 
@@ -1245,6 +1265,15 @@ def build_io(args, owners: Owners) -> Io:
     def holders() -> set[int]:
         return holder_pids(verify_slot.slot_dir())
 
+    def git_worktrees() -> set[str]:
+        found: set[str] = set()
+        for pattern in owners.agent_git_roots:
+            try:
+                found.update(glob.glob(pattern))
+            except OSError:
+                return set()
+        return found
+
     def alive(pid: int) -> bool:
         try:
             os.kill(pid, 0)
@@ -1260,7 +1289,7 @@ def build_io(args, owners: Owners) -> Io:
         lambda: datetime.now().astimezone(),
         lambda pid: kernel_priority(pid, control),
         lambda pid, priority: set_kernel_priority(pid, priority, control),
-        holders, compressor, census,
+        holders, git_worktrees, compressor, census,
     )
 
 
