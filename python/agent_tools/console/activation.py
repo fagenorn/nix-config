@@ -27,7 +27,8 @@ skills' evaluation harness `home/common/agent-skills/evals/` and `home/common/ag
 equal to a `NOT_BUILT_FILES` file (the root documents and `justfile`, `.gitignore`, `.sops.yaml`, the
 Nix-module READMEs no `.nix` file reads, and `lib/omlx-check.nix` and `lib/agent-platform-check.nix`, which `flake.nix` imports only under `checks`); every other path is counted. The host's revision is
 read on every reading, through the `revision` seam, so a later activation clears `other` by itself;
-a revision that cannot be read, or a commit the checkout lacks, is a failed read. `Activation.pending`
+a revision that cannot be read, or a commit the checkout lacks, is a failed read. `Activation.revision` keeps that
+revision (default None). `Activation.pending`
 is true when `changed` or `other` is not empty.
 
 `Activation.commit` is the 40-hex object id of `refs/remotes/origin/<branch>` that the compared tree
@@ -67,7 +68,7 @@ import ast
 import hashlib
 import subprocess
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent_tools.project_contract import resolve_project
@@ -97,6 +98,9 @@ class Activation:
     changed: tuple[str, ...]
     commit: str
     other: tuple[str, ...] = ()
+    # The host's configuration revision, `-dirty` removed; it says what the host runs, not which reading this
+    # is, so two readings of the same comparison are equal whatever the host runs.
+    revision: str | None = field(default=None, compare=False)
 
     @property
     def pending(self) -> bool:
@@ -251,6 +255,21 @@ def host_changes(root: str, base: str, commit: str) -> tuple[str, ...]:
     return tuple(sorted(path for path in paths if host_built(path)))
 
 
+def contains(root: str, merge: str, revision: str) -> bool | None:
+    """Whether the commit `revision` holds the commit `merge` (equal counts) in the checkout at `root`.
+
+    A local `git merge-base --is-ancestor` that never fetches: None when git cannot say (a commit the
+    checkout lacks, a timeout, any other error), never a guess.
+    """
+    try:
+        done = subprocess.run(
+            ["git", "-C", root, "merge-base", "--is-ancestor", merge, revision], stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=_GIT_SECONDS, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {0: True, 1: False}.get(done.returncode)
+
+
 def integration_branch(root: str) -> str | None:
     """The integration branch of the project contract at `root`; None only when the root holds no contract."""
     try:
@@ -295,10 +314,11 @@ def reading(
             base = revision()
             if base is None:
                 raise ReadFailed(f"{root}: the host's configuration revision could not be read")
+            base = base.removesuffix("-dirty")
             other = tuple(
-                path for path in changes(root, base.removesuffix("-dirty"), commit)
+                path for path in changes(root, base, commit)
                 if path not in running and not path.startswith(_CONSOLE_DIR))
-            return Activation(root, changed_paths(running, origin), commit, other)
+            return Activation(root, changed_paths(running, origin), commit, other, base)
     if failures:
         raise ReadFailed("; ".join(failures))
     return None

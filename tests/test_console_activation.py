@@ -188,6 +188,19 @@ class ActivationReadingTest(Trees):
         self.assertEqual(self.read(), Activation(
             str(self.checkout), (), self.origin_commit(), ("python/agent_tools/verification/other.py",)))
 
+    def test_the_reading_carries_the_hosts_revision_and_contains_answers_ancestry(self):
+        self.advance({SKILL: "demo v2\n"})
+        tip, root = self.origin_commit(), str(self.checkout)
+        self.assertEqual(self.read(revision=lambda: self.built + "-dirty").revision, self.built)
+        self.assertEqual(self.read(revision=lambda: tip).revision, tip)
+        self.assertIsNone(Activation("/r", (), C).revision)
+        self.assertIs(activation.contains(root, self.built, tip), True)
+        self.assertIs(activation.contains(root, tip, tip), True)
+        self.assertIs(activation.contains(root, tip, self.built), False)
+        self.assertIsNone(activation.contains(root, "f" * 40, tip))
+        self.assertIsNone(activation.contains(root, tip, "f" * 40))
+        self.assertIsNone(activation.contains(str(self.tmp / "absent"), tip, tip))
+
     def test_pending_is_any_change(self):
         self.assertIs(Activation("/r", (), C).pending, False)
         self.assertIs(Activation("/r", ("x",), C).pending, True)
