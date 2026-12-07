@@ -189,7 +189,7 @@ class ProveResolveRouteTests(Replayed):
 
         self.assertIsInstance(clean.action, RunCommand)
         self.assertEqual((clean.action.step, clean.action.visit), ("prove", 2))
-        self.assertEqual(errored.action, Stop("task", "owner-decision", "lanes"))
+        self.assertEqual(errored.action, Stop("task", "owner-decision", "preflight"))
         self.assertEqual(edges_of(errored)[-2:], [("prepare", "error"), ("prove-refused", "resolve")])
         self.assertEqual(engine_rounds.stop_names(Path("/nonexistent"), [], errored.transitions[-1]), CONFLICTED["named"])
 
