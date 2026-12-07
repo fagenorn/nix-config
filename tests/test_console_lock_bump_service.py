@@ -341,6 +341,44 @@ class RefusalCardTest(unittest.TestCase):
         self.assertEqual(len(self.tracker.cards), 2)
         self.assertEqual(self.tracker.cards[0].key, self.tracker.cards[1].key)
 
+    def forge_tracker(self):
+        """A real platform tracker over a forge whose prompts are the questions posted, and those answered."""
+        self.posted, self.answered = [], set()
+
+        def state(repo, number, *, question, options):
+            if question in self.answered:
+                return decision_card.ANSWERED
+            return decision_card.OPEN if question in self.posted else decision_card.ABSENT
+
+        def post(repo, number, *, question, **kwargs):
+            self.posted.append(question)
+            return True
+
+        self.tracker = lock_bump.PlatformTracker("octo/platform", marked=mock.Mock(return_value=41), post=post,
+                                                 state=state, label=mock.Mock())
+
+    def test_a_cause_that_comes_back_after_its_card_was_answered_is_asked_again(self):
+        self.forge_tracker()
+        self.passes(2)
+        self.assertEqual(len(self.posted), 1)
+        self.answered.add(self.posted[0])  # the owner answers "Leave it"; the issue stays open
+        self.bumper(FakeBuilder(pin_answer=REV_B))(threading.Event())
+        self.assertEqual(lock_bump.read_cards(self.cards_path), {})
+        self.passes(3)
+        self.assertEqual(len(self.posted), 2)
+        self.assertEqual(len(self.lines("console: lock_bump_card ")), 2)
+
+    def test_a_card_whose_key_was_not_saved_is_not_asked_again_once_answered_in_the_same_episode(self):
+        self.forge_tracker()
+        with mock.patch.object(lock_bump, "write_cards", side_effect=OSError("disk full")):
+            self.passes(2)
+        self.assertEqual(len(self.posted), 1)
+        self.answered.add(self.posted[0])
+        self.passes(1)
+        self.assertEqual(len(self.posted), 1)
+        self.assertEqual(lock_bump.read_cards(self.cards_path), {"octo/fixture": [lock_bump.refusal_card(
+            "octo/fixture", self.posted[0].split("every pass: ", 1)[1]).key]})
+
     def test_a_second_repair_behind_the_first_raises_its_own_card(self):
         unreadable, incompatible = (f"the lock cannot be bumped: adopt.conformance.{name}"
                                     for name in ("lock_unreadable", "lock_entry_incompatible"))
@@ -427,9 +465,14 @@ class RefusalCardTest(unittest.TestCase):
             tracker = lock_bump.PlatformTracker(
                 "octo/platform", marked=mock.Mock(return_value=41), post=post,
                 state=mock.Mock(return_value=held), label=label)
-            self.assertTrue(tracker.raise_card(card, threading.Event()), held)
+            self.assertTrue(tracker.raise_card(card, threading.Event(), asked=True), held)
             post.assert_not_called()
             self.assertEqual(label.call_count, int(labelled), held)
+        post = mock.Mock(return_value=True)
+        tracker = lock_bump.PlatformTracker("octo/platform", marked=mock.Mock(return_value=41), post=post,
+                                            state=mock.Mock(return_value=decision_card.ANSWERED))
+        self.assertTrue(tracker.raise_card(card, threading.Event()))
+        post.assert_called_once()
         post = mock.Mock(return_value=True)
         tracker = lock_bump.PlatformTracker("octo/platform", marked=mock.Mock(return_value=41), post=post,
                                             state=mock.Mock(return_value=decision_card.CLOSED))

@@ -31,8 +31,9 @@ The card is a marked issue (`<!-- agent:lock-bump-refused v1 <project> <key> -->
 (holder `console/lock-bump`) through `decision_card`, its question the refusal with commit names replaced, and
 its key is written to `~/.agents/state/console/lock-bump-cards.json`, `{"format": 1, "raised": {<project>:
 [<key>]}}`, only after the card was raised. Before it posts, the tracker reads the card's prompt on the issue:
-one that is open or answered is kept and never asked again, so a lost or unwritable record raises no second
-prompt on the issue. That record is apart from the bump record so a malformed bump record can still be carded.
+an open one is kept, and so is an answered one when this refusal episode already raised the card (a retry
+after an unwritable record), so a lost record raises no second prompt on the issue. A cause that comes back
+after a clean pass is a new episode: an answered prompt does not hold it and a new round is posted. That record is apart from the bump record so a malformed bump record can still be carded.
 A pass that returns steps and no `unverified` one removes the project's keys, so a cause that comes back raises
 its card again. The failed line is printed on every refused pass; `console: lock_bump_card <project> <key>`
 marks a raised card and `console: lock_bump_card_failed <project> <reason>` a card or record that could not be
@@ -153,7 +154,8 @@ class Tracker(Protocol):
 
     def find(self, project: str, revision: str) -> int | None: ...
 
-    def raise_card(self, card: RefusalCard, cancel: threading.Event | None = None) -> bool: ...
+    def raise_card(self, card: RefusalCard, cancel: threading.Event | None = None,
+                   asked: bool = False) -> bool: ...
 
 
 class Builder(Protocol):
@@ -394,8 +396,10 @@ class PlatformTracker:
         self._state = state
         self._label = label
 
-    def raise_card(self, card: RefusalCard, cancel: threading.Event | None = None) -> bool:
-        """Raised, or already held by the forge (open or answered, never asked again), else False."""
+    def raise_card(self, card: RefusalCard, cancel: threading.Event | None = None, asked: bool = False) -> bool:
+        """Raised, or already held by the forge, else False. An open prompt is always kept. An answered one is
+        kept only when `asked` (this refusal episode already raised the card, so this is its retry); a cause that
+        comes back after an answer is a new episode and is asked again, a new round of the same prompt."""
         try:
             number = self._marked(self._platform_repo, marker=card.marker, title=card.title, body=card.body)
             held = self._state(self._platform_repo, number, question=card.question, options=card.options)
@@ -406,7 +410,8 @@ class PlatformTracker:
         except (cleanup_issue.Refusal, forge_api.ForgeError, OSError, ValueError) as error:
             print(f"console: lock_bump_card_failed {card.project} {error}", file=sys.stderr)
             return False
-        if held != decision_card.ABSENT:
+        if held == decision_card.OPEN or held == decision_card.UNLABELLED or (
+                held == decision_card.ANSWERED and asked):
             return True
         return self._post(self._platform_repo, number, holder=CARD_HOLDER, question=card.question,
                           options=card.options, prog=CARD_PROG, cancel=cancel)
@@ -458,6 +463,7 @@ class Bumper:
         self._cards_path = cards_path
         self._out = out
         self._refusing: set[str] = set()
+        self._asked: set[str] = set()
 
     def _failed(self, reason: object, out: TextIO) -> None:
         print(f"console: lock_bump_card_failed {self._project} {reason}", file=out)
@@ -479,8 +485,9 @@ class Bumper:
             return self._failed(error, out)
         if card.key in raised.get(self._project, []):
             return
-        if not self._tracker.raise_card(card, cancel):
+        if not self._tracker.raise_card(card, cancel, asked=card.key in self._asked):
             return
+        self._asked.add(card.key)
         raised[self._project] = [*raised.get(self._project, []), card.key]
         try:
             write_cards(path, raised)
@@ -517,7 +524,7 @@ class Bumper:
         if refusals:
             self._refused(refusals, cancel, out)
         else:
-            self._refusing = set()
+            self._refusing, self._asked = set(), set()
             self._clear(out)
         for step in steps:
             print(_line(step), file=out)

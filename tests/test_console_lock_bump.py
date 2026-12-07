@@ -72,7 +72,7 @@ class FakeTracker:
         self.cards = []
         self.card_answer = True
 
-    def raise_card(self, card, cancel=None):
+    def raise_card(self, card, cancel=None, asked=False):
         self.cards.append(card)
         return self.card_answer
 
