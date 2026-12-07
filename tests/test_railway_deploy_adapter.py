@@ -1006,8 +1006,10 @@ class LocalWatchProofTest(unittest.TestCase):
         entry = self.admin(M1)
         self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
         store = self.store()
+        # `maintenance.strategy=gc` pins the task the hook belongs to: a newer git defaults to a
+        # geometric repack, which never runs `gc --auto` and so never reaches `pre-auto-gc`.
         for key, value in (("gc.auto", "1"), ("gc.autoPackLimit", "1"),
-                           ("maintenance.auto", "true")):
+                           ("maintenance.auto", "true"), ("maintenance.strategy", "gc")):
             subprocess.run([REAL_GIT, "config", "--file", str(store / "config"), key, value],
                            check=True, capture_output=True, env=git_isolation.git_env())
         marker = self.world.root / "auto-gc.pid"
