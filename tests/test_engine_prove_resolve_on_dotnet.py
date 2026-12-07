@@ -23,7 +23,7 @@ from tests.engine_outline_scenario import OutlineScenario
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import Replayed, reported
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import Scenario
+from tests.engine_stubbed_scenario import CLEAN_REREVIEW, Scenario
 from tests.engine_stubbed_world import IMPLEMENTED
 from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
 from tests.test_engine_outline_route_steps import BUILD_INPUTS, BUILD_PROCEDURE, BUILT, to_the_implement
@@ -74,8 +74,9 @@ RESOLVE_SHAPE = {
 PREPARE_SHAPE = {
     "id": "prepare", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "main-conflict",
     "holds": "run", "in": ["preflight.worktree_path", "preflight.branch", "prove.tip"],
-    "on": {"conflict": "prove-resolve", "clean": "prove", "resolved": "prove", "current": "prove", "error": "prove-refused",
-           "refused": "prove-refused", "exhausted": "prove-refused"}}
+    "on": {"conflict": "prove-resolve", "clean": "prove", "resolved": "prove", "current": "prove",
+           "unreviewed": "prove-refused", "error": "prove-refused", "refused": "prove-refused",
+           "exhausted": "prove-refused"}}
 PREPARED = {"verdict": "conflict", "worktree_path": "/w", "branch": "b", "integration_branch": "main", "head": "c" * 40,
             "tip": TRIED_TIP, "files": CONFLICTED["files"],
             "intent": [{"file": ".github/workflows/ci.yaml", "pulls": [{"number": 41, "commit": TRIED_TIP, "title": "t"}]}],
@@ -109,7 +110,9 @@ class ProveResolveRunTest(OutlineScenario):
                          "commit_again": {"path": NEW_TEST, "text": OWN_TEST},
                          "upstream": {"path": NEW_TEST, "text": MAIN_TEST}})
         resolve = {"reply": RESOLVED, "merge": {"resolve": {NEW_TEST: BOTH_TESTS}}}
-        run = self.outlined({"build": build, "prove-resolve": resolve}, reads=True, tests="dependent")
+        # the builder's merge of main is a merge no sync made: the integration sync reviews it before the run lands
+        run = self.outlined({"build": build, "prove-resolve": resolve, "merge-review": CLEAN_REREVIEW}, reads=True,
+                            tests="dependent")
 
         self.finish(run, "done")
 
@@ -257,11 +260,13 @@ class ProveResolveRouteTests(Replayed):
         raw = (PROCEDURES / "prove-resolve.md").read_text(encoding="utf-8")
         text = re.sub(r"\s+", " ", raw)
 
-        for needle in ("git -C <worktree> merge --no-ff <tip>",
+        for needle in ("git -C <worktree> merge --no-ff --no-commit -m \"Merge the integration branch at {{prepare.tip}}\" <tip>",
                        "git -C <worktree> merge-base --is-ancestor <tip> HEAD",
                        "Do not fetch and do not read origin/{{preflight.integration_branch}}",
                        "the commit to merge, called the tip, is {{prepare.tip}}",  # merged as given: the conflicts stay named
-                       "The engine has already checked that the merge cannot overwrite an ignored local file",  # `main-conflict`'s check
+                       "The engine checked, when it prepared this, that the merge cannot overwrite an ignored local file",
+                       "Right before merging, check MERGE_HEAD again and check that the merge cannot overwrite an ignored",
+                       "ls-files --others --ignored --exclude-standard",  # the check the builder repeats right before the merge
                        "If the files left conflicted are not exactly {{prepare.files}}",
                        "Where the two cannot both stand, do not choose one",
                        "gh issue view {{run.issue}} --repo {{run.repo}} --comments",  # the issue's side, with the plan
@@ -271,7 +276,7 @@ class ProveResolveRouteTests(Replayed):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
         for forgotten in ("keep the issue's own intent", "git -C <worktree> fetch", "rev-parse origin/", "{{prove.",
-                          "test proof", "ls-files --others"):  # the builder's own spelling-blind ignored-file check
+                          "test proof"):
             self.assertNotIn(forgotten, text)
         self.assertLess(len(raw.encode("utf-8")), 8192)
 
