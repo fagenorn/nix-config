@@ -210,7 +210,7 @@ agent-instruction-load *args:
 verify host *args:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.verification.verify_pending run --host {{host}} {{args}}
 
-# Shoot the console's sprint states against a fixture console, 144 PNGs into out (default ~/tmp/clarity-screenshots), then the four desk moments at 1440 and 390 px (#1086, #2303), then the desk rows, the opened row and the stopped runs at 390 px (#2270, #2357), then the desk rows' fit with a Chromium required.
+# Shoot the console's sprint states against a fixture console, 144 PNGs into out (default ~/tmp/clarity-screenshots), then the four desk moments at 1440 and 390 px (#1086, #2303), then the desk rows, the opened row and the stopped runs at 390 px (#2270, #2357), then the desk lanes at 1440 and 390 px (#2310), then the desk rows' fit and the desk lanes' colours with a Chromium required.
 console-screenshots out="":
   #!/usr/bin/env bash
   set -euo pipefail
@@ -223,7 +223,8 @@ console-screenshots out="":
   PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" || code=$?
   PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshot_desk_moments --out "$dir" || code=$?
   PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" --states desk-rows,desk-row-open,stopped-runs --widths 390 || code=$?
-  CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows || code=$?
+  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" --states desk-lanes --widths 1440,390 || code=$?
+  CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes || code=$?
   exit "$code"
 
 # Cut the stubbed delivery after each event and result file of its ledger and continue it (nightly, daily in CI).

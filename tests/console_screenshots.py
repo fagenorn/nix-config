@@ -779,7 +779,7 @@ STYLE_LISTS = {
 _GUEST_PAGES = ("guest-page", "guest-steer")
 _EVERY_STATE = tuple(state for state in STATES if state not in _GUEST_PAGES)
 _BOTH = (1440, 480)
-_NEEDS = ".needs, .needs *, .btn-primary, .btn-primary *"
+_NEEDS = ".needs, .needs *, .btn-primary, .btn-primary *, span.lane-stretch.lane-owner, i.lane-swatch.lane-owner"  # + the owner-wait stretch and swatch (#2310)
 _RED_ON = "{ color: rgb(1, 2, 3) !important }"
 
 
