@@ -2821,7 +2821,7 @@ class ConsoleServiceTest(Case):
                  datetime.fromisoformat(s["to"]).timestamp() - now_s) for s in sprint["lane"]["stretches"]]
 
     def test_a_manager_sessions_working_readings_reach_the_sprint_lane_as_working_time(self):
-        now_s = time.time()
+        now_s = float(int(time.time()))  # the engine ledger's stamps are whole seconds, so a fractional clock would offset them
         support.write_registry(self.registry, [{"project_id": "owner/p00", "root": "/srv/p00"}])
         self.seed(now_s)
         expected = [("working-build", -9 * 3600, -8 * 3600), ("idle", -8 * 3600, -5 * 3600),
