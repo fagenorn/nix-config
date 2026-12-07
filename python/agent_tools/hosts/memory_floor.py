@@ -20,11 +20,12 @@ belongs to a declared owner: the agent user, or a CI runner user.
   (a verify run started from a checkout outside every root, by a shell that is no session).
 - A process keeps its workload after its parent dies: an agent-user process that no root matches, whose
   parent is pid 1 or missing from the table, takes the workload the daemon remembered for its pid in the
-  last sample when the start time (`Proc.started`, microseconds from libproc `PROC_PIDTBSDINFO`) is the same,
-  and its descendants reach it through the climb. A reused pid has another start, and an unread start never
-  matches. The memory (`Loop.remembered`, pid to start and workload key) is the daemon's alone, rebuilt each
-  sample from the agent-user members of its workloads that have a known start, so a pid that left the table
-  drops out, and a restart clears it.
+  last sample when the start time (`Proc.started`, microseconds from libproc `PROC_PIDTBSDINFO`) is the same
+  and that sample saw it below a parent in the table, and its descendants reach it through the climb. A
+  process that was already a child of pid 1 lost no parent, a reused pid has another start, and an unread
+  start never matches. The memory (`Loop.remembered`, pid to start, workload key and parent) is the daemon's
+  alone, rebuilt each sample from the agent-user members of its workloads that have a known start, so a pid
+  that left the table drops out, and a restart clears it.
 - A runner-user `Runner.Worker` starts the workload `ci:<user>:<pid>` and its descendants join it;
   a runner-user process whose parent is pid 1 and that is not protected joins `ci:<user>:orphans`.
 - A process of any other user is never in a workload, wherever its cwd or ancestors are.
@@ -461,7 +462,7 @@ def workloads(
 
 def selection(
     table: dict[int, Proc], owners: Owners, protected: set[int], holders: Collection[int] = frozenset(),
-    git_worktrees: Collection[str] = frozenset(), remembered: dict[int, tuple[int, str]] | None = None,
+    git_worktrees: Collection[str] = frozenset(), remembered: dict[int, tuple[int, str, int]] | None = None,
 ) -> tuple[list[Workload], list[Refused]]:
     """The workloads in class order, and the trees refused because launchd started their root."""
     runner_names = dict(owners.runners)
@@ -496,7 +497,7 @@ def selection(
                     break
                 kept = remembered.get(pid) if remembered else None
                 if (
-                    kept is not None and proc.started is not None and kept[0] == proc.started
+                    kept is not None and proc.started is not None and kept[0] == proc.started and kept[2]
                     and (proc.ppid == 1 or proc.ppid not in table)
                 ):
                     found = (kept[1], owners.agent_user)
@@ -664,6 +665,34 @@ def _refusals_of(
     return sorted(refused, key=lambda r: (-r.size, r.root_pid))
 
 
+def remember(
+    table: dict[int, Proc], found: Collection[Workload], owners: Owners, git_worktrees: Collection[str],
+    previous: dict[int, tuple[int, str, int]],
+) -> dict[int, tuple[int, str, int]]:
+    """pid to (start, workload key, parent) for the agent-user members whose start is known.
+
+    The parent is the pid's parent when it was in the table, else 0: only a process that had one can lose it,
+    so only it keeps its workload after the parent dies. A kept process carries its parent from the last
+    sample while it stays lost, and a process the cwd matches again starts over."""
+    memory = {}
+    for w in found:
+        if w.owner != owners.agent_user:
+            continue
+        for pid in w.pids:
+            p = table[pid]
+            if p.started is None:
+                continue
+            parent = p.ppid if p.ppid > 1 and p.ppid in table else 0
+            kept = previous.get(pid)
+            if (
+                not parent and kept is not None and kept[:2] == (p.started, w.key)
+                and not (agent_dir_of(p.cwd, owners) or common_git_dir_of(p.cwd, git_worktrees))
+            ):
+                parent = kept[2]
+            memory[pid] = (p.started, w.key, parent)
+    return memory
+
+
 def unattributed(
     table: dict[int, Proc], owners: Owners, protected: Collection[int],
     workloads: Collection[Workload], refused: Collection[Refused],
@@ -762,7 +791,7 @@ class Loop:
     refused_logged: set[int] = field(default_factory=set)
     unread_logged: set[int] = field(default_factory=set)
     unattributed_logged: set[int] = field(default_factory=set)
-    remembered: dict[int, tuple[int, str]] = field(default_factory=dict)
+    remembered: dict[int, tuple[int, str, int]] = field(default_factory=dict)
     announced: bool = True
     pressure_last_kill_at: datetime | None = None
 
@@ -929,11 +958,7 @@ def _candidates(
         return None
     protected = protected_pids(table, omlx_pid, services)
     found, refused = selection(table, owners, protected, holders, git_worktrees, loop.remembered)
-    loop.remembered = {
-        pid: (table[pid].started, w.key)
-        for w in found if w.owner == owners.agent_user
-        for pid in w.pids if table[pid].started is not None
-    }
+    loop.remembered = remember(table, found, owners, git_worktrees, loop.remembered)
     _refusals(io, loop, refused, out)
     _unread(io, loop, table, owners, out)
     _unattributed(io, loop, unattributed(table, owners, protected, found, refused), out)
@@ -981,6 +1006,11 @@ def _plumbing(table: dict[int, Proc], earlier: Workload, among: list[Workload]) 
         parents = {proc.ppid for proc in table.values()}
         above |= {pid for pid in beside if pid not in parents}
     return set(earlier.pids) <= above
+
+
+def _small(workload: Workload, limits: Limits) -> bool:
+    """A tree under the minimum; one with a member whose size was unread is no small tree: its size is a floor."""
+    return workload.size < limits.min_tree_bytes and not workload.unread
 
 
 def _holds(table: dict[int, Proc], earlier: Workload, later: Workload, among: list[Workload]) -> bool:
@@ -1105,11 +1135,10 @@ def enforce_once(
         if again is None:
             break
         # A tree under the minimum is never signalled, but it keeps every later class out of the candidates.
-        # A tree with a member whose size was unread is no small tree: its size is a floor, not the size.
-        small = [w for w in again[0] if w.size < limits.min_tree_bytes and not w.unread]
+        small = [w for w in again[0] if _small(w, limits)]
         candidates = [
             w for w in again[0]
-            if (w.size >= limits.min_tree_bytes or w.unread) and w.root_pid not in attempted
+            if not _small(w, limits) and w.root_pid not in attempted
             and not any(_holds(again.table, x, w, again[0]) for x in small)
         ]
         sizes = sum(w.size for w in candidates)
@@ -1163,11 +1192,11 @@ def _relieve_pressure(
     again = fresh or _candidates(limits, io, owners, loop, record, out)
     if again is None:
         return True
-    small = [w for w in again[0] if w.size < limits.min_tree_bytes]
+    small = [w for w in again[0] if _small(w, limits)]
     chosen = next(
         (
             w for w in again[0]
-            if w.size >= limits.min_tree_bytes and not any(_holds(again.table, x, w, again[0]) for x in small)
+            if not _small(w, limits) and not any(_holds(again.table, x, w, again[0]) for x in small)
         ),
         None,
     )

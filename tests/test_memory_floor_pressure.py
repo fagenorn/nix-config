@@ -114,6 +114,20 @@ class PressureEdgesTest(unittest.TestCase):
         over = {"samples": [sample("2026-12-01T10:00:00+00:00", 116, 0)]}
         self.assertEqual([entry["reason"] for entry in replay(over, 3)[1]], ["pressure"])
 
+    def test_a_tree_whose_every_footprint_read_failed_is_no_small_tree_that_holds_a_later_class(self):
+        verify = "python3 -I -m agent_tools.delivery.verify_slot run --wait-limit 600 -- just test"
+        table = dict(agent_trees(0))
+        table[300] = dataclasses.replace(proc(300, 1, 501, f"{WORKTREES}u", 0, "node vitest run"), footprint=None)
+        table[310] = proc(310, 1, 501, f"{WORKTREES}v", 5, verify)
+        fake = SampleIo(table)
+        fake.holders = lambda: {310}
+        fake.io = lambda: dataclasses.replace(SampleIo.io(fake), holders=fake.holders)
+        fake.set(sample("2026-12-01T10:00:00+00:00", 120, 0))
+        record = {}
+        enforce_once(LIMITS, OWNERS, fake.io(), restore_loop({}), record, lambda line: None)
+        # The unread agent run is a candidate and goes first; read as 0 bytes it would be skipped and block 310.
+        self.assertEqual([(e["reason"], e["root_pid"]) for e in record["recent"]], [("pressure", 300)])
+
     def test_a_tree_gone_before_its_signal_does_not_start_the_gap(self):
         tried = []
 

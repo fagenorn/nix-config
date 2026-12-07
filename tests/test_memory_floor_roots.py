@@ -174,18 +174,22 @@ class GitDirectoryTest(unittest.TestCase):
     def test_a_1400_deep_ppid_1_chain_in_a_worktree_git_directory_is_ended_under_the_floor(self):
         depth = 1400
         git_dir = "/Users/anis/Projects/nix-config/.git/worktrees/issue-2372"
-        chain = [proc(10 + i, 1 if i == 0 else 9 + i, 501, git_dir, 120 / depth) for i in range(depth)]
+        chain = [proc(10 + i, 1 if i == 0 else 9 + i, 501, git_dir, 20 / depth) for i in range(depth)]
         pids = {p.pid for p in chain}
         table = table_of(*chain)
         found, refused = selection(table, OWNERS, protected_pids(table, None, set()))
         self.assertEqual([(w.key, w.root_pid, set(w.pids)) for w in found], [("agent:" + git_dir, 10, pids)])
         self.assertEqual(refused, [])
 
-        daemon = daemon_of_roots([10], table)
-        daemon.sample(3)
+        # 20 GiB is under the 24 GiB run bound, so only the floor, after its third low sample, ends the chain.
+        daemon = daemon_of_roots([10, 10, 10, 40], table)
+        daemon.sample(2)
+        self.assertEqual(daemon.fake.signals, [])
+        daemon.sample()
         self.assertEqual({pid for _, pid in daemon.fake.signals}, pids)
         kills = [line for line in daemon.lines if " memory_kill " in line]
         self.assertEqual(len(kills), 1)
+        self.assertIn(" reason=floor ", kills[0])
         self.assertIn(f" workload=agent:{git_dir} root_pid=10 ", kills[0])
         self.assertIn(" processes=1400 ", kills[0])
 
@@ -208,11 +212,16 @@ class GitDirectoryTest(unittest.TestCase):
                 self.assertEqual({pid for _, pid in daemon.fake.signals}, signalled)
 
 
+def started(pid, ppid, cwd, start):
+    return dataclasses.replace(proc(pid, ppid, 501, cwd, 1), started=start)
+
+
+def members_of(found):
+    return {w.key: set(w.pids) for w in found.workloads}
+
+
 class OrphanTest(unittest.TestCase):
     def test_a_member_keeps_its_workload_after_its_parent_dies_and_a_reused_pid_does_not(self):
-        def started(pid, ppid, cwd, start):
-            return dataclasses.replace(proc(pid, ppid, 501, cwd, 1), started=start)
-
         first = table_of(
             started(10, 1, W1, 1_000), started(20, 10, SCRATCH, 2_000), started(21, 20, SCRATCH, 3_000)
         )
@@ -221,9 +230,6 @@ class OrphanTest(unittest.TestCase):
             "a different start": table_of(started(20, 1, SCRATCH, 2_001), started(21, 20, SCRATCH, 3_000)),
         }
         wanted = {"the same start": {"agent:" + W1: {20, 21}}, "a different start": {}}
-
-        def members_of(found):
-            return {w.key: set(w.pids) for w in found.workloads}
 
         for name, table in second.items():
             with self.subTest(name):
@@ -234,6 +240,36 @@ class OrphanTest(unittest.TestCase):
                 self.assertEqual(members_of(sample()), wanted[name])
 
         self.assertEqual(selection(second["the same start"], OWNERS, protected_pids(second["the same start"], None, set()))[0], [])
+
+    def test_a_process_that_never_lost_a_parent_keeps_no_workload_once_it_leaves_its_match(self):
+        common = "/Users/anis/Projects/nix-config/.git"
+        rows = (
+            ("it left its root", "agent:" + W1, W1, set(), SCRATCH, set()),
+            (
+                "its project's last worktree went", "agent:" + common, common + "/objects",
+                {common + "/worktrees/x"}, common + "/objects", set(),
+            ),
+        )
+        for name, key, first_cwd, first_reading, second_cwd, second_reading in rows:
+            with self.subTest(name):
+                reading = {"now": first_reading}
+                daemon = daemon_of_roots([40], table_of(started(20, 1, first_cwd, 2_000)))
+                daemon.io = dataclasses.replace(daemon.io, git_worktrees=lambda: set(reading["now"]))
+                sample = lambda: _candidates(LIMITS, daemon.io, OWNERS, daemon.loop, daemon.record, daemon.lines.append)
+                self.assertEqual(members_of(sample()), {key: {20}})
+                # Already a child of pid 1 when it matched: nothing was lost, so nothing is kept.
+                daemon.fake.base = table_of(started(20, 1, second_cwd, 2_000))
+                reading["now"] = second_reading
+                for _ in range(2):
+                    self.assertEqual(members_of(sample()), {})
+
+    def test_a_kept_workload_lasts_while_the_lost_parent_stays_lost(self):
+        daemon = daemon_of_roots([40], table_of(started(10, 1, W1, 1_000), started(20, 10, SCRATCH, 2_000)))
+        sample = lambda: _candidates(LIMITS, daemon.io, OWNERS, daemon.loop, daemon.record, daemon.lines.append)
+        self.assertEqual(members_of(sample()), {"agent:" + W1: {10, 20}})
+        daemon.fake.base = table_of(started(20, 1, SCRATCH, 2_000))
+        for _ in range(3):
+            self.assertEqual(members_of(sample()), {"agent:" + W1: {20}})
 
 
 if __name__ == "__main__":
