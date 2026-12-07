@@ -401,33 +401,48 @@ def selection(
     held: dict[int, int | None] = {}
     assigned: dict[int, tuple[str, str] | None] = {}
 
-    def assign(pid: int, visiting: frozenset[int] = frozenset()) -> tuple[str, str] | None:
-        if pid in assigned:
-            return assigned[pid]
-        proc = table.get(pid)
-        if proc is None or pid <= 1 or pid in guarded or pid in visiting:
-            return None
-        found = None
-        if proc.uid == owners.agent_uid:
-            matched = root_of(proc.cwd, owners.agent_roots)
-            if matched is not None:
-                found = (f"agent:{matched}", owners.agent_user)
+    def assign(start: int) -> tuple[str, str] | None:
+        """The workload of `start`, climbing the parent chain with a loop so its depth never raises."""
+        path: list[int] = []
+        on_path: set[int] = set()
+        pid = start
+        while True:
+            if pid in assigned:
+                found = assigned[pid]
+                break
+            proc = table.get(pid)
+            if proc is None or pid <= 1 or pid in guarded or pid in on_path:
+                found = None  # a cycle's revisit is not memoised: the pids below it are
+                break
+            if proc.uid == owners.agent_uid:
+                matched = root_of(proc.cwd, owners.agent_roots)
+                if matched is not None:
+                    found = (f"agent:{matched}", owners.agent_user)
+                    assigned[pid] = found
+                    break
+            elif proc.uid in runner_names:
+                name = runner_names[proc.uid]
+                if _is_program(proc, (WORKER,)):
+                    found = (f"ci:{name}:{pid}", name)
+                    assigned[pid] = found
+                    break
+                if proc.ppid == 1:
+                    found = (f"ci:{name}:orphans", name)
+                    assigned[pid] = found
+                    break
             else:
-                found = assign(proc.ppid, visiting | {pid})
-                if found is not None and found[1] != owners.agent_user:
-                    found = None
-        elif proc.uid in runner_names:
-            name = runner_names[proc.uid]
-            if _is_program(proc, (WORKER,)):
-                found = (f"ci:{name}:{pid}", name)
-            elif proc.ppid == 1:
-                found = (f"ci:{name}:orphans", name)
-            else:
-                found = assign(proc.ppid, visiting | {pid})
-                if found is not None and found[1] != name:
-                    found = None
-        assigned[pid] = found
-        return found
+                assigned[pid] = None
+                found = None
+                break
+            path.append(pid)
+            on_path.add(pid)
+            pid = proc.ppid
+        for below in reversed(path):
+            owner = owner_names[table[below].uid]
+            if found is not None and found[1] != owner:
+                found = None
+            assigned[below] = found
+        return assigned.get(start)
 
     def below_session(pid: int) -> int | None:
         """The child of the nearest session program above `pid`, for an unrooted agent-user process."""
@@ -450,19 +465,36 @@ def selection(
             seen.add(parent)
             current = parent
 
-    def holder_of(pid: int, visiting: frozenset[int] = frozenset()) -> int | None:
-        """The nearest verify-slot holder at or above `pid`, climbing as the workload climb does."""
-        if pid in held:
-            return held[pid]
-        proc = table.get(pid)
-        found = None
-        if proc is not None and pid > 1 and pid not in guarded and pid not in visiting and proc.uid == owners.agent_uid:
+    def holder_of(start: int) -> int | None:
+        """The nearest verify-slot holder at or above `start`, climbing as the workload climb does."""
+        path: list[int] = []
+        on_path: set[int] = set()
+        pid = start
+        while True:
+            if pid in held:
+                found = held[pid]
+                break
+            proc = table.get(pid)
+            if (
+                proc is None or pid <= 1 or pid in guarded or pid in on_path
+                or proc.uid != owners.agent_uid
+            ):
+                found = None
+                break
             if pid in slot_holders:
                 found = pid
-            elif not _is_program(proc, owners.agent_sessions):
-                found = holder_of(proc.ppid, visiting | {pid})
-        held[pid] = found
-        return found
+                held[pid] = found
+                break
+            if _is_program(proc, owners.agent_sessions):
+                found = None
+                held[pid] = found
+                break
+            path.append(pid)
+            on_path.add(pid)
+            pid = proc.ppid
+        for below in path:
+            held[below] = found
+        return held.get(start)
 
     members: dict[str, tuple[str, list[int]]] = {}
     for pid in table:

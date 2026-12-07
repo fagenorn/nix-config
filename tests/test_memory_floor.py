@@ -265,6 +265,36 @@ class SelectionTest(unittest.TestCase):
         )
         self.assertEqual({w.key: set(w.pids) for w in selected(child)}, {"agent:session:300": {300}})
 
+    def test_a_chain_deeper_than_the_recursion_limit_joins_the_root_at_its_top(self):
+        depth = 5000
+        top = proc(10, 1, 501, W1, 0)
+        chain = [proc(11 + i, 10 + i, 501, SCRATCH, 0) for i in range(depth)]
+        # Deepest first, so the first climb starts at the bottom of the chain and meets all of it.
+        found = selected(table_of(*reversed(chain), top))
+        self.assertEqual({w.key: set(w.pids) for w in found}, {f"agent:{W1}": {10, *(p.pid for p in chain)}})
+
+    def test_a_chain_deeper_than_the_recursion_limit_joins_the_verify_slot_holder_at_its_top(self):
+        depth = 5000
+        holder = proc(10, 1, 501, SCRATCH, 0, "python3 -m agent_tools.delivery.verify_slot run")
+        chain = [proc(11 + i, 10 + i, 501, SCRATCH, 0) for i in range(depth)]
+        table = table_of(*reversed(chain), holder)
+        found = workloads(table, OWNERS, protected_pids(table, None, set()), holders={10})
+        self.assertEqual({w.key: set(w.pids) for w in found}, {"agent:holder:10": {10, *(p.pid for p in chain)}})
+
+    def test_a_cycle_in_the_parent_links_deeper_than_the_recursion_limit_is_climbed_without_error(self):
+        depth = 5000
+        pids = range(10, 10 + depth)
+
+        def ring(rooted):
+            return table_of(*(
+                proc(pid, 10 + (pid - 10 + 1) % depth, 501, W1 if rooted and pid == 10 else SCRATCH, 0)
+                for pid in pids
+            ))
+
+        found = selected(ring(rooted=True))
+        self.assertEqual({w.key: set(w.pids) for w in found}, {f"agent:{W1}": set(pids)})
+        self.assertEqual(selected(ring(rooted=False)), [])
+
     def test_every_omlx_descendant_is_protected_through_a_service_child(self):
         self.assertEqual(protected_pids(session_tree(30), 198, {200}), {0, 1, 198, 199, 200, 300, 301})
 
