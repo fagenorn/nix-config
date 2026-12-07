@@ -1011,22 +1011,27 @@ class LocalWatchProofTest(unittest.TestCase):
             subprocess.run([REAL_GIT, "config", "--file", str(store / "config"), key, value],
                            check=True, capture_output=True, env=git_isolation.git_env())
         marker = self.world.root / "auto-gc.pid"
-        hook = store / "hooks" / "pre-auto-gc"
+        armed = self.world.root / "auto-gc.armed"
+        hook =store / "hooks" / "pre-auto-gc"
         hook.parent.mkdir(parents=True, exist_ok=True)
         hook.write_text(
-            f"#!{sys.executable}\nimport os, time\n"
-            f"open({str(marker) + '.tmp'!r}, 'w').write(str(os.getpid()))\n"
-            f"os.replace({str(marker) + '.tmp'!r}, {str(marker)!r})\n"
-            "time.sleep(10)\nraise SystemExit(1)\n", encoding="utf-8")
+            f"#!{sys.executable}\nimport os\n"
+            f"if os.path.exists({str(armed)!r}):\n"
+            f"    open({str(marker)!r}, 'a').close()\n"
+            "raise SystemExit(1)\n", encoding="utf-8")
         hook.chmod(0o755)
+        armed.touch()
 
-        def end_hook():
-            try:
-                os.kill(int(marker.read_text("utf-8")), signal.SIGKILL)
-            except (FileNotFoundError, ProcessLookupError, ValueError):
-                pass
+        def end_maintenance():
+            """Stop the hook from leaving a marker, then wait out the detached maintenance a
+            trip starts, which outlives the fetch and can run the hook again during cleanup."""
+            armed.unlink(missing_ok=True)
+            busy = (store / "gc.pid", store / "objects" / "maintenance.lock")
+            deadline = time.monotonic() + 10
+            while any(path.exists() for path in busy) and time.monotonic() < deadline:
+                time.sleep(0.05)
 
-        self.addCleanup(end_hook)
+        self.addCleanup(end_maintenance)
         M2 = self.origin.commit(M1, write={"docs/2.md": "2"})
         return M1, M2, marker, store
 
@@ -1043,15 +1048,19 @@ class LocalWatchProofTest(unittest.TestCase):
 
     def test_the_tripping_fixture_starts_auto_maintenance_from_a_plain_fetch(self):
         M1, M2, marker, store = self.tripping_store()
-        env = {key: value for key, value in os.environ.items() if key != "GIT_CONFIG_PARAMETERS"}
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        env["GIT_NO_LAZY_FETCH"] = "1"
+        stray = self.world.root / "stray-objects"
+        stray.mkdir()
+        os.environ["GIT_OBJECT_DIRECTORY"] = str(stray)
+        os.environ["GIT_COMMON_DIR"] = str(stray)
+        env = {**git_isolation.git_env(), "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_CONFIG_GLOBAL": str(self.world.gitconfig), "GIT_TERMINAL_PROMPT": "0",
+               "GIT_NO_LAZY_FETCH": "1"}
         done = subprocess.run(
             [REAL_GIT, "--git-dir", str(store), "fetch", "--quiet", "--no-tags",
              f"file://{self.origin.path}", f"{M2}:refs/railway/{M2}"],
             capture_output=True, timeout=30, env=env)
-        self.assertNotIn("GIT_CONFIG_PARAMETERS", env)
         self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(list(stray.iterdir()), [], "the fetch wrote outside the store")
         deadline = time.monotonic() + 10
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -1059,6 +1068,8 @@ class LocalWatchProofTest(unittest.TestCase):
                         "the fixture did not trip auto maintenance, so case A proves nothing")
 
     def test_the_store_is_a_blob_less_partial_clone_under_the_cache(self):
+        self.world.gitconfig.write_text(
+            "[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n", encoding="utf-8")
         M = self.origin.commit(self.S, write=F)
         entry = self.admin(M)
         self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
@@ -1068,7 +1079,7 @@ class LocalWatchProofTest(unittest.TestCase):
                            ("remote.origin.partialclonefilter", "blob:none"),
                            ("remote.origin.url", "https://github.com/fagenorn/nix-config.git"),
                            ("gc.auto", "0"), ("maintenance.auto", "false")):
-            done = subprocess.run([REAL_GIT, "-C", str(store), "config", "--get", key],
+            done = subprocess.run([REAL_GIT, "config", "--file", str(store / "config"), "--get", key],
                                   capture_output=True, text=True, env=git_isolation.git_env())
             self.assertEqual(done.stdout.strip(), value, key)
         entry = self.admin(M)
