@@ -14,7 +14,8 @@ from pathlib import Path
 
 from agent_tools.delivery import comment_lint
 from agent_tools.delivery.never_rise import Snapshot
-from agent_tools.hosts.memory_floor import GIB, Limits, Loop, enforce_once, memory_reader, read_available
+from agent_tools.hosts.memory_floor import GIB, Limits, Loop, enforce_once
+from agent_tools.hosts.memory_floor_readings import memory_reader, read_available
 from agent_tools.hosts.omlx_memory_watch import ReadingError
 from tests.test_memory_floor import (
     LIMITS, OWNERS, W1, W2, Daemon, FakeIo, SCRATCH, proc, session_tree, table_of, w1_and_w2,

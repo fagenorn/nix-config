@@ -14,6 +14,7 @@ import json
 import os
 import re
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -40,9 +41,14 @@ from agent_tools.hosts.memory_floor import (
     parse_ps,
     protected_pids,
     read_omlx_pid,
+    UNREAD_UID,
+    read_table,
+    selection,
     step,
+    unattributed,
     workloads,
 )
+from agent_tools.hosts.memory_floor_readings import libproc_readers
 from agent_tools.hosts.omlx_memory_watch import ReadingError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,6 +63,7 @@ OWNERS = Owners(
     ("/Users/anis/Projects/*/.worktrees/*", "/private/tmp/verify-pending-*"),
     ((534, "_github-runner-jarbird"),),
     agent_sessions=("claude", ".claude-unwrapped"),
+    agent_git_roots=("/Users/anis/Projects/*/.git/worktrees/*",),
 )
 MAIN = "/Users/anis/Projects/nix-config"
 SCRATCH = "/private/tmp/claude-501/scratch"
@@ -631,8 +638,9 @@ class FloorTest(unittest.TestCase):
         daemon = Daemon([10, 10, 10, 10, 50, 10, 10, 10, 10], only_protected)
         daemon.sample(9)
         self.assertEqual(daemon.fake.signals, [])
-        self.assertEqual(len(daemon.lines), 2)
-        for line in daemon.lines:
+        unmet = [line for line in daemon.lines if " unattributed_root " not in line]
+        self.assertEqual(len(unmet), 2)
+        for line in unmet:
             self.assertRegex(line, UNMET_LINE.format(available="10.0", largest="0.0"))
 
 
@@ -725,6 +733,216 @@ class UsefulKillTest(unittest.TestCase):
         self.assertEqual(again.record["floor_unmets"], 2)
 
 
+class FootprintReadTest(unittest.TestCase):
+    def table_with_failed_reads(self, failing):
+        listing = {300: (1, 501, "node vitest run"), 301: (300, 501, "node"), 302: (301, 501, "node")}
+        return read_table(
+            listing, OWNERS, lambda pid: None if pid in failing else 4 * GIB, lambda pid: W1, lambda pid: None,
+            lambda pid: None,
+        )
+
+    def test_a_failed_footprint_read_is_logged_and_its_tree_stays_a_candidate(self):
+        table = self.table_with_failed_reads({301})
+        self.assertIsNone(table[301].footprint)
+        self.assertEqual((table[300].footprint, table[302].footprint), (4 * GIB, 4 * GIB))
+        (found,), _ = selection(table, OWNERS, protected_pids(table, None, set()))
+        self.assertEqual((found.unread, found.size), (1, 8 * GIB))
+
+        daemon = Daemon([40], table)
+        daemon.sample(2)
+        (line,) = [line for line in daemon.lines if " footprint_unread " in line]
+        self.assertRegex(line, r" footprint_unread pid=301 owner=anis command=\"node\"\n$")
+
+        # A tree whose every read failed is no small tree: under the floor it is still ended.
+        failed = self.table_with_failed_reads({300, 301, 302})
+        daemon = Daemon([13, 13, 13, 40], failed)
+        daemon.sample(3)
+        self.assertEqual({pid for _, pid in daemon.fake.signals}, {300, 301, 302})
+        self.assertEqual(daemon.record["recent"][0]["unread_processes"], 3)
+        self.assertEqual(daemon.record.get("floor_unmets", 0), 0)
+
+
+def fake_libproc(rusage=0, bsdinfo=None, footprint=0, written=136):
+    """A libSystem answering proc_pid_rusage and proc_pidinfo(PROC_PIDTBSDINFO) as the kernel lays them out:
+    proc_pid_rusage's phys_footprint at byte 72, proc_bsdinfo's pbi_pid at 12, pbi_ppid at 16, start at 120.
+
+    From <sys/proc_info.h>: PROC_PIDTBSDINFO is 3 and sizeof(struct proc_bsdinfo) is 136. The kernel answers
+    no other flavor here, 0 for a buffer under 136 bytes, and else `written`, the bytes it filled."""
+    lib = mock.MagicMock()
+
+    def pid_rusage(pid, flavor, buffer):
+        struct.pack_into("<Q", buffer, 72, footprint)
+        return rusage
+
+    def pidinfo(pid, flavor, arg, buffer, size):
+        if bsdinfo is None or flavor != 3 or arg != 0:
+            return -1
+        if size < 136:
+            return 0
+        found, ppid, uid, seconds, microseconds = bsdinfo
+        struct.pack_into("<III", buffer, 12, found, ppid, uid)
+        struct.pack_into("<QQ", buffer, 120, seconds, microseconds)
+        return written
+
+    lib.proc_pid_rusage.side_effect = pid_rusage
+    lib.proc_pidinfo.side_effect = pidinfo
+    with mock.patch("ctypes.CDLL", return_value=lib):
+        return libproc_readers("libSystem")
+
+
+class LibprocReaderTest(unittest.TestCase):
+    def test_a_failed_proc_pid_rusage_is_unread_never_0_bytes(self):
+        self.assertIsNone(fake_libproc(rusage=-1, footprint=5 * GIB)[0](7))
+        self.assertEqual(fake_libproc(rusage=0, footprint=5 * GIB)[0](7), 5 * GIB)
+
+    def test_the_start_reading_is_the_kernels_parent_and_start_for_that_pid_only(self):
+        read = fake_libproc(bsdinfo=(20, 10, 501, 1_000, 5))[3]
+        self.assertEqual(read(20), (10, 1_000_000_005, 501))
+        self.assertIsNone(read(21))  # the kernel answered for another pid
+        self.assertIsNone(fake_libproc(bsdinfo=None)[3](20))
+        self.assertIsNone(fake_libproc(bsdinfo=(20, 10, 501, 0, 0))[3](20))  # no start time
+        self.assertIsNone(fake_libproc(bsdinfo=(20, 10, 501, 1_000, 5), written=100)[3](20))  # a short read
+
+
+def eligible(table):
+    """The rows that can join a workload: a dropped row stays in the table as an `UNREAD_UID` row, for `ps`'s parentage."""
+    return {pid: p for pid, p in table.items() if p.uid != UNREAD_UID}
+
+
+def table_read(listing, *reads):
+    """read_table over `listing` with a start reader answering `reads` in order for every pid."""
+    answers = iter(reads)
+    return read_table(listing, OWNERS, lambda pid: GIB, lambda pid: W1, lambda pid: None, lambda pid: next(answers))
+
+
+class StartedTest(unittest.TestCase):
+    def test_a_start_is_read_for_a_row_and_an_unread_one_is_none(self):
+        listing = {301: (300, 501, "node")}
+        self.assertEqual(table_read(listing, (300, 7_000, 501), (300, 7_000, 501))[301].started, 7_000)
+        self.assertIsNone(table_read(listing, None, None)[301].started)
+
+    def test_a_pid_taken_by_another_user_after_the_listing_is_dropped(self):
+        listing = {301: (300, 501, "node")}
+        self.assertEqual(eligible(table_read(listing, (300, 7_000, 502), (300, 7_000, 502))), {})
+
+    def test_a_pid_whose_user_changed_between_the_reads_is_dropped_though_its_start_held(self):
+        listing = {301: (300, 501, "node")}
+        for name, reads in (
+            ("taken after the first read", [(300, 7_000, 501), (300, 7_000, 502)]),
+            ("taken before the first read", [(300, 7_000, 502), (300, 7_000, 501)]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(eligible(table_read(listing, *reads)), {})
+
+    def test_a_row_nothing_could_be_read_of_left_and_one_with_any_read_is_kept(self):
+        listing = {301: (300, 501, "node")}
+        nothing = (lambda pid: None,) * 4
+        self.assertEqual(eligible(read_table(listing, OWNERS, *nothing)), {})
+        # A zero footprint is a read; so is a footprint alone while the start cannot be read.
+        table = read_table(listing, OWNERS, lambda pid: 0, nothing[1], nothing[2], nothing[3])
+        self.assertEqual((table[301].footprint, table[301].started), (0, None))
+
+    def test_a_row_whose_parent_changed_keeps_its_start_and_takes_the_kernels_parent(self):
+        listing = {301: (300, 501, "node")}
+        for name, reads in (
+            ("reparented before the reads", [(1, 7_000, 501), (1, 7_000, 501)]),
+            ("reparented between the reads", [(300, 7_000, 501), (1, 7_000, 501)]),
+        ):
+            with self.subTest(name):
+                table = table_read(listing, *reads)
+                self.assertEqual((table[301].ppid, table[301].started), (1, 7_000))
+
+
+class ReusedPidTest(unittest.TestCase):
+    def test_a_row_whose_start_changed_while_its_attributes_were_read_is_dropped(self):
+        listing = {301: (300, 501, "node"), 302: (300, 501, "node")}
+        reads = {301: [(300, 7_000, 501), (300, 8_000, 501)], 302: [(300, 7_000, 501), (300, 7_000, 501)]}
+
+        def started(pid):
+            return reads[pid].pop(0)
+
+        table = read_table(listing, OWNERS, lambda pid: GIB, lambda pid: W1, lambda pid: None, started)
+        # Pid 301 was another process by the time its start was read again: its cwd is not that process's.
+        self.assertEqual({pid: p.started for pid, p in eligible(table).items()}, {302: 7_000})
+
+
+class DroppedRowTest(unittest.TestCase):
+    CHAIN = {50: (1, 501, "/opt/omlx serve"), 51: (50, 501, "sh -c server"), 52: (51, 501, "node worker")}
+
+    def chain_read(self, started, listed_at=None, footprint=lambda pid: GIB, cwd=lambda pid: W1):
+        return read_table(self.CHAIN, OWNERS, footprint, cwd, lambda pid: None, started, listed_at)
+
+    def test_the_server_descendants_stay_protected_below_a_row_whose_start_could_not_be_confirmed(self):
+        # Pid 51 changed its start between the reads: it is dropped from the candidates, not from the ancestry.
+        reads = {51: iter([(50, 7_000, 501), (50, 8_000, 501)])}
+        table = self.chain_read(lambda pid: next(reads[pid]) if pid in reads else (pid - 1, 1_000, 501))
+        self.assertEqual(set(eligible(table)), {50, 52})
+        self.assertEqual(protected_pids(table, 50, set()), {0, 1, 50, 51, 52})
+        self.assertEqual(selection(table, OWNERS, protected_pids(table, 50, set()))[0], [])
+
+    def test_a_row_that_started_after_the_listing_is_no_candidate_though_both_reads_agree(self):
+        # A pid reused after `ps` listed it carries the old command: its own start is later than the listing.
+        for name, listed_at, kept in (("began after", 6_999, False), ("began before", 7_000, True)):
+            with self.subTest(name):
+                table = self.chain_read(lambda pid: (pid - 1, 7_000, 501), listed_at)
+                self.assertEqual(set(eligible(table)), {50, 51, 52} if kept else set())
+                self.assertEqual(set(table), {50, 51, 52})
+
+    def test_a_row_every_read_of_failed_is_logged_unread_and_is_no_candidate(self):
+        failing = {51}
+        table = self.chain_read(
+            lambda pid: None if pid in failing else (pid - 1, 1_000, 501),
+            footprint=lambda pid: None if pid in failing else GIB,
+            cwd=lambda pid: None if pid in failing else W1,
+        )
+        self.assertEqual(set(eligible(table)), {50, 52})
+        daemon = Daemon([40], table)
+        daemon.sample(2)
+        (line,) = [line for line in daemon.lines if " footprint_unread " in line]
+        self.assertRegex(line, r" footprint_unread pid=51 owner=anis command=\"sh -c server\"\n$")
+
+
+class UnattributedTest(unittest.TestCase):
+    def test_an_agent_user_tree_in_no_workload_is_logged_once_per_root_with_its_count_and_size(self):
+        tree = (
+            proc(400, 1, 501, SCRATCH, 1, "node server.js"),
+            proc(401, 400, 501, SCRATCH, 1, "node worker"),
+            proc(402, 401, 501, SCRATCH, 0.5, "node leaf"),
+        )
+        others = (
+            proc(300, 1, 501, W1, 4, "node vitest run"),  # a workload member
+            proc(500, 1, 501, SCRATCH, 3, "/opt/omlx serve"),  # protected
+            proc(501, 500, 501, SCRATCH, 3),  # protected: below the oMLX server
+            proc(600, 1, 501, SCRATCH, 3, "/usr/sbin/cupsd"),  # a refused tree: launchd started it
+            proc(601, 600, 501, SCRATCH, 3),
+            proc(700, 1, 502, SCRATCH, 3),  # another user's
+        )
+        table = table_of(*tree, *others)
+        protected = protected_pids(table, 500, set())
+        found, refused = selection(table, OWNERS, protected)
+        self.assertEqual([r.root_pid for r in refused], [600])
+        (root,) = unattributed(table, OWNERS, protected, found, refused)
+        self.assertEqual((root.owner, root.root_pid, root.root_command), ("anis", 400, "node server.js"))
+        self.assertEqual((set(root.pids), root.size, root.unread), ({400, 401, 402}, int(2.5 * GIB), 0))
+
+        # The daemon's stub holds no oMLX server, so the protected pair is not part of its table.
+        table = {pid: p for pid, p in table.items() if pid not in {500, 501}}
+        daemon = Daemon([40], table)
+        daemon.sample(2)
+        lines = [line for line in daemon.lines if " unattributed_root " in line]
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(
+            lines[0],
+            r" unattributed_root owner=anis root_pid=400 root=\"node server.js\" processes=3 tree_gib=2.5 unread=0\n$",
+        )
+        # The tree leaves, and logs again when it returns.
+        daemon.fake.base = {pid: p for pid, p in table.items() if pid not in {400, 401, 402}}
+        daemon.sample()
+        daemon.fake.base = table
+        daemon.sample(2)
+        self.assertEqual(len([line for line in daemon.lines if " unattributed_root " in line]), 2)
+
+
 class StartLineTest(unittest.TestCase):
     def test_a_restarted_daemon_announces_its_class_order_once(self):
         daemon = Daemon([40], w1_and_w2())
@@ -815,7 +1033,7 @@ class RunBoundTest(unittest.TestCase):
         daemon = Daemon([100], session_tree(30))
         daemon.sample()
         self.assertEqual(daemon.fake.signals, [(signal.SIGTERM, 301), (signal.SIGTERM, 300)])
-        (line,) = daemon.lines
+        (line,) = [line for line in daemon.lines if " unattributed_root " not in line]
         self.assertIn(" owner=anis workload=agent:session:300 root_pid=300 ", line)
         self.assertIn("reason=run_bound", line)
         self.assertEqual(daemon.record["recent"][0]["workload"], "agent:session:300")

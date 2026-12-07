@@ -130,7 +130,7 @@ and keeps `floor_kills_seen`, `floor_unmet_seen`, `priority_unset_open` and `flo
 the state. Each `recent` entry whose `seq` is above `floor_kills_seen` queues one `memory_kill`
 alert, in `seq` order, and puts its `kill_line` in `floor_log`; an entry with reason `pressure` and
 `pressure_bytes` is worded by that figure (compressor plus unowned memory) and the record's
-`pressure_line_bytes`, not as under the floor, and its `floor_kill` event carries `pressure_gib`; `sample` prints `floor_log` to
+`pressure_line_bytes`, not as under the floor, and its `floor_kill` event carries `pressure_gib`; an entry with `unread_processes` (members whose footprint was unread, so `tree_bytes` is only the bytes measured) words its size as `<n> GiB measured, <u> unread`, adds ` unread_processes=<u>` to its `kill_line` and carries `unread_processes` in its event; `sample` prints `floor_log` to
 stdout, the watch log, and empties it before the state is written. The first sight of the record
 only sets `floor_kills_seen` to its `kills`. When the record's `omlx_pid` is launchctl's pid, its
 `omlx_kernel_priority` is an integer, whatever `omlx_priority_resets` counts, that kernel priority is the
@@ -568,18 +568,21 @@ def _fold_floor(state: dict, found: dict | None, reading: dict, events: list) ->
                     why = f"over the {found['run_bound_bytes'] // GIB} GiB run bound"
                 else:
                     why = f"under the {found['floor_bytes'] // GIB} GiB floor"
+                unread = _int(entry.get("unread_processes")) or 0
+                size = f"{entry['tree_bytes'] / GIB:.1f} GiB" + (f" measured, {unread} unread" if unread else "")
                 state["floor_log"].append(kill_line(entry))
                 events.append({
                     "kind": "floor_kill", "at": entry["at"], "reason": entry["reason"], "owner": entry["owner"],
                     "root_pid": entry["root_pid"], "signals": entry["signals"],
                     "tree_gib": round(entry["tree_bytes"] / GIB, 1),
                     **({"pressure_gib": round(pressure / GIB, 1)} if pressure is not None else {}),
+                    **({"unread_processes": unread} if unread else {}),
                 })
                 state["pending"].append({
                     "kind": "memory_kill", "logged": False,
                     "text": f"{host}: the memory floor ended {entry['owner']}'s workload "
                             f"{entry['root_command'][:200]} ({entry['processes']} processes, "
-                            f"{entry['tree_bytes'] / GIB:.1f} GiB, {why}). Available "
+                            f"{size}, {why}). Available "
                             f"{entry['available_before_bytes'] / GIB:.1f} GiB before, "
                             f"{entry['available_after_bytes'] / GIB:.1f} GiB after. {SEE}",
                 })
@@ -811,9 +814,11 @@ def kill_line(entry: dict) -> str:
     workload = (
         f" workload={urllib.parse.quote(entry['workload'], safe='/:')}" if "workload" in entry else ""
     )
-    tail = (f" class={entry['class']}" if "class" in entry else "") + (
-        f" local_processes={entry['local_processes']}" if "local_processes" in entry else ""
-    )
+    tail = (
+        (f" unread_processes={entry['unread_processes']}" if entry.get("unread_processes") else "")
+        + (f" class={entry['class']}" if "class" in entry else "")
+        + (f" local_processes={entry['local_processes']}" if "local_processes" in entry else "")
+    )  # the ci-order check reads ` class=<c> local_processes=<n>` at the end of the line
     return (
         f"{entry['at']} memory_kill reason={entry['reason']} owner={entry['owner']}{workload}"
         f" root_pid={entry['root_pid']} root={json.dumps(entry['root_command'][:200])}"
