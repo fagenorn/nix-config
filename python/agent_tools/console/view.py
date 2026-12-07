@@ -405,7 +405,11 @@ is none. Its entry is
                      "line": <str>, "approve_index": <int> | null},
      "items": [], "answers": [], "answered": false, "waiting_since": "<time it was first asked>",
      "started_by": "<login>" | null, "owner_only"?: true, "consequential"?: true, "credential"?: true,
-     "action"?: {"command": "<text>", "approve_index": <int> | null, "line": "<text>"}}
+     "action"?: {"command": "<text>", "approve_index": <int> | null, "line": "<text>"},
+     "activate"?: "<40 hex merge>"}
+
+`activate` (#2403) is present only on a question whose manager named the merge it asks the owner to switch on
+(`Question.activate`).
 
 `waiting_since` is the time the question was first asked, through its replacements (#2332): a question
 that replaces another shows the replaced question's `Question.first_asked`, else the round's own `at`.
@@ -2702,6 +2706,8 @@ def _question_entry(sprint: SprintState, question: Question) -> dict:
         entry["credential"] = True
     if question.action is not None:
         entry["action"] = card_entries.action_entry(question)
+    if question.activate is not None:
+        entry["activate"] = question.activate
     if (question.consequential or question.look is not None or question.action is not None
             or is_look(picture.pair for picture in question.pictures)):
         entry["consequential"] = True
