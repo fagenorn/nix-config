@@ -511,9 +511,8 @@ PROVE_STOPS = ("test-passes", "prove-unresolved")
 
 def _prove_gate(results: Mapping[str, object]) -> str:
     stopped, verdict = results.get("run.stopped"), results.get("prove.verdict")
-    if stopped in PROVE_STOPS or results.get("run.answered") == "task" or (stopped == "task" and verdict == "error"):
-        return "answer"
-    return "resolve" if verdict == "error" and results.get("prove.named") else "stop"
+    answer = stopped in PROVE_STOPS or results.get("run.answered") == "task" or (stopped == "task" and verdict == "error")
+    return "answer" if answer else "resolve" if verdict == "error" and results.get("prove.named") else "stop"
 
 
 def _verify_answered(results: Mapping[str, object]) -> str:

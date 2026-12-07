@@ -7,14 +7,13 @@ migrated too (issue 2301), else `Kept` where that would be `Moved`: the run cont
 (the sha256 of each `SHA256SUMS`; the `<procedure>/<step>`s whose `on` differs), renames the copy to `procedure-<from>/` and the staged `.procedure-next/` to
 `procedure/`; `finish` completes a swap cut after its event or between renames.
 
-A ledger that does not replay through the source (a step it recorded is renamed or gone) does not stop the run while the
-source still has its procedure: the migration commits and appends `procedure_reentered {from, to, step, stood}` after
-`procedure_migrated` (ADR-delivery-027). `stood` is the step the run entered last; `step` is that step when the source has
-it and the ledger replays from it (every earlier step's result is still there for its inputs), else the nearest earlier
-entered step of the ledger that does. `engine_core` replays from the latest such event, so a continue re-enters there, and
-a step that mutates is checked first as on any continue. Only a ledger that replays through the source to another pending
-action stays `Moved`, except that a run at a stop is not held to that action: a continue re-enters it where `engine_core.reentry`
-puts it, so a ledger that reaches the same re-entry (step, visit, stale steps) or the same stop (name and need) is migrated."""
+A ledger that does not replay through the source (a step it recorded is renamed or gone) does not stop the run while the source still has its procedure: the
+migration commits and appends `procedure_reentered {from, to, step, stood}` after `procedure_migrated` (ADR-delivery-027). `stood` is the step the run entered
+last; `step` is that step when the source has it and the ledger replays from it (every earlier step's result is still there for its inputs), else the nearest
+earlier entered step of the ledger that does. `engine_core` replays from the latest such event, so a continue re-enters there, and a step that mutates is
+checked first as on any continue. Only a ledger that replays through the source to another pending action stays `Moved`, except that a run at a stop is not held
+to that action: a continue re-enters it where `engine_core.reentry` puts it, so a ledger that reaches the same re-entry (step, visit, stale steps) or the same
+stop (name and need) is migrated."""
 
 from __future__ import annotations
 
