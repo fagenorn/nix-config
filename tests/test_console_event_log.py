@@ -1048,6 +1048,25 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(json.loads(rows(self.store)[1][4])["blocked_elsewhere"], ["other/repo#7"])
         self.assertEqual(self.retain_at(log, NOW), 0)
 
+    def test_a_pass_keeps_the_row_a_closed_act_card_is_marked_on_and_removes_the_rest(self):
+        from agent_tools.console import view
+        log = self.open()
+        self.now = OLD
+        row = lambda kind, key, **more: (kind, "o/a", {"key": key, **more})
+        log.append([row("inbox.seen", "k1", comment_id=11)])
+        log.append([row("inbox.changed", "k1", comment_id=11, held_work=2)])
+        log.append([row("inbox.seen", "k2", comment_id=21)])
+        log.append([row("inbox.activated", "k1", comment_id=11, merge="m", revision="r")])
+        log.append([row("inbox.changed", "k1", comment_id=11, held_work=3)])
+        log.append([row("inbox.seen", "k3", comment_id=31)])
+        log.append([row("inbox.activated", "k3", comment_id=32, merge="m", revision="r")])
+        self.assertEqual(self.retain_at(log, NOW), 4)
+        self.assertEqual([(r[0], r[2]) for r in rows(self.store)],
+                         [(2, "inbox.changed"), (4, "inbox.activated"), (7, "inbox.activated")])
+        marked = view.inbox_records(log.events())
+        self.assertIsNotNone(marked[("o/a", "k1")].activated_at)
+        self.assertEqual(self.retain_at(log, NOW), 0)
+
     def test_a_pass_keeps_the_assignment_in_force_of_a_session_with_a_hook_in_the_window(self):
         log = self.open()
         seen = lambda sid, profile: (event_log.SESSION_SEEN, None, {
