@@ -67,16 +67,16 @@ class SyncWorld:
         self.worktree_git("commit", "-m", message)
         return self.head()
 
-    def advance_main(self, path: str, text: str, commits: int = 1) -> str:
+    def advance_main(self, path: str, text: str, commits: int = 1, message: str | None = None) -> str:
         """Commit `commits` times on `origin/main` through a detached clone worktree, each writing `text` and the commit's
-        index to `path`; push it and return the new tip."""
+        index to `path`, with the message `message` (default `main change <i>`); push it and return the new tip."""
         other = Path(self.world.home) / "main-clone"
         if not other.exists():
             self.git("worktree", "add", "--detach", str(other), "origin/main")
         for index in range(commits):
             (other / path).write_text(f"{text}{index}\n" if commits > 1 else text, encoding="utf-8")
             self.world.git(other, "add", path)
-            self.world.git(other, "commit", "-m", f"main change {index}")
+            self.world.git(other, "commit", "-m", message if message is not None else f"main change {index}")
         self.world.git(other, "push", "origin", "HEAD:refs/heads/main")
         return self.world.git(other, "rev-parse", "HEAD").strip()
 

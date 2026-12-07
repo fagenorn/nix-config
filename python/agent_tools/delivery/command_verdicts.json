@@ -110,6 +110,22 @@
         "no-criteria",
         "error"
       ],
+      "main-conflict": [
+        "conflict",
+        "clean",
+        "current",
+        "error"
+      ],
+      "merge-sides": [
+        "kept",
+        "one-sided",
+        "error"
+      ],
+      "merge-unsettled": [
+        "aborted",
+        "left",
+        "error"
+      ],
       "note": [
         "posted",
         "error"

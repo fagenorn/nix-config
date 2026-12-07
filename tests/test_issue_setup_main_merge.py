@@ -1,0 +1,294 @@
+"""`issue-setup main-conflict`, `merge-sides` and `merge-unsettled` (issue 2368): what a branch's conflict with the
+integration branch is, whether a merge resolution kept one side whole, and whether an unsettled merge was left or
+aborted, over a real git project with a local bare origin."""
+
+from __future__ import annotations
+
+import json
+import unittest
+from pathlib import Path
+
+from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.integration_sync_world import SyncWorld
+
+TIER = "integration"  # the commands run in process over a real git project with a local bare origin
+
+setUpModule = install_platform_manifest_in_environ
+
+MERGE_MESSAGE = "Merge pull request #41 from o/teach-b\n\nTeach b"
+
+
+class MainMergeTest(unittest.TestCase):
+    def setUp(self):
+        self.w = SyncWorld(self)
+
+    def conflicting(self, message: str | None = MERGE_MESSAGE) -> str:
+        """The fixture: the base file, the branch's change to line 1, main's change to line 2 (adjacent lines conflict)."""
+        w = self.w
+        w.advance_main("shared.txt", "a\nb\n")
+        w.sync(w.unstacked)
+        w.commit("shared.txt", "A\nb\n", "own change")
+        return w.advance_main("shared.txt", "a\nB\n", message=message)
+
+    def conflict(self, *extra: str) -> tuple[int, dict]:
+        w = self.w
+        return w.run(["main-conflict", "--worktree-path", str(w.worktree), "--branch", w.BRANCH, *extra])
+
+    def porcelain(self) -> str:
+        return self.w.worktree_git("status", "--porcelain").stdout.strip()
+
+    def merge_head(self) -> bool:
+        return self.w.worktree_git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0
+
+    def tracking(self) -> str:
+        return self.w.worktree_git("rev-parse", "refs/remotes/origin/main").stdout.strip()
+
+    def merge_into_worktree(self) -> None:
+        self.w.worktree_git("fetch", "origin")
+        self.w.worktree_git("merge", "--no-ff", "origin/main", check=False)
+
+    def resolve_with(self, side: str) -> str:
+        """Merge origin/main into the worktree and settle `shared.txt` to one side whole; the merge commit."""
+        self.merge_into_worktree()
+        self.w.worktree_git("checkout", f"--{side}", "shared.txt")
+        self.w.worktree_git("add", "shared.txt")
+        self.w.worktree_git("commit", "--no-edit")
+        return self.w.head()
+
+    def sides(self, merge_commit: str) -> tuple[int, dict]:
+        w = self.w
+        return w.run(["merge-sides", "--worktree-path", str(w.worktree), "--integration-branch", "main",
+                      "--merge-commit", merge_commit])
+
+    def unsettled(self, head: str, notes: str, files: list[str] | None = None) -> tuple[int, dict]:
+        w = self.w
+        return w.run(["merge-unsettled", "--worktree-path", str(w.worktree), "--head", head,
+                      "--files", json.dumps(files if files is not None else ["shared.txt"]), "--notes", notes])
+
+    def test_main_conflict_names_the_files_the_tip_and_the_pull_requests_that_touched_each_file(self):
+        w = self.w
+        self.conflicting()
+        before = w.head()
+
+        code, answer = self.conflict()
+
+        tip = w.git("rev-parse", "origin/main")
+        self.assertEqual((code, answer["verdict"]), (0, "conflict"), answer)
+        self.assertEqual(answer["files"], ["shared.txt"])
+        self.assertEqual(answer["tip"], tip)
+        self.assertEqual(answer["head"], before)
+        self.assertEqual(w.head(), before)
+        self.assertEqual(answer["integration_branch"], "main")
+        self.assertEqual(answer["intent"], [{"file": "shared.txt",
+                                             "pulls": [{"number": 41, "commit": tip, "title": "Teach b"}]}])
+        self.assertEqual(answer["named"], [{"finding": "shared.txt",
+                                            "restates": f"a file that conflicts with origin/main at {tip[:12]}"}])
+        self.assertEqual(self.porcelain(), "")
+        self.assertFalse(self.merge_head())
+
+    def test_main_conflict_with_a_given_tip_merges_nothing_and_fetches_nothing(self):
+        w = self.w
+        w.git("config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")  # a push then leaves the ref
+        self.conflicting()
+        w.worktree_git("fetch", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        first = self.tracking()
+        w.advance_main("other.txt", "x\n")  # origin moves, and is not fetched
+        self.assertNotEqual(w.worktree_git("ls-remote", "origin", "refs/heads/main").stdout.split()[0], first)
+
+        code, answer = self.conflict("--tip", first)
+
+        self.assertEqual((code, answer["verdict"]), (0, "conflict"), answer)
+        self.assertEqual(answer["tip"], first)
+        self.assertEqual(answer["files"], ["shared.txt"])
+        self.assertEqual(self.tracking(), first)
+
+    def test_main_conflict_answers_clean_or_current_with_empty_files(self):
+        w = self.w
+        w.advance_main("shared.txt", "a\nb\n")
+        w.sync(w.unstacked)
+        w.advance_main("shared.txt", "a\nB\n")
+
+        code, answer = self.conflict()
+
+        self.assertEqual((code, answer["verdict"], answer["files"], answer["named"], answer["intent"]),
+                         (0, "clean", [], [], []), answer)
+
+        w.sync(w.unstacked)
+        code, answer = self.conflict()
+
+        self.assertEqual((code, answer["verdict"], answer["files"], answer["named"], answer["intent"]),
+                         (0, "current", [], [], []), answer)
+
+    def test_main_conflict_on_another_branch_is_an_error_before_any_fetch(self):
+        w = self.w
+        w.git("config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")  # a push then leaves the ref
+        self.conflicting()
+        before = self.tracking()
+        self.assertNotEqual(w.worktree_git("ls-remote", "origin", "refs/heads/main").stdout.split()[0], before)
+
+        code, answer = w.run(["main-conflict", "--worktree-path", str(w.worktree), "--branch", "other"])
+
+        self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "git_failed"), answer)
+        self.assertEqual(self.tracking(), before)
+
+    def test_intent_reads_a_squash_subject_and_skips_commits_that_do_not_touch_the_file(self):
+        w = self.w
+        w.advance_main("shared.txt", "a\nb\n")
+        w.sync(w.unstacked)
+        w.commit("shared.txt", "A\nb\n", "own change")
+        w.advance_main("other.txt", "x\n", message="Touch other (#40)")
+        squash = w.advance_main("shared.txt", "a\nB\n", message="Teach b (#42)")
+
+        code, answer = self.conflict()
+
+        self.assertEqual((code, answer["verdict"]), (0, "conflict"), answer)
+        self.assertEqual(answer["intent"], [{"file": "shared.txt", "pulls": [
+            {"number": 42, "commit": squash, "title": "Teach b (#42)"}]}])
+
+    def test_intent_lists_a_pull_request_merged_with_a_merge_commit_by_its_first_parent_diff(self):
+        w = self.w
+        tip = self.conflicting()  # makes the clone, and gives main a first commit to branch from
+        other = Path(w.world.home) / "main-clone"
+        w.world.git(other, "checkout", "-b", "side", tip)
+        (other / "shared.txt").write_text("a\nB\nc\n", encoding="utf-8")
+        w.world.git(other, "add", "shared.txt")
+        side = w.world.git(other, "commit", "-m", "side change") and w.world.git(other, "rev-parse", "HEAD").strip()
+        w.world.git(other, "checkout", "--detach", tip)
+        w.world.git(other, "merge", "--no-ff", "-m", "Merge pull request #43 from o/b", side)
+        merge = w.world.git(other, "rev-parse", "HEAD").strip()
+        w.world.git(other, "push", "origin", "HEAD:refs/heads/main")
+
+        code, answer = self.conflict()
+
+        self.assertEqual((code, answer["verdict"]), (0, "conflict"), answer)
+        pulls = answer["intent"][0]["pulls"]
+        self.assertEqual(pulls[0], {"number": 43, "commit": merge, "title": "Merge pull request #43 from o/b"})
+        self.assertNotIn(side, [pull["commit"] for pull in pulls])
+        self.assertEqual([pull["number"] for pull in pulls], [43, 41])  # newest first
+
+    def test_merge_sides_names_a_conflicted_file_resolved_to_the_branchs_whole_version(self):
+        self.conflicting()
+        merge = self.resolve_with("ours")
+
+        code, answer = self.sides(merge)
+
+        self.assertEqual((code, answer["verdict"], answer["files"]), (0, "one-sided", ["shared.txt"]), answer)
+        self.assertEqual(answer["named"], [{"finding": "shared.txt",
+                                            "restates": "a resolution that keeps the branch's whole version of the file"}])
+
+    def test_merge_sides_names_origins_whole_version(self):
+        self.conflicting()
+        merge = self.resolve_with("theirs")
+
+        code, answer = self.sides(merge)
+
+        self.assertEqual((code, answer["verdict"], answer["files"]), (0, "one-sided", ["shared.txt"]), answer)
+        self.assertEqual(answer["named"], [{"finding": "shared.txt",
+                                            "restates": "a resolution that keeps origin/main's whole version of the file"}])
+
+    def test_merge_sides_keeps_a_resolution_with_both_changes_and_a_fix_on_top(self):
+        w = self.w
+        self.conflicting()
+        self.merge_into_worktree()
+        (w.worktree / "shared.txt").write_text("A\nB\n", encoding="utf-8")
+        w.worktree_git("add", "shared.txt")
+        w.worktree_git("commit", "--no-edit")
+
+        code, answer = self.sides(w.head())
+
+        self.assertEqual((code, answer["verdict"], answer["files"], answer["named"]), (0, "kept", [], []), answer)
+
+    def test_merge_sides_reads_the_file_at_head_so_a_fix_on_top_of_a_one_sided_merge_is_kept(self):
+        w = self.w
+        self.conflicting()
+        merge = self.resolve_with("ours")
+        self.assertEqual(self.sides(merge)[1]["verdict"], "one-sided")
+        w.commit("shared.txt", "A\nB\n", "restore main's change")
+
+        code, answer = self.sides(merge)
+
+        self.assertEqual((code, answer["verdict"], answer["named"]), (0, "kept", []), answer)
+
+    def test_merge_sides_does_not_judge_a_both_sides_edit_git_merged_cleanly(self):
+        w = self.w
+        w.advance_main("wide.txt", "1\n2\n3\n4\n5\n")
+        w.advance_main("shared.txt", "a\nb\n")
+        w.sync(w.unstacked)
+        w.commit("wide.txt", "one\n2\n3\n4\n5\n", "own edit of line 1")
+        w.commit("shared.txt", "A\nb\n", "own change")
+        w.advance_main("wide.txt", "1\n2\n3\n4\nfive\n", message="main edit of line 5")
+        w.advance_main("main_only.txt", "m\n")  # a file only main changed: the merge takes main's whole version, cleanly
+        w.advance_main("shared.txt", "a\nB\n")
+        merge = self.resolve_with("ours")
+        self.assertEqual((w.worktree / "wide.txt").read_text(encoding="utf-8"), "one\n2\n3\n4\nfive\n")
+
+        code, answer = self.sides(merge)
+
+        self.assertEqual((code, answer["verdict"], answer["files"]), (0, "one-sided", ["shared.txt"]), answer)
+        self.assertEqual([entry["finding"] for entry in answer["named"]], ["shared.txt"])
+
+    def test_merge_unsettled_after_an_aborted_merge_names_each_file_with_the_builders_reason(self):
+        w = self.w
+        self.conflicting()
+        head = w.head()
+        self.merge_into_worktree()
+        w.worktree_git("merge", "--abort")
+
+        code, answer = self.unsettled(head, "line 2 means two things")
+
+        self.assertEqual((code, answer["verdict"], answer["files"]), (0, "aborted", ["shared.txt"]), answer)
+        self.assertEqual(answer["named"], [{"finding": "shared.txt", "restates": "line 2 means two things"}])
+
+    def test_merge_unsettled_with_no_reason_says_so(self):
+        w = self.w
+        self.conflicting()
+        head = w.head()
+
+        code, answer = self.unsettled(head, "  ")
+
+        self.assertEqual((code, answer["verdict"]), (0, "aborted"), answer)
+        self.assertEqual(answer["named"], [{"finding": "shared.txt", "restates": "the builder gave no reason"}])
+
+    def test_merge_unsettled_names_a_merge_left_in_progress_or_a_moved_branch(self):
+        w = self.w
+        self.conflicting()
+        head = w.head()
+        self.merge_into_worktree()
+
+        code, answer = self.unsettled(head, "unsure")
+
+        self.assertEqual((code, answer["verdict"]), (0, "left"), answer)
+        self.assertEqual(answer["named"][0], {"finding": f"a merge is in progress in {w.worktree}", "restates": "unsure"})
+        self.assertEqual(answer["named"][1:], [{"finding": "shared.txt", "restates": "unsure"}])
+        self.assertEqual(answer["files"], ["shared.txt"])
+
+        w.worktree_git("merge", "--abort")
+        w.commit("extra.txt", "x\n", "an extra commit")
+
+        code, answer = self.unsettled(head, "unsure")
+
+        self.assertEqual((code, answer["verdict"]), (0, "left"), answer)
+        self.assertTrue(answer["named"][0]["finding"].startswith("the branch moved from "), answer)
+
+    def test_merge_unsettled_names_uncommitted_changes(self):
+        w = self.w
+        self.conflicting()
+        head = w.head()
+        (w.worktree / "own.txt").write_text("changed\n", encoding="utf-8")
+
+        code, answer = self.unsettled(head, "unsure")
+
+        self.assertEqual((code, answer["verdict"]), (0, "left"), answer)
+        self.assertEqual(answer["named"][0], {"finding": f"the worktree {w.worktree} has uncommitted changes",
+                                              "restates": "unsure"})
+
+    def test_merge_unsettled_files_must_be_a_json_list_of_strings(self):
+        w = self.w
+        code, answer = w.run(["merge-unsettled", "--worktree-path", str(w.worktree), "--head", w.head(),
+                              "--files", '"shared.txt"', "--notes", "n"])
+
+        self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "usage"), answer)
+
+
+if __name__ == "__main__":
+    unittest.main()

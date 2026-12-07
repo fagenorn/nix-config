@@ -73,6 +73,28 @@ integration branch is fetched by an explicit refspec (a failed fetch is `error`,
 tree as they were; a merge in progress is left untouched; an ignored local file at a path main adds is never overwritten; each
 is `behind`, with `files` (empty unless a conflict) and one `named` entry (`finding` the gap, `restates` the reason).
 
+`main-conflict --worktree-path <p> --branch <b> [--tip <t>]` (issue 2368) reads, without changing the worktree, the index, HEAD or
+any branch, what merging the integration branch into the branch would conflict in (`main_merge.conflicted`). A worktree not on
+`<b>` is `error`, before any fetch. Without `--tip` the integration branch is fetched by the explicit refspec and `<t>` is
+`origin/<integration>`; with `--tip` that commit is read and nothing is fetched. Every non-error answer carries
+`worktree_path`, `branch`, `integration_branch`, `head`, `tip`, `files`, `intent`, `named` and `detail`: `current` (the tip is
+already in HEAD; `files` is `[]`), `clean` (no conflict; `files` is `[]`) or `conflict` (`files` the conflicted paths,
+`intent` the pull requests that changed each on main since the merge base, `main_merge.intent`, and `named` one
+`{finding: <file>, restates: "a file that conflicts with origin/<integration> at <tip[:12]>"}` per file; `named` is `[]`
+otherwise).
+
+`merge-sides --worktree-path <p> --integration-branch <i> --merge-commit <m>` reads a merge commit's resolution
+(`main_merge.one_sided`): `one-sided` with `files` and one `named` entry per file, `restates` "a resolution that keeps the
+branch's whole version of the file" or "... keeps origin/<i>'s whole version of the file", when a file the two parents conflict
+in equals one parent's version at HEAD; else `kept` (`files` and `named` empty). A file git merges cleanly is never judged.
+
+`merge-unsettled --worktree-path <p> --head <h> --files <json list> --notes <n>` reads the state a builder left when it gave up
+a merge: `aborted` (no `MERGE_HEAD`, HEAD is `<h>`, `git status --porcelain --untracked-files=no` empty) with `named` one
+`{finding: <file>, restates: <n>}` per file (a blank `<n>` is "the builder gave no reason"), or `left` with `named` one entry
+naming the state ("a merge is in progress in <p>", "the branch moved from <h[:12]> to <head[:12]>" or "the worktree <p> has
+uncommitted changes", restating `<n>`) followed by the per-file entries. Both carry `files` and `detail`; `--files` that is not
+a JSON list of strings is `error` `usage`.
+
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
 `absent` there, so a recheck runs `worktree`, which reattaches it.
@@ -247,7 +269,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (engine_graders, engine_ledger, holding, issue_branch,issue_reads, lane_rule, look_marker, outline_lanes,
+from agent_tools.delivery import (engine_graders, engine_ledger, holding, issue_branch,issue_reads, lane_rule, look_marker, main_merge, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -508,6 +530,79 @@ def integration_sync(args: argparse.Namespace) -> dict:
         return {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
     return {"verdict": "behind", "behind": behind, "files": files, "detail": f"{gap}; {reason}",
             "named": [{"finding": gap, "restates": reason}]}
+
+
+def _main_merge(read, *args):
+    """`main_merge`'s reading, its git failure a `Failure`."""
+    try:
+        return read(*args)
+    except (main_merge.MergeError, proof.ProofError) as error:
+        raise Failure("git_failed", str(error)) from None
+
+
+def main_conflict(args: argparse.Namespace) -> dict:
+    """What merging `origin/<integration>` (or `--tip`) into the worktree's branch would conflict in (see `main-conflict`)."""
+    path = Path(args.worktree_path)
+    integration = _resolve(args.worktree_path)["bindings"]["vcs"]["integration_branch"]
+    if _git(args.worktree_path, "branch", "--show-current").stdout.strip() != args.branch:
+        raise Failure("git_failed", f"{path} is not checked out on the branch {args.branch}")
+    if args.tip:
+        tip = _git(args.worktree_path, "rev-parse", "--verify", f"{args.tip}^{{commit}}").stdout.strip()
+    else:
+        try:  # an explicit refspec: a restricted `remote.origin.fetch` leaves the tracking ref stale
+            proof.fetch_integration(path, integration)
+        except proof.ProofError as error:
+            raise Failure("git_failed", str(error)) from None
+        tip = _git(args.worktree_path, "rev-parse", "--verify", f"origin/{integration}^{{commit}}").stdout.strip()
+    head = _git(args.worktree_path, "rev-parse", "HEAD").stdout.strip()
+    out = {"worktree_path": args.worktree_path, "branch": args.branch, "integration_branch": integration, "head": head,
+           "tip": tip, "files": [], "intent": [], "named": []}
+    if _git(args.worktree_path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
+        return {**out, "verdict": "current", "detail": f"HEAD holds {tip[:12]}"}
+    files = _main_merge(main_merge.conflicted, path, head, tip)
+    if not files:
+        return {**out, "verdict": "clean", "detail": f"merging {tip[:12]} conflicts in no file"}
+    base = _git(args.worktree_path, "merge-base", head, tip).stdout.strip()
+    restates = f"a file that conflicts with origin/{integration} at {tip[:12]}"
+    return {**out, "verdict": "conflict", "files": files, "intent": _main_merge(main_merge.intent, path, base, tip, files),
+            "named": [{"finding": name, "restates": restates} for name in files],
+            "detail": f"merging origin/{integration} at {tip[:12]} conflicts in {', '.join(files)}"}
+
+
+def merge_sides(args: argparse.Namespace) -> dict:
+    """The conflicted files of a merge commit whose resolution keeps one side whole (see `merge-sides`)."""
+    sides = _main_merge(main_merge.one_sided, Path(args.worktree_path), args.merge_commit)
+    if not sides:
+        return {"verdict": "kept", "files": [], "named": [], "detail": "every conflicted file keeps both sides' changes"}
+    whole = {"first": "a resolution that keeps the branch's whole version of the file",
+             "second": f"a resolution that keeps origin/{args.integration_branch}'s whole version of the file"}
+    return {"verdict": "one-sided", "files": [name for name, _ in sides],
+            "named": [{"finding": name, "restates": whole[side]} for name, side in sides],
+            "detail": f"{', '.join(name for name, _ in sides)} keeps one side's whole version"}
+
+
+def merge_unsettled(args: argparse.Namespace) -> dict:
+    """Whether a merge the builder gave up on was aborted, or left a state behind (see `merge-unsettled`)."""
+    try:
+        files = json.loads(args.files)
+    except ValueError:
+        files = None
+    if not isinstance(files, list) or not all(isinstance(name, str) for name in files):
+        raise Failure("usage", f"--files is not a JSON list of strings: {args.files!r}")
+    path, reason = args.worktree_path, args.notes.strip() or "the builder gave no reason"
+    per_file = [{"finding": name, "restates": reason} for name in files]
+    head = _git(path, "rev-parse", "HEAD").stdout.strip()
+    if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+        state = f"a merge is in progress in {path}"
+    elif head != args.head:
+        state = f"the branch moved from {args.head[:12]} to {head[:12]}"
+    elif _git(path, "status", "--porcelain", "--untracked-files=no").stdout.strip():
+        state = f"the worktree {path} has uncommitted changes"
+    else:
+        return {"verdict": "aborted", "files": files, "named": per_file,
+                "detail": f"the merge was aborted: HEAD is {head[:12]} and the worktree is clean"}
+    return {"verdict": "left", "files": files, "named": [{"finding": state, "restates": reason}, *per_file],
+            "detail": state}
 
 
 def own_base(holder: str | None, repo_root: str, integration: str) -> str:
@@ -1438,6 +1533,16 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--worktree-path", required=True)
         if name == "integration-sync":
             sub.add_argument("--branch", required=True)
+    sub = commands.add_parser("main-conflict")
+    for option in ("--worktree-path", "--branch"):
+        sub.add_argument(option, required=True)
+    sub.add_argument("--tip", default="")
+    sub = commands.add_parser("merge-sides")
+    for option in ("--worktree-path", "--integration-branch", "--merge-commit"):
+        sub.add_argument(option, required=True)
+    sub = commands.add_parser("merge-unsettled")
+    for option in ("--worktree-path", "--head", "--files", "--notes"):
+        sub.add_argument(option, required=True)
     for name in ("worktree", "worktree-check"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo-root", required=True)
@@ -1494,6 +1599,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-sync": stack_sync, "stack-landed": stack_landed, "integration-sync": integration_sync,
+            "main-conflict": main_conflict, "merge-sides": merge_sides, "merge-unsettled": merge_unsettled,
             "worktree": worktree,
             "worktree-check": worktree_check, "note": note, "plan-read": plan_read,
             "plan-note": plan_note, "read": read, "lane": lane, "criteria-form": criteria_form, "outline-read": outline_read,
