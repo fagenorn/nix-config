@@ -1472,6 +1472,36 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         status, answer = self.answer_place(land, self.delivery(checked))
         self.assertEqual((status, answer["read"], answer["base"]), (0, True, local), answer)
 
+    def test_a_cut_answer_fix_that_made_no_commit_leaves_no_answer_commit_owed(self):
+        """The fix was cut after its fixer started, resumed and checked `unchanged` over an empty range: a reviewed
+        commit made since is not held by an answer flag that nothing could lower, before or after publication."""
+        for cut in (False, True):
+            with self.subTest(cut=cut, published=False):
+                land, worktree, head = self.world()
+                fix = [self.placed(land, worktree, head, head), ("answer-bound", "answer", {}),
+                       ("answer-fix", "done", {})]
+                run = [*(fix if cut else []), *fix,
+                       ("answer-fixed", "unchanged", {"verdict": "unchanged", "start_head": head, "commit": head}),
+                       ("relooked", "first", {"verdict": "first"})]
+                land.commit(worktree, "verified-fix.txt")
+                status, answer = self.looked(land, self.delivery(run, []))
+                self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+            with self.subTest(cut=cut, published=True):
+                land, worktree, head = self.world()
+                fix = [self.placed(land, worktree, head, head), ("answer-bound", "answer", {}),
+                       ("answer-fix", "done", {})]
+                run = [*(fix if cut else []), *fix,
+                       ("answer-fixed", "unchanged", {"verdict": "unchanged", "start_head": head, "commit": head}),
+                       ("relooked", "first", {"verdict": "first"})]
+                opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
+                made = land.commit(worktree, "owner.txt")
+                owner = [("owner-fix", "done", {}),
+                         ("owner-fixed", "committed", {"verdict": "committed", "start_head": head, "commit": made}),
+                         ("owner-review", "pass", {}), ("owner-graded", "clear", {})]
+                land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+                status, answer = self.looked(land, self.delivery(opened, run, owner, []))
+                self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+
     def test_an_unchanged_answer_fix_over_an_unreviewed_answer_commit_is_committed_for_its_review(self):
         """The owner answers that the commit an earlier answer fix left (its review returned no reply) already
         satisfies the request: the fixer changes nothing, and the pending range goes to the answer review."""

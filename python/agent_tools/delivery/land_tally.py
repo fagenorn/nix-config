@@ -440,7 +440,8 @@ def answer_unreviewed(holder: str, root: Path | None = None) -> bool:
     fix's own flag of `unreviewed`, which a check or merge fix, a verify fix and a merge main moved past never raise
     (the placement base of an answer fix does not cover them). An answer fix entered again while an earlier one never
     reached its `answer-fixed` check (a run cut after the fixer started) raises it too, and an `unchanged` check does
-    not lower it: the earlier fixer may have committed."""
+    not lower it: the earlier fixer may have committed. It does when the placement the fix ran over has its `base` at
+    its `head`, as the range then holds no answer commit."""
     return _answer_state(holder, root)[0]
 
 
@@ -452,15 +453,21 @@ def answer_fix_pending(holder: str, root: Path | None = None) -> bool:
 
 def _answer_state(holder: str, root: Path | None) -> tuple[bool, bool]:
     """`(answer_unreviewed, answer_fix_pending)`, read from the delivery's events in order."""
-    flag = pending = False
+    flag = pending = empty = False
     for run in delivery_runs(holder, root):
         procedure = _procedure(run)
         for event in _events(run):
             step, kind = event.get("step"), event["event"]
-            if kind == "step_entered" and step == "answer-fix":
+            if kind == "outcome_graded" and step in PLACED:
+                placed = stored(run, step, event["visit"])
+                empty = isinstance(placed.get("base"), str) and bool(placed["base"]) and placed["base"] == placed.get("head")
+            elif kind == "step_entered" and step == "answer-fix":
                 flag, pending = flag or pending, True
             elif kind == "transition_taken" and step == "answer-fixed":
-                flag, pending = flag or (procedure, step, event["outcome"]) in COMMITS, False
+                flag = flag or (procedure, step, event["outcome"]) in COMMITS
+                if event["outcome"] == "unchanged" and empty:
+                    flag = False  # the placement's base is its head: the range holds no answer commit, cut fix or not
+                pending = False
             elif step == "answer-graded" and kind == "transition_taken" and (procedure, step, event["outcome"]) in REVIEWED:
                 flag = False
     return flag, pending

@@ -215,6 +215,29 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
                     self.visit(run, step, 1 + sum(1 for earlier, _ in visits[:at] if earlier == step), outcome, {})
                 self.assertIs(land_tally.answer_unreviewed("host-a/" + root.name), want)
 
+    def test_a_re_entered_answer_fix_that_changed_nothing_over_an_empty_range_lowers_the_answer_flag(self):
+        """A cut fix re-entered and checked `unchanged` over a placement whose base is its head holds no answer commit:
+        the flag its re-entry raised is lowered. A placement with another base, or none, keeps it raised."""
+        base, other = "b" * 40, "c" * 40
+        cases = (
+            ({"base": base, "head": base}, False),
+            ({"base": base, "head": other}, True),
+            ({}, True),
+        )
+        for placement, want in cases:
+            with self.subTest(placement=placement):
+                root = self.run_of("deliver")
+                run = self.run_of("look", parent=root)
+                self.call(root, run)
+                at = 0
+                for step, outcome, result in (("answer-placed", "placed", placement), ("answer-fix", "done", {}),
+                                              ("answer-placed", "placed", placement), ("answer-fix", "done", {}),
+                                              ("answer-fixed", "unchanged", {})):
+                    at += 1
+                    visit = 1 + (at > 2 and step in ("answer-placed", "answer-fix"))
+                    self.visit(run, step, visit, outcome, result)
+                self.assertIs(land_tally.answer_unreviewed("host-a/" + root.name), want)
+
     def test_an_answer_fix_is_pending_from_its_entry_until_the_answer_fixed_check_took_a_transition(self):
         """A run cut after the fixer started and before `answer-fixed` recorded its verdict leaves the fix pending."""
         cases = (
