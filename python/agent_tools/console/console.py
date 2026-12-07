@@ -104,7 +104,9 @@ on the check's card (`agent_tools.console.inbox`). With none given, only the pro
 `--lock-bump-project O/N`, `--lock-bump-branch B` and `--platform-repo O/N` (all three or none) make the
 console also run a lock bump pass for that one project every ten minutes (`agent_tools.project_contract.lock_bump`):
 each proven revision is offered to it as one pull request that is merged on green required checks. The
-record of the last bump is `~/.agents/state/console/lock-bumps.json`; each step is a `console: lock_bump` line.
+record of the last bump is `~/.agents/state/console/lock-bumps.json`; each step is a `console: lock_bump` line,
+and a refused pass also raises one decision card on the platform repository per refusal cause
+(`console: lock_bump_card`).
 The same flags make the console run the proof watch every ten minutes (`agent_tools.delivery.proof_watch`), which
 closes an unended daily proof run of that project as interrupted and raises one decision card on the platform
 repository for each day with no run by 09:00 local time and each run that ended red; each step is a

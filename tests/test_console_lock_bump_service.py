@@ -4,7 +4,10 @@ Run: just agent-workflow-tests
 """
 import contextlib
 import io
+import json
+import os
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -16,10 +19,12 @@ from agent_tools.console import approve
 from agent_tools.console import console as console_module
 from agent_tools.delivery import proof_watch
 from agent_tools.project_contract import agent_platform, lock_bump
+from agent_tools.project_contract.lock_bump_tree import BumpRefused, GitBuilder
+from agent_tools.system import forge_api
 from tests.test_console_lock_bump import ENTRIES, REV_B, FakeBuilder, FakeForge, FakeTracker
 from tests.accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
-TIER = "fast"
+TIER = "integration"  # a case builds a sandbox git repository and runs git
 
 FLAGS = ["--lock-bump-project", "fagenorn/engine-fixture", "--lock-bump-branch", "main",
          "--platform-repo", "fagenorn/nix-config"]
@@ -195,7 +200,7 @@ class BumperTest(unittest.TestCase):
         return lock_bump.Bumper(
             "octo/fixture", "main", "octo/platform", forge=FakeForge(), tracker=FakeTracker(),
             builder=self.builder, registry=registry, latest=lambda: REV_B,
-            state_path=self.tmp / "lock-bumps.json", out=self.out)
+            state_path=self.tmp / "lock-bumps.json", cards_path=self.tmp / "lock-bump-cards.json", out=self.out)
 
     def test_each_step_is_one_line(self):
         self.bumper()(threading.Event())
@@ -205,7 +210,8 @@ class BumperTest(unittest.TestCase):
         reason = "the remote origin of /srv/fixture is not octo/fixture"
         self.builder.pin = mock.Mock(side_effect=lock_bump.BumpRefused(reason))
         self.assertEqual(self.bumper()(threading.Event()), [])
-        self.assertEqual(self.out.getvalue(), f"console: lock_bump_failed octo/fixture BumpRefused: {reason}\n")
+        self.assertEqual(self.out.getvalue().splitlines()[0],
+                         f"console: lock_bump_failed octo/fixture BumpRefused: {reason}")
 
     def test_an_unreadable_registry_is_one_failed_line(self):
         def unreadable():
@@ -219,6 +225,137 @@ class BumperTest(unittest.TestCase):
         self.builder.pin = mock.Mock(side_effect=approve.Cancelled())
         self.assertEqual(self.bumper()(threading.Event()), [])
         self.assertEqual(self.out.getvalue(), "")
+
+
+def run_git(*args, cwd=None):
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=30)
+    if done.returncode != 0:
+        raise AssertionError(f"git {args}: {done.stdout}{done.stderr}")
+    return done.stdout.strip()
+
+
+class RefusalCardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        isolation = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
+        isolation.start()
+        self.addCleanup(isolation.stop)
+        self.origin = self.tmp / "origin.git"
+        self.seed = self.tmp / "seed"
+        self.root = self.tmp / "root"
+        run_git("init", "--bare", "-q", "-b", "main", str(self.origin))
+        run_git("init", "-q", "-b", "main", str(self.seed))
+        for key, value in (("user.name", "Test"), ("user.email", "t@example.com")):
+            run_git("config", key, value, cwd=self.seed)
+        run_git("remote", "add", "origin", str(self.origin), cwd=self.seed)
+        self.publish("README.md", "one\n")
+        run_git("clone", "-q", str(self.origin), str(self.root))
+        self.forge = FakeForge()
+        self.tracker = FakeTracker()
+        self.out = io.StringIO()
+        self.cards_path = self.tmp / "lock-bump-cards.json"
+
+    def publish(self, name, text):
+        (self.seed / name).write_text(text)
+        run_git("add", name, cwd=self.seed)
+        run_git("commit", "-q", "-m", f"add {name}", cwd=self.seed)
+        run_git("push", "-q", "origin", "main", cwd=self.seed)
+
+    def bumper(self, builder=None):
+        return lock_bump.Bumper(
+            "octo/fixture", "main", "octo/platform", forge=self.forge, tracker=self.tracker,
+            builder=builder or GitBuilder("octo/platform", origin_check=lambda root, slug: None, timeout=30),
+            registry=lambda: [{"project_id": "octo/fixture", "root": str(self.root)}], latest=lambda: REV_B,
+            state_path=self.tmp / "lock-bumps.json", cards_path=self.cards_path, out=self.out)
+
+    def lines(self, prefix):
+        return [line for line in self.out.getvalue().splitlines() if line.startswith(prefix)]
+
+    def test_a_tree_without_a_lock_raises_one_card_over_two_passes(self):
+        self.bumper()(threading.Event())
+        self.publish("second.txt", "two\n")
+        self.bumper()(threading.Event())
+        self.assertEqual(len(self.tracker.cards), 1)
+        card = self.tracker.cards[0]
+        self.assertEqual(card.title, "The lock bump of octo/fixture is refused: the lock read failed")
+        self.assertIn("devenv.lock", card.question)
+        self.assertIn("octo/fixture", card.question)
+        self.assertEqual(len(self.lines("console: lock_bump_failed octo/fixture BumpRefused: the lock read failed")), 2)
+        self.assertEqual(self.lines("console: lock_bump_card "), [f"console: lock_bump_card octo/fixture {card.key}"])
+
+    def test_a_new_cause_raises_its_own_card(self):
+        self.bumper()(threading.Event())
+
+        def refuse(root, slug):
+            raise BumpRefused(f"the remote origin of {root} is not {slug}")
+
+        self.bumper(GitBuilder("octo/platform", origin_check=refuse, timeout=30))(threading.Event())
+        self.assertEqual(len(self.tracker.cards), 2)
+        first, second = self.tracker.cards
+        self.assertNotEqual(first.key, second.key)
+        self.assertTrue(second.title.startswith("The lock bump of octo/fixture is refused: the remote origin of "))
+        self.assertTrue(second.title.endswith(" is not octo/fixture"))
+
+    def test_a_card_that_was_not_raised_is_raised_on_the_next_pass(self):
+        self.tracker.card_answer = False
+        self.bumper()(threading.Event())
+        self.assertEqual(self.lines("console: lock_bump_card "), [])
+        self.tracker.card_answer = True
+        self.bumper()(threading.Event())
+        self.assertEqual(len(self.tracker.cards), 2)
+        self.assertEqual(len(self.lines("console: lock_bump_card ")), 1)
+        self.assertEqual(lock_bump.read_cards(self.cards_path), {"octo/fixture": [self.tracker.cards[0].key]})
+
+    def test_a_pass_that_is_not_refused_clears_the_cause(self):
+        self.bumper()(threading.Event())
+        self.bumper(FakeBuilder(pin_answer=REV_B))(threading.Event())
+        self.assertEqual(lock_bump.read_cards(self.cards_path), {})
+        self.bumper()(threading.Event())
+        self.assertEqual(len(self.tracker.cards), 2)
+        self.assertEqual(self.tracker.cards[0].key, self.tracker.cards[1].key)
+
+    def test_a_forge_error_raises_no_card(self):
+        builder = FakeBuilder()
+        builder.pin = mock.Mock(side_effect=forge_api.ForgeError("gh_failed", "boom"))
+        self.bumper(builder)(threading.Event())
+        self.assertEqual(self.tracker.cards, [])
+        self.assertEqual(len(self.lines("console: lock_bump_failed octo/fixture ForgeError: ")), 1)
+
+    def test_the_cause_ignores_commit_names(self):
+        self.assertEqual(
+            lock_bump.refusal_cause("the lock read failed: fatal: path 'devenv.lock' does not exist in "
+                                    "'d2984acfe4130e7a0a9793a285e9611e47162abf'"), "the lock read failed")
+        self.assertEqual(lock_bump.refusal_cause("the bump branch is at 0123456789ab, not at ba9876543210"),
+                         "the bump branch is at <commit>, not at <commit>")
+        message = "the lock read failed: fatal: x"
+        card = lock_bump.refusal_card("a/b", message)
+        self.assertNotEqual(card.key, lock_bump.refusal_card("c/d", message).key)
+        self.assertEqual(card.body.splitlines()[0], lock_bump.CARD_MARKER.format(project="a/b", key=card.key))
+        self.assertEqual(card.marker, lock_bump.CARD_MARKER.format(project="a/b", key=card.key))
+        self.assertEqual(card.question, f"The lock bump of a/b is refused on every pass: {message}")
+
+    def test_a_damaged_card_record_reads_as_empty(self):
+        self.cards_path.write_bytes(b"{not json")
+        self.assertEqual(lock_bump.read_cards(self.cards_path), {})
+        self.cards_path.write_text(json.dumps({"format": 1, "raised": {"a/b": [3]}}))
+        self.assertEqual(lock_bump.read_cards(self.cards_path), {})
+
+    def test_the_platform_tracker_raises_the_card_on_a_marked_issue(self):
+        card = lock_bump.refusal_card("octo/fixture", "the lock read failed: fatal: x")
+        marked, post = mock.Mock(return_value=41), mock.Mock(return_value=True)
+        tracker = lock_bump.PlatformTracker("octo/platform", marked=marked, post=post)
+        cancel = threading.Event()
+        self.assertTrue(tracker.raise_card(card, cancel))
+        marked.assert_called_once_with("octo/platform", marker=card.marker, title=card.title, body=card.body)
+        post.assert_called_once_with("octo/platform", 41, holder="console/lock-bump", question=card.question,
+                                     options=card.options, prog="lock-bump", cancel=cancel)
+        marked = mock.Mock(side_effect=forge_api.ForgeError("gh_failed", "x"))
+        post = mock.Mock(return_value=True)
+        tracker = lock_bump.PlatformTracker("octo/platform", marked=marked, post=post)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(tracker.raise_card(card, cancel))
+        post.assert_not_called()
 
 
 if __name__ == "__main__":
