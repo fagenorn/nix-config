@@ -27,6 +27,7 @@ from pathlib import Path
 from agent_tools.hosts.memory_floor import (
     GIB,
     _owners,
+    build_io,
     build_parser,
     Io,
     Limits,
@@ -1186,6 +1187,80 @@ class RunawayTest(unittest.TestCase):
         daemon.sample()
         (entry,) = daemon.record["recent"]
         self.assertEqual((entry["runaway_by"], entry["processes"], entry["root_pid"]), ("tree", 1001, 2000))
+
+    def test_a_pid_another_process_takes_during_the_grace_gets_no_sigkill(self):
+        reuse = {
+            "another user's process": dataclasses.replace(proc(2500, 400, 502, SCRATCH, 0.001, "other"), started=2),
+            "another process of the agent user": dataclasses.replace(
+                proc(2500, 400, 501, SCRATCH, 0.001, "node new.js"), started=2
+            ),
+        }
+        for name, replacement in reuse.items():
+            with self.subTest(name):
+                daemon = Daemon([100], table_of(*(
+                    dataclasses.replace(
+                        proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js"), started=1
+                    )
+                    for i in range(1001)
+                )), stubborn=[2400])
+                real = daemon.fake.signal
+
+                def signal_then_reuse(pid, sig):
+                    real(pid, sig)
+                    if pid == 2500 and sig == signal.SIGTERM:  # it exits on SIGTERM and its pid is taken at once
+                        daemon.fake.dead.discard(2500)
+                        daemon.fake.base[2500] = replacement
+
+                daemon.fake.signal = signal_then_reuse
+                daemon.io = daemon.fake.io()
+                daemon.sample()
+                self.assertEqual([pid for sig, pid in daemon.fake.signals if sig == signal.SIGKILL], [2400])
+                self.assertEqual([sig for sig, pid in daemon.fake.signals if pid == 2500], [signal.SIGTERM])
+
+    def test_a_runaway_whose_every_member_left_before_the_signal_is_no_kill(self):
+        daemon = Daemon([100], table_of(*(
+            proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js") for i in range(1001)
+        )))
+
+        def gone(pid, sig):
+            daemon.fake.signals.append((sig, pid))
+            raise ProcessLookupError(pid)
+
+        daemon.fake.signal = gone
+        daemon.io = daemon.fake.io()
+        daemon.sample()
+        self.assertEqual([line for line in daemon.lines if "memory_kill" in line], [])
+        self.assertEqual(daemon.record.get("runaway_kills", 0), 0)
+        self.assertEqual(daemon.record.get("kills", 0), 0)
+        self.assertEqual(daemon.record.get("recent", []), [])
+
+
+class PsListingTest(unittest.TestCase):
+    def test_the_table_reads_each_command_line_whole_so_long_lines_differing_late_are_distinct(self):
+        prefix = "node " + "x" * 200
+        with tempfile.TemporaryDirectory() as tmp:
+            ps = Path(tmp) / "ps"
+            # A ps that cuts the command at 40 characters unless it is asked for unlimited width (`ww`).
+            ps.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                f'  -axwwo) printf "%s\\n" "1500 1 501 {prefix} a" "1501 1 501 {prefix} b";;\n'
+                '  *) printf "%s\\n" "1500 1 501 node xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" '
+                '"1501 1 501 node xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";;\n'
+                "esac\n"
+            )
+            ps.chmod(0o755)
+            args = types.SimpleNamespace(
+                libproc="unused", vm_stat="unused", sysctl="unused", census_record=None, ps=str(ps)
+            )
+            readers = (lambda pid: 0, lambda pid: None, lambda pid: None, lambda pid: None)
+            with (
+                mock.patch("agent_tools.hosts.memory_floor.libproc_readers", return_value=readers),
+                mock.patch("agent_tools.hosts.memory_floor.memory_readings", return_value=(None, None)),
+                mock.patch("agent_tools.hosts.memory_floor.memorystatus_control", return_value=None),
+            ):
+                table = build_io(args, OWNERS).table()
+        self.assertEqual({pid: p.command for pid, p in table.items()}, {1500: f"{prefix} a", 1501: f"{prefix} b"})
 
 
 class CadenceTest(unittest.TestCase):

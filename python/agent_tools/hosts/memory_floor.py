@@ -82,7 +82,8 @@ ancestor, and the loop logs one `unattributed_root owner=<user> root_pid=<pid> r
 tree_gib=<size> unread=<n>` line per root pid while it stays, but only for a tree of at least `UNATTRIBUTED_GIB`
 (1 GiB) or `UNATTRIBUTED_PROCESSES` (50) processes, or whose root has been unattributed for `UNATTRIBUTED_SAMPLES`
 (6) samples in a row, so a short-lived small tree writes nothing. `Loop.unattributed_seen` counts the consecutive
-samples that saw each unattributed root pid; each read resets it and `Loop.unattributed_logged` to the roots still
+samples that saw each unattributed root pid, counted on a sample's first table read only (the reads after a kill of
+the same sample keep it); each read resets it and `Loop.unattributed_logged` to the roots still
 unattributed, and a sample whose memory or table could not be read clears the counts (in memory only, so a root
 counts again and logs again after it leaves and returns). It only logs: such a tree is never ended.
 
@@ -98,6 +99,10 @@ earlier kill's wait let another process take and a runaway counts only what is s
 no command for is never a command line; the later passes of the sample use the last table read.
 A runaway's kill line carries ` runaway_by=<tree|command> bound=1000` before ` local_processes=` and no ` class=`,
 since it spans workloads; the record's `runaway_kills` counts them beside `kills`, cumulative and never reset.
+A runaway whose every member had already left before the SIGTERM counts no kill and logs nothing. Before any
+SIGKILL a member still alive is read again, and one whose owner or start changed (a pid another process took during
+the grace) gets none; a table that cannot be read gives no SIGKILL. The table is `ps -axwwo`, so a long command line is
+read whole and two lines differing past the screen width are never one command line.
 A protected process, a launchd-started one, another user's and a runner user's are never in the count or signalled,
 so the bound always leaves something to end.
 
@@ -810,13 +815,31 @@ def _send(io: Io, pid: int, sig: int) -> None:
         pass
 
 
-def end_workload(workload: Workload, io: Io, grace_seconds: float, poll_seconds: float = 0.25) -> str:
+def _same_process(sampled: Proc, now: Proc | None) -> bool:
+    """Whether a row read again is the process sampled: same owner and same start, not a pid another took."""
+    return now is not None and now.uid == sampled.uid and now.started == sampled.started
+
+
+def end_workload(
+    workload: Workload, io: Io, grace_seconds: float, sampled: dict[int, Proc] | None = None, poll_seconds: float = 0.25
+) -> str:
+    """SIGTERM every member, then SIGKILL what lives on after the grace.
+
+    Given the `sampled` table, a member still alive is read again first and killed only when it is the process
+    sampled: a pid another process took during the grace gets no signal, and no table read means no SIGKILL."""
     for pid in workload.pids:
         _send(io, pid, signal.SIGTERM)
     deadline = io.clock() + grace_seconds
     while io.clock() < deadline and any(io.alive(pid) for pid in workload.pids):
         io.sleep(poll_seconds)
     stubborn = [pid for pid in workload.pids if io.alive(pid)]
+    if stubborn and sampled is not None:
+        try:
+            now = io.table()
+        except ReadingError as error:
+            _complain(error)
+            return "term"
+        stubborn = [pid for pid in stubborn if pid in sampled and _same_process(sampled[pid], now.get(pid))]
     for pid in stubborn:
         _send(io, pid, signal.SIGKILL)
     return "term+kill" if stubborn else "term"
@@ -867,11 +890,18 @@ def _unread(io: Io, loop: Loop, table: dict[int, Proc], owners: Owners, out: Cal
 
 
 def _unattributed(
-    io: Io, loop: Loop, left: list[Unattributed], out: Callable[[str], None]
+    io: Io, loop: Loop, left: list[Unattributed], out: Callable[[str], None], counted: bool = True
 ) -> None:
-    """Log one line per large, wide or old unattributed root not yet logged; a root that left starts again on return."""
+    """Log one line per large, wide or old unattributed root not yet logged; a root that left starts again on return.
+
+    Only a sample's first table read (`counted`) adds a sample to a root's count; the reads after a kill of the
+    same sample keep it, and a root first seen on one counts as seen in that sample."""
     at = io.now().isoformat(timespec="seconds")
-    seen = {u.root_pid: loop.unattributed_seen.get(u.root_pid, 0) + 1 for u in left}
+    seen = {
+        u.root_pid: loop.unattributed_seen.get(u.root_pid, 0) + 1 if counted
+        else loop.unattributed_seen.get(u.root_pid, 1)
+        for u in left
+    }
     logged = set()
     for u in left:
         if u.root_pid in loop.unattributed_logged:
@@ -891,9 +921,12 @@ def _unattributed(
 
 
 def _candidates(
-    limits: Limits, io: Io, owners: Owners, loop: Loop, record: dict, out: Callable[[str], None]
+    limits: Limits, io: Io, owners: Owners, loop: Loop, record: dict, out: Callable[[str], None],
+    counted: bool = True,
 ) -> Candidates | None:
-    """The workloads in class order, the oMLX pid and the refused trees; None, naming the cause, when unreadable."""
+    """The workloads in class order, the oMLX pid and the refused trees; None, naming the cause, when unreadable.
+
+    `counted` is False for a table read after a kill of the sample, which is no new sample of an unattributed tree."""
     try:
         services = _timed(limits, io, record, out, "services", io.services)
         omlx_pid = _timed(limits, io, record, out, "omlx_pid", io.omlx_pid)
@@ -909,7 +942,7 @@ def _candidates(
     loop.remembered = remember(table, found, owners, loop.remembered)
     _refusals(io, loop, refused, out)
     _unread(io, loop, table, owners, out)
-    _unattributed(io, loop, unattributed(table, owners, protected, found, refused), out)
+    _unattributed(io, loop, unattributed(table, owners, protected, found, refused), out, counted)
     return Candidates(found, omlx_pid, refused, table, protected, holders, git_worktrees)
 
 
@@ -1012,14 +1045,15 @@ def enforce_once(
             io.signal(pid, sig)
             delivered.append(pid)  # not reached when the process was already gone
 
-        signals = end_workload(workload, replace(io, signal=deliver), limits.grace_seconds)
-        if reason == "pressure" and not delivered:
-            # A tree that had already exited was not ended: no kill is counted and the gap is given back.
-            loop.pressure_last_kill_at = held[0]
-            if held[1] is None:
-                record.pop("pressure_last_kill_at", None)
-            else:
-                record["pressure_last_kill_at"] = held[1]
+        signals = end_workload(workload, replace(io, signal=deliver), limits.grace_seconds, among.table)
+        if not delivered and reason in ("pressure", "runaway"):
+            # A tree that had already exited was not ended: no kill is counted and a pressure gap is given back.
+            if reason == "pressure":
+                loop.pressure_last_kill_at = held[0]
+                if held[1] is None:
+                    record.pop("pressure_last_kill_at", None)
+                else:
+                    record["pressure_last_kill_at"] = held[1]
             return True
         started = io.now().isoformat(timespec="seconds")
         try:
@@ -1075,7 +1109,7 @@ def enforce_once(
         if not end(workload, "runaway", current, extra):
             unreadable = True
             break
-        current = fresh = _candidates(limits, io, owners, loop, record, out)
+        current = fresh = _candidates(limits, io, owners, loop, record, out, False)
         unreadable = current is None
     while first is not None and not unreadable:
         if current is None:
@@ -1083,7 +1117,7 @@ def enforce_once(
             # next tree over the bound (its size now, not as it was) all see it.
             if not any(w.size > limits.run_bound_bytes and w.root_pid not in attempted for w in first[0]):
                 break
-            current = fresh = _candidates(limits, io, owners, loop, record, out)
+            current = fresh = _candidates(limits, io, owners, loop, record, out, False)
             if current is None:
                 unreadable = True
                 break
@@ -1106,7 +1140,7 @@ def enforce_once(
             break
         current = None
     while not unreadable and loop.streak >= limits.floor_samples:
-        again, fresh = fresh or _candidates(limits, io, owners, loop, record, out), None
+        again, fresh = fresh or _candidates(limits, io, owners, loop, record, out, False), None
         if again is None:
             break
         # A tree under the minimum is never signalled, but it keeps every later class out of the candidates.
@@ -1164,7 +1198,7 @@ def _relieve_pressure(
     last = loop.pressure_last_kill_at
     if pressure is None or pressure <= limits.pressure_bytes or (last is not None and now - last < limits.pressure_gap):
         return True
-    again = fresh or _candidates(limits, io, owners, loop, record, out)
+    again = fresh or _candidates(limits, io, owners, loop, record, out, False)
     if again is None:
         return True
     small = [w for w in again[0] if _small(w, limits)]
@@ -1337,7 +1371,7 @@ def build_io(args, owners: Owners) -> Io:
     def table() -> dict[int, Proc]:
         listed_at = time.time_ns() // 1000
         try:
-            listing = parse_ps(_run("ps", [args.ps, "-axo", "pid=,ppid=,uid=,command="]))
+            listing = parse_ps(_run("ps", [args.ps, "-axwwo", "pid=,ppid=,uid=,command="]))
         except ValueError as error:
             raise ReadingError(f"ps output not parseable ({error})") from None
         return read_table(listing, owners, footprint, cwd, executable, started, listed_at)

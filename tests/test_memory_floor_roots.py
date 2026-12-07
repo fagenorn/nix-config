@@ -436,6 +436,21 @@ class UnattributedQuietTest(unittest.TestCase):
             daemon.sample()
             self.assertEqual(len(logged(daemon)), 1)
 
+    def test_a_sample_that_ends_a_runaway_counts_as_one_sample_of_an_unattributed_tree(self):
+        def logged(daemon):
+            return [line for line in daemon.lines if " unattributed_root " in line and " root_pid=9000 " in line]
+
+        daemon = Daemon([100], table_of(proc(9000, 1, 501, SCRATCH, 0.01, "sleep 300")))
+        for sample in range(1, 7):
+            base = 10_000 * sample  # a new 1001-process agent chain in a workload: ended, then the table is read again
+            daemon.fake.base.update({
+                base + i: proc(base + i, base + i - 1 if i else 400, 501, W1, 0.001, "node fork.js")
+                for i in range(1001)
+            })
+            daemon.sample()
+            self.assertEqual(len([line for line in daemon.lines if "reason=runaway" in line]), sample)
+            self.assertEqual(len(logged(daemon)), 1 if sample == 6 else 0, f"sample {sample}")
+
 
 if __name__ == "__main__":
     unittest.main()
