@@ -4,6 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from agent_tools.console import guest, sprint_time
+from agent_tools.console.activity import Fold
 from agent_tools.console.view import InboxRecord, _host_span, derive_view
 from agent_tools.delivery.engine_ledger import RunState
 
@@ -107,6 +108,29 @@ class ViewHostTimeTest(unittest.TestCase):
                 (sprint,) = (s for e in view["entries"] for s in e["sprints"])
                 self.assertEqual([(s["bucket"], s["words"]) for s in sprint["lane"]["stretches"]],
                                  [("working-build", "building")] + ([("idle", "idle or stuck")] if idle else []))
+
+    def test_a_working_sprint_is_not_the_idle_row_and_no_row_counts_more_than_the_span(self):
+        stops = [dataclasses.replace(run_of(issue), stop={"name": "claim-lost", "need": "retry"}, engine_alive=False)
+                 for issue in (10, 11, 12, 13)]
+        events = {stop.run: (entered(6, "building"), ev("stop_reached", 5, step="step", stop="claim-lost", need="retry"))
+                  for stop in stops}
+        busy = dataclasses.replace(owning(running(IDS["a"], 2, 10), 10, 11, 12), manager_session="m1")
+        sprints = {IDS["a"]: busy, IDS["b"]: running(IDS["b"], 1, 13)}
+        hour = 3600_000
+
+        def today(**inputs):
+            return view_of(sprints=sprints, runs=stops, events=events, records={}, **inputs)["host_time"]["today"]
+
+        before = {r["sprint_id"]: r["buckets"]["idle"] for r in today()["rows"]}
+        self.assertEqual(before, {IDS["a"]: 300.0, IDS["b"]: 300.0}, "three runs idle together are idle once, not 900 minutes")
+        span = today(activity=Fold(working={"m1": ((NOW - 20 * hour, None),)}))
+        rows = {r["sprint_id"]: r for r in span["rows"]}
+        self.assertEqual(rows[IDS["a"]]["buckets"]["idle"], 0.0, "no idle while its manager works")
+        self.assertEqual(rows[IDS["b"]]["buckets"]["idle"], 300.0)
+        self.assertEqual([r["sprint_id"] for r in span["rows"]], [IDS["b"], IDS["a"]], "the idle sprint ranks first")
+        for row in span["rows"]:
+            self.assertLessEqual(sum(row["buckets"].values()), 14 * 60, "a row never counts more than the span")
+        self.assertEqual(span["text"], "Most waiting today: idle or stuck, 5 h across 1 sprint")
 
     def test_the_headline_names_every_wait_bucket_by_the_words_of_its_table_row(self):
         legend = {e["bucket"]: e["words"] for e in view_of()["host_time"]["legend"]}

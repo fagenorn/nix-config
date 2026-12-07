@@ -813,7 +813,7 @@ order) and `text` is the biggest-wait sentence: the minutes of the last 24 hours
 and idle (each sprint's `sprint_time.lane_minutes`, the same stretches its lane draws, each minute once, not the sum of its tasks, #2399: ADR-console-110's 'a sprint sums its tasks' is stale on this), the largest bucket named with its amount ("12 hours", "1 hour",
 "30 minutes") and the sprint with most of that bucket ("12 hours went on waiting for you, mostly p00's Release"), or `NO_WAIT_TEXT`
 when none went.
-`host_time` (#1796, ADR-console-112) is null with no `now_ms`, no kept engine ledger event or in a guest's view (money and time are the owner's);
+`host_time` (#1796, ADR-console-112; a sprint row counts its lane's minutes, activity included, #2399) is null with no `now_ms`, no kept engine ledger event or in a guest's view (money and time are the owner's);
 else `legend` is the same as `time`'s and `today` (UTC midnight to now) and `week` (UTC midnight six days ago to now) are each
 `{"buckets": {bucket: minutes}, "unknown", "rows": [{"sprint_id", "project_id", "title", "buckets", "unknown"}, ...], "text"}`.
 Each running or finished sprint's tasks are placed over the span (`sprint_time.place_task`), each engine run once, for the first sprint (by id) that
@@ -2245,10 +2245,15 @@ def _claim_order(sprint: SprintState, first: datetime | None) -> tuple[bool, boo
 
 def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: Sequence[engine_runs_module.RunState],
               events: Mapping[str, Sequence[Mapping]], now_ms: int | None, registered: Collection[str],
-              roots: Mapping[str, Sequence[Mapping]] = EMPTY, closed: Collection[str] = frozenset()) -> dict | None:
+              roots: Mapping[str, Sequence[Mapping]] = EMPTY, closed: Collection[str] = frozenset(),
+              activity: ActivityFold = NO_ACTIVITY) -> dict | None:
     """The host's minutes over today (UTC midnight to now) and the last 7 days (UTC midnight six days ago to now): None with no clock
     or no kept ledger. Each engine run is placed once, for the sprint that shows it and was alive at its first event, else a running
-    one, else the first by id; a run no sprint shows is the outside-a-sprint row."""
+    one, else the first by id; a run no sprint shows is the outside-a-sprint row.
+    A sprint row's buckets are `sprint_time.lane_minutes` of its runs' tasks plus the working and delivery-moving intervals of its
+    manager sessions (`activity`, #2399), resolved per minute, the same stretches the desk lane draws: a row never counts more than the
+    span, a working manager leaves no idle, and runs idle together are idle once. The outside-a-sprint row keeps its tasks' sum
+    (`sprint_minutes`), having no sessions. ADR-console-110's 'a sprint sums its tasks' is stale on the sprint rows."""
     if now_ms is None or not events:
         return None
     records, sprints = list(records), list(sprints)
@@ -2282,6 +2287,8 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
                 lines = {id(r) for r in sprint_checks(sprint, named)}
                 tasks = [_run_task(run, named, sprint.holds, events, window, roots, lines, closed) for run in mine]
             placed, _, unknown = sprint_time.sprint_minutes(tasks)
+            if sprint is not None:
+                placed = sprint_time.lane_minutes(sprint_time.sprint_lane(tasks, _sprint_active(sprint, activity, end), window))
             rows.append({"sprint_id": None if sprint is None else sprint.sprint_id,
                          "project_id": None if sprint is None else sprint.project_id,
                          "title": OUTSIDE_TITLE if sprint is None else sprint_title(sprint),
@@ -3043,7 +3050,7 @@ def derive_view(
                                      engine_states, engine_events or {}, now_ms, engine_roots or {}, closed_runs, activity)
     host_spans = host_time((s for group in (*drafted.values(), *finished.values()) for s in group),
                            [*owned_records, *owned_gone], [*engine_states, *engine_earlier], engine_events or {}, now_ms, registered,
-                           engine_roots or {}, closed_runs)
+                           engine_roots or {}, closed_runs, activity)
     active = _order(s for s in states if is_active(s))
     quiet = _order(s for s in states if not is_active(s))
     open_by_project: dict[str, list[InboxRecord]] = {}
