@@ -24,6 +24,8 @@ let
     "/private/tmp/verify-pending-*"
     "/private/var/folders/*/*/T/verify-pending-*"
   ];
+  # The git directory of an agent worktree: a cwd there is a member of the workload of that directory.
+  agentGitRoots = [ "${home}/Projects/*/.git/worktrees/*" ];
   # Agent session programs: an agent process outside every root ends with its tree below the nearest one.
   agentSessions = [
     "claude"
@@ -107,6 +109,7 @@ in
         "--agent-user ${username}"
       ]
       ++ map (root: "--agent-root ${lib.escapeShellArg root}") agentRoots
+      ++ map (root: "--agent-git-root ${lib.escapeShellArg root}") agentGitRoots
       ++ map (program: "--agent-session ${lib.escapeShellArg program}") agentSessions
       ++ map (user: "--runner-user ${user}") runnerUsers
       ++ [ "--record /var/db/memory-watch/floor.json" ]
