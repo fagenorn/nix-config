@@ -798,6 +798,12 @@ ahead (`turn_until` is its time) when no run moves, and the usage-limit sentence
 `lead` ("waits on the lead") for a shown merge refusal (`sprints.merge_refused`; ranked above a stated pause, a stated wait and a usage limit, below the manager's quota,
 which a refusal does not change: it reads paused until its end), else `moving`; a moving run keeps a stated wait, a stated pause and a usage limit from labelling it. `turn_text` is "waits on you", "waits on the lead", "moving on its own" ("may be stuck" when the ball is `nobody`),
 "paused" or, with a `turn_until`, "paused until". A host-slot wait, CI, the land lock and an idle sprint are all moving.
+`sign` (#2399, `sprint_sign`) is what the row's icon shows, null for an ended sprint: `paused` for a paused turn, and for a moving turn
+that a stated pause or stated wait is labelling (a moving run keeps the label, not the sign); else `moving` when work moves, that is the
+manager session works now, `SprintEngine.moving_issues` is not empty, or a delivery of its sessions (`sprint_delivery_moves`) moved within
+`QUIET_AFTER_MS`; else it follows the turn: `owner`, `lead`, or for a moving turn whose ball is `nobody`, `nobody`, else `moving`. The turn,
+`turn_text` and the tone keep their words, so a card with work moving beside it still reads "waits on you" and draws the play icon; the page
+draws the pause icon only for `paused`, `owner` and `lead` (`turnLook`).
 `turns` (#1806) is null with no running sprint; else over the running sprints of every project entry, quiet groups included,
 `text` is the count line (`turns.count_line`: the sprints by turn in rank order, an empty turn left out, "1 waits on you",
 "2 wait on you", "1 on the lead", "4 moving on their own", "<n> may be stuck" (#2270: the moving sprints whose `turn_text` is "may be stuck", counted apart right after the moving part, which counts only the rest and is left out when none is left), "1 paused until", "<n> paused, the first until" when several are
@@ -979,6 +985,8 @@ from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import sprint_time
 from agent_tools.console.suite_time import SuiteTime, wire as suite_time_wire
 from agent_tools.console.turns import (
+    MOVING as TURN_MOVING,
+    PAUSED as TURN_PAUSED,
     RULE_LATER,
     RULE_OTHER,
     RULE_OWNER,
@@ -1921,6 +1929,14 @@ def no_progress_shown(state: SprintState, answered_ms: int | None, moved_ms: int
 NO_SIGNALS: tuple[int | None, int | None] = (None, None)
 
 
+def sprint_delivery_moves(sprint: SprintState, deliveries: Mapping[tuple[str, str], DeliveryState]) -> list[int]:
+    """The `DeliveryState.moved_ms` of each run of the sprint's project that its manager session runs or that names one of its issues."""
+    named = sprint_issue_numbers(sprint)
+    return [d.moved_ms for d in deliveries.values()
+            if d.project in (None, sprint.project_id)
+            and (is_manager_session(sprint, d.session_id) or named & {i.issue for i in d.issues})]
+
+
 def sprint_progress(sprint: SprintState, activity: ActivityFold, deliveries: Mapping[tuple[str, str], DeliveryState],
                     runs: Iterable[engine_runs_module.RunState], events: Mapping[str, Sequence[Mapping]],
                     now_ms: int | None) -> tuple[int | None, int | None]:
@@ -1932,10 +1948,7 @@ def sprint_progress(sprint: SprintState, activity: ActivityFold, deliveries: Map
     worked = [now_ms if stop is None and now_ms is not None else stop if stop is not None else start
               for session_id, spans in activity.working.items() if is_manager_session(sprint, session_id)
               for start, stop in spans]
-    named = sprint_issue_numbers(sprint)
-    moved = [d.moved_ms for d in deliveries.values()
-             if d.project in (None, sprint.project_id)
-             and (is_manager_session(sprint, d.session_id) or named & {i.issue for i in d.issues})]
+    moved = sprint_delivery_moves(sprint, deliveries)
     for run in _claimed_runs(sprint, runs, events):
         for event in events[run.run]:
             try:
@@ -1943,6 +1956,22 @@ def sprint_progress(sprint: SprintState, activity: ActivityFold, deliveries: Map
             except (KeyError, TypeError, ValueError):
                 continue
     return max(worked, default=None), max(moved, default=None)
+
+
+def sprint_sign(turn: str | None, ball: str | None, held: bool, moves: bool) -> str | None:
+    """The row's sign (#2399), which the page draws its icon from: `paused` for a paused turn, or for a moving turn that a
+    stated pause or wait (`held`) labels; else `moving` when work moves (`moves`: the manager session works, a run moves or
+    a delivery of its sessions moved within `QUIET_AFTER_MS`); else the turn: `owner`, `lead`, and for a moving turn `nobody`
+    when nobody holds the ball, else `moving`. None once the sprint has ended."""
+    if turn is None:
+        return None
+    if turn == TURN_PAUSED or (turn == TURN_MOVING and held):
+        return TURN_PAUSED
+    if moves:
+        return TURN_MOVING
+    if turn == TURN_MOVING:
+        return BALL_NOBODY if ball == BALL_NOBODY else TURN_MOVING
+    return turn
 
 
 def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
@@ -2349,7 +2378,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
                   lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = (),
                   manager_known_working: bool = False,
-                  signals: tuple[int | None, int | None] = NO_SIGNALS) -> dict:
+                  signals: tuple[int | None, int | None] = NO_SIGNALS, delivered_ms: int | None = None) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
@@ -2418,6 +2447,9 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     until = (quota.until if quota is not None else state.manager.until if first_wait else None) if rule == RULE_QUOTA else (
         hold[1] if rule == RULE_WAIT_UNTIL and hold is not None else engine.later_until if limit else None)
     turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until)
+    sign = (None if ended is not None else
+            sprint_sign(turn.turn, ball, hold is not None, manager_working or bool(engine.moving_issues)
+                        or (delivered_ms is not None and now_ms is not None and now_ms - delivered_ms < QUIET_AFTER_MS)))
     parts = (None, None, None) if report is None else work_words.work_parts(
         groups, report.finished, titles, sprint_title(state))
     now_titled = (progressing and work is not None and now_text is not None and now_text in (
@@ -2441,7 +2473,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "now_until": hold[1] if stated else (engine.later_until if now_text == engine.later else None),
         "now_reason": report.wait_reason if stated else None,
         "stated_until": stated_until,
-        "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until,
+        "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until, "sign": sign,
         "faults_text": None if ended is not None else faults_text(len(open_faults(state))),
         "lane": lane,
         "stated_at": state.stated_at,
@@ -2532,7 +2564,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    lane_of: Mapping[str, Mapping] | None = None,
                    held_away: Collection[tuple[str, str]] = (),
                    working_managers: Collection[str] = (),
-                   progress: Mapping[str, tuple[int | None, int | None]] | None = None) -> dict:
+                   progress: Mapping[str, tuple[int | None, int | None]] | None = None,
+                   delivered: Mapping[str, int | None] | None = None) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2561,7 +2594,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               permission_held=s.sprint_id in permission_held, repo=repo,
                               lane=(lane_of or {}).get(s.sprint_id), held_away=held_away,
                               manager_known_working=s.sprint_id in working_managers,
-                              signals=(progress or {}).get(s.sprint_id, NO_SIGNALS))
+                              signals=(progress or {}).get(s.sprint_id, NO_SIGNALS),
+                              delivered_ms=(delivered or {}).get(s.sprint_id))
                 for s in group]
 
     return {
@@ -2978,6 +3012,8 @@ def derive_view(
                     key=lambda s: (s.stalled_at, s.sprint_id))
     progress = {s.sprint_id: sprint_progress(s, activity, deliveries or {}, engine_runs or (), engine_events or {}, now_ms)
                 for group in drafted.values() for s in group if s.no_progress_at is not None}
+    delivered = {s.sprint_id: max(sprint_delivery_moves(s, deliveries or {}), default=None)
+                 for group in drafted.values() for s in group}
     unprogressed = sorted((s for group in drafted.values() for s in group
                            if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))),
                           key=lambda s: (s.no_progress_at, s.sprint_id))
@@ -3117,7 +3153,8 @@ def derive_view(
                               repo=(issue_repos or {}).get(s.project_id),
                               associated=associated, permission_held=permission_held,
                               suite_time=(suite_time or {}).get(s.project_id), lane_of=sprint_lanes,
-                              held_away=held_away, working_managers=working_managers, progress=progress)
+                              held_away=held_away, working_managers=working_managers, progress=progress,
+                              delivered=delivered)
                for s in active]
     quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
                                     finished=finished.get(s.project_id, ()), capacity=capacity,

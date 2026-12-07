@@ -3001,7 +3001,7 @@ class SprintViewTest(unittest.TestCase):
             "state": "drafting", "state_text": "drafting the brief",
             "ball": "manager", "ball_text": "moving on its own", "held_since": None, "now_text": "drafting the brief",
             "now_until": None, "now_reason": None, "stated_until": None,
-            "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "faults_text": None, "lane": None,
+            "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "sign": "moving", "faults_text": None, "lane": None,
             "stated_at": T0, "started_by": None, "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
             "manager_state": "none", "manager_until": None, "retry": True, "move": False,
             "progress": None, "progress_text": None, "status": None, "status_at": None, "work_text": None,
@@ -4302,3 +4302,41 @@ class ViewTest(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(self.card(nudged=False, **inputs)[0], shown)
         self.assertEqual(view.no_progress_shown(dataclasses.replace(started(self.SID), no_progress_at=None), 9**15, 9**15), False)
+
+    def test_a_sprint_with_work_moving_beside_an_open_card_signs_moving_and_only_a_paused_one_signs_paused(self):
+        from .test_console_sprint_engine import LIVE, engine_state
+
+        base = reported(with_manager(started(A)), R)
+        card = dataclasses.replace(base, stalled="r", stalled_at=iso(R + MIN))
+        paused = dataclasses.replace(base, report=dataclasses.replace(base.report, paused="the lead paused it"))
+        working = [session("s1", "working", name=NAME)]
+        idle = [session("s1", "idle", name=NAME)]
+        live = engine_state("sprint-moving.jsonl", LIVE)
+        delivering = run("s1", "r1", R + 15 * MIN, IssueStage(4, "building"))
+        stale = run("s1", "r1", R + MIN, IssueStage(4, "building"))
+        table = (
+            ("an open card and a working manager", card, {"sessions": working}, ("owner", "moving")),
+            ("an open card and a delivery that moved lately", card, {"sessions": idle, "deliveries": delivering},
+             ("owner", "moving")),
+            ("an open card and a run moving", card, {"sessions": idle, "engine_runs": [live]}, ("owner", "moving")),
+            ("an open card with nothing moving", card, {"sessions": idle}, ("owner", "owner")),
+            ("an open card and a delivery quiet a while", card, {"sessions": idle, "deliveries": stale},
+             ("owner", "owner")),
+            ("a stated pause with a run moving", paused, {"sessions": idle, "engine_runs": [live]}, ("moving", "paused")),
+            ("a stated pause", paused, {"sessions": idle}, ("paused", "paused")),
+            ("a stated pause and a working manager", paused, {"sessions": working}, ("paused", "paused")),
+            ("a manager out of quota and a working manager", base, {"sessions": working, "capacity": out()},
+             ("paused", "paused")),
+            ("a quiet sprint", base, {"sessions": idle}, ("moving", "nobody")),
+            ("a working manager and nothing else", base, {"sessions": working}, ("moving", "moving")),
+        )
+        for label, sprint_state, inputs, (turn, sign) in table:
+            with self.subTest(label):
+                got = entry(derive_view([state("p00", 1)], sprints={A: sprint_state}, now_ms=R + 20 * MIN,
+                                        managers=True, **inputs))
+                self.assertEqual((got["turn"], got["sign"]), (turn, sign))
+        lead = reported(with_manager(started(A)), R, status="merge refused: the checks failed on the pull request")
+        self.assertEqual(entry(derive_view([state("p00", 1)], sprints={A: lead}, now_ms=R + 20 * MIN, managers=True,
+                                           sessions=idle))["sign"], "lead")
+        ended = dataclasses.replace(base, stopped_at=iso(R + 5 * MIN))
+        self.assertIsNone(entry(derive_view([state("p00", 1)], sprints={A: ended}, now_ms=R + 20 * MIN))["sign"])
