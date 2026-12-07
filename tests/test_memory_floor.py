@@ -296,8 +296,8 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(selected(ring(rooted=False)), [])
 
     def test_a_runner_name_on_the_agent_uid_does_not_cut_a_child_off_its_rooted_parent(self):
-        # Pins today's result: it passes before and after the loop rewrite, and fails if the climb lets a runner
-        # name on the agent uid stop it before the rooted parent.
+        # Pins today's result: agent-uid precedence. A runner name declared on the agent uid does not stop the
+        # climb before the rooted parent.
         aliased = dataclasses.replace(OWNERS, runners=((501, "_alias-of-anis"),))
         table = table_of(proc(10, 1, 501, W1, 0), proc(11, 10, 501, SCRATCH, 0))
         found = workloads(table, aliased, protected_pids(table, None, set()))
@@ -306,21 +306,21 @@ class SelectionTest(unittest.TestCase):
         )
 
     def test_a_workload_is_not_inherited_across_owners_on_the_way_back_down_the_chain(self):
-        # Pins today's climb across owners: it passes before and after the loop rewrite, and fails if the
-        # iterative climb hands the parent's workload down past an owner change.
-        # A rooted agent parent, an unrooted runner child (not a worker, not an orphan), an unrooted agent
-        # grandchild: the runner child cannot take the parent's workload, so neither can anything below it.
+        # Pins today's result: inheritance stops at an owner change. A rooted agent parent, an unrooted runner
+        # child (not a worker, not an orphan), an unrooted agent grandchild: the runner child cannot take the
+        # parent's workload, so neither can anything below it. The grandchild comes first in the table, so
+        # one climb meets the runner and the root together and must settle them from the top down.
         table = table_of(
-            proc(10, 1, 501, W1, 0),
-            proc(11, 10, 534, SCRATCH, 0),
             proc(12, 11, 501, SCRATCH, 0),
+            proc(11, 10, 534, SCRATCH, 0),
+            proc(10, 1, 501, W1, 0),
         )
         found = workloads(table, OWNERS, protected_pids(table, None, set()))
         self.assertEqual([(w.key, w.owner, set(w.pids)) for w in found], [(f"agent:{W1}", "anis", {10})])
 
     def test_a_protected_service_between_a_verify_slot_holder_and_its_child_cuts_the_child_off(self):
-        # Pins today's result: it passes before and after the loop rewrite, and fails if the holder walk climbs
-        # through a protected ancestor.
+        # Pins today's result: a protected service cuts off holder inheritance, so the holder's child below it
+        # joins no holder workload.
         holder = proc(10, 1, 501, SCRATCH, 0, "python3 -m agent_tools.delivery.verify_slot run")
         table = table_of(holder, proc(11, 10, 501, SCRATCH, 0), proc(12, 11, 501, SCRATCH, 0))
         found = workloads(table, OWNERS, protected_pids(table, None, {11}), holders={10})
