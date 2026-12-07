@@ -23,6 +23,12 @@ TIER = "fast"
 
 # An outcome the engine reports because a step could not run or give a result is not a route the procedure takes.
 FAULTS = frozenset({"error", "refused", "out-of-bounds", "exhausted", "no-reply"})
+# What `direct`'s preflight reports when its issue is no longer to be delivered: a closed or parked issue, one a merged
+# pull request covers or one an open pull request on another branch holds. The preflight is the eligibility read that
+# precedes the answer's placement and session (issue 2362), so no edit may follow and an answer an ineligible issue never
+# applies is no unread route. No other step's outcome is exempt: the other eligibility reads exit before their readers.
+INELIGIBLE = frozenset({"closed", "parked", "duplicate", "open-pr"})
+ELIGIBILITY_READS = frozenset({("direct", "preflight")})
 
 F = "fixture-unread"
 
@@ -67,6 +73,15 @@ def _shipped_graders() -> dict[str, Callable[[dict], str]]:
     return {name: grader.grade for name, grader in GRADERS.items()}
 
 
+def _given(step: dict, stop_name: str) -> dict:
+    """What the core hands the grader of the decide `step` when the owner answered the stop `stop_name` and the run was
+    continued from it: one value per path the step declares in `in`, as `engine_core` reads them. A `run` input is the
+    stop's own, a stored `.read` (the answer placement of a build, which no step has read yet) is false, and a member
+    of an earlier step's result is absent (None)."""
+    run = {"run.answered": stop_name, "run.stopped": stop_name, "run.rounds": []}
+    return {path: run.get(path, False if path.endswith(".read") else None) for path in step.get("in", ())}
+
+
 def _route(documents: dict[str, dict], name: str, stop_name: str, graders: Mapping[str, Callable[[dict], str]]) -> Route:
     spec = documents[name]["stops"][stop_name]
     readers: set[tuple[str, str]] = set()
@@ -104,7 +119,7 @@ def _route(documents: dict[str, dict], name: str, stop_name: str, graders: Mappi
             readers.add((current, target))
         elif step["kind"] == "decide" and "run.answered" in step.get("in", ()) and "answer" in step["on"]:
             # The gate takes the branch its grader gives for this stop's standing answer, which may be `stop`.
-            outcome = graders[step["grader"]]({"run.answered": stop_name, "run.stopped": stop_name, "run.rounds": []})
+            outcome = graders[step["grader"]](_given(step, stop_name))
             pending.append((stack, current, step["on"][outcome], (current, target, outcome)))
         elif step["kind"] == "call":
             child = step["procedure"]
@@ -118,7 +133,7 @@ def _route(documents: dict[str, dict], name: str, stop_name: str, graders: Mappi
                 pending.append((stack, current, step["on"]["done"], (current, target, "done")))
         else:
             for outcome, next_step in step.get("on", {}).items():
-                if outcome not in FAULTS:
+                if outcome not in FAULTS | (INELIGIBLE if (current, target) in ELIGIBILITY_READS else frozenset()):
                     pending.append((stack, current, next_step, (current, target, outcome)))
     return Route(frozenset(readers), frozenset(exits))
 
@@ -232,6 +247,24 @@ class RouteRuleTest(FixtureCase):
         route = inventory(self.tree(files), {"g": lambda results: "answer"})[(F, "decide")]
         self.assertEqual(route.readers, {(F, "fix")})
         self.assertEqual(route.exits, frozenset())
+        route = inventory(self.tree(files), {"g": lambda results: "stop"})[(F, "decide")]
+        self.assertEqual(route.exits, {(F, "gate", "stop", "decide")})
+        self.assertEqual(route.readers, frozenset())
+
+    def test_a_gate_is_graded_on_the_inputs_it_declares_with_an_unread_placement_and_a_regressed_grading_is_unread(self):
+        gate = {"id": "gate", "stage": "building", "kind": "decide", "grader": "g", "holds": "run",
+                "in": ["run.answered", "placed.read"], "on": {"stop": "decide", "answer": "fix"}}
+        steps = [command("placed", {"placed": "gate"}), gate, agent("fix", {"done": "done"})]
+        files = {F: procedure({"decide": stop("placed")}, steps)}
+        given: list[dict] = []
+
+        def regresses(results: dict) -> str:
+            given.append(results)
+            return "answer" if results.get("placed.read") is False else "stop"
+
+        route = inventory(self.tree(files), {"g": regresses})[(F, "decide")]
+        self.assertEqual(given, [{"run.answered": "decide", "placed.read": False}])  # declared inputs only, unread
+        self.assertEqual(route.readers, {(F, "fix")})
         route = inventory(self.tree(files), {"g": lambda results: "stop"})[(F, "decide")]
         self.assertEqual(route.exits, {(F, "gate", "stop", "decide")})
         self.assertEqual(route.readers, frozenset())

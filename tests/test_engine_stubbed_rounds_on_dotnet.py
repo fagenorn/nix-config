@@ -143,6 +143,8 @@ class AnswerRouteTest(Scenario):
         answer.write_text(text, encoding="utf-8")
         before = len(run.launches())
         # the new direct child runs its steps again: the effects of the first child's sessions cannot run twice
+        run.answer("answer-apply", {"reply": {"status": "done", "notes": "the answer asks for no change of its own",
+                                              "tests": [], "declines": []}, "same_head": {}})
         run.answer("implement#2", {"reply": IMPLEMENTED["reply"], "same_head": {}})
         run.answer("lite-fix#3", {"reply": {"status": "done", "notes": "n", "tests": [], "declines": []},
                                   "same_head": {}})

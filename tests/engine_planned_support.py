@@ -7,7 +7,7 @@ from __future__ import annotations
 from agent_tools.delivery import engine_core, engine_session
 from tests.engine_plan_fixtures import PLAN_FINDING, PLAN_TASK, PLAN_TEXT, PLANNED, REVISED_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import BRANCH, PREFLIGHT, DirectWalk, Replayed, placed, reported
+from tests.engine_route_walk import BRANCH, PREFLIGHT, DirectWalk, Replayed, preflighted, reported
 from tests.engine_stubbed_scenario import Scenario
 
 
@@ -41,8 +41,7 @@ class PlannedWalk(DirectWalk):
 
     def implementer_brief(self, plan: str) -> str:
         """The prompt of the `direct` implementer of a run whose preflight names `plan` as its approved plan."""
-        return self.prompt_of(self.direct(placed(), reported("preflight", "clear", {**PREFLIGHT, "plan": plan})),
-                              "implement")
+        return self.prompt_of(self.direct(preflighted({**PREFLIGHT, "plan": plan})), "implement")
 
 
 def planning_setup(marked: bool = False, body: str = "t", lane_paths: dict | None = None) -> list[dict]:

@@ -1545,6 +1545,31 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         status, answer = self.answer_place(land, self.delivery([]))
         self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "wrong_branch"), answer)
 
+    def test_answer_place_works_in_the_worktree_it_is_bound_to_not_the_one_the_issue_derives(self):
+        land, worktree, head = self.world()
+        other = worktree.parent / "bound-elsewhere"
+        land.world.git(land.fixture.root, "worktree", "add", "--no-track", "-b", "bound-branch", str(other), "origin/main")
+        self.addCleanup(lambda: (land.world.git(land.fixture.root, "worktree", "remove", "--force", str(other)),
+                                 land.world.git(land.fixture.root, "branch", "-D", "bound-branch")))
+        land.world.git(other, "config", "user.email", "t@example.test")
+        land.world.git(other, "config", "user.name", "t")
+        moved = land.commit(other, "bound.txt")
+        flags = ("--worktree-path", str(other), "--branch", "bound-branch", "--integration-branch", "main")
+
+        status, answer = land.call("answer-place", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
+                                   "--holder", self.delivery([]), *flags)
+
+        self.assertEqual(status, 0, answer)
+        self.assertEqual(answer, {"verdict": "placed", "worktree_path": str(other), "branch": "bound-branch",
+                                  "integration_branch": "main", "head": moved, "base": moved, "read": True})
+        self.assertNotEqual(moved, head)
+
+    def test_answer_place_refuses_a_binding_that_is_not_all_three_flags(self):
+        land, worktree, _ = self.world()
+        status, answer = land.call("answer-place", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
+                                   "--holder", self.delivery([]), "--worktree-path", str(worktree))
+        self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "usage"), answer)
+
     def test_an_answer_fix_cut_before_its_check_is_placed_again_as_unread_and_holds_a_plain_looked(self):
         """The fixer committed and the run was cut before `answer-fixed` recorded a verdict: the fixer's process marked
         the answer read, but the fix was never checked or reviewed. A resume places it again as unread over the

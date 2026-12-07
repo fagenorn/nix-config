@@ -14,7 +14,7 @@ from agent_tools.delivery import (brief_evidence, engine_core, engine_reply, eng
 from agent_tools.delivery.engine_core import RunGroup, Stop
 from agent_tools.delivery.engine_graders import GRADERS, dropped
 from tests.engine_round_fixtures import F, G, H
-from tests.engine_route_walk import BRIEF_FILLED, UNMEASURED, placed
+from tests.engine_route_walk import BRIEF_FILLED, UNMEASURED, preflighted
 from tests.test_engine_check import PROCEDURES, REPO_ROOT, SHIPPED_INPUTS, UNNAMED, load, save, step
 
 TIER = "fast"
@@ -53,7 +53,7 @@ def lite_review(verdict: str, findings: list[dict]) -> dict:
 
 
 def to_the_lite_group() -> list[dict]:
-    return (placed() + reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", IMPLEMENTED)
+    return (preflighted(PREFLIGHT) + reported("implement", "done", IMPLEMENTED)
             + reported("prove", "unmeasured", UNMEASURED))
 
 
@@ -109,9 +109,9 @@ class DirectProcedureTest(unittest.TestCase):
     def test_only_the_direct_implementer_steps_name_a_worktree(self):
         named = {"path": "preflight.worktree_path", "branch": "preflight.branch"}
         direct = {s["id"]: s["worktree"] for s in load(PROCEDURES, "direct")["steps"] if "worktree" in s}
-        self.assertEqual(direct, {"implement": named, "prove-answer": named, "lite-fix": named, "escalated-fix": named,
-                                  "full-fix": named})
-        outline = {"outline-build.json": {name: named for name in ("prove-answer", "prove-fix", "prove-resolve", "lite-fix", "escalated-fix", "full-fix")},
+        self.assertEqual(direct, {"answer-apply": named, "implement": named, "prove-answer": named, "lite-fix": named,
+                                  "escalated-fix": named, "full-fix": named})
+        outline = {"outline-build.json": {name: named for name in ("answer-apply", "prove-answer", "prove-fix", "prove-resolve", "lite-fix", "escalated-fix", "full-fix")},
                    "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}}}
         for path in sorted(PROCEDURES.glob("*.json")):
             if path.name in ("direct.json", "command_verdicts.json"):
@@ -272,10 +272,11 @@ class DirectProcedureTest(unittest.TestCase):
             "ineligible": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
             "task": {"need": "owner-decision", "reenter": "implement"},
             "test-passes": {"need": "owner-decision", "reenter": "prove-answer"},
-            "prove-unresolved": {"need": "owner-decision", "reenter": "answer-located"},
-            "direct-review": {"need": "owner-decision", "reenter": "answer-located"},
-            "direct-fix": {"need": "owner-decision", "reenter": "answer-located",
+            "prove-unresolved": {"need": "owner-decision", "reenter": "preflight"},
+            "direct-review": {"need": "owner-decision", "reenter": "preflight"},
+            "direct-fix": {"need": "owner-decision", "reenter": "preflight",
                            "again": ["lite-fix", "escalated-fix", "full-fix"]},
+            "answer-failed": {"need": "owner-decision", "reenter": "preflight"},
             "codex-unavailable": {"need": "retry", "reenter": "implemented"},
             "lite-round": {"need": "nothing", "reenter": "lite-mark", "round": "lite-rereview.findings"},
             "escalated-round": {"need": "nothing", "reenter": "escalated-mark",
@@ -338,7 +339,7 @@ class DirectProcedureTest(unittest.TestCase):
         implemented = {**IMPLEMENTED, "acceptance": [*IMPLEMENTED["acceptance"], evidence]}
         fix = {"status": "done", "start_head": SHA, "commit": "b" * 40, "notes": "n", "tests": [], "declines": []}
         finding = {**NAMED[0], "summary": "AC2 has no evidence", "kind": "other", "restates": "AC2"}
-        events = (placed() + reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", implemented)
+        events = (preflighted(PREFLIGHT) + reported("implement", "done", implemented)
                   + reported("prove", "unmeasured", UNMEASURED)
                   + lite_round(lite_review("findings", NAMED)) + fixed_by(fix)
                   + repushed()
@@ -431,7 +432,7 @@ class DirectProcedureTest(unittest.TestCase):
         implemented = {**IMPLEMENTED, "acceptance": [*IMPLEMENTED["acceptance"], evidence]}
         plain = dict(NAMED[0], summary="AC2 has no evidence")
         code = dict(G, restates="round-1:1")  # a reference to a round that is not recorded when it is graded
-        events = (placed() + reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", implemented)
+        events = (preflighted(PREFLIGHT) + reported("implement", "done", implemented)
                   + reported("prove", "unmeasured", UNMEASURED)
                   + lite_round(lite_review("findings", NAMED)) + fixed_by(fix(1))
                   + rereview([plain, code]) + [{"type": "continued", "step": "lite-mark", "visit": 1}]
@@ -529,7 +530,7 @@ class DirectProcedureTest(unittest.TestCase):
                                   + reported("lite-brief", outcome, {"verdict": outcome}))
 
                 transitions = [(t.step, t.outcome) for t in replay.transitions]
-                self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "answer-located"))
+                self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "preflight"))
                 self.assertIn(("lite-brief", outcome), transitions)
                 self.assertNotIn("lite-rereview", {step for step, _ in transitions})
 
@@ -605,14 +606,14 @@ class DirectProcedureTest(unittest.TestCase):
         self.assertEqual((type(done.action), done.action.step), (engine_core.RunCall, "lite-repush"))
         self.assertIn(("lite-fixed", "done"), [(t.step, t.outcome) for t in done.transitions])
         stopped = replayed(events + proved_again() + reported("lite-brief", "unfillable", {"verdict": "unfillable"}))
-        self.assertEqual(stopped.action, Stop("direct-fix", "owner-decision", "answer-located"))
+        self.assertEqual(stopped.action, Stop("direct-fix", "owner-decision", "preflight"))
 
     def test_a_blocked_fix_stops_direct_fix_before_any_brief_check(self):
         fix = {"status": "blocked", "start_head": SHA, "commit": "", "notes": "n", "tests": [], "declines": []}
         blocked = replayed(to_the_lite_group() + lite_round(lite_review("findings", NAMED))
                            + reported("lite-mark", "read", MARKED) + reported("lite-fix", "blocked", fix))
 
-        self.assertEqual(blocked.action, Stop("direct-fix", "owner-decision", "answer-located"))
+        self.assertEqual(blocked.action, Stop("direct-fix", "owner-decision", "preflight"))
         steps = [(t.step, t.outcome) for t in blocked.transitions]
         self.assertIn(("lite-fixed", "not-done"), steps)
         self.assertNotIn("lite-brief", [name for name, _ in steps])

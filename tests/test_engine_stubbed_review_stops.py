@@ -77,7 +77,7 @@ class ReviewStopsTest(DirectWalk):
     def test_a_second_unusable_review_stops_direct_review(self):
         replay = self.direct(self.built(), self.lite_group(UNNAMED_LITE), self.lite_group(UNNAMED_LITE, None))
 
-        self.assertEqual(replay.action, Stop("direct-review", "owner-decision", "answer-located"))
+        self.assertEqual(replay.action, Stop("direct-review", "owner-decision", "preflight"))
         self.assertEqual([edge for edge in edges_of(replay) if edge[0] == "lite-tally"],
                          [("lite-tally", "unusable"), ("lite-tally", "unusable")])
         self.assertNotIn("lite-fix", {step for step, _ in edges_of(replay)})
@@ -89,7 +89,7 @@ class ReviewStopsTest(DirectWalk):
         replay = self.direct(self.built(), self.lite_group(findings), self.marked("lite"),
                              reported("lite-fix", "blocked", blocked))
 
-        self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "answer-located"))
+        self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "preflight"))
         self.assertIn(("lite-fixed", "not-done"), edges_of(replay))
         self.assertNotIn("lite-rereview", {step for step, _ in edges_of(replay)})
         unfixed = self.direct(self.built(), self.lite_group(findings), self.marked("lite"),

@@ -25,7 +25,7 @@ from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import (FINDING, FULL_CLEAN, LITE_CLEAN, PREFLIGHT, REREVIEW_CLEAN, SHA, UNMEASURED,
-                                     DirectWalk, Replayed, edges_of, fixed, placed, reported)
+                                     DirectWalk, Replayed, edges_of, fixed, preflighted, reported)
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import CLEAN_REREVIEW, Scenario, committing, full_findings, lite_findings
 from tests.engine_stubbed_world import CLEAN_LITE, IMPLEMENTED
@@ -157,7 +157,7 @@ class ReviewFixesTest(DirectWalk):
                              reported("lite-fix", "done", fixed()),
                              self.repushed("lite"), reported("lite-rereview", "findings", restating))
 
-        self.assertEqual(replay.action, Stop("direct-review", "owner-decision", "answer-located"))
+        self.assertEqual(replay.action, Stop("direct-review", "owner-decision", "preflight"))
         edges = edges_of(replay)
         self.assertEqual([step for step, _ in edges].count("lite-fix"), 1)
         self.assertEqual(edges[-1], ("lite-settled", "restated"))
@@ -170,12 +170,12 @@ class ReviewFixesTest(DirectWalk):
         refused = {"status": "blocked", "start_head": SHA, "commit": SHA, "notes": "n", "acceptance": [],
                    "sensitive": False, "ineligible": True, "tests": []}
 
-        replay = self.direct(placed(), reported("preflight", "clear", PREFLIGHT), reported("implement", "blocked", refused),
+        replay = self.direct(preflighted(PREFLIGHT), reported("implement", "blocked", refused),
                              reported("prove", "unmeasured", UNMEASURED))
 
         self.assertEqual(replay.action, Stop("ineligible", "owner-decision", "preflight"))
         steps = {step for step, _ in edges_of(replay)}
-        self.assertEqual(steps, {"answer-located", "answer-pending", "preflight", "implement", "prove", "implemented"})
+        self.assertEqual(steps, {"preflight", "answer-located", "answer-pending", "implement", "prove", "implemented"})
         self.assertIn(("implemented", "ineligible"), edges_of(replay))
 
 

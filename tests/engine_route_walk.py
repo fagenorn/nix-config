@@ -47,15 +47,20 @@ def reported(step: str, outcome: str, result: dict | None = None) -> list[dict]:
     return events_of(((step, outcome) if result is None else (step, outcome, result),))
 
 
-# what `landing answer-place` reports when no answer stands: the build children's first step reads it as read
+# what `landing answer-place` reports when no answer stands: the build children's step after the preflight reads it as read
 UNANSWERED = {"verdict": "placed", "worktree_path": "/w", "branch": "b", "integration_branch": "main", "head": SHA,
               "base": SHA, "read": True}
 
 
 def placed(read: bool = True) -> list[dict]:
-    """The placement every replay of `direct` or `outline-build` from its start begins with: `answer-pending` grades
-    `stop` for the default `read` and the walk goes on at `preflight`."""
+    """The placement every replay of `direct` or `outline-build` reaches right after its preflight: `answer-pending`
+    grades `stop` for the default `read` and the walk goes on at the build."""
     return reported("answer-located", "placed", {**UNANSWERED, "read": read})
+
+
+def preflighted(result: dict) -> list[dict]:
+    """The preflight reporting `result` and the default placement that follows it."""
+    return reported("preflight", "clear", result) + placed()
 
 
 def fixed(commit: str = FIXED_SHA, **members) -> dict:
@@ -113,16 +118,11 @@ class DirectWalk(Replayed):
                            procedures=procedures)
 
     @staticmethod
-    def from_preflight(**members) -> list[dict]:
-        """The preflight, the implementer's reply (`members` overriding the reply's) and the proof of a project that
-        declares no tests."""
-        return (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", {**IMPLEMENTED, **members})
-                + reported("prove", "unmeasured", UNMEASURED))
-
-    @staticmethod
     def built(**members) -> list[dict]:
-        """The default placement (no answer to apply), then what `from_preflight` returns."""
-        return placed() + DirectWalk.from_preflight(**members)
+        """The preflight and the default placement (no answer to apply), the implementer's reply (`members` overriding
+        the reply's) and the proof of a project that declares no tests."""
+        return (preflighted(PREFLIGHT) + reported("implement", "done", {**IMPLEMENTED, **members})
+                + reported("prove", "unmeasured", UNMEASURED))
 
     @staticmethod
     def group(name: str, review: dict, independent: dict | None) -> list[dict]:

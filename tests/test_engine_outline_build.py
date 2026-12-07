@@ -83,7 +83,8 @@ class OutlineBuildWalk(Replayed):
         return self.replay("outline", INPUTS, *events)
 
     def build(self, *events: list[dict]) -> engine_core.Replay:
-        return self.replay("outline-build", BUILD_INPUTS, placed(), *events)
+        """The build replayed over `events`, the first of which is its preflight: the default placement follows it."""
+        return self.replay("outline-build", BUILD_INPUTS, events[0], placed(), *events[1:])
 
     def slice_of(self, item: int, *events: list[dict]) -> engine_core.Replay:
         return self.replay("outline-slice", {**SLICE_INPUTS, "item": item}, *events)
@@ -159,7 +160,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
                 stopped = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "several", lanes),
                                      reported("build-lanes", "done", {"items": ends}), reported("merge", outcome))
 
-                self.assertEqual(stopped.action, Stop("task", "owner-decision", "answer-located"))
+                self.assertEqual(stopped.action, Stop("task", "owner-decision", "preflight"))
                 self.assertEqual(self.edges(stopped)[-1], ("merge", outcome))
                 self.assertNotIn("implement", [step for step, _ in self.edges(stopped)])
 
@@ -192,7 +193,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
         root = self.outline(designed(marked=False), called("build", "task"))
 
         self.assertEqual(slice_.action, Stop("task", "owner-decision", "build"))
-        self.assertEqual(build.action, Stop("task", "owner-decision", "answer-located"))
+        self.assertEqual(build.action, Stop("task", "owner-decision", "preflight"))
         self.assertNotIn("implement", [step for step, _ in self.edges(build)])
         self.assertEqual(root.action, Stop("task", "owner-decision", "build"))
 
@@ -206,7 +207,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertIsInstance(stopped.action, StartSession)
         self.assertEqual(stopped.action.step, "build")
         self.assertEqual(load(PROCEDURES, "outline-slice")["stops"]["task"]["reenter"], "build")
-        self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["task"]["reenter"], "answer-located")
+        self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["task"]["reenter"], "preflight")
         self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["slice-conflict"]["reenter"], "lanes")
 
     def test_a_slice_reply_with_no_commit_or_no_holding_commit_is_not_built_and_stops_at_task(self):

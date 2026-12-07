@@ -109,7 +109,7 @@ class ProveFailedRouteTests(Replayed):
     def test_an_uninterrupted_build_whose_proof_errs_still_stops_at_task_naming_what_the_proof_named(self):
         replay = self.walk(None, reported("prove", "error", ERRORED))
 
-        self.assertEqual(replay.action, Stop("task", "owner-decision", "answer-located"))
+        self.assertEqual(replay.action, Stop("task", "owner-decision", "preflight"))
         self.assertEqual(edges_of(replay)[-2:], [("prove", "error"), ("prove-failed", "stop")])
         self.assertEqual(list(replay.transitions[-1].named), ERRORED["named"])
 
@@ -128,7 +128,7 @@ class ProveFailedRouteTests(Replayed):
             with self.subTest(stopped=stopped):
                 replay = self.walk(stopped, reported("prove", "error", ERRORED))
 
-                self.assertEqual(replay.action, Stop("task", "owner-decision", "answer-located"))
+                self.assertEqual(replay.action, Stop("task", "owner-decision", "preflight"))
 
     def test_prove_fix_done_proves_again_and_a_second_error_ends_at_prove_unresolved(self):
         errs = reported("prove", "error", ERRORED) + reported("prove-fix", "done", FIXED)
@@ -138,7 +138,7 @@ class ProveFailedRouteTests(Replayed):
 
         self.assertIsInstance(again.action, RunCommand)
         self.assertEqual((again.action.step, again.action.visit), ("prove", 2))
-        self.assertEqual(second.action, Stop("prove-unresolved", "owner-decision", "answer-located"))
+        self.assertEqual(second.action, Stop("prove-unresolved", "owner-decision", "preflight"))
         self.assertEqual(edges_of(second)[-2:], [("prove-failed", "answer"), ("prove-fix", "exhausted")])
 
     def test_a_blocked_prove_fix_ends_at_prove_unresolved_and_one_with_no_reply_at_task(self):
@@ -147,8 +147,8 @@ class ProveFailedRouteTests(Replayed):
         blocked = self.walk("task", errs, reported("prove-fix", "blocked", {**FIXED, "status": "blocked"}))
         silent = self.walk("task", errs, reported("prove-fix", "no-reply"))
 
-        self.assertEqual(blocked.action, Stop("prove-unresolved", "owner-decision", "answer-located"))
-        self.assertEqual(silent.action, Stop("task", "owner-decision", "answer-located"))
+        self.assertEqual(blocked.action, Stop("prove-unresolved", "owner-decision", "preflight"))
+        self.assertEqual(silent.action, Stop("task", "owner-decision", "preflight"))
 
     def test_a_prove_fix_that_accepts_the_tests_on_a_standing_answer_goes_on_to_implemented_without_proving_again(self):
         replay = self.walk("task", reported("prove", "error", ERRORED), reported("prove-fix", "accepted", ACCEPTED),
@@ -167,7 +167,7 @@ class ProveFailedRouteTests(Replayed):
                 replay = self.walk("task", reported("prove", "error", ERRORED), reported("prove-fix", "accepted", reply),
                                    answered=answered)
 
-                self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "answer-located"))
+                self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "preflight"))
                 self.assertEqual(edges_of(replay)[-2:], [("prove-fix", "accepted"), ("prove-accepted", "refused")])
 
     def test_a_passing_proof_of_a_build_continued_with_an_answer_to_task_goes_to_prove_answer_and_a_plain_continue_stops(self):

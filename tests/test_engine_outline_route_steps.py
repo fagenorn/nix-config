@@ -41,7 +41,7 @@ from tests.engine_outline_fixtures import (CARRIES, CARRIES_FINDINGS, DESIGN_FIN
                                            SLICE_TWO, STATED, TWO_SLICES, UNPROVEN, UNSTATED, UNTESTED)
 from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import BRIEF_FILLED, MARKED, UNMEASURED, placed
+from tests.engine_route_walk import BRIEF_FILLED, MARKED, UNMEASURED, preflighted
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import full_findings
 from tests.forge_world import ForgeWorld
@@ -253,7 +253,7 @@ def review(verdict: str, findings: list[dict], escalate: bool = False, acceptanc
 
 
 def to_the_implement() -> list[dict]:
-    return (placed() + reported("preflight", "clear", BUILD_PREFLIGHT) + reported("lanes", "one")
+    return (preflighted(BUILD_PREFLIGHT) + reported("lanes", "one")
             + reported("build-slices", "done", {"items": [{"end": "done", "item": 1, "run": "/r"}]}))
 
 
@@ -508,7 +508,7 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
 
         self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "acceptance_missing"), answer)
         self.assertIn("AC1", answer["detail"])
-        reenter = {step["id"]: step for step in BUILD_PROCEDURE["steps"]}["answer-located"]
+        reenter = {step["id"]: step for step in BUILD_PROCEDURE["steps"]}["preflight"]
         self.assertEqual(replay.action, Stop("task", "owner-decision", reenter["id"]))
         self.assertEqual(reenter["kind"], "command")
         self.assertEqual(self.edges(replay)[-1], ("implement", "error"))

@@ -1,6 +1,6 @@
 The owner answered a stop of the build of issue {{run.issue}}. The answer is appended below between the lines BEGIN OWNER ANSWER and END OWNER ANSWER and is the one instruction of this session.
 
-Work only in the worktree {{answer-located.worktree_path}} on the branch {{answer-located.branch}} (integration branch {{answer-located.integration_branch}}, repository {{run.repo}}): run git as git -C <worktree> and name every file by its absolute path. Run no lock or claim command. Never push, open or merge a pull request, run git stash, run sed -i or run a destructive git command.
+Work only in the worktree {{preflight.worktree_path}} on the branch {{preflight.branch}} (integration branch {{preflight.integration_branch}}, repository {{run.repo}}): run git as git -C <worktree> and name every file by its absolute path. Run no lock or claim command. Never push, open or merge a pull request, run git stash, run sed -i or run a destructive git command.
 
 When the answer asks for a change to the code, make the smallest change and a regression test that fails without it, then commit the change and its test together as exactly one commit directly on {{answer-located.head}}. When the answer asks for no change (it answers a planning or review question, or what it asks is already in the worktree), change nothing and return done with commit equal to start_head and notes saying why, since empty notes stop the run; never commit an edit you did not make.
 
