@@ -179,8 +179,9 @@ conflict. It changes nothing in the worktree or its index. `merge-of --worktree-
 fetches `origin` first (main may have moved since the resolver's own fetch) and reads M, the newest first-parent
 merge commit of `HEAD`: `none` (no M, or `origin/<i>` is not an ancestor of `HEAD` and no merge made by this landing
 merged it, `merge_commit` empty), `moved` (a merge of the integration branch made by this landing, M's second parent
-being an ancestor of `origin/<i>`, but `origin/<i>` is not an ancestor of `HEAD`; `merge_commit` is that merge, the
-newest in `<since>..HEAD` with `--since`, else M), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree)
+being an ancestor of `origin/<i>`, but `origin/<i>` is not an ancestor of `HEAD`; the newest merge in
+`<since>..HEAD` (else M) is the one judged, and `merge_commit` is the oldest merge in `<since>..HEAD` with `--since`,
+so a resolution held from before it stays under review, else M), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree)
 or `review` (a conflicted merge, an evil merge, or commits on top of M); `merge_commit` is M and `head` is `HEAD`.
 `--since <sha>` (also spelled `--head`, the flag the procedure's `expect.head` input makes) limits `moved` to merges
 in `<sha>..HEAD`, so a merge the branch inherited is no move, and widens `clean` and `review` to every first-parent
@@ -1182,7 +1183,11 @@ def merge_of(args: argparse.Namespace) -> dict:
             if status not in (0, 1):
                 raise Failure("git_failed", detail)
             if status == 0:
-                return {"verdict": "moved", "merge_commit": made, "head": sha}
+                oldest = made
+                if args.since:  # a resolution held from before this one stays under review: start at the first merge
+                    oldest = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--reverse",
+                                  f"{args.since}..HEAD").split()[0]
+                return {"verdict": "moved", "merge_commit": oldest, "head": sha}
         return {"verdict": "none", "merge_commit": "", "head": sha}
     if args.since:
         commits = _git(path, "rev-list", "--first-parent", f"{args.since}..HEAD").split()

@@ -341,6 +341,31 @@ class MainMergeTest(Replayed):
         self.assertEqual(route.replay().action, Stop("sync-review", "owner-decision", "merge-review"))
         self.assertEqual(world.head(), before)
 
+    def test_a_rejected_resolution_stays_under_review_when_main_conflicts_again_and_then_moves_cleanly_before_merge_of(self):
+        world, route, _ = self.to_the_review(settle=None)  # M1 keeps the branch's whole shared.txt: main's line B is dropped
+        first = world.head()
+        route.report("merge-review", "findings", {"verdict": "findings", "findings": [FINDING]})
+        world.commit("second.txt", "BR\n", "branch adds second")
+        world.advance_main("second.txt", "MAIN\n")  # main moves with a conflict again
+
+        self.reentered(route)
+        prepared = route.real("prepare")
+        self.assertEqual(prepared["verdict"], "conflict")
+        world.worktree_git("merge", "--no-ff", prepared["tip"], check=False)
+        (world.worktree / "second.txt").write_text("BR\nMAIN\n", encoding="utf-8")
+        world.worktree_git("add", "second.txt")
+        world.worktree_git("commit", "--no-edit")
+        second = world.head()
+        world.advance_main("other.txt", "x\n")  # main moves on cleanly while the builder worked
+        route.report("resolve", "done", {"status": "done", "notes": "resolved second.txt"})
+
+        merged = route.real("merge-of")
+        self.assertEqual((merged["verdict"], merged["merge_commit"]), ("moved", first))  # the held merge, not the builder's
+        self.assertNotEqual(merged["merge_commit"], second)
+        self.assertEqual(route.real("sides")["verdict"], "one-sided")
+        self.assertEqual(route.replay().action.step, "merge-review")
+        self.assertEqual(world.worktree_git("show", "HEAD:shared.txt").stdout, "A\nb\n")
+
     def test_a_merge_the_builder_committed_before_the_child_stopped_out_of_date_is_reviewed_on_the_continue(self):
         for failure in ("no-reply", "out-of-bounds"):
             with self.subTest(resolver=failure):
