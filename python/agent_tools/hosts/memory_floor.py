@@ -62,6 +62,14 @@ which the floor refuses, is counted, and so is each verify-slot holder process w
 `floor_start classes=<CLASSES in order>` line before anything else: the first such line in the log marks
 the first start of a daemon running this order, which the `ci-order` check anchors on.
 
+A footprint the kernel could not be asked for (`proc_pid_rusage` failed, a process that left, say) is
+unread, never 0 bytes: the process's `Proc.footprint` is None, a workload's or refused tree's `size` is the
+bytes read and its `unread` the count of members unread. A tree with unread members is no small tree: it
+passes the minimum, and while any candidate has one the cannot-help check is skipped, because its size
+understates what it frees. Each unread pid logs one `footprint_unread pid=<pid> owner=<user> command=<json>`
+line while it stays (`Loop.unread_logged`, in memory only, reset each sample to the pids still unread), and a
+kill entry records `unread_processes` when that count is nonzero.
+
 The selection is pure over a process table, so it runs against stubbed tables. The enforcement loop
 reaches the machine only through `Io`: it samples available memory, ends workloads in class order
 while memory stays under the floor for the declared samples (and any workload over the run bound),
@@ -195,7 +203,7 @@ class Proc:
     uid: int
     command: str
     cwd: str | None
-    footprint: int
+    footprint: int | None  # None when the read failed: unread, never 0 bytes
     executable: str | None = None
     started: int | None = None  # the start time in microseconds; None when it could not be read
 
@@ -219,6 +227,7 @@ class Workload:
     pids: tuple[int, ...]
     size: int
     cls: str
+    unread: int = 0
 
 
 @dataclass(frozen=True)
@@ -230,6 +239,7 @@ class Refused:
     root_command: str
     pids: tuple[int, ...]
     size: int
+    unread: int = 0
 
 
 class Candidates(NamedTuple):
@@ -239,6 +249,12 @@ class Candidates(NamedTuple):
     table: dict[int, Proc]
     protected: set[int]
     holders: Collection[int] = frozenset()
+
+
+def size_of(table: dict[int, Proc], pids: Collection[int]) -> tuple[int, int]:
+    """The footprint bytes read among the pids, and how many of them could not be read."""
+    read = [table[pid].footprint for pid in pids]
+    return sum(f for f in read if f is not None), sum(1 for f in read if f is None)
 
 
 def parse_ps(text: str) -> dict[int, tuple[int, int, str]]:
@@ -584,6 +600,7 @@ def selection(
         depths = {pid: _depth(table, pid) for pid in pids}
         root = min(pids, key=lambda pid: (depths[pid], pid))
         ordered = tuple(sorted(pids, key=lambda pid: (-depths[pid], -pid)))
+        size, unread = size_of(table, pids)
         result.append(
             Workload(
                 key=key,
@@ -591,8 +608,9 @@ def selection(
                 root_pid=root,
                 root_command=table[root].command,
                 pids=ordered,
-                size=sum(table[pid].footprint for pid in pids),
+                size=size,
                 cls=cls,
+                unread=unread,
             )
         )
     return (
@@ -617,10 +635,11 @@ def _refusals_of(
                 if table[child].uid == uid and child not in member_pids and child not in guarded and child not in pids:
                     pids.append(child)
                     pending.append(child)
+        size, unread = size_of(table, pids)
         refused.append(
             Refused(
                 owner=owner_names[uid], root_pid=root, root_command=table[root].command,
-                pids=tuple(pids), size=sum(table[pid].footprint for pid in pids),
+                pids=tuple(pids), size=size, unread=unread,
             )
         )
     return sorted(refused, key=lambda r: (-r.size, r.root_pid))
@@ -673,6 +692,7 @@ class Loop:
     priority_set: bool = False
     priority_kept_pid: int | None = None
     refused_logged: set[int] = field(default_factory=set)
+    unread_logged: set[int] = field(default_factory=set)
     remembered: dict[int, tuple[int, str]] = field(default_factory=dict)
     announced: bool = True
     pressure_last_kill_at: datetime | None = None
@@ -799,6 +819,17 @@ def _refusals(io: Io, loop: Loop, refused: list[Refused], out: Callable[[str], N
     loop.refused_logged = {r.root_pid for r in refused}
 
 
+def _unread(io: Io, loop: Loop, table: dict[int, Proc], owners: Owners, out: Callable[[str], None]) -> None:
+    """Log one line per owner's process whose footprint was unread and not logged by the last read."""
+    names = {owners.agent_uid: owners.agent_user, **dict(owners.runners)}
+    at = io.now().isoformat(timespec="seconds")
+    unread = {pid for pid, p in table.items() if p.footprint is None and p.uid in names}
+    for pid in sorted(unread - loop.unread_logged):
+        p = table[pid]
+        out(f"{at} footprint_unread pid={pid} owner={names[p.uid]} command={json.dumps(p.command[:200])}\n")
+    loop.unread_logged = unread
+
+
 def _candidates(
     limits: Limits, io: Io, owners: Owners, loop: Loop, record: dict, out: Callable[[str], None]
 ) -> Candidates | None:
@@ -820,6 +851,7 @@ def _candidates(
         for pid in w.pids if table[pid].started is not None
     }
     _refusals(io, loop, refused, out)
+    _unread(io, loop, table, owners, out)
     return Candidates(found, omlx_pid, refused, table, protected, holders)
 
 
@@ -943,6 +975,7 @@ def enforce_once(
             "tree_bytes": workload.size, "available_before_bytes": before,
             "available_after_bytes": available, "signals": signals, "class": workload.cls,
             "local_processes": local_processes(among.table, owners, among.protected, workload.pids, among.holders),
+            **({"unread_processes": workload.unread} if workload.unread else {}),
             **(extra or {}),
         }
         record["kills"] = entry["seq"]
@@ -987,14 +1020,17 @@ def enforce_once(
         if again is None:
             break
         # A tree under the minimum is never signalled, but it keeps every later class out of the candidates.
-        small = [w for w in again[0] if w.size < limits.min_tree_bytes]
+        # A tree with a member whose size was unread is no small tree: its size is a floor, not the size.
+        small = [w for w in again[0] if w.size < limits.min_tree_bytes and not w.unread]
         candidates = [
             w for w in again[0]
-            if w.size >= limits.min_tree_bytes and w.root_pid not in attempted
+            if (w.size >= limits.min_tree_bytes or w.unread) and w.root_pid not in attempted
             and not any(_holds(again.table, x, w, again[0]) for x in small)
         ]
-        if not candidates or available + sum(w.size for w in candidates) < limits.floor_bytes:
-            # The candidates together are the most the floor can free, so when they cannot help nothing can.
+        sizes = sum(w.size for w in candidates)
+        if not candidates or (available + sizes < limits.floor_bytes and not any(w.unread for w in candidates)):
+            # The candidates together are the most the floor can free, so when they cannot help nothing can,
+            # unless a candidate has unread members: its read size then understates what it frees.
             if not loop.unmet_open:
                 loop.unmet_open = True
                 largest = max((w.size for w in again[0] if w.root_pid not in attempted), default=0)
@@ -1167,7 +1203,8 @@ def read_record(path: Path) -> dict | None:
 def _libproc_readers(
     path: str,
 ) -> tuple[
-    Callable[[int], int], Callable[[int], str | None], Callable[[int], str | None], Callable[[int], int | None]
+    Callable[[int], int | None], Callable[[int], str | None], Callable[[int], str | None],
+    Callable[[int], int | None],
 ]:
     lib = ctypes.CDLL(path)
     lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
@@ -1176,10 +1213,10 @@ def _libproc_readers(
         ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int
     ]
 
-    def footprint(pid: int) -> int:
+    def footprint(pid: int) -> int | None:
         buffer = ctypes.create_string_buffer(96)
         if lib.proc_pid_rusage(pid, 0, buffer) != 0:
-            return 0
+            return None
         return struct.unpack_from("<Q", buffer, FOOTPRINT_OFFSET)[0]
 
     def cwd(pid: int) -> str | None:
@@ -1263,10 +1300,29 @@ def memory_readings(vm_stat: str, sysctl: str) -> tuple[Callable[[], int], Calla
     return available, lambda: compressor
 
 
+def read_table(
+    listing: dict[int, tuple[int, int, str]], owners: Owners,
+    footprint: Callable[[int], int | None], cwd: Callable[[int], str | None],
+    executable: Callable[[int], str | None], started: Callable[[int], int | None],
+) -> dict[int, Proc]:
+    """The process table: only the owners' processes can join a workload, so only theirs are measured.
+
+    A footprint that could not be read is None, never 0, so no size counts it as no memory."""
+    relevant = {owners.agent_uid, *(uid for uid, _ in owners.runners)}
+    return {
+        pid: Proc(
+            pid, ppid, uid, command,
+            cwd(pid) if uid == owners.agent_uid else None,
+            footprint(pid) if uid in relevant else 0,
+            executable(pid) if uid in relevant else None,
+            started(pid) if uid in relevant else None,
+        )
+        for pid, (ppid, uid, command) in listing.items()
+    }
+
+
 def build_io(args, owners: Owners) -> Io:
     footprint, cwd, executable, started = _libproc_readers(args.libproc)
-    relevant = {owners.agent_uid, *(uid for uid, _ in owners.runners)}
-
     available, compressor = memory_readings(args.vm_stat, args.sysctl)
 
     def census() -> int | None:
@@ -1280,17 +1336,7 @@ def build_io(args, owners: Owners) -> Io:
             listing = parse_ps(_run("ps", [args.ps, "-axo", "pid=,ppid=,uid=,command="]))
         except ValueError as error:
             raise ReadingError(f"ps output not parseable ({error})") from None
-        # Only the owners' processes can join a workload, so only theirs are measured.
-        return {
-            pid: Proc(
-                pid, ppid, uid, command,
-                cwd(pid) if uid == owners.agent_uid else None,
-                footprint(pid) if uid in relevant else 0,
-                executable(pid) if uid in relevant else None,
-                started(pid) if uid in relevant else None,
-            )
-            for pid, (ppid, uid, command) in listing.items()
-        }
+        return read_table(listing, owners, footprint, cwd, executable, started)
 
     def services() -> set[int]:
         return parse_launchctl_list(_run("launchctl", [args.launchctl, "list"]))

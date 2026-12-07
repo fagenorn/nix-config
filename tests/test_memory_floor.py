@@ -40,6 +40,8 @@ from agent_tools.hosts.memory_floor import (
     parse_ps,
     protected_pids,
     read_omlx_pid,
+    read_table,
+    selection,
     step,
     workloads,
 )
@@ -724,6 +726,35 @@ class UsefulKillTest(unittest.TestCase):
         again.fake.readings = [13]
         again.sample(3)
         self.assertEqual(again.record["floor_unmets"], 2)
+
+
+class FootprintReadTest(unittest.TestCase):
+    def table_with_failed_reads(self, failing):
+        listing = {300: (1, 501, "node vitest run"), 301: (300, 501, "node"), 302: (301, 501, "node")}
+        return read_table(
+            listing, OWNERS, lambda pid: None if pid in failing else 4 * GIB, lambda pid: W1, lambda pid: None,
+            lambda pid: None,
+        )
+
+    def test_a_failed_footprint_read_is_logged_and_its_tree_stays_a_candidate(self):
+        table = self.table_with_failed_reads({301})
+        self.assertIsNone(table[301].footprint)
+        self.assertEqual((table[300].footprint, table[302].footprint), (4 * GIB, 4 * GIB))
+        (found,), _ = selection(table, OWNERS, protected_pids(table, None, set()))
+        self.assertEqual((found.unread, found.size), (1, 8 * GIB))
+
+        daemon = Daemon([40], table)
+        daemon.sample(2)
+        (line,) = [line for line in daemon.lines if " footprint_unread " in line]
+        self.assertRegex(line, r" footprint_unread pid=301 owner=anis command=\"node\"\n$")
+
+        # A tree whose every read failed is no small tree: under the floor it is still ended.
+        failed = self.table_with_failed_reads({300, 301, 302})
+        daemon = Daemon([13, 13, 13, 40], failed)
+        daemon.sample(3)
+        self.assertEqual({pid for _, pid in daemon.fake.signals}, {300, 301, 302})
+        self.assertEqual(daemon.record["recent"][0]["unread_processes"], 3)
+        self.assertEqual(daemon.record.get("floor_unmets", 0), 0)
 
 
 class StartLineTest(unittest.TestCase):
