@@ -880,7 +880,7 @@ class LookNudgeTest(QuestionRoutes):
         svc.send_brief(sid, self.secret(sid), PARTS)
         svc.approve_brief("owner/p01", sid, 1)
         self.queued.run_next()
-        round_id, _ = svc.ask_questions(sid, self.secret(sid), {"questions": [with_pictures(svc, sid, self.secret(sid))]})
+        round_id, _, _ = svc.ask_questions(sid, self.secret(sid), {"questions": [with_pictures(svc, sid, self.secret(sid))]})
         return svc, sid, round_id
 
     def test_an_idle_manager_is_nudged_when_the_owner_approves_a_stale_card(self):
@@ -922,7 +922,7 @@ class LookNudgeTest(QuestionRoutes):
         svc.send_brief(sid, self.secret(sid), PARTS)
         svc.approve_brief("owner/p01", sid, 1)
         self.queued.run_next()
-        state["round"], _ = svc.ask_questions(sid, self.secret(sid), {"questions": [with_pictures(svc, sid, self.secret(sid))]})
+        state["round"], _, _ = svc.ask_questions(sid, self.secret(sid), {"questions": [with_pictures(svc, sid, self.secret(sid))]})
         self.world.comment_store(SLUG, ISSUE, [], labels=[],
                                  fail_once=("post",) * (len(answer.RETRY_DELAYS) + 1))
         self.world.respond_json("gh", PULL, {"number": PR, "state": "open", "merged": False,
