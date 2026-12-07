@@ -1,6 +1,7 @@
 """The moments the desk's rows are read against (#2303): one derived view for each, shared by the view and page tests."""
 import dataclasses
 
+from agent_tools.console import sprints
 from agent_tools.console.movement import SessionMovement
 from agent_tools.console.view import derive_view
 
@@ -51,6 +52,19 @@ def moment_4(**extra) -> dict:
     stopped = [bare_state(run=f"{n}-20261121T160000Z-ab12", project="p00", issue=n, stage="landing",
                           last_event=LAST_AT, stop={"name": "claim-lost", "need": "retry"}) for n in range(11, 17)]
     return derive_view([state("p00", 1)], records=records, now_ms=NOW, issue_titles=TITLES, engine_runs=stopped, **extra)
+
+
+UNWAKEABLE_FIRST = R + 5 * MIN
+UNWAKEABLE_NOW = R + 40 * MIN
+
+
+def moment_5(**extra) -> dict:
+    """A manager that could not be woken (#2398): its message read again and again lost, the tries used up, one card open."""
+    lost = sprints.Message(
+        2, sprints.MESSAGE_TEXT, iso(R), None, "keep the importer's schema", lost_at=iso(UNWAKEABLE_FIRST),
+        lost_turns=sprints.RETRY_LIMIT + 1, retries=sprints.RETRY_LIMIT, retried_at=iso(R + 30 * MIN))
+    stuck = dataclasses.replace(reported(with_manager(started(A)), R, issues=()), messages=(lost,))
+    return derive_view([state("p00", 1)], sprints={A: stuck}, now_ms=UNWAKEABLE_NOW, issue_titles=TITLES, **extra)
 
 
 def deaf_only(**extra) -> dict:

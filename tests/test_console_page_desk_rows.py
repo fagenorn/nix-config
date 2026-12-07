@@ -8,7 +8,7 @@ from pathlib import Path
 from agent_tools.console import turns as turns_module
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .console_desk_moments import moment_1, moment_2, moment_3, moment_4
+from .console_desk_moments import UNWAKEABLE_NOW, moment_1, moment_2, moment_3, moment_4, moment_5
 from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
 
 TIER = "fast"
@@ -272,6 +272,21 @@ class PageDeskRowsTest(unittest.TestCase):
         (label,) = [full(n) for n in outside(line) if has_class(n, "sprint-ball")]
         (sentence,) = [full(n) for n in outside(line) if has_class(n, "sp-now")]
         self.assertEqual((label, sentence), ("waits on you", "nothing is running"))
+
+    def test_a_manager_that_cannot_be_woken_draws_one_card_with_its_sprint_time_and_step(self) -> None:
+        (snap,) = render([{"start": {"focused": False, "clock": UNWAKEABLE_NOW}}, {"frame": moment_5()}, {"snapshot": True}])
+        (card,) = [n for n in nodes(snap["inbox"]) if has_class(n, "unwakeable")]
+        self.assertEqual(card["tag"], "article")
+        self.assertTrue(has_class(card, "card"))
+        self.assertIn("the manager of Ship the importer cannot be woken", full(card))
+        (since,) = [n for n in nodes(card) if n["tag"] == "time"]
+        self.assertEqual(full(since), "35 min", "the first lost turn was 35 minutes before the page's clock")
+        self.assertEqual([full(n) for n in nodes(card) if has_class(n, "unwakeable-steps")],
+                         ["Send the message again to try once more, or drop the sprint."])
+        self.assertEqual([full(n) for n in nodes(card) if n["tag"] == "button"], ["Drop the sprint"])
+        (line,) = sprint_lines(snap)
+        self.assertEqual([full(n) for n in nodes(line) if has_class(n, "message-state")],
+                         ["not answered: the manager's turn ended early"])
 
     def test_a_desk_with_five_cards_and_stopped_runs_draws_the_headline_of_five_cards(self) -> None:
         (snap,) = render([START, {"frame": moment_4()}, {"snapshot": True}])

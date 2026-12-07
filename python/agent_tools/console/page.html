@@ -1902,6 +1902,24 @@ function progressCard(item) {
   card.appendChild(stallAct(guestDoor ? [[onward, going]] : [[onward, going], [withdrawn, away]]));
   return card;
 }
+function isUnwakeable(item) {
+  return item.reason === "unwakeable";
+}
+// A manager whose turns ended early and could not be woken again (#2398, ADR-console-115): the sprint, since when, the step, and a Drop.
+function unwakeableCard(item) {
+  const card = el("article", "card unwakeable");
+  card.appendChild(el("p", "q", item.headline));
+  card.appendChild(phrase("p", "meta", "not answered since ", timeEl("since", item.waiting_since, "")));
+  card.appendChild(el("p", "reason", item.what));
+  card.appendChild(el("p", "unwakeable-steps", item.steps));
+  const away = stallPosts.get("unwakeable-withdraw\n" + item.sprint_id);
+  const withdrawn = actionButton("unwakeable-withdraw btn-danger", "Drop the sprint",
+    () => stallPost(item, "unwakeable-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
+      method: "POST", headers: stallHeaders(), body: stallBody(item),
+    })));
+  card.appendChild(stallAct(guestDoor ? [] : [[withdrawn, away]]));
+  return card;
+}
 function isHeldSprint(item) { return item.reason === "held_sprint"; }
 function heldSprintCard(item) {
   const card = el("article", "card held-sprint");
@@ -5688,6 +5706,7 @@ function drawInbox(view, guest = null) {
   const stalls = open.filter(isStall);
   const starts = open.filter(isFailedStart);
   const progress = open.filter(isProgress);
+  const unwakeable = open.filter(isUnwakeable);
   const heldSprints = open.filter(isHeldSprint);
   // A sign-in stays the owner's: the colleague's page draws none.
   const signins = guest === null ? open.filter(isSignin) : [];
@@ -5700,11 +5719,12 @@ function drawInbox(view, guest = null) {
     signins.push({ type: "inbox_item", reason: "signin", key: "signin/" + profile, project_id: null, profile,
       headline: "Sign in to " + profile, action: "signin", run, signin: null, answered: false, waiting_since: null });
   }
-  const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isHeldSprint(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
+  const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isUnwakeable(item) && !isHeldSprint(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
   const looks = open.filter(isLookCard);
   for (const [key, state] of [...stallPosts]) {
     const id = key.split("\n")[1];
     const shown = key.startsWith("look-retry\n") ? looks : key.startsWith("continue\n") || key.startsWith("progress-withdraw\n") ? progress
+      : key.startsWith("unwakeable-withdraw\n") ? unwakeable
       : key.startsWith("start-retry\n") || key.startsWith("start-withdraw\n") ? starts : stalls;
     if (state.phase !== "sending" && !shown.some((item) => item.sprint_id === id || itemId(item) === id)) stallPosts.delete(key);
   }
@@ -5801,6 +5821,7 @@ function drawInbox(view, guest = null) {
   for (const item of stalls) seat(item, stallCard(item));
   for (const item of starts) seat(item, failedStartCard(item));
   for (const item of progress) seat(item, progressCard(item));
+  for (const item of unwakeable) seat(item, unwakeableCard(item));
   for (const item of heldSprints) seat(item, heldSprintCard(item));
   for (const item of signins) section.appendChild(signinCard(item));
   for (const [id, state] of answers) {
