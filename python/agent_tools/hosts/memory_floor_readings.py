@@ -152,3 +152,28 @@ def read_git_worktrees(patterns: Collection[str]) -> set[str]:
         except OSError:
             return set()
     return found
+
+
+def parse_ps(text: str) -> dict[int, tuple[int, int, str]]:
+    table = {}
+    for line in text.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) < 3:
+            continue
+        try:
+            pid, ppid, uid = int(fields[0]), int(fields[1]), int(fields[2])
+        except ValueError:
+            continue
+        table[pid] = (ppid, uid, fields[3] if len(fields) > 3 else "")
+    if not table:
+        raise ValueError("no process line parsed from ps output")
+    return table
+
+
+def parse_launchctl_list(text: str) -> set[int]:
+    pids = set()
+    for line in text.splitlines()[1:]:
+        first = line.split("\t", 1)[0].strip()
+        if first.isdigit():
+            pids.add(int(first))
+    return pids

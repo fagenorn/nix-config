@@ -85,9 +85,16 @@ class RootTest(unittest.TestCase):
         self.assertRegex(
             lines[0],
             r"2026-11-24T12:33:05\+00:00 refused_root reason=launchd_service owner=_github-runner-jarbird"
-            r' root_pid=800 root="/usr/libexec/lsd" processes=2 tree_gib=20\.1\n',
+            r' root_pid=800 root="/usr/libexec/lsd" processes=2 tree_gib=20\.1 unread=0\n',
         )
         self.assertTrue(re.fullmatch(r".*\n", lines[0]))
+
+    def test_a_refused_tree_with_an_unread_footprint_logs_how_many_are_unread(self):
+        table = table_of(dataclasses.replace(lsd(800), footprint=None), proc(801, 800, 534, None, 2, "node worker"))
+        daemon = daemon_of_roots([40], table)
+        daemon.sample(2)
+        (line,) = refused_lines(daemon)
+        self.assertRegex(line, r" processes=2 tree_gib=2\.0 unread=1\n$")
 
     def test_the_root_stops_below_a_launchd_started_agent_process(self):
         table = table_of(
@@ -226,6 +233,18 @@ class GitDirectoryTest(unittest.TestCase):
                 daemon.sample(3)
                 self.assertEqual({pid for _, pid in daemon.fake.signals}, signalled)
 
+    def test_a_kill_counts_the_local_process_in_an_active_common_git_directory(self):
+        common = "/Users/anis/Projects/nix-config/.git"
+        table = table_of(proc(10, 1, 501, common + "/objects", 1), proc(20, 1, 501, W1, 150))
+        for reading, left in (({common + "/worktrees/x"}, 1), (set(), 0)):
+            with self.subTest(sampled=sorted(reading)):
+                daemon = daemon_of_roots([10], table)
+                daemon.io = dataclasses.replace(daemon.io, git_worktrees=lambda reading=reading: set(reading))
+                daemon.sample(3)
+                self.assertEqual(
+                    [(e["root_pid"], e["local_processes"]) for e in daemon.record["recent"]], [(20, left)]
+                )
+
 
 def started(pid, ppid, cwd, start):
     return dataclasses.replace(proc(pid, ppid, 501, cwd, 1), started=start)
@@ -299,6 +318,31 @@ class OrphanTest(unittest.TestCase):
         # A daemon the user's launchd started, never remembered below a parent, stays refused.
         daemon.fake.base = table_of(dataclasses.replace(agent, ppid=1, started=2_001))
         self.assertEqual(members_of(sample()), {})
+
+    def test_an_orphan_below_a_replacement_holder_that_reused_the_old_holders_pid_is_not_in_its_run(self):
+        holder = dataclasses.replace(started(710, 1, SCRATCH, 1_000), command=every_class()[710].command)
+        first = table_of(holder, started(711, 710, SCRATCH, 2_000), started(712, 711, SCRATCH, 3_000))
+        daemon = daemon_of_roots([40], first, holders={710})
+        sample = lambda: _candidates(LIMITS, daemon.io, OWNERS, daemon.loop, daemon.record, daemon.lines.append)
+        sample()
+        # The run ended and a new one took its pid; the old worker lost its shell and survived.
+        daemon.fake.base = table_of(dataclasses.replace(holder, started=5_000), started(712, 1, SCRATCH, 3_000))
+        found = {(w.cls, w.holder): set(w.pids) for w in sample().workloads}
+        self.assertEqual(found, {("verify_run", 710): {710}, ("agent_run", 0): {712}})
+
+    def test_a_session_s_own_program_stays_in_the_session_class_after_its_session_dies(self):
+        session = dataclasses.replace(started(10, 1, W1, 1_000), command="claude --session-id s1")
+        helper = dataclasses.replace(started(20, 10, W1, 2_000), command="node mcp-server --stdio")
+        daemon = daemon_of_roots([40], table_of(session, helper, started(21, 20, W1, 3_000)))
+        sample = lambda: _candidates(LIMITS, daemon.io, OWNERS, daemon.loop, daemon.record, daemon.lines.append)
+
+        def classes():
+            return {(w.key, w.cls): set(w.pids) for w in sample().workloads}
+
+        self.assertEqual(classes(), {("agent:" + W1, "agent_session"): {10, 20, 21}})
+        daemon.fake.base = table_of(dataclasses.replace(helper, ppid=1), started(21, 20, W1, 3_000))
+        for _ in range(2):
+            self.assertEqual(classes(), {("agent:" + W1, "agent_session"): {20, 21}})
 
     def test_a_process_that_never_lost_a_parent_keeps_no_workload_once_it_leaves_its_match(self):
         common = "/Users/anis/Projects/nix-config/.git"

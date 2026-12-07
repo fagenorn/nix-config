@@ -19,15 +19,17 @@ belongs to a declared owner: the agent user, or a CI runner user.
   (a verify run started from a checkout outside every root, by a shell that is no session).
 - A process keeps its workload after its parent dies: an agent-user process whose parent is pid 1 or
   missing from the table takes the workload the daemon remembered for its pid in the last sample, and
-  stays below the verify-slot holder it was remembered under, when the start time (`Proc.started`,
-  microseconds from libproc `PROC_PIDTBSDINFO`) is the same and that sample saw it below a parent in the
+  stays below the verify-slot holder it was remembered under while that holder's start is the same, when the
+  start time (`Proc.started`, microseconds from libproc `PROC_PIDTBSDINFO`) is the same and that sample saw it below a parent in the
   table; a cwd match decides the workload, a matched pid is no launchd service, and its descendants reach
   it through the climb. A process that was already a child of pid 1 lost no parent, a reused pid has
-  another start, and an unread start never matches. The memory (`Loop.remembered`, pid to start, workload
-  key, parent and holder) is the daemon's alone, rebuilt each sample from the agent-user members of its
-  workloads that have a known start, so a pid that left the table drops out, and a restart clears it.
-  `read_table` takes the parent and start from libproc, drops a pid another user owns now or whose start
-  changed during its reads, and keeps a process reparented since `ps` listed it.
+  another start, and an unread start never matches. A process remembered in the `agent_session` class under
+  the same workload and start keeps that class once its session is gone. The memory (`Loop.remembered`, pid
+  to `Memory`: start, workload key, parent, holder, the holder's start and class) is the daemon's alone,
+  rebuilt each sample from the agent-user members of its workloads that have a known start, so a pid that left the table drops out, and a restart clears it.
+  `read_table` takes the parent and start from libproc, drops a pid another user owned at either read or whose
+  start changed during its reads, drops a pid nothing could be read of (it left), and keeps a process
+  reparented since `ps` listed it.
 - A runner-user `Runner.Worker` starts the workload `ci:<user>:<pid>` and its descendants join it;
   a runner-user process whose parent is pid 1 and that is not protected joins `ci:<user>:orphans`.
 - A process of any other user is never in a workload, wherever its cwd or ancestors are.
@@ -40,7 +42,7 @@ runs) of the agent user or a runner user: a climb stops at it,
 so an agent-user process below it with its own cwd in a root is the root of its own tree. The tree
 below such a process (it and the owner's descendants no workload holds) is refused: never a
 candidate, never held back for, and logged once per root pid while it stays as
-`refused_root reason=launchd_service owner= root_pid= root= processes= tree_gib=`, whatever its size.
+`refused_root reason=launchd_service owner= root_pid= root= processes= tree_gib= unread=`, whatever its size.
 
 Each workload group has a class, and the floor ends trees in the class order `CLASSES`: `agent_run`
 (agent work no verify slot holds, run below a session's shell: a program a session starts itself,
@@ -57,8 +59,8 @@ that is not a JSON object with an integer `pid` while its slot is locked; such a
 nobody holds is a leftover and names no holder (the slot is probed with a momentary shared lock).
 
 Every kill line ends `class=<class> local_processes=<n>`: the ended workload's class and the number of
-agent-user processes with a cwd in a declared root that the kill leaves running, counted on the table
-the kill was decided on (a kill after another in the same sample reads the table again first, so a tree
+agent-user processes with a cwd a workload takes (a declared root, a git root, or an active common git
+directory) that the kill leaves running, counted on the table the kill was decided on (a kill after another in the same sample reads the table again first, so a tree
 ended before it is not counted once gone). The count excludes the ended tree, protected pids, other users
 and cwds outside every root; it uses no class or minimum, so a launchd-started process in a root,
 which the floor refuses, is counted, and so is each verify-slot holder process wherever its cwd is. A daemon started by `enforce` logs one
@@ -157,8 +159,8 @@ from typing import NamedTuple
 
 from agent_tools.delivery import verify_queue, verify_slot
 from agent_tools.hosts.memory_floor_readings import (
-    LIBSYSTEM, libproc_readers, memory_reader, memory_readings, memorystatus_control, read_git_worktrees,
-    read_omlx_pid,
+    LIBSYSTEM, libproc_readers, memory_reader, memory_readings, memorystatus_control, parse_launchctl_list, parse_ps,
+    read_git_worktrees, read_omlx_pid,
 )
 from agent_tools.hosts.omlx_memory_watch import (
     GIB,
@@ -261,37 +263,24 @@ class Candidates(NamedTuple):
     table: dict[int, Proc]
     protected: set[int]
     holders: Collection[int] = frozenset()
+    git_worktrees: Collection[str] = frozenset()
+
+
+class Memory(NamedTuple):
+    """What one sample remembers of an agent-user workload member, for the next sample to find it again."""
+
+    started: int
+    key: str
+    parent: int  # its parent when that was in the table, else 0: only a process that had one can lose it
+    holder: int  # the verify-slot holder it was below, else 0
+    holder_started: int  # that holder's start, 0 when unread: a pid a new run reused is not the holder
+    cls: str
 
 
 def size_of(table: dict[int, Proc], pids: Collection[int]) -> tuple[int, int]:
     """The footprint bytes read among the pids, and how many of them could not be read."""
     read = [table[pid].footprint for pid in pids]
     return sum(f for f in read if f is not None), sum(1 for f in read if f is None)
-
-
-def parse_ps(text: str) -> dict[int, tuple[int, int, str]]:
-    table = {}
-    for line in text.splitlines():
-        fields = line.split(None, 3)
-        if len(fields) < 3:
-            continue
-        try:
-            pid, ppid, uid = int(fields[0]), int(fields[1]), int(fields[2])
-        except ValueError:
-            continue
-        table[pid] = (ppid, uid, fields[3] if len(fields) > 3 else "")
-    if not table:
-        raise ValueError("no process line parsed from ps output")
-    return table
-
-
-def parse_launchctl_list(text: str) -> set[int]:
-    pids = set()
-    for line in text.splitlines()[1:]:
-        first = line.split("\t", 1)[0].strip()
-        if first.isdigit():
-            pids.add(int(first))
-    return pids
 
 
 def root_of(cwd: str | None, roots: tuple[str, ...]) -> str | None:
@@ -431,18 +420,22 @@ def launchd_started(proc: Proc) -> bool:
 
 def local_processes(
     table: dict[int, Proc], owners: Owners, protected: Collection[int], excluded: Collection[int],
-    holders: Collection[int] = frozenset(),
+    holders: Collection[int] = frozenset(), git_worktrees: Collection[str] = frozenset(),
 ) -> int:
-    """The agent-user processes a kill leaves with a cwd in a declared root, or that hold a verify slot.
+    """The agent-user processes a kill leaves with a cwd a workload takes, or that hold a verify slot.
 
-    It counts by user, cwd and holder program alone, never by workload, class or minimum, so a refused
-    launchd-started process in a root is counted, and so is a holder outside every root. Protected pids are not.
+    It counts by user, cwd (a root, a git root or an active common git directory, as selection matches them)
+    and holder program alone, never by workload, class or minimum, so a refused launchd-started process in a
+    root is counted, and so is a holder outside every root. Protected pids are not.
     """
     skip = set(protected) | set(excluded)
     return sum(
         1 for pid, p in table.items()
         if pid not in skip and p.uid == owners.agent_uid
-        and (agent_dir_of(p.cwd, owners) is not None or (pid in holders and _is_verify_slot(p)))
+        and (
+            (agent_dir_of(p.cwd, owners) or common_git_dir_of(p.cwd, git_worktrees)) is not None
+            or (pid in holders and _is_verify_slot(p))
+        )
     )
 
 
@@ -454,17 +447,18 @@ def workloads(
 
 def selection(
     table: dict[int, Proc], owners: Owners, protected: set[int], holders: Collection[int] = frozenset(),
-    git_worktrees: Collection[str] = frozenset(), remembered: dict[int, tuple[int, str, int, int]] | None = None,
+    git_worktrees: Collection[str] = frozenset(), remembered: dict[int, Memory] | None = None,
 ) -> tuple[list[Workload], list[Refused]]:
     """The workloads in class order, and the trees refused because launchd started their root."""
     runner_names = dict(owners.runners)
     owner_names = {owners.agent_uid: owners.agent_user, **runner_names}
 
-    def orphan_of(pid: int, proc: Proc) -> tuple[int, str, int, int] | None:
+    def orphan_of(pid: int, proc: Proc) -> Memory | None:
         """What the last sample remembered of an agent-user pid that has since lost its parent, same start."""
         kept = remembered.get(pid) if remembered and proc.uid == owners.agent_uid else None
         lost = proc.ppid == 1 or proc.ppid not in table
-        return kept if kept and proc.started is not None and kept[0] == proc.started and kept[2] and lost else None
+        same = kept is not None and proc.started is not None and kept.started == proc.started
+        return kept if same and kept.parent and lost else None
 
     started = {
         pid for pid, p in table.items()
@@ -493,14 +487,15 @@ def selection(
             if proc.uid == owners.agent_uid:
                 matched = agent_dir_of(proc.cwd, owners) or common_git_dir_of(proc.cwd, git_worktrees)
                 kept = orphan_of(pid, proc)
-                if kept is not None and kept[3] in slot_holders:
-                    recovered_holder[pid] = kept[3]  # still below its verify-slot holder's run
+                if kept is not None and kept.holder in slot_holders:
+                    if table[kept.holder].started == kept.holder_started:  # not a run that reused the pid
+                        recovered_holder[pid] = kept.holder  # still below its verify-slot holder's run
                 if matched is not None:
                     found = (f"agent:{matched}", owners.agent_user)
                     assigned[pid] = found
                     break
                 if kept is not None:
-                    found = (kept[1], owners.agent_user)
+                    found = (kept.key, owners.agent_user)
                     assigned[pid] = found
                     break
             elif proc.uid in runner_names:
@@ -606,6 +601,9 @@ def selection(
         holder = holder_of(pid)
         if holder is not None:
             return "verify_run", holder
+        kept = remembered.get(pid) if remembered else None
+        if kept and kept.cls == "agent_session" and kept.key == key and kept.started == table[pid].started:
+            return "agent_session", 0  # a session's own program stays so once its session is gone
         # A session runs work through its shell; a program it starts itself (a keep-awake helper, a tool
         # server) and the tree below it is the session's own, so it never counts as an unslotted run.
         child = below_session(pid)
@@ -671,12 +669,11 @@ def _refusals_of(
 
 
 def remember(
-    table: dict[int, Proc], found: Collection[Workload], owners: Owners, previous: dict[int, tuple[int, str, int, int]],
-) -> dict[int, tuple[int, str, int, int]]:
-    """pid to (start, workload key, parent, verify-slot holder or 0) for the agent-user members whose start is known.
+    table: dict[int, Proc], found: Collection[Workload], owners: Owners, previous: dict[int, Memory],
+) -> dict[int, Memory]:
+    """pid to its `Memory` for the agent-user members whose start is known.
 
-    The parent is the pid's parent when it was in the table, else 0: only a process that had one can lose it.
-    A kept process carries it from the last sample while it stays lost, whether a cwd or its parent matched it."""
+    A kept process carries its parent from the last sample while it stays lost, however it matched."""
     memory = {}
     for w in found:
         if w.owner != owners.agent_user:
@@ -688,8 +685,9 @@ def remember(
             parent = p.ppid if p.ppid > 1 and p.ppid in table else 0
             kept = previous.get(pid)
             if not parent and kept is not None and kept[:2] == (p.started, w.key):
-                parent = kept[2]
-            memory[pid] = (p.started, w.key, parent, w.holder)
+                parent = kept.parent
+            holder_started = table[w.holder].started or 0 if w.holder else 0
+            memory[pid] = Memory(p.started, w.key, parent, w.holder, holder_started, w.cls)
     return memory
 
 
@@ -790,7 +788,7 @@ class Loop:
     refused_logged: set[int] = field(default_factory=set)
     unread_logged: set[int] = field(default_factory=set)
     unattributed_logged: set[int] = field(default_factory=set)
-    remembered: dict[int, tuple[int, str, int, int]] = field(default_factory=dict)
+    remembered: dict[int, Memory] = field(default_factory=dict)
     announced: bool = True
     pressure_last_kill_at: datetime | None = None
 
@@ -898,7 +896,8 @@ def _refusals(io: Io, loop: Loop, refused: list[Refused], out: Callable[[str], N
         if r.root_pid not in loop.refused_logged:
             out(
                 f"{at} refused_root reason=launchd_service owner={r.owner} root_pid={r.root_pid}"
-                f" root={json.dumps(r.root_command[:200])} processes={len(r.pids)} tree_gib={r.size / GIB:.1f}\n"
+                f" root={json.dumps(r.root_command[:200])} processes={len(r.pids)}"
+                f" tree_gib={r.size / GIB:.1f} unread={r.unread}\n"
             )
     loop.refused_logged = {r.root_pid for r in refused}
 
@@ -948,7 +947,7 @@ def _candidates(
     _refusals(io, loop, refused, out)
     _unread(io, loop, table, owners, out)
     _unattributed(io, loop, unattributed(table, owners, protected, found, refused), out)
-    return Candidates(found, omlx_pid, refused, table, protected, holders)
+    return Candidates(found, omlx_pid, refused, table, protected, holders, git_worktrees)
 
 
 def _encloses(table: dict[int, Proc], outer: Workload, inner: Workload) -> bool:
@@ -1075,7 +1074,9 @@ def enforce_once(
             "root_command": workload.root_command, "processes": len(workload.pids),
             "tree_bytes": workload.size, "available_before_bytes": before,
             "available_after_bytes": available, "signals": signals, "class": workload.cls,
-            "local_processes": local_processes(among.table, owners, among.protected, workload.pids, among.holders),
+            "local_processes": local_processes(
+                among.table, owners, among.protected, workload.pids, among.holders, among.git_worktrees
+            ),
             **({"unread_processes": workload.unread} if workload.unread else {}),
             **(extra or {}),
         }
@@ -1308,19 +1309,20 @@ def read_table(
     """The process table: only the owners' processes can join a workload, so only theirs are measured.
 
     A footprint that could not be read is None, never 0. The kernel's parent and start are read for the pid:
-    the parent is the row's (a process reparented since `ps` listed it keeps its start), a pid now owned by
-    another user is dropped, and so is a row whose start changed during its reads: its pid was reused."""
+    the parent is the row's (a process reparented since `ps` listed it keeps its start), and a row is dropped
+    when its pid was reused or its user changed by either read, or when nothing about it could be read: it left."""
     relevant = {owners.agent_uid, *(uid for uid, _ in owners.runners)}
 
     def row(pid: int, ppid: int, uid: int, command: str) -> Proc | None:
         if uid not in relevant:
             return Proc(pid, ppid, uid, command, None, 0)
         before = started(pid)
-        if before is not None and before[2] != uid:
-            return None
         read = (cwd(pid) if uid == owners.agent_uid else None, footprint(pid), executable(pid))
         after = started(pid)
-        if (after and after[1]) != (before and before[1]):
+        if any(seen is not None and seen[2] != uid for seen in (before, after)):
+            return None
+        unseen = not (before or after or any(r is not None for r in read))
+        if (after and after[1]) != (before and before[1]) or unseen:
             return None
         live = after or before  # the kernel's parent as of the last read; a reparented process keeps its start
         return Proc(pid, live[0] if live else ppid, uid, command, *read, live[1] if live else None)

@@ -819,6 +819,23 @@ class StartedTest(unittest.TestCase):
         listing = {301: (300, 501, "node")}
         self.assertEqual(table_read(listing, (300, 7_000, 502), (300, 7_000, 502)), {})
 
+    def test_a_pid_whose_user_changed_between_the_reads_is_dropped_though_its_start_held(self):
+        listing = {301: (300, 501, "node")}
+        for name, reads in (
+            ("taken after the first read", [(300, 7_000, 501), (300, 7_000, 502)]),
+            ("taken before the first read", [(300, 7_000, 502), (300, 7_000, 501)]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(table_read(listing, *reads), {})
+
+    def test_a_row_nothing_could_be_read_of_left_and_one_with_any_read_is_kept(self):
+        listing = {301: (300, 501, "node")}
+        nothing = (lambda pid: None,) * 4
+        self.assertEqual(read_table(listing, OWNERS, *nothing), {})
+        # A zero footprint is a read; so is a footprint alone while the start cannot be read.
+        table = read_table(listing, OWNERS, lambda pid: 0, nothing[1], nothing[2], nothing[3])
+        self.assertEqual((table[301].footprint, table[301].started), (0, None))
+
     def test_a_row_whose_parent_changed_keeps_its_start_and_takes_the_kernels_parent(self):
         listing = {301: (300, 501, "node")}
         for name, reads in (
