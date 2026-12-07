@@ -24,11 +24,7 @@ only its argument, and any value may be `None` (a group member that sent no repl
   kept. The four review graders above (the tallies and `direct-settled`) grade as if a dropped finding were absent, and
   their `drops` lists, for the steps whose `.verdict` they read, each one as `<step>:<place>`.
 - `verify-fixed`: a verify fix reply -> unrelated (a test and its evidence), not-done or done.
-- `verify-narrowing`: the fix review (read by the suffix `.findings`, so a second ask of the review is graded the
-  same) and the round -> unusable (a finding that is not minor and names neither a file nor a failing input),
-  findings, rerun-failed-only or rerun-all. A reviewed fix with no blocking finding is rerun-failed-only when the
-  round is clean, every row is pass, fail or skipped with no no_slot, and at least one row fails; the fix need not
-  be whitespace-only and needs no attestation. Any other round is rerun-all.
+- `verify-narrowing`: the fix review (read by the suffix `.findings`, so a second ask of the review is graded the same) and the round -> unusable (a finding that is not minor and names neither a file nor a failing input), findings, rerun-failed-only or rerun-all. A reviewed fix with no blocking finding is rerun-failed-only when the round is clean, every row is pass, fail or skipped with no no_slot, and at least one row fails; the fix need not be whitespace-only and needs no attestation. Any other round is rerun-all.
 - `lane-rule`: the issue step's body, marker and lane paths -> direct or standard, by `lane_rule.choose`, with an unknown marker read as marked.
 - `look-marked`: the issue's marker -> unmarked only when it is exactly `False`, else marked.
 - `look-answer`: answer first when `run.answered` is in `LOOK_ROUTE_STOPS` and `answer-placed.read` is not true, else the re-read answer and its words -> changes or fix (non-blank words), wordless or unanswered.
@@ -46,15 +42,11 @@ only its argument, and any value may be `None` (a group member that sent no repl
   stop again. `names` lists, for `stop`, the restated findings of the proof (`prove.named`), so the stop `test-passes` names
   each test that still passes. Issue 2318: from `task` it also answers an `error` verdict or a standing answer to `task`.
   Issue 2339: an `error` with `prove.named` (the proof's sync conflict) is resolve where it would be stop, named the same.
-- `verify-answered` (issue 2331): `run.answered` and `run.rounds` -> answer when it is a verify stop and no round is visible, else stop. `names` lists, for `stop`, the restated findings of the spent round (`round.named`).
+- `verify-answered` (issues 2331, 2362): a stored `.read` (a suffix) decides alone, so a carried child's replay grades as it first did; else `run.answered` and `run.rounds` -> answer for a verify stop with no round visible, and for a build-route stop (`BUILD_ROUTE_STOPS`) only when `run.stopped` is that stop (`spent-gate` never reads `run.stopped`, so its grading is unchanged, and the build children's `answer-pending` shares the grader), else stop. `names` lists, for `stop`, the restated findings of the spent round (`round.named`).
 - `prove-accepted` (issue 2318): `prove-fix`'s `accepted` -> accepted with `run.answered`, `notes` and `commit` equal to `start_head`, else refused.
-- `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and
-  every slice carries a non-blank test and a non-blank assertion; else unproven.
-- `outline-tested`: an outline's slices (read by the suffix `.slices`) -> untested when a slice lacks a non-blank
-  `decided_in`, a non-blank `extends` or a string `expensive_reason`; else tested.
-- `plan-tested`: a blueprint's tasks (read by the suffix `.tasks`), graded the same way over each task, and untested
-  too when its `task_numbers` (the suffix `.task_numbers`, which pick the task files the review reads) are not the `n`
-  of those tasks in order."""
+- `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and every slice carries a non-blank test and a non-blank assertion; else unproven.
+- `outline-tested`: an outline's slices (read by the suffix `.slices`) -> untested when a slice lacks a non-blank `decided_in`, a non-blank `extends` or a string `expensive_reason`; else tested.
+- `plan-tested`: a blueprint's tasks (read by the suffix `.tasks`), graded the same way over each task, and untested too when its `task_numbers` (the suffix `.task_numbers`, which pick the task files the review reads) are not the `n` of those tasks in order."""
 
 from __future__ import annotations
 
@@ -507,6 +499,7 @@ def _plan_tested(results: Mapping[str, object]) -> str:
 
 
 PROVE_STOPS = ("test-passes", "prove-unresolved")
+BUILD_ROUTE_STOPS = ("task", "test-passes", "prove-unresolved", "direct-review", "direct-fix", "split-slice")
 
 
 def _prove_gate(results: Mapping[str, object]) -> str:
@@ -516,8 +509,11 @@ def _prove_gate(results: Mapping[str, object]) -> str:
 
 
 def _verify_answered(results: Mapping[str, object]) -> str:
-    stops = ("verify", "verify-unrelated", "verify-fix", "verify-fix-review")
-    return "answer" if results.get("run.answered") in stops and not results.get("run.rounds") else "stop"
+    read, answered = _suffixed(results, ".read"), results.get("run.answered")
+    if isinstance(read, bool):
+        return "stop" if read else "answer"
+    verify = answered in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review") and not results.get("run.rounds")
+    return "answer" if verify or (answered in BUILD_ROUTE_STOPS and answered == results.get("run.stopped")) else "stop"
 
 
 def _prove_accepted(results: Mapping[str, object]) -> str:
