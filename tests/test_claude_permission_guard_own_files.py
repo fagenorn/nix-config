@@ -168,6 +168,18 @@ class ReleaseLookGuardTest(unittest.TestCase):
             "a pull request that is not merged": self.release_world(pull=self.pull(merged=False)),
             "an unreadable pull request": self.release_world(FAKE_PULL_MODE="nonzero"),
             "an unreadable merge commit": self.release_world(commits={}),
+            "a head repository that is a fork's": self.release_world(
+                FAKE_PR_JSON=json.dumps({**self.RELEASE_PR, "isCrossRepository": True})),
+            "a head repository that is not known": self.release_world(
+                FAKE_PR_JSON=json.dumps({k: v for k, v in self.RELEASE_PR.items() if k != "isCrossRepository"})),
+            "changes answered on the release head": self.release_world(comments=[
+                self.look_comment(5, pr=self.OLD, head=self.A), self.own_files_line(6),
+                self.look_comment(7, pr=1484, head=self.HEAD_SHA, answer="changes")]),
+            "fix answered on the release head": self.release_world(comments=[
+                self.look_comment(5, pr=self.OLD, head=self.A), self.own_files_line(6),
+                {"id": 7, "body": look_marker.approval_body(
+                    1200, 1484, self.HEAD_SHA, "fix", "m7", words="shrink it"),
+                 "updated_at": "2026-11-16T10:00:00Z", "author_association": "OWNER"}]),
         }
         for name, env in cases.items():
             with self.subTest(case=name):

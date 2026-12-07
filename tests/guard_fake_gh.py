@@ -276,7 +276,7 @@ if (
     and argv[0:2] == ["pr", "view"]
     and argv[3] == "--repo"
     and argv[5] == "--json"
-    and argv[6] == "state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup"
+    and argv[6] == "state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup,isCrossRepository"
 ):
     stage, number, slug, branch = "pr", argv[2], argv[4], "main"
 elif (
@@ -454,7 +454,7 @@ elif stage == "commit":
         raise SystemExit(1)
     default = json.dumps(table[key])
 elif stage in ("contents", "compare"):
-    table =json.loads(os.environ.get("FAKE_LOOK_FILES" if stage == "contents" else "FAKE_COMPARES", "{}"))
+    table = json.loads(os.environ.get("FAKE_LOOK_FILES" if stage == "contents" else "FAKE_COMPARES", "{}"))
     if key not in table:
         print('{"message":"Not Found","status":"404"}')
         print("gh: Not Found (HTTP 404)", file=sys.stderr)

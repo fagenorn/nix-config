@@ -328,7 +328,8 @@ it any more, so a ship-stage spelling is not checked against it), and the guard 
 value per guard placeholder, from which the guard suite fills and runs every form a refusal prints.
 
 The mergeability check (issue 476) reads two more facts from the same PR lookup, whose `--json` field list is
-`state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup`. Each merge arm runs it after its
+`state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup,isCrossRepository`
+(the last is read only by the look gate's release rule, step 6 of the look gate). Each merge arm runs it after its
 own shape judgment (the feature arm's permanent-head refusal, the release arm's integration-into-default check) and
 before its first gate (the feature arm's integration-base exemption and protection lookup, the release arm's rollup
 predicate), so a PR merged onto a declared integration base meets it before the exemption. A `mergeStateStatus` of
@@ -396,7 +397,8 @@ parameter).
    file, the three compares and, when more than one merge came in, each merge's compare with its first parent, and
    refuses when any of them lists a look file.
 6. A release honours the approval its issue's own pull request merged under. When the PR merges the declared
-   integration branch into the default branch, the payload also carries `"integration": <branch>`, and a marked issue
+   integration branch into the default branch from this repository (`isCrossRepository` is `false`; a fork's branch of
+   the same name inherits nothing), the payload also carries `"integration": <branch>`, and a marked issue
    with no approval of this PR passes when one of its other pull requests, named by an approval of the issue, merged
    into that branch under an approval (exact, or kept by a carry line from the merge commit's first parent, the rule of
    step 5) and the release head holds that merge commit (`compare/<merge commit>...<head>` is `ahead` or `identical`).
@@ -6053,7 +6055,8 @@ def validate_merge(text, context, compiled):
             [
                 context.gh_bin, "pr", "view", number, "--repo", repository,
                 "--json",
-                "state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup",
+                "state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup,"
+                "isCrossRepository",
             ],
             capture_output=True,
             text=True,
@@ -6393,7 +6396,12 @@ def look_problem(context, number, pr_facts, head_commit, subject=None):
         return block("look check failed: no --look-bin was given")
     payload = {"pr": int(number), "head": head, "issues": issues}
     integration = declared_integration(context)
-    if integration is not None and head_ref == integration and pr_facts.get("baseRefName") == context.base_branch:
+    if (
+        integration is not None
+        and head_ref == integration
+        and pr_facts.get("baseRefName") == context.base_branch
+        and pr_facts.get("isCrossRepository") is False
+    ):
         payload["integration"] = integration
     child, verdict = look_child(context, payload)
     if child is None:

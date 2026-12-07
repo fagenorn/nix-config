@@ -106,6 +106,35 @@ class ReleaseJudgeTest(unittest.TestCase):
                 verdict, _, _ = self.drive(comments, served)
                 self.assertEqual((verdict.admit, verdict.issue), (False, ISSUE))
 
+    def test_an_answer_on_the_release_head_stands_over_a_merged_approval(self):
+        fix = comment(7, lm.approval_body(ISSUE, RELEASE, R, "fix", "m3", words="shrink it"))
+        changes = comment(7, lm.approval_body(ISSUE, RELEASE, R, "changes", "m3"))
+        for name, answer in (("changes", changes), ("fix", fix)):
+            with self.subTest(answer=name):
+                verdict, runs, reads = self.drive([APPROVAL, OWN_LINE, answer], world())
+                self.assertEqual((verdict.admit, verdict.issue, verdict.need, runs, reads),
+                                 (False, ISSUE, (), 1, {}))
+
+    def test_an_ineligible_merged_pull_request_does_not_block_an_eligible_one(self):
+        other, a2, h2, m2 = 1301, "4" * 40, "1" * 40, "9" * 40
+        fix = comment(8, lm.approval_body(ISSUE, other, a2, "fix", "m4", words="shrink it"))
+        served = {**world(), f"pulls/{other}": pull(head=h2, merge_commit=m2),
+                  f"compare/{m2}...{R}": cmp(status="ahead"), f"commits/{m2}": {"parents": [{"sha": P}]}}
+        verdict, _, reads = self.drive([fix, APPROVAL, OWN_LINE], served)
+        self.assertTrue(verdict.admit)
+        self.assertEqual([p for p in reads if p.startswith("contents/") or p.endswith(m2)
+                          or p.startswith(f"compare/{P}...{a2}") or p.startswith(f"compare/{a2}")], [])
+
+    def test_a_release_mixing_two_approval_routes_keeps_both_pending_outputs(self):
+        second = 1201
+        on_release = comment(9, lm.approval_body(ISSUE, RELEASE, A, "approved", "m5"))
+        merged = comment(10, lm.approval_body(second, OLD, A, "approved", "m6"))
+        line = comment(11, lm.carry_body(second, OLD, A, H, None, rule=lm.OWN_FILES_RULE))
+        facts = [lm.IssueFacts(ISSUE, BODY, (on_release,)), lm.IssueFacts(second, BODY, (merged, line))]
+        verdict = lm.judge(RELEASE, R, facts, None, "dev")
+        self.assertEqual((verdict.admit, [c.issue for c in verdict.candidates], verdict.need),
+                         (False, [ISSUE], (f"pulls/{OLD}",)))
+
     def test_the_release_pull_request_itself_is_never_its_own_merged_pull_request(self):
         verdict, runs, reads = self.drive([APPROVAL, OWN_LINE], world(), pr=OLD)
         self.assertEqual((verdict.admit, verdict.need, reads), (False, (), {}))

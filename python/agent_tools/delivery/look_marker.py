@@ -1223,7 +1223,9 @@ def _released_pull(comments: list[Mapping[str, Any]], issue: int, number: int, i
             return Kept(False)
     else:
         candidate = carry_candidate(comments, issue, number, merged)
-        if candidate is None:
+        # Only an approval kept by an own-files carry line holds: any other candidate (a fix, the look
+        # files rule) is ineligible, and naming its reads would block an eligible pull request's.
+        if candidate is None or candidate.answer != "approved" or candidate.own_line is None:
             return Kept(False)
     contained = compare_path(sha, head)
     wanted = (contained,) if candidate is None else (contained, commit_path(sha))
@@ -1236,7 +1238,7 @@ def _released_pull(comments: list[Mapping[str, Any]], issue: int, number: int, i
     if candidate is None:
         return Kept(True)
     parent = _merge_commit_parent(reads[commit_path(sha)])
-    return Kept(False) if parent is None else kept(candidate, merged, Carry(parent, reads))
+    return Kept(False) if parent is None else own_files_untouched(candidate.head, merged, Carry(parent, reads))
 
 
 def released_under_look(comments: Iterable[Mapping[str, Any]], issue: int, pr: int, integration: str,
@@ -1280,6 +1282,7 @@ def judge(pr: int, head: str | None, issues: Iterable[IssueFacts], carry: Carry 
         if not look.marked:
             continue
         marked.append(facts.number)
+        marker = None
         if head is None:
             found = None
         else:
@@ -1296,7 +1299,8 @@ def judge(pr: int, head: str | None, issues: Iterable[IssueFacts], carry: Carry 
             if decided.kept:
                 continue
             need = decided.need or None
-        if integration is not None and head is not None:
+        # The owner's answer on this very head (changes, fix) stands: no historical approval overrides it.
+        if integration is not None and head is not None and marker is None:
             released = released_under_look(
                 facts.comments, facts.number, pr, integration, head, carry.reads if carry else {})
             if released.kept:
@@ -1308,6 +1312,11 @@ def judge(pr: int, head: str | None, issues: Iterable[IssueFacts], carry: Carry 
         needs.append(need)
     if refusal is None:
         return Verdict(True, marked=tuple(marked))
-    listed = tuple(c for c in candidates if c is not None) if all(c is not None for c in candidates) else ()
-    undecided = tuple(sorted({p for n in needs if n for p in n})) if all(needs) else ()
+    # Each failing issue keeps the route it has and the guard goes on only while every failing issue has one:
+    # the candidates are listed when each issue has a candidate or a read to make, the reads when each issue
+    # has one or a candidate not yet run (a release may mix the two routes in one run).
+    listed = tuple(c for c in candidates if c is not None) \
+        if all(c is not None or n for c, n in zip(candidates, needs)) else ()
+    undecided = tuple(sorted({p for n in needs if n for p in n})) \
+        if all(n or (c is not None and carry is None) for c, n in zip(candidates, needs)) else ()
     return Verdict(False, refusal[0], refusal[1], candidates=listed, need=undecided)
