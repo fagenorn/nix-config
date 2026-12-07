@@ -17,11 +17,12 @@ from unittest import mock
 
 from agent_tools.console import approve
 from agent_tools.console import console as console_module
-from agent_tools.delivery import proof_watch
+from agent_tools.delivery import decision_card, proof_watch
 from agent_tools.project_contract import agent_platform, lock_bump
+from agent_tools.project_contract.lock_bump_forge import Checks, OpenBump
 from agent_tools.project_contract.lock_bump_tree import BumpRefused, GitBuilder
 from agent_tools.system import forge_api
-from tests.test_console_lock_bump import ENTRIES, REV_B, FakeBuilder, FakeForge, FakeTracker
+from tests.test_console_lock_bump import ENTRIES, HEAD, REV_B, FakeBuilder, FakeForge, FakeTracker
 from tests.accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
 TIER = "integration"  # a case builds a sandbox git repository and runs git
@@ -255,6 +256,7 @@ class RefusalCardTest(unittest.TestCase):
         self.tracker = FakeTracker()
         self.out = io.StringIO()
         self.cards_path = self.tmp / "lock-bump-cards.json"
+        self.live = None
 
     def publish(self, name, text):
         (self.seed / name).write_text(text)
@@ -263,57 +265,115 @@ class RefusalCardTest(unittest.TestCase):
         run_git("push", "-q", "origin", "main", cwd=self.seed)
 
     def bumper(self, builder=None):
-        return lock_bump.Bumper(
-            "octo/fixture", "main", "octo/platform", forge=self.forge, tracker=self.tracker,
-            builder=builder or GitBuilder("octo/platform", origin_check=lambda root, slug: None, timeout=30),
-            registry=lambda: [{"project_id": "octo/fixture", "root": str(self.root)}], latest=lambda: REV_B,
-            state_path=self.tmp / "lock-bumps.json", cards_path=self.cards_path, out=self.out)
+        """The one long-lived bumper of the test (it remembers the last pass's refusals), over this pass's builder."""
+        self.builder = builder or GitBuilder("octo/platform", origin_check=lambda root, slug: None, timeout=30)
+        if self.live is None:
+            test = self
+
+            class Current:
+                def __getattr__(self, name):
+                    return getattr(test.builder, name)
+
+            self.live = lock_bump.Bumper(
+                "octo/fixture", "main", "octo/platform", forge=self.forge, tracker=self.tracker, builder=Current(),
+                registry=lambda: [{"project_id": "octo/fixture", "root": str(self.root)}], latest=lambda: REV_B,
+                state_path=self.tmp / "lock-bumps.json", cards_path=self.cards_path, out=self.out)
+        return self.live
 
     def lines(self, prefix):
         return [line for line in self.out.getvalue().splitlines() if line.startswith(prefix)]
 
-    def test_a_tree_without_a_lock_raises_one_card_over_two_passes(self):
-        self.bumper()(threading.Event())
+    def passes(self, count, builder=None):
+        for _ in range(count):
+            self.bumper(builder)(threading.Event())
+
+    def refusing(self, *messages):
+        builder = FakeBuilder()
+        builder.pin = mock.Mock(side_effect=[BumpRefused(message) for message in messages])
+        return builder
+
+    def test_a_tree_without_a_lock_raises_one_card_once_it_refuses_twice_in_a_row(self):
+        self.passes(1)
+        self.assertEqual(self.tracker.cards, [])
         self.publish("second.txt", "two\n")
-        self.bumper()(threading.Event())
+        self.passes(2)
         self.assertEqual(len(self.tracker.cards), 1)
         card = self.tracker.cards[0]
         self.assertEqual(card.title, "The lock bump of octo/fixture is refused: the lock read failed")
         self.assertIn("devenv.lock", card.question)
         self.assertIn("octo/fixture", card.question)
-        self.assertEqual(len(self.lines("console: lock_bump_failed octo/fixture BumpRefused: the lock read failed")), 2)
+        self.assertEqual(len(self.lines("console: lock_bump_failed octo/fixture BumpRefused: the lock read failed")), 3)
         self.assertEqual(self.lines("console: lock_bump_card "), [f"console: lock_bump_card octo/fixture {card.key}"])
 
+    def test_one_transient_refusal_raises_no_card_and_a_later_one_raises_none_either(self):
+        blip = "the base fetch failed: fatal: unable to access 'https://x': Could not resolve host"
+        for pin in (self.refusing(blip), FakeBuilder(pin_answer=REV_B), self.refusing(blip)):
+            self.bumper(pin)(threading.Event())
+        self.assertEqual(self.tracker.cards, [])
+        self.assertEqual(lock_bump.read_cards(self.cards_path), {})
+
     def test_a_new_cause_raises_its_own_card(self):
-        self.bumper()(threading.Event())
-
-        def refuse(root, slug):
-            raise BumpRefused(f"the remote origin of {root} is not {slug}")
-
-        self.bumper(GitBuilder("octo/platform", origin_check=refuse, timeout=30))(threading.Event())
+        self.passes(2)
+        origin = self.refusing("the remote origin of /r is not octo/fixture", "the remote origin of /r is not "
+                               "octo/fixture")
+        self.passes(2, origin)
         self.assertEqual(len(self.tracker.cards), 2)
         first, second = self.tracker.cards
         self.assertNotEqual(first.key, second.key)
-        self.assertTrue(second.title.startswith("The lock bump of octo/fixture is refused: the remote origin of "))
-        self.assertTrue(second.title.endswith(" is not octo/fixture"))
+        self.assertEqual(second.title, "The lock bump of octo/fixture is refused: the remote origin of /r is not "
+                                       "octo/fixture")
 
     def test_a_card_that_was_not_raised_is_raised_on_the_next_pass(self):
         self.tracker.card_answer = False
-        self.bumper()(threading.Event())
+        self.passes(2)
         self.assertEqual(self.lines("console: lock_bump_card "), [])
         self.tracker.card_answer = True
-        self.bumper()(threading.Event())
+        self.passes(1)
         self.assertEqual(len(self.tracker.cards), 2)
         self.assertEqual(len(self.lines("console: lock_bump_card ")), 1)
         self.assertEqual(lock_bump.read_cards(self.cards_path), {"octo/fixture": [self.tracker.cards[0].key]})
 
     def test_a_pass_that_is_not_refused_clears_the_cause(self):
-        self.bumper()(threading.Event())
+        self.passes(2)
         self.bumper(FakeBuilder(pin_answer=REV_B))(threading.Event())
         self.assertEqual(lock_bump.read_cards(self.cards_path), {})
-        self.bumper()(threading.Event())
+        self.passes(2)
         self.assertEqual(len(self.tracker.cards), 2)
         self.assertEqual(self.tracker.cards[0].key, self.tracker.cards[1].key)
+
+    def test_a_second_repair_behind_the_first_raises_its_own_card(self):
+        unreadable, incompatible = (f"the lock cannot be bumped: adopt.conformance.{name}"
+                                    for name in ("lock_unreadable", "lock_entry_incompatible"))
+        self.assertNotEqual(lock_bump.refusal_card("a/b", unreadable).key,
+                            lock_bump.refusal_card("a/b", incompatible).key)
+        self.passes(2, self.refusing(unreadable, unreadable))
+        self.passes(2, self.refusing(incompatible, incompatible))
+        self.assertEqual(len(self.tracker.cards), 2)
+        self.assertTrue(self.tracker.cards[1].title.endswith("adopt.conformance.lock_entry_incompatible"))
+
+    def test_a_green_bump_that_fails_verification_raises_a_card_and_keeps_its_step(self):
+        self.forge.open = [OpenBump(7, REV_B)]
+        self.forge.states[7] = Checks("green", HEAD, ())
+        builder = FakeBuilder()
+        builder.refusal = f"the bump branch does not lock {REV_B[:12]}"
+        steps = []
+        for _ in range(3):
+            steps = self.bumper(builder)(threading.Event())
+        self.assertEqual([step.action for step in steps], ["unverified"])
+        self.assertEqual(self.forge.named("merge"), [])
+        self.assertEqual(len(self.tracker.cards), 1)
+        self.assertEqual(self.tracker.cards[0].cause, "the bump branch does not lock <commit>")
+        self.assertEqual(lock_bump.read_cards(self.cards_path), {"octo/fixture": [self.tracker.cards[0].key]})
+        self.assertEqual(len(self.lines("console: lock_bump octo/fixture unverified ")), 3)
+
+    def test_the_question_is_the_same_whatever_the_base_commit(self):
+        def message(commit):
+            return f"the lock read failed: fatal: path 'devenv.lock' does not exist in '{commit}'"
+
+        first = lock_bump.refusal_card("a/b", message("a" * 40))
+        second = lock_bump.refusal_card("a/b", message("b" * 40))
+        self.assertEqual(first.question, second.question)
+        self.assertNotIn("a" * 40, first.question)
 
     def test_a_forge_error_raises_no_card(self):
         builder = FakeBuilder()
@@ -344,17 +404,37 @@ class RefusalCardTest(unittest.TestCase):
     def test_the_platform_tracker_raises_the_card_on_a_marked_issue(self):
         card = lock_bump.refusal_card("octo/fixture", "the lock read failed: fatal: x")
         marked, post = mock.Mock(return_value=41), mock.Mock(return_value=True)
-        tracker = lock_bump.PlatformTracker("octo/platform", marked=marked, post=post)
+        state = mock.Mock(return_value=decision_card.ABSENT)
+        tracker = lock_bump.PlatformTracker("octo/platform", marked=marked, post=post, state=state)
         cancel = threading.Event()
         self.assertTrue(tracker.raise_card(card, cancel))
         marked.assert_called_once_with("octo/platform", marker=card.marker, title=card.title, body=card.body)
+        state.assert_called_once_with("octo/platform", 41, question=card.question, options=card.options)
         post.assert_called_once_with("octo/platform", 41, holder="console/lock-bump", question=card.question,
                                      options=card.options, prog="lock-bump", cancel=cancel)
         marked = mock.Mock(side_effect=forge_api.ForgeError("gh_failed", "x"))
         post = mock.Mock(return_value=True)
-        tracker = lock_bump.PlatformTracker("octo/platform", marked=marked, post=post)
+        tracker = lock_bump.PlatformTracker("octo/platform", marked=marked, post=post, state=state)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertFalse(tracker.raise_card(card, cancel))
+        post.assert_not_called()
+
+    def test_a_prompt_the_forge_already_holds_is_never_posted_again(self):
+        card = lock_bump.refusal_card("octo/fixture", "the lock read failed: fatal: x")
+        for held, labelled in ((decision_card.OPEN, False), (decision_card.ANSWERED, False),
+                               (decision_card.UNLABELLED, True)):
+            post, label = mock.Mock(return_value=True), mock.Mock()
+            tracker = lock_bump.PlatformTracker(
+                "octo/platform", marked=mock.Mock(return_value=41), post=post,
+                state=mock.Mock(return_value=held), label=label)
+            self.assertTrue(tracker.raise_card(card, threading.Event()), held)
+            post.assert_not_called()
+            self.assertEqual(label.call_count, int(labelled), held)
+        post = mock.Mock(return_value=True)
+        tracker = lock_bump.PlatformTracker("octo/platform", marked=mock.Mock(return_value=41), post=post,
+                                            state=mock.Mock(return_value=decision_card.CLOSED))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(tracker.raise_card(card, threading.Event()))
         post.assert_not_called()
 
 
