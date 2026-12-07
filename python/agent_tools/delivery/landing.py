@@ -11,7 +11,10 @@ worktree are `issue-branch`'s. The verdict is `ready` exactly when the worktree 
 (`git status --porcelain --untracked-files=no` prints nothing: an untracked file is no edit of the
 task, and the verified tree leaves it out) and its current tree equals the tree in its
 `verified-tree.json` record, so `ready` is never said for a tree that was not verified or for
-a dirty worktree; else `unverified`. With `--holder`, a clean worktree whose tree is not the recorded verified tree
+a dirty worktree; else `unverified`. With `--holder`, first, a `HEAD` that holds a merge `land_tally.held_refusal`
+names is `unreviewed` (the same fields, `merge_commit`, a `detail` naming it and a `named` entry), whatever the tree, so no
+land attempt goes on from a head a merge review refused (issue 2389); a holder naming no run holds none, and a refused merge
+the object store no longer has is held by nothing. With `--holder`, a clean worktree whose tree is not the recorded verified tree
 (a verified record exists) is `synced` instead when `land_tally.unreviewed(holder)` is false and `HEAD` is the head of the
 delivery's latest `merge-of` result graded `clean`, or of its latest `expect` result that followed a passing `merge-review`,
 `merge-rereview` or `ci-review` (`land_tally.synced_head`): a head the landing's own sync made, with no commit of its own, or
@@ -174,10 +177,12 @@ what an earlier one took): `released` (freed, free already, at another sha, or t
 `unreleased` (any failure, `detail`); it never answers `error`. `release --repo-root <path> --issue <n> --repo
 <owner/name> --holder <h> --items <json>` frees it the same way after a call of the attempt and answers
 `items[0].end` when it is one of `RELEASE_ENDS` (which includes `awaiting-look`, a head that needs a new look; else
-`land`), or `unreleased`; it never answers `error` either.
+`land`), or `unreleased`; it never answers `error` either. An answer `sync-review` also carries `merge_commit` and `named` when
+the worktree's `HEAD` still holds a refused merge, so the parent's stop names it (issue 2389).
 
-`head --worktree-path <w>` prints `clean` or `dirty` (`git status --porcelain --untracked-files=no` prints anything, so an untracked file the fix left is not dirty) with `head`, the
-worktree's `HEAD`. `probe --worktree-path <w> --integration-branch <i>` fetches `origin`, then runs `git merge-tree
+`head --worktree-path <w> [--holder <h>]` prints `clean` or `dirty` (`git status --porcelain --untracked-files=no` prints anything, so an untracked file the fix left is not dirty) with `head`, the
+worktree's `HEAD`; with `--holder`, a `HEAD` that holds a merge `land_tally.held_refusal` names is `unreviewed` instead, with that `head`,
+`merge_commit` and `named`: the `head` it answers is the one the attempt pushes and merges, so the refusal is checked against that sha (issue 2389). `probe --worktree-path <w> --integration-branch <i>` fetches `origin`, then runs `git merge-tree
 --write-tree --name-only --no-messages HEAD origin/<i>` and prints `clean` (exit 0, `origin/<i>` an ancestor of
 `HEAD`), `behind` (exit 0, not an ancestor) or `conflicted` (exit 1 whose first line is a 40 hex tree id; `files`
 the remaining non-empty lines); any other exit or output is `error` `probe_failed`, for exit 1 alone proves no
@@ -514,15 +519,19 @@ def prepare(args: argparse.Namespace) -> dict:
             tree = verified_tree.current_tree(Path(path))
     except verified_tree.VerifiedTreeError as error:
         raise Failure("verified_tree_failed", str(error)) from None
+    merge = _refused_merge(args.holder, path)
     ready = clean and recorded is not None and recorded["tree"] == tree
     synced = (not ready and clean and recorded is not None and args.holder is not None
               and not _tally(land_tally.unreviewed, args.holder)
               and _tally(land_tally.synced_head, args.holder) == head)
-    detail = ("the worktree is clean and its tree is the verified one" if ready
+    detail = (f"HEAD holds merge {merge}, which no landing review passed" if merge
+              else "the worktree is clean and its tree is the verified one" if ready
               else "the worktree's head is the one the landing's own sync made, with no commit of its own" if synced
               else "the worktree is dirty" if not clean
               else "the worktree's tree is not the recorded verified tree")
-    return {"verdict": "ready" if ready else "synced" if synced else "unverified", "branch": place["branch"],
+    return {"verdict": "unreviewed" if merge else "ready" if ready else "synced" if synced else "unverified",
+            **({"merge_commit": merge, "named": land_tally.refusal_named(merge)} if merge else {}),
+            "branch": place["branch"],
             "worktree_path": path, "integration_branch": place["integration_branch"],
             "head": head, "title": safe_title(issue["title"]), "closes": closes,
             "body": with_head(" ".join(filter(None, (
@@ -735,6 +744,19 @@ def _tally(read, *args):
         raise Failure(error.code, error.detail) from None
 
 
+def _refused_merge(holder: str | None, path: str, ref: str = "HEAD") -> str | None:
+    """The first merge `land_tally.held_refusal` names that `ref` holds in the worktree; None without a holder, for a
+    holder naming no run and when `ref` holds none. A merge the object store no longer has is held by nothing."""
+    if holder is None:
+        return None
+    try:
+        return land_tally.held_refusal(holder, lambda *git: _git_exit(path, *git), ref)
+    except land_tally.TallyError as error:
+        if error.code == "no_run":
+            return None
+        raise Failure(error.code, error.detail) from None
+
+
 def _git_exit(root: str, *args: str) -> tuple[int, str]:
     """`git -C root args` as (exit status, stdout); a failure to run it is a `Failure`."""
     env = {k: v for k, v in os.environ.items() if k not in REPOSITORY_ENV}
@@ -872,7 +894,8 @@ def release(args: argparse.Namespace) -> dict:
     try:
         items = json.loads(args.items)
         first = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
-        branch = placement(args.repo_root, args.issue)["integration_branch"]
+        place = placement(args.repo_root, args.issue)
+        branch = place["integration_branch"]
     except Failure as failure:
         return {"verdict": "unreleased", "detail": f"{failure.code}: {failure.detail}"}
     except ValueError as error:
@@ -882,7 +905,15 @@ def release(args: argparse.Namespace) -> dict:
     if freed["verdict"] != "released":
         return freed
     end = first.get("end")
-    return {"verdict": end if end in RELEASE_ENDS else "land"}
+    verdict = end if end in RELEASE_ENDS else "land"
+    if verdict == "sync-review":  # the parent's stop names the refused merge the attempt's `prepare` named (issue 2389)
+        try:
+            merge = _refused_merge(args.holder, place["worktree_path"])
+        except Failure:
+            merge = None
+        if merge:
+            return {"verdict": verdict, "merge_commit": merge, "named": land_tally.refusal_named(merge)}
+    return {"verdict": verdict}
 
 
 def _entry_name(entry: object) -> str | None:
@@ -1173,6 +1204,9 @@ def _required_reading(args: argparse.Namespace) -> dict:
 def head(args: argparse.Namespace) -> dict:
     sha =_git(args.worktree_path, "rev-parse", "HEAD").strip()
     dirty = bool(_git(args.worktree_path, "status", "--porcelain", "--untracked-files=no").strip())
+    merge = _refused_merge(args.holder, args.worktree_path, sha)  # the sha this answer hands on, not a later HEAD
+    if merge:
+        return {"verdict": "unreviewed", "head": sha, "merge_commit": merge, "named": land_tally.refusal_named(merge)}
     return {"verdict": "dirty" if dirty else "clean", "head": sha}
 
 
@@ -1496,6 +1530,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--items", required=True)
     sub = commands.add_parser("head")
     sub.add_argument("--worktree-path", required=True)
+    sub.add_argument("--holder")
     for name in ("probe", "merge-of"):
         sub = commands.add_parser(name)
         sub.add_argument("--worktree-path", required=True)

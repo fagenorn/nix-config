@@ -495,13 +495,13 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
     @staticmethod
     def before_continue_sync_edit(directory: Path) -> None:
         """The shipped `deliver` as it was before a verification stop re-entered `continue-sync`: no such step, no
-        `out-of-date` stop, and the four verification stops re-enter `verification`. The set still checks."""
+        `out-of-date` stop, and the four verification stops and the two refused-merge stops re-enter `verification`. The set still checks."""
         path = directory / "deliver.json"
         document = json.loads(path.read_text(encoding="utf-8"))
         document["steps"] = [item for item in document["steps"] if item["id"] != "continue-sync"]
         del document["stops"]["out-of-date"]
-        for stop in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review"):
-            document["stops"][stop]["reenter"] = "verification"
+        for stop in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review", "sync-review", "sync-fix"):
+            document["stops"][stop]["reenter"] = "verification"  # the last two re-enter the sync since issue 2389
         path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
     def stopped_at_verify(self, procedures: Path) -> Path:

@@ -116,7 +116,13 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    is `usage` (exit 2). The reads are the guard's: `judge` never reads the network or the
    environment. A refusal (exit 1) adds, after `covers` and each only when non-empty, `candidates`
    (`[{"issue", "head", "answer"}, ...]`, the carry candidates of the failing issues) and then
-   `need` (the paths a further carry run must read). An admit is unchanged.
+   `need` (the paths a further carry run must read). An admit is unchanged. A read path may also be
+   `pulls/<n>` or `commits/<sha>` (`look_marker.read_path_ok`).
+8a. `judge` takes an optional key `integration`, a non-empty string (any other value is `usage`): the
+   branch the pull request being judged promotes into the default branch. An issue with no approval of
+   that pull request then also passes by `look_marker.released_under_look`: one of its other pull requests
+   merged into `integration` under an approval and the judged head holds the merge commit. The refusal
+   names the `need` of that rule, with or without a `carry`, starting with `pulls/<n>`; the reads are the guard's.
 9. `carry` records the carry line that lets the owner's approval of `--from` stand
    at `--head` when only merges of the integration branch came in. `--from` and `--head` are 40
    lowercase hex and different. Each `--before`, `--after` and `--picture` (a picture with no role)
@@ -614,7 +620,7 @@ def _carry(value: Any) -> lm.Carry:
     return lm.Carry(base, served)
 
 
-def read_payload(text: str) -> tuple[int, str | None, list[lm.IssueFacts], lm.Carry | None]:
+def read_payload(text: str) -> tuple[int, str | None, list[lm.IssueFacts], lm.Carry | None, str | None]:
     try:
         data = json.loads(text)
     except ValueError:
@@ -622,6 +628,9 @@ def read_payload(text: str) -> tuple[int, str | None, list[lm.IssueFacts], lm.Ca
     if not isinstance(data, dict) or not {"pr", "head", "issues"} <= set(data):
         raise UsageError("stdin needs the keys pr, head and issues")
     carry = _carry(data["carry"]) if "carry" in data else None
+    integration = data.get("integration")
+    if "integration" in data and not (isinstance(integration, str) and integration):
+        raise UsageError("integration is not a non-empty string")
     pr, head, issues = data["pr"], data["head"], data["issues"]
     if not _int(pr):
         raise UsageError("pr is not a positive integer")
@@ -638,18 +647,18 @@ def read_payload(text: str) -> tuple[int, str | None, list[lm.IssueFacts], lm.Ca
                 or not all(isinstance(c, dict) for c in item["comments"])):
             raise UsageError("an issue needs a positive number, a string or null body and an array of comments")
         facts.append(lm.IssueFacts(item["number"], item["body"], tuple(item["comments"])))
-    return pr, head, facts, carry
+    return pr, head, facts, carry, integration
 
 
 def judge(stdin: str) -> int:
     base = {"command": COMMAND, "action": "judge"}
     try:
-        pr, head, facts, carry = read_payload(stdin)
+        pr, head, facts, carry, integration = read_payload(stdin)
     except UsageError as error:
         emit({**base, "verdict": "error", "error": "usage", "detail": str(error)})
         return USAGE
     try:
-        verdict = lm.judge(pr, head, facts, carry)
+        verdict = lm.judge(pr, head, facts, carry, integration)
     except forge_api.ForgeError as error:
         emit({**base, "verdict": "error", "error": error.code, "detail": error.detail})
         return USAGE
