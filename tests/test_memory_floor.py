@@ -295,6 +295,20 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual({w.key: set(w.pids) for w in found}, {f"agent:{W1}": set(pids)})
         self.assertEqual(selected(ring(rooted=False)), [])
 
+    def test_a_runner_name_on_the_agent_uid_does_not_cut_a_child_off_its_rooted_parent(self):
+        aliased = dataclasses.replace(OWNERS, runners=((501, "_alias-of-anis"),))
+        table = table_of(proc(10, 1, 501, W1, 0), proc(11, 10, 501, SCRATCH, 0))
+        found = workloads(table, aliased, protected_pids(table, None, set()))
+        self.assertEqual(
+            [(w.key, w.owner, set(w.pids)) for w in found], [(f"agent:{W1}", "anis", {10, 11})]
+        )
+
+    def test_a_protected_service_between_a_verify_slot_holder_and_its_child_cuts_the_child_off(self):
+        holder = proc(10, 1, 501, SCRATCH, 0, "python3 -m agent_tools.delivery.verify_slot run")
+        table = table_of(holder, proc(11, 10, 501, SCRATCH, 0), proc(12, 11, 501, SCRATCH, 0))
+        found = workloads(table, OWNERS, protected_pids(table, None, {11}), holders={10})
+        self.assertEqual({w.key: set(w.pids) for w in found}, {"agent:holder:10": {10}})
+
     def test_every_omlx_descendant_is_protected_through_a_service_child(self):
         self.assertEqual(protected_pids(session_tree(30), 198, {200}), {0, 1, 198, 199, 200, 300, 301})
 

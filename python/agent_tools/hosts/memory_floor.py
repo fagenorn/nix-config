@@ -438,7 +438,8 @@ def selection(
             on_path.add(pid)
             pid = proc.ppid
         for below in reversed(path):
-            owner = owner_names[table[below].uid]
+            uid = table[below].uid
+            owner = owners.agent_user if uid == owners.agent_uid else runner_names[uid]
             if found is not None and found[1] != owner:
                 found = None
             assigned[below] = found
