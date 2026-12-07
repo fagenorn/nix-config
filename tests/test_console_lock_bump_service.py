@@ -7,12 +7,14 @@ import io
 import shutil
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import approve
 from agent_tools.console import console as console_module
+from agent_tools.delivery import proof_watch
 from agent_tools.project_contract import agent_platform, lock_bump
 from tests.test_console_lock_bump import ENTRIES, REV_B, FakeBuilder, FakeForge, FakeTracker
 from tests.accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
@@ -25,6 +27,10 @@ FLAGS = ["--lock-bump-project", "fagenorn/engine-fixture", "--lock-bump-branch",
 
 def bump_threads():
     return [thread for thread in threading.enumerate() if thread.name == lock_bump.LOCK_BUMP_THREAD]
+
+
+def watch_threads():
+    return [thread for thread in threading.enumerate() if thread.name == proof_watch.WATCH_THREAD]
 
 
 class StubService:
@@ -60,22 +66,48 @@ class RecordingBumper:
         return []
 
 
+class RecordingWatcher:
+    constructed = []
+    called = threading.Event()
+    cancels = []
+
+    def __init__(self, *args, **kwargs):
+        RecordingWatcher.constructed.append((args, kwargs))
+
+    def __call__(self, cancel):
+        RecordingWatcher.cancels.append(cancel)
+        RecordingWatcher.called.set()
+        cancel.wait(5)
+        time.sleep(0.3)  # a pass that ends after the stop: only a join sees the thread gone
+        return []
+
+
 class ConsoleMainTest(unittest.TestCase):
     def setUp(self):
         for holder in (StubService.built, StubService.closed, StubService.handlers,
-                       RecordingBumper.constructed, RecordingBumper.cancels):
+                       RecordingBumper.constructed, RecordingBumper.cancels,
+                       RecordingWatcher.constructed, RecordingWatcher.cancels):
             holder.clear()
         RecordingBumper.called.clear()
+        RecordingWatcher.called.clear()
         self.starts = []
+        self.watch_starts = []
 
         def start(bumper, stop, seconds=lock_bump.LOCK_BUMP_SECONDS):
             self.starts.append(bumper)
             return real_start(bumper, stop, seconds)
 
+        def watch_start(watcher, stop, seconds=proof_watch.WATCH_SECONDS):
+            self.watch_starts.append(watcher)
+            return real_watch_start(watcher, stop, seconds)
+
         real_start = lock_bump.start
+        real_watch_start = proof_watch.start
         for patch in (mock.patch.object(console_module.service, "ConsoleService", StubService),
                       mock.patch.object(console_module.lock_bump, "Bumper", RecordingBumper),
                       mock.patch.object(console_module.lock_bump, "start", start),
+                      mock.patch.object(console_module.proof_watch, "Watcher", RecordingWatcher),
+                      mock.patch.object(console_module.proof_watch, "start", watch_start),
                       mock.patch.object(console_module.signal, "signal",
                                         side_effect=lambda number, handler: StubService.handlers.append(
                                             lambda: handler(number, None)))):
@@ -95,9 +127,18 @@ class ConsoleMainTest(unittest.TestCase):
         self.assertEqual(bump_threads(), [])
         self.assertEqual(len(StubService.closed), 1)
 
+    def test_the_lock_bump_flags_also_run_the_proof_watch_until_stopped(self):
+        self.assertEqual(self.main(["--port", "0", *FLAGS]), 0)
+        self.assertEqual(RecordingWatcher.constructed,
+                         [(("fagenorn/engine-fixture", "fagenorn/nix-config"), {})])
+        self.assertTrue(RecordingWatcher.called.wait(5))
+        self.assertTrue(RecordingWatcher.cancels[0].is_set())
+        self.assertEqual(watch_threads(), [])
+
     def test_without_the_flags_no_bumper_is_built(self):
         self.assertEqual(self.main(["--port", "0"]), 0)
         self.assertEqual((RecordingBumper.constructed, self.starts), ([], []))
+        self.assertEqual((RecordingWatcher.constructed, self.watch_starts), ([], []))
 
     def test_a_partial_flag_set_is_a_usage_error(self):
         with self.assertRaises(SystemExit) as raised:

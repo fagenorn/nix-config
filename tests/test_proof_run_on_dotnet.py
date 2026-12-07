@@ -157,19 +157,21 @@ class ProveTest(unittest.TestCase):
                          ("ended", started["attempt"], 0, "done", run.runs()[0].name, 41))
         self.assertEqual(fake.calls[-1], ("create", (proof_run.TITLE, proof_run.BODY)))
 
-    def test_an_unmoved_main_starts_no_run(self):
+    def test_an_unmoved_main_starts_no_run_and_records_one_unmoved_line(self):
         run = stubbed(self)
         fake = FakeFixture(created=run.issue)
         seed_proven(run, SHA_A)
-        before = {name: read(path) for name, path in records_of(run).items() if name != "lock"}
+        before = read(records_of(run)["proven"])
 
         outcome = proves(run, fake, SHA_A, "daily")
 
         self.assertEqual(outcome.action, "unmoved")
         self.assertEqual(fake.calls, [])
         self.assertEqual((run.runs(), run.launches()), ([], []))
-        self.assertEqual({name: read(path) for name, path in records_of(run).items()
-                          if name != "lock"}, before)
+        self.assertEqual(read(records_of(run)["proven"]), before)
+        (unmoved,) = lines(records_of(run)["attempts"])
+        self.assertEqual((unmoved["event"], unmoved["mode"], unmoved["project"], unmoved["revision"]),
+                         ("unmoved", "daily", run.fixture.slug, SHA_A))
 
     def test_a_run_ending_in_a_stop_records_nothing(self):
         run = stubbed(self, body=OVER_THE_RULE)

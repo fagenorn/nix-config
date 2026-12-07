@@ -7,6 +7,8 @@ Run: just agent-workflow-tests
 import plistlib
 import unittest
 
+from agent_tools.delivery import proof_watch
+
 from . import host_readings
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
@@ -31,7 +33,8 @@ class ElevenM5ProofRun(unittest.TestCase):
                          ["/bin/sh", "-c", "/bin/wait4path /nix/store && exec " + self.got["command"]])
         self.assertRegex(self.got["command"], r"^/nix/store/[0-9a-z]{32}-\S+/bin/proof-run " + TAIL + "$")
         self.assertEqual(plist["Label"], "org.nixos.proof-run")
-        self.assertEqual(plist["StartCalendarInterval"], [{"Hour": 6, "Minute": 0}])
+        self.assertEqual(plist["StartCalendarInterval"],
+                         [{"Hour": proof_watch.SCHEDULED.hour, "Minute": proof_watch.SCHEDULED.minute}])
         self.assertEqual(plist["UserName"], self.owner)
         self.assertEqual(plist["EnvironmentVariables"]["HOME"], f"/Users/{self.owner}")
         self.assertIn("/run/current-system/sw/bin", plist["EnvironmentVariables"]["PATH"].split(":"))
