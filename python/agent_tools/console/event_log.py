@@ -31,6 +31,9 @@ Two kinds record a manager's questions and the owner's answers (#891): `QUESTION
 (`questions.asked`) and `QUESTION_ANSWERED` (`question.answered`), both in `KEPT_KINDS`.
 `QUESTION_WITHDRAWN` (`question.withdrawn`, #1099, kept) records a manager taking back an
 open question.
+`INBOX_ACTIVATED` (`inbox.activated`, #2403, ADR-console-115, kept) records the console closing a tracker
+act card because this host runs the merge it asks to switch on; payload `{"key", "comment_id", "merge",
+"revision"}`.
 
 One kind records what the console did about a look card's approval (#1260): `LOOK_RECORDED`
 (`look.recorded`, kept, payload `sprint_id`, `round`, `index` and `outcome`, `moved`, `posted` or
@@ -301,6 +304,7 @@ REGISTRATION_CANCELLED = "registration.cancelled"
 INBOX_SEEN = "inbox.seen"
 INBOX_CHANGED = "inbox.changed"
 INBOX_GONE = "inbox.gone"
+INBOX_ACTIVATED = "inbox.activated"
 PROJECT_REGISTERED = "project.registered"
 PROJECT_UNREGISTERED = "project.unregistered"
 SESSION_HOOK = "session.hook"
@@ -334,6 +338,7 @@ KEPT_KINDS = frozenset({GOAL_STATED, GOAL_WITHDRAWN,
                         SPRINT_REPORTED,
                         SPRINT_MESSAGED, SPRINT_READ, SPRINT_ANSWERED,
                         QUESTIONS_ASKED, QUESTION_ANSWERED, QUESTION_WITHDRAWN, LOOK_RECORDED,
+                        INBOX_ACTIVATED,
                         NOTICE_POSTED, NOTICE_WITHDRAWN,
                         SPRINT_CLOSED, SPRINT_STOP_REQUESTED, MANAGER_STOPPED,
                         PROJECT_QUESTION_DELETED,

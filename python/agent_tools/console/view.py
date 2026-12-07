@@ -32,7 +32,12 @@ when the item turns answered and a later change of any other member keeps it; an
 `answered_by` (the login of the colleague who answered it, absent for the owner's answer) is kept by `inbox_changes`
 while a later read gives the same prompt (its `comment_id`) answered again, and ends when the item is gone; `inbox.gone`
 (payload `{"key"}`) removes the item; `project.unregistered` removes every item of that
-project; an inbox event whose payload has no string `key` is ignored. A record also carries `ready_since`
+project; an inbox event whose payload has no string `key` is ignored. `inbox.activated` (#2403, ADR-console-115;
+payload `{"key", "comment_id", "merge", "revision"}`) marks the record `activated_at` (the event's time) only while the
+record's item has that `comment_id`; the mark is kept by an `inbox.changed` that keeps the `comment_id` and ends
+with a new one, with `inbox.gone` and with `project.unregistered`. A marked record is out of `inbox.open`,
+`inbox_items`, the headline, the sprint's `waiting` and its ball, as if it were not listed (`derive_view` leaves it
+out of every reader). A record also carries `ready_since`
 (#2276), the time of the first `inbox.seen` or `inbox.changed` whose item was open, had no open blocker and no
 `wait` member, kept once set (null before): the clock of a check's handoff to the owner (`held_checks`), which
 the event log's retention keeps by keeping the rows of an open person check. `inbox.health`
@@ -970,7 +975,7 @@ from agent_tools.console.deliveries import (
     stage_text, stage_words,
 )
 from agent_tools.console.event_log import (
-    Event, INBOX_CHANGED, INBOX_GONE, INBOX_SEEN, PROJECT_QUESTION_ANSWERED,
+    Event, INBOX_ACTIVATED, INBOX_CHANGED, INBOX_GONE, INBOX_SEEN, PROJECT_QUESTION_ANSWERED,
     PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED, PROJECT_QUESTION_KEYED,
     PROJECT_UNREGISTERED as UNREGISTERED)
 from agent_tools.console.manager import Wait, is_manager_session, plain_reason, quota_wait, session_name
@@ -1273,6 +1278,7 @@ class InboxRecord:
     updated_at: str
     answered_at: str | None = None
     ready_since: str | None = None
+    activated_at: str | None = None
 
 
 def _became_ready(payload: Mapping) -> bool:
@@ -1314,13 +1320,19 @@ def inbox_records(
             result = {k: record for k, record in result.items()
                       if k[0] != event.project}
             continue
-        if event.kind not in (INBOX_SEEN, INBOX_CHANGED, INBOX_GONE):
+        if event.kind not in (INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, INBOX_ACTIVATED):
             continue
         name = event.payload.get("key")
         if not isinstance(name, str) or event.project is None:
             continue
         key = (event.project, name)
-        if event.kind == INBOX_GONE:
+        if event.kind == INBOX_ACTIVATED:
+            record = result.get(key)
+            comment = event.payload.get("comment_id")
+            if (record is not None and record.activated_at is None and comment is not None
+                    and record.item.get("comment_id") == comment):
+                result[key] = replace(record, activated_at=event.at)
+        elif event.kind == INBOX_GONE:
             result.pop(key, None)
         elif event.kind == INBOX_CHANGED and key in result:
             record = result[key]
@@ -1333,7 +1345,9 @@ def inbox_records(
             result[key] = replace(
                 record, item=event.payload, updated_at=event.at, answered_at=answered_at,
                 ready_since=record.ready_since
-                or (event.at if _became_ready(event.payload) else None))
+                or (event.at if _became_ready(event.payload) else None),
+                activated_at=(record.activated_at
+                              if record.item.get("comment_id") == event.payload.get("comment_id") else None))
         else:
             answered = event.payload.get("answered") is True
             before = result.get(key)
@@ -1355,11 +1369,11 @@ def inbox_past(
     found = dict(past or {})
     live = dict(records)
     for event in events:
-        if event.kind not in (INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, UNREGISTERED):
+        if event.kind not in (INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, INBOX_ACTIVATED, UNREGISTERED):
             continue
         if event.kind == INBOX_GONE:
             record = live.get((event.project, event.payload.get("key")))
-            if record is not None:
+            if record is not None and record.activated_at is None:
                 found[(event.project, record.item["key"], event.at)] = replace(
                     record, answered_at=record.answered_at or event.at)
         live = inbox_records([event], live)
@@ -2852,8 +2866,11 @@ def derive_view(
     states = list(states)
     sessions = list(sessions)
     # A stale-check prompt addresses nobody (`inbox.addresses_nobody`): a restored or past one reaches no reader below.
-    records = {k: r for k, r in (records or {}).items() if not inbox.addresses_nobody(r.item)}
-    past_records = {k: r for k, r in (past_records or {}).items() if not inbox.addresses_nobody(r.item)}
+    # A record the console closed because this host runs the merge it asks to switch on (`activated_at`) is left out too.
+    records = {k: r for k, r in (records or {}).items()
+               if not inbox.addresses_nobody(r.item) and r.activated_at is None}
+    past_records = {k: r for k, r in (past_records or {}).items()
+                    if not inbox.addresses_nobody(r.item) and r.activated_at is None}
     signin_runs = {profile: dict(run) for profile, run in (signin_runs or {}).items()}
     capacity = EMPTY if capacity is None else capacity
     running = Counter(s.profile for s in sessions if s.state != ENDED)

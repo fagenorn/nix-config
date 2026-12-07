@@ -21,7 +21,7 @@ from unittest import mock
 from agent_tools.console import activation, activation_run, console, service, view
 from agent_tools.console.activation import (
     Activation, blob_id, console_files, origin_files, reader_for, reading)
-from agent_tools.console.event_log import EventLog
+from agent_tools.console.event_log import Event, EventLog
 from agent_tools.console.activation_run import NEXT_STEP, Activator, LastRun, Outcome, Refused, Stopped
 from agent_tools.project_contract import resolve_project
 
@@ -700,6 +700,75 @@ class ActivationServiceTest(Trees):
         rows = support.log_rows(self.store)
         svc.poll_activation()
         self.assertEqual(support.log_rows(self.store), rows)
+
+    def act_item(self, issue, comment_id, merge):
+        """The tracker's verify-act prompt of one held check whose `then` probes `deployed_includes` (`inbox.read_items`)."""
+        return {
+            "key": f"owner/cfg#{issue}/{comment_id}", "project_id": "owner/cfg", "repo": "owner/cfg", "issue": issue,
+            "comment_id": comment_id, "url": f"https://github.com/owner/cfg/issues/{issue}#issuecomment-{comment_id}",
+            "reason": "verify-act", "kind": "act", "question": "AC1 needs the owner to run just switch.",
+            "detail": "Run just switch.", "check_id": "", "reading": "", "questions": [], "items": [],
+            "answers": [], "paid": False, "confirm": "", "answered": False, "held_work": 1, "blocking": [],
+            "version": f"sha256:{comment_id}", "activates": merge, "holds_text": "holds back this task",
+            "blocked_by": [], "blocked_elsewhere": []}
+
+    def test_a_tracker_act_card_this_host_runs_is_closed_and_uncounted(self):
+        self.advance({SKILL: "demo v2\n"})
+        tip, built = self.origin_commit(), self.built
+        support.write_registry(self.registry, [{"project_id": "owner/cfg", "root": str(self.checkout)}])
+        svc = self.opened(Fake(Activation(str(self.checkout), (), tip, (), built)))
+        sid = svc.state_goal("owner/cfg", "switch it on")
+        secret = (self.store.parent / "sprint-secrets" / sid).read_text().strip()
+        self.assertTrue(svc.send_brief(sid, secret, PARTS))
+        svc.approve_brief("owner/cfg", sid, 1)
+        svc.send_report(sid, secret, {
+            "status": "two slices are queued", "phase": "running", "milestone": "Switched on",
+            "tracker_url": "https://github.com/owner/cfg/milestone/1",
+            "issues": [{"issue": 7, "stage": "queued"}, {"issue": 8, "stage": "queued"}], "inbox": [],
+            "next": "wait"})
+
+        def read(*items):
+            svc._read_succeeded("owner/cfg", list(items), 0)
+
+        def state():
+            view = svc_view()
+            return ([i["key"] for i in view["inbox"]["open"]], view["statement"]["inbox_items"],
+                    self.card_of(svc, sid)["waiting"])
+
+        def svc_view():
+            return json.loads(svc.view_bytes)
+
+        def inbox_rows():
+            return [(row[2], json.loads(row[4])) for row in support.log_rows(self.store)
+                    if row[2].startswith("inbox.") and row[2] != "inbox.health"]
+
+        run, stays = self.act_item(7, 11, built), self.act_item(8, 12, tip)
+        read(run, stays)
+        self.assertEqual(state(), (["owner/cfg#7/11", "owner/cfg#8/12"], 2, 2))
+        svc.poll_activation()
+        self.assertEqual([row for row in inbox_rows() if row[0] == "inbox.activated"],
+                         [("inbox.activated", {"key": "owner/cfg#7/11", "comment_id": 11, "merge": built,
+                                               "revision": built})])
+        self.assertEqual(state(), (["owner/cfg#8/12"], 1, 1))
+        said = [moment["sentence"] for moment in svc_view()["digest"]["recent"] if "closed:" in moment["sentence"]]
+        self.assertEqual(said, [f"The card on Importer resumes after a crash asking to switch on {built[:12]} closed: "
+                                "this computer runs it."])
+        rows = support.log_rows(self.store)
+        read(run, stays)
+        svc.poll_activation()
+        self.assertEqual(support.log_rows(self.store), rows)
+        self.assertEqual(state(), (["owner/cfg#8/12"], 1, 1))
+        # A newer prompt for the same check shows again, and so does the same key with a new prompt.
+        read(self.act_item(7, 13, built), stays)
+        self.assertEqual(sorted(state()[0]), ["owner/cfg#7/13", "owner/cfg#8/12"])
+        events = EventLog(self.store).events()
+        marked = [e for e in events if e.kind in ("inbox.seen", "inbox.changed", "inbox.activated")
+                  and e.payload["key"] == "owner/cfg#7/11"]
+        self.assertEqual([e.kind for e in marked], ["inbox.seen", "inbox.activated"])
+        again = view.inbox_records([*marked, Event(99, "2026-11-10T09:00:00+00:00", "inbox.changed", "owner/cfg",
+                                                   {**run, "comment_id": 14, "version": "sha256:14"})])
+        self.assertIsNone(again[("owner/cfg", "owner/cfg#7/11")].activated_at)
+        self.assertIsNotNone(view.inbox_records(marked)[("owner/cfg", "owner/cfg#7/11")].activated_at)
 
     def test_a_failed_revision_read_keeps_the_line(self):
         for patcher in (mock.patch.object(activation, "integration_branch", lambda root: "main"),

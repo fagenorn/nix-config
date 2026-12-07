@@ -523,7 +523,7 @@ class RetentionTest(unittest.TestCase):
             "sprint.reported",
             "sprint.messaged", "sprint.read", "sprint.answered",
             "questions.asked", "question.answered", "question.withdrawn", "look.recorded",
-            "notice.posted", "notice.withdrawn",
+            "inbox.activated", "notice.posted", "notice.withdrawn",
             "sprint.closed", "sprint.stop_requested", "manager.stopped",
             "project_question.deleted", "fault.declared", "fault.withdrawn"}))
         self.assertEqual(event_log.QUESTION_WITHDRAWN, "question.withdrawn")

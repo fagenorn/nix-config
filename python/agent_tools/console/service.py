@@ -1323,7 +1323,10 @@ After each poll that returned a reading (#2403, ADR-console-115), `_close_activa
 `activation.contains(root, merge, reading.revision)` for each distinct merge outside it. Under the lock again it
 appends, in one append, a `question.withdrawn` row `{"sprint_id", "goal", "round", "index", "question", "activated":
 {"merge", "revision"}}` for each whose answer was True and that is still open; False, None, a reading without a
-revision and a card of another project's root append nothing.
+revision and a card of another project's root append nothing. The same pass closes a tracker act card: an open,
+unanswered record of that project whose item carries `activates` (the sha its held check probes, #2403) and no
+`activated_at` mark, for which `contains` is True, gets one `inbox.activated` row `{"key", "comment_id", "merge",
+"revision"}` in the same append, but only if under the lock the record still has that `comment_id` and `activates`.
 
 The owner's Activate (#1193): `POST /api/activate`, a page write whose body is exactly one JSON
 object `{"commit": <40 lowercase hex>}` of at most `MAX_ACTIVATE_BYTES` (the `_json_body` 411, 415
@@ -2020,7 +2023,7 @@ from agent_tools.system import github_remote
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
 from agent_tools.console.pictures import NotPng, checked_complete_png, store as store_png  # `state_goal` has a `pictures` parameter
 from agent_tools.console.event_log import (
-    BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
+    BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, INBOX_ACTIVATED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
     MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
     MANAGER_STOPPED, MANAGER_WAITING, MANAGER_WOKEN, NOTICE_NUDGED, NOTICE_POSTED, NOTICE_WITHDRAWN,
     LOOK_RECORDED, PERMIT_JUDGED, PERMIT_LANDED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_KEYED,
@@ -10851,10 +10854,12 @@ class ConsoleService(ActionPermit):
             self._close_activated(found)
 
     def _close_activated(self, reading: activation.Activation) -> None:
-        """Withdraw each open activation question of the reading's project whose merge this host runs (#2403).
+        """Close each open activation card of the reading's project whose merge this host runs (#2403).
 
-        `activation.contains` runs git, so it runs outside the ingest lock; a question is withdrawn only if it is
-        still open under the lock, so an owner's answer meanwhile is never overwritten.
+        A card is a manager's question with an `activate` merge (withdrawn) or a tracker act prompt whose item
+        carries `activates` (marked by an `inbox.activated` row). `activation.contains` runs git, so it runs outside
+        the ingest lock; a card is closed only if it is still open under the lock, so an owner's answer meanwhile
+        is never overwritten.
         """
         revision = reading.revision
         if revision is None:
@@ -10865,10 +10870,17 @@ class ConsoleService(ActionPermit):
                      if (project := self._states.get(sprint.project_id)) is not None
                      and project.root == reading.root
                      for question in sprints.activation_cards(sprint)]
+            prompts = [(project_id, record.item["key"], record.item.get("comment_id"), record.item["activates"])
+                       for (project_id, _), record in self._inbox.items()
+                       if (project := self._states.get(project_id)) is not None and project.root == reading.root
+                       and record.activated_at is None and record.item.get("answered") is not True
+                       and isinstance(record.item.get("activates"), str)
+                       and isinstance(record.item.get("key"), str) and "comment_id" in record.item]
         merges = {merge: activation.contains(reading.root, merge, revision)
-                  for merge in {card[3] for card in cards}}
+                  for merge in {*(card[3] for card in cards), *(prompt[3] for prompt in prompts)}}
         contained = [card for card in cards if merges[card[3]] is True]
-        if not contained:
+        reached = [prompt for prompt in prompts if merges[prompt[3]] is True]
+        if not contained and not reached:
             return
         with self._ingest:
             rows = []
@@ -10882,6 +10894,12 @@ class ConsoleService(ActionPermit):
                     rows.append((QUESTION_WITHDRAWN, sprint.project_id, {
                         "sprint_id": sprint_id, "goal": sprint.goal, "round": round_id, "index": index,
                         "question": asked.question, "activated": {"merge": merge, "revision": revision}}))
+            for project_id, key, comment_id, merge in reached:
+                record = self._inbox.get((project_id, key))
+                if (record is not None and record.activated_at is None and record.item.get("answered") is not True
+                        and record.item.get("comment_id") == comment_id and record.item.get("activates") == merge):
+                    rows.append((INBOX_ACTIVATED, project_id, {
+                        "key": key, "comment_id": comment_id, "merge": merge, "revision": revision}))
             if rows:
                 self._apply(self.log.append(rows))
 
