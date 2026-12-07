@@ -745,7 +745,9 @@ class ActivationServiceTest(Trees):
         run, stays = self.act_item(7, 11, built), self.act_item(8, 12, tip)
         read(run, stays)
         self.assertEqual(state(), (["owner/cfg#7/11", "owner/cfg#8/12"], 2, 2))
+        self.assertEqual(svc._waiting(svc._sprints[sid]), 2)
         svc.poll_activation()
+        self.assertEqual(svc._waiting(svc._sprints[sid]), 1)  # the manager's nudge counts what the desk shows
         self.assertEqual([row for row in inbox_rows() if row[0] == "inbox.activated"],
                          [("inbox.activated", {"key": "owner/cfg#7/11", "comment_id": 11, "merge": built,
                                                "revision": built})])
