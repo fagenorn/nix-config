@@ -67,7 +67,8 @@ Rules, each with the program line it ports:
 - `answer_read(holder)`: whether the owner answer standing on the delivery's root run was read by a step (true when
   none stands), as `engine_rounds.unread_standing` reads it.
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
-  that has one, which is what a re-entered look reads of the earlier ones (`LOOK_READS`, `OPENED`).
+  that has one, which is what a re-entered look reads of the earlier ones (`LOOK_READS`, `OPENED`, and `PLACED`, the
+  answer fix's placement whose `base` a pending review must cover).
 - `review_fallback(holder)`: the `fallback` member of the newest `INDEPENDENT_STEPS` result across the delivery's
   runs when it names a reason, else None; a later result without one clears an earlier fallback.
 - Per-delivery counts (`entered` over `counting`): one red-check fix and one sync-review fix a delivery, whether it
@@ -108,6 +109,7 @@ RERUN_MARKS = frozenset({(RERUN_FROM, "unchanged"), (RERUN_FROM, "silent"), (UNR
 # The look run's steps whose stored result `recorded` reads back: the look read, and the pull request opened.
 LOOK_READS = ("answer", "reread", "recheck")
 OPENED = ("opened",)
+PLACED = ("answer-placed",)
 VERIFY = "verify"
 INDEPENDENT_STEPS = ("lite-independent", "full-independent")
 # `unreviewed`: the `(procedure, step, outcome)` of a transition that can leave a local commit no review has passed,
@@ -115,12 +117,16 @@ INDEPENDENT_STEPS = ("lite-independent", "full-independent")
 # `not-done` or `silent` (a fix agent that returned `blocked` grades as one of them) may have committed before it
 # stopped, so it raises the flag as a `committed` one does; `unchanged` and `refused` made no commit. The look run's
 # answer fix (`answer-fixed`) is one of them; only its `answer-graded` `clear` settles it, as a raw `answer-review`
-# pass is graded again by `answer-graded` before the look run takes the commit.
+# pass is graded again by `answer-graded` before the look run takes the commit. An answer fix whose check failed
+# (`error`, `refused`) or never ran (`exhausted`) may still have committed, so it raises the flag too: only its
+# `unchanged` does not.
 FIX_STOPS = ("committed", "untested", "not-done", "silent")
 COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
                     + [(proc, step, outcome) for proc in COUNTING
                        for step in ("ci-fixed", "owner-fixed", "merge-fixed", "answer-fixed")
-                       for outcome in FIX_STOPS])
+                       for outcome in FIX_STOPS]
+                    + [(proc, "answer-fixed", outcome) for proc in COUNTING
+                       for outcome in ("error", "refused", "exhausted")])
 REVIEWED = frozenset((proc, step, outcome) for proc in COUNTING
                      for step, outcome in (("ci-review", "pass"), ("owner-graded", "clear"),
                                            ("answer-graded", "clear"),

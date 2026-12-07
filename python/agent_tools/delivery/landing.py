@@ -70,6 +70,11 @@ pull request are both still at that head, and `first` otherwise: no look read of
 it (the owner was asked about the old head, not this one), or a read of verdict `look` (a land attempt's hand-back
 of a head it moved, never verified or read for its required checks). The look run then verifies the head and reads
 its checks before the owner is asked about it, and `land` hands such a head to that run, not to an owner stop.
+With no publication yet it answers `moved` (`pr`, `head` and `remote` None, `worktree`, `dirty`, `detail`) instead of
+`first` when a commit no review passed is pending and the worktree's `HEAD` is not the `base` of the answer fix's
+placement (`land_tally.PLACED`), or when the optional `--commit` (the commit the answer's review covered) is not the
+worktree's `HEAD`; after a publication a `--commit` that is not `HEAD` is one more `moved` cause, after the unreviewed
+one and before uncommitted edits.
 
 `merged --repo <owner/name> --pr <n> --head <sha>` reads the pull request: `merged` (its
 state is `MERGED`; `merge_commit` is the merge commit's sha) or `open` (it is not merged).
@@ -562,13 +567,36 @@ def _head_of(result: dict | None) -> str | None:
     return head if isinstance(head, str) and TREE_ID.match(head) else None
 
 
+def _pending_base(holder: str) -> str | None:
+    """The `base` the latest answer placement of the delivery's ledger recorded while a commit no review passed is
+    pending (`land_tally.unreviewed`), which is the head the review of that commit must cover; None when no commit is
+    pending or no placement has a base."""
+    if not _tally(land_tally.unreviewed, holder):
+        return None
+    placed = _tally(land_tally.recorded, holder, land_tally.PLACED, None,
+                    lambda result: _head_of({"head": result.get("base")}) is not None)  # base is a 40-hex id
+    return placed["base"] if isinstance(placed, dict) else None
+
+
 def looked(args: argparse.Namespace) -> dict:
+    """The look's re-entry read (see the module docstring). With `--commit`, the commit the answer fix's review
+    covered: a worktree whose `HEAD` is another is `moved`. Before the first publication a commit no review passed
+    (`land_tally.unreviewed`, whose head is not the pending placement's `base`) is `moved` too, never `first`."""
     place = placement(args.repo_root, args.issue)
     where = {key: place[key] for key in ("worktree_path", "branch", "integration_branch")}
     read = _tally(land_tally.recorded, args.holder, land_tally.LOOK_READS)
     published = _tally(land_tally.recorded, args.holder, land_tally.OPENED, None,
                        lambda result: _int_pr(result) is not None and _head_of(result) is not None)
+    worktree = _git(place["worktree_path"], "rev-parse", "HEAD").strip()
+    dirty = bool(_git(place["worktree_path"], "status", "--porcelain", "--untracked-files=no").strip())
+    uncovered = "the worktree's head is not the commit the answer's review covered"
     if _int_pr(published) is None or _head_of(published) is None:
+        detail = ("the worktree holds a commit no review passed"
+                  if _tally(land_tally.unreviewed, args.holder) and worktree != _pending_base(args.holder)
+                  else uncovered if args.commit and worktree != args.commit else "")
+        if detail:
+            return {"verdict": "moved", "pr": None, "head": None, "remote": None, "worktree": worktree,
+                    "dirty": dirty, "detail": detail}
         return {"verdict": "first", **where}
     pr, head = published["pr"], published["head"]
     view = _forge(["pr", "view", str(pr), "--repo", args.repo, "--json", "state,headRefOid"])
@@ -577,14 +605,13 @@ def looked(args: argparse.Namespace) -> dict:
     if view["state"] != "OPEN":
         return {"verdict": "closed", "pr": pr, "state": view["state"]}
     remote = view.get("headRefOid") if isinstance(view.get("headRefOid"), str) else ""
-    worktree = _git(place["worktree_path"], "rev-parse", "HEAD").strip()
-    dirty = bool(_git(place["worktree_path"], "status", "--porcelain", "--untracked-files=no").strip())
     # a commit made after publishing is the delivery's own, to be verified and pushed, once its reviews passed;
     # one that no review passed (or that a review rejected) is never pushed by a continue
     unreviewed = worktree != head and _tally(land_tally.unreviewed, args.holder)
     pushed_by_hand = remote == worktree and worktree != head and not unreviewed
     detail = ("the pull request's head is not the one the delivery published" if remote != head and not pushed_by_hand
               else "the worktree's head is not the one the delivery published" if unreviewed
+              else uncovered if args.commit and worktree != args.commit
               else "the worktree has uncommitted edits" if dirty else "")
     if detail:
         return {"verdict": "moved", "pr": pr, "head": head, "remote": remote, "worktree": worktree,
@@ -600,9 +627,11 @@ def looked(args: argparse.Namespace) -> dict:
 
 def answer_place(args: argparse.Namespace) -> dict:
     """`{verdict: placed, worktree_path, branch, integration_branch, head, base, read}`: where an owner answer's fix
-    works. `head` is the worktree's `HEAD`, `base` the head the delivery published (`head` when it published none) and
-    `read` whether a step read the standing answer. A worktree with uncommitted tracked edits is `dirty_worktree`, a
-    published head that is not under `HEAD` is `base_unreachable`."""
+    works. `head` is the worktree's `HEAD`, `base` the head the delivery published, else the `base` of the placement a
+    pending review covers (`_pending_base`), else `head`, and `read` whether a step read the standing answer. A
+    worktree with uncommitted tracked edits is `dirty_worktree`, a published head that is not under `HEAD` is
+    `base_unreachable`, and a pending review with no published head and no recorded base is refused, as its base is
+    unknown."""
     place = placement(args.repo_root, args.issue)
     path = place["worktree_path"]
     head = _git(path, "rev-parse", "HEAD").strip()
@@ -610,7 +639,12 @@ def answer_place(args: argparse.Namespace) -> dict:
         raise Failure("dirty_worktree", "the worktree has uncommitted edits")
     published = _tally(land_tally.recorded, args.holder, land_tally.OPENED, None,
                        lambda result: _int_pr(result) is not None and _head_of(result) is not None)
-    base = _head_of(published) or head
+    base = _head_of(published) or _pending_base(args.holder)
+    if base is None:
+        if _tally(land_tally.unreviewed, args.holder):
+            raise Failure("review_base_unknown",
+                          "a commit no review passed is pending and no placement recorded its base")
+        base = head
     if base != head and _git_exit(path, "merge-base", "--is-ancestor", base, "HEAD")[0] != 0:
         raise Failure("base_unreachable", f"the published head {base} is not under the worktree's head")
     read = _tally(land_tally.answer_read, args.holder)
@@ -1382,6 +1416,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--repo", required=True)
     sub.add_argument("--holder", required=True)
+    sub.add_argument("--commit")
     sub = commands.add_parser("answer-place")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--issue", required=True, type=number)
