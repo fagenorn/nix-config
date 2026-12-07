@@ -71,6 +71,7 @@ class Replayed(LandReplay):
     def fixed(self, steps: list, **flags) -> str:
         """The verdict of `landing fixed` at step `ci-fixed` over a ledger of `steps`."""
         self.enterContext(mock.patch.object(landing, "_one_commit", return_value=True))
+        self.enterContext(mock.patch.object(landing, "_tip_is", return_value=True))  # the fixture's worktree is no repository
         return self.command("land-attempt", "ci-fixed", self.ledger(steps), **flags)["verdict"]
 
 
