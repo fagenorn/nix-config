@@ -48,7 +48,7 @@ class LookShapeTest(unittest.TestCase):
         for step in look["steps"]:
             with self.subTest(step=step["id"]):
                 self.assertEqual(step["stage"], "awaiting look")
-        self.assertEqual(look["stops"]["awaiting-look"], {"need": "owner-look", "reenter": "renew"})
+        self.assertEqual(look["stops"]["awaiting-look"], {"need": "owner-look", "reenter": "look-answered"})
         for name in ("claim", "checks-pending"):
             self.assertEqual(look["stops"][name]["need"], "retry")
         self.assertEqual(procedure("deliver")["stops"]["awaiting-look"],
@@ -59,8 +59,28 @@ class LookShapeTest(unittest.TestCase):
 
     def test_the_look_bounds_and_answer_routes_are_the_programs(self):
         steps = steps_of("look")
-        for name in ("owner-fix", "owner-fixed", "owner-review", "owner-graded", "create"):
+        for name in ("owner-fix", "owner-fixed", "owner-review", "owner-graded", "answer-fix", "answer-fixed",
+                     "answer-review", "answer-graded", "create"):
             self.assertEqual(steps[name]["max_visits"], 1, name)
+        gate = {"changes": "renew", "fix": "renew", "wordless": "renew", "unanswered": "renew"}
+        self.assertEqual(steps["look-answered"]["on"], {"answer": "answer-placed", **gate})
+        self.assertEqual(steps["answer-placed"]["on"], {"placed": "answer-bound", "error": "look", "refused": "look"})
+        self.assertEqual(steps["answer-bound"]["on"], {"answer": "answer-fix", **gate})
+        self.assertEqual(steps["answer-fix"]["on"], {"done": "answer-fixed", "blocked": "answer-fixed",
+                                                     "no-reply": "answer-fixed", "out-of-bounds": "answer-fixed",
+                                                     "exhausted": "look-fix"})
+        self.assertEqual(steps["answer-fixed"]["on"], {
+            "committed": "answer-review", "unchanged": "relooked", "silent": "look-fix", "untested": "look-fix",
+            "not-done": "look-fix", "error": "look", "refused": "look", "exhausted": "look-fix"})
+        self.assertEqual(steps["answer-review"]["on"], {"pass": "answer-graded", "findings": "look-fix-review",
+                                                        "no-reply": "look-fix-review",
+                                                        "out-of-bounds": "look-fix-review",
+                                                        "exhausted": "look-fix-review"})
+        self.assertEqual(steps["answer-graded"]["on"], {"clear": "relooked", "findings": "look-fix-review",
+                                                        "exhausted": "look-fix-review"})
+        self.assertEqual(steps["relooked"]["on"], {"first": "prepare", "open": "prepare", "closed": "look-approve",
+                                                   "moved": "head-moved", "error": "look", "refused": "look"})
+        self.assertEqual(steps["reasked"]["on"]["answer"], "owner-fix")
         self.assertEqual({key: steps["looked"]["on"][key] for key in ("first", "open", "closed", "moved")},
                          {"first": "prepare", "open": "reread", "closed": "look-approve", "moved": "head-moved"})
         for name, approved in (("reread", "kept"), ("answer", "done")):

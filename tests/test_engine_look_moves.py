@@ -68,9 +68,9 @@ class LookMovesTest(Replayed):
         self.assertEqual((answering.action.step, dict(answering.action.args)["expect.head"]), ("answer", HEAD))
         result = self.walk("look", *asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD}),
                            ("shoot", "none"))
-        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "renew"))
+        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         self.assertEqual({step for step, _ in edges_of(result)},
-                         {"renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened",
+                         {"look-answered", "renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened",
                           "gate", "required", "probe", "answer", "shoot"})
         self.assertEqual(self.sessions("look", *asked), [])
         # the look has no `landing lock` step; that it takes no lock at all is asserted over the forge by
@@ -89,7 +89,7 @@ class LookMovesTest(Replayed):
 
         result = self.walk("look", *fixing)
 
-        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "renew"))
+        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         edges = edges_of(result)
         self.in_order(edges, ("owner-fixed", "committed"), ("owner-graded", "clear"), ("prepare", "unverified"),
                       ("reverify", "done"), ("prepare", "ready"), ("push", "ok"), ("answer", "needed"))

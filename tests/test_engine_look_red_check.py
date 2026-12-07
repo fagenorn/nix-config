@@ -73,7 +73,7 @@ class LookRedCheckTest(Replayed):
 
         self.assertEqual((result.action.step, dict(result.action.args)["expect.head"]), ("answer", FIXED_HEAD))
         asked = self.walk("look", *fixed, ASKED_AT_FIX, SHOT)
-        self.assertEqual(asked.action, Stop("awaiting-look", "owner-look", "renew"))
+        self.assertEqual(asked.action, Stop("awaiting-look", "owner-look", "look-answered"))
         self.in_order(edges_of(asked), ("gate", "red"), ("red", "fix"), ("ci-fixed", "committed"), ("ci-review", "pass"),
                       ("prepare", "unverified"), ("reverify", "done"), ("gate", "green"), ("required", "green"),
                       ("answer", "needed"), ("shoot", "none"))
@@ -85,7 +85,7 @@ class LookRedCheckTest(Replayed):
 
         result = self.walk("look", *stopped)
 
-        self.assertEqual(result.action, Stop("verify-fix", "owner-decision", "renew"))
+        self.assertEqual(result.action, Stop("verify-fix", "owner-decision", "look-answered"))
         edges = edges_of(result)
         self.in_order(edges, ("ci-fixed", "committed"), ("ci-review", "pass"), ("prepare", "unverified"),
                       ("reverify", "verify-fix"))
@@ -106,7 +106,7 @@ class LookRedCheckTest(Replayed):
         self.assertEqual((again.action.step, dict(again.action.args)["expect.head"]), ("answer", REPAIRED_HEAD))
         self.in_order(edges_of(again), ("looked", "first"), ("push", "ok"), ("pushed", "pushed"), ("gate", "green"))
         asked = ("answer", "needed", {"verdict": "needed", "pr": PR, "head": REPAIRED_HEAD})
-        self.assertEqual(self.walk("look", *republished, asked, SHOT).action, Stop("awaiting-look", "owner-look", "renew"))
+        self.assertEqual(self.walk("look", *republished, asked, SHOT).action, Stop("awaiting-look", "owner-look", "look-answered"))
 
     def test_a_ci_fix_that_commits_and_is_cut_by_its_wall_bound_goes_on_to_review_and_the_checks(self):
         cut = [("ci-fix", "out-of-bounds", {"bound": "wall-time"}),
@@ -130,7 +130,7 @@ class LookRedCheckTest(Replayed):
 
         result = self.walk("look", *again)
 
-        self.assertEqual(result.action, Stop("checks", "owner-decision", "renew"))
+        self.assertEqual(result.action, Stop("checks", "owner-decision", "look-answered"))
         self.assertIn(("red", "checks"), edges_of(result))
         self.assertEqual(self.sessions("look", *again), [("ci-fix", 1), ("ci-review", 1)])
 
@@ -146,7 +146,7 @@ class LookRedCheckTest(Replayed):
 
         result = self.walk("look", *stale)
 
-        self.assertEqual(result.action, Stop("checks", "owner-decision", "renew"))
+        self.assertEqual(result.action, Stop("checks", "owner-decision", "look-answered"))
         self.in_order(edges_of(result), ("ci-fixed", "unchanged"), ("red", "stale"), ("stale", "stale"),
                       ("gate", "red"), ("red", "checks"))
         self.assertEqual(self.sessions("look", *stale), [("ci-fix", 1), ("stale", 1)])
@@ -158,7 +158,7 @@ class LookRedCheckTest(Replayed):
 
         result = self.walk("look", *closed)
 
-        self.assertEqual(result.action, Stop("look-approve", "owner-decision", "renew"))
+        self.assertEqual(result.action, Stop("look-approve", "owner-decision", "look-answered"))
         edges = edges_of(result)
         self.assertEqual(edges[-1], ("find-pull", "closed"))
         self.assertEqual(edges.count(("create", "ok")), 1)  # the first look opened the pull request, the second finds it closed

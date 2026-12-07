@@ -86,7 +86,7 @@ class LookStopsTest(LedgerMaker, Replayed):
 
         result = self.replay(*steps)
 
-        self.assertEqual(result.action, Stop("sync-contention", "retry", "renew"))
+        self.assertEqual(result.action, Stop("sync-contention", "retry", "look-answered"))
         self.assertEqual(self.sessions(*steps), [("presync", 1), ("presync", 2)])
         self.assertEqual(edges_of(result).count(("probe", "behind")), 3)
         self.assertEqual(edges_of(result)[-2:], [("probe", "behind"), ("presync", "exhausted")])
@@ -102,7 +102,7 @@ class LookStopsTest(LedgerMaker, Replayed):
         result = self.replay(*FIRST_READ, *read, ("pending", "wait"), *read, ("pending", "wait"), *read,
                              ("pending", "spent"))
 
-        self.assertEqual(result.action, Stop("checks-pending", "retry", "renew"))
+        self.assertEqual(result.action, Stop("checks-pending", "retry", "look-answered"))
         edges = edges_of(result)
         self.assertEqual(edges.count(("gate", "pending")), 3)
         self.assertEqual(edges.count(("stalled", "clean")), 3)
@@ -129,7 +129,7 @@ class LookStopsTest(LedgerMaker, Replayed):
         self.assertEqual(verdicts, ["wait", "wait", "spent"])
         result = self.replay(*FIRST_READ, *read, ("pending", verdicts[0]), *read, ("pending", verdicts[1]), *read,
                              ("pending", verdicts[2]))
-        self.assertEqual(result.action, Stop("checks-pending", "retry", "renew"))
+        self.assertEqual(result.action, Stop("checks-pending", "retry", "look-answered"))
         edges = edges_of(result)
         self.assertEqual(edges.count(("gate", "green")), 3)
         self.assertEqual(edges.count(("required", "pending")), 3)
@@ -140,7 +140,7 @@ class LookStopsTest(LedgerMaker, Replayed):
     def test_a_head_moved_on_the_pull_request_stops_head_moved(self):
         result = self.replay(*FIRST_READ, ("gate", "moved"))
 
-        self.assertEqual(result.action, Stop("head-moved", "owner-decision", "renew"))
+        self.assertEqual(result.action, Stop("head-moved", "owner-decision", "look-answered"))
         self.assertEqual(edges_of(result)[-2:], [("opened", "open"), ("gate", "moved")])
 
     def test_a_wordless_changes_answer_stops_at_look_with_no_fix_then_a_fix_with_no_commit_stops_at_look_fix(self):
@@ -148,7 +148,7 @@ class LookStopsTest(LedgerMaker, Replayed):
 
         result = self.replay(*wordless)
 
-        self.assertEqual(result.action, Stop("look", "owner-decision", "renew"))
+        self.assertEqual(result.action, Stop("look", "owner-decision", "look-answered"))
         self.assertEqual(edges_of(result)[-2:], [("reread", "needed"), ("reasked", "wordless")])
         self.assertEqual(self.sessions(*wordless), [])
 
@@ -156,7 +156,7 @@ class LookStopsTest(LedgerMaker, Replayed):
 
         result = self.replay(*fixing)
 
-        self.assertEqual(result.action, Stop("look-fix", "owner-decision", "renew"))
+        self.assertEqual(result.action, Stop("look-fix", "owner-decision", "look-answered"))
         self.assertEqual(edges_of(result)[-3:], [("reasked", "changes"), ("owner-fix", "done"),
                                                  ("owner-fixed", "unchanged")])
         self.assertEqual(self.sessions(*fixing), [("owner-fix", 1)])
@@ -168,7 +168,7 @@ class LookStopsTest(LedgerMaker, Replayed):
 
         result = self.replay(*reviewed)
 
-        self.assertEqual(result.action, Stop("look-fix-review", "owner-decision", "renew"))
+        self.assertEqual(result.action, Stop("look-fix-review", "owner-decision", "look-answered"))
         edges = edges_of(result)
         self.assertEqual(edges[-2:], [("owner-fixed", "committed"), ("owner-review", "findings")])
         self.assertNotIn("push", {step for step, _ in edges})
@@ -183,8 +183,8 @@ class LookStopsTest(LedgerMaker, Replayed):
                          (0, "moved", HEAD, COMMITTED[2]["commit"], HEAD), answer)
         moved = self.replay(("renew", "renewed"), ("looked", answer["verdict"], answer))
 
-        self.assertEqual(moved.action, Stop("head-moved", "owner-decision", "renew"))
-        self.assertEqual(edges_of(moved), [("renew", "renewed"), ("looked", "moved")])
+        self.assertEqual(moved.action, Stop("head-moved", "owner-decision", "look-answered"))
+        self.assertEqual(edges_of(moved), [("look-answered", "unanswered"), ("renew", "renewed"), ("looked", "moved")])
         self.assertNotIn("push", {step for step, _ in edges_of(moved)})
 
     def test_a_continue_of_a_run_stopped_at_the_gate_or_a_look_with_a_conflicting_pull_request_reaches_sync(self):
@@ -221,9 +221,10 @@ class LookStopsTest(LedgerMaker, Replayed):
             with self.subTest(name):
                 events = events_of(before)
                 earlier = engine_core.replay(procedure, HOLDER, events)
-                self.assertEqual(earlier.action, Stop(stop, earlier.action.need, "renew"))
+                reenter = "look-answered" if procedure is LOOK else "renew"  # the look's stops re-enter its answer gate
+                self.assertEqual(earlier.action, Stop(stop, earlier.action.need, reenter))
                 where = engine_core.reentry(procedure, HOLDER, events, None)
-                self.assertEqual(where.step, "renew")
+                self.assertEqual(where.step, "renew")  # the claim renewal is the earliest result a continue finds stale
                 continued = [*events, {"type": "continued", "step": where.step, "visit": where.visit}]
 
                 result = engine_core.replay(procedure, HOLDER, [*continued, *events_of(again)])

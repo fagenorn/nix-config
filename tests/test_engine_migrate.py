@@ -18,6 +18,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine_check, engine_core, engine_ledger, engine_migrate, engine_rounds, engine_shell
 from agent_tools.delivery.engine_commands import CommandTable
+from tests.engine_look_support import DELIVERED, ended, events_of
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.land_ledger_support import LedgerMaker
 from tests.test_engine_continue_sync import stopped
@@ -503,8 +504,12 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
     def stopped_at_verify(self, procedures: Path) -> Path:
         """A `deliver` run on the copy in `procedures`, its ledger the walk to the `verify` stop."""
+        return self.walked(procedures, stopped("deliver", "/w"))
+
+    def walked(self, procedures: Path, events: list[dict]) -> Path:
+        """A `deliver` run on the copy in `procedures`, its ledger the core's `events`."""
         run, seen = self.run_of(procedures), {}
-        for event in stopped("deliver", "/w"):  # the core's events: an `outcome` follows the `entered` of its step
+        for event in events:  # the core's events: an `outcome` follows the `entered` of its step
             if event["type"] == "outcome":
                 seen[event["step"]] = seen.get(event["step"], 0) + 1
                 self.visit(run, event["step"], seen[event["step"]], event["outcome"], event.get("result", {}))
@@ -530,6 +535,53 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(self.reentry(run).step, "continue-sync")
         migrated = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "procedure_migrated"]
         self.assertEqual([(e["from"], e["to"]) for e in migrated], [(from_digest, sums_digest(source))])
+
+    @staticmethod
+    def before_answer_reader_edit(directory: Path) -> None:
+        """The shipped `look` as it was before an answer at a look stop was read: none of the answer steps, no `answer`
+        route out of `reasked`, no `answered` input, and every stop re-enters `renew`."""
+        path = directory / "look.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        answer = {"look-answered", "answer-placed", "answer-bound", "answer-fix", "answer-fixed", "answer-review",
+                  "answer-graded", "relooked"}
+        document["steps"] = [item for item in document["steps"] if item["id"] not in answer]
+        for item in document["steps"]:
+            if item["id"] == "reasked":
+                item["on"].pop("answer", None)
+        for stop in document["stops"].values():
+            stop["reenter"] = "renew"
+        document["inputs"] = [name for name in document["inputs"] if name != "answered"]
+        path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        path = directory / "deliver.json"  # the composite as it was before this issue, whatever the source holds
+        composite = json.loads(path.read_text(encoding="utf-8"))
+        for name in ("look", "look-approve", "look-fix", "look-fix-review"):
+            composite["stops"][name]["reenter"] = "verification"
+        for name in ("look-checks", "look-checks-fix", "look-checks-fix-review"):
+            composite["stops"][name]["reenter"] = "look-reverified"
+        path.write_text(json.dumps(composite, indent=2) + "\n", encoding="utf-8")
+
+    def test_a_root_stopped_at_look_fix_on_a_copy_before_the_answer_reader_is_migrated_and_its_look_reads_the_answer(self):
+        older, source = self.procedures("before-answer-reader", self.before_answer_reader_edit), self.procedures("source")
+        self.assertEqual(json.loads((older / "deliver.json").read_text("utf-8"))["stops"]["look-fix"]["reenter"],
+                         "verification")
+        run = self.walked(older, events_of([*DELIVERED, ("looking", "look-fix", ended("look-fix"))]))
+        engine_ledger.append_event(run, {"event": "stop_reached", "at": NOW, "step": "looking",  # the step whose transition raised the stop
+                                         "stop": "look-fix", "need": "owner-decision"})
+        from_digest = engine_migrate.digest(run / "procedure")
+        refused = engine_check.verdict(run / "procedure", self.table.project_ids(), caps=False)[1]["refusals"]
+        self.assertIn("unmapped_outcome", json.dumps(refused))
+        self.assertIn("reasked", json.dumps(refused))
+
+        result = engine_migrate.migrate(run, source, self.table)
+
+        changed = ("look/answer-bound", "look/answer-fix", "look/answer-fixed", "look/answer-graded",
+                   "look/answer-placed", "look/answer-review", "look/look-answered", "look/reasked", "look/relooked")
+        self.assertEqual(result, engine_migrate.Migrated(from_digest, sums_digest(source), changed))
+        migrated = {name: json.loads((run / "procedure" / f"{name}.json").read_text(encoding="utf-8"))
+                    for name in ("deliver", "look")}
+        self.assertEqual(self.reentry(run).step, migrated["deliver"]["stops"]["look-fix"]["reenter"])
+        asked = engine_core.replay(migrated["look"], {**INPUTS, "answered": "look-fix", "root_dir": "/run"}, [])
+        self.assertEqual(asked.action.step, "answer-placed")
 
     def test_a_copy_that_checks_and_lags_is_kept_when_its_ledger_reaches_another_stop_through_the_source(self):
         def older_and_diverged(directory: Path) -> None:

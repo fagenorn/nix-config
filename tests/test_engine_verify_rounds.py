@@ -119,6 +119,7 @@ FIX_PROMPT_RULES: dict[str, tuple[str, ...]] = {
         _NO_REPORT,
         _NEVER_LANDING,
     ),
+    "look-answer.md": (),
     "land-sync-fix.md": (
         _PUSHES_NEXT + "run each test file the findings name in their file or failing_input, in full, and each check "
         "member they name alone.",

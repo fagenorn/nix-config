@@ -4,19 +4,15 @@ A grader declares the outcomes it can produce and grades a mapping of the step's
 only its argument, and any value may be `None` (a group member that sent no reply reads as `None`, D6).
 
 - `direct-implemented`: the implement reply -> ineligible, task, lite or full.
-- `outline-implemented`: `direct-implemented`, except that an empty acceptance list is not `task`: an outline of
-  an issue with no acceptance criteria builds with none (the list must still be a list).
+- `outline-implemented`: `direct-implemented`, except that an empty acceptance list is not `task`: an outline of an issue with no acceptance criteria builds with none (the list must still be a list).
 - `direct-lite-tally`: the lite review and the independent one -> no-review, unusable, escalate, codex-unavailable, findings or clean.
 - `direct-escalated-tally`: the same without `no-review` and `escalate` (`escalated` is no group member: its no reply never reaches it).
 - `direct-full-tally`: the full review and its independent one, no `escalate`.
 - `direct-fixed`: a fix reply -> done when its status is done (the brief check names a blank head or commit).
-- `slice-built`: a slice's build reply -> done when it is a done one with a non-blank start head, commit and `holds`
-  (the commit holding the slice's change, the start head when the change already existed), else not-done.
+- `slice-built`: a slice's build reply -> done when it is a done one with a non-blank start head, commit and `holds` (the commit holding the slice's change, the start head when the change already existed), else not-done.
 - `direct-settled`: a re-review reply -> unusable, findings or clean (keys on the suffixes).
-- `direct-round-settled`: a re-review reply of a review round -> unusable (an absent reply is unusable too), restated,
-  findings or clean. `restated` is a blocking, kept finding whose `restates` names a known earlier finding: one
-  that is not of the graded re-review itself and that `_earlier` resolves. `names` lists each, as
-  `<re-review step>:<place>` with the first known ref it restates, its file and its summary.
+- `direct-round-settled`: a re-review reply of a review round -> unusable (an absent reply is unusable too), restated, findings or clean. `restated` is a blocking, kept finding whose `restates` names a known
+  earlier finding: one that is not of the graded re-review itself and that `_earlier` resolves. `names` lists each, as `<re-review step>:<place>` with the first known ref it restates, its file and its summary.
 - `plan-settled`: a plan review's reply, as `direct-settled` grades it, except that a `findings` verdict with no finding at all is unusable.
 - The drop rule: a finding of kind `other` (a missing kind reads as `other`) naming at least one criterion of
   `implement.acceptance` (its id in `restates` or `summary`, with no ASCII letter, digit or underscore beside it) and
@@ -35,9 +31,8 @@ only its argument, and any value may be `None` (a group member that sent no repl
   be whitespace-only and needs no attestation. Any other round is rerun-all.
 - `lane-rule`: the issue step's body, marker and lane paths -> direct or standard, by `lane_rule.choose`, with an unknown marker read as marked.
 - `look-marked`: the issue's marker -> unmarked only when it is exactly `False`, else marked.
-- `look-answer`: the re-read answer and its words -> changes or fix (with non-blank words), wordless (that
-  answer with blank or non-string words) or unanswered (anything else).
-- `look-reviewed`: the owner-fix review -> clear only for a `pass` verdict with a list of findings none of which is blocking, else findings.
+- `look-answer`: answer first when `run.answered` is in `LOOK_ROUTE_STOPS` and `answer-placed.read` is not true, else the re-read answer and its words -> changes or fix (non-blank words), wordless or unanswered.
+- `look-reviewed`: an owner-fix or answer-fix review (read by the suffixes `.verdict` and `.findings`) -> clear only for a `pass` verdict with a list of findings none of which is blocking, else findings.
 - `outline-mapped`: an outline's slices, criteria and the issue text (read by the suffixes `.slices`, `.criteria`
   and `.issue_text`, so every planner step shares it) -> mapped when the slice numbers are exactly 1..n in list
   order, every criterion names a non-blank string id and the number of a slice in range, and the upper-cased ids are
@@ -425,7 +420,13 @@ def _look_marked(results: Mapping[str, object]) -> str:
     return "unmarked" if results.get("issue.marked") is False else "marked"
 
 
+LOOK_ROUTE_STOPS = ("look", "look-approve", "look-fix", "look-fix-review", "look-checks", "look-checks-fix", "look-checks-fix-review", "checks",
+                    "checks-fix", "checks-fix-review", "sync", "sync-fix", "sync-review", "verify", "verify-unrelated", "verify-fix", "verify-fix-review")
+
+
 def _look_answer(results: Mapping[str, object]) -> str:
+    if results.get("run.answered") in LOOK_ROUTE_STOPS and not results.get("answer-placed.read"):
+        return "answer"
     answer = results.get("reread.answer")
     if answer not in ("changes", "fix"):
         return "unanswered"
@@ -433,9 +434,8 @@ def _look_answer(results: Mapping[str, object]) -> str:
 
 
 def _look_reviewed(results: Mapping[str, object]) -> str:
-    findings = results.get("owner-review.findings")
-    clear = results.get("owner-review.verdict") == "pass" and isinstance(findings, list) and not _blocking(findings)
-    return "clear" if clear else "findings"
+    findings = _suffixed(results, ".findings")
+    return "clear" if _suffixed(results, ".verdict") == "pass" and isinstance(findings, list) and not _blocking(findings) else "findings"
 
 
 def _integer(value: object) -> bool:
@@ -552,7 +552,7 @@ GRADERS: Mapping[str, Grader] = {
     "verify-narrowing": Grader(("unusable", "findings", "rerun-failed-only", "rerun-all"), _verify_narrowing),
     "lane-rule": Grader(("direct", "standard"), _lane_rule),
     "look-marked": Grader(("marked", "unmarked"), _look_marked),
-    "look-answer": Grader(("changes", "fix", "wordless", "unanswered"), _look_answer),
+    "look-answer": Grader(("changes", "fix", "wordless", "unanswered", "answer"), _look_answer),
     "look-reviewed": Grader(("clear", "findings"), _look_reviewed),
     "prove-gate": Grader(("stop", "answer", "resolve"), _prove_gate, names=_stop_names(_prove_gate)),
     "verify-answered": Grader(("stop", "answer"), _verify_answered, names=_stop_names(_verify_answered)),
