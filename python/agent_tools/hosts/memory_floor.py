@@ -1320,10 +1320,9 @@ def read_table(
 ) -> dict[int, Proc]:
     """The process table: only the owners' processes can join a workload, so only theirs are measured.
 
-    A footprint that could not be read is None, never 0, so no size counts it as no memory. A start counts
-    only when the kernel's own parent for the pid is the one `ps` listed: a pid reused since the listing, or
-    a process reparented since, has no start, and with none it is remembered for nothing. A row whose start
-    read differs after its other attributes were read is dropped: its pid was reused meanwhile."""
+    A footprint that could not be read is None, never 0. A start counts only when the kernel's parent for
+    the pid is the one `ps` listed; with none the process is remembered for nothing. A row whose start read
+    changed while its attributes were read is dropped: its pid was reused."""
     relevant = {owners.agent_uid, *(uid for uid, _ in owners.runners)}
 
     def row(pid: int, ppid: int, uid: int, command: str) -> Proc | None:
