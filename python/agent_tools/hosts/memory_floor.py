@@ -79,9 +79,12 @@ kill entry records `unread_processes` when that count is nonzero.
 The floor never silently leaves an agent-user process out: `unattributed()` finds every agent-user process that
 is not protected, not started by launchd, in no workload and in no refused tree, grouped under its topmost such
 ancestor, and the loop logs one `unattributed_root owner=<user> root_pid=<pid> root=<json> processes=<n>
-tree_gib=<size> unread=<n>` line per root pid while it stays (`Loop.unattributed_logged`, in memory only, reset each
-sample to the roots still unattributed, so a root logs again after it leaves and returns). It only logs: such a
-tree is never ended.
+tree_gib=<size> unread=<n>` line per root pid while it stays, but only for a tree of at least `UNATTRIBUTED_GIB`
+(1 GiB) or `UNATTRIBUTED_PROCESSES` (50) processes, or whose root has been unattributed for `UNATTRIBUTED_SAMPLES`
+(6) samples in a row, so a short-lived small tree writes nothing. `Loop.samples` counts `enforce_once` calls and
+`Loop.unattributed_since` maps each unattributed root pid to the sample it was first seen in; each read resets that
+map and `Loop.unattributed_logged` to the roots still unattributed (in memory only, so a root counts again and logs
+again after it leaves and returns). It only logs: such a tree is never ended.
 
 A runaway is the one exception, and it needs no memory shortfall. `runaways()` looks only at the agent user's
 processes the floor may signal (not pid 0 or 1, not protected, not launchd-started), groups them under their topmost
@@ -190,6 +193,9 @@ PROG = "memory-floor"
 WORKER = "Runner.Worker"
 RECENT = 50
 RUNAWAY_PROCESSES = 1000  # a tree of more signallable agent-user processes than this is ended at once
+UNATTRIBUTED_GIB = 1  # an unattributed tree this large, this many processes or this old is logged
+UNATTRIBUTED_PROCESSES = 50
+UNATTRIBUTED_SAMPLES = 6
 GET_PRIORITY_LIST = 1
 SET_PRIORITY_PROPERTIES = 2
 ENTRY = struct.Struct("<iiQiI")  # memorystatus_priority_entry_t: pid, priority, user_data, limit, state
@@ -863,6 +869,8 @@ class Loop:
     refused_logged: set[int] = field(default_factory=set)
     unread_logged: set[int] = field(default_factory=set)
     unattributed_logged: set[int] = field(default_factory=set)
+    unattributed_since: dict[int, int] = field(default_factory=dict)
+    samples: int = 0
     remembered: dict[int, Memory] = field(default_factory=dict)
     announced: bool = True
     pressure_last_kill_at: datetime | None = None
@@ -991,16 +999,25 @@ def _unread(io: Io, loop: Loop, table: dict[int, Proc], owners: Owners, out: Cal
 def _unattributed(
     io: Io, loop: Loop, left: list[Unattributed], out: Callable[[str], None]
 ) -> None:
-    """Log one line per unattributed root not logged by the last read; a root that left logs again on return."""
+    """Log one line per large, wide or old unattributed root not yet logged; a root that left starts again on return."""
     at = io.now().isoformat(timespec="seconds")
+    since = {u.root_pid: loop.unattributed_since.get(u.root_pid, loop.samples) for u in left}
+    logged = set()
     for u in left:
-        if u.root_pid not in loop.unattributed_logged:
+        if u.root_pid in loop.unattributed_logged:
+            logged.add(u.root_pid)
+        elif (
+            u.size >= UNATTRIBUTED_GIB * GIB or len(u.pids) >= UNATTRIBUTED_PROCESSES
+            or loop.samples - since[u.root_pid] + 1 >= UNATTRIBUTED_SAMPLES
+        ):
+            logged.add(u.root_pid)
             out(
                 f"{at} unattributed_root owner={u.owner} root_pid={u.root_pid}"
                 f" root={json.dumps(u.root_command[:200])} processes={len(u.pids)}"
                 f" tree_gib={u.size / GIB:.1f} unread={u.unread}\n"
             )
-    loop.unattributed_logged = {u.root_pid for u in left}
+    loop.unattributed_since = since
+    loop.unattributed_logged = logged
 
 
 def _candidates(
@@ -1086,6 +1103,7 @@ def enforce_once(
     limits: Limits, owners: Owners, io: Io, loop: Loop, record: dict, out: Callable[[str], None],
     persist: Callable[[dict], None] | None = None,
 ) -> float:
+    loop.samples += 1
     if not loop.announced:
         loop.announced = True
         out(f"{io.now().isoformat(timespec='seconds')} floor_start classes={','.join(CLASSES)}\n")

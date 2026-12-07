@@ -17,7 +17,7 @@ from agent_tools.hosts.memory_floor import (
     Refused, _candidates, launchd_started, protected_pids, read_git_worktrees, selection,
 )
 
-from .test_memory_floor import GIB, LIMITS, OWNERS, SCRATCH, W1, W2, W4, proc, table_of
+from .test_memory_floor import GIB, LIMITS, OWNERS, SCRATCH, W1, W2, W4, Daemon, proc, table_of
 from .test_memory_floor_classes import ClassIo, daemon_of, every_class, termed
 
 TIER = "fast"
@@ -384,6 +384,46 @@ class OrphanTest(unittest.TestCase):
         daemon.fake.base = table_of(started(20, 1, SCRATCH, 2_000))
         for _ in range(3):
             self.assertEqual(members_of(sample()), {"agent:" + W1: {20}})
+
+
+class UnattributedQuietTest(unittest.TestCase):
+    def test_an_unattributed_tree_logs_once_only_when_large_many_or_six_samples_old(self):
+        def tree(count, gib):
+            """A chain of `count` agent-user processes in a scratch cwd, `gib` in all, rooted at pid 400."""
+            return table_of(*(
+                proc(400 + i, 400 + i - 1 if i else 1, 501, SCRATCH, gib / count, "sleep 30" if i == 0 else "node leaf")
+                for i in range(count)
+            ))
+
+        def logged(daemon):
+            return [line for line in daemon.lines if " unattributed_root " in line]
+
+        with self.subTest("a small tree waits six samples"):
+            daemon = Daemon([100], tree(1, 0.01))  # memory is well over the floor
+            daemon.sample(5)
+            self.assertEqual(logged(daemon), [])
+            daemon.sample()
+            self.assertEqual(len(logged(daemon)), 1)
+            daemon.sample(3)
+            self.assertEqual(len(logged(daemon)), 1)
+        for name, count, gib in (("fifty processes", 50, 0.05), ("one GiB", 2, 1)):
+            with self.subTest(name):
+                daemon = Daemon([100], tree(count, gib))
+                daemon.sample()
+                self.assertEqual(len(logged(daemon)), 1)
+                daemon.sample(3)
+                self.assertEqual(len(logged(daemon)), 1)
+        with self.subTest("a root that leaves and returns starts its count again"):
+            small = tree(1, 0.01)
+            daemon = Daemon([100], small)
+            daemon.sample(4)
+            daemon.fake.base = {}
+            daemon.sample()
+            daemon.fake.base = small
+            daemon.sample(5)
+            self.assertEqual(logged(daemon), [])
+            daemon.sample()
+            self.assertEqual(len(logged(daemon)), 1)
 
 
 if __name__ == "__main__":
