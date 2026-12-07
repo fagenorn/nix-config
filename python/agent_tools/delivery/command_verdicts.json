@@ -116,6 +116,7 @@
         "clean",
         "resolved",
         "current",
+        "unreviewed",
         "error"
       ],
       "main-held": [
@@ -231,6 +232,7 @@
         "merged",
         "behind",
         "unreviewed",
+        "held",
         "conflict",
         "error"
       ],

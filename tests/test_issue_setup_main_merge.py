@@ -19,6 +19,7 @@ TIER = "integration"  # the commands run in process over a real git project with
 setUpModule = install_platform_manifest_in_environ
 
 MERGE_MESSAGE = "Merge pull request #41 from o/teach-b\n\nTeach b"
+UNREVIEWED = "a merge of the integration branch no review accepted: no head that holds it lands"
 
 
 class MainMergeTest(unittest.TestCase):
@@ -130,7 +131,7 @@ class MainMergeTest(unittest.TestCase):
         before = w.head()
         tip = w.advance_main("other.txt", "x\n")  # main moves on in a file the branch never touched
 
-        code, answer = self.conflict()
+        code, answer = self.conflict("--holder", w.delivery())
 
         self.assertEqual((code, answer["verdict"], answer["files"], answer["tip"]), (0, "resolved", [], tip), answer)
         self.assertEqual(answer["since"], w.git("rev-parse", f"{merge}^1"))  # merge-of reads the merge from its first parent
@@ -149,8 +150,7 @@ class MainMergeTest(unittest.TestCase):
                 code, answer = self.conflict("--holder", w.unstacked)
                 self.assertEqual((code, answer["verdict"]), (0, "resolved" if moved else "current"), answer)
                 self.assertEqual(answer["since"], w.git(f"rev-parse", f"{merge}^1"))
-                self.assertEqual([each["restates"] for each in answer["named"]],
-                                 ["a resolution of origin/main that no review has passed"])
+                self.assertEqual([each["restates"] for each in answer["named"]], [UNREVIEWED])
         code, answer = self.conflict("--holder", w.delivery((merge, merge, "kept")))
         self.assertEqual((code, answer["named"]), (0, []), answer)  # a passed resolution is named no more
 
@@ -164,10 +164,9 @@ class MainMergeTest(unittest.TestCase):
 
                 code, answer = w.sync(w.delivery())
 
-                self.assertEqual((code, answer["verdict"], answer["files"], answer["tip"]), (0, "conflict", [], tip), answer)
-                self.assertEqual(answer["behind"], 1 if moved else 0)
-                self.assertEqual([each["restates"] for each in answer["named"]],
-                                 ["a resolution of origin/main that no review has passed"])
+                self.assertEqual((code, answer["verdict"], answer["merge_commit"], answer["since"]),
+                                 (0, "held", merge, w.git("rev-parse", f"{merge}^1")), answer)
+                self.assertEqual([each["restates"] for each in answer["named"]], [UNREVIEWED])
                 # the head the run had is judged before the command's own merge, which a standing merge leaves unmade
                 self.assertEqual(w.worktree_git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode,
                                  1 if moved else 0)
@@ -192,7 +191,7 @@ class MainMergeTest(unittest.TestCase):
         before = w.head()
         tip = w.advance_main("shared.txt", "a\nB2\n")  # main moves again, in a way that conflicts with the resolution
 
-        code, answer = self.conflict()
+        code, answer = self.conflict("--holder", w.delivery())
 
         self.assertEqual((code, answer["verdict"], answer["files"], answer["tip"]), (0, "conflict", ["shared.txt"], tip), answer)
         self.assertEqual(answer["since"], w.git("rev-parse", f"{merge}^1"))  # the review reads the held merge too
@@ -221,7 +220,7 @@ class MainMergeTest(unittest.TestCase):
                 self.assertEqual(w.git("rev-parse", f"{second}^1"), first)  # M2 sits on the held M1
                 if move:
                     w.advance_main(*move)
-                code, answer = self.conflict()
+                code, answer = self.conflict("--holder", w.delivery())
                 self.assertEqual((code, answer["verdict"]), (0, verdict), answer)
                 self.assertEqual(answer["since"], w.git("rev-parse", f"{first}^1"))  # from before M1, not from M2's parent
                 self.assertEqual(answer["head"], before)
@@ -231,13 +230,14 @@ class MainMergeTest(unittest.TestCase):
         first, second = self.two_merges()
         w.advance_main("other.txt", "x\n")
         before_first = w.git("rev-parse", f"{first}^1")
+        head = w.head()
         for reads, verdict, since, why in (
                 ([(first, second, "kept")], "clean", second, "the review passed everything in HEAD"),
                 ([(first, first, "kept")], "resolved", first, "the review passed M1 only, so M2 is still under review"),
-                ([(first, second, "one-sided")], "resolved", before_first, "a refused review passed nothing"),
+                ([(first, second, "one-sided")], "unreviewed", head, "a refused review passed nothing and refuses"),
                 ([("f" * 40, "f" * 40, "kept")], "resolved", before_first, "a pass at a head the branch does not hold"),
-                ([(first, first, "kept"), (second, second, "one-sided")], "resolved", first,
-                 "the latest pass counts, not the latest read")):
+                ([(first, first, "kept"), (second, second, "one-sided")], "unreviewed", head,
+                 "a later refused read refuses the merge it read")):
             with self.subTest(why):
                 code, answer = self.conflict("--holder", w.delivery(*reads))
                 self.assertEqual((code, answer["verdict"], answer["since"]), (0, verdict, since), answer)
@@ -249,6 +249,52 @@ class MainMergeTest(unittest.TestCase):
         code, answer = self.conflict()
 
         self.assertEqual((code, answer["verdict"], answer["since"]), (0, "conflict", w.head()), answer)
+
+    def test_main_conflict_starts_since_at_the_first_parent_of_an_unreviewed_merge_and_names_it(self):
+        w = self.w
+        self.conflicting()
+        merge = self.resolve_with("ours")
+        w.advance_main("other.txt", "x\n")
+        with self.subTest("with a holder"):
+            code, answer = self.conflict("--holder", w.delivery())
+
+            self.assertEqual((code, answer["verdict"], answer["since"]), (0, "resolved", w.git(f"rev-parse", f"{merge}^1")),
+                             answer)
+            self.assertEqual(answer["named"],
+                             main_merge.standing_named(main_merge.Standing("unreviewed", merge, "unreviewed"), "main"))
+        with self.subTest("no holder"):
+            code, answer = self.conflict()
+
+            self.assertEqual((code, answer["verdict"], answer["since"], answer["named"]),
+                             (0, "clean", w.head(), []), answer)
+
+    def test_main_conflict_answers_unreviewed_for_a_refused_or_imported_merge(self):
+        with self.subTest("refused"):
+            w = self.w
+            self.conflicting()
+            merge = self.resolve_with("ours")
+
+            code, answer = self.conflict("--holder", w.delivery((merge, merge, "one-sided")))
+
+            self.assertEqual((code, answer["verdict"], answer["since"], answer["files"]), (0, "unreviewed", w.head(), []),
+                             answer)
+            self.assertEqual(answer["named"], land_tally.refusal_named(merge))
+        with self.subTest("imported"):
+            self.w = w = SyncWorld(self)
+            w.worktree_git("switch", "-c", "lane")
+            w.advance_main("other.txt", "x\n")
+            w.worktree_git("fetch", "origin")
+            w.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
+            lane = w.head()
+            w.commit("slice.txt", "slice\n", "the slice")
+            w.worktree_git("switch", w.BRANCH)
+            w.worktree_git("merge", "--no-ff", "-m", "Merge slice 1 of issue 7", "lane")
+
+            code, answer = self.conflict("--holder", w.delivery())
+
+            self.assertEqual((code, answer["verdict"], answer["since"]), (0, "unreviewed", w.head()), answer)
+            self.assertEqual(answer["named"],
+                             main_merge.standing_named(main_merge.Standing("unreviewed", lane, "imported"), "main"))
 
     def test_merge_sides_judges_a_merge_made_on_top_of_a_held_resolution_too(self):
         w = self.w
@@ -545,8 +591,7 @@ class MainMergeTest(unittest.TestCase):
 
                 self.assertEqual((code, answer["verdict"]), (0, "held"), answer)
                 self.assertEqual(answer["since"], w.git("rev-parse", f"{merge}^1"))
-                self.assertEqual([each["restates"] for each in answer["named"]],
-                                 ["a resolution of origin/main that no review has passed"])
+                self.assertEqual([each["restates"] for each in answer["named"]], [UNREVIEWED])
                 self.assertEqual((w.head(), self.porcelain()), (before, ""))
         code, answer = self.held("--holder", w.delivery((merge, merge, "kept")))
         self.assertEqual((code, answer["verdict"], answer["named"]), (0, "none", []), answer)

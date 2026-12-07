@@ -41,8 +41,8 @@ STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command
         "mutates": True, "check": {"command": "issue-setup", "subcommand": "integration-sync"},
         "in": ["run.holder", "run.issue", "start.branch", "start.worktree_path"],
         "on": {"stacked": "stack-sync-verify", "current": "verification", "merged": "verification", "behind": "out-of-date",
-               "unreviewed": "out-of-date", "conflict": "main-merge", "error": "out-of-date", "refused": "out-of-date",
-               "exhausted": "out-of-date"}}
+               "unreviewed": "out-of-date", "held": "main-merge", "conflict": "main-merge", "error": "out-of-date",
+               "refused": "out-of-date", "exhausted": "out-of-date"}}
 MAIN_MERGE = {"id": "main-merge", "stage": "verifying", "kind": "call", "procedure": "main-merge", "holds": "run",
               "max_visits": 2,
               "on": {"done": "continue-sync", "setup": "setup", "claim-lost": "claim-lost", "out-of-date": "main-merge-unsettled",
@@ -56,7 +56,8 @@ MAIN_MERGE_GAP = {"id": "main-merge-gap", "stage": "verifying", "kind": "command
                   "subcommand": "main-conflict", "holds": "run",
                   "in": ["start.worktree_path", "start.branch", "continue-sync.tip", "run.holder"],
                   "on": {"conflict": "out-of-date", "clean": "out-of-date", "resolved": "out-of-date", "current": "out-of-date",
-                         "error": "out-of-date", "refused": "out-of-date", "exhausted": "out-of-date"}}
+                         "unreviewed": "out-of-date", "error": "out-of-date", "refused": "out-of-date",
+                         "exhausted": "out-of-date"}}
 CONFLICT = {"verdict": "conflict", "behind": 1, "files": ["shared.txt"], "tip": "1" * 40, "detail": "d", "named": []}
 VERIFY_STOPS = ("verify", "verify-unrelated", "verify-fix", "verify-fix-review")
 MERGE_STOPS = ("sync-review", "sync-fix")
@@ -324,7 +325,7 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
         third = self.run_sync(world, procedure, engine_core.replay(procedure, inputs, events).action, holder)[1]
         events += events_of([("continue-sync", third["verdict"], third)])
         action = engine_core.replay(procedure, inputs, events).action
-        self.assertEqual(third["verdict"], "conflict")  # never `current` or `merged`, whether or not main moved
+        self.assertEqual(third["verdict"], "held")  # never `current` or `merged`, whether or not main moved
         self.assertEqual((action.step, action.subcommand), ("main-merge-held", "main-held"))
         values = {"start.worktree_path": str(world.worktree), "start.branch": world.BRANCH, "continue-sync.tip": third["tip"],
                   "run.holder": holder}
@@ -334,7 +335,8 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
         self.addCleanup(lambda: STEPS.record({("deliver", step) for step, _ in edges_of(replay)}))
 
         self.assertEqual(held["verdict"], "held")
-        self.assertEqual([each["restates"] for each in held["named"]], ["a resolution of origin/main that no review has passed"])
+        self.assertEqual([each["restates"] for each in held["named"]],
+                         ["a merge of the integration branch no review accepted: no head that holds it lands"])
         self.assertEqual(replay.action, Stop("main-merge-refused", "owner-decision", "main-merge"))  # never `out-of-date`
         self.assertNotIn(("main-merge-gap", "conflict"), edges_of(replay))
         run = self.run_of("deliver")  # the stop's card is read from the ledger: it names the refused merge

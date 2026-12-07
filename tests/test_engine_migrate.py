@@ -544,8 +544,8 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
     @staticmethod
     def before_main_merge_edit(directory: Path) -> None:
-        """The three entries as they were before a conflict with main was resolved: no `main-merge` step, no `conflict`
-        mapping of `continue-sync`, and no `main-merge.json`."""
+        """The three entries as they were before a conflict with main was resolved: no `main-merge` step, no `conflict` or
+        `held` mapping of `continue-sync`, and no `main-merge.json`."""
         for name in ("deliver", "default", "outline"):
             path = directory / f"{name}.json"
             document = json.loads(path.read_text(encoding="utf-8"))
@@ -555,7 +555,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
             del document["stops"]["main-merge-refused"]
             for item in document["steps"]:
                 if item["id"] == "continue-sync":
-                    del item["on"]["conflict"]
+                    del item["on"]["conflict"], item["on"]["held"]
             path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         (directory / "main-merge.json").unlink()
 

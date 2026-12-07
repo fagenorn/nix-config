@@ -53,7 +53,7 @@
      "on": {"stop": "task", "answer": "prove-fix", "resolve": "prepare", "exhausted": "prove-unresolved"}},
     {"id": "prepare", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "main-conflict", "holds": "run",
      "in": ["preflight.worktree_path", "preflight.branch", "prove.tip"],
-     "on": {"conflict": "prove-resolve", "clean": "prove", "resolved": "prove", "current": "prove", "error": "prove-refused", "refused": "prove-refused", "exhausted": "prove-refused"}},
+     "on": {"conflict": "prove-resolve", "clean": "prove", "resolved": "prove", "current": "prove", "unreviewed": "prove-refused", "error": "prove-refused", "refused": "prove-refused", "exhausted": "prove-refused"}},
     {"id": "prove-resolve", "stage": "building", "kind": "agent", "role": "implementer", "prompt": "prove-resolve.md", "reply": "restack-resolve.reply.json", "outcome_from": "status", "worktree": {"path": "preflight.worktree_path", "branch": "preflight.branch"}, "holds": "run", "mutates": true, "max_visits": 1,
      "in": ["run.issue", "run.repo", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "prepare.files", "prepare.tip", "prepare.intent"],
      "on": {"done": "prove", "blocked": "prove-conflict", "no-reply": "prove-refused", "out-of-bounds": "prove-refused", "exhausted": "prove-refused"}},

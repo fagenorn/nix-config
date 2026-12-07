@@ -18,7 +18,7 @@ import sys
 import unittest
 from unittest import mock
 
-from agent_tools.delivery import engine_core, engine_session, landing
+from agent_tools.delivery import engine_core, engine_session, landing, main_merge
 from agent_tools.delivery.engine_core import Done, RunCall, RunCommand, StartSession, Stop
 from tests.engine_look_support import edges_of, ended, events_of, step_argv
 from tests.engine_procedure_copies import PROCEDURES
@@ -201,6 +201,48 @@ class MainMergeTest(Replayed):
         self.assertEqual((type(landing_call), landing_call.step), (RunCall, "landing"))
         self.assertEqual((world.worktree / "shared.txt").read_text(encoding="utf-8"), "A\nB\n")
         self.assertEqual(world.worktree_git("merge-base", "--is-ancestor", first["tip"], "HEAD", check=False).returncode, 0)
+
+    def test_a_plain_merge_of_main_made_outside_the_run_is_reviewed_by_the_child_and_its_acceptance_recorded(self):
+        world = SyncWorld(self)
+        world.advance_main("other.txt", "x\n")  # main moves without conflict
+        world.worktree_git("fetch", "origin")
+        world.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")  # a merge made outside the run
+        merge = world.head()
+        world.holder = world.delivery()
+        procedure, inputs = procedure_of("deliver"), inputs_of(world.holder)
+        events = stopped("deliver", world.worktree)
+        continue_at(procedure, inputs, events)
+
+        first = self.run_sync(world)
+        events += events_of([("continue-sync", first["verdict"], first)])
+        after = engine_core.replay(procedure, inputs, events).action
+
+        self.assertEqual((first["verdict"], first["merge_commit"]), ("held", merge))
+        self.assertEqual((type(after), after.step, after.procedure), (RunCall, "main-merge", "main-merge"))
+
+        route = Route(self, world)
+        route.cleared()
+        prepared = route.real("prepare")
+        self.assertEqual((prepared["verdict"], prepared["since"]), ("current", world.git("rev-parse", f"{merge}^1")))
+        read = route.real("merge-of")
+        self.assertEqual((read["verdict"], read["merge_commit"], read["head"]), ("clean", merge, merge))
+        action = route.replay().action
+        self.assertEqual((type(action), action.step), (RunCommand, "sides"))  # the read is reviewed, never done
+        self.assertEqual(route.real("sides")["verdict"], "kept")
+        route.report("merge-review", "pass", {"verdict": "pass", "findings": []})
+        self.assertEqual(route.real("held")["verdict"], "kept")
+        self.assertIsInstance(route.replay().action, Done)
+
+        world.recorded(world.holder, ("merge-of", 1, "clean", route.results["merge-of"]),
+                       ("sides", 1, "kept", route.results["sides"]),
+                       ("merge-review", 1, "pass", {"verdict": "pass", "findings": []}),
+                       ("held", 1, "kept", route.results["held"]))
+        self.assertIsNone(main_merge.judge(world.worktree, world.holder, "HEAD", "main", fetch=False))
+        events += events_of([("main-merge", "done", ended("done"))])
+        second = self.run_sync(world)
+
+        self.assertEqual(second["verdict"], "current")
+        self.assertEqual(engine_core.replay(procedure, inputs, events).action.step, "continue-sync")
 
     def test_a_builder_that_cannot_settle_the_merge_stops_out_of_date_naming_the_files_and_its_reason_with_the_branch_unchanged(self):
         world, route, prepared = self.to_the_builder()
@@ -489,14 +531,14 @@ class MainMergeTest(Replayed):
         routes = {"preflight": {"clear": "prepare", "closed": "setup", "parked": "setup", "duplicate": "setup",
                                 "open-pr": "setup", "error": "setup", "refused": "setup"},
                   "prepare": {"conflict": "resolve", "clean": "done", "resolved": "merge-of", "current": "merge-of",
-                              "error": "out-of-date", "refused": "out-of-date"},
+                              "unreviewed": "out-of-date", "error": "out-of-date", "refused": "out-of-date"},
                   "resolve": {"done": "merge-of", "blocked": "unsettled", "no-reply": "unanswered",
                               "out-of-bounds": "unanswered", "exhausted": "unanswered"},
                   "unsettled": {"aborted": "out-of-date", "left": "out-of-date", "error": "out-of-date",
                                 "refused": "out-of-date"},
                   "unanswered": {"aborted": "out-of-date", "left": "out-of-date", "error": "out-of-date",
                                  "refused": "out-of-date"},
-                  "merge-of": {"clean": "done", "review": "sides", "moved": "sides", "none": "unanswered",
+                  "merge-of": {"clean": "sides", "review": "sides", "moved": "sides", "none": "unanswered",
                                "error": "out-of-date", "refused": "out-of-date"},
                   "sides": {"kept": "merge-review", "one-sided": "merge-review", "error": "out-of-date",
                             "refused": "out-of-date"},
