@@ -279,17 +279,33 @@ class SelectionTest(unittest.TestCase):
         chain = [proc(11 + i, 10 + i, 501, SCRATCH, 0) for i in range(depth)]
         table = table_of(*reversed(chain), holder)
         found = workloads(table, OWNERS, protected_pids(table, None, set()), holders={10})
-        self.assertEqual({w.key: set(w.pids) for w in found}, {"agent:holder:10": {10, *(p.pid for p in chain)}})
+        (workload,) = found
+        self.assertEqual(workload.key, "agent:holder:10")
+        self.assertEqual(workload.cls, "verify_run")
+        self.assertEqual(set(workload.pids), {10, *(p.pid for p in chain)})
 
     def test_a_cycle_in_the_parent_links_deeper_than_the_recursion_limit_is_climbed_without_error(self):
         depth = 5000
         pids = range(10, 10 + depth)
 
+        class BoundedTable(dict):
+            """A table that fails the test once the climbs read it past a cap, instead of letting a climb that
+            lost its cycle check grow its path without end. The cap is the cost of the correct climb, which
+            reads about depth squared times, plus half again; the path it can grow to stays far under 1 GiB."""
+
+            reads = 0
+
+            def get(self, pid, default=None):
+                self.reads += 1
+                if self.reads > depth * depth * 3 // 2:
+                    raise AssertionError("a climb of the parent-link ring does not terminate")
+                return super().get(pid, default)
+
         def ring(rooted):
-            return table_of(*(
+            return BoundedTable(table_of(*(
                 proc(pid, 10 + (pid - 10 + 1) % depth, 501, W1 if rooted and pid == 10 else SCRATCH, 0)
                 for pid in pids
-            ))
+            )))
 
         found = selected(ring(rooted=True))
         self.assertEqual({w.key: set(w.pids) for w in found}, {f"agent:{W1}": set(pids)})
