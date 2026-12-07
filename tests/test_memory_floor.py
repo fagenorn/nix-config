@@ -761,9 +761,12 @@ class FootprintReadTest(unittest.TestCase):
         self.assertEqual(daemon.record.get("floor_unmets", 0), 0)
 
 
-def fake_libproc(rusage=0, bsdinfo=None, footprint=0):
+def fake_libproc(rusage=0, bsdinfo=None, footprint=0, written=136):
     """A libSystem answering proc_pid_rusage and proc_pidinfo(PROC_PIDTBSDINFO) as the kernel lays them out:
-    proc_pid_rusage's phys_footprint at byte 72, proc_bsdinfo's pbi_pid at 12, pbi_ppid at 16, start at 120."""
+    proc_pid_rusage's phys_footprint at byte 72, proc_bsdinfo's pbi_pid at 12, pbi_ppid at 16, start at 120.
+
+    From <sys/proc_info.h>: PROC_PIDTBSDINFO is 3 and sizeof(struct proc_bsdinfo) is 136. The kernel answers
+    no other flavor here, 0 for a buffer under 136 bytes, and else `written`, the bytes it filled."""
     lib = mock.MagicMock()
 
     def pid_rusage(pid, flavor, buffer):
@@ -771,12 +774,14 @@ def fake_libproc(rusage=0, bsdinfo=None, footprint=0):
         return rusage
 
     def pidinfo(pid, flavor, arg, buffer, size):
-        if bsdinfo is None:
+        if bsdinfo is None or flavor != 3 or arg != 0:
             return -1
+        if size < 136:
+            return 0
         found, ppid, seconds, microseconds = bsdinfo
         struct.pack_into("<II", buffer, 12, found, ppid)
         struct.pack_into("<QQ", buffer, 120, seconds, microseconds)
-        return size
+        return written
 
     lib.proc_pid_rusage.side_effect = pid_rusage
     lib.proc_pidinfo.side_effect = pidinfo
@@ -795,6 +800,7 @@ class LibprocReaderTest(unittest.TestCase):
         self.assertIsNone(read(21))  # the kernel answered for another pid
         self.assertIsNone(fake_libproc(bsdinfo=None)[3](20))
         self.assertIsNone(fake_libproc(bsdinfo=(20, 10, 0, 0))[3](20))  # no start time
+        self.assertIsNone(fake_libproc(bsdinfo=(20, 10, 1_000, 5), written=100)[3](20))  # a short read
 
 
 class StartedTest(unittest.TestCase):
@@ -810,6 +816,19 @@ class StartedTest(unittest.TestCase):
                     listing, OWNERS, lambda pid: GIB, lambda pid: W1, lambda pid: None, lambda pid, read=read: read
                 )
                 self.assertEqual(table[301].started, wanted)
+
+
+class ReusedPidTest(unittest.TestCase):
+    def test_a_row_whose_start_changed_while_its_attributes_were_read_is_dropped(self):
+        listing = {301: (300, 501, "node"), 302: (300, 501, "node")}
+        reads = {301: [(300, 7_000), (300, 8_000)], 302: [(300, 7_000), (300, 7_000)]}
+
+        def started(pid):
+            return reads[pid].pop(0)
+
+        table = read_table(listing, OWNERS, lambda pid: GIB, lambda pid: W1, lambda pid: None, started)
+        # Pid 301 was another process by the time its start was read again: its cwd is not that process's.
+        self.assertEqual({pid: p.started for pid, p in table.items()}, {302: 7_000})
 
 
 class UnattributedTest(unittest.TestCase):

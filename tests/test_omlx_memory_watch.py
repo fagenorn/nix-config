@@ -648,6 +648,22 @@ class FloorRecordTest(WatchCase):
         saved = self.read_state()
         self.assertEqual((saved["floor_kills_seen"], saved["floor_log"]), (2, []))
 
+    def test_a_kill_with_unread_members_says_its_size_is_what_was_measured(self):
+        self.put_state(state(floor_kills_seen=1))
+        self.floor(kills=2, recent=[kill(2, tree_bytes=0, processes=3, unread_processes=3)])
+        self.health()
+        self.settings_on()
+        done = self.sample()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.texts(), [
+            "eleven-m5: the memory floor ended anis's workload node vitest run (3 processes, "
+            "0.0 GiB measured, 3 unread, under the 16 GiB floor). Available 0.2 GiB before, 140.3 GiB after. "
+            + SEE])
+        self.assertTrue(done.stdout.endswith(" signals=term+kill unread_processes=3\n"))
+        (day,) = (self.state_dir / "samples").glob("*.jsonl")
+        (event,) = [e for e in json.loads(day.read_text().splitlines()[-1])["events"] if e["kind"] == "floor_kill"]
+        self.assertEqual((event["tree_gib"], event["unread_processes"]), (0.0, 3))
+
     def test_a_pressure_kill_alert_names_the_pressure_figure_not_the_floor(self):
         self.put_state(state(floor_kills_seen=1))
         self.floor(kills=2, pressure_line_bytes=115 * GIB, recent=[

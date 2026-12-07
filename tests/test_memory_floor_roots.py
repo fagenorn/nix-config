@@ -8,10 +8,14 @@ Run: just agent-workflow-tests
 """
 
 import dataclasses
+import pathlib
 import re
+import tempfile
 import unittest
 
-from agent_tools.hosts.memory_floor import Refused, _candidates, launchd_started, protected_pids, selection
+from agent_tools.hosts.memory_floor import (
+    Refused, _candidates, launchd_started, protected_pids, read_git_worktrees, selection,
+)
 
 from .test_memory_floor import GIB, LIMITS, OWNERS, SCRATCH, W1, W2, W4, proc, table_of
 from .test_memory_floor_classes import ClassIo, daemon_of, every_class, termed
@@ -193,6 +197,17 @@ class GitDirectoryTest(unittest.TestCase):
         self.assertIn(f" workload=agent:{git_dir} root_pid=10 ", kills[0])
         self.assertIn(" processes=1400 ", kills[0])
 
+    def test_only_a_directory_below_a_worktrees_directory_is_a_worktree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            worktrees = pathlib.Path(temp, "project", ".git", "worktrees")
+            worktrees.mkdir(parents=True)
+            pattern = str(worktrees / "*")
+            (worktrees / "stray-file").write_text("left behind")
+            (worktrees / "dangling").symlink_to(pathlib.Path(temp, "missing"))
+            self.assertEqual(read_git_worktrees([pattern]), set())
+            (worktrees / "issue-1").mkdir()
+            self.assertEqual(read_git_worktrees([pattern]), {str(worktrees / "issue-1")})
+
     def test_a_process_in_the_common_git_directory_is_a_workload_only_while_its_project_has_a_worktree(self):
         common = "/Users/anis/Projects/nix-config/.git"
         table = table_of(proc(10, 1, 501, common + "/objects", 120))
@@ -240,6 +255,22 @@ class OrphanTest(unittest.TestCase):
                 self.assertEqual(members_of(sample()), wanted[name])
 
         self.assertEqual(selection(second["the same start"], OWNERS, protected_pids(second["the same start"], None, set()))[0], [])
+
+    def test_an_orphan_below_a_live_verify_slot_holder_stays_in_its_verify_run(self):
+        holder = dataclasses.replace(started(710, 1, SCRATCH, 1_000), command=every_class()[710].command)
+        first = table_of(holder, started(711, 710, SCRATCH, 2_000), started(712, 711, SCRATCH, 3_000))
+        daemon = daemon_of_roots([40], first, holders={710})
+        sample = lambda: _candidates(LIMITS, daemon.io, OWNERS, daemon.loop, daemon.record, daemon.lines.append)
+
+        def groups():
+            return [(w.key, w.cls, w.holder, set(w.pids)) for w in sample().workloads]
+
+        key = "agent:holder:710"
+        self.assertEqual(groups(), [(key, "verify_run", 710, {710, 711, 712})])
+        # The shell between the holder and its worker dies: the worker is a child of pid 1 and keeps its run.
+        daemon.fake.base = table_of(holder, started(712, 1, SCRATCH, 3_000))
+        for _ in range(2):
+            self.assertEqual(groups(), [(key, "verify_run", 710, {710, 712})])
 
     def test_a_process_that_never_lost_a_parent_keeps_no_workload_once_it_leaves_its_match(self):
         common = "/Users/anis/Projects/nix-config/.git"
