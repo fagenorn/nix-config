@@ -124,7 +124,15 @@ under `root` (`SELECTION_VARIABLES`), sets `GIT_NO_LAZY_FETCH=1` so a partial
 clone with a missing blob is no verdict instead of a network fetch, passes
 `--no-color` so forced colour changes no path, and runs only `rev-parse`,
 `merge-base`, `ls-tree`, `cat-file` and `diff-tree`. An argument git cannot be
-given (a NUL in a branch name) is a failed read, never an error.
+given (a NUL in a branch name) is a failed read, never an error. Every git child
+runs in a process group of its own that is killed whole when the timeout
+passes, so a child or a grandchild it started cannot hold a read past its bound;
+the read then gives up its pipe without waiting for end of file. A SIGTERM to
+the process while a child runs ends that group the same way before the exit. Git reads
+`cat-file`'s object ids from an anonymous temporary file made in a temporary
+directory outside the repository, chosen by inspection alone and never the
+current directory (with no such directory the read fails), and its stderr is
+discarded, so a read never fills a pipe in each direction.
 
 A file is text or binary by its committed bytes alone: a NUL among its first
 8,000 bytes makes it binary, as git decides it for `grep -I`, whatever a
@@ -137,10 +145,14 @@ never-rise commands share: it prints `<command>: <reason>` on stderr and returns
 repository's top level, or a revision it cannot resolve or read.
 """
 
+import contextlib
 import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
+import threading
 from collections import Counter
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
@@ -151,6 +163,9 @@ from typing import NamedTuple
 from agent_tools.delivery import rule_ids
 
 REMOTE = "origin"
+REAP_SECONDS = 5.0
+TEMPORARY_VARIABLES = ("TMPDIR", "TEMP", "TMP")
+TEMPORARY_DIRECTORIES = ("/tmp", "/var/tmp", "/usr/tmp")
 SELECTION_VARIABLES = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR")
@@ -308,18 +323,124 @@ class Verdict(NamedTuple):
     findings: tuple[Finding, ...] = ()
 
 
+def _object_id_directory(root: Path) -> str | None:
+    """The first writable temporary directory outside `root`, found by inspection alone."""
+    top = Path(root).resolve()
+    try:
+        identity = os.stat(root)
+    except OSError:
+        identity = None
+    candidates = [tempfile.tempdir] if tempfile.tempdir is not None else []
+    candidates += [os.environ.get(name) for name in TEMPORARY_VARIABLES]
+    candidates += TEMPORARY_DIRECTORIES
+    for candidate in candidates:
+        if not candidate:
+            continue
+        name = os.fsdecode(candidate)
+        place = Path(name).resolve()
+        if place == top or top in place.parents or _is_within(place, identity):
+            continue
+        if os.path.isdir(name) and os.access(name, os.W_OK | os.X_OK):
+            return name
+    return None
+
+
+def _is_within(place: Path, identity: os.stat_result | None) -> bool:
+    """True when `place` or one of its ancestors is the very directory `identity` describes,
+    whatever the spelling of its name."""
+    if identity is None:
+        return False
+    for ancestor in (place, *place.parents):
+        try:
+            if os.path.samestat(os.stat(ancestor), identity):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _git(root: Path, args: Sequence[str], timeout: float | None,
          stdin: bytes | None = None) -> bytes | None:
     """Run one read-only git child; its stdout, or None when it did not succeed."""
     env = {k: v for k, v in os.environ.items() if k not in SELECTION_VARIABLES}
     env["GIT_NO_LAZY_FETCH"] = "1"
+    argv = ["git", "-C", str(root), *args]
     try:
-        done = subprocess.run(
-            ["git", "-C", str(root), *args], capture_output=True, timeout=timeout, env=env,
-            input=stdin)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        with contextlib.ExitStack() as stack:
+            state = _end_on_sigterm(stack)
+            try:
+                source = subprocess.DEVNULL
+                if stdin is not None:
+                    directory = _object_id_directory(root)
+                    if directory is None:
+                        return None
+                    source = stack.enter_context(tempfile.TemporaryFile(dir=directory))
+                    source.write(stdin)
+                    source.seek(0)
+                child = subprocess.Popen(
+                    argv, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    env=env, start_new_session=True)
+            except (OSError, ValueError):
+                if state["signalled"]:
+                    raise SystemExit(128 + signal.SIGTERM)
+                return None
+            state["child"] = child
+            stack.callback(child.stdout.close)
+            try:
+                if state["signalled"]:
+                    raise SystemExit(128 + signal.SIGTERM)
+                out, _ = child.communicate(timeout=timeout)
+            except (subprocess.TimeoutExpired, OSError):
+                _end_child(child)
+                return None
+            except BaseException:
+                _end_child(child)
+                raise
+    except OSError:
         return None
-    return done.stdout if done.returncode == 0 else None
+    return out if child.returncode == 0 else None
+
+
+def _end_on_sigterm(stack: contextlib.ExitStack) -> dict:
+    """Make a SIGTERM raise `SystemExit` once a git child runs, so the caller's cleanup ends
+    that child's group; a signal that arrives before the child exists is held until it does.
+
+    The handler is installed on the main thread only and the previous one is put back when
+    `stack` closes; a repeated signal while the exit unwinds is ignored."""
+    state = {"child": None, "signalled": False}
+    if threading.current_thread() is not threading.main_thread():
+        return state
+
+    def handler(signum, frame):
+        if state["signalled"]:
+            return
+        state["signalled"] = True
+        if state["child"] is not None:
+            raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, handler)
+    stack.callback(signal.signal, signal.SIGTERM,
+                   previous if previous is not None else signal.SIG_DFL)
+    return state
+
+
+def _end_child(child: subprocess.Popen) -> None:
+    """End a git child that is still running and wait a bounded time for it to go.
+
+    The whole group is killed first; a group the system refuses is answered by
+    killing the leader itself, and a leader that still does not go is left, never waited
+    for without a bound."""
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    with contextlib.suppress(OSError):
+        child.kill()
+    child.stdout.close()
+    try:
+        child.wait(timeout=REAP_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def _revision(output: bytes | None) -> str | None:
