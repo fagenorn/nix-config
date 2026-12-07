@@ -69,6 +69,10 @@ needs a reading of the process table that a console poll does not take. The rule
   engine reads stopped at `no-record`, need `retry`; an `engine-fault` stop reads as stopped unless a live engine that took
   the lock after it (its `started` later than the stop) walks on.
 
+- P17. The service posts one `sprint.messaged` row with `engine_stop` (`stop_key`) and `stop_message`'s text per stop of a
+  shown stopped run whose stop waits on someone (need not `nothing`, and not `engine-updated`, which the engine continues
+  itself by reload), to its newest open sprint, once the issue is read open or cannot be read.
+
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
 
@@ -82,7 +86,7 @@ from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import spend as spend_module, sprints
 from agent_tools.console.deliveries import stage_words
 from agent_tools.console.event_log import Event
-from agent_tools.delivery import engine_ledger
+from agent_tools.delivery import engine_ledger, procedure_terms
 from agent_tools.delivery.engine_ledger import LedgerError, RunState
 
 ENGINE_RUN_ENDED = "engine_run.ended"
@@ -163,6 +167,34 @@ def _line_reading(state: RunState) -> str:
     if kind == "waiting":
         return f"{stage_text(state)}, {wait_text(state)}"
     return f"{stage_text(state)}, moving"
+
+
+NO_RECORD_DETAIL = "; it left no record of how it ended"
+FAULT_DETAIL = "; the error: {fault}"
+STOP_MESSAGE = ("The engine run {run} of issue #{issue} stopped at step {step} ({stop}), need {need}{detail}. "
+                "Read it with engine status; if the owner must decide, raise a card with sprint ask.")
+
+
+def stop_awaited(state: RunState) -> bool:
+    """Whether the run is stopped on someone: its need is not `nothing` and the engine does not reload past it."""
+    return (reading(state) == "stopped" and state.stop["need"] != "nothing"  # type: ignore[index]
+            and state.stop["name"] != procedure_terms.ENGINE_UPDATED)  # type: ignore[index]
+
+
+def stop_key(state: RunState) -> str:
+    """The identity of one stop of a run: the run, the stop's name and the time of the run's last event."""
+    return f"{state.run} {state.stop['name']} {state.last_event}"  # type: ignore[index]
+
+
+def stop_message(state: RunState) -> str:
+    """The manager's word that the run stopped: where, why and what it needs, with the error when it has one."""
+    stop = state.stop
+    if "fault" in stop:  # type: ignore[operator]
+        detail = FAULT_DETAIL.format(fault=stop["fault"])  # type: ignore[index]
+    else:
+        detail = NO_RECORD_DETAIL if stop["name"] == engine_ledger.NO_RECORD else ""  # type: ignore[index]
+    return STOP_MESSAGE.format(run=state.run, issue=state.issue, step=state.step or "none", stop=stop["name"],  # type: ignore[index]
+                               need=stop["need"], detail=detail)  # type: ignore[index]
 
 
 def _ended(state: RunState, kind: str) -> bool:
