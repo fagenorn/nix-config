@@ -18,7 +18,8 @@ internal sealed class ForgeClaimTakeoverWorld
     public const string TakerSession = "0e0e0e0e-taker";
     public const string Branch = "issue-7-x";
     public const string Worktree = "/srv/repo/.worktrees/issue-7-x";
-    public const string Old = "2026-11-01T00:00:00Z"; // the world's server now is 2026-11-06T10:00:00Z
+    public const string Old = "2026-11-01T00:00:00Z"; // the world's server now is 2026-11-06T10:00:00Z: past the 72 hour abandonment
+    public const string StaleOnly = "2026-11-04T10:00:00Z"; // 48 hours before it: stale, not abandoned
 
     public const string OriginCall = "remote get-url origin";
     public const string ListCall = "worktree list --porcelain -z";
