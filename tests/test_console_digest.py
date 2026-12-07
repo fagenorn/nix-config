@@ -793,6 +793,26 @@ class QuestionWithdrawDigestTest(unittest.TestCase):
             "Which store keeps the checkpoints?"])
         self.assertEqual(found[0]["kind"], "question_withdrawn")
 
+    def test_a_question_closed_by_activation_is_one_line_naming_its_merge(self):
+        merge, revision = "0123456789abcdef" * 2 + "01234567", "f" * 40
+        asked = Event(4, at(4, hour=9), QUESTIONS_ASKED, "owner/p01", {
+            "sprint_id": self.SID, "goal": self.GOAL, "blocker": False,
+            "questions": [self.question(self.ASK0, activate={"merge": merge})]})
+        activated = {"activated": {"merge": merge, "revision": revision}}
+        rows = [*self.base()[:3], asked]
+        found = digest(moments([*rows, self.withdrawal(**activated)], {}, {}), LOOK, NOW)["recent"]
+        self.assertEqual(sentences(found), [
+            "The card on make the importer resumable asking to switch on 0123456789ab closed: "
+            "this computer runs it."])
+        self.assertEqual(found[0]["kind"], "activation_closed")
+        # A repeat the fold ignores says nothing; the manager's own withdrawal keeps its sentence.
+        again = digest(moments([*rows, self.withdrawal(**activated), self.withdrawal(6, **activated)],
+                               {}, {}), LOOK, NOW)["recent"]
+        self.assertEqual(len(again), 1)
+        self.assertEqual(sentences(self.said(self.withdrawal())), [
+            "The manager of make the importer resumable took back a question: "
+            "Which store keeps the checkpoints?"])
+
     def test_a_withdrawal_the_fold_ignores_or_with_a_member_missing_says_nothing(self):
         for name, rows in (
                 ("no project", [self.withdrawal(project=None)]),

@@ -56,7 +56,9 @@ Event kinds read:
   questions. It speaks only when the event's project is a str, the payload `question` and `goal` are
   str and that question of that sprint (by `sprint_id`, `round` and `index`) has no `withdrawn_at`
   in the fold before the row and one in the fold after it, so a row the fold ignores (a question
-  answered, gone or already taken back, a sprint closed, stopped or ended) says nothing.
+  answered, gone or already taken back, a sprint closed, stopped or ended) says nothing. A row whose
+  `activated` is an object with a 40-hex str `merge` (#2403, ADR-console-115: the console closed a card
+  asking to switch that merge on, because this host runs it) speaks the `activation_closed` moment instead.
 - `questions.asked` (`event_log.QUESTIONS_ASKED`, #1099): a round that replaces questions. It speaks
   only when the event's project is a str and the fold after the row has a question whose
   `replaced_by` is the row's `seq`; a round that replaces nothing says nothing.
@@ -131,6 +133,7 @@ withdrawal removes the sprint).
     sprint_state     The sprint for <project_id> changed to <its ball words, or its state once ended>: <title>
     merge_refused    A merge in <title> was refused: <reason>
     question_withdrawn The manager of <title> took back a question: <question>
+    activation_closed  The card on <title> asking to switch on <merge, 12 hex> closed: this computer runs it.
     question_replaced  The manager of <title> replaced a question: <the replaced question's ask>
                        (`The manager of <title> replaced <n> questions` when n > 1 were replaced)
     answer_differs   An answer for <project_id>: You chose '<answer>' over the recommended '<recommended>': <question>
@@ -177,6 +180,7 @@ with `<moment> = {"at", "kind", "sentence"}`, newest first by `(at, seq)`.
 `omitted` counts the rest; `since` is null on a first visit, so the clock alone
 never changes the object except when a moment leaves a first-visit window.
 """
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -222,6 +226,8 @@ MANAGER_MOVED = "manager_moved"
 QUOTA_RESUMED = "quota_resumed"
 PROJECT_REGISTERED = "project_registered"
 QUESTION_WITHDRAWN_MOMENT = "question_withdrawn"
+ACTIVATION_CLOSED = "activation_closed"
+_HEX40 = re.compile("[0-9a-f]{40}")
 QUESTION_REPLACED_MOMENT = "question_replaced"
 DELIVERY_ENDED = "delivery_ended"
 
@@ -376,6 +382,12 @@ def _withdrawn_moment(event: Event, previous: Mapping[str, SprintState],
     if not any((q.round_id, q.index) == key and q.withdrawn_at is not None
                and key in was_open for q in after.questions):
         return None
+    title = _title(sprint_id, goal, folded)
+    activated = payload.get("activated")
+    merge = activated.get("merge") if isinstance(activated, dict) else None
+    if isinstance(merge, str) and _HEX40.fullmatch(merge):
+        return (ACTIVATION_CLOSED,
+                f"The card on {title} asking to switch on {merge[:12]} closed: this computer runs it.")
     return (QUESTION_WITHDRAWN_MOMENT,
             f"The manager of {_title(sprint_id, goal, folded)} took back a question: {ask}")
 
