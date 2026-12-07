@@ -10852,15 +10852,16 @@ class ConsoleService(ActionPermit):
                 self._activation = found
                 self._publish()
         if found is not None:
-            self._close_activated(found)
+            self._close_activated(found, began)
 
-    def _close_activated(self, reading: activation.Activation) -> None:
+    def _close_activated(self, reading: activation.Activation, began: int) -> None:
         """Close each open activation card of the reading's project whose merge this host runs (#2403).
 
         A card is a manager's question with an `activate` merge (withdrawn) or a tracker act prompt whose item
         carries `activates` (marked by an `inbox.activated` row). `activation.contains` runs git, so it runs outside
         the ingest lock; a card is closed only if it is still open under the lock, so an owner's answer meanwhile
-        is never overwritten.
+        is never overwritten, and only if no later reading (poll number above `began`) has been applied meanwhile,
+        so a rollback it saw is never overtaken by this older reading's closure.
         """
         revision = reading.revision
         if revision is None:
@@ -10884,6 +10885,8 @@ class ConsoleService(ActionPermit):
         if not contained and not reached:
             return
         with self._ingest:
+            if began < self._activation_applied:
+                return
             rows = []
             for sprint_id, round_id, index, merge in contained:
                 sprint = self._sprints.get(sprint_id)

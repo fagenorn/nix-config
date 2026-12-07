@@ -701,6 +701,29 @@ class ActivationServiceTest(Trees):
         svc.poll_activation()
         self.assertEqual(support.log_rows(self.store), rows)
 
+    def test_an_older_reading_does_not_close_a_card_after_a_newer_one_saw_a_rollback(self):
+        self.advance({SKILL: "demo v2\n"})
+        tip, built = self.origin_commit(), self.built
+        support.write_registry(self.registry, [{"project_id": "owner/cfg", "root": str(self.checkout)}])
+        rollback = Activation(str(self.checkout), (), tip, (), "f" * 40)
+        reader = Fake(Activation(str(self.checkout), (), tip, (), tip), rollback)
+        svc = self.opened(reader)
+        sid = self.sprint(svc, "owner/cfg", "only", [built])
+        real, inside = activation.contains, []
+
+        def contains(root, merge, revision):
+            answer = real(root, merge, revision)
+            if not inside:  # while the older poll checks ancestry, a newer poll applies a rollback
+                inside.append(True)
+                svc.poll_activation()
+            return answer
+
+        with mock.patch.object(activation, "contains", contains):
+            svc.poll_activation()
+        self.assertEqual(len(reader.calls), 2)
+        self.assertEqual(self.withdrawn(), [])
+        self.assertEqual(self.card_of(svc, sid)["waiting"], 1)
+
     def act_item(self, issue, comment_id, merge):
         """The tracker's verify-act prompt of one held check whose `then` probes `deployed_includes` (`inbox.read_items`)."""
         return {
