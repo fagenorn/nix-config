@@ -57,6 +57,7 @@ OWNERS = Owners(
     ("/Users/anis/Projects/*/.worktrees/*", "/private/tmp/verify-pending-*"),
     ((534, "_github-runner-jarbird"),),
     agent_sessions=("claude", ".claude-unwrapped"),
+    agent_git_roots=("/Users/anis/Projects/*/.git/worktrees/*",),
 )
 MAIN = "/Users/anis/Projects/nix-config"
 SCRATCH = "/private/tmp/claude-501/scratch"

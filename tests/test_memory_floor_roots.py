@@ -13,7 +13,7 @@ import unittest
 
 from agent_tools.hosts.memory_floor import Refused, launchd_started, protected_pids, selection
 
-from .test_memory_floor import OWNERS, W1, W2, W4, proc, table_of
+from .test_memory_floor import GIB, OWNERS, W1, W2, W4, proc, table_of
 from .test_memory_floor_classes import ClassIo, daemon_of, every_class, termed
 
 TIER = "fast"
@@ -168,6 +168,26 @@ class RootTest(unittest.TestCase):
         kill_at = next(i for i, line in enumerate(daemon.lines) if " memory_kill " in line)
         self.assertGreater(daemon.lines.index(lines[0]), kill_at)
         self.assertEqual({pid for _, pid in daemon.fake.signals} & {800, 801}, set())
+
+
+class GitDirectoryTest(unittest.TestCase):
+    def test_a_1400_deep_ppid_1_chain_in_a_worktree_git_directory_is_ended_under_the_floor(self):
+        depth = 1400
+        git_dir = "/Users/anis/Projects/nix-config/.git/worktrees/issue-2372"
+        chain = [proc(10 + i, 1 if i == 0 else 9 + i, 501, git_dir, 120 / depth) for i in range(depth)]
+        pids = {p.pid for p in chain}
+        table = table_of(*chain)
+        found, refused = selection(table, OWNERS, protected_pids(table, None, set()))
+        self.assertEqual([(w.key, w.root_pid, set(w.pids)) for w in found], [("agent:" + git_dir, 10, pids)])
+        self.assertEqual(refused, [])
+
+        daemon = daemon_of_roots([10], table)
+        daemon.sample(3)
+        self.assertEqual({pid for _, pid in daemon.fake.signals}, pids)
+        kills = [line for line in daemon.lines if " memory_kill " in line]
+        self.assertEqual(len(kills), 1)
+        self.assertIn(f" workload=agent:{git_dir} root_pid=10 ", kills[0])
+        self.assertIn(" processes=1400 ", kills[0])
 
 
 if __name__ == "__main__":

@@ -4,7 +4,10 @@ A workload is a group of processes the floor may end together to give memory bac
 belongs to a declared owner: the agent user, or a CI runner user.
 
 - An agent-user process is a direct member of the workload `agent:<dir>` when its cwd is inside a
-  declared root glob (`<dir>` is the part of the cwd the glob matched); otherwise it joins the
+  declared root glob (`<dir>` is the part of the cwd the glob matched), or inside a declared git-root
+  glob (`--agent-git-root`, the git directory of an agent worktree, `<project>/.git/worktrees/<name>`),
+  which makes it a direct member of `agent:<that git directory>` just as a cwd in a root does;
+  otherwise it joins the
   workload of its nearest ancestor, and has none when the walk meets a protected or undeclared
   ancestor, or pid 1. An agent-user process that no root reaches joins `agent:session:<pid>`, rooted
   at the child of its nearest declared session program (`--agent-session`) among its ancestors; a
@@ -188,6 +191,7 @@ class Owners:
     agent_roots: tuple[str, ...]
     runners: tuple[tuple[int, str], ...]
     agent_sessions: tuple[str, ...] = ()
+    agent_git_roots: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -258,6 +262,11 @@ def root_of(cwd: str | None, roots: tuple[str, ...]) -> str | None:
         ):
             return "/".join(parts[:count])
     return None
+
+
+def agent_dir_of(cwd: str | None, owners: Owners) -> str | None:
+    """The directory a cwd makes its process a direct member of: a root's match, else a git root's."""
+    return root_of(cwd, owners.agent_roots) or root_of(cwd, owners.agent_git_roots)
 
 
 def protected_pids(table: dict[int, Proc], omlx_pid: int | None, service_pids: set[int]) -> set[int]:
@@ -376,7 +385,7 @@ def local_processes(
     return sum(
         1 for pid, p in table.items()
         if pid not in skip and p.uid == owners.agent_uid
-        and (root_of(p.cwd, owners.agent_roots) is not None or (pid in holders and _is_verify_slot(p)))
+        and (agent_dir_of(p.cwd, owners) is not None or (pid in holders and _is_verify_slot(p)))
     )
 
 
@@ -415,7 +424,7 @@ def selection(
                 found = None  # a cycle's revisit is not memoised: the pids below it are
                 break
             if proc.uid == owners.agent_uid:
-                matched = root_of(proc.cwd, owners.agent_roots)
+                matched = agent_dir_of(proc.cwd, owners)
                 if matched is not None:
                     found = (f"agent:{matched}", owners.agent_user)
                     assigned[pid] = found
@@ -1283,6 +1292,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--omlx-jetsam-priority", type=_declared_priority, required=True)
     run.add_argument("--agent-user", required=True)
     run.add_argument("--agent-root", action="append", required=True)
+    run.add_argument("--agent-git-root", action="append", default=[])
     run.add_argument("--agent-session", action="append", default=[])
     run.add_argument("--runner-user", action="append", default=[])
     run.add_argument("--pressure-gib", type=int, help="end one tree when compressor plus unowned memory is over this")
@@ -1315,7 +1325,10 @@ def _owners(args) -> Owners:
             runners.append((pwd.getpwnam(name).pw_uid, name))
         except KeyError:
             print(f"{PROG}: unknown runner user {name}, skipped", file=sys.stderr)
-    return Owners(agent_uid, args.agent_user, tuple(args.agent_root), tuple(runners), tuple(args.agent_session))
+    return Owners(
+        agent_uid, args.agent_user, tuple(args.agent_root), tuple(runners), tuple(args.agent_session),
+        tuple(args.agent_git_root),
+    )
 
 
 def _print_line(line: str) -> None:
