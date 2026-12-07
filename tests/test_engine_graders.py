@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import ast
+import json
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
 
 from agent_tools.claims import issue_body as parser
-from agent_tools.delivery import lane_rule
+from agent_tools.delivery import engine_graders, lane_rule
 from agent_tools.delivery.engine_graders import GRADERS, NON_CODE_KINDS, dropped
+from tests.engine_procedure_copies import PROCEDURES
 
 TIER = "fast"
 
@@ -258,12 +260,32 @@ class GraderTest(unittest.TestCase):
         ("look-answer", {"reread.answer": "fix", "reread.words": None}, "wordless"),
         ("look-answer", {"reread.answer": None, "reread.words": "x"}, "unanswered"),
         ("look-answer", {"reread.answer": "approved", "reread.words": "x"}, "unanswered"),
+        ("look-answer", {"run.answered": "look-fix"}, "answer"),
+        ("look-answer", {"run.answered": "look-checks", "answer-placed.read": False}, "answer"),
+        ("look-answer", {"run.answered": "look-fix", "answer-placed.read": True}, "unanswered"),
+        ("look-answer", {"run.answered": "task"}, "unanswered"),
+        ("look-answer", {"run.answered": None}, "unanswered"),
+        ("look-reviewed", {"answer-review.verdict": "pass", "answer-review.findings": []}, "clear"),
+        ("look-reviewed", {"answer-review.verdict": "pass", "answer-review.findings": [NAMED]}, "findings"),
         ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": []}, "clear"),
         ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": [NAMED]}, "findings"),
         ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": [MINOR]}, "clear"),
         ("look-reviewed", {"owner-review.verdict": "findings", "owner-review.findings": []}, "findings"),
         ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": None}, "findings"),
     ]
+
+    def test_look_answer_answers_every_answerable_stop_of_the_look_route(self):
+        look = json.loads((PROCEDURES / "look.json").read_text("utf-8"))
+        default = json.loads((PROCEDURES / "default.json").read_text("utf-8"))
+        answerable = {name for name, stop in look["stops"].items()
+                      if stop["need"] == "owner-decision" and stop.get("answerable") is not False}
+        looking = next(step for step in default["steps"] if step["id"] == "looking")
+        composite = {target for target in looking["on"].values() if target.startswith("look-checks")
+                     and default["stops"][target]["need"] == "owner-decision"}
+        self.assertEqual(answerable | composite, set(engine_graders.LOOK_ROUTE_STOPS))
+        for name in engine_graders.LOOK_ROUTE_STOPS:
+            with self.subTest(answered=name):
+                self.assertEqual(GRADERS["look-answer"].grade({"run.answered": name}), "answer")
 
     def test_verify_answered_answers_only_an_answer_given_at_a_verify_stop(self):
         grade = GRADERS["verify-answered"].grade

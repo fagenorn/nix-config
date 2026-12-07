@@ -1,5 +1,5 @@
 """Step tests of the continue of a run stopped at a verification stop (`verify`, `verify-unrelated`, `verify-fix`,
-`verify-fix-review`): the stop re-enters `continue-sync`, which runs `issue-setup integration-sync` over the worktree before
+`verify-fix-review`) or at a refused merge review's stop (`sync-review`, `sync-fix`, issue 2389): the stop re-enters `continue-sync`, which runs `issue-setup integration-sync` over the worktree before
 the checks run again. A branch behind the integration branch takes it in (`merged`) and goes to `verification`; a branch that
 holds it (`current`) goes to `verification` with no commit; a stacked run goes to `stack-sync-verify`, its blocker's sync; a
 merge that conflicts (`conflict`) is handed to the `main-merge` child, which returns to the sync, and a third conflict stops
@@ -41,7 +41,8 @@ STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command
         "mutates": True, "check": {"command": "issue-setup", "subcommand": "integration-sync"},
         "in": ["run.holder", "run.issue", "start.branch", "start.worktree_path"],
         "on": {"stacked": "stack-sync-verify", "current": "verification", "merged": "verification", "behind": "out-of-date",
-               "conflict": "main-merge", "error": "out-of-date", "refused": "out-of-date", "exhausted": "out-of-date"}}
+               "unreviewed": "out-of-date", "conflict": "main-merge", "error": "out-of-date", "refused": "out-of-date",
+               "exhausted": "out-of-date"}}
 MAIN_MERGE = {"id": "main-merge", "stage": "verifying", "kind": "call", "procedure": "main-merge", "holds": "run",
               "max_visits": 2,
               "on": {"done": "continue-sync", "setup": "setup", "claim-lost": "claim-lost", "out-of-date": "main-merge-unsettled",
@@ -58,10 +59,10 @@ MAIN_MERGE_GAP = {"id": "main-merge-gap", "stage": "verifying", "kind": "command
                          "error": "out-of-date", "refused": "out-of-date", "exhausted": "out-of-date"}}
 CONFLICT = {"verdict": "conflict", "behind": 1, "files": ["shared.txt"], "tip": "1" * 40, "detail": "d", "named": []}
 VERIFY_STOPS = ("verify", "verify-unrelated", "verify-fix", "verify-fix-review")
-KEPT_STOPS = {"look": "owner-decision", "look-approve": "owner-decision", "look-fix": "owner-decision",
-              "look-fix-review": "owner-decision", "land": "owner-decision", "head-moved": "owner-decision",
-              "land-contended": "retry", "main-red": "retry", "sync-contention": "retry", "sync": "owner-decision",
-              "sync-review": "owner-decision", "sync-fix": "owner-decision"}
+MERGE_STOPS = ("sync-review", "sync-fix")
+LOOK_STOPS = ("look", "look-approve", "look-fix", "look-fix-review")
+KEPT_STOPS = {"land": "owner-decision", "head-moved": "owner-decision",
+              "land-contended": "retry", "main-red": "retry", "sync-contention": "retry", "sync": "owner-decision"}
 MERGED = {"verdict": "merged", "head": "0" * 40, "behind": 2, "detail": "merged origin/main"}
 
 
@@ -92,6 +93,14 @@ def stopped(name: str, worktree) -> list[dict]:
     synced = [("stack-sync-plan", "free", {"verdict": "free"})] if name == "default" else []
     return events_of([*opened(name, str(worktree)), *synced, ("plan-preflight", "clear", PREFLIGHT), *PLANNED[name],
                       ("verification", "verify", ended("verify"))])
+
+
+def landed_stop(name: str, worktree, stop: str) -> list[dict]:
+    """A delivery of `name` whose landing stopped `stop` after its verification and its landing gate."""
+    synced = [("stack-sync-plan", "free", {"verdict": "free"})] if name == "default" else []
+    return events_of([*opened(name, str(worktree)), *synced, ("plan-preflight", "clear", PREFLIGHT), *PLANNED[name],
+                      ("verification", "done", ended("done")), ("land-gate", "free", {"verdict": "free"}),
+                      ("landing", stop, ended(stop))])
 
 
 def continue_at(procedure: dict, inputs: dict, events: list[dict]) -> tuple[engine_core.Reentry, object]:
@@ -155,18 +164,46 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
             self.assertCalls(replay, "verification")
             self.assertEqual(edges_of(replay)[-1], ("continue-sync", "merged"))
 
-    def test_each_verification_stop_and_only_those_reenter_the_sync(self):
+    def test_a_continue_after_a_refused_merge_review_stops_out_of_date_naming_the_merge_and_never_lands(self):
+        world = SyncWorld(self)
+        merge = world.merged_main()
+        world.advance_main("later.txt", "later")  # main moves on, so a sync that ran would merge it
+        holder = world.refused(merge)
+        result = None
+        for stop in MERGE_STOPS:
+            for name in NAMES:
+                with self.subTest(stop=stop, procedure=name):
+                    procedure, inputs = procedure_of(name), inputs_of(holder)
+                    events = landed_stop(name, world.worktree, stop)
+                    self.assertEqual(engine_core.replay(procedure, inputs, events).action,
+                                     Stop(stop, "owner-decision", "continue-sync"))
+                    point, action = continue_at(procedure, inputs, events)
+                    self.assertEqual((point.step, point.visit, point.stale), ("continue-sync", None, ()))
+                    if result is None:
+                        result = self.run_sync(world, procedure, action, holder)
+                    code, answer = result
+                    replay = self.answered(name, procedure, inputs, events, answer)
+
+                    self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", merge))
+                    self.assertEqual(world.head(), merge)
+                    self.assertEqual(replay.action, Stop("out-of-date", "owner-decision", "continue-sync"))
+                    self.assertEqual(edges_of(replay)[-1], ("continue-sync", "unreviewed"))
+                    self.assertIn(merge, engine_rounds.named_sentence(answer["named"]))
+
+    def test_each_verification_and_refused_merge_stop_and_only_those_reenter_the_sync(self):
         for name in NAMES:
             with self.subTest(procedure=name):
                 document = procedure_of(name)
                 stops, steps = document["stops"], [each["id"] for each in document["steps"]]
-                for stop in VERIFY_STOPS:
+                for stop in (*VERIFY_STOPS, *MERGE_STOPS):
                     self.assertEqual(stops[stop], {"need": "owner-decision", "reenter": "continue-sync"}, stop)
                 self.assertEqual(stops["out-of-date"],
                                  {"need": "owner-decision", "reenter": "continue-sync", "answerable": False})
                 for stop, need in KEPT_STOPS.items():
                     state = {"answerable": False} if stop in ("land", "head-moved") else {}
                     self.assertEqual(stops[stop], {"need": need, "reenter": "verification", **state}, stop)
+                for stop in LOOK_STOPS:
+                    self.assertEqual(stops[stop], {"need": "owner-decision", "reenter": "looking"}, stop)
                 by_id = {each["id"]: each for each in document["steps"]}
                 self.assertEqual(by_id["continue-sync"], STEP)
                 # the engine renews the claim, enforced, before a pending mutating step of a procedure with a keep-alive

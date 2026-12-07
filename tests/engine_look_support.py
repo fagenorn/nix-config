@@ -26,7 +26,7 @@ from tests.engine_stubbed_scenario import LOOK_BODY, Scenario, committing
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT
 
-ASKED = [("renew", "renewed"), ("looked", "open"), ("reread", "needed"), ("reasked", "unanswered")]
+ASKED = [("look-answered", "unanswered"), ("renew", "renewed"), ("looked", "open"), ("reread", "needed"), ("reasked", "unanswered")]
 FIXED = committing("fixture/greet_fr.py", "GREETING = 'Bonjour'\n", tests=["checks/check_greet.py"])
 PASSING = {"verdict": "pass", "findings": []}
 FIXING = {"owner-fix": FIXED, "owner-review": PASSING}
@@ -44,7 +44,7 @@ FIRST_READ = [("renew", "renewed"), ("looked", "first", PLACED),
               ("refresh", "unchanged"), OPENED]
 
 
-HOLDER = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r", "root_dir": "/run"}
+HOLDER = {"answered": None, "holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r", "root_dir": "/run"}
 
 
 def assert_in_order(test: unittest.TestCase, walk: list, *edges: tuple[str, str]) -> None:

@@ -56,10 +56,6 @@ class ClassIo(FakeIo):
         self._read("services")
         return set(self.service_set)
 
-    def table(self):
-        self._read("table")
-        return {pid: p for pid, p in self.base.items() if pid not in self.dead or pid in self.lingering}
-
     def io(self):
         return dataclasses.replace(super().io(), holders=self.holders)
 

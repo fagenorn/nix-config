@@ -16,6 +16,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine_ledger, issue_setup, stacked_branch
 from tests.guard_policy_world import REAL_GIT, GuardPolicyWorld
+from tests.land_ledger_support import LedgerMaker
 from tests.outline_runs import RunTree
 
 SLUG = "example/setup"
@@ -25,11 +26,14 @@ ISSUE = 7
 
 class SyncWorld:
     SLUG, BRANCH, ISSUE = SLUG, BRANCH, ISSUE
-    unstacked = "host-a/7-unstacked"  # a run id with no run directory, so no `stack.json`
+    maker: LedgerMaker | None = None
 
     def __init__(self, case: unittest.TestCase) -> None:
         self.case = case
         self.world = GuardPolicyWorld(case)
+        self.runs = RunTree(case, Path(self.world.home) / ".agents" / "state" / "engine" / "runs")
+        run = self.runs.run("default", [{"id": "start", "kind": "command"}], issue=ISSUE, inputs={})
+        self.unstacked = f"host-a/{run.name}"  # the holder of a real run with no `stack.json`
         self.root = self.world.project(SLUG, SLUG, register=False)
         self.base = self.git("rev-parse", "origin/main")
         self.worktree = Path(self.world.home) / "change"
@@ -82,8 +86,7 @@ class SyncWorld:
 
     def stacked(self) -> str:
         """The holder of a run stacked on a blocker, #41."""
-        runs = RunTree(self.case, Path(self.world.home) / ".agents" / "state" / "engine" / "runs")
-        run = runs.run("default", [{"id": "start", "kind": "command"}], issue=ISSUE, inputs={})
+        run = self.runs.run("default", [{"id": "start", "kind": "command"}], issue=ISSUE, inputs={})
         self.git("branch", "issue-41-the-blocker", self.base)
         stacked_branch.write(run, stacked_branch.Stack(41, "41-20261127T120000Z-0001", "issue-41-the-blocker", self.base))
         return f"host-a/{run.name}"
@@ -91,9 +94,7 @@ class SyncWorld:
     def delivery(self, *reads: tuple[str, str]) -> str:
         """The holder of a run whose `main-merge` child ran `merge-of` (reading HEAD at the given sha) and then `held`
         (answering the given verdict) once per `(sha, held verdict)` of `reads`, in order, as the engine records them."""
-        if not hasattr(self, "_deliveries"):  # one tree, so a second call names another run
-            self._deliveries = RunTree(self.case, Path(self.world.home) / ".agents" / "state" / "engine" / "runs")
-        runs = self._deliveries
+        runs = self.runs  # the one tree, so `unstacked` and a second call name other runs
         steps = [{"id": "start", "kind": "command"}]
         root = runs.run("default", steps, issue=ISSUE, inputs={})
         child = runs.run("main-merge", steps, issue=ISSUE, inputs={})
@@ -104,6 +105,31 @@ class SyncWorld:
                 engine_ledger.append_event(child, {"event": "outcome_graded", "at": "2026-11-27T12:00:00Z", "step": step,
                                                    "visit": visit, "outcome": outcome})
         return f"host-a/{root.name}"
+
+    def merged_main(self) -> str:
+        """Advance `origin/main` once and merge it into the worktree's branch (`--no-ff`); the merge commit."""
+        self.advance_main("merged.txt", "merged")
+        self.worktree_git("fetch", "origin")
+        self.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
+        return self.head()
+
+    def refused(self, merge: str, root: Path | None = None, visit: int = 1) -> str:
+        """The holder of a delivery (a new `deliver` root, or `root`, whose `land` call is `visit`) whose landing review of
+        `merge` was refused: a `land` run, its `land-attempt` with a `merge-of` that read `merge` for review and a
+        `merge-review` that found."""
+        if self.maker is None:  # one maker, so a second refusal's run ids never repeat the first's
+            self.maker = LedgerMaker()
+            self.maker.use_home(Path(self.world.home))
+        maker = self.maker
+        top = maker.run_of("deliver") if root is None else root
+        land = maker.run_of("land", parent=top)
+        maker.call(top, land, visit)
+        attempt = maker.run_of("land-attempt", parent=land)
+        maker.call(land, attempt)
+        maker.visit(attempt, "merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge})
+        maker.visit(attempt, "merge-review", 1, "findings", {"verdict": "findings", "findings": [
+            {"severity": "important", "file": "main.txt:1", "failing_input": "x", "finding": "drops a side"}]})
+        return f"host-a/{top.name}"
 
     def run(self, argv: list[str]) -> tuple[int, dict]:
         """`issue-setup <argv>`, run in this process: (exit status, the document it printed)."""

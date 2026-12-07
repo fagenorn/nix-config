@@ -16,7 +16,8 @@ from unittest import mock
 from agent_tools.delivery import engine_session, engine_shell, engine_stop
 from tests.test_engine_deliver_on_dotnet import EngineProject, shape
 from tests.test_engine_session import (
-    REVIEW_REPLY, RESULT_API_ERROR, RESULT_LIMIT, RESULT_NORMAL, ROLE_NAMES, after, agent_step,
+    REVIEW_REPLY, RESULT_API_ERROR, RESULT_LIMIT, RESULT_MAX_BUDGET, RESULT_MISSING, RESULT_NORMAL, ROLE_NAMES, after,
+    agent_step,
     canned_result, copy_roles, install_answers, install_stub, one_step, write_procedures,
 )
 
@@ -410,3 +411,97 @@ class DeliverApiErrorTest(unittest.TestCase):
         record = json.loads((self.run_dir() / "sessions/review.1.json").read_text(
             encoding="utf-8"))
         self.assertEqual(record["denials"], [denial])
+
+
+class ContinuedAnswerTest(unittest.TestCase):
+    """A run cut after its builder answered is continued from the stored answer: no builder is launched again."""
+
+    def setUp(self) -> None:
+        self.project = EngineProject(self)
+        self.project.env.pop("CLAUDE_ACCOUNT", None)
+        copy_roles(self.project, *ROLE_NAMES)
+
+    def cut_after_the_answer(self) -> Path:
+        """End the only run's ledger at its first `session_answered`, its result unstored, as a killed engine leaves it."""
+        (run,) = self.project.runs()
+        lines = (run / "events.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
+        cut = next(i for i, text in enumerate(lines) if json.loads(text)["event"] == "session_answered") + 1
+        (run / "events.jsonl").write_text("".join(lines[:cut]), encoding="utf-8")
+        for name in ("draft.1.json", "draft.1.event.json"):
+            (run / "results" / name).unlink(missing_ok=True)
+        return run
+
+    def test_a_run_cut_after_its_answer_grades_that_answer_and_launches_no_builder_again(self):
+        log = install_stub(self.project, RESULT_NORMAL)
+        procedures = one_step(self.project)
+        self.assertEqual(self.project.deliver(procedures, issue=2242).returncode, 0)
+        self.cut_after_the_answer()
+
+        done = self.project.deliver(procedures, issue=2242)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 1)
+        (run,) = self.project.runs()
+        events = self.project.events(run)
+        self.assertEqual([e["outcome"] for e in events if e["event"] == "outcome_graded"], ["drafted"])
+        self.assertEqual(events[-1]["event"], "run_done")
+
+    def test_a_run_cut_after_a_bound_ended_its_builder_is_out_of_bounds_and_launches_no_builder_again(self):
+        steps = [agent_step("draft", "implementer", {"drafted": "done", "stuck": "needs-owner",
+                                                      "out-of-bounds": "step-failed"})]
+        procedures = write_procedures(self.project, steps, stops={
+            "needs-owner": {"need": "owner-decision", "reenter": "draft"},
+            "step-failed": {"need": "retry", "reenter": "draft"}})
+        log = install_stub(self.project, RESULT_MAX_BUDGET, exit=1)
+        self.assertEqual(self.project.deliver(procedures, issue=2242).returncode, 3)
+        run = self.cut_after_the_answer()
+        self.assertTrue((run / "sessions/draft.1.json").exists())  # the record is stored, the result is not
+
+        done = self.project.deliver(procedures, issue=2242)
+
+        self.assertEqual((done.returncode, json.loads(done.stdout)["end"]), (3, "step-failed"), done.stderr)
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 1)
+        self.assertEqual(json.loads((run / "results/draft.1.json").read_text(encoding="utf-8")), {"bound": "spend"})
+        events = self.project.events(run)
+        self.assertEqual([e["outcome"] for e in events if e["event"] == "outcome_graded"], ["out-of-bounds"])
+        (stored,) = [e for e in events if e["event"] == "result_stored"]
+        self.assertEqual((stored["turns"], stored["spend_usd"]), (42, 20.01))
+
+    def test_a_run_cut_after_its_sent_re_ask_answered_grades_that_answer_and_sends_no_re_ask_again(self):
+        log = install_stub(self.project, RESULT_MISSING, resumed=RESULT_MISSING)
+        procedures = one_step(self.project)
+        self.assertEqual(self.project.deliver(procedures, issue=2242).returncode, 3)
+        (run,) = self.project.runs()
+        lines = (run / "events.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
+        cut = [i for i, text in enumerate(lines) if json.loads(text)["event"] == "session_answered"][1] + 1
+        (run / "events.jsonl").write_text("".join(lines[:cut]), encoding="utf-8")
+        for name in ("draft.1.json", "draft.1.event.json"):
+            (run / "results" / name).unlink(missing_ok=True)
+        (run / "sessions/draft.1.resume.json").unlink()
+        before = len(log.read_text(encoding="utf-8").splitlines())
+
+        done = self.project.deliver(procedures, issue=2242)
+
+        self.assertEqual((done.returncode, json.loads(done.stdout)["end"]), (3, "step-failed"), done.stderr)
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), before)
+        events = self.project.events(run)
+        self.assertEqual([e["outcome"] for e in events if e["event"] == "outcome_graded"], ["no-reply"])
+
+    def test_a_run_cut_after_a_miss_stored_its_re_ask_sends_that_re_ask_once_as_the_uninterrupted_run_did(self):
+        log = install_stub(self.project, RESULT_MISSING, resumed=RESULT_NORMAL)
+        procedures = one_step(self.project)
+        self.assertEqual(self.project.deliver(procedures, issue=2242).returncode, 0)
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)
+        run = self.cut_after_the_answer()  # the miss's answer and re-ask prompt are stored; its re-ask was not sent
+        for name in ("draft.1.resume.json", "draft.1.answered-2.answer"):
+            (run / "sessions" / name).unlink()
+        self.assertTrue((run / "sessions/draft.1.resume.prompt.md").exists())
+        before = len(log.read_text(encoding="utf-8").splitlines())
+
+        done = self.project.deliver(procedures, issue=2242)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()) - before, 1)
+        events = self.project.events(run)
+        self.assertEqual([e["outcome"] for e in events if e["event"] == "outcome_graded"], ["drafted"])
+        self.assertEqual(events[-1]["event"], "run_done")

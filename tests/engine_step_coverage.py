@@ -60,6 +60,7 @@ COVERAGE_MODULES = (
     "tests.test_engine_land_sync_verified_on_dotnet", "tests.test_engine_look_on_dotnet", "tests.test_engine_look_stops",
     "tests.test_engine_look_closed",
     "tests.test_engine_look_red_check", "tests.test_engine_look_sync", "tests.test_engine_look_land_on_dotnet",
+    "tests.test_engine_look_answer", "tests.test_engine_look_answer_on_dotnet",
     "tests.test_engine_look_moves", "tests.test_engine_look_shoot_on_dotnet", "tests.test_engine_verify_rounds",
     "tests.test_engine_verify_rounds_stops_on_dotnet",
     "tests.test_engine_verify_retest_on_dotnet", "tests.test_engine_verify_fix_review", "tests.test_engine_verify_fix_answer_on_dotnet",

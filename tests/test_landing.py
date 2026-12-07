@@ -25,7 +25,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_markers, land_lock_adapter
-from agent_tools.delivery import engine_commands, issue_branch, landing
+from agent_tools.delivery import engine_commands, issue_branch, land_tally, landing
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api, siblings
 from agent_tools.verification import verified_tree
@@ -1090,6 +1090,100 @@ class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.visit(attempt, "gate", 3, "pending", {"verdict": "pending"})
         self.assertEqual(land.call("pending", "--holder", holder), (0, {"verdict": "spent"}))
 
+    def test_prepare_answers_unreviewed_while_the_head_holds_a_merge_no_landing_review_passed(self):
+        land, worktree = self.shared, self.shared_worktree
+        with mock.patch.dict(os.environ, land.env):  # record the verified tree, so the worktree is `ready` but for the merge
+            status, verified = verified_tree.run(worktree)
+        self.assertEqual((status, verified["verdict"]), (0, "passed"), verified)
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        findings = {"verdict": "findings", "findings": [
+            {"severity": "important", "file": "a.py:1", "failing_input": "x", "finding": "drops a side"}]}
+        holder, attempt = self.holder()
+        self.visit(attempt, "merge-of", 1, "review", {"verdict": "review", "merge_commit": head, "head": head})
+        self.visit(attempt, "merge-review", 1, "findings", findings)
+
+        def prepare(holder: str) -> tuple[int, dict]:
+            return land.call("prepare", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE), "--repo", SLUG,
+                             "--holder", holder)
+
+        code, answer = prepare(holder)
+        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", head), answer)
+        self.assertIn(head, answer["detail"])
+        self.assertEqual(answer["head"], head)
+        self.assertEqual(answer["named"], land_tally.refusal_named(head))
+
+        # a refused merge the head does not hold: a commit of the head's tree that no ref reaches
+        other = land.world.git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "commit-tree", "HEAD^{tree}", "-m", "elsewhere").strip()
+        holder2, attempt2 = self.holder()
+        self.visit(attempt2, "merge-of", 1, "review", {"verdict": "review", "merge_commit": other, "head": other})
+        self.visit(attempt2, "merge-review", 1, "findings", findings)
+        code, answer = prepare(holder2)
+        self.assertEqual((code, answer["verdict"]), (0, "ready"), answer)
+
+        self.visit(attempt, "merge-rereview", 1, "pass", {"verdict": "pass", "findings": []})
+        code, answer = prepare(holder)
+        self.assertEqual((code, answer["verdict"]), (0, "ready"), answer)
+
+    def refuse(self, attempt: Path, merge: str, visit: int = 1) -> None:
+        findings = {"verdict": "findings", "findings": [
+            {"severity": "important", "file": "a.py:1", "failing_input": "x", "finding": "drops a side"}]}
+        self.visit(attempt, "merge-of", visit, "review", {"verdict": "review", "merge_commit": merge, "head": merge})
+        self.visit(attempt, "merge-review", visit, "findings", findings)
+
+    def test_head_answers_unreviewed_with_the_sha_it_hands_on_while_that_head_holds_a_refused_merge(self):
+        land, worktree = self.shared, self.shared_worktree
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        holder, attempt = self.holder()
+        self.refuse(attempt, head)
+        args = ("head", "--worktree-path", str(worktree))
+
+        code, answer = land.call(*args, "--holder", holder)
+
+        self.assertEqual((code, answer), (0, {"verdict": "unreviewed", "head": head, "merge_commit": head,
+                                              "named": land_tally.refusal_named(head)}))
+        self.assertEqual(land.call(*args), (0, {"verdict": "clean", "head": head}))  # no holder, no gate
+        self.visit(attempt, "merge-rereview", 1, "pass", {"verdict": "pass", "findings": []})
+        self.assertEqual(land.call(*args, "--holder", holder), (0, {"verdict": "clean", "head": head}))
+
+    def test_a_later_refusal_never_hides_an_earlier_one_in_head(self):
+        land, worktree = self.shared, self.shared_worktree
+        first = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        other = land.world.git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "commit-tree", "HEAD^{tree}", "-m", "elsewhere").strip()
+        holder, attempt = self.holder()
+        self.refuse(attempt, first)
+        self.refuse(attempt, other, visit=2)  # the replacement merge's refusal overwrote the first in a single-slot read
+
+        code, answer = land.call("head", "--worktree-path", str(worktree), "--holder", holder)
+
+        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", first), answer)
+
+    def test_a_refused_merge_missing_from_the_repository_is_held_by_nothing(self):
+        land, worktree = self.shared, self.shared_worktree
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        holder, attempt = self.holder()
+        self.refuse(attempt, "1" * 40)  # a merge git pruned: no such object
+
+        code, answer = land.call("head", "--worktree-path", str(worktree), "--holder", holder)
+
+        self.assertEqual((code, answer), (0, {"verdict": "clean", "head": head}))
+
+    def test_release_at_sync_review_names_the_refused_merge_the_head_holds(self):
+        land, worktree = self.shared, self.shared_worktree
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        holder, attempt = self.holder()
+        self.refuse(attempt, head)
+        args = ("release", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE), "--repo", SLUG,
+                "--holder", holder)
+
+        code, answer = land.call(*args, "--items", json.dumps([{"end": "sync-review"}]))
+
+        self.assertEqual((code, answer), (0, {"verdict": "sync-review", "merge_commit": head,
+                                              "named": land_tally.refusal_named(head)}))
+        code, answer = land.call(*args, "--items", json.dumps([{"end": "land"}]))
+        self.assertEqual((code, answer), (0, {"verdict": "land"}))
+
     def test_red_answers_presync_behind_without_the_lock_sync_behind_with_it_and_carries_the_failing_names(self):
         land, worktree = self.shared, self.shared_worktree
         land.world.advance(land.fixture.root, "main")
@@ -1332,9 +1426,25 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
                 self.visit(look, step, 1 + sum(1 for earlier, _, _ in steps[:at] if earlier == step), outcome, result)
         return f"host-a/{root.name}"
 
-    def looked(self, land: LandingWorld, holder: str) -> tuple[int, dict]:
+    def looked(self, land: LandingWorld, holder: str, commit: str | None = None) -> tuple[int, dict]:
+        extra = ("--commit", commit) if commit else ()
         return land.call("looked", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
-                         "--repo", SLUG, "--holder", holder)
+                         "--repo", SLUG, "--holder", holder, *extra)
+
+    def placed(self, land: LandingWorld, worktree: Path, base: str, head: str) -> tuple[str, str, dict]:
+        """The `answer-placed` visit of a look run that placed an answer fix over `base` with the worktree at `head`."""
+        branch = land.world.git(worktree, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        return ("answer-placed", "placed", {"verdict": "placed", "worktree_path": str(worktree), "branch": branch,
+                                             "integration_branch": "main", "head": head, "base": base, "read": False})
+
+    def rejected(self, land: LandingWorld, worktree: Path, h0: str, a: str) -> str:
+        """The holder of a delivery whose first look run placed an answer fix at `h0`, committed `a` and had the
+        review reject it before any pull request was opened, and whose second run is the plain continue."""
+        return self.delivery([self.placed(land, worktree, h0, h0), ("answer-bound", "answer", {}),
+                              ("answer-fix", "done", {}),
+                              ("answer-fixed", "committed", {"verdict": "committed", "start_head": h0, "commit": a,
+                                                             "notes": "n"}),
+                              ("answer-review", "pass", {}), ("answer-graded", "findings", {})], [])
 
     def reads(self, head: str, verdict: str = "needed") -> tuple[list, list]:
         """A look run that opened the pull request numbered 12 at `head` and read the look, then the current run."""
@@ -1377,6 +1487,164 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         status, answer = self.looked(land, self.delivery([]))
         self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
         self.assertEqual([argv for argv in land.forge.argvs("gh") if argv == PULL_STATE], [])
+
+    def answer_place(self, land: LandingWorld, holder: str) -> tuple[int, dict]:
+        return land.call("answer-place", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
+                         "--holder", holder)
+
+    def test_answer_place_names_the_worktree_its_head_and_the_published_base(self):
+        land, worktree, head = self.world()
+        local = land.commit(worktree, "earlier.txt")
+        opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
+        holder = self.delivery(opened)
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+        _, where = self.looked(land, holder)
+
+        status, answer = self.answer_place(land, holder)
+
+        self.assertEqual(status, 0, answer)
+        self.assertEqual(answer, {"verdict": "placed", "worktree_path": str(worktree), "branch": where["branch"],
+                                  "integration_branch": where["integration_branch"], "head": local, "base": head,
+                                  "read": True})
+
+    def test_answer_place_takes_the_base_from_the_ledger_when_the_remote_tracking_ref_is_gone(self):
+        land, worktree, head = self.world()
+        land.commit(worktree, "earlier.txt")
+        branch = land.world.git(worktree, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        ref = f"refs/remotes/origin/{branch}"
+        if land.world.git(worktree, "for-each-ref", ref).strip():
+            land.world.git(worktree, "update-ref", "-d", ref)
+        self.assertEqual(land.world.git(worktree, "for-each-ref", ref).strip(), "")
+        opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
+        status, answer = self.answer_place(land, self.delivery(opened))
+        self.assertEqual((status, answer["verdict"], answer["base"]), (0, "placed", head), answer)
+        land, worktree, head = self.world()
+        status, answer = self.answer_place(land, self.delivery([]))
+        self.assertEqual((status, answer["verdict"], answer["base"]), (0, "placed", answer["head"]), answer)
+        self.assertEqual(answer["head"], head)
+
+    def test_answer_place_refuses_a_worktree_with_uncommitted_tracked_edits(self):
+        land, worktree, head = self.world()
+        tracked = land.world.git(worktree, "ls-files").split()[0]
+        (worktree / tracked).write_text("edited\n", encoding="utf-8")
+        opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
+        status, answer = self.answer_place(land, self.delivery(opened))
+        self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "dirty_worktree"), answer)
+
+    def test_answer_place_refuses_a_published_head_that_is_not_under_head(self):
+        land, worktree, head = self.world()
+        tree = land.world.git(worktree, "rev-parse", "HEAD^{tree}").strip()
+        side = land.world.git(worktree, "commit-tree", tree, "-m", "side").strip()
+        opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": side})]
+        status, answer = self.answer_place(land, self.delivery(opened))
+        self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "base_unreachable"), answer)
+
+    def test_answer_place_refuses_a_worktree_checked_out_on_another_branch_at_the_same_commit(self):
+        land, worktree, head = self.world()
+        land.world.git(worktree, "checkout", "-b", "elsewhere")
+        status, answer = self.answer_place(land, self.delivery([]))
+        self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "wrong_branch"), answer)
+
+    def test_an_answer_fix_cut_before_its_check_is_placed_again_as_unread_and_holds_a_plain_looked(self):
+        """The fixer committed and the run was cut before `answer-fixed` recorded a verdict: the fixer's process marked
+        the answer read, but the fix was never checked or reviewed. A resume places it again as unread over the
+        original placement's base (the review covers the fixer's commit), and a plain `looked` stops at the commit."""
+        land, worktree, head = self.world()
+        local = land.commit(worktree, "fix.txt")
+        cut = [self.placed(land, worktree, head, head), ("answer-bound", "answer", {}), ("answer-fix", "done", {})]
+        holder = self.delivery(cut)
+
+        status, answer = self.answer_place(land, holder)
+        self.assertEqual(status, 0, answer)
+        self.assertEqual({key: answer[key] for key in ("verdict", "head", "base", "read")},
+                         {"verdict": "placed", "head": local, "base": head, "read": False})
+        status, answer = self.looked(land, holder)
+        self.assertEqual((status, answer["verdict"], answer["worktree"]), (0, "moved", local), answer)
+
+        checked = [*cut, ("answer-fixed", "committed", {"commit": local}), ("answer-review", "pass", {}),
+                   ("answer-graded", "clear", {})]
+        status, answer = self.answer_place(land, self.delivery(checked))
+        self.assertEqual((status, answer["read"], answer["base"]), (0, True, local), answer)
+
+    def test_a_cut_answer_fix_that_made_no_commit_leaves_no_answer_commit_owed(self):
+        """The fix was cut after its fixer started, resumed and checked `unchanged` over an empty range: a reviewed
+        commit made since is not held by an answer flag that nothing could lower, before or after publication."""
+        for cut in (False, True):
+            with self.subTest(cut=cut, published=False):
+                land, worktree, head = self.world()
+                fix = [self.placed(land, worktree, head, head), ("answer-bound", "answer", {}),
+                       ("answer-fix", "done", {})]
+                run = [*(fix if cut else []), *fix,
+                       ("answer-fixed", "unchanged", {"verdict": "unchanged", "start_head": head, "commit": head}),
+                       ("relooked", "first", {"verdict": "first"})]
+                land.commit(worktree, "verified-fix.txt")
+                status, answer = self.looked(land, self.delivery(run, []))
+                self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+            with self.subTest(cut=cut, published=True):
+                land, worktree, head = self.world()
+                fix = [self.placed(land, worktree, head, head), ("answer-bound", "answer", {}),
+                       ("answer-fix", "done", {})]
+                run = [*(fix if cut else []), *fix,
+                       ("answer-fixed", "unchanged", {"verdict": "unchanged", "start_head": head, "commit": head}),
+                       ("relooked", "first", {"verdict": "first"})]
+                opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
+                made = land.commit(worktree, "owner.txt")
+                owner = [("owner-fix", "done", {}),
+                         ("owner-fixed", "committed", {"verdict": "committed", "start_head": head, "commit": made}),
+                         ("owner-review", "pass", {}), ("owner-graded", "clear", {})]
+                land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+                status, answer = self.looked(land, self.delivery(opened, run, owner, []))
+                self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+
+    def test_an_unchanged_answer_fix_over_an_unreviewed_answer_commit_is_committed_for_its_review(self):
+        """The owner answers that the commit an earlier answer fix left (its review returned no reply) already
+        satisfies the request: the fixer changes nothing, and the pending range goes to the answer review."""
+        land, worktree, head = self.world()
+        local = land.commit(worktree, "fix.txt")
+        reply = {"status": "done", "start_head": local, "commit": local, "tests": [], "notes": "already done"}
+        first = [self.placed(land, worktree, head, head), ("answer-fix", "done", {}),
+                 ("answer-fixed", "committed", {"commit": local}), ("answer-review", "no-reply", {})]
+        args = ("--worktree-path", str(worktree), "--head", local)
+        for name, runs, extra, want in (
+                ("pending", [first, [("answer-fix", "done", reply)]], ("--base", head), "committed"),
+                ("no base given", [first, [("answer-fix", "done", reply)]], (), "unchanged"),
+                ("base is head", [first, [("answer-fix", "done", reply)]], ("--base", local), "unchanged"),
+                ("reviewed", [[*first, ("answer-graded", "clear", {})], [("answer-fix", "done", reply)]],
+                 ("--base", head), "unchanged")):
+            with self.subTest(name):
+                status, answer = land.call("fixed", "--holder", self.delivery(*runs), *args, *extra)
+                self.assertEqual((status, answer["verdict"], answer["commit"]), (0, want, local), answer)
+
+    def test_looked_without_a_commit_stays_moved_for_a_worktree_past_the_commit_a_moved_relook_covered(self):
+        """The reviewed commit stays held after `relooked` stopped `moved`: a continue's plain `looked` cannot take a
+        later commit no review passed, and takes the reviewed commit again once the worktree is back at it."""
+        for name, advanced, want in (("advanced", True, "moved"), ("at the reviewed commit", False, "first")):
+            with self.subTest(name):
+                land, worktree, head = self.world()
+                reviewed = later = land.commit(worktree, "a.txt")
+                if advanced:
+                    later = land.commit(worktree, "b.txt")
+                run = [self.placed(land, worktree, head, head), ("answer-fix", "done", {}),
+                       ("answer-fixed", "committed", {"commit": reviewed}), ("answer-review", "pass", {}),
+                       ("answer-graded", "clear", {}), ("relooked", "moved", {"verdict": "moved"})]
+                status, answer = self.looked(land, self.delivery(run, []))
+                self.assertEqual((status, answer["verdict"]), (0, want), answer)
+                if advanced:
+                    self.assertEqual((answer["worktree"], answer["head"]), (later, None))
+
+    def test_a_cut_answer_fix_is_judged_from_the_worktree(self):
+        land, worktree, head = self.world()
+        tip = land.commit(worktree, "fix.txt")
+        args = ("--worktree-path", str(worktree), "--head", head)
+        cut = self.delivery([("answer-fix", "no-reply", {})])
+        status, answer = land.call("fixed", "--holder", cut, *args)
+        self.assertEqual((status, answer), (0, {"verdict": "committed", "start_head": head, "commit": tip,
+                                                "notes": landing.CUT_FIX_NOTES}))
+        reply = {"status": "done", "start_head": head, "commit": tip, "tests": ["t"], "notes": "n", "declines": []}
+        replied = self.delivery([("answer-fix", "done", reply)])
+        status, answer = land.call("fixed", "--holder", replied, *args)
+        self.assertEqual((status, answer), (0, {"verdict": "committed", "start_head": head, "commit": tip,
+                                                "notes": "n"}))
 
     def test_looked_is_moved_for_a_commit_made_after_publishing_before_any_look_read(self):
         """A CI fix whose review stopped the first look leaves a local commit and no look read: a continue must not
@@ -1469,7 +1737,7 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         """A fix that stops untested, not done or silent may have committed: no review passed that commit, so a
         continue never answers first for it, whether or not the owner was asked about the published head."""
         for outcome in ("untested", "not-done", "silent"):
-            for step, asked in (("ci-fixed", False), ("owner-fixed", True)):
+            for step, asked in (("ci-fixed", False), ("owner-fixed", True), ("answer-fixed", False)):
                 with self.subTest(outcome=outcome, step=step):
                     land, worktree, head = self.world()
                     local = land.commit(worktree, "fix.txt")
@@ -1581,6 +1849,133 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         status, answer = self.looked(land, self.delivery(read + [("owner-fixed", "committed", {})], current))
         self.assertEqual((status, answer["verdict"], answer["worktree"], answer["remote"]),
                          (0, "moved", local, head), answer)
+
+    def test_looked_holds_a_rejected_answer_commit_before_the_first_publication(self):
+        land, worktree, h0 = self.world()
+        a = land.commit(worktree, "answer.txt")
+        holder = self.rejected(land, worktree, h0, a)
+        before = land.world.git(worktree, "ls-remote", "origin")
+
+        status, answer = self.looked(land, holder)
+        placed = land.call("answer-place", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
+                           "--holder", holder)
+
+        self.assertEqual((status, answer["verdict"], answer["worktree"]), (0, "moved", a), answer)
+        self.assertEqual(land.world.git(worktree, "ls-remote", "origin"), before)
+        self.assertEqual((placed[1]["base"], placed[1]["head"]), (h0, a), placed)
+
+    def test_looked_is_moved_when_the_worktree_left_the_commit_the_answer_review_covered(self):
+        with self.subTest(case="published"):
+            land, worktree, h = self.world()
+            land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": h})
+            a = land.commit(worktree, "answer.txt")
+            holder = self.delivery([("opened", "open", {"verdict": "open", "pr": 12, "head": h})],
+                                   [("answer-fixed", "committed", {}), ("answer-graded", "clear", {})])
+            self.assertEqual(self.looked(land, holder, commit=a)[1]["verdict"], "first")
+            b = land.commit(worktree, "other.txt")
+            status, answer = self.looked(land, holder, commit=a)
+            self.assertEqual((status, answer["verdict"], answer["worktree"]), (0, "moved", b), answer)
+        with self.subTest(case="unchanged"):
+            land, worktree, h = self.world()
+            land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": h})
+            holder = self.delivery([("opened", "open", {"verdict": "open", "pr": 12, "head": h})],
+                                   [("answer-fixed", "unchanged", {})])
+            land.commit(worktree, "other.txt")
+            status, answer = self.looked(land, holder, commit=h)
+            self.assertEqual((status, answer["verdict"]), (0, "moved"), answer)
+        with self.subTest(case="not published"):
+            land, worktree, h0 = self.world()
+            a = land.commit(worktree, "answer.txt")
+            holder = self.delivery([self.placed(land, worktree, h0, h0), ("answer-fixed", "committed", {}),
+                                    ("answer-graded", "clear", {})])
+            self.assertEqual(self.looked(land, holder, commit=a)[1]["verdict"], "first")
+            land.commit(worktree, "other.txt")
+            status, answer = self.looked(land, holder, commit=a)
+            self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"], answer["remote"]),
+                             (0, "moved", None, None, None), answer)
+
+    def test_looked_is_moved_after_an_answer_fix_whose_check_failed(self):
+        for outcome in ("error", "refused"):
+            with self.subTest(outcome=outcome):
+                land, worktree, h = self.world()
+                land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": h})
+                a = land.commit(worktree, "answer.txt")
+                holder = self.delivery([("opened", "open", {"verdict": "open", "pr": 12, "head": h})],
+                                       [("answer-fixed", outcome, {})])
+                status, answer = self.looked(land, holder)
+                self.assertEqual((status, answer["verdict"], answer["worktree"], answer["remote"]),
+                                 (0, "moved", a, h), answer)
+
+    def test_answer_place_takes_the_base_a_pending_review_must_cover(self):
+        with self.subTest(case="pending"):
+            land, worktree, h0 = self.world()
+            a = land.commit(worktree, "answer.txt")
+            holder = self.rejected(land, worktree, h0, a)
+            self.assertEqual(self.answer_place(land, holder)[1]["base"], h0)
+            b = land.commit(worktree, "next.txt")
+            holder = self.delivery([self.placed(land, worktree, h0, h0), ("answer-fixed", "committed", {}),
+                                    ("answer-graded", "findings", {})], [],
+                                   [self.placed(land, worktree, h0, a), ("answer-fixed", "committed", {}),
+                                    ("answer-graded", "findings", {})])
+            status, answer = self.answer_place(land, holder)
+            self.assertEqual((status, answer["base"], answer["head"]), (0, h0, b), answer)
+        with self.subTest(case="settled"):
+            land, worktree, h0 = self.world()
+            a = land.commit(worktree, "answer.txt")
+            holder = self.delivery([self.placed(land, worktree, h0, h0), ("answer-fixed", "committed", {}),
+                                    ("answer-graded", "clear", {})], [])
+            status, answer = self.answer_place(land, holder)
+            self.assertEqual((status, answer["base"]), (0, a), answer)
+        with self.subTest(case="unknown"):
+            land, worktree, _ = self.world()
+            land.commit(worktree, "answer.txt")
+            status, answer = self.answer_place(land, self.delivery([("answer-fixed", "committed", {})]))
+            self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "review_base_unknown"), answer)
+
+    def verify_fix_pending(self, *earlier: list[tuple[str, str, dict]]) -> str:
+        """The holder of a delivery whose look run, before any publication, called a verify child that committed a
+        fix (`fixed` `done`) whose review said nothing (`fix-review` `no-reply`), after the `earlier` look runs."""
+        root = self.run_of("deliver")
+        for visit, steps in enumerate(earlier, 1):
+            past = self.run_of("look", parent=root)
+            self.call(root, past, visit)
+            for at, (step, outcome, result) in enumerate(steps):
+                self.visit(past, step, 1 + sum(1 for before, _, _ in steps[:at] if before == step), outcome, result)
+        look = self.run_of("look", parent=root)
+        self.call(root, look, len(earlier) + 1)
+        verify = self.run_of("verify", parent=look)
+        self.call(look, verify, 1)
+        self.visit(verify, "fixed", 1, "done", {})
+        self.visit(verify, "fix-review", 1, "no-reply", {})
+        return f"host-a/{root.name}"
+
+    def test_looked_is_first_before_publication_for_a_verify_fix_no_answer_fix_made(self):
+        with self.subTest(case="no placement"):
+            land, worktree, _ = self.world()
+            land.commit(worktree, "verify-fix.txt")
+            status, answer = self.looked(land, self.verify_fix_pending())
+            self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+        with self.subTest(case="after a settled answer fix"):
+            land, worktree, h0 = self.world()
+            a = land.commit(worktree, "answer.txt")
+            land.commit(worktree, "verify-fix.txt")
+            holder = self.verify_fix_pending([self.placed(land, worktree, h0, h0), ("answer-fixed", "committed", {}),
+                                              ("answer-graded", "clear", {})])
+            status, answer = self.looked(land, holder)
+            self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+            self.assertNotEqual(a, answer.get("worktree"))
+
+    def test_answer_place_places_over_the_head_for_a_verify_fix_no_answer_fix_made(self):
+        land, worktree, _ = self.world()
+        fix = land.commit(worktree, "verify-fix.txt")
+        status, answer = self.answer_place(land, self.verify_fix_pending())
+        self.assertEqual((status, answer["verdict"], answer["base"], answer["head"]), (0, "placed", fix, fix), answer)
+
+    def test_looked_is_first_for_a_failed_answer_check_that_left_no_commit(self):
+        land, worktree, h0 = self.world()
+        holder = self.delivery([self.placed(land, worktree, h0, h0), ("answer-fixed", "error", {})])
+        status, answer = self.looked(land, holder)
+        self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
 
     def test_looked_is_moved_for_a_dirty_worktree(self):
         land, worktree, head = self.world()
@@ -1767,6 +2162,15 @@ class FixedOneCommitTest(SharedLandingWorld, unittest.TestCase):
         self.assertEqual(self.fixed(land, worktree, head, second), {"verdict": "not-done"})
         self.assertEqual(self.fixed(land, worktree, head, first), {"verdict": "not-done"})
         self.assertEqual(self.fixed(land, worktree, head, "f" * 40), {"verdict": "not-done"})
+
+    def test_an_unchanged_reply_whose_worktree_tip_moved_is_not_done(self):
+        land, worktree = self.shared, self.shared_worktree
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        land.commit(worktree, "hidden.txt")
+        self.assertEqual(self.fixed(land, worktree, head, head), {"verdict": "not-done"})
+        self.fresh()
+        self.assertEqual(land.world.git(worktree, "rev-parse", "HEAD").strip(), head)
+        self.assertEqual(self.fixed(land, worktree, head, head), {"verdict": "unchanged"})
 
     def test_a_fix_that_is_a_merge_commit_is_not_done(self):
         land, worktree = self.shared, self.shared_worktree

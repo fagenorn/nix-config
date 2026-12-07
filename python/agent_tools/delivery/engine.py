@@ -163,11 +163,9 @@ class _Parser(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="engine", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    check_parser = commands.add_parser(
-        "check", help="refuse a malformed procedure by step and defect")
+    check_parser = commands.add_parser("check", help="refuse a malformed procedure by step and defect")
     check_parser.add_argument("--procedures", type=Path, default=PROCEDURES_DIR)
-    status_parser = commands.add_parser(
-        "status", help="print the state a run's recorded events fold to")
+    status_parser = commands.add_parser("status", help="print the state a run's recorded events fold to")
     status_parser.add_argument("issue", type=_issue_number)
     status_parser.add_argument("--project")
     stop_parser = commands.add_parser(

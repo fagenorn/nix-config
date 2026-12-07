@@ -57,7 +57,7 @@ class LookClosedTest(Replayed):
 
         result = self.walk("look", *reviewed)
 
-        self.assertEqual(result.action, Stop("look-fix-review", "owner-decision", "renew"))
+        self.assertEqual(result.action, Stop("look-fix-review", "owner-decision", "look-answered"))
         edges = edges_of(result)
         self.assertEqual(edges[-2:], [("owner-review", "pass"), ("owner-graded", "findings")])
         self.assertNotIn("push", {step for step, _ in edges})  # the fix is not published
@@ -68,7 +68,7 @@ class LookClosedTest(Replayed):
 
         result = self.walk("look", *twice)
 
-        self.assertEqual(result.action, Stop("look-fix", "owner-decision", "renew"))
+        self.assertEqual(result.action, Stop("look-fix", "owner-decision", "look-answered"))
         edges = edges_of(result)
         self.assertEqual(edges[-2:], [("owner-fix", "done"), ("owner-fixed", "not-done")])
         self.assertNotIn("owner-review", {step for step, _ in edges})
@@ -78,7 +78,7 @@ class LookClosedTest(Replayed):
     def test_a_pull_request_closed_after_a_green_rollup_stops_at_look_approve_and_asks_no_one(self):
         result = self.walk("look", *FIRST_READ, ("gate", "green"), ("required", "closed"))
 
-        self.assertEqual(result.action, Stop("look-approve", "owner-decision", "renew"))
+        self.assertEqual(result.action, Stop("look-approve", "owner-decision", "look-answered"))
         edges = edges_of(result)
         self.assertEqual(edges[-2:], [("gate", "green"), ("required", "closed")])
         self.assertNotIn("answer", {step for step, _ in edges})
@@ -88,18 +88,18 @@ class LookClosedTest(Replayed):
 
         result = self.walk("look", *unmarked)
 
-        self.assertEqual(result.action, Stop("look", "owner-decision", "renew"))
+        self.assertEqual(result.action, Stop("look", "owner-decision", "look-answered"))
         self.assertEqual(edges_of(result)[-1], ("reread", "unmarked"))
         self.assertEqual(self.sessions("look", *unmarked), [])
         stopped = self.walk("deliver", *DELIVERED, ("looking", "look", ended("look")))
 
-        self.assertEqual(stopped.action, Stop("look", "owner-decision", "verification"))  # not on to landing
+        self.assertEqual(stopped.action, Stop("look", "owner-decision", "looking"))  # not on to landing
         self.assertNotIn("landing", {step for step, _ in edges_of(stopped)})
 
         closed = self.walk("look", ("renew", "renewed"), ("looked", "closed"))
 
-        self.assertEqual(closed.action, Stop("look-approve", "owner-decision", "renew"))
-        self.assertEqual(edges_of(closed), [("renew", "renewed"), ("looked", "closed")])
+        self.assertEqual(closed.action, Stop("look-approve", "owner-decision", "look-answered"))
+        self.assertEqual(edges_of(closed), [("look-answered", "unanswered"), ("renew", "renewed"), ("looked", "closed")])
 
 
 if __name__ == "__main__":

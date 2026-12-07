@@ -1,0 +1,4 @@
+#!/bin/sh
+# Verify check: each of the last seven local days holds an unmoved line or a daily proof run that ended other than interrupted.
+# Exits 0 met, 1 not met, 2 usage error.
+PYTHONPATH=python exec python3 -m agent_tools.delivery.proof_watch week "$@"

@@ -171,6 +171,30 @@ class RoundTest(LedgerCase):
 
         self.assertEqual((answer["verdict"], answer["repeated"], answer["named"]), ("fix", [], []))
 
+    def test_a_committed_answer_fix_in_the_look_opens_a_new_round_window(self):
+        first = self.verify_run()
+        self.graded(first, 1, FAILED)
+        self.fix(first)
+        look = self.look_run()
+        self.visit(look, "answer-fixed", 1, "committed", {})
+        self.verified(FAILED, run=self.verify_run_in(look))
+
+        answer = self.round()
+
+        self.assertEqual((answer["verdict"], answer["repeated"], answer["named"]), ("fix", [], []))
+
+    def test_an_unchanged_answer_retry_keeps_the_failure_spent(self):
+        first = self.verify_run()
+        self.graded(first, 1, FAILED)
+        self.fix(first)
+        look = self.look_run("answer-fix")
+        self.visit(look, "answer-fixed", 1, "unchanged", {})
+        self.verified(FAILED, run=self.verify_run_in(look))
+
+        answer = self.round()
+
+        self.assertEqual((answer["verdict"], answer["repeated"]), ("spent", [["test"]]))
+
     def test_a_look_run_that_made_no_owner_fix_leaves_the_failure_its_earlier_fix_addressed_spent(self):
         first = self.verify_run()
         self.graded(first, 1, FAILED)

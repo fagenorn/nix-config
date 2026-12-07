@@ -86,7 +86,7 @@ refuses.
 
 It is also given `pull_reader=movement.read_pulls` (#1110), so a running sprint's pull requests are read
 from the forge to name what it waits on (`agent_tools.console.movement`), and `title_reader=movement.read_titles`,
-so a running sprint's issues are named by their titles from the tracker. `suite_time_reader=suite_time.read` reads each
+so a running sprint's issues are named by their titles from the tracker, and `state_reader=movement.read_issue_states` (#2357), so a stopped run whose issue the tracker reads closed shows nowhere. `suite_time_reader=suite_time.read` reads each
 project's committed timings record on its integration branch from the local checkout, so a project shows its suite time over the weeks.
 
 Every minute it compares the console's own files, and the files the host's configuration is built from
@@ -105,6 +105,10 @@ on the check's card (`agent_tools.console.inbox`). With none given, only the pro
 console also run a lock bump pass for that one project every ten minutes (`agent_tools.project_contract.lock_bump`):
 each proven revision is offered to it as one pull request that is merged on green required checks. The
 record of the last bump is `~/.agents/state/console/lock-bumps.json`; each step is a `console: lock_bump` line.
+The same flags make the console run the proof watch every ten minutes (`agent_tools.delivery.proof_watch`), which
+closes an unended daily proof run of that project as interrupted and raises one decision card on the platform
+repository for each day with no run by 09:00 local time and each run that ended red; each step is a
+`console: proof_watch` line.
 """
 
 from __future__ import annotations
@@ -121,7 +125,7 @@ import agent_tools
 from agent_tools.console import (
     account_add, activation, activation_run, account_remove, approve, inbox, manager, movement, nudge,
     probe, guest, project_question, register, service, signin, signin_run, suite_time)
-from agent_tools.delivery import engine_ledger
+from agent_tools.delivery import engine_ledger, proof_watch
 from agent_tools.hosts import host_alerts, host_alerts_panel
 from agent_tools.project_contract import lock_bump
 from agent_tools.console.event_log import EventLogError
@@ -194,6 +198,12 @@ def lock_bumper(args: argparse.Namespace) -> lock_bump.Bumper | None:
     return lock_bump.Bumper(args.lock_bump_project, args.lock_bump_branch, args.platform_repo)
 
 
+def proof_watcher(args: argparse.Namespace) -> proof_watch.Watcher | None:
+    if args.lock_bump_project is None:
+        return None
+    return proof_watch.Watcher(args.lock_bump_project, args.platform_repo)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -202,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
         console = service.ConsoleService(
             service.default_store(), service.default_registry(), port=args.port, guest_socket=args.guest_socket,
             tracker=inbox.read_items, pull_reader=movement.read_pulls,
-            title_reader=movement.read_titles, suite_time_reader=suite_time.read, launcher=manager.launcher_for(sys.platform),
+            title_reader=movement.read_titles, state_reader=movement.read_issue_states, suite_time_reader=suite_time.read, launcher=manager.launcher_for(sys.platform),
             nudger=nudge.nudger_for(sys.platform), stopper=manager.stopper_for(sys.platform),
             full_listing=nudge.full_lister_for(sys.platform),
             prober=probe.prober_for(sys.platform), signin_reader=signin.reader_for(sys.platform),
@@ -235,19 +245,24 @@ def main(argv: list[str] | None = None) -> int:
     stop = threading.Event()
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: stop.set())
-    bumping = None
+    bumping = watching = None
     try:
         console.start()
         print(f"console: serving http://{service.HOST}:{console.address[1]}/", flush=True)
         bumper = lock_bumper(args)
         if bumper is not None:
             bumping = lock_bump.start(bumper, stop)
+        watcher = proof_watcher(args)
+        if watcher is not None:
+            watching = proof_watch.start(watcher, stop)
         while not stop.wait(1.0):
             pass
     finally:
         stop.set()
         if bumping is not None:
             bumping.join(30.0)
+        if watching is not None:
+            watching.join(30.0)
         console.close()
     return 0
 
