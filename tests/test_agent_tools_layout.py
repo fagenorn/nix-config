@@ -47,6 +47,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.claims.issue_body",  # inbox
         "agent_tools.delivery.engine_ledger",  # console, engine_runs
         "agent_tools.delivery.proof_watch",  # console
+        "agent_tools.delivery.procedure_terms",  # engine_runs
         "agent_tools.release.release_profile",  # release_card
         "agent_tools.release.transaction_history",  # movement
         "agent_tools.release.transaction_storage",  # movement
