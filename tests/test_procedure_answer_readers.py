@@ -365,29 +365,24 @@ class RouteRuleTest(FixtureCase):
         self.assertEqual(route.exits, frozenset())
 
 
-# The stops whose route is unread today (89 of the 131 that take an answer: `direct-fix` of `direct` and of `outline-build`
-# is reached from a mark step before any fix has run, so a continue falls back to `implemented`; issue 2363 cleared the
-# look family: the look procedure's stops are read by its `answer-fix` and the composites' look stops re-enter the look
-# call). It may only shrink (a stop
+# The stops whose route is unread today (47 of the 131 that take an answer; issue 2363 cleared the look family: the look
+# procedure's stops are read by its `answer-fix` and the composites' look stops re-enter the look call; issue 2362's
+# build children place and apply a build-route answer first, `answer-apply`, so the planning and composite verify stops
+# left are issue 2390's). It may only shrink (a stop
 # that gains a reader leaves it, a new stop never joins it): `ALLOWED_CEILING` pins its size, so a stop added to it needs
 # the ceiling raised in the same edit, which a reviewer sees; one follow-up issue per route family clears it. Issue 2362
 # declared the restack and relay stops and re-entered outline-slice's stops at its builder.
-ALLOWED_CEILING = 70
+ALLOWED_CEILING = 47
 
 ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("default", "checks"),
         ("default", "checks-fix"),
         ("default", "checks-fix-review"),
-        ("default", "direct-fix"),
-        ("default", "direct-review"),
         ("default", "plan-blocked"),
-        ("default", "prove-unresolved"),
         ("default", "split-slice"),
         ("default", "sync"),
         ("default", "sync-fix"),
         ("default", "sync-review"),
-        ("default", "task"),
-        ("default", "test-passes"),
         ("default", "verify"),
         ("default", "verify-fix"),
         ("default", "verify-fix-review"),
@@ -395,22 +390,14 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("deliver", "checks"),
         ("deliver", "checks-fix"),
         ("deliver", "checks-fix-review"),
-        ("deliver", "direct-fix"),
-        ("deliver", "direct-review"),
         ("deliver", "plan-blocked"),
-        ("deliver", "prove-unresolved"),
         ("deliver", "sync"),
         ("deliver", "sync-fix"),
         ("deliver", "sync-review"),
-        ("deliver", "task"),
-        ("deliver", "test-passes"),
         ("deliver", "verify"),
         ("deliver", "verify-fix"),
         ("deliver", "verify-fix-review"),
         ("deliver", "verify-unrelated"),
-        ("direct", "direct-fix"),
-        ("direct", "direct-review"),
-        ("direct", "prove-unresolved"),
         ("land", "checks"),
         ("land", "checks-fix"),
         ("land", "checks-fix-review"),
@@ -426,25 +413,15 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("outline", "checks"),
         ("outline", "checks-fix"),
         ("outline", "checks-fix-review"),
-        ("outline", "direct-fix"),
-        ("outline", "direct-review"),
         ("outline", "plan-blocked"),
-        ("outline", "prove-unresolved"),
         ("outline", "split-slice"),
         ("outline", "sync"),
         ("outline", "sync-fix"),
         ("outline", "sync-review"),
-        ("outline", "task"),
-        ("outline", "test-passes"),
         ("outline", "verify"),
         ("outline", "verify-fix"),
         ("outline", "verify-fix-review"),
         ("outline", "verify-unrelated"),
-        ("outline-build", "direct-fix"),
-        ("outline-build", "direct-review"),
-        ("outline-build", "prove-unresolved"),
-        ("outline-build", "split-slice"),
-        ("outline-build", "task"),
 })
 
 

@@ -19,6 +19,7 @@ from unittest import mock
 from agent_tools.delivery import engine_check, engine_core, engine_ledger, engine_migrate, engine_rounds, engine_shell
 from agent_tools.delivery.engine_commands import CommandTable
 from tests.engine_look_support import DELIVERED, ended, events_of
+from tests.engine_route_walk import UNANSWERED
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.land_ledger_support import LedgerMaker
 from tests.test_engine_continue_sync import stopped
@@ -233,7 +234,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         conflicted = {"verdict": "error", "measured": False, "reason": "conflicts", "tests": [], "passing": [],
                       "files": ["a.py"], "named": [{"finding": "a.py", "restates": "a file that conflicts with origin/main"}],
                       **extra}
-        walked =[("preflight", "clear", BUILD_PREFLIGHT), ("lanes", "one", {}),
+        walked =[("answer-located", "placed", UNANSWERED), ("preflight", "clear", BUILD_PREFLIGHT), ("lanes", "one", {}),
                   ("build-slices", "done", {"items": [{"end": "done", "item": 1, "run": "/r"}]}),
                   ("implement", "built", BUILT), ("prove", "error", conflicted)]
         older = self.procedures(f"before-prove-resolve-{token}", self.before_prove_resolve_edit)
@@ -392,6 +393,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                        "sensitive": False, "tests": []}
         unmeasured = {"verdict": "unmeasured", "tests": [], "measured": False, "reason": "no tests declaration"}
         for step, stage, outcome, to, result in (
+                ("answer-located", "building", "placed", "answer-pending", UNANSWERED),  # the decide has no entry
                 ("preflight", "building", "clear", "implement", planned),
                 ("implement", "building", "done", "prove", implemented),
                 ("prove", "building", "unmeasured", "implemented", unmeasured),  # `implemented` is the core's

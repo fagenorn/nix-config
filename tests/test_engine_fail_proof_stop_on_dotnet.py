@@ -19,7 +19,7 @@ from agent_tools.delivery.engine_core import RunCommand, StartSession, Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import (BRIEF_FILLED, FINDING, FULL_CLEAN, IMPLEMENTED as WALKED, LITE_CLEAN, PREFLIGHT, SHA, UNMEASURED, DirectWalk,
-                                     Replayed, edges_of, fixed, reported)
+                                     Replayed, edges_of, fixed, placed, reported)
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Landing
 from tests.engine_stubbed_world import IMPLEMENTED
@@ -88,7 +88,8 @@ class FailProofStopTests(Landing):
 
         self.assertEqual(self.keys(run), ["applies", "implement", "implement", "prove-answer", "lite-review"])
         direct = self.child(run, "direct", last=True)
-        self.assertEqual(run.transitions(direct)[:6], [("preflight", "clear"), ("implement", "done"), ("prove", "passing"),
+        self.assertEqual(run.transitions(direct)[:8], [("answer-located", "placed"), ("answer-pending", "stop"),
+                                                       ("preflight", "clear"), ("implement", "done"), ("prove", "passing"),
                                                        ("prove-gate", "answer"), ("prove-answer", "done"),
                                                        ("prove", "proved")])
         stored = self.stored(direct, "prove", 2)
@@ -138,7 +139,8 @@ class FailProofStopTests(Landing):
 
         self.assertEqual(self.keys(run), ["applies", "implement", "lite-review"])  # no prove-answer
         direct = self.child(run, "direct")
-        self.assertEqual(run.transitions(direct)[:3], [("preflight", "clear"), ("implement", "done"), ("prove", "proved")])
+        self.assertEqual(run.transitions(direct)[:5], [("answer-located", "placed"), ("answer-pending", "stop"),
+                                                       ("preflight", "clear"), ("implement", "done"), ("prove", "proved")])
         stored = self.stored(direct, "prove")
         self.assertEqual((stored["verdict"], stored["passing"], stored["warnings"]),
                          ("proved", [], [f"{GUARDS}::check_guard_one", f"{GUARDS}::check_guard_two"]))
@@ -153,7 +155,7 @@ class ProveAnswerRouteTests(DirectWalk):
         """`procedure` replayed to its first proof, then over `events`, as a run continued from `stopped`."""
         if procedure == "direct":
             inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": [], "documents": list(documents), "stopped": stopped}
-            return self.replay(procedure, inputs, reported("preflight", "clear", PREFLIGHT),
+            return self.replay(procedure, inputs, placed(), reported("preflight", "clear", PREFLIGHT),
                                reported("implement", "done", WALKED), *events)
         inputs = {**BUILD_INPUTS, "documents": list(documents), "stopped": stopped}
         return self.replay(procedure, inputs, to_the_implement(), reported("implement", "built", BUILT_SLICE), *events)
@@ -191,14 +193,14 @@ class ProveAnswerRouteTests(DirectWalk):
                 self.assertEqual(edges_of(replay)[-2:], [("prove", "proved"), ("implemented", "lite")])
         for name, replay in self.each("test-passes", events, reported("prove", "passing", PASSING)).items():
             with self.subTest(procedure=name, proof="passing"):
-                self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "implemented"))
+                self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "answer-located"))
                 self.assertEqual(edges_of(replay)[-2:], [("prove-gate", "answer"), ("prove-answer", "exhausted")])
 
     def test_an_answer_that_is_blocked_ends_at_prove_unresolved_and_one_with_no_reply_at_test_passes(self):
         passing = reported("prove", "passing", PASSING)
         for name, replay in self.each("test-passes", passing, reported("prove-answer", "blocked", ANSWERED)).items():
             with self.subTest(procedure=name, answer="blocked"):
-                self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "implemented"))
+                self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "answer-located"))
         for name, replay in self.each("test-passes", passing, reported("prove-answer", "no-reply")).items():
             with self.subTest(procedure=name, answer="no-reply"):
                 self.assertEqual(replay.action, Stop("test-passes", "owner-decision", "prove-answer"))
@@ -248,7 +250,7 @@ class ReproveRouteTests(DirectWalk):
             for outcome, result in (("passing", PASSING), ("error", self.ERRORED)):
                 with self.subTest(route=route, outcome=outcome):
                     replay = self.after_fix(route, outcome, result)
-                    self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "implemented"))
+                    self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "answer-located"))
                     self.assertEqual(edges_of(replay)[-1], (f"{route}-reprove", outcome))
 
     def test_every_route_of_both_procedures_proves_the_fixed_head_before_its_re_review(self):

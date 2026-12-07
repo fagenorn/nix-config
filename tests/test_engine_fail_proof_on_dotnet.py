@@ -20,7 +20,7 @@ from pathlib import Path
 from agent_tools.verification import suite_record
 from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_route_walk import IMPLEMENTED, PREFLIGHT, UNMEASURED, DirectWalk, Replayed, edges_of, reported
+from tests.engine_route_walk import IMPLEMENTED, PREFLIGHT, UNMEASURED, DirectWalk, Replayed, edges_of, placed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_stubbed_scenario import Landing
@@ -65,7 +65,8 @@ class FailProofStepTests(Landing):
     def proved_by(self, run) -> dict:
         direct = self.child(run, "direct")
         self.assertIn(("prove", "unmeasured"), run.transitions(direct))
-        self.assertEqual(run.transitions(direct)[:3], [("preflight", "clear"), ("implement", "done"),
+        self.assertEqual(run.transitions(direct)[:5], [("answer-located", "placed"), ("answer-pending", "stop"),
+                                                       ("preflight", "clear"), ("implement", "done"),
                                                        ("prove", "unmeasured")])
         event = next(e for e in run.events(direct) if e["event"] == "result_stored" and e["step"] == "prove")
         self.assertEqual(event["result"], "results/prove.1.json")
@@ -101,7 +102,8 @@ class FailProofStepTests(Landing):
         self.finish(run, "test-passes", "owner-decision")
 
         direct = self.child(run, "direct")
-        self.assertEqual(run.transitions(direct)[:4], [("preflight", "clear"), ("implement", "done"),
+        self.assertEqual(run.transitions(direct)[:6], [("answer-located", "placed"), ("answer-pending", "stop"),
+                                                       ("preflight", "clear"), ("implement", "done"),
                                                        ("prove", "passing"), ("prove-gate", "stop")])
         parents = run.world.git(run.worktree_path, "rev-list", "--parents", "-n", "1", "HEAD").split()
         self.assertEqual(len(parents), 3)
@@ -122,7 +124,7 @@ class FailProofStepTests(Landing):
 
         self.assertIn("fixture/farewell.py", line["detail"])
         direct = self.child(run, "direct")
-        self.assertEqual(run.transitions(direct)[:3][-1], ("prove", "error"))
+        self.assertEqual(run.transitions(direct)[:5][-1], ("prove", "error"))
         stored = self.stored(direct, "prove")
         self.assertEqual((stored["verdict"], stored["tests"], stored["files"]), ("error", [], ["fixture/farewell.py"]))
         self.assertEqual(self.keys(run), ["applies", "implement"])
@@ -138,7 +140,7 @@ class FailProofStepTests(Landing):
 
 class ProveRouteTests(DirectWalk):
     def direct_prove(self, outcome: str, result: dict):
-        return self.direct(reported("preflight", "clear", PREFLIGHT), reported("implement", "done", IMPLEMENTED),
+        return self.direct(placed(), reported("preflight", "clear", PREFLIGHT), reported("implement", "done", IMPLEMENTED),
                            reported("prove", outcome, result))
 
     def build_prove(self, outcome: str, result: dict):
@@ -155,7 +157,7 @@ class ProveRouteTests(DirectWalk):
         direct, build = self.direct_prove("error", ERRORED), self.build_prove("error", ERRORED)
 
         self.assertEqual(direct.action, Stop("task", "owner-decision", "implement"))
-        self.assertEqual(build.action, Stop("task", "owner-decision", "lanes"))
+        self.assertEqual(build.action, Stop("task", "owner-decision", "answer-located"))
         self.assertEqual(edges_of(direct)[-1], ("prove", "error"))
         self.assertEqual(edges_of(build)[-2:], [("prove", "error"), ("prove-failed", "stop")])
 

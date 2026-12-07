@@ -23,7 +23,7 @@ from agent_tools.delivery import engine_core, engine_session, outline_record
 from agent_tools.delivery.engine_core import Done, RunCall, StartSession, Stop
 from tests.engine_outline_fixtures import DESIGN_PASS, OUTLINE, READS, SLICE_ONE, SLICE_TWO, TWO_SLICES
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import UNMEASURED, Replayed, reported
+from tests.engine_route_walk import UNMEASURED, Replayed, placed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.test_engine_check import load
 from tests.test_engine_outline_route_steps import (BUILD_INPUTS, BUILD_PREFLIGHT, BUILT, CRITERIA, FIRST_READ, INDEPENDENT,
@@ -83,7 +83,7 @@ class OutlineBuildWalk(Replayed):
         return self.replay("outline", INPUTS, *events)
 
     def build(self, *events: list[dict]) -> engine_core.Replay:
-        return self.replay("outline-build", BUILD_INPUTS, *events)
+        return self.replay("outline-build", BUILD_INPUTS, placed(), *events)
 
     def slice_of(self, item: int, *events: list[dict]) -> engine_core.Replay:
         return self.replay("outline-slice", {**SLICE_INPUTS, "item": item}, *events)
@@ -159,7 +159,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
                 stopped = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "several", lanes),
                                      reported("build-lanes", "done", {"items": ends}), reported("merge", outcome))
 
-                self.assertEqual(stopped.action, Stop("task", "owner-decision", "lanes"))
+                self.assertEqual(stopped.action, Stop("task", "owner-decision", "answer-located"))
                 self.assertEqual(self.edges(stopped)[-1], ("merge", outcome))
                 self.assertNotIn("implement", [step for step, _ in self.edges(stopped)])
 
@@ -192,7 +192,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
         root = self.outline(designed(marked=False), called("build", "task"))
 
         self.assertEqual(slice_.action, Stop("task", "owner-decision", "build"))
-        self.assertEqual(build.action, Stop("task", "owner-decision", "lanes"))
+        self.assertEqual(build.action, Stop("task", "owner-decision", "answer-located"))
         self.assertNotIn("implement", [step for step, _ in self.edges(build)])
         self.assertEqual(root.action, Stop("task", "owner-decision", "build"))
 
@@ -206,7 +206,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertIsInstance(stopped.action, StartSession)
         self.assertEqual(stopped.action.step, "build")
         self.assertEqual(load(PROCEDURES, "outline-slice")["stops"]["task"]["reenter"], "build")
-        self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["task"]["reenter"], "lanes")
+        self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["task"]["reenter"], "answer-located")
         self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["slice-conflict"]["reenter"], "lanes")
 
     def test_a_slice_reply_with_no_commit_or_no_holding_commit_is_not_built_and_stops_at_task(self):
