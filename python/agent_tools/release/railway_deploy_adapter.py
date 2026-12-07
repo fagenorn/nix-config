@@ -37,7 +37,9 @@ and after failed or timed-out CI, so a skip alone proves nothing. Two routes exp
   the target repository under `~/.cache/agent-platform/railway-deploy/`: both commits are
   fetched through `gh auth git-credential` into `refs/railway/<sha>` (so the next fetch
   negotiates from what the store holds), `merge-base --is-ancestor` proves the ancestry, and
-  `diff --name-status -M -z` is read as bytes with submodule pointer changes never ignored; it
+  `diff --name-status --no-renames -z` is read as bytes with submodule pointer changes never
+  ignored (a rename lists its old and new path as a deletion and an addition, and a tree-only
+  diff needs no blob, so no lazy fetch runs: every git child carries `GIT_NO_LAZY_FETCH=1`); it
   has no file limit. The local read spends at most `LOCAL_READ_SHARE` of what is left of the
   one deadline. Only when it cannot run or finish (no git, no credential, no network, too
   slow) is GitHub's compare used, in the rest of the deadline, and then fewer than `COMPARE_FILE_LIMIT` changed files are required: a
@@ -218,10 +220,12 @@ def git_fetch_argv(store: str, base: str, head: str) -> list[str]:
 
 
 def git_diff_argv(store: str, base: str, head: str) -> list[str]:
-    """The changed paths from `base` to `head`: NUL-delimited, renames detected, submodule
-    pointer changes never ignored; it carries the credential helper for the lazy blob fetch."""
-    return ["git", "--git-dir", store, *_git_credentials(), "diff", "--name-status", "-M", "-z",
-            "--no-ext-diff", "--ignore-submodules=none", base, head]
+    """The changed paths from `base` to `head`: NUL-delimited, submodule pointer changes never
+    ignored. Renames are not detected (`-M` reads blob contents, which the `blob:none` store
+    lacks, so git would start a lazy `git fetch` from inside the diff): a moved file lists its old
+    path as deleted and its new path as added, which is every path the watch proof needs."""
+    return ["git", "--git-dir", store, *_git_credentials(), "diff", "--name-status",
+            "--no-renames", "-z", "--no-ext-diff", "--ignore-submodules=none", base, head]
 
 
 def describe() -> dict[str, Any]:
@@ -623,7 +627,9 @@ def _git(argv: list[str], deadline: float) -> "subprocess.CompletedProcess[bytes
     asking a terminal for a credential. The variables that select another repository or
     override its history or configuration are dropped; every other variable is inherited. The
     child leads its own process group, and a timeout ends the whole group, so a transport or
-    credential helper the child started does not outlive the read.
+    credential helper the child started does not outlive the read; the group is also ended when
+    the child exits (or the wait fails) with a descendant left running. `GIT_NO_LAZY_FETCH=1`
+    makes git fail fast on a missing promisor object instead of starting a `git fetch` for it.
     """
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -631,6 +637,7 @@ def _git(argv: list[str], deadline: float) -> "subprocess.CompletedProcess[bytes
     dropped = GIT_SELECTION_VARIABLES + GIT_OVERRIDE_VARIABLES
     env = {key: value for key, value in os.environ.items() if key not in dropped}
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_NO_LAZY_FETCH"] = "1"
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, env=env, start_new_session=True)
@@ -639,13 +646,14 @@ def _git(argv: list[str], deadline: float) -> "subprocess.CompletedProcess[bytes
     try:
         stdout, stderr = process.communicate(timeout=remaining)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except OSError:
-            process.kill()
+        process.kill()
         process.wait()
         return None
     finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
         for pipe in (process.stdout, process.stderr):
             if pipe is not None:
                 pipe.close()
@@ -653,7 +661,8 @@ def _git(argv: list[str], deadline: float) -> "subprocess.CompletedProcess[bytes
 
 
 def _name_status(output: bytes) -> list[str] | None:
-    """The paths of `git diff --name-status -M -z` (both names of a rename or copy), or None.
+    """The paths of `git diff --name-status -z` (both names of a rename or copy, should one
+    appear), or None.
 
     Every record ends in a NUL, so a nonempty stream that does not is cut short and unread.
     """

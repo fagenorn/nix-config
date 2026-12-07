@@ -1030,6 +1030,7 @@ class LocalWatchProofTest(unittest.TestCase):
         timeouts = [timeout for _, _, timeout in calls]
         for _, env, timeout in calls:
             self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+            self.assertEqual(env["GIT_NO_LAZY_FETCH"], "1")
             self.assertTrue(0 < timeout <= adapter.COLLECTION_BUDGET_SECONDS)
         self.assertEqual(timeouts, sorted(set(timeouts), reverse=True))
         self.assertGreaterEqual(timeouts[0] - timeouts[-1], 0.5 * (len(timeouts) - 1))
@@ -1042,8 +1043,8 @@ class LocalWatchProofTest(unittest.TestCase):
             "git", "--git-dir", "/s", *helper, "fetch", "--quiet", "--no-tags",
             "--filter=blob:none", "origin", "b:refs/railway/b", "h:refs/railway/h"])
         self.assertEqual(adapter.git_diff_argv("/s", "b", "h"), [
-            "git", "--git-dir", "/s", *helper, "diff", "--name-status", "-M", "-z",
-            "--no-ext-diff", "--ignore-submodules=none", "b", "h"])
+            "git", "--git-dir", "/s", *helper, "diff", "--name-status",
+            "--no-renames", "-z", "--no-ext-diff", "--ignore-submodules=none", "b", "h"])
 
     def test_an_exported_git_dir_neither_redirects_the_store_nor_touches_that_repository(self):
         M = self.origin.commit(self.S, write=F)
@@ -1140,6 +1141,43 @@ class LocalWatchProofTest(unittest.TestCase):
         if alive:
             os.kill(pid, signal.SIGKILL)
         self.assertFalse(alive, "the descendant of a timed-out git read survived")
+
+    def test_a_descendant_left_running_by_a_finished_git_child_is_ended(self):
+        M = self.origin.commit(self.S, write=F)
+        pid_file = self.world.root / "survivor.pid"
+        self.wrap_git(
+            "if 'merge-base' in sys.argv:\n"
+            "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],\n"
+            "                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            f"    open({str(pid_file)!r}, 'w').write(str(child.pid))\n")
+        entry = self.admin(M)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        pid = int(pid_file.read_text("utf-8"))
+        deadline = time.monotonic() + 5
+        alive = True
+        while alive and time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                alive = False
+        if alive:
+            os.kill(pid, signal.SIGKILL)
+        self.assertFalse(alive, "the descendant of a finished git read survived")
+
+    def test_a_rename_is_read_without_a_lazy_fetch_of_any_blob(self):
+        body = "".join(f"line {n}\n" for n in range(60))
+        S2 = self.origin.commit(self.S, write={"admin/moved.py": body})
+        M = self.origin.commit(S2, write={**F, "docs/moved.py": body + "tail\n"},
+                               delete=["admin/moved.py"])
+        entry = self.admin(M, serving=S2)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("unknown", "skip_unexplained"))
+        self.assertEqual(entry["watch_evidence"], "watched_path_changed")
+        self.assertIn(f"git:{SLUG}/{S2}...{M}", self.last["references"])
+        listing = subprocess.run(
+            [REAL_GIT, "--git-dir", str(self.store()), "cat-file", "--batch-all-objects",
+             "--batch-check"], capture_output=True, text=True, check=True,
+            env={**git_isolation.git_env(), "GIT_NO_LAZY_FETCH": "1"}).stdout
+        self.assertEqual([line for line in listing.splitlines() if " blob " in line], [])
 
     def test_a_name_status_stream_cut_short_is_not_a_complete_comparison(self):
         M = self.origin.commit(self.S, write=F)
