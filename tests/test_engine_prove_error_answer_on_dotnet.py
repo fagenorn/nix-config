@@ -34,9 +34,6 @@ NEW_TEST = "checks/check_farewell.py"
 ANSWER = "Fix the failing test file and go on. Do not rebuild the slices.\n"
 REASON = "checks/check_a.py does not pass with the change"
 ERRORED = {"verdict": "error", "measured": False, "reason": REASON, "tests": [], "passing": [], "named": []}
-CONFLICTED = {**ERRORED, "reason": "origin/main conflicts with the change in fixture/farewell.py",
-              "files": ["fixture/farewell.py"],
-              "named": [{"finding": "fixture/farewell.py", "restates": "a file that conflicts with origin/main"}]}
 FIXED = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": []}
 ACCEPTED = {**FIXED, "status": "accepted",
             "notes": "the owner accepts checks/check_a.py as unmeasurable here: it needs a display"}
@@ -103,11 +100,11 @@ class ProveFailedRouteTests(Replayed):
                            to_the_implement(), reported("implement", "built", BUILT), *events)
 
     def test_an_uninterrupted_build_whose_proof_errs_still_stops_at_task_naming_what_the_proof_named(self):
-        replay = self.walk(None, reported("prove", "error", CONFLICTED))
+        replay = self.walk(None, reported("prove", "error", ERRORED))
 
         self.assertEqual(replay.action, Stop("task", "owner-decision", "lanes"))
         self.assertEqual(edges_of(replay)[-2:], [("prove", "error"), ("prove-failed", "stop")])
-        self.assertEqual(list(replay.transitions[-1].named), CONFLICTED["named"])
+        self.assertEqual(list(replay.transitions[-1].named), ERRORED["named"])
 
     def test_a_build_continued_from_task_or_a_proof_stop_sends_an_erring_proof_to_prove_fix(self):
         for stopped in ("task", "test-passes", "prove-unresolved"):

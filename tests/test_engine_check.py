@@ -1394,7 +1394,8 @@ PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-
 UNREACHABLE_EXHAUSTED = {
     "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-verify", "exhausted"),
                 ("stack-sync-build", "exhausted"), ("resync-verify", "exhausted")),  # on the cycle `continue-sync` closes
-    "direct": PROVE_ANSWER_ROUTE + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
+    # `direct`'s `prove-gate` reads no `prove.verdict`, so the grader never answers `resolve` there (issue 2339).
+    "direct": PROVE_ANSWER_ROUTE + (("prove-gate", "resolve"),) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
         ("settled", ("lite", "escalated", "full"))) for route in routes),

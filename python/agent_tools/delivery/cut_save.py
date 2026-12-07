@@ -3,12 +3,12 @@
 `save(worktree, ...)` reads `git status --porcelain --untracked-files=all --ignore-submodules=none` in a worktree the
 engine has confirmed (whatever the repository's own status configuration hides). When the tree is dirty in paths that are
 not ignored, it stages everything that is not ignored and commits it with `--no-verify` on the worktree's own branch, under
-the subject `unfinished: <step> visit <n> cut at <bound> (run <id>)`, and returns the new commit's sha. A clean tree, or one
-that changed only ignored paths, has nothing to stage: it returns None and makes no commit. A git step that fails raises
-`SaveFailed`, whose message names the worktree and git's own error; the edits stay where they are, with no reset, no stash
-and no checkout. So does a tree that is still dirty once the save is done (an edit inside a submodule, which `git add`
-cannot stage in the parent): the message names the worktree and the paths left. The commit uses the host's git
-configuration, signing included.
+the subject `unfinished: <step> visit <n> cut at <bound> (run <id>)`, and returns the new commit's sha. A clean tree, one
+that changed only ignored paths, or one with unmerged paths (a merge left unresolved, its conflict markers kept) has nothing
+to stage: it returns None and makes no commit. A git step that fails raises `SaveFailed`, whose message names the worktree
+and git's own error; the edits stay where they are, with no reset, no stash and no checkout. So does a tree that is still
+dirty once the save is done (an edit inside a submodule, which `git add` cannot stage in the parent): the message names the
+worktree and the paths left. The commit uses the host's git configuration, signing included.
 """
 
 from __future__ import annotations
@@ -57,8 +57,8 @@ def _residue(worktree: str, environ: Mapping[str, str]) -> None:
 def save(worktree: str, *, step: str, visit: int, bound: str, run: str) -> str | None:
     """Commit the worktree's loose, not ignored edits as an `unfinished:` commit; its sha, or None when none."""
     environ = {key: value for key, value in os.environ.items() if key not in engine_session.REPOSITORY_ENV}
-    if not _git(worktree, environ, *STATUS).strip():
-        return None
+    if not _git(worktree, environ, *STATUS).strip() or _git(worktree, environ, "diff", "--name-only", "--diff-filter=U").strip():
+        return None  # nothing loose, or paths left unmerged: staging them would commit their conflict markers
     _git(worktree, environ, "add", "--all")
     if not _git(worktree, environ, "diff", "--cached", "--name-only").strip():
         _residue(worktree, environ)
