@@ -849,6 +849,7 @@ class CensusUnreadTest(WatchCase):
         super().setUp()
         self.settings_on()
         self.users("agent  9001 git status\n")
+        self.error = self.ERROR
 
     def users(self, text, exit_code=0):
         """The stub `ps` answers the listing with a user column when asked for `user=`, else the plain pid listing."""
@@ -858,14 +859,18 @@ class CensusUnreadTest(WatchCase):
             f' *) cat "{self.d}/ps.out";; esac\n'))
 
     def census(self, error=ERROR, at="2026-11-24T11:59:30"):
+        self.error = error
         figures = {"sys_footprint_bytes": 200 * GIB, "process_footprint_bytes": 190 * GIB, "unowned_bytes": GIB,
                    "processes": 6, "top_owners": [{"name": "omlx", "pid": 5, "bytes": 190 * GIB}]}
         record = {"at": at, "seconds": 50.0, "footprint_exit": None, "error": error, "warnings": 0,
                   **({k: None for k in figures} if error else figures), "skipped_reads": None}
         (self.d / "census.json").write_text(json.dumps(record))
 
-    def run_samples(self, count, start=0):
+    def run_samples(self, count, start=0, distinct=True):
+        """Sample once a minute from 12:00; each sample finds a census record of its own, 30 s old, unless not `distinct`."""
         for minute in range(start, start + count):
+            if distinct:
+                self.census(self.error, at=f"2026-11-24T{11 if minute == 0 else 12}:{(minute - 1) % 60:02d}:30")
             result = self.sample(now=f"2026-11-24T12:{minute:02d}:00")
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -935,6 +940,53 @@ class CensusUnreadTest(WatchCase):
             "so no process is named as holding memory. The process listing failed (ps exited 1). " + SEE])
         calls = (self.d / "footprint.log").read_text().splitlines()
         self.assertTrue(calls and all(call.startswith('["-p", ') for call in calls), calls)
+
+
+    def test_one_unread_record_polled_again_is_counted_once(self):
+        self.census()
+        self.run_samples(4, distinct=False)
+        self.assertEqual((self.bot.requests, self.read_state()["census_unread_streak"]), ([], 1))
+
+    def test_an_unread_record_older_than_the_window_is_not_counted(self):
+        self.census(at="2026-11-20T10:00:00")
+        self.run_samples(3, distinct=False)
+        self.assertEqual((self.bot.requests, self.read_state()["census_unread_streak"]), ([], 0))
+
+    def test_the_alert_names_every_user_the_eleventh_included(self):
+        self.users("".join(f"user{number:02d} {number} sleep 1\n" for number in range(1, 12)))
+        self.run_samples(2)
+        self.assertIn("user11 1", self.texts()[0])
+
+    def test_the_command_lines_hide_credential_arguments(self):
+        rows = ["agent 1 deploy --token s3cret-one --region eu", "agent 2 curl -H Authorization: Bearer s3cret-two https://x.invalid",
+                "agent 3 tool --password=s3cret-three", "agent 4 git clone https://bot:s3cret-four@host.invalid/r.git",
+                "agent 5 curl -H Authorization: s3cret-five https://y.invalid"]
+        self.users("\n".join(rows) + "\n")
+        self.run_samples(2)
+        text = self.texts()[0]
+        self.assertFalse([word for word in ("one", "two", "three", "four", "five") if f"s3cret-{word}" in text], text)
+        self.assertIn("deploy --token <redacted> --region eu", text)
+
+    def test_the_verify_tree_alert_shares_the_credential_redaction(self):
+        self.assertEqual(omlx_memory_watch.alert_command("curl --token s3cret https://x.invalid"),
+                         "curl --token <redacted>")
+
+    def test_a_listing_that_cannot_run_still_sends_the_alert(self):
+        self.put_state(state())
+        self.fake("ps", "exit 1\n")
+        self.census()
+        first = self.sample()
+        self.assertEqual((first.returncode, self.bot.requests), (1, []))
+        self.census(at="2026-11-24T12:00:30")
+        self.assertEqual(self.sample(now="2026-11-24T12:01:00").returncode, 1)
+        self.assertEqual(self.texts(), [
+            "eleven-m5: the memory census could not read for 2 samples in a row (footprint timed out after 50 s), "
+            "so no process is named as holding memory. The process listing failed (ps exited 1). " + SEE])
+
+    def test_the_alert_is_queued_under_its_kind(self):
+        self.settings.unlink()
+        self.run_samples(2)
+        self.assertEqual([entry["kind"] for entry in self.read_state()["pending"]], ["census_unread"])
 
 
 class CommandTest(unittest.TestCase):

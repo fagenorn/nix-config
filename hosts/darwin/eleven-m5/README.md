@@ -403,8 +403,8 @@ so it reads higher. A report with no totals or no process is an incomplete censu
 and no figure, and so does a timeout, a failed run or output that is not parseable.
 
 A census record with an `error` is an unread census: the unowned and top-owner figures stay null, never 0. After
-two samples in a row found one, the watcher queues one `census_unread` alert for the episode, naming the census's
-error, the live process count per user and the five command lines held by the most processes, all from one
+two samples in a row found one (each census record counted once, by its `at`, and only within 150 s of the sample), the watcher queues one `census_unread` alert for the episode, naming the census's
+error, the live process count per user (every user) and the five command lines held by the most processes (values of credential arguments and `NAME=value` words redacted), all from one
 `ps -axwwo user=,pid=,args=` listing (a failed listing is said in the alert; `footprint` is never run for it). The
 episode ends at the next census that reads, and a later run of two alerts again.
 
