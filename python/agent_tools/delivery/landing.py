@@ -233,11 +233,15 @@ commit, a merge or another tip is `not-done`), so a fix review sees, and a push 
 
 `answer-place --repo-root <path> --issue <n> --holder <h>` places an owner answer's fix: `placed` with `worktree_path`,
 `branch`, `integration_branch`, `head` (the worktree's `HEAD`), `base` (the head the delivery published, else `head`) and
-`read` (whether a step read the standing answer, `land_tally.answer_read`). A worktree with uncommitted tracked edits is
+`read` (whether a step read the standing answer, `land_tally.answer_read`). The location is the one the issue's title and
+refs derive, unless `--worktree-path`, `--branch` and `--integration-branch` (all three or none) name it, as a build
+names the one its approved preflight read (issue 2362). A worktree with uncommitted tracked edits is
 `error` `dirty_worktree`, a worktree not checked out on the issue's branch is `error` `wrong_branch`, and a `base` that
 is not under `HEAD` is `error` `base_unreachable`. An answer fix cut after its fixer started, before its check ran
 (`land_tally.answer_fix_pending`), is placed again as unread (`read` false) over the recorded placement's `base`, so the
-answer is applied once more on the head the fixer left, and its review covers that range; an unreviewed commit it may have
+answer is applied once more on the head the fixer left, and its review covers that range; a build's `answer-apply` session
+cut before it finished (`land_tally.answer_apply_pending`) is placed again as unread too, and its uncommitted edits are no
+`dirty_worktree`: the session that applies the answer again finishes them; an unreviewed commit it may have
 left holds a plain `looked` as a committed one does. With `--worktree-path`, a
 reply that names `head` as its commit (`unchanged`, `silent`) while the worktree's `HEAD` is another commit is `not-done`.
 With the optional `--base B` of `fixed --holder`, an `unchanged` reply with `B` not `H` while an answer commit no review
@@ -664,12 +668,19 @@ def answer_place(args: argparse.Namespace) -> dict:
     worktree with uncommitted tracked edits is `dirty_worktree`, a published head that is not under `HEAD` is
     `base_unreachable`, and a pending review with no published head and no recorded base is refused, as its base is
     unknown."""
-    place = placement(args.repo_root, args.issue)
+    bound = (args.worktree_path, args.branch, args.integration_branch)
+    if any(bound) and not all(bound):
+        raise Failure("usage", "answer-place takes --worktree-path, --branch and --integration-branch together")
+    place = (dict(zip(("worktree_path", "branch", "integration_branch"), bound)) if all(bound)
+             else placement(args.repo_root, args.issue))
     path = place["worktree_path"]
     if _git(path, "branch", "--show-current").strip() != place["branch"]:
         raise Failure("wrong_branch", f"{path} is not checked out on the branch {place['branch']}")
     head = _git(path, "rev-parse", "HEAD").strip()
-    if _git(path, "status", "--porcelain", "--untracked-files=no").strip():
+    # a build's answer session cut before it finished may have left edits: the session that applies the answer again
+    # finishes them, so they are not the dirty worktree that refuses a placement
+    cut_apply = _tally(land_tally.answer_apply_pending, args.holder)
+    if _git(path, "status", "--porcelain", "--untracked-files=no").strip() and not cut_apply:
         raise Failure("dirty_worktree", "the worktree has uncommitted edits")
     published = _tally(land_tally.recorded, args.holder, land_tally.OPENED, None,
                        lambda result: _int_pr(result) is not None and _head_of(result) is not None)
@@ -682,7 +693,8 @@ def answer_place(args: argparse.Namespace) -> dict:
     if base != head and _git_exit(path, "merge-base", "--is-ancestor", base, "HEAD")[0] != 0:
         raise Failure("base_unreachable", f"the published head {base} is not under the worktree's head")
     # an answer fix cut after its fixer started has not applied the answer: its read does not count
-    read = _tally(land_tally.answer_read, args.holder) and not _tally(land_tally.answer_fix_pending, args.holder)
+    read = (_tally(land_tally.answer_read, args.holder) and not cut_apply
+            and not _tally(land_tally.answer_fix_pending, args.holder))
     return {"verdict": "placed", **{key: place[key] for key in ("worktree_path", "branch", "integration_branch")},
             "head": head, "base": base, "read": read}
 
@@ -1484,6 +1496,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--holder", required=True)
+    sub.add_argument("--worktree-path")
+    sub.add_argument("--branch")
+    sub.add_argument("--integration-branch")
     sub = commands.add_parser("merged")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)

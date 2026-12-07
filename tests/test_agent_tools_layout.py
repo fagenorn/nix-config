@@ -108,6 +108,8 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.console.manager",  # lock_bump_tree
         "agent_tools.console.service",  # lock_bump
         "agent_tools.delivery.proof_run",  # lock_bump, lock_bump_tree
+        "agent_tools.delivery.cleanup_issue",  # lock_bump
+        "agent_tools.delivery.decision_card",  # lock_bump
         "agent_tools.release.release_adapter",  # resolve_project, conformance_checks
         "agent_tools.release.release_profile",  # resolve_project, conformance_checks
         "agent_tools.delivery.hint_phases",  # adopt_inspection, adopt_planning

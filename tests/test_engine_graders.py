@@ -298,6 +298,24 @@ class GraderTest(unittest.TestCase):
         self.assertEqual(grade({"run.answered": "verify-fix", "run.rounds": []}), "answer")
         self.assertEqual(grade({"run.answered": "verify-fix", "run.rounds": [{"round": 1, "findings": []}]}), "stop")
 
+    def test_verify_answered_answers_a_build_route_answer_only_at_the_stop_it_was_given_or_by_a_stored_read(self):
+        grade = GRADERS["verify-answered"].grade
+        for stop in engine_graders.BUILD_ROUTE_STOPS:
+            with self.subTest(answered=stop):
+                self.assertEqual(grade({"run.answered": stop, "run.stopped": stop, "run.rounds": []}), "answer")
+        cases = (
+            ({"run.answered": "task", "run.stopped": "task", "answer-located.read": True}, "stop"),
+            ({"run.answered": None, "answer-located.read": False}, "answer"),
+            ({"run.answered": "task", "run.rounds": [], "round.named": None}, "stop"),
+            ({"run.answered": "task", "run.stopped": "verify"}, "stop"),
+            ({"run.answered": "plan-blocked", "run.stopped": "plan-blocked"}, "stop"),
+            ({"run.answered": "verify-fix", "run.rounds": [], "round.named": None}, "answer"),
+            ({"run.answered": "look-fix", "run.stopped": "look-fix"}, "stop"),
+        )
+        for results, expected in cases:
+            with self.subTest(results=results):
+                self.assertEqual(grade(results), expected)
+
     def test_verify_answered_names_the_restated_findings_of_the_spent_round_only_when_it_stops(self):
         names = GRADERS["verify-answered"].names
         one = {"finding": "test: a", "restates": "round 1"}

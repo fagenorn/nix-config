@@ -84,6 +84,8 @@ Rules, each with the program line it ports:
   integration-sync`, `landing prepare` and `landing head` refuse a head that holds one.
 - `answer_read(holder)`: whether the owner answer standing on the delivery's root run was read by a step (true when
   none stands), as `engine_rounds.unread_standing` reads it.
+- `answer_apply_pending(holder)`: whether a build's `answer-apply` step was entered and no transition left it since (a
+  session cut before it finished); `landing answer-place` then places the answer as unread, over the edits it left.
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
   that has one, which is what a re-entered look reads of the earlier ones (`LOOK_READS`, `OPENED`, and `PLACED`, the
   answer fix's placement whose `base` a pending review must cover).
@@ -113,6 +115,7 @@ CHECK_STEPS = (GATE, "retake", "policy", REQUIRED)
 LOCK_WAIT_STEPS = ("lock", "relock")
 CI_FIX = "ci-fix"
 ANSWER_FIX = "answer-fix"
+ANSWER_APPLY = "answer-apply"
 FIX_REPLIES = (CI_FIX, ANSWER_FIX)
 SYNC_FIX = "merge-fix"
 MERGE_OF = "merge-of"
@@ -497,6 +500,21 @@ def answer_fix_pending(holder: str, root: Path | None = None) -> bool:
     """Whether an answer fix started (its `answer-fix` step was entered) and no `answer-fixed` check took a transition
     since: a run cut there may have left a commit the check never judged, and the check is still owed."""
     return _answer_state(holder, root)[1]
+
+
+def answer_apply_pending(holder: str, root: Path | None = None) -> bool:
+    """Whether a build's `answer-apply` session was entered and no transition left that step since: a run cut there (or
+    rewound by its preflight) never made the change the owner's answer asks for, though the session's process read it."""
+    pending = False
+    for run in delivery_runs(holder, root):
+        for event in _events(run):
+            if event.get("step") != ANSWER_APPLY:
+                continue
+            if event["event"] == "step_entered":
+                pending = True
+            elif event["event"] == "transition_taken":
+                pending = False
+    return pending
 
 
 def _answer_state(holder: str, root: Path | None) -> tuple[bool, bool]:

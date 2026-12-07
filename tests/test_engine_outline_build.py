@@ -23,7 +23,7 @@ from agent_tools.delivery import engine_core, engine_session, outline_record
 from agent_tools.delivery.engine_core import Done, RunCall, StartSession, Stop
 from tests.engine_outline_fixtures import DESIGN_PASS, OUTLINE, READS, SLICE_ONE, SLICE_TWO, TWO_SLICES
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import UNMEASURED, Replayed, reported
+from tests.engine_route_walk import UNMEASURED, Replayed, placed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.test_engine_check import load
 from tests.test_engine_outline_route_steps import (BUILD_INPUTS, BUILD_PREFLIGHT, BUILT, CRITERIA, FIRST_READ, INDEPENDENT,
@@ -83,7 +83,8 @@ class OutlineBuildWalk(Replayed):
         return self.replay("outline", INPUTS, *events)
 
     def build(self, *events: list[dict]) -> engine_core.Replay:
-        return self.replay("outline-build", BUILD_INPUTS, *events)
+        """The build replayed over `events`, the first of which is its preflight: the default placement follows it."""
+        return self.replay("outline-build", BUILD_INPUTS, events[0], placed(), *events[1:])
 
     def slice_of(self, item: int, *events: list[dict]) -> engine_core.Replay:
         return self.replay("outline-slice", {**SLICE_INPUTS, "item": item}, *events)
@@ -160,7 +161,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
                 stopped = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "several", lanes),
                                      reported("build-lanes", "done", {"items": ends}), reported("merge", outcome))
 
-                self.assertEqual(stopped.action, Stop("task", "owner-decision", "lanes"))
+                self.assertEqual(stopped.action, Stop("task", "owner-decision", "preflight"))
                 self.assertEqual(self.edges(stopped)[-1], ("merge", outcome))
                 self.assertNotIn("implement", [step for step, _ in self.edges(stopped)])
 
@@ -192,8 +193,8 @@ class OutlineSlicesTest(OutlineBuildWalk):
                            called("build-slices", "task"))
         root = self.outline(designed(marked=False), called("build", "task"))
 
-        self.assertEqual(slice_.action, Stop("task", "owner-decision", "slice"))
-        self.assertEqual(build.action, Stop("task", "owner-decision", "lanes"))
+        self.assertEqual(slice_.action, Stop("task", "owner-decision", "build"))
+        self.assertEqual(build.action, Stop("task", "owner-decision", "preflight"))
         self.assertNotIn("implement", [step for step, _ in self.edges(build)])
         self.assertEqual(root.action, Stop("task", "owner-decision", "build"))
 
@@ -206,8 +207,8 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertNotIn("build", [step for step, _ in self.edges(built)])
         self.assertIsInstance(stopped.action, StartSession)
         self.assertEqual(stopped.action.step, "build")
-        self.assertEqual(load(PROCEDURES, "outline-slice")["stops"]["task"]["reenter"], "slice")
-        self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["task"]["reenter"], "lanes")
+        self.assertEqual(load(PROCEDURES, "outline-slice")["stops"]["task"]["reenter"], "build")
+        self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["task"]["reenter"], "preflight")
         self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["slice-conflict"]["reenter"], "lanes")
 
     def test_a_slice_reply_with_no_commit_or_no_holding_commit_is_not_built_and_stops_at_task(self):
@@ -217,7 +218,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
                                        reported("build", "done", slice_reply(**blank)))
 
                 self.assertEqual(self.edges(replay)[-1], ("slice-built", "not-done"))
-                self.assertEqual(replay.action, Stop("task", "owner-decision", "slice"))
+                self.assertEqual(replay.action, Stop("task", "owner-decision", "build"))
 
     def test_a_branch_that_holds_every_slice_answers_each_built_with_its_existing_commit_and_reaches_the_review(self):
         replays = [self.slice_of(item, reported("slice", "read", slice_read(slice_)),
