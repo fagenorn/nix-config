@@ -128,8 +128,10 @@ given (a NUL in a branch name) is a failed read, never an error. Every git child
 runs in a process group of its own that is killed whole when the timeout
 passes, so a child or a grandchild it started cannot hold a read past its bound;
 the read then gives up its pipe without waiting for end of file. Git reads
-`cat-file`'s object ids from a temporary file and its stderr is discarded, so a
-read never fills a pipe in each direction.
+`cat-file`'s object ids from an anonymous temporary file made in a temporary
+directory outside the repository, chosen by inspection alone and never the
+current directory (with no such directory the read fails), and its stderr is
+discarded, so a read never fills a pipe in each direction.
 
 A file is text or binary by its committed bytes alone: a NUL among its first
 8,000 bytes makes it binary, as git decides it for `grep -I`, whatever a
@@ -160,6 +162,8 @@ from agent_tools.delivery import rule_ids
 
 REMOTE = "origin"
 REAP_SECONDS = 5.0
+TEMPORARY_VARIABLES = ("TMPDIR", "TEMP", "TMP")
+TEMPORARY_DIRECTORIES = ("/tmp", "/var/tmp", "/usr/tmp")
 SELECTION_VARIABLES = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR")
@@ -317,6 +321,23 @@ class Verdict(NamedTuple):
     findings: tuple[Finding, ...] = ()
 
 
+def _object_id_directory(root: Path) -> str | None:
+    """The first writable temporary directory outside `root`, found by inspection alone."""
+    top = Path(root).resolve()
+    candidates = [tempfile.tempdir] if tempfile.tempdir is not None else []
+    candidates += [os.environ.get(name) for name in TEMPORARY_VARIABLES]
+    candidates += TEMPORARY_DIRECTORIES
+    for candidate in candidates:
+        if not candidate:
+            continue
+        place = Path(candidate).resolve()
+        if place == top or top in place.parents:
+            continue
+        if os.path.isdir(candidate) and os.access(candidate, os.W_OK | os.X_OK):
+            return str(candidate)
+    return None
+
+
 def _git(root: Path, args: Sequence[str], timeout: float | None,
          stdin: bytes | None = None) -> bytes | None:
     """Run one read-only git child; its stdout, or None when it did not succeed."""
@@ -327,7 +348,10 @@ def _git(root: Path, args: Sequence[str], timeout: float | None,
         try:
             source = subprocess.DEVNULL
             if stdin is not None:
-                source = stack.enter_context(tempfile.TemporaryFile())
+                directory = _object_id_directory(root)
+                if directory is None:
+                    return None
+                source = stack.enter_context(tempfile.TemporaryFile(dir=directory))
                 source.write(stdin)
                 source.seek(0)
             child = subprocess.Popen(

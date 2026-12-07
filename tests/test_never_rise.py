@@ -654,6 +654,63 @@ class SnapshotFilesTest(unittest.TestCase):
                             never_rise.read_files(snap, ["a.py"])
             self.assertEqual(never_rise.read_files(snap, ["a.py"]), {"a.py": b"one\n"})
 
+    def inside_watch(self, tmp):
+        """A repository with one committed file, a directory inside it and a recorder of
+        every path opened through `os.open`; returns the root, snapshot, directory and
+        the recorded paths with the patched `open`."""
+        root = repo(tmp)
+        write(root, "a.py", "one\n")
+        commit_all(root)
+        snap = committed_snapshot(root)
+        inside = root / "inside"
+        inside.mkdir()
+        opened = []
+        real_open = os.open
+
+        def watch(path, *args, **kwargs):
+            opened.append(os.fspath(path))
+            return real_open(path, *args, **kwargs)
+
+        return root, snap, inside, opened, watch
+
+    def test_the_object_id_file_is_never_made_inside_the_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, snap, inside, opened, watch = self.inside_watch(tmp)
+            places = {
+                "TMPDIR": (mock.patch.object(never_rise.tempfile, "tempdir", None),
+                           mock.patch.dict(os.environ, {"TMPDIR": str(inside)})),
+                "tempfile.tempdir": (
+                    mock.patch.object(never_rise.tempfile, "tempdir", str(inside)),
+                    mock.patch.dict(os.environ, {}))}
+            for name, (tempdir, environment) in places.items():
+                with self.subTest(name):
+                    opened.clear()
+                    with mock.patch.object(os, "open", watch), tempdir, environment:
+                        contents = never_rise.read_files(snap, ["a.py"])
+                        cached = never_rise.tempfile.tempdir
+                    self.assertEqual(contents, {"a.py": b"one\n"})
+                    self.assertEqual([path for path in opened if str(inside) in path], [])
+                    self.assertEqual(list(inside.iterdir()), [])
+                    if name == "TMPDIR":
+                        self.assertIsNone(cached)
+
+    def test_with_no_temporary_directory_outside_the_repository_the_read_is_unread(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, snap, inside, opened, watch = self.inside_watch(tmp)
+            head = git(root, "rev-parse", "HEAD").strip()
+            names = {name: str(inside) for name in ("TMPDIR", "TEMP", "TMP")}
+            with mock.patch.object(never_rise.tempfile, "tempdir", None), \
+                    mock.patch.dict(os.environ, names), \
+                    mock.patch.object(never_rise, "TEMPORARY_DIRECTORIES", (str(inside),)), \
+                    mock.patch.object(os, "getcwd", return_value=str(inside)), \
+                    mock.patch.object(os, "open", watch):
+                snapshot = never_rise.read_snapshot(root, head, 60)
+                with self.assertRaises(never_rise.HistoryUnavailable):
+                    never_rise.read_files(snap, ["a.py"])
+            self.assertIsNone(snapshot)
+            self.assertEqual([path for path in opened if str(inside) in path], [])
+            self.assertEqual(list(inside.iterdir()), [])
+
 
 def finish_within(seconds, call):
     outcome = {}
@@ -837,6 +894,20 @@ class BlobReadBoundTest(unittest.TestCase):
             self.assertTrue(hasattr(kwargs["stdin"], "fileno"))
             self.assertIs(kwargs["stderr"], subprocess.DEVNULL)
             self.assertIs(kwargs["stdout"], subprocess.PIPE)
+
+    def test_a_temporary_file_that_cannot_be_made_is_an_unread_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "a.py", "one\n")
+            commit_all(root)
+            head = git(root, "rev-parse", "HEAD").strip()
+            snap = committed_snapshot(root)
+            full = OSError(28, "No space left on device")
+            with mock.patch.object(never_rise.tempfile, "TemporaryFile", side_effect=full):
+                snapshot = never_rise.read_snapshot(root, head, 60)
+                with self.assertRaises(never_rise.HistoryUnavailable):
+                    never_rise.read_files(snap, ["a.py"])
+            self.assertIsNone(snapshot)
 
 
 def numbered(count):

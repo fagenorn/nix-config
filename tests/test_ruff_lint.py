@@ -63,14 +63,6 @@ def snapshot_of(root):
     return never_rise.read_snapshot(root, sha, 60)
 
 
-def preread(snapshot):
-    """A patch that answers `never_rise.read_files` with the covered files' bytes read now, so a
-    test that misconfigures the temporary directory reaches the scratch discovery after the read
-    (a git read stages its object ids in a temporary file)."""
-    contents = never_rise.read_files(snapshot, ruff_lint.covered(snapshot.files))
-    return mock.patch.object(never_rise, "read_files", return_value=contents)
-
-
 def covered_world(tmp, source="import os\n"):
     root = repo(tmp)
     write(root, "pyproject.toml", PYPROJECT)
@@ -382,13 +374,12 @@ class FailClosedTest(unittest.TestCase):
         inside = root / "inside"
         inside.mkdir()
         probe = mock.Mock(side_effect=AssertionError("tempfile probed for a directory"))
-        snapshot = snapshot_of(root)
 
-        with preread(snapshot), mock.patch.object(ruff_lint.tempfile, "tempdir", None), \
+        with mock.patch.object(ruff_lint.tempfile, "tempdir", None), \
                 mock.patch.object(ruff_lint.tempfile, "_get_default_tempdir", probe), \
                 mock.patch.object(ruff_lint.tempfile, "gettempdir", probe), \
                 mock.patch.dict(os.environ, {"TMPDIR": str(inside)}):
-            reason = self.failure(snapshot)
+            reason = self.failure(snapshot_of(root))
 
         self.assertEqual(reason, "scratch_inside_repository")
         self.assertEqual(list(inside.iterdir()), [])
@@ -405,16 +396,14 @@ class FailClosedTest(unittest.TestCase):
             written.append(os.fspath(path))
             return real_open(path, *args, **kwargs)
 
-        snapshot = snapshot_of(root)
-
-        with preread(snapshot), mock.patch.object(ruff_lint.tempfile, "tempdir", None), \
+        with mock.patch.object(ruff_lint.tempfile, "tempdir", None), \
                 mock.patch.object(ruff_lint, "TEMPORARY_DIRECTORIES", ()), \
                 mock.patch.object(os, "getcwd", return_value=str(inside)), \
                 mock.patch.object(os, "open", watch), \
                 mock.patch.dict(os.environ, {}, clear=False) as env:
             for name in ruff_lint.TEMPORARY_VARIABLES:
                 env.pop(name, None)
-            reason = self.failure(snapshot)
+            reason = self.failure(snapshot_of(root))
 
         self.assertEqual(reason, "scratch_unwritable")
         self.assertEqual([path for path in written if str(inside) in path], [])
@@ -439,14 +428,13 @@ class FailClosedTest(unittest.TestCase):
     def test_a_failing_scratch_discovery_fails_closed(self):
         require_ruff(self)
         root = covered_world(self.tmp)
-        snapshot = snapshot_of(root)
 
-        with preread(snapshot), mock.patch.object(ruff_lint.tempfile, "tempdir", None), \
+        with mock.patch.object(ruff_lint.tempfile, "tempdir", None), \
                 mock.patch.object(ruff_lint, "TEMPORARY_DIRECTORIES", ()), \
                 mock.patch.dict(os.environ, {}, clear=False) as env:
             for name in ruff_lint.TEMPORARY_VARIABLES:
                 env.pop(name, None)
-            reason = self.failure(snapshot)
+            reason = self.failure(snapshot_of(root))
 
         self.assertEqual(reason, "scratch_unwritable")
 
@@ -457,10 +445,9 @@ class FailClosedTest(unittest.TestCase):
         locked.chmod(0o500)
         self.addCleanup(shutil.rmtree, locked, True)
         self.addCleanup(locked.chmod, stat.S_IRWXU)
-        snapshot = snapshot_of(root)
 
-        with preread(snapshot), mock.patch.object(ruff_lint.tempfile, "tempdir", str(locked)):
-            reason = self.failure(snapshot)
+        with mock.patch.object(ruff_lint.tempfile, "tempdir", str(locked)):
+            reason = self.failure(snapshot_of(root))
 
         self.assertEqual(reason, "scratch_unwritable")
 
