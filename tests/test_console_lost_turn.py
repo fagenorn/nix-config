@@ -59,12 +59,16 @@ class LostTurnFoldTest(unittest.TestCase):
         self.assertEqual(sprints.lost_reads(state, ms(15), ms(60), None), ())
         self.assertEqual(sprints.lost_reads(state, None, ms(60), ms(3)), (2,))
         self.assertEqual(sprints.lost_reads(state, None, ms(60), ms(30)), ())
+        # a send earlier in the same turn, before the message was read, ends the claim as well (AC3: the whole turn)
+        self.assertEqual(sprints.lost_reads(state, ms(5), ms(60), ms(7)), ())
+        self.assertEqual(sprints.lost_reads(state, ms(5), ms(60), ms(4)), (2,))  # a send of an earlier turn does not
+        self.assertEqual(sprints.lost_reads(state, ms(5), ms(60), ms(61)), (2,))  # nor one after the turn ended
 
         rows += [lost(5, 60, [2])]
         state = sprints.sprint_states(rows)[SID]
         message = state.messages[0]
-        self.assertEqual((message.read_at, message.lost_at, message.lost_turns, message.retries),
-                         (None, at(60), 1, 0))
+        self.assertEqual((message.read_at, message.lost_at, message.first_lost_at, message.lost_turns, message.retries),
+                         (None, at(60), at(60), 1, 0))
         self.assertEqual([m.message_id for m in sprints.unread(state)], [2])
         self.assertIsNone(sprints.unread_step(state, too_late + 10 ** 7))
         self.assertEqual((sprints.RETRY_LIMIT, sprints.RETRY_AFTER_MS), (3, 120_000))
@@ -97,15 +101,50 @@ class LostTurnFoldTest(unittest.TestCase):
         state = sprints.sprint_states(rows)[SID]
         self.assertEqual(state.messages[0].lost_turns, 4)
         self.assertIsNone(sprints.retry_step(state, ms(clock) + 10 ** 9))
-        self.assertEqual(sprints.unwakeable_since(state), at(clock + 30))
+        self.assertEqual(sprints.unwakeable_since(state), at(60))  # the first loss, not the fourth
 
         rows += [row(seq + 2, clock + 90, event_log.SPRINT_MESSAGED, {"goal": "g", "text": "again"})]
         state = sprints.sprint_states(rows)[SID]
         self.assertIsNone(sprints.unwakeable_since(state))
         self.assertIsNone(sprints.retry_step(state, ms(clock) + 10 ** 9))
         first = state.messages[0]
-        self.assertEqual((first.lost_at, first.lost_turns, first.retries, first.retried_at),
-                         (None, 0, 0, None))
+        self.assertEqual((first.lost_at, first.first_lost_at, first.lost_turns, first.retries, first.retried_at,
+                          first.retry_ok), (None, None, 0, 0, None, None))
+
+    def test_tries_that_all_fail_to_send_give_up_and_a_try_that_sent_waits_for_the_manager(self):
+        rows = [row(1, 0, event_log.GOAL_STATED, {"goal": "make the importer resumable"}),
+                row(2, 1, event_log.SPRINT_MESSAGED, {"goal": "g", "text": "keep the schema"}),
+                row(3, 10, event_log.SPRINT_READ, {"through": 2}),
+                lost(4, 60, [2])]
+        seq, clock = 5, 200
+        for tried in range(1, sprints.RETRY_LIMIT + 1):
+            self.assertIsNone(sprints.unwakeable_since(sprints.sprint_states(rows)[SID]))
+            rows += [retried(seq, clock, [2], ok=False)]
+            seq, clock = seq + 1, clock + 200
+        state = sprints.sprint_states(rows)[SID]
+        self.assertEqual((state.messages[0].lost_turns, state.messages[0].retries), (1, sprints.RETRY_LIMIT))
+        self.assertIsNone(sprints.retry_step(state, ms(clock) + 10 ** 9))
+        self.assertEqual(sprints.unwakeable_since(state), at(60))
+        # the same tries with the last one sent: the manager has its message and its turn may still be running
+        sent = rows[:-1] + [retried(seq, clock, [2], ok=True)]
+        self.assertIsNone(sprints.unwakeable_since(sprints.sprint_states(sent)[SID]))
+        # a try that failed before the limit gives nothing up
+        early = rows[:-2]
+        self.assertIsNone(sprints.unwakeable_since(sprints.sprint_states(early)[SID]))
+        # an owner message gives the tries back
+        again = rows + [row(seq, clock, event_log.SPRINT_MESSAGED, {"goal": "g", "text": "again"})]
+        self.assertIsNone(sprints.unwakeable_since(sprints.sprint_states(again)[SID]))
+
+    def test_a_retried_row_carries_the_mode_a_wake_wrote_into_the_sprint(self):
+        rows = [row(1, 0, event_log.GOAL_STATED, {"goal": "make the importer resumable"}),
+                row(2, 1, event_log.SPRINT_MESSAGED, {"goal": "g", "text": "keep the schema"}),
+                row(3, 10, event_log.SPRINT_READ, {"through": 2}), lost(4, 60, [2])]
+        self.assertIsNone(sprints.sprint_states(rows)[SID].permission)
+        rows += [row(5, 200, event_log.SPRINT_RETRIED, {
+            "covers": [2], "route": "retry_wake", "ok": True,
+            "permission": {"mode": "bypassPermissions", "reason": "rules in place"}})]
+        mode = sprints.sprint_states(rows)[SID].permission
+        self.assertEqual((mode.mode, mode.reason), ("bypassPermissions", "rules in place"))
 
     def test_a_replied_message_is_not_lost_and_the_rows_are_kept_by_retention(self):
         rows = [row(1, 0, event_log.GOAL_STATED, {"goal": "make the importer resumable"}),

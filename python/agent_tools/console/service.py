@@ -1845,18 +1845,21 @@ lock held, and no row or stderr line carries the owner's text or the sprint's se
 
 A manager turn that ended early (#2398, ADR-console-115): `ingest_hook`, for a `StopFailure` hook whose `error` is not `rate_limit`
 from the session an open sprint holds as `manager_session`, calls `sprints.lost_reads` with the session's previous `turn_ms`
-(read before the hook is folded), the hook's own time and the sprint's latest send (`_last_send_ms`: a message reply, the report, a question round, a notice, the closing or a
-project question of the sprint's project; a message read before that send is not given back) and, when it names messages,
-appends one `sprint.turn_lost` row in the same locked section. `retry_lost()`, called by `_poll_loop` after `nudge_idle()` in
+(read before the hook is folded), the hook's own time and the sprint's latest send (`_last_send_ms`: a message reply, the report, a
+question round, a notice or the closing; a send anywhere in the turn ends the claim, and a project question is the owner's, so no
+send) and, when it names messages, appends one `sprint.turn_lost` row in the same `log.append` call as the hook's own row.
+`retry_lost()`, called by `_poll_loop` after `nudge_idle()` in
 its own try (a failure is `console: retry_failed <Type>: <message>`) and returning at once without a nudger, reserves in
 `_nudging` each reachable sprint (`_reachable`) that is in none of `_nudging`, `_launching` and `_stopping` and for which
 `sprints.retry_step` gives `RETRY`, and dispatches `_retry`. The job decides again under the lock (`sprints.retry_due`) and
-reads the listing off it: a listed manager that is idle (the registry and the folded session agree, and no fresh reading shows it
-working) gets a relay on the `retry` route, a listed working one gets nothing, and one the listing does not show with a known
+sends through `_reach` with `only_idle`: a listed manager that is idle (the registry and the folded session agree, and no fresh
+reading shows it working, judged on the listing `_reach` itself sends from) gets a relay on the `retry` route, a listed working one
+gets nothing, and one the listing does not show with a known
 `manager_session` gets a wake on the `retry_wake` route with the settings refresh and listing checks of `_reach`, both carrying
-`nudge.RETRY_TEXT`. The job appends one `sprint.retried {sprint_id, covers, route, ok[, reason]}` row when it sent or failed
-(the log's count resumes after a restart), sets `_settled`, releases `_nudging` and dispatches any follow-up nudge a message that
-arrived meanwhile asked for. `sprint inbox` marks an entry the lost turn gave back with `earlier_turn_ended: true`.
+`nudge.RETRY_TEXT`. The job appends one `sprint.retried {sprint_id, covers, route, ok[, reason][, permission]}` row when it sent or failed
+(`permission` is the mode the wake's settings refresh wrote; the log's count resumes after a restart), sets `_settled`, releases
+`_nudging` and dispatches any follow-up nudge a message that
+arrived meanwhile asked for. `renudge` leaves a message a lost turn gave back to `retry_lost`. `sprint inbox` marks an entry the lost turn gave back with `earlier_turn_ended: true`.
 
 Retention (ADR-console-001): construction runs one retention pass (`EventLog.retain`) after
 opening the log and before reading its events, and `RETENTION_THREAD`, started by `start()`, calls
@@ -5453,47 +5456,41 @@ class ConsoleService(ActionPermit):
             repo = payload["repo"]
             project = None if repo is None else project_for(repo, self._states)
             previous = self._sessions.get(payload["session_id"])
-            appended = self.log.append([(kind, project, payload)])
-            self._apply(appended)
+            rows = [(kind, project, payload)]
             if payload["event"] == "StopFailure" and payload.get("error") != "rate_limit":
-                appended = [*appended, *self._lost_turn(
-                    payload["session_id"], payload.get("error"),
-                    None if previous is None else previous.turn_ms)]
+                rows += self._lost_turn(payload["session_id"], payload.get("error"),
+                                        None if previous is None else previous.turn_ms, received_ms)
+            appended = self.log.append(rows)
+            self._apply(appended)
             return appended
 
-    def _lost_turn(self, session_id: str, error: str | None, since_ms: int | None) -> list[Event]:
-        """Under the ingest lock: the `sprint.turn_lost` row of an open sprint whose manager's turn just ended early.
+    def _lost_turn(self, session_id: str, error: str | None, since_ms: int | None, end_ms: int) -> list[tuple]:
+        """Under the ingest lock: the `sprint.turn_lost` rows of the open sprints whose manager's turn ended early at `end_ms`.
 
-        The turn began at `since_ms`, the session's previous turn end. Nothing is appended when the
-        session is no open sprint's manager session or the turn gave back no read message (ADR-console-115).
+        The turn began at `since_ms`, the session's previous turn end. No row is given when the session
+        is no open sprint's manager session or the turn gave back no read message (ADR-console-115). The
+        rows are appended in the same call as the hook's own, so a crash never keeps one without the other.
         """
-        session = self._sessions.get(session_id)
-        if session is None or session.turn_ms is None:
-            return []
         rows = []
         for sprint_id, sprint in self._sprints.items():
             if sprint.manager_session != session_id or sprint.stopped_at is not None:
                 continue
-            covers = sprints.lost_reads(sprint, since_ms, session.turn_ms, self._last_send_ms(sprint))
+            covers = sprints.lost_reads(sprint, since_ms, end_ms, self._last_send_ms(sprint))
             if covers:
                 rows.append((SPRINT_TURN_LOST, sprint.project_id, {
                     "sprint_id": sprint_id, "covers": list(covers), "error": error or ""}))
-        appended = self.log.append(rows)
-        self._apply(appended)
-        return appended
+        return rows
 
     def _last_send_ms(self, sprint: sprints.SprintState) -> int | None:
         """The time, in epoch milliseconds, of the sprint manager's latest send to the owner (#2398, ADR-console-115).
 
-        A send is a message reply, the report, a question round's ask, a notice posted, the closing, or
-        a project question of the sprint's project (the asked row names no asker, so one the owner asked
-        counts too: that only ever holds a retry back). Under the ingest lock.
+        A send is a message reply, the report, a question round's ask, a notice posted or the closing. A project
+        question is the owner's, never the manager's, so it is no send. Under the ingest lock.
         """
         times = [message.reply_at for message in sprint.messages if message.reply_at is not None]
         times += [question.at for question in sprint.questions]
         times += [notice.at for notice in sprint.notices]
         times += [held.at for held in (sprint.report, sprint.closing) if held is not None]
-        times += [asked.asked_at for asked in self._project_questions.get(sprint.project_id, ())]
         return max((_epoch_ms(at) for at in times), default=None)
 
     def ingest_reading(self, body: bytes) -> list[Event]:
@@ -8627,27 +8624,42 @@ class ConsoleService(ActionPermit):
         if listing_failed is not None:
             print(f"console: listing_failed {sprint_id} {listing_failed}", file=sys.stderr)
 
+    def _listed(self, name: str) -> list[sessions.Observation]:
+        """Off the ingest lock: the sessions the running listing shows under `name`, lowest session id first."""
+        return sorted((o for o in self._listing().values() if o.name == name), key=lambda o: o.session_id)
+
     def _listed_ids(self, name: str) -> list[str]:
         """Off the ingest lock: the session ids the running listing shows under `name`, lowest first."""
-        return sorted(o.session_id for o in self._listing().values() if o.name == name)
+        return [o.session_id for o in self._listed(name)]
+
+    def _working_listed(self, sprint_id: str, observed: list[sessions.Observation]) -> bool:
+        """Under the ingest lock: whether the listed manager is not idle (registry, folded session or a fresh reading)."""
+        folded = self._manager_session(self._sprints[sprint_id]) if sprint_id in self._sprints else None
+        return not (all(sessions.registry_state(o) in idle.IDLE_STATES for o in observed)
+                    and (folded is None or folded.state in idle.IDLE_STATES)
+                    and not any(self._working_now(o) for o in observed))
 
     def _reach(self, sprint_id: str, name: str, profile: str, known: str | None,
-               cwd: str, relay_route: str = nudge.RELAY,
-               wake_route: str = nudge.WAKE) -> tuple[str | None, str | None, str | None, permission.Permission | None] | None:
+               cwd: str, relay_route: str = nudge.RELAY, wake_route: str = nudge.WAKE,
+               only_idle: bool = False) -> tuple[str | None, str | None, str | None, permission.Permission | None] | None:
         """Off the ingest lock: send the one nudge; `(route, reason, listing_failed, written)`, None when held for quota.
 
-        `written` is the mode the attempt's settings refresh wrote, None when it wrote no file.
+        `written` is the mode the attempt's settings refresh wrote, None when it wrote no file. With `only_idle`
+        a manager the final listing shows and that is not idle is sent nothing: `(None, None, None, None)`.
         """
         route, reason, listing_failed, written = None, None, None, None
         try:
-            listed, settings = self._listed_ids(name), None
-            if not listed and known is not None:
+            observed, settings = self._listed(name), None
+            if not observed and known is not None:
                 settings, listing_failed = self._wake_settings(sprint_id, known, profile, cwd)
-                listed = self._listed_ids(name)  # the full listing is slow: the manager may be running now
+                observed = self._listed(name)  # the full listing is slow: the manager may be running now
+            listed = [o.session_id for o in observed]
             with self._ingest:
                 if self._held_for_quota(sprint_id):
                     return None
                 bypass = self._relays_in_bypass(sprint_id)
+                if only_idle and observed and self._working_listed(sprint_id, observed):
+                    return None, None, None, None
             if listed:
                 route, listing_failed = relay_route, None
                 self._send_nudge(nudge.Nudge(sprint_id, route, name, listed[0], profile, cwd,
@@ -8828,7 +8840,7 @@ class ConsoleService(ActionPermit):
                 if (found is None or sprint_id in self._nudging
                         or sprints.unreachable(sprint)):
                     continue
-                if any(message.delivered_at is None
+                if any(message.delivered_at is None and message.lost_at is None
                        and now - _epoch_ms(message.at) >= sprints.RENUDGE_AFTER_MS
                        for message in found[1]):
                     if sprint.last_nudge_at is not None and \
@@ -9547,7 +9559,7 @@ class ConsoleService(ActionPermit):
         return () if sprint is None else sprints.retry_due(sprint, int(self._clock() * 1000))
 
     def _record_retry(self, sprint_id: str, covers: tuple[int, ...], route: str | None,
-                      reason: str | None) -> None:
+                      reason: str | None, written: permission.Permission | None = None) -> None:
         """Under the ingest lock: append one `sprint.retried` row for the open sprint and fold it."""
         sprint = self._sprints.get(sprint_id)
         if sprint is None or not covers or self._stop.is_set():
@@ -9556,6 +9568,8 @@ class ConsoleService(ActionPermit):
                    "ok": reason is None}
         if reason is not None:
             payload["reason"] = reason
+        if written is not None:
+            payload["permission"] = written.payload()
         self._apply(self.log.append([(SPRINT_RETRIED, sprint.project_id, payload)]))
         if reason is not None:
             print(f"console: retry_failed {sprint_id} {reason}", file=sys.stderr)
@@ -9565,7 +9579,7 @@ class ConsoleService(ActionPermit):
 
         A listed idle manager is relayed to, an unlisted one with a known session is woken in place with
         the wake's listing checks and settings refresh, a listed working one is sent nothing (the next
-        poll decides again).
+        poll decides again); `_reach` judges that on the listing it sends from.
         """
         with self._ingest:
             sprint = self._reachable(sprint_id)
@@ -9574,32 +9588,17 @@ class ConsoleService(ActionPermit):
             if covers:
                 name = manager.session_name(sprint.project_id, sprint_id)
                 profile, known, cwd = sprint.manager.profile, sprint.manager_session, project.root
-        route = reason = listing_failed = None
+        route = reason = listing_failed = written = None
         if covers:
-            try:
-                observed = [o for o in self._listing().values() if o.name == name]
-                with self._ingest:
-                    folded = self._manager_session(self._sprints[sprint_id]) if sprint_id in self._sprints else None
-                    busy = bool(observed) and not (
-                        all(sessions.registry_state(o) in idle.IDLE_STATES for o in observed)
-                        and (folded is None or folded.state in idle.IDLE_STATES)
-                        and not any(self._working_now(o) for o in observed))
-                if not busy:
-                    reached = self._reach(sprint_id, name, profile, known, cwd,
-                                          nudge.RETRY, nudge.RETRY_WAKE)
-                    if reached is not None:
-                        route, reason, listing_failed, _ = reached
-                    else:
-                        covers = ()
-                else:
-                    covers = ()
-            except Exception as error:
-                reason = (str(error) if isinstance(error, nudge.NudgeFailed)
-                          else f"{type(error).__name__}: {error}")
+            reached = self._reach(sprint_id, name, profile, known, cwd, nudge.RETRY, nudge.RETRY_WAKE, only_idle=True)
+            if reached is None or reached[0] is None and reached[1] is None:
+                covers = ()
+            else:
+                route, reason, listing_failed, written = reached
         with self._ingest:
             self._nudging.discard(sprint_id)
             self._settled[sprint_id] = int(self._clock() * 1000)
-            self._record_retry(sprint_id, covers, route, reason)
+            self._record_retry(sprint_id, covers, route, reason, written)
             if listing_failed is not None:
                 print(f"console: listing_failed {sprint_id} {listing_failed}", file=sys.stderr)
             again, follow = self._wake_follow(sprint_id, set(covers))

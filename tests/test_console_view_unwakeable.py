@@ -13,6 +13,7 @@ from .test_console_view import A, MIN, R, entry, iso, line, reported, started, w
 TIER = "fast"
 
 FIRST_LOST = R + 5 * MIN
+LAST_TRY = R + 25 * MIN
 LAST_LOST = R + 30 * MIN
 NOW = R + 40 * MIN
 
@@ -20,8 +21,9 @@ NOW = R + 40 * MIN
 def lost_message(**more):
     """The owner's message after RETRY_LIMIT tries and one more lost turn: unread again, never answered."""
     return sprints.Message(
-        2, sprints.MESSAGE_TEXT, iso(R), None, "keep the importer's schema", lost_at=iso(FIRST_LOST),
-        lost_turns=sprints.RETRY_LIMIT + 1, retries=sprints.RETRY_LIMIT, retried_at=iso(LAST_LOST), **more)
+        2, sprints.MESSAGE_TEXT, iso(R), None, "keep the importer's schema", lost_at=iso(LAST_LOST),
+        first_lost_at=iso(FIRST_LOST), lost_turns=sprints.RETRY_LIMIT + 1, retries=sprints.RETRY_LIMIT,
+        retried_at=iso(LAST_TRY), retry_ok=True, **more)
 
 
 def unwakeable():
@@ -55,10 +57,21 @@ class UnwakeableCardTest(unittest.TestCase):
                          (sprints.NOT_ANSWERED, sprints.NOT_ANSWERED_TEXT))
         self.assertEqual(sprints.NOT_ANSWERED_TEXT, "not answered: the manager's turn ended early")
 
+    def test_the_card_appears_when_the_last_try_failed_to_send_though_the_turn_was_lost_once(self):
+        def card(**more):
+            sprint = dataclasses.replace(unwakeable(), messages=(dataclasses.replace(lost_message(), **more),))
+            return [i for i in line(sprint, NOW)["inbox"]["open"] if i["reason"] == "unwakeable"]
+
+        (shown,) = card(lost_turns=1, retry_ok=False)
+        self.assertEqual(shown["waiting_since"], iso(FIRST_LOST))
+        self.assertEqual(card(lost_turns=1, retry_ok=True), [])
+        self.assertEqual(card(lost_turns=1, retry_ok=False, retries=sprints.RETRY_LIMIT - 1), [])
+
     def test_a_later_owner_message_removes_the_card(self):
         again = sprints.Message(3, sprints.MESSAGE_TEXT, iso(NOW), None, "try again")
         later = dataclasses.replace(unwakeable(), messages=(
-            dataclasses.replace(lost_message(), lost_at=None, lost_turns=0, retries=0, retried_at=None), again))
+            dataclasses.replace(lost_message(), lost_at=None, first_lost_at=None, lost_turns=0, retries=0, retried_at=None,
+            retry_ok=None), again))
         shown = line(later, NOW + MIN)
         self.assertEqual([i for i in shown["inbox"]["open"] if i["reason"] == "unwakeable"], [])
         self.assertEqual(shown["statement"]["inbox_items"], 0)

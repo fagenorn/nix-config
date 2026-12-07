@@ -307,17 +307,21 @@ their project column:
     sprint.retried   {"sprint_id", "covers": [<int message id>], "route": <str>, "ok": <bool>, "reason"?: <str>}
 
 `sprint.turn_lost` clears `read_at` on the listed messages that have no reply, so `unread` returns them again, sets
-`lost_at` (the row's `at`, the latest loss wins) and adds one to `lost_turns`. `sprint.retried` adds one to
-`retries` and sets `retried_at` on the listed messages that have a `lost_at`, whether `ok` is true or false. A later
-`sprint.messaged` row resets `lost_at`, `lost_turns`, `retries` and `retried_at` of every message still without a
-reply: it ends the give-up and the sprint's tries start again. `lost_reads(state, since_ms, end_ms,
-last_send_ms)` is pure and names (message ids, in order) the messages read after `since_ms` (the manager session's
-previous turn end, `sessions.SessionState.turn_ms`; with None, after `last_send_ms`) up to `end_ms` and still without a
-reply, except a message the manager sent something after reading (`last_send_ms` at or after its `read_at`): a send ends the claim. `retry_step(state,
+`lost_at` (the row's `at`, the latest loss wins), sets `first_lost_at` once (the first loss) and adds one to `lost_turns`.
+`sprint.retried` adds one to `retries` and sets `retried_at` and `retry_ok` (its `ok`) on the listed messages that have a
+`lost_at`, whether `ok` is true or false, and its `permission` member, when it has one, is the sprint's newest logged
+mode as a `sprint.nudged` row's is. A later `sprint.messaged` row resets `lost_at`, `first_lost_at`, `lost_turns`, `retries`,
+`retried_at` and `retry_ok` of every message still without a reply: it ends the give-up and the sprint's tries start again.
+`lost_reads(state, since_ms, end_ms, last_send_ms)` is pure and names (message ids, in order) the messages read after
+`since_ms` (the manager session's previous turn end, `sessions.SessionState.turn_ms`) up to `end_ms` and still without a
+reply, and nothing when the manager sent something anywhere in that turn (`last_send_ms` after `since_ms` and not after
+`end_ms`, whether before or after it read the message): a send ends the claim. With `since_ms` None the turn's start is
+unknown and is taken to be `last_send_ms`: a message read at or before it is not given back. `retry_step(state,
 now_ms)` gives `RETRY` when a message that is unread again after a lost turn has `retries` under `RETRY_LIMIT` (3)
 and its `lost_at` and `retried_at` are at least `RETRY_AFTER_MS` (120000) old, else None. `unwakeable_since(state)`
-is the earliest `lost_at` among such messages whose `retries` reached `RETRY_LIMIT` and whose `lost_turns` is
-above their `retries`, the turn being lost again after the last try; None when there is none. `unread_step`
+is the earliest `first_lost_at` among such messages whose `retries` reached `RETRY_LIMIT` and whose last try failed to
+send (`retry_ok` false) or whose `lost_turns` is above their `retries` (the turn lost again after the last try); None when
+there is none. `unread_step`
 skips a message with `lost_at` set, so the unread re-nudge never doubles a retry.
 
 A `session.seen` row carries no sprint id: when its string `name` fully matches
@@ -1250,6 +1254,8 @@ class Message:
     lost_turns: int = 0
     retries: int = 0
     retried_at: str | None = None
+    first_lost_at: str | None = None
+    retry_ok: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -2237,16 +2243,20 @@ def lost_reads(state: SprintState, since_ms: int | None, end_ms: int,
                last_send_ms: int | None) -> tuple[int, ...]:
     """The ids of the messages read in the turn that ended early at `end_ms` and still unanswered.
 
-    The turn began at `since_ms`, the end of the session's previous turn; with None it began at the
-    manager's last send, so a message read before that send is not given back. A message the manager
-    sent something after reading (`last_send_ms`, in the turn) is not named: the send ends the claim.
+    The turn began at `since_ms`, the end of the session's previous turn. A send of the manager
+    (`last_send_ms`) anywhere in the turn, before or after it read the message, ends the claim of
+    every message of the turn. With `since_ms` None the turn's start is unknown: it is taken to begin at
+    the manager's last send, so a message read before that send is not given back.
     """
-    begin = since_ms if since_ms is not None else last_send_ms
+    if since_ms is not None:
+        sent = last_send_ms is not None and since_ms < last_send_ms <= end_ms
+        begin = since_ms
+    else:
+        sent, begin = False, last_send_ms
     return tuple(message.message_id for message in state.messages
-                 if message.read_at is not None and message.reply is None and not message.held
+                 if message.read_at is not None and message.reply is None and not message.held and not sent
                  and (begin is None or _ms(message.read_at) > begin)
-                 and _ms(message.read_at) <= end_ms
-                 and (last_send_ms is None or last_send_ms < _ms(message.read_at)))
+                 and _ms(message.read_at) <= end_ms)
 
 
 def _lost_unread(state: SprintState) -> tuple[Message, ...]:
@@ -2273,9 +2283,13 @@ def retry_due(state: SprintState, now_ms: int) -> tuple[int, ...]:
 
 
 def unwakeable_since(state: SprintState) -> str | None:
-    """The earliest `lost_at` of the given-back messages whose tries are used up and whose turn was lost again."""
-    used = [message.lost_at for message in _lost_unread(state)
-            if message.retries >= RETRY_LIMIT and message.lost_turns > message.retries]
+    """The earliest first loss of the given-back messages the console can no longer wake the manager for.
+
+    Such a message is unread again, its tries are used up (`RETRY_LIMIT`) and either its last try failed to
+    send or its turn was lost again after the last try (`lost_turns` above `retries`).
+    """
+    used = [message.first_lost_at or message.lost_at for message in _lost_unread(state)
+            if message.retries >= RETRY_LIMIT and (message.retry_ok is False or message.lost_turns > message.retries)]
     return min(used, key=_ms) if used else None
 
 
@@ -2975,7 +2989,8 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
         if isinstance(text, str):
             steps = isinstance(check, str)
             state = replace(state, messages=tuple(
-                replace(message, lost_at=None, lost_turns=0, retries=0, retried_at=None)
+                replace(message, lost_at=None, lost_turns=0, retries=0, retried_at=None,
+                        first_lost_at=None, retry_ok=None)
                 if message.lost_at is not None and message.reply is None else message
                 for message in state.messages))
             return _with_message(state, Message(event.seq, MESSAGE_STEPS if steps else MESSAGE_TEXT, event.at,
@@ -3008,14 +3023,15 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
         covers = payload.get("covers")
         if isinstance(covers, list) and all(_id(item) for item in covers):
             return replace(state, messages=tuple(
-                replace(message, read_at=None, lost_at=event.at, lost_turns=message.lost_turns + 1)
+                replace(message, read_at=None, lost_at=event.at, lost_turns=message.lost_turns + 1,
+                        first_lost_at=message.first_lost_at or event.at)
                 if message.message_id in covers and message.reply is None else message
                 for message in state.messages))
     elif event.kind == SPRINT_RETRIED:
         covers, ok = payload.get("covers"), payload.get("ok")
         if isinstance(covers, list) and all(_id(item) for item in covers) and isinstance(ok, bool):
             return replace(state, messages=tuple(
-                replace(message, retries=message.retries + 1, retried_at=event.at)
+                replace(message, retries=message.retries + 1, retried_at=event.at, retry_ok=ok)
                 if message.message_id in covers and message.lost_at is not None else message
                 for message in state.messages))
     elif event.kind == SPRINT_ANSWERED:
@@ -3438,7 +3454,7 @@ def sprint_states(events: Iterable[Event],
                             SPRINT_TURN_LOST, SPRINT_RETRIED) \
                 and sprint_id in folded:
             folded[sprint_id] = _folded_message(folded[sprint_id], event)
-            if event.kind == SPRINT_NUDGED:
+            if event.kind in (SPRINT_NUDGED, SPRINT_RETRIED):
                 folded[sprint_id] = _folded_permission(folded[sprint_id], event)
         elif event.kind == NOTICE_NUDGED and sprint_id in folded:
             folded[sprint_id] = _folded_permission(folded[sprint_id], event)
