@@ -1425,8 +1425,8 @@ Issue titles: with a `title_reader` (`movement.read_titles`) the thread then cal
 forge call per project per `MOVEMENT_SECONDS`, none once its titles are known, `console: titles_read_failed <project_id> <Type>: <message>` on a failure (`movement.py`). The slug it reads from is kept per project (`issue_repos`) so the report's issue links name the repository, which the project id may not.
 Issue states (#2357): with a `state_reader` (`movement.read_issue_states`) the thread then calls `poll_issue_states()` after `poll_titles()`. Under the ingest lock it takes,
 per registered project, the issues of the shown stopped runs in the engine states and drops the kept reading of every project with none; outside the lock, per project, it reads those issues through
-`_forge_read` (`console: issue_states_read_failed <project_id> <Type>: <message>`), at most `MAX_TITLES_PER_CALL` issues a poll, the others in the next polls in turn (`movement.states_batch`). Each issue is read in the tracker its run recorded in `run.json` (`RunState.tracker`, `movement.tracker_slug`), never the checkout's origin, which only a run that recorded none (or a project's runs of one tracker) falls back to; a tracker that cannot be read from here leaves its issues unknown. The cursor is kept per (project, tracker) and advances after every attempted batch, a failed one included, so a batch that keeps failing never keeps the others from being asked. A good read replaces the reading of its batch and keeps the rest of the project's, a failed read keeps the last one, and a read finished after the stop changes
-nothing. `derive_view` gets the closed numbers per project as `closed_issues`, so a stopped run whose issue reads closed shows nowhere. The cost is one forge call per project with a shown stopped run per
+`_forge_read` (`console: issue_states_read_failed <project_id> <Type>: <message>`), at most `MAX_TITLES_PER_CALL` issues a poll across all the project's trackers, the others in the next polls in turn (`movement.states_batch`). Each issue is read in the tracker its run recorded in `run.json` (`RunState.tracker`, `movement.tracker_slug`); a legacy run that recorded none reads as `github:<inputs.repo>` (`engine_ledger.run_tracker`), and the checkout's origin is never consulted: a run with no readable tracker, or whose shown stopped runs of the issue name different ones, leaves its issue unknown (`_stopped_trackers`). One poll reads one tracker of the project, the next the following one in sorted order (`_states_turn`). The cursor is kept per (project, tracker) and advances after every attempted batch, a failed one included, so a batch that keeps failing never keeps the others from being asked. A good read replaces the reading of its batch and keeps the rest of the project's, a failed read keeps the last one, and a read finished after the stop changes
+nothing. A reading is kept with the tracker it was read in and counts only while the issue's run still names that tracker: the poll drops the others, the view ignores them, and a result finished after the run's tracker changed is not kept. `derive_view` gets the closed numbers per project as `closed_issues`, so a stopped run whose issue reads closed shows nowhere. The cost is one forge call per project with a shown stopped run per
 `MOVEMENT_SECONDS`, and while a number of the batch does not resolve up to `2 * MAX_TITLES_PER_CALL - 1` calls (the halving of `movement._read_halving`), repeated each poll; the reading is kept in memory only and never logged, so a restart reads again and the run shows until the first good read.
 The sessions half (#1185): under the same lock the poll computes, per running project,
 `view.sprint_sessions_of` (the live sessions that carry a running sprint's manager name, are its
@@ -4855,7 +4855,8 @@ class ConsoleService(ActionPermit):
         self._title_reader = title_reader
         self._titles: dict[str, dict[int, str]] = {}
         self._state_reader = state_reader
-        self._closed_issues: dict[str, dict[int, bool]] = {}  # project id to the issue states last read (True: closed)
+        self._closed_issues: dict[str, dict[int, tuple[str, bool]]] = {}  # project id to each issue's (tracker slug, closed) last read
+        self._states_turn: dict[str, str] = {}  # project id to the tracker slug its states were last asked of
         self._states_cursor: dict[tuple[str, str], int] = {}  # (project id, tracker slug) to the last issue its states were asked of (`movement.states_batch`)
         self._titles_asked: dict[str, frozenset[int]] = {}
         self._issue_repos: dict[str, str] = {}  # project id to the repository slug its titles are read from
@@ -5270,8 +5271,7 @@ class ConsoleService(ActionPermit):
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
             moves=self._move_notes, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
-            closed_issues={project_id: frozenset(number for number, closed in read.items() if closed)
-                           for project_id, read in self._closed_issues.items()},
+            closed_issues=self._closed_numbers(),
             owner_view=True)
         return inputs
 
@@ -11504,54 +11504,80 @@ class ConsoleService(ActionPermit):
         if self._state_reader is None:
             return
         with self._ingest:
-            lines = engine_runs.project_lines(self._engine_states, int(self._clock() * 1000))
-            wanted = {project_id: sorted({entry["issue"] for entry in lines.get(project_id, ())
-                                          if entry["reading"] == "stopped"})
-                      for project_id in self._states}
-            wanted = {project_id: numbers for project_id, numbers in wanted.items() if numbers}
-            dropped = [project_id for project_id in self._closed_issues if project_id not in wanted]
-            for project_id in dropped:
-                del self._closed_issues[project_id]
+            wanted = self._stopped_trackers()
+            changed = False
+            for project_id in list(self._closed_issues):
+                current = wanted.get(project_id, {})
+                kept = {n: read for n, read in self._closed_issues[project_id].items() if current.get(n) == read[0]}
+                if kept != self._closed_issues[project_id]:
+                    changed = True
+                    if kept:
+                        self._closed_issues[project_id] = kept
+                    else:
+                        del self._closed_issues[project_id]
             for key in [key for key in self._states_cursor if key[0] not in wanted]:
                 del self._states_cursor[key]
-            roots = {project_id: self._states[project_id].root for project_id in wanted}
-            trackers = {(state.project, state.issue): state.tracker for state in self._engine_states}
-            if dropped and not self._closed:
+            for project_id in self._states_turn.keys() - wanted.keys():
+                del self._states_turn[project_id]
+            if changed and not self._closed:
                 self._publish()
-        for project_id, numbers in sorted(wanted.items()):
-            checkout = None
+        for project_id, trackers in sorted(wanted.items()):
+            if self._stop.is_set():
+                return
             by_slug: dict[str, list[int]] = {}
-            for number in numbers:
-                recorded = trackers.get((project_id, number))
-                if recorded is not None:
-                    slug = movement.tracker_slug(recorded)  # the tracker the run recorded, not the checkout's origin
-                else:
-                    checkout = checkout or self._slug_of(roots[project_id])
-                    slug = checkout
-                if slug is not None:
-                    by_slug.setdefault(slug, []).append(number)
-            asked_all = movement.askable(number for group in by_slug.values() for number in group)
-            for slug, group in sorted(by_slug.items()):
-                if self._stop.is_set():
-                    return
-                asked = movement.askable(group)
-                batch, cursor = movement.states_batch(asked, self._states_cursor.get((project_id, slug), 0))
-                ended, found = self._forge_read(
-                    project_id, "issue_states_read_failed",
-                    lambda: self._state_reader(slug, batch, cancelled=self._stop.is_set))
-                if ended:
-                    return
-                with self._ingest:
-                    if project_id in self._states and not self._closed and not self._stop.is_set():
-                        self._states_cursor[(project_id, slug)] = cursor  # a failed batch is not asked again at once
-                        if found is None:
-                            continue
-                        kept = {n: closed for n, closed in self._closed_issues.get(project_id, {}).items()
-                                if n in asked_all and n not in batch}
-                        kept.update(found)
-                        if self._closed_issues.get(project_id) != kept:
-                            self._closed_issues[project_id] = kept  # type: ignore[assignment]
-                            self._publish()
+            for number, slug in trackers.items():
+                by_slug.setdefault(slug, []).append(number)
+            slugs = sorted(by_slug)
+            after = self._states_turn.get(project_id)
+            slug = next((s for s in slugs if after is None or s > after), slugs[0])  # one tracker a poll: the limit is the project's
+            asked = movement.askable(by_slug[slug])
+            batch, cursor = movement.states_batch(asked, self._states_cursor.get((project_id, slug), 0))
+            ended, found = self._forge_read(
+                project_id, "issue_states_read_failed",
+                lambda: self._state_reader(slug, batch, cancelled=self._stop.is_set))
+            if ended:
+                return
+            with self._ingest:
+                if project_id in self._states and not self._closed and not self._stop.is_set():
+                    self._states_turn[project_id] = slug  # a failed batch is not asked again at once
+                    self._states_cursor[(project_id, slug)] = cursor
+                    if found is None:
+                        continue
+                    current = self._stopped_trackers().get(project_id, {})  # the trackers as they are now, not as they were asked
+                    kept = {n: read for n, read in self._closed_issues.get(project_id, {}).items()
+                            if current.get(n) == read[0] and not (read[0] == slug and n in batch)}
+                    kept.update({n: (slug, closed) for n, closed in found.items() if current.get(n) == slug})
+                    if self._closed_issues.get(project_id, {}) != kept:
+                        if kept:
+                            self._closed_issues[project_id] = kept
+                        else:
+                            self._closed_issues.pop(project_id, None)
+                        self._publish()
+
+    def _stopped_trackers(self) -> dict[str, dict[int, str]]:
+        """Under the ingest lock: per registered project, the tracker slug (`movement.tracker_slug`) of each issue whose
+        shown run is stopped; an issue whose tracker cannot be read from here, or that its shown stopped runs name differently, is absent."""
+        lines = engine_runs.project_lines(self._engine_states, int(self._clock() * 1000))
+        recorded = {state.run: state.tracker for state in self._engine_states}
+        found: dict[str, dict[int, str]] = {}
+        for project_id, entries in lines.items():
+            if project_id not in self._states:
+                continue
+            slugs: dict[int, set[str | None]] = {}
+            for entry in entries:
+                if entry["reading"] == "stopped":
+                    slugs.setdefault(entry["issue"], set()).add(movement.tracker_slug(recorded.get(entry["run_id"])))
+            trackers = {issue: next(iter(names)) for issue, names in slugs.items() if len(names) == 1 and None not in names}
+            if trackers:
+                found[project_id] = trackers  # type: ignore[assignment]
+        return found
+
+    def _closed_numbers(self) -> dict[str, frozenset[int]]:
+        """Under the ingest lock: per project, the issues read closed in the tracker their stopped run still names."""
+        current = self._stopped_trackers() if self._closed_issues else {}
+        return {project_id: frozenset(n for n, (slug, closed) in read.items()
+                                      if closed and current.get(project_id, {}).get(n) == slug)
+                for project_id, read in self._closed_issues.items()}
 
     def _live_issues(self, project_id: str) -> tuple[frozenset[int], frozenset[int]]:
         """Under the ingest lock: the issues of the runs in sessions not ended, and those of them sitting in a lock step."""

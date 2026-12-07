@@ -726,6 +726,18 @@ class SessionsFoldTest(unittest.TestCase):
         self.assertNotIn("sessions", got.as_json())
 
 
+class TrackerFoldTest(unittest.TestCase):
+    def test_the_fold_keeps_the_recorded_tracker_else_a_legacy_runs_repository_as_a_github_identity(self):
+        recorded = {**RUN, "tracker": "github:upstream/app", "inputs": {"repo": "fork/app"}}
+        self.assertEqual(engine_ledger.fold(recorded, [], never).tracker, "github:upstream/app")
+        legacy = {**RUN, "inputs": {"repo": "upstream/app"}}
+        self.assertEqual(engine_ledger.fold(legacy, [], never).tracker, "github:upstream/app")
+        for bare in ({**RUN}, {**RUN, "inputs": {}}, {**RUN, "inputs": {"repo": 7}}, {**RUN, "inputs": {"repo": ""}}):
+            with self.subTest(run=bare):
+                self.assertIsNone(engine_ledger.fold(bare, [], never).tracker)
+        self.assertNotIn("tracker", engine_ledger.fold(legacy, [], never).as_json())
+
+
 class HolderFoldTest(unittest.TestCase):
     def test_the_fold_reports_the_engine_holder_and_the_newest_fan_out(self):
         got = engine_ledger.fold(RUN, fan_out_events(), live, holder=HOLDER).as_json()

@@ -992,7 +992,18 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                     engine_alive=engine_running, fanout=fanout,
                     sessions=tuple(sessions), answer_unread=answer_unread,
                     starter=run.get(STARTER_MEMBER),  # type: ignore[arg-type]
-                    tracker=run.get("tracker"))  # type: ignore[arg-type]
+                    tracker=run_tracker(run))
+
+
+def run_tracker(run: Mapping[str, object]) -> str | None:
+    """The tracker identity the run's `run.json` records; a run from before that member (a legacy one) names its
+    repository only in `inputs.repo`, which reads as the identity of that repository on github.com. None when it records neither."""
+    recorded = run.get("tracker")
+    if isinstance(recorded, str) and recorded:
+        return recorded
+    inputs = run.get("inputs")
+    repo = inputs.get("repo") if isinstance(inputs, Mapping) else None
+    return f"github:{repo}" if isinstance(repo, str) and repo else None
 
 
 def read_state(state: RunState, events: Sequence[Mapping], locked: bool = True) -> RunState:
