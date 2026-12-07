@@ -162,8 +162,9 @@ class SprintWorkSentenceTest(unittest.TestCase):
 
     def test_a_wait_keeps_its_words_and_the_work_moves_to_work_text(self):
         it = folded(FIRST, SECOND)
+        # Asked after the second report moved 102 to landed: work finished before a card opened (#2401) leaves its words.
         it = dataclasses.replace(it, questions=(
-            Question(1, 0, iso(R), False, "Which store?", "ctx", ("a", "b"), "a"),))
+            Question(1, 0, iso(ms(5) + 30_000), False, "Which store?", "ctx", ("a", "b"), "a"),))
         got = view_of(it, ms(5) + MIN, TITLES)
         self.assertEqual(got["now_text"], "waiting for your answer: Which store?")
         self.assertIs(got["now_titled"], False)
