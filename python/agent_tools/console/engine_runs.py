@@ -140,7 +140,10 @@ UNREAD_TEXT = "your instruction was not read by any step"
 
 
 def line_text(state: RunState) -> str:
-    """The run's one line; the run has a stage, or it stopped. It ends with `UNREAD_TEXT` while the run's answer was read by no step."""
+    """The run's one line; the run has a stage, or it stopped.
+
+    It ends with `UNREAD_TEXT` while the run's answer was read by no step.
+    """
     text = _line_reading(state)
     return f"{text}; {UNREAD_TEXT}" if state.answer_unread else text
 
@@ -165,7 +168,8 @@ def _ended(state: RunState, kind: str) -> bool:
 
 
 def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = None) -> dict | None:
-    """The run's entry for the page; None before its first step unless it stopped there (a claim lost, #2357), or a day after it ended.
+    """The run's entry for the page; None before its first step unless it stopped there (a claim lost),
+    or a day after it ended.
 
     Its `spend` is the run's figure over the days of the spend view (`spend.run_figure`), null without one.
     """
@@ -286,9 +290,9 @@ def sprint_started(states: Iterable[RunState], project: str, is_manager: Callabl
 def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[int],
                   now_ms: int | None, is_manager: Callable[[str], bool] | None = None,
                   closed: Collection[int] = ()) -> SprintEngine:
-    """The reading of the runs of `project` whose issue is in `issues` or that `is_manager` admits the starter of; see P9.
-    A stopped run of an issue in `closed` (the tracker reads it closed, #2357) is no stop and shows nowhere, but its
-    sessions stay the engine's, so its child sessions' output is never the sprint's movement."""
+    """The reading of the runs of `project` whose issue is in `issues` or that `is_manager` admits the starter of;
+    see P9. A stopped run of an issue in `closed` (the tracker reads it closed) is no stop and shows nowhere,
+    but its sessions stay the engine's, so its child sessions' output is never the sprint's movement."""
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
     building: set[int] = set()
     for state in states:
