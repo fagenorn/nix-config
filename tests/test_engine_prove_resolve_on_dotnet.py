@@ -74,7 +74,7 @@ RESOLVE_SHAPE = {
 PREPARE_SHAPE = {
     "id": "prepare", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "main-conflict",
     "holds": "run", "in": ["preflight.worktree_path", "preflight.branch", "prove.tip"],
-    "on": {"conflict": "prove-resolve", "clean": "prove", "current": "prove", "error": "prove-refused",
+    "on": {"conflict": "prove-resolve", "clean": "prove", "resolved": "prove", "current": "prove", "error": "prove-refused",
            "refused": "prove-refused", "exhausted": "prove-refused"}}
 PREPARED = {"verdict": "conflict", "worktree_path": "/w", "branch": "b", "integration_branch": "main", "head": "c" * 40,
             "tip": TRIED_TIP, "files": CONFLICTED["files"],

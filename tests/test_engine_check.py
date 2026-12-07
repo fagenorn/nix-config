@@ -1391,7 +1391,7 @@ CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverifie
                     *(("main-merge", outcome)
                       for outcome in ("done", "setup", "claim-lost", "out-of-date", "sync-review", "exhausted")),
                     *(("main-merge-gap", outcome)
-                      for outcome in ("conflict", "clean", "current", "error", "refused", "exhausted")))
+                      for outcome in ("conflict", "clean", "resolved", "current", "error", "refused", "exhausted")))
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
 # `prove-unresolved` (`run.stopped`), which no walk from the start is; `tests/test_engine_fail_proof_stop_on_dotnet.py` replays it
 # in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.

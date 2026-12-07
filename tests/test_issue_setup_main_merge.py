@@ -119,6 +119,34 @@ class MainMergeTest(unittest.TestCase):
         self.assertEqual((code, answer["verdict"], answer["files"], answer["named"], answer["intent"]),
                          (0, "current", [], [], []), answer)
 
+    def test_main_conflict_answers_resolved_when_head_holds_a_hand_resolved_merge_and_main_moved_cleanly(self):
+        w = self.w
+        self.conflicting()
+        merge = self.resolve_with("ours")  # the builder's merge of main, settled to the branch's whole file
+        before = w.head()
+        tip = w.advance_main("other.txt", "x\n")  # main moves on in a file the branch never touched
+
+        code, answer = self.conflict()
+
+        self.assertEqual((code, answer["verdict"], answer["files"], answer["named"], answer["tip"]),
+                         (0, "resolved", [], [], tip), answer)
+        self.assertEqual(answer["since"], w.git("rev-parse", f"{merge}^1"))  # merge-of reads the merge from its first parent
+        self.assertEqual(answer["head"], before)
+        self.assertEqual(w.head(), before)
+        self.assertEqual(self.porcelain(), "")
+
+    def test_main_conflict_answers_clean_when_the_merge_in_head_took_main_without_settling_a_conflict(self):
+        w = self.w
+        w.advance_main("shared.txt", "a\nb\n")
+        w.sync(w.unstacked)
+        w.advance_main("other.txt", "x\n")
+        w.sync(w.unstacked)  # a plain merge of main: a fresh merge of its parents has its tree
+        w.advance_main("more.txt", "y\n")
+
+        code, answer = self.conflict()
+
+        self.assertEqual((code, answer["verdict"], answer["files"]), (0, "clean", []), answer)
+
     def test_main_conflict_on_another_branch_is_an_error_before_any_fetch(self):
         w = self.w
         w.git("config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")  # a push then leaves the ref

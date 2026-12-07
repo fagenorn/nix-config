@@ -215,7 +215,7 @@ class MainMergeTest(Replayed):
         self.assertEqual(world.worktree_git("status", "--porcelain").stdout.strip(), "")
         stop = self.parent(world, ("continue-sync", "conflict", {"verdict": "conflict", "behind": 1, "files": ["shared.txt"]}),
                            ("main-merge", "out-of-date", ended("out-of-date")))
-        self.assertEqual(stop.action, Stop("out-of-date", "owner-decision", "continue-sync"))
+        self.assertEqual(stop.action, Stop("main-merge-unsettled", "owner-decision", "main-merge"))
 
     def test_a_review_that_finds_a_side_lost_sends_the_resolution_back_to_the_builder_once_then_stops(self):
         route = self.to_the_fix()
@@ -314,6 +314,61 @@ class MainMergeTest(Replayed):
         self.assertEqual(route.replay().action, Stop("sync-review", "owner-decision", "merge-review"))
         self.assertEqual(world.head(), before)
 
+    def reentered(self, route: Route) -> None:
+        """The child continued at its re-entry point: the preflight runs again."""
+        point = engine_core.reentry(CHILD, route.inputs, route.events, None)
+        route.events.append({"type": "continued", "step": point.step, "visit": point.visit})
+        route.cleared()
+
+    def test_a_rejected_merge_is_reviewed_again_when_main_moved_cleanly_before_the_continue(self):
+        world, route, _ = self.to_the_review(settle=None)
+        route.report("merge-review", "pass", {"verdict": "pass", "findings": []})
+        route.real("held")
+        self.assertEqual(route.replay().action, Stop("sync-review", "owner-decision", "merge-review"))
+        before = world.head()
+        world.advance_main("other.txt", "x\n")  # main moves on in a file the branch never touched: it merges cleanly
+
+        self.reentered(route)
+        prepared = route.real("prepare")
+
+        self.assertEqual(prepared["verdict"], "resolved")  # the rejected resolution is in HEAD, so no `clean`, no `done`
+        self.assertEqual(route.replay().action.step, "merge-of")
+        self.assertIn(route.real("merge-of")["verdict"], ("review", "moved"))
+        self.assertEqual(route.real("sides")["verdict"], "one-sided")
+        self.assertEqual(route.replay().action.step, "merge-review")  # reviewed afresh, never done
+        route.report("merge-review", "pass", {"verdict": "pass", "findings": []})
+        self.assertEqual(route.real("held")["verdict"], "one-sided")
+        self.assertEqual(route.replay().action, Stop("sync-review", "owner-decision", "merge-review"))
+        self.assertEqual(world.head(), before)
+
+    def test_a_merge_the_builder_committed_before_the_child_stopped_out_of_date_is_reviewed_on_the_continue(self):
+        for failure in ("no-reply", "out-of-bounds"):
+            with self.subTest(resolver=failure):
+                world, route, prepared = self.to_the_builder()
+                self.merge_by_hand(world, prepared["tip"], settle=None)  # one-sided: main's line B is dropped
+                merged = world.head()
+                route.report("resolve", failure)
+                answer = route.real("unanswered")
+                self.assertEqual((answer["verdict"], route.replay().action),
+                                 ("left", Stop("out-of-date", "owner-decision", "preflight")))
+                procedure, inputs = procedure_of("deliver"), inputs_of(world.unstacked)
+                events = stopped("deliver", world.worktree)
+                continue_at(procedure, inputs, events)
+                events += events_of([("continue-sync", "conflict", {"verdict": "conflict", "tip": prepared["tip"]}),
+                                     ("main-merge", "out-of-date", ended("out-of-date"))])
+                self.assertEqual(engine_core.replay(procedure, inputs, events).action,
+                                 Stop("main-merge-unsettled", "owner-decision", "main-merge"))
+                self.assertEqual(engine_core.reentry(procedure, inputs, events, None).step, "main-merge")  # never the sync
+
+                self.reentered(route)
+                again = route.real("prepare")
+                self.assertEqual(again["verdict"], "current")  # the merge is in the branch: it is read, not taken as main
+                self.assertIn(route.real("merge-of")["verdict"], ("review", "moved"))
+                self.assertEqual(route.real("sides")["verdict"], "one-sided")
+                self.assertEqual(route.replay().action.step, "merge-review")
+                self.assertEqual(world.head(), merged)
+                self.assertEqual(world.worktree_git("show", "HEAD:shared.txt").stdout, "A\nb\n")
+
     def test_a_fix_the_fixer_made_on_another_branch_is_not_the_fix_of_the_delivery_head(self):
         world, route, _ = self.to_the_review()
         merged = world.head()
@@ -344,7 +399,7 @@ class MainMergeTest(Replayed):
         route = Route(self, self.conflicted())
         route.cleared()
 
-        action = route.report("prepare", "current", {"verdict": "current", "head": "c" * 40}).action
+        action = route.report("prepare", "current", {"verdict": "current", "head": "c" * 40, "since": "c" * 40}).action
 
         self.assertEqual((type(action), action.step), (RunCommand, "merge-of"))
 
@@ -359,8 +414,8 @@ class MainMergeTest(Replayed):
     def test_the_child_is_shaped_as_the_route_needs(self):
         routes = {"preflight": {"clear": "prepare", "closed": "setup", "parked": "setup", "duplicate": "setup",
                                 "open-pr": "setup", "error": "setup", "refused": "setup"},
-                  "prepare": {"conflict": "resolve", "clean": "done", "current": "merge-of", "error": "out-of-date",
-                              "refused": "out-of-date"},
+                  "prepare": {"conflict": "resolve", "clean": "done", "resolved": "merge-of", "current": "merge-of",
+                              "error": "out-of-date", "refused": "out-of-date"},
                   "resolve": {"done": "merge-of", "blocked": "unsettled", "no-reply": "unanswered",
                               "out-of-bounds": "unanswered", "exhausted": "unanswered"},
                   "unsettled": {"aborted": "out-of-date", "left": "out-of-date", "error": "out-of-date",

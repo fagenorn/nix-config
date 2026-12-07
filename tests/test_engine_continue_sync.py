@@ -43,11 +43,11 @@ STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command
                "conflict": "main-merge", "error": "out-of-date", "refused": "out-of-date", "exhausted": "out-of-date"}}
 MAIN_MERGE = {"id": "main-merge", "stage": "verifying", "kind": "call", "procedure": "main-merge", "holds": "run",
               "max_visits": 2,
-              "on": {"done": "continue-sync", "setup": "setup", "claim-lost": "claim-lost", "out-of-date": "out-of-date",
+              "on": {"done": "continue-sync", "setup": "setup", "claim-lost": "claim-lost", "out-of-date": "main-merge-unsettled",
                      "sync-review": "main-merge-review", "exhausted": "main-merge-gap"}}
 MAIN_MERGE_GAP = {"id": "main-merge-gap", "stage": "verifying", "kind": "command", "command": "issue-setup",
                   "subcommand": "main-conflict", "holds": "run", "in": ["start.worktree_path", "start.branch", "continue-sync.tip"],
-                  "on": {"conflict": "out-of-date", "clean": "out-of-date", "current": "out-of-date",
+                  "on": {"conflict": "out-of-date", "clean": "out-of-date", "resolved": "out-of-date", "current": "out-of-date",
                          "error": "out-of-date", "refused": "out-of-date", "exhausted": "out-of-date"}}
 CONFLICT = {"verdict": "conflict", "behind": 1, "files": ["shared.txt"], "tip": "1" * 40, "detail": "d", "named": []}
 VERIFY_STOPS = ("verify", "verify-unrelated", "verify-fix", "verify-fix-review")
@@ -168,6 +168,8 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
                 self.assertEqual(by_id["main-merge-gap"], MAIN_MERGE_GAP)
                 self.assertEqual(stops["main-merge-review"],
                                  {"need": "owner-decision", "reenter": "main-merge", "answerable": False})
+                self.assertEqual(stops["main-merge-unsettled"],
+                                 {"need": "owner-decision", "reenter": "main-merge", "answerable": False})
                 self.assertEqual(steps.index("resync-verify") + 1, steps.index("main-merge"))
                 self.assertEqual(steps.index("continue-sync") + 1, steps.index("stack-sync-verify"))
                 self.assertEqual(by_id["verification"]["max_visits"], 4)
@@ -238,7 +240,9 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
         self.assertIn("shared.txt restates a file that conflicts with origin/main", engine_rounds.named_sentence(named))
 
     def test_a_child_stop_maps_to_the_entrys_stop(self):
-        mapped = {"sync-review": "main-merge-review"}  # the entry's own sync-review is the landing's: it re-enters the checks
+        # the entry's own sync-review is the landing's: it re-enters the checks; its own out-of-date re-enters the sync, which
+        # reads a merge the builder committed as main already taken in, so each re-enters the child, which reads the merge again
+        mapped = {"sync-review": "main-merge-review", "out-of-date": "main-merge-unsettled"}
         for name in NAMES:
             stops = procedure_of(name)["stops"]
             for end in ("setup", "claim-lost", "out-of-date", "sync-review"):

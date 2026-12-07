@@ -500,6 +500,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         document["steps"] = [item for item in document["steps"]
                              if item["id"] not in ("continue-sync", "main-merge", "main-merge-gap")]
         del document["stops"]["out-of-date"], document["stops"]["main-merge-review"]
+        del document["stops"]["main-merge-unsettled"]
         for stop in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review"):
             document["stops"][stop]["reenter"] = "verification"
         path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -544,7 +545,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
             path = directory / f"{name}.json"
             document = json.loads(path.read_text(encoding="utf-8"))
             document["steps"] = [item for item in document["steps"] if item["id"] not in ("main-merge", "main-merge-gap")]
-            del document["stops"]["main-merge-review"]
+            del document["stops"]["main-merge-review"], document["stops"]["main-merge-unsettled"]
             for item in document["steps"]:
                 if item["id"] == "continue-sync":
                     del item["on"]["conflict"]

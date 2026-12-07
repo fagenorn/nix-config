@@ -78,8 +78,11 @@ adds is never overwritten; each is `behind`, with `files` `[]` and the same one 
 any branch, what merging the integration branch into the branch would conflict in (`main_merge.conflicted`). A worktree not on
 `<b>` is `error`, before any fetch. Without `--tip` the integration branch is fetched by the explicit refspec and `<t>` is
 `origin/<integration>`; with `--tip` that commit is read and nothing is fetched. Every non-error answer carries
-`worktree_path`, `branch`, `integration_branch`, `head`, `tip`, `files`, `intent`, `named` and `detail`: `current` (the tip is
-already in HEAD; `files` is `[]`), `clean` (no conflict; `files` is `[]`) or `conflict` (`files` the conflicted paths,
+`worktree_path`, `branch`, `integration_branch`, `head`, `since` (`head`, but for `resolved` the first parent of the resolved
+merge: the commit `landing merge-of` reads merges from), `tip`, `files`, `intent`, `named` and `detail`: `current` (the tip is
+already in HEAD; `files` is `[]`), `clean` (no conflict; `files` is `[]`), `resolved` (no conflict, but HEAD's latest first-parent
+merge took part of the tip and settled a conflict, `main_merge.holds_resolution`: a resolution to be reviewed before the
+branch goes on; `files` is `[]`) or `conflict` (`files` the conflicted paths,
 `intent` the pull requests that changed each on main since the merge base, `main_merge.intent`, and `named` one
 `{finding: <file>, restates: "a file that conflicts with origin/<integration> at <tip[:12]>"}` per file; `named` is `[]`
 otherwise).
@@ -574,11 +577,16 @@ def _main_conflict(args: argparse.Namespace) -> dict:
         tip = _git(args.worktree_path, "rev-parse", "--verify", f"origin/{integration}^{{commit}}").stdout.strip()
     head = _git(args.worktree_path, "rev-parse", "HEAD").stdout.strip()
     out = {"worktree_path": args.worktree_path, "branch": args.branch, "integration_branch": integration, "head": head,
-           "tip": tip, "files": [], "intent": [], "named": []}
+           "since": head, "tip": tip, "files": [], "intent": [], "named": []}
     if _git(args.worktree_path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
         return {**out, "verdict": "current", "detail": f"HEAD holds {tip[:12]}"}
     files = _main_merge(main_merge.conflicted, path, head, tip)
     if not files:
+        since = _main_merge(main_merge.held_resolution, path, head, tip)  # a resolved merge no review has passed may be in HEAD
+        if since:
+            return {**out, "verdict": "resolved", "since": since,
+                    "detail": f"merging {tip[:12]} conflicts in no file, but HEAD holds a merge of origin/{integration} "
+                              "that settled a conflict"}
         return {**out, "verdict": "clean", "detail": f"merging {tip[:12]} conflicts in no file"}
     target = f"origin/{integration} at {tip[:12]}"
     if _git(args.worktree_path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:

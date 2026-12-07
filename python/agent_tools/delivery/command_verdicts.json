@@ -113,6 +113,7 @@
       "main-conflict": [
         "conflict",
         "clean",
+        "resolved",
         "current",
         "error"
       ],

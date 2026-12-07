@@ -1,4 +1,4 @@
-"""`main_merge`: four readings of a branch's merge with the integration branch (issue 2368); none changes a worktree, the
+"""`main_merge`: five readings of a branch's merge with the integration branch (issue 2368); none changes a worktree, the
 index, HEAD or a branch. Only `issue_setup` imports it, so the engine package never holds it.
 
 `conflicted(path, ours, theirs)` is the list of paths a merge of the commit `theirs` into the commit `ours` would leave
@@ -18,6 +18,10 @@ holding the record separator bytes (0x1e, 0x1f) is read whole.
 `stages(path, ours, theirs)` is, for each path the merge would leave conflicted, the blob git put at stage 2 (`ours`) and at
 stage 3 (`theirs`), None where a side has none: the conflict's own stages, so a file one side renamed is compared by what each
 side held before the merge.
+
+`held_resolution(path, head, tip)` is the first parent of `head`'s latest first-parent merge when that merge took part of `tip`
+and settled a conflict (a fresh merge of its parents conflicts or has another tree), else None: a resolution no review may
+be skipped for (issue 2368).
 
 `one_sided(path, merge_commit)` is `(file, side)` for each file the merge of `merge_commit`'s parents conflicts in
 (`stages(M^1, M^2)`, so a both-sides edit git merged cleanly is never judged) whose blob at `HEAD` equals the stage-2 blob
@@ -105,6 +109,24 @@ def intent(path: Path, base: str, tip: str, files: list[str]) -> list[dict]:
             if name in touched:
                 pulls[name].append(_pull(commit, subject, body))
     return [{"file": name, "pulls": pulls[name]} for name in files]
+
+
+def held_resolution(path: Path, head: str, tip: str) -> str | None:
+    """The first parent of `head`'s latest first-parent merge when that merge took part of `tip` (its second parent is in
+    `tip`) and is not a plain merge (a fresh merge of its parents conflicts, or has another tree than the commit), else
+    None. Such a merge settled a conflict by hand, so its resolution is the one a review must read, whatever has moved on
+    main since; the first parent is the commit `landing merge-of --since` reads that merge from."""
+    merge = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--max-count=1", head).stdout.strip()
+    if not merge:
+        return None
+    if _git(path, "merge-base", "--is-ancestor", f"{merge}^2", tip, check=False).returncode != 0:
+        return None
+    done = _git(path, "merge-tree", "--write-tree", f"{merge}^1", f"{merge}^2", check=False)
+    if done.returncode not in (0, 1):
+        raise MergeError(f"git merge-tree: {done.stderr.strip() or done.returncode}")
+    tree = _git(path, "rev-parse", f"{merge}^{{tree}}").stdout.strip()
+    plain = done.returncode == 0 and done.stdout.split("\n")[0].strip() == tree
+    return None if plain else _git(path, "rev-parse", f"{merge}^1").stdout.strip()
 
 
 def _blob(path: Path, revision: str, name: str) -> str | None:
