@@ -1067,5 +1067,75 @@ class DeniedRecordTest(unittest.TestCase):
         self.assertIsNone(self.resumed(engine_session.ALL_OUT_EXIT))
 
 
+class AnsweredRecordTest(unittest.TestCase):
+    """`engine_resume.resumed` over a launch that answered and stored its record, cut before its result was stored."""
+
+    LEDGER = [{"event": "step_entered", "step": "build", "visit": 1},
+              {"event": "session_starting", "step": "build", "visit": 1, "session": "s-1"},
+              {"event": "process_started", "step": "build", "visit": 1},
+              {"event": "session_answered", "step": "build", "visit": 1, "session": "s-1", "attempt": 1}]
+
+    def resumed(self, ledger: list[dict], **record):
+        with tempfile.TemporaryDirectory() as scratch:
+            run = Path(scratch)
+            (run / "sessions").mkdir()
+            (run / "sessions/build.1.json").write_text(json.dumps(
+                {"attempt": 1, "denials": [], "exit_code": 0, **record}), encoding="utf-8")
+            return engine_resume.resumed(run, ledger, "build", 1)
+
+    def test_a_visit_cut_after_its_answered_launch_stored_its_record_resumes_that_session(self):
+        resumed = self.resumed(self.LEDGER)
+
+        self.assertIsNotNone(resumed)
+        self.assertEqual((resumed.session, resumed.resume, resumed.attempt), ("s-1", True, 2))
+
+    ANSWER = engine_session.Launched(1, b"\xff{}", b"warn\n", 2.5, True, (7,))
+
+    def resumed_with_answer(self, ledger: list[dict], attempt: int = 1, **record):
+        with tempfile.TemporaryDirectory() as scratch:
+            run = Path(scratch)
+            (run / "sessions").mkdir()
+            (run / "sessions/build.1.json").write_text(json.dumps(
+                {"attempt": attempt, "denials": [], "exit_code": 0, **record}), encoding="utf-8")
+            engine_session.store_answered(run, ("build", 1, attempt), self.ANSWER, "p1")
+            return engine_resume.resumed(run, ledger, "build", 1)
+
+    def test_a_visit_cut_after_its_answer_was_stored_replays_that_answer_and_launches_nothing(self):
+        resumed = self.resumed_with_answer(self.LEDGER)
+
+        self.assertEqual((resumed.attempt, resumed.answered), (1, (self.ANSWER, "p1")))
+
+    def test_a_visit_cut_after_the_answer_of_a_later_attempt_replays_that_attempt(self):
+        ledger = [*self.LEDGER, {"event": "session_resuming", "step": "build", "visit": 1, "session": "s-1",
+                                 "attempt": 2},
+                  {"event": "session_answered", "step": "build", "visit": 1, "session": "s-1", "attempt": 2}]
+
+        resumed = self.resumed_with_answer(ledger, attempt=2)
+
+        self.assertEqual((resumed.attempt, resumed.answered), (2, (self.ANSWER, "p1")))
+
+    def test_a_stored_answer_the_ledger_never_announced_is_not_replayed(self):
+        resumed = self.resumed_with_answer(self.LEDGER[:3])
+
+        self.assertEqual((resumed.attempt, resumed.answered), (2, None))
+
+    def test_a_stored_answer_whose_record_saved_a_re_ask_is_not_replayed(self):
+        resumed = self.resumed_with_answer(self.LEDGER, retry="Ask again.")
+
+        self.assertEqual((resumed.attempt, resumed.text, resumed.answered), (2, "Ask again.", None))
+
+    def test_a_stored_answer_reads_back_whole(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            engine_session.store_answered(Path(scratch), ("build", 1, 1), self.ANSWER, "p1")
+
+            self.assertEqual(engine_session.stored_answer(Path(scratch), "build", 1, 1), (self.ANSWER, "p1"))
+            self.assertIsNone(engine_session.stored_answer(Path(scratch), "build", 1, 2))
+
+    def test_a_visit_whose_answered_launch_stored_its_record_and_whose_stop_was_recorded_is_entered_again(self):
+        stopped = [*self.LEDGER, {"event": "stop_reached", "step": "build", "visit": 1, "stop": "engine-fault"}]
+
+        self.assertIsNone(self.resumed(stopped))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -339,8 +339,11 @@ def _part(run, markers: Sequence[Marker], index: int, check) -> verify_card.Part
     command, output = verify_card.unfenced(latest.body)
     due = run.live(verify_issues.DUE, {"block": run.block_key, "check": str(index)})
     lines = due.body.split("\n") if due is not None else []
+    # a check that expired because its host went silent ran out of the host's seven days, not its own window
+    days = verify_owner.STALE_AGE.days if "stale" in latest.fields \
+        else check.get("expires_after_days") or verify_card.DEFAULT_EXPIRY_DAYS
     return verify_card.Part(
         ac=check["ac"], state=latest.fields["state"], host=latest.fields.get("host", "a host"),
         url=f"https://github.com/{run.slug}/issues/{run.number}#issuecomment-{latest.comment_id}",
-        command=command, output=output, days=check.get("expires_after_days") or verify_card.DEFAULT_EXPIRY_DAYS,
+        command=command, output=output, days=days,
         due=lines[1] if len(lines) > 1 else None)

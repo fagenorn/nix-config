@@ -561,9 +561,7 @@ def again(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
     return next((Reentry(a.step, a.visit, ()) for a in reversed(walk.arrivals) if a.step in declared), None)
 
 
-def reentry(
-    procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Mapping], head: str | None
-) -> Reentry:
+def reentry(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Mapping], head: str | None) -> Reentry:
     walk = _walk(procedure, inputs, events, [])
     if walk.pending is None and walk.position == "done":
         raise CoreError("a run that reached done has no re-entry point")

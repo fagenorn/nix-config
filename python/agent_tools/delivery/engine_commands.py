@@ -176,8 +176,7 @@ def command_text(argv: Sequence[str]) -> str:
         words.append(bare_or_double(word))
         if word in TEXT_VALUE_FLAGS and index + 1 < len(argv):
             value = argv[index + 1]
-            words.append(shlex.quote(value) if SHELL_ACTIVE.intersection(value)
-                         else f'"{value}"')
+            words.append(shlex.quote(value) if SHELL_ACTIVE.intersection(value) else f'"{value}"')
             index += 1
         index += 1
     return " ".join(words)
@@ -199,8 +198,7 @@ class CommandTable:
     @classmethod
     def from_snapshot(cls, snapshot: Mapping) -> CommandTable:
         procedure_terms.load_commands()  # a DeclarationError propagates
-        return cls(PLATFORM_MODULES, snapshot["bindings"]["commands"],
-                   snapshot["project"]["root"])
+        return cls(PLATFORM_MODULES, snapshot["bindings"]["commands"], snapshot["project"]["root"])
 
     def project_ids(self) -> tuple[str, ...]:
         """The project commands the platform does not run, which `invocation` resolves from the snapshot."""
@@ -234,8 +232,7 @@ class CommandTable:
         if command in LIFECYCLE_ARGV:
             if subcommand is not None:
                 raise UnknownCommand(f"{command}: a lifecycle command takes no subcommand")
-            return Invocation(tuple(self._slot(command, word, args)
-                                    for word in LIFECYCLE_ARGV[command]), self.root)
+            return Invocation(tuple(self._slot(command, word, args) for word in LIFECYCLE_ARGV[command]), self.root)
         if command in self.project and subcommand is None:
             entry = self.project[command]
             return Invocation((*entry["argv"], *words), entry["cwd"])
@@ -360,8 +357,7 @@ def _leave(pid: int, entry: _Claimed, own: Sequence[int]) -> None:
 
 
 def _refused(reason: str, started: float, ended: tuple[int, ...] = ()) -> Ran:
-    return Ran("refused", {"reason": reason, "verdict": "refused"}, None,
-               time.monotonic() - started, ended=ended)
+    return Ran("refused", {"reason": reason, "verdict": "refused"}, None, time.monotonic() - started, ended=ended)
 
 
 def run(table: CommandTable, command: str, subcommand: str | None,
@@ -461,8 +457,7 @@ def _wait(process: subprocess.Popen, on_start: Callable[[int], None], started: f
         if deferred:
             raise SystemExit(128 + deferred[0])
         if timeout is not None:
-            guard = Watchdog(started + timeout - time.monotonic(),
-                             lambda: _kill(process, ended)).start()
+            guard = Watchdog(started + timeout - time.monotonic(), lambda: _kill(process, ended)).start()
         on_start(process.pid)
     except BaseException as error:
         if guard is not None:

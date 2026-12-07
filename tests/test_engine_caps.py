@@ -417,6 +417,9 @@ class ShippedTreeTest(unittest.TestCase):
         self.assertEqual(document["procedures"], ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"])
         self.assertIsInstance(document["breaches"], list)
 
+    def test_the_shipped_engine_package_is_within_its_caps(self):
+        self.assertEqual(size_caps.breaches(DELIVERY, DELIVERY / "procedures", GRADERS), ())
+
     def test_the_package_measure_leaves_out_the_check_process(self):
         names = {p.name for p in size_caps.engine_modules(DELIVERY)}
         self.assertEqual(names & {"procedure_check.py", "size_caps.py"}, set())

@@ -89,7 +89,7 @@ hold only those projects: `states`, `records`, `health`, `movement`, `owner_noti
 kept project's root (so no unmanaged entry, no other repository); `deliveries` keep only those of a
 kept session; `prompted_sprints` (the ids of sprints with an open permission card, never the card) keeps
 the ids of a kept sprint, so a guest's view raises no held-sprint card for a sprint the owner already has a
-card for; `engine_runs` keeps the runs of a listed project, and `engine_lines` is reset so a guest
+card for; `engine_runs` keeps the runs of a listed project and `closed_issues` (the issues the tracker reads closed, which a stopped run's sprint also reads) those of a listed project, and `engine_lines` is reset so a guest
 sees no engine run line while its sprint reads their movement, and `past_records` (the owner's gone check records a lane keeps, #1795) is reset so a guest's view has no lane. `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
 empty value whether or not it was given, except `prompt_items`: the permission cards of a listed project whose
 `sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other. The input set is closed: a key of none of the three sets
@@ -263,9 +263,11 @@ from agent_tools.console.event_log import (
 from agent_tools.console.sprints import (
     NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)  # noqa: F401 -- `guest.is_look` is the view's predicate
 from agent_tools.console.inbox import NOT_READY_ELSEWHERE_TEXT
-from agent_tools.console.view import project_for, sprint_issue_numbers
+from agent_tools.console import held_checks
+from agent_tools.console.view import project_for, tracker_sprint  # noqa: F401 -- `guest.tracker_sprint` is the service's reader
 
 OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
+    "owner_view": False,
     "capacity": None, "digest": None, "spend": None, "activation": None,
     "activation_run": None, "signin_runs": None, "accounts_added": (), "pin": None,
     "pin_launches": (), "registration": None, "adoption_items": (), "release_items": (), "prompt_items": (), "retry_items": (),
@@ -275,7 +277,7 @@ OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
 PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
                              "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
-                             "issue_repos", "prompted_sprints", "suite_time"})
+                             "issue_repos", "prompted_sprints", "suite_time", "closed_issues"})
 SERVE_TIMEOUT_SECONDS = 15.0
 SERVE_STATES = ("off", "unreadable", "unchecked", "not_proxying", "serving")
 DOOR_WIDER = "door_wider"
@@ -677,6 +679,7 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
     keep("issue_titles", lambda key, _: key in projects)
     keep("issue_repos", lambda key, _: key in projects)
     keep("suite_time", lambda key, _: key in projects)
+    keep("closed_issues", lambda key, _: key in projects)
     keep("sprints", lambda _, value: value.project_id in projects)
     keep("pending", lambda _, value: value.project_id in projects)
     keep("deliveries", lambda _, value: value.session_id in session_ids)
@@ -933,24 +936,38 @@ def scrub(view: Mapping, pool: Mapping | None = None,
     return scrubbed
 
 
-def tracker_sprint(sprints: Iterable[SprintState], project_id: str, issue: object) -> SprintState | None:
-    """The sprint a tracker item of `issue` belongs to: the newest (largest `stated_seq`) sprint of `project_id` whose latest report names `issue`, ended sprints included, else None."""
-    naming = [sprint for sprint in sprints
-              if sprint.project_id == project_id and issue in sprint_issue_numbers(sprint)]
-    return max(naming, key=lambda sprint: sprint.stated_seq, default=None)
-
-
 SPRINT_REASONS = ("brief", "question", "permission", "manager", "failed_start", "progress",
                   "held_sprint")
 
 
 def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
                own_tracker: frozenset[tuple[str, str]] = frozenset()) -> dict:
-    """The view with `steer` set: true on the sprints `login` started, on every `brief`, `question`, `permission`, stall (`manager`), `failed_start`, `progress` and `held_sprint` item of a sprint in `own_sprints` and on every tracker item whose `(project_id, key)` is in `own_tracker`."""
+    """The view with `steer` set: true on the sprints `login` started, on every `brief`, `question`, `permission`, stall (`manager`), `failed_start`, `progress` and `held_sprint` item of a sprint in `own_sprints` and on every tracker item whose `(project_id, key)` is in `own_tracker`.
+
+    A `held_checks` card (#2276), in `open` or `coming_up`, is marked member by member: a member's `steer` is its
+    `(project_id, key)` in `own_tracker`; the card's `steer` is any member's, `waits_on_you` is any member's `to` being
+    `login`, `waits_on_owner` any member's `to` being None, and `accept_all` covers the members addressed to `login`
+    that it may steer (the digest of their `(key, version)` pairs, `held_checks.membership`), None with none."""
     def steers(item: Mapping) -> bool:
         if item.get("reason") in SPRINT_REASONS:
             return item.get("sprint_id") in own_sprints
         return (item.get("project_id"), item.get("key")) in own_tracker
+
+    def held(item: Mapping) -> dict:
+        checks = [{**check, "steer": (check.get("project_id"), check.get("key")) in own_tracker}
+                  for check in item.get("checks", ())]
+        mine = [check for check in checks if check.get("to") == login and check["steer"]]
+        return {**item, "checks": checks, "steer": any(check["steer"] for check in checks),
+                "waits_on_you": any(check.get("to") == login for check in checks),
+                "waits_on_owner": any(check.get("to") is None for check in checks),
+                "accept_all": ({"members": held_checks.membership([(c["key"], c.get("version")) for c in mine]),
+                                "count": len(mine)} if mine else None)}
+
+    def mark(item: Mapping) -> dict:
+        copied = copy(item)
+        if copied.get("reason") == held_checks.REASON:
+            return held(copied)
+        return {**copied, "steer": steers(item)}
 
     def copy(node: object) -> object:
         if isinstance(node, Mapping):
@@ -969,8 +986,11 @@ def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
     if isinstance(inbox, Mapping):
         for part in ("open", "answered"):
             if part in inbox:
-                marked["inbox"][part] = [
-                    {**copy(item), "steer": steers(item)} for item in inbox[part]]
+                marked["inbox"][part] = [mark(item) for item in inbox[part]]
+        if "coming_up" in inbox:
+            marked["inbox"]["coming_up"] = [
+                held(item) if item.get("reason") == held_checks.REASON else item
+                for item in marked["inbox"]["coming_up"]]
     return marked
 
 

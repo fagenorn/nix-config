@@ -39,6 +39,7 @@
   "console": null,
   "context-map-lint": null,
   "copied-test-lint": null,
+  "cut-sweep-issue": null,
   "diff-scope": {
     "verdicts": []
   },

@@ -15,8 +15,8 @@ for the successor is darwin) and to nobody otherwise; a check nobody can take is
 with reason `host_retired` on every host, is never answered and is never executed. A writing pass
 ends a retired host's live prompts and due markers with reason `host_retired`, except an ask or act
 prompt a retired host posted for a check others can answer: that is renamed in place to the successor,
-its boxes kept; seen and stale follow the effective host, and a taken check
-goes stale only after its successor has reported on the block. A due command check the unattended
+its boxes kept; seen and the silence expiry follow the effective host, and a taken check
+expires as silent only after its successor has reported on the block. A due command check the unattended
 gate stops at `command_not_verification`, a declared command outside `workflow.verification` that declares no
 parameters (a live or paid one too: the approval of its effects would never run it; a command declaring
 `parameters` is not stopped, and runs with the block's arguments as its own argv members), is asked of the
@@ -68,9 +68,10 @@ A check only the owner can answer reaches the owner through an `owner-action` pr
 one comment with check boxes, posted once per identity ever: `verify-ask` (a question for the
 owner), `verify-approve` (a live or paid command awaiting a tick), `verify-act` (something the owner
 must do), `verify-decision` (an answer to a legacy decision is still honoured, but none is posted any more),
-`verify-failure` (the failure card) and `verify-stale-check` (a
-host-bound check whose host has been silent). Contesting a prompt is once-only, so an ended prompt
-is never posted again. The tick of an approve prompt covers the check's reruns in that block version while the
+`verify-failure` (the failure card); a `verify-stale-check` prompt an earlier runner posted is still honoured, but none
+is posted any more: a check bound to one other host that has not reported for seven days (`silence_base`, restarted
+by a run again) is recorded `expired` with the quiet host in `stale`, and the failure card says so. Contesting a
+prompt is once-only, so an ended prompt is never posted again. The tick of an approve prompt covers the check's reruns in that block version while the
 run digest is unchanged (the consumption record names the digest that ran): each rerun re-reads the held block
 under the lease first, a changed command asks afresh, and an unticked round of the same command beside it ends
 `covered`. Only a prompt carrying `covers=reruns` stands: one an earlier runner posted promised a single run and
@@ -108,7 +109,7 @@ the state of its other checks, which keep their actual results. `File a fix` (`v
 tagged `verify-fix-of` (found again by `filed` after a lost reply, the lowest number standing), under the held
 issue's milestone only when it is open, blocks the held issue by it once and only then records `verify-fix-filed`,
 whose sentence the card shows; the card stays open for run again and accept. A pass records that a host looked at the issue in a `verify-seen` report
-marker, which is what stale-check reads, and sweeps the prompts the freshly read held block no
+marker, which is what the silence expiry reads, and sweeps the prompts the freshly read held block no
 longer needs, keeping the `owner-action` label on the issue exactly while one `owner-action` marker
 stands. Every writing pass also keeps `owner-answered` in step with the live decision prompts
 (issue 670) through the one label writer, `forge_owner_action.apply_labels`: the sweep calls it
@@ -795,7 +796,7 @@ class _Pass:
             return None
         return anchor
 
-    def record_expired(self, index: int, check: Mapping, ac: str) -> Marker:
+    def record_expired(self, index: int, check: Mapping, ac: str, **extra: str) -> Marker:
         """Record the `expired` result of a check; one over the next runs of a workflow carries the count of its
         window as of now, so the failure card tells the owner how far the wait got (`2 of 3`). A listing that cannot
         be read now only leaves the count out: an expiry is never held back by it."""
@@ -807,8 +808,9 @@ class _Pass:
                     raise
                 counted = None
             if isinstance(counted, verify_over.Count):
-                return self.record(index, ac, "expired", None, {}, f"count {check['over']['workflow']}", counted.line)
-        return self.record(index, ac, "expired", None, {}, "", "")
+                return self.record(index, ac, "expired", None, {}, f"count {check['over']['workflow']}", counted.line,
+                                   **extra)
+        return self.record(index, ac, "expired", None, {}, "", "", **extra)
 
     def window(self, check: Mapping, anchor: str | None) -> verify_over.Count | str:
         """The runs a check over the next runs of a workflow is judged on, counted once per pass for its anchor.
@@ -1026,35 +1028,58 @@ class _Pass:
         elif seen.fields.get("on") != today:
             forge_markers.edit(self.slug, seen.comment_id, forge_markers.with_fields(seen, on=today))
 
+    def silence_base(self, index: int, host: str, markers: Sequence[Marker]) -> datetime:
+        """When `host`'s silence on the check began: the latest of the held block's time, the host's last report in
+        `markers` and the newest live `rerun` result of the check in `markers` (a requested run again restarts
+        the seven days). The check is silent once `STALE_AGE` has passed since."""
+        reruns = [m.updated_at for m in markers if m.kind == verify_issues.RESULT
+                  and m.fields.get("block") == self.block_key and m.fields.get("check") == str(index)
+                  and m.fields.get("state") == "rerun" and forge_markers.is_live(m, markers)]
+        return max(self.block_at, verify_owner.last_seen(markers, host) or self.block_at, *reruns)
+
+    def undecided(self, index: int) -> bool:
+        """Whether the check's newest result in `self.markers` is neither final nor a failure: a waiver's pass or a
+        later runner's verdict ends the silence, whatever the listing the pass began with showed."""
+        latest = verify_issues.latest_result(self.markers, self.block_key, index)
+        return latest is None or latest.fields.get("state") not in (*FINAL, "fail")
+
+    def person_waiting(self, index: int, markers: Sequence[Marker]) -> bool:
+        """Whether a live, not obsolete prompt of the check other than a stale one waits on a person: an ask or
+        act check expires through `expire_waiting`, never because its host is quiet."""
+        others = tuple(r for r in verify_owner.REASONS if r != verify_owner.STALE)
+        return any(not self.obsolete(p) for p in verify_owner.live_prompts(markers, others, self.block_key, index))
+
     def stale(self, index: int, check: Mapping) -> None:
-        """Ask the owner once whether a check bound to one host that has gone quiet may be waived."""
+        """Expire a check bound to one other host that has not reported for `STALE_AGE`, so the failure card asks.
+
+        No prompt is posted. The silence is judged on the pass-start listing plus what this pass wrote (a run again
+        it recorded), then again on a fresh listing under the check's lease: a report, a result or a prompt that
+        landed in between writes nothing. The result carries `stale`, the host that went quiet."""
         host = self.bound(check)
-        if not isinstance(host, str) or host == "any" or self.states[index] in (*FINAL, "fail") \
+        if not isinstance(host, str) or host in ("any", self.host) or self.states[index] in (*FINAL, "fail") \
                 or index in self.prompted:
             return
         if host != check["host"] and self.live(verify_owner.SEEN, {"block": self.block_key, "host": host}) is None:
-            return  # a taken check goes stale only once its successor has reported on this block
-        if any(not self.obsolete(p) for p in verify_owner.live_prompts(
-                self.markers, verify_owner.REASONS, self.block_key, index)) \
-                or any(p.fields.get("host") == host
-                       for p in verify_owner.prompts(self.markers, verify_owner.STALE, self.block_key, index)):
+            return  # a taken check expires only once its successor has reported on this block
+        if self.person_waiting(index, self.markers):
             return
         now = self.ctx.now()
-        due = self.live(verify_issues.DUE, {"block": self.block_key, "check": str(index)})
-        if due is not None and not check.get("over") and now >= due.updated_at + verify_owner.STALE_AGE:
-            cause = "unresolved"  # a wait for runs is bounded by `expires_after_days`, never waived
-        elif host != self.host and now >= max(
-                self.block_at, verify_owner.last_seen(self.trusted, host) or self.block_at) + verify_owner.STALE_AGE:
-            cause = "silent"
-        else:
+        if now < self.silence_base(index, host, [*self.trusted, *self.markers]) + verify_owner.STALE_AGE:
             return
-        last = f"{now:%Y-%m-%d}" if host == self.host else verify_owner.last_report(self.trusted, host)
-        ac = check["ac"]
-        sentence = (f"{ac} has been due on {host} since {due.updated_at:%Y-%m-%d} and is still unresolved; "
-                    f"{host} last reported {last}." if cause == "unresolved"
-                    else f"{ac} waits on {host}, which last reported {last}.")
-        self.prompt(verify_owner.STALE, index, {"host": host, "cause": cause, "last": last}, sentence,
-                    verify_owner.box(verify_owner.waive_label(host)), ("host",))
+        ac, key = check["ac"], {"block": self.block_key, "check": str(index)}
+        previous = verify_issues.latest_result(self.markers, self.block_key, index)
+        lease = self.take_lease(ac, key)
+        if lease is None:
+            return
+        try:
+            # `previous` can already hold a result another runner wrote after the pass-start listing (an earlier check's
+            # lease refreshed `self.markers`), so the fresh latest result's own state is judged too.
+            if self.unchanged_since(index, previous) and not self.person_waiting(index, self.markers) \
+                    and self.undecided(index) \
+                    and now >= self.silence_base(index, host, self.markers) + verify_owner.STALE_AGE:
+                self.record_expired(index, check, ac, stale=host)
+        finally:
+            forge_markers.delete(self.slug, lease)
 
     def owner_form(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
                    prev: str | None, due: verify_facts.Due, gate_reason: str) -> None:

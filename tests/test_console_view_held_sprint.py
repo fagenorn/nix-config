@@ -7,7 +7,8 @@ from agent_tools.console.deliveries import DeliveryState, IssueStage
 from agent_tools.console.sprints import Manager
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_sprint_engine import stopped_before
+from .test_console_engine_runs import LIVE
+from .test_console_sprint_engine import engine_state
 from .test_console_view import (
     A, MIN, R, T0, T0_MS, U, asked, check_item, derive_view, entry, iso, line, open_item, out,
     permission_item, reported, session, started, state, with_manager, working_session)
@@ -67,7 +68,7 @@ class HeldSprintViewTest(unittest.TestCase):
 
     def test_an_open_card_or_question_clears_it(self):
         now = R + 61 * MIN
-        stopped_run = stopped_before(now, issue=12)
+        stopped_run = engine_state("stopped.jsonl", LIVE, issue=12)
         cases = {
             "question": (line(asked(self.held), now), ["question", "question"]),
             "tracker item": (line(self.held, now, {("p00", "k1"): open_item("p00", "k1", 12)}),
@@ -80,7 +81,7 @@ class HeldSprintViewTest(unittest.TestCase):
                            now), ["manager"]),
             "owner check card": (line(self.held, now, {("p00", "k1"): check_item("p00", "k1", 13, [])}),
                                  None),
-            "stopped engine run": (line(self.held, now, engine_runs=[stopped_run]), None),
+            "stopped engine run": (line(self.held, now, engine_runs=[stopped_run]), []),
         }
         for name, (shown, reasons) in cases.items():
             with self.subTest(name):
@@ -122,13 +123,37 @@ class HeldSprintViewTest(unittest.TestCase):
         with self.subTest("quota outranks it"):
             self.assertIsNone(entry(line(case, R + 61 * MIN, capacity=out()))["now_reason"])
 
-    def test_a_stopped_engine_run_raises_its_stop_card_and_no_held_card(self):
-        shown = line(self.held, R + 61 * MIN, engine_runs=[stopped_before(R + 61 * MIN, issue=12)])
+    def test_a_stopped_engine_run_counts_nothing_beside_a_held_sprint(self):
+        shown = line(self.held, R + 61 * MIN, engine_runs=[engine_state("stopped.jsonl", LIVE, issue=12)])
         self.assertEqual(self.cards(shown), [])
         self.assertIsNone(entry(shown)["held_since"])
-        self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["stopped_run"])
         statement = shown["statement"]
-        self.assertEqual((statement["inbox_items"], statement["headline"]), (1, "1 card needs you"))
+        self.assertEqual((statement["inbox_items"], statement["headline"]), (0, "You're done for now"))
+
+    def test_a_stopped_engine_run_of_a_closed_issue_does_not_hold_back_the_card(self):
+        stopped = [engine_state("stopped.jsonl", LIVE, issue=12)]
+        for name, closed, cards in (("closed", {"p00": {12}}, 1), ("open", {"p00": set()}, 0)):
+            with self.subTest(name):
+                shown = line(self.held, R + 61 * MIN, engine_runs=stopped, closed_issues=closed)
+                self.assertEqual(len(self.cards(shown)), cards)
+
+    def test_a_session_of_a_closed_issues_stopped_run_is_still_the_engines_and_never_the_sprints_movement(self):
+        now = R + 61 * MIN
+        stopped = dataclasses.replace(engine_state("stopped.jsonl", LIVE, issue=12), sessions=("child-1",))
+        output = {"p00": view.ProjectMovement(sessions=(
+            view.SessionMovement("child-1", A, now - MIN, None, None),))}
+        for name, closed, cards in (("closed", {"p00": {12}}, 1), ("open", {"p00": set()}, 0)):
+            with self.subTest(name):
+                shown = line(self.held, now, engine_runs=[stopped], closed_issues=closed, movement=output)
+                self.assertEqual(len(self.cards(shown)), cards)
+
+    def test_a_guest_view_keeps_a_closed_issues_stopped_run_from_holding_back_the_card(self):
+        stopped = [engine_state("stopped.jsonl", LIVE, issue=12)]
+        inputs = dict(states=[state("p00", 1)], sprints={A: self.held}, now_ms=R + 61 * MIN,
+                      engine_runs=stopped, closed_issues={"p00": {12}, "p01": {3}})
+        scoped = guest.scoped(inputs, frozenset({"p00"}))
+        self.assertEqual(scoped["closed_issues"], {"p00": {12}})
+        self.assertEqual(len(self.cards(derive_view(**scoped))), 1)
 
     def test_an_owner_check_card_leaves_only_that_card_to_count(self):
         shown = line(self.held, R + 61 * MIN, {("p00", "k1"): check_item("p00", "k1", 13, [])})

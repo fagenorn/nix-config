@@ -444,8 +444,8 @@ class FixedWordsTest(unittest.TestCase):
         for name in names:
             with self.subTest(stop=name):
                 self.assertEqual(sprint.words_found(stopped_line(name)), [])
-        self.assertEqual(stopped_line("verify"), "stopped at testing the change, needs your decision")
-        self.assertEqual(stopped_line("claim-lost"), "stopped at claim lost, needs your decision")
+        self.assertEqual(stopped_line("verify"), "stopped at testing the change, with its manager")
+        self.assertEqual(stopped_line("claim-lost"), "stopped at claim lost, with its manager")
 
     def test_the_adoption_and_registration_texts_are_among_the_scanned_words(self):
         scanned = console_words()

@@ -93,6 +93,7 @@ let
     "console" = "console.console";
     "context-map-lint" = "delivery.context_map_lint";
     "copied-test-lint" = "delivery.copied_test_lint";
+    "cut-sweep-issue" = "delivery.cut_sweep_issue";
     "diff-scope" = "delivery.diff_scope";
     "engine" = "delivery.engine";
     "fail-proof" = "delivery.fail_proof";
