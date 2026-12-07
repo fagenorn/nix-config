@@ -31,11 +31,20 @@ and after failed or timed-out CI, so a skip alone proves nothing. Two routes exp
   `meta.skippedReason` `No changes to watched files` on the skipped row; the first older row
   that is not itself `SKIPPED` is serving, on the target branch, with a commit and the same
   `meta.rootDirectory`; the skipped row's `meta.serviceManifest.build.watchPatterns` is absent
-  or exactly `["**"]`; and GitHub's compare of the serving commit with the released commit
-  shows the serving commit is an ancestor and fewer than `COMPARE_FILE_LIMIT` changed files,
-  none of them (nor a rename's previous name) under the root directory or equal to
-  `meta.configFile`. Which release deployed the serving row, and how that release was
-  disposed, is not read: a `SUCCESS` row is the service's own evidence.
+  or exactly `["**"]`; and the serving commit is an ancestor of the released commit with no
+  changed path (nor a rename's previous name) under the root directory or equal to
+  `meta.configFile`. The changed paths come from git in a cached `blob:none` partial clone of
+  the target repository under `~/.cache/agent-platform/railway-deploy/`: both commits are
+  fetched through `gh auth git-credential` into `refs/railway/<sha>` (so the next fetch
+  negotiates from what the store holds), `merge-base --is-ancestor` proves the ancestry, and
+  `diff --name-status --no-renames -z` is read as bytes with submodule pointer changes never
+  ignored (a rename lists its old and new path as a deletion and an addition, and a tree-only
+  diff needs no blob, so no lazy fetch runs: every git child carries `GIT_NO_LAZY_FETCH=1`); it
+  has no file limit. The local read spends at most `LOCAL_READ_SHARE` of what is left of the
+  one deadline. Only when it cannot run or finish (no git, no credential, no network, too
+  slow) is GitHub's compare used, in the rest of the deadline, and then fewer than `COMPARE_FILE_LIMIT` changed files are required: a
+  full page is `diff_over_limit`, unproven. Which release deployed the serving row, and how
+  that release was disposed, is not read: a `SUCCESS` row is the service's own evidence.
 
 A failed check is `diverged`/`skipped_after_ci_failure` on either route. Anything short of one
 complete route is `unknown`/`skip_unexplained`, a conservative answer the driver waits on and
@@ -48,7 +57,12 @@ beside `github-actions-health`. Its target is a `github_repository` (`kind`, `re
 `branch`, plus the compiled `handle`), so the released commit resolves through
 `release_merge` exactly as it does there (issue 555 D6). Its closed config is `project`,
 `environment` and `services` (a non-empty `string_list`), all required. Its executables are
-`gh` and `railway`.
+`gh` and `railway`. It also runs `git` when the host has it, without the variables that select
+another repository or override its history or configuration, each in its own process group
+that a timeout ends whole (automatic maintenance is off, through `--no-auto-maintenance` on the
+fetch and `gc.auto=0` and `maintenance.auto=false` in the store, so no child detaches from that
+group), and addressing the cache by `--git-dir`; `git` is undeclared because a host without it falls back to GitHub's
+compare, and the descriptor, whose digest a compiled profile pins, stays unchanged.
 
 The `railway` it runs is the one on the release's PATH, which the project's dev shell provides:
 no host installs it system-wide (issue 1124). A missing command is `unknown`
@@ -90,7 +104,10 @@ so an absent deployment is never a success. `tests/railway_world.py` is its fake
 """
 
 import json
+import os
+import pathlib
 import re
+import signal
 import subprocess
 import time
 from collections.abc import Mapping
@@ -106,6 +123,19 @@ CHECK_RUN_LIMIT = 100
 BENIGN_CONCLUSIONS = ("success", "neutral", "skipped")
 SKIP_REASON_UNWATCHED = "No changes to watched files"
 COMPARE_FILE_LIMIT = 300
+GIT_STORE_PARTS = (".cache", "agent-platform", "railway-deploy")
+GIT_CREDENTIAL_HELPER = "!gh auth git-credential"
+GIT_KEEP_REFS = "refs/railway"
+# The share of what is left of the deadline the local git read may spend; GitHub's compare, the
+# fallback, runs in the rest.
+LOCAL_READ_SHARE = 0.6
+# The variables that select another repository, as `agent_tools.delivery.never_rise` names them;
+# written out because this module imports nothing from `agent_tools.delivery`.
+GIT_SELECTION_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                           "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR")
+# The variables that rewrite what a repository's history or configuration reads as: a graft or
+# shallow file changes ancestry, and `GIT_CONFIG` redirects `git config` to another file.
+GIT_OVERRIDE_VARIABLES = ("GIT_CONFIG", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE")
 WHOLE_ROOT_PATTERNS = (None, ["**"])
 STATUS_ARGV = ["status", "--json"]
 SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -163,6 +193,43 @@ def parent_argv(repository: str, commit: str) -> list[str]:
 def compare_argv(repository: str, base: str, head: str) -> list[str]:
     """The comparison of two commits (ancestry and changed files) as an explicit GET."""
     return ["api", "-X", "GET", f"repos/{repository}/compare/{base}...{head}"]
+
+
+def git_remote(repository: str) -> str:
+    """The URL of the repository the local store is a partial clone of."""
+    return f"https://github.com/{repository}.git"
+
+
+def git_store(repository: str) -> pathlib.Path:
+    """The cached bare partial clone of `owner/name` under the user's cache directory."""
+    owner, name = repository.split("/")
+    return pathlib.Path.home().joinpath(*GIT_STORE_PARTS, owner, f"{name}.git")
+
+
+def _git_credentials() -> list[str]:
+    return ["-c", "credential.helper=", "-c", f"credential.helper={GIT_CREDENTIAL_HELPER}"]
+
+
+def git_fetch_argv(store: str, base: str, head: str) -> list[str]:
+    """Fetch both commits, without blobs, through the `gh auth login` credential.
+
+    Each commit lands in `refs/railway/<sha>`: a ref-less store has nothing to negotiate from,
+    so every later fetch would download the whole history again. Auto maintenance is off,
+    because `git maintenance run --auto` detaches into its own session by default
+    (`maintenance.autoDetach`), where the process-group kill cannot reach it.
+    """
+    return ["git", "--git-dir", store, *_git_credentials(), "fetch", "--quiet", "--no-tags",
+            "--no-auto-maintenance", "--filter=blob:none", "origin", f"{base}:{GIT_KEEP_REFS}/{base}",
+            f"{head}:{GIT_KEEP_REFS}/{head}"]
+
+
+def git_diff_argv(store: str, base: str, head: str) -> list[str]:
+    """The changed paths from `base` to `head`: NUL-delimited, submodule pointer changes never
+    ignored. Renames are not detected (`-M` reads blob contents, which the `blob:none` store
+    lacks, so git would start a lazy `git fetch` from inside the diff): a moved file lists its old
+    path as deleted and its new path as added, which is every path the watch proof needs."""
+    return ["git", "--git-dir", store, *_git_credentials(), "diff", "--name-status",
+            "--no-renames", "-z", "--no-ext-diff", "--ignore-submodules=none", base, head]
 
 
 def describe() -> dict[str, Any]:
@@ -557,7 +624,117 @@ def _watch_serving(service: _Service, branch: str) -> dict[str, Any] | str:
     return "no_serving_deployment"
 
 
-def _compare(repository: str, base: str, head: str, deadline: float) -> list[str] | str:
+def _git(argv: list[str], deadline: float) -> "subprocess.CompletedProcess[bytes] | None":
+    """Run a `git` child within what is left of `deadline`, or None when it cannot finish.
+
+    The child's output is bytes, its stdin is closed and `GIT_TERMINAL_PROMPT=0` keeps it from
+    asking a terminal for a credential. The variables that select another repository or
+    override its history or configuration are dropped; every other variable is inherited. The
+    child leads its own process group, and a timeout ends the whole group, so a transport or
+    credential helper the child started does not outlive the read; the group is also ended when
+    the child exits (or the wait fails) with a descendant left running. `GIT_NO_LAZY_FETCH=1`
+    makes git fail fast on a missing promisor object instead of starting a `git fetch` for it.
+    """
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    dropped = GIT_SELECTION_VARIABLES + GIT_OVERRIDE_VARIABLES
+    env = {key: value for key, value in os.environ.items() if key not in dropped}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    try:
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, env=env, start_new_session=True)
+    except (OSError, ValueError):
+        return None
+    try:
+        stdout, stderr = process.communicate(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        return None
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        for pipe in (process.stdout, process.stderr):
+            if pipe is not None:
+                pipe.close()
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
+def _name_status(output: bytes) -> list[str] | None:
+    """The paths of `git diff --name-status -z` (both names of a rename or copy, should one
+    appear), or None.
+
+    Every record ends in a NUL, so a nonempty stream that does not is cut short and unread.
+    """
+    if output and not output.endswith(b"\0"):
+        return None
+    fields = output.split(b"\0")
+    if fields and fields[-1] == b"":
+        fields.pop()
+    paths: list[str] = []
+    position = 0
+    while position < len(fields):
+        status = fields[position][:1]
+        width = 2 if status in (b"R", b"C") else 1 if status in (b"A", b"D", b"M", b"T") else 0
+        names = fields[position + 1:position + 1 + width]
+        if width == 0 or len(names) != width or not all(names):
+            return None
+        paths.extend(os.fsdecode(name) for name in names)
+        position += 1 + width
+    return paths
+
+
+def _local_compare(repository: str, base: str, head: str,
+                   deadline: float) -> list[str] | str | None:
+    """Every path changed from `base` to `head` read from a cached partial clone, or None.
+
+    The result is the paths, `"serving_not_ancestor"`, or None when the local read cannot run
+    (no git, no credential, no store): the caller then falls back to GitHub's compare.
+    """
+    try:
+        store = str(git_store(repository))
+    except (RuntimeError, KeyError):
+        return None
+    steps = [["git", "init", "--bare", "--quiet", store]]
+    steps += [["git", "config", "--file", f"{store}/config", key, value] for key, value in (
+        ("remote.origin.url", git_remote(repository)), ("remote.origin.promisor", "true"),
+        ("remote.origin.partialclonefilter", "blob:none"), ("gc.auto", "0"),
+        ("maintenance.auto", "false"))]
+    steps.append(git_fetch_argv(store, base, head))
+    for argv in steps:
+        done = _git(argv, deadline)
+        if done is None or done.returncode != 0:
+            return None
+    done = _git(["git", "--git-dir", store, "merge-base", "--is-ancestor", base, head], deadline)
+    if done is None or done.returncode not in (0, 1):
+        return None
+    if done.returncode == 1:
+        return "serving_not_ancestor"
+    done = _git(git_diff_argv(store, base, head), deadline)
+    if done is None or done.returncode != 0:
+        return None
+    return _name_status(done.stdout)
+
+
+def _compare(repository: str, base: str, head: str,
+             deadline: float) -> tuple[list[str] | str, str]:
+    """The comparison and the reference that names where it was read.
+
+    The local git read has no file limit; GitHub's capped compare answers only when it cannot run.
+    """
+    now = time.monotonic()
+    local = _local_compare(repository, base, head, now + (deadline - now) * LOCAL_READ_SHARE)
+    if local is not None:
+        return local, f"git:{repository}/{base}...{head}"
+    return (_github_compare(repository, base, head, deadline),
+            f"github:{repository}/compare/{base}...{head}")
+
+
+def _github_compare(repository: str, base: str, head: str, deadline: float) -> list[str] | str:
     """Every path changed from `base` to `head`, or the gap: `base` must be an ancestor.
 
     GitHub returns at most `COMPARE_FILE_LIMIT` files, so a full page is unproven, not clean.
@@ -591,8 +768,8 @@ def _watch_gap(service: _Service, target: dict[str, Any], released: str, deadlin
         return serving
     repository, base = target["repository"], serving["commit"]
     if base not in reading.comparisons:
-        reading.comparisons[base] = _compare(repository, base, released, deadline)
-        reading.references.append(f"github:{repository}/compare/{base}...{released}")
+        reading.comparisons[base], reference = _compare(repository, base, released, deadline)
+        reading.references.append(reference)
     changed = reading.comparisons[base]
     if isinstance(changed, str):
         return changed

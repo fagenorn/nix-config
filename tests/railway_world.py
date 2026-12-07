@@ -11,15 +11,29 @@ the adapter's own argv builders with what the world was asked is checking two so
 """
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from unittest import mock
 
+from . import git_isolation
 from .actions_world import (BASE_TIP, HEAD, HOTFIX, MERGE, OLDER, PR, PR_VIEW, SLUG,
                             commit_argv)
+
+# Resolved once at import, before any world patches `PATH` to its own `bin/`: a world built
+# while another's patch is still active would otherwise find no git.
+_FOUND_GIT = shutil.which("git")
+REAL_GIT: str | None = os.path.realpath(_FOUND_GIT) if _FOUND_GIT else None
+ZERO_ID = "0" * 40
+IDENTITY = {"GIT_AUTHOR_NAME": "world", "GIT_AUTHOR_EMAIL": "world@example.invalid",
+            "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z", "GIT_COMMITTER_NAME": "world",
+            "GIT_COMMITTER_EMAIL": "world@example.invalid",
+            "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"}
 
 __all__ = ["BASE_TIP", "CONFIG", "GREEN", "HEAD", "HOTFIX", "MERGE", "OLDER", "PR", "PR_VIEW",
            "RED", "RUNNING", "SLUG", "TIMED_OUT", "UNWATCHED", "RailwayWorld", "commit_argv",
@@ -84,11 +98,85 @@ def watched(id: str, commit: str, status: str = "SUCCESS",
     return deployment(id, commit, status, created, branch, meta)
 
 
+class GitOrigin:
+    """A bare repository standing in for the GitHub repository, built commit by commit.
+
+    `commit` builds a whole tree in a fixed number of git children whatever the number of
+    paths: one `hash-object`, one `read-tree`, (with a rename) one `ls-tree`, one
+    `update-index --index-info`, then `write-tree` and `commit-tree`.
+    """
+
+    def __init__(self, path: Path, scratch: Path) -> None:
+        self.path = path
+        self.scratch = scratch
+        self.count = 0
+
+    def run(self, args: list[str], *, data: bytes | None = None,
+            index: Path | None = None) -> bytes:
+        env = {**git_isolation.git_env(), "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_CONFIG_GLOBAL": os.devnull, **IDENTITY}
+        if index is not None:
+            env["GIT_INDEX_FILE"] = str(index)
+        done = subprocess.run([REAL_GIT, "--git-dir", str(self.path), *args], input=data,
+                              capture_output=True, env=env, check=False)
+        if done.returncode != 0:
+            raise AssertionError(f"git {args} failed: {done.stderr.decode(errors='replace')}")
+        return done.stdout
+
+    def commit(self, *parents: str, write: Mapping[str, str] | None = None,
+               delete: Iterable[str] = (), rename: Mapping[str, str] | None = None,
+               gitlinks: Mapping[str, str] | None = None) -> str:
+        """A commit over `parents` whose tree is the first parent's with the edits applied."""
+        write, rename, gitlinks = write or {}, rename or {}, gitlinks or {}
+        self.count += 1
+        index = self.scratch / f"index-{self.count}"
+        records: list[tuple[str, str, str]] = []  # (mode, id, path)
+        contents = list(write.items())
+        if contents:
+            listing = self.scratch / f"blobs-{self.count}"
+            names = []
+            for number, (_, text) in enumerate(contents):
+                blob = self.scratch / f"blob-{self.count}-{number}"
+                blob.write_bytes(text.encode("utf-8"))
+                names.append(str(blob))
+            listing.write_text("\n".join(names) + "\n", encoding="utf-8")
+            ids = self.run(["hash-object", "-w", "--stdin-paths"],
+                           data=listing.read_bytes()).decode().split()
+            records += [("100644", blob_id, path)
+                        for (path, _), blob_id in zip(contents, ids)]
+        records += [("160000", commit_id, path) for path, commit_id in gitlinks.items()]
+        if parents:
+            self.run(["read-tree", parents[0]], index=index)
+        else:
+            self.run(["read-tree", "--empty"], index=index)
+        if rename:
+            listing_out = self.run(["ls-tree", "-r", "-z", parents[0]]).split(b"\0")
+            known = {}
+            for field in listing_out:
+                if field:
+                    head, path = field.split(b"\t", 1)
+                    mode, _, blob_id = head.decode().split(" ")
+                    known[os.fsdecode(path)] = (mode, blob_id)
+            for old, new in rename.items():
+                mode, blob_id = known[old]
+                records += [("0", ZERO_ID, old), (mode, blob_id, new)]
+        records += [("0", ZERO_ID, path) for path in delete]
+        feed = b"".join(f"{mode} {blob_id} 0\t".encode() + os.fsencode(path) + b"\0"
+                        for mode, blob_id, path in records)
+        self.run(["update-index", "-z", "--index-info"], data=feed, index=index)
+        tree = self.run(["write-tree"], index=index).decode().strip()
+        args = ["commit-tree", tree, "-m", f"commit {self.count}"]
+        for parent in parents:
+            args += ["-p", parent]
+        return self.run(args).decode().strip()
+
+
 class RailwayWorld:
     def __init__(self, test_case: unittest.TestCase) -> None:
         tmp = tempfile.TemporaryDirectory()
         test_case.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
+        self.root, self.test_case = root, test_case
         self.state, self.bin = root / "state", root / "bin"
         self.state.mkdir()
         self.bin.mkdir()
@@ -103,6 +191,39 @@ class RailwayWorld:
                                              "NO_PROXY": "*", "no_proxy": "*"})
         patch.start()
         test_case.addCleanup(patch.stop)
+
+    def origin(self) -> GitOrigin:
+        """The opt-in git fixture: an isolated HOME and git config, and the origin repository."""
+        self.test_case.assertIsNotNone(REAL_GIT, "git is not on PATH")
+        home = self.root / "home"
+        home.mkdir()
+        self.gitconfig = self.root / "gitconfig"
+        self.gitconfig.write_text("", encoding="utf-8")
+        patch = mock.patch.dict(os.environ, {"HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
+                                             "GIT_CONFIG_GLOBAL": str(self.gitconfig)})
+        patch.start()
+        self.test_case.addCleanup(patch.stop)
+        path = self.root / "origins" / SLUG.split("/")[0] / f"{SLUG.split('/')[1]}.git"
+        path.parent.mkdir(parents=True)
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        env = {**git_isolation.git_env(), "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_CONFIG_GLOBAL": os.devnull}
+        for args in (["init", "--bare", "--quiet", str(path)],
+                     ["-C", str(path), "config", "uploadpack.allowFilter", "true"],
+                     ["-C", str(path), "config", "uploadpack.allowAnySHA1InWant", "true"]):
+            subprocess.run([REAL_GIT, *args], check=True, capture_output=True, env=env)
+        return GitOrigin(path, scratch)
+
+    def use_git(self) -> None:
+        """Put the real git on `PATH` and redirect GitHub's URL to the origin repository."""
+        (self.bin / "git").symlink_to(REAL_GIT)
+        patch = mock.patch.dict(os.environ, {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": f"url.file://{self.root / 'origins'}/.insteadOf",
+            "GIT_CONFIG_VALUE_0": "https://github.com/"})
+        patch.start()
+        self.test_case.addCleanup(patch.stop)
 
     def _answer(self, program: str, argv: list[str], stdout: str, exit: int, stderr: str,
                 sleep: float) -> None:
