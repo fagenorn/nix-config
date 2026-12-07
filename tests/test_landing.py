@@ -847,7 +847,8 @@ class PrepareTest(SharedLandingWorld, Holders, unittest.TestCase):
         land.world.git(root, "commit", "-qam", "unrelated")
         land.world.git(root, "push", "-q", "origin", "main")
         land.world.git(worktree, "fetch", "-q", "origin")
-        land.world.git(worktree, "merge", "-q", "--no-edit", "origin/main")
+        land.world.git(worktree, "merge", "-q", "-m", f"Merge origin/main into the branch (landing sync of {first['head']})",
+                       "origin/main")  # the message the landing sync agent's own merge writes
         with mock.patch.dict(os.environ, land.env):
             status, skipped = verified_tree.run(worktree)
         self.assertEqual((status, skipped["synced_since"]), (0, first["head"]), skipped)
@@ -1311,7 +1312,8 @@ class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         git = land.world.git
         publish(land, "other.txt", "main\n")
         git(worktree, "fetch", "--quiet", "origin")
-        git(worktree, "merge", "--no-ff", "--no-edit", "origin/main")
+        before = git(worktree, "rev-parse", "HEAD").strip()
+        git(worktree, "merge", "--no-ff", "-m", f"Merge origin/main into the branch (landing sync of {before})", "origin/main")
         merge = git(worktree, "rev-parse", "HEAD").strip()
         self.verified(land, worktree)
 
@@ -1345,6 +1347,62 @@ class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.visit(attempt, "merge-of", 2, "review", {"verdict": "review", "merge_commit": merge, "head": merge})
         self.visit(attempt, "merge-review", 1, "pass", {"verdict": "pass", "findings": []})
         cleared(holder)
+
+    def test_a_sync_agents_reply_naming_a_merge_its_own_merge_did_not_sign_is_no_credit_at_prepare_and_head(self):
+        land, worktree = self.shared, self.shared_worktree
+        git = land.world.git
+        for name, signed in (("no sign: a merge a person made", None), ("another head's sign", "f" * 40),
+                             ("the sign of its own head", "")):
+            with self.subTest(name):
+                self.fresh()
+                publish(land, "other.txt", "main\n")
+                git(worktree, "fetch", "--quiet", "origin")
+                before = git(worktree, "rev-parse", "HEAD").strip()
+                message = ("Merge remote-tracking branch 'origin/main'" if signed is None else
+                           f"Merge origin/main into the branch (landing sync of {signed or before})")
+                git(worktree, "merge", "--no-ff", "-m", message, "origin/main")
+                merge = git(worktree, "rev-parse", "HEAD").strip()
+                self.verified(land, worktree)
+                holder, attempt = self.holder()
+                self.visit(attempt, "lock-sync", 1, "done", {"status": "done", "notes": "n", "tests": [], "merge": merge})
+
+                prepared = self.asked(land, worktree, "prepare", holder)[1]
+                headed = self.asked(land, worktree, "head", holder)[1]
+
+                if name.startswith("the sign"):
+                    self.assertEqual((prepared["verdict"], headed), ("ready", {"verdict": "clean", "head": merge}))
+                else:
+                    self.assertEqual((prepared["verdict"], prepared["merge_commit"], prepared["reason"]),
+                                     ("unreviewed", merge, "unreviewed"), prepared)
+                    self.assertEqual(headed["verdict"], "unreviewed", headed)
+
+    def test_prepare_and_head_answer_unreviewed_for_a_hand_settled_merge_whose_first_parent_is_mains_tip(self):
+        land, worktree = self.shared, self.shared_worktree
+        git = land.world.git
+        branch = git(worktree, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        land.commit_files(worktree, {"shared.txt": "branch\n"}, "the branch's side")
+        publish(land, "shared.txt", "main\n")
+        git(worktree, "fetch", "--quiet", "origin")
+        git(worktree, "checkout", "--quiet", "--detach", "origin/main")  # a person merges the branch into main's tip
+        with self.assertRaises(subprocess.CalledProcessError):
+            git(worktree, "merge", "--no-edit", branch)
+        (worktree / "shared.txt").write_text("both\n", encoding="utf-8")
+        git(worktree, "add", "shared.txt")
+        git(worktree, "commit", "--quiet", "--no-edit")
+        merge = git(worktree, "rev-parse", "HEAD").strip()
+        git(worktree, "checkout", "--quiet", "-B", branch)
+        self.assertEqual(git(worktree, "rev-parse", f"{merge}^1").strip(), git(worktree, "rev-parse", "origin/main").strip())
+        self.verified(land, worktree)
+        holder, attempt = self.holder()
+
+        for command in ("prepare", "head"):
+            with self.subTest(command):
+                answer = self.asked(land, worktree, command, holder)[1]
+                self.assertEqual((answer["verdict"], answer["merge_commit"], answer["reason"]),
+                                 ("unreviewed", merge, "unreviewed"), answer)
+        self.visit(attempt, "merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge})
+        self.visit(attempt, "merge-review", 1, "pass", {"verdict": "pass", "findings": []})
+        self.assertEqual(self.asked(land, worktree, "head", holder)[1], {"verdict": "clean", "head": merge})
 
     def test_head_reads_the_merge_against_a_fresh_tip_under_a_restricted_fetch_refspec(self):
         land, worktree = self.shared, self.shared_worktree

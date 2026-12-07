@@ -180,7 +180,7 @@
      "in": ["run.holder", "start.worktree_path"],
      "on": {"current": "looking", "moved": "verification", "none": "verification", "error": "verification",
             "refused": "verification", "out-of-bounds": "verification", "exhausted": "awaiting-look"}},
-    {"id": "look-gate", "stage": "awaiting look", "kind": "decide", "grader": "look-marked", "holds": "run", "max_visits": 2,
+    {"id": "look-gate", "stage": "awaiting look", "kind": "decide", "grader": "look-marked", "holds": "run", "max_visits": 4,
      "in": ["issue.marked"], "on": {"marked": "looking", "unmarked": "land-gate", "exhausted": "awaiting-look"}},
     {"id": "looking", "stage": "awaiting look", "kind": "call", "procedure": "look", "holds": "run", "max_visits": 3,
      "on": {"done": "land-gate", "setup": "setup", "claim-lost": "claim-lost", "verify": "verify",

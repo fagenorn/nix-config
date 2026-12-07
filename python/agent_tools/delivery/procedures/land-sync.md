@@ -1,6 +1,6 @@
 Issue {{run.issue}} is landing from branch {{prepare.branch}}, whose head is {{expect.head}}, and the branch is behind origin/{{prepare.integration_branch}}. Run no land lock or claim command. Work only in the worktree {{prepare.worktree_path}}: run git as git -C <worktree> and name every file by its absolute path. Never push, open or merge a pull request, run a land lock or claim command, run git stash, run sed -i or run a destructive git command.
 
-Fetch origin (git -C <worktree> fetch origin), then merge origin/{{prepare.integration_branch}} into the branch in the worktree (git -C <worktree> merge origin/{{prepare.integration_branch}}).
+Fetch origin (git -C <worktree> fetch origin). Read the head you merge into with git -C <worktree> rev-parse HEAD (its full 40-character sha, called <before>), then merge origin/{{prepare.integration_branch}} into the branch in the worktree with the message that signs your merge: git -C <worktree> merge -m "Merge origin/{{prepare.integration_branch}} into {{prepare.branch}} (landing sync of <before>)" origin/{{prepare.integration_branch}}.
 
 If the merge conflicts, do not resolve it: run git merge --abort inside the worktree, confirm no merge is left in progress (git -C <worktree> rev-parse -q --verify MERGE_HEAD fails), and return status conflicted with the conflicting files in notes and an empty tests list; a later step resolves it.
 

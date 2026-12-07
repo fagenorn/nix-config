@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from agent_tools.delivery import land_tally, main_merge
+from agent_tools.delivery import fail_proof, land_tally, main_merge
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.integration_sync_world import SyncWorld
 
@@ -95,6 +96,45 @@ class IntegrationSyncTest(unittest.TestCase):
 
         self.assertEqual((code, answer["verdict"], answer["behind"]), (0, "current", 0), answer)
         self.assertEqual(w.head(), before)
+
+    def test_a_tip_another_process_took_in_after_the_count_is_judged_and_never_recorded_as_merged_with_no_head(self):
+        w = self.w
+        holder = w.delivery()
+        w.advance_main("main.txt", "main")
+        real = fail_proof.sync_branch
+
+        def taken_first(root, branch, integration):  # a person merges the tip in between the behind count and the sync
+            w.worktree_git("fetch", "origin")
+            w.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
+            return real(root, branch, integration)
+
+        with mock.patch.object(fail_proof, "sync_branch", taken_first):
+            code, answer = w.sync(holder)
+
+        merge = w.head()
+        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "held", merge), answer)
+        self.assertNotIn("head", answer)
+        w.recorded(holder, ("merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge}),
+                   ("held", 1, "kept", {"verdict": "kept", "files": [], "named": []}))
+        land_tally.merge_reviews(holder)  # every ledger read still reads
+
+    def test_a_tip_taken_in_after_the_count_by_a_merge_the_run_recorded_answers_current(self):
+        w = self.w
+        holder = w.delivery()
+        w.advance_main("main.txt", "main")
+        real = fail_proof.sync_branch
+
+        def taken_first(root, branch, integration):
+            w.worktree_git("fetch", "origin")
+            w.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
+            w.recorded(holder, ("continue-sync", 1, "merged", {"verdict": "merged", "head": w.head()}), run="root")
+            return real(root, branch, integration)
+
+        with mock.patch.object(fail_proof, "sync_branch", taken_first):
+            code, answer = w.sync(holder)
+
+        self.assertEqual((code, answer["verdict"], answer["behind"]), (0, "current", 0), answer)
+        self.assertNotIn("head", answer)
 
     def test_a_stacked_run_answers_stacked_and_merges_nothing(self):
         w = self.w

@@ -65,10 +65,19 @@ class MainMergeTest(unittest.TestCase):
         return w.run(["merge-sides", "--worktree-path", str(w.worktree), "--integration-branch", "main",
                       "--merge-commit", merge_commit])
 
-    def unsettled(self, head: str, notes: str, files: list[str] | None = None) -> tuple[int, dict]:
+    def unsettled(self, head: str, notes: str, files: list[str] | None = None, tip: str = "") -> tuple[int, dict]:
         w = self.w
         return w.run(["merge-unsettled", "--worktree-path", str(w.worktree), "--head", head,
-                      "--files", json.dumps(files if files is not None else ["shared.txt"]), "--notes", notes])
+                      "--files", json.dumps(files if files is not None else ["shared.txt"]), "--notes", notes,
+                      *(["--tip", tip] if tip else [])])
+
+    def builders_merge(self) -> str:
+        """The merge `prove-resolve.md` has the builder start, left open and conflicted; the tip it merges."""
+        w = self.w
+        w.worktree_git("fetch", "origin")
+        tip = w.git("rev-parse", "origin/main")
+        w.worktree_git("merge", "--no-ff", "--no-commit", "-m", main_merge.RESOLVE_MESSAGE.format(tip=tip), tip, check=False)
+        return tip
 
     def test_main_conflict_names_the_files_the_tip_and_the_pull_requests_that_touched_each_file(self):
         w = self.w
@@ -435,6 +444,22 @@ class MainMergeTest(unittest.TestCase):
         self.assertEqual((code, answer["verdict"], answer["files"]), (0, "one-sided", ["shared.txt"]), answer)
         self.assertEqual([entry["finding"] for entry in answer["named"]], ["shared.txt"])
 
+    def test_merge_sides_fails_closed_when_head_cannot_be_read_and_never_answers_kept(self):
+        w = self.w
+        self.conflicting()
+        self.merge_into_worktree()
+        (w.worktree / "shared.txt").write_text("A\nB\n", encoding="utf-8")
+        w.worktree_git("add", "shared.txt")
+        w.worktree_git("commit", "--no-edit")
+        merge = w.head()
+        self.assertEqual(self.sides(merge)[1]["verdict"], "kept")  # the two parents hold two distinct blobs of the file
+        head_file = Path(w.worktree_git("rev-parse", "--path-format=absolute", "--git-path", "HEAD").stdout.strip())
+        head_file.write_text("ref: refs/heads/no-such-branch\n", encoding="utf-8")  # HEAD names no commit
+
+        code, answer = self.sides(merge)
+
+        self.assertEqual(answer["verdict"], "error", answer)
+
     def test_merge_unsettled_after_an_aborted_merge_names_each_file_with_the_builders_reason(self):
         w = self.w
         self.conflicting()
@@ -461,10 +486,10 @@ class MainMergeTest(unittest.TestCase):
         w = self.w
         self.conflicting()
         head = w.head()
-        self.merge_into_worktree()
+        tip = self.builders_merge()
         self.assertTrue(self.merge_head())
 
-        code, answer = self.unsettled(head, "unsure")
+        code, answer = self.unsettled(head, "unsure", tip=tip)
 
         self.assertEqual((code, answer["verdict"], answer["files"]), (0, "aborted", ["shared.txt"]), answer)
         self.assertEqual(answer["named"], [{"finding": "shared.txt", "restates": "unsure"}])
@@ -472,14 +497,46 @@ class MainMergeTest(unittest.TestCase):
         self.assertFalse(self.merge_head())
         self.assertEqual((w.head(), self.porcelain()), (head, ""))
 
+    def test_merge_unsettled_never_aborts_a_merge_the_builder_did_not_start_and_keeps_the_owners_resolution(self):
+        for name, message in (("the owner's own message", None), ("a message for another tip", "Merge the integration branch at "
+                                                                  + "1" * 40)):
+            with self.subTest(name):
+                self.w = w = SyncWorld(self)
+                self.conflicting()
+                head = w.head()
+                w.worktree_git("fetch", "origin")
+                tip = w.git("rev-parse", "origin/main")
+                w.worktree_git("merge", "--no-ff", *(["-m", message] if message else []), "origin/main", check=False)
+                (w.worktree / "shared.txt").write_text("half resolved\n", encoding="utf-8")  # the owner's work so far
+                self.assertTrue(self.merge_head())
+
+                code, answer = self.unsettled(head, "an owner's merge is in progress", tip=tip)
+
+                self.assertEqual((code, answer["verdict"], answer["files"]), (0, "left", ["shared.txt"]), answer)
+                self.assertIn("that the builder did not start", answer["named"][0]["finding"])
+                self.assertEqual(answer["named"][0]["restates"], "an owner's merge is in progress")
+                self.assertEqual(answer["named"][1:], [{"finding": "shared.txt", "restates": "an owner's merge is in progress"}])
+                self.assertTrue(self.merge_head())
+                self.assertEqual((w.worktree / "shared.txt").read_text(encoding="utf-8"), "half resolved\n")
+        with self.subTest("no tip given"):
+            self.w = w = SyncWorld(self)
+            self.conflicting()
+            head = w.head()
+            self.builders_merge()
+
+            code, answer = self.unsettled(head, "unsure")
+
+            self.assertEqual((code, answer["verdict"]), (0, "left"), answer)
+            self.assertTrue(self.merge_head())
+
     def test_merge_unsettled_with_no_notes_names_the_files_and_that_the_builder_gave_no_reply(self):
         w = self.w
         self.conflicting()
         head = w.head()
-        self.merge_into_worktree()
+        tip = self.builders_merge()
 
         code, answer = w.run(["merge-unsettled", "--worktree-path", str(w.worktree), "--head", head,
-                              "--files", json.dumps(["shared.txt"])])
+                              "--files", json.dumps(["shared.txt"]), "--tip", tip])
 
         self.assertEqual((code, answer["verdict"]), (0, "aborted"), answer)
         self.assertEqual(answer["named"], [{"finding": "shared.txt", "restates": "the builder gave no reply or made no merge"}])
@@ -785,6 +842,65 @@ class MergeStandingTest(unittest.TestCase):
 
         self.assertIsNone(self.standing(holder))
         self.assertIsNone(self.standing(w.delivery((merge, merge, "kept"))))  # or a review of this run accepted it
+
+    def test_a_merge_only_a_sync_agents_reply_named_is_exempt_only_when_it_carries_the_agents_sign(self):
+        for name, subject, exempt in (("its own sign", "Merge origin/main into b (landing sync of {before})", True),
+                                      ("no sign", "Merge branch 'main'", False),
+                                      ("another head's sign", "Merge origin/main into b (landing sync of " + "f" * 40 + ")",
+                                       False)):
+            with self.subTest(name):
+                self.w = w = SyncWorld(self)
+                w.advance_main("other.txt", "x\n")
+                w.worktree_git("fetch", "origin")
+                before = w.head()
+                w.worktree_git("merge", "--no-ff", "-m", subject.format(before=before), "origin/main")
+                merge, tip = w.head(), self.tip()
+                unreviewed = main_merge.Standing("unreviewed", merge, "unreviewed")
+
+                reported = main_merge.standing(w.worktree, land_tally.Reviews([], [], [land_tally.Reported(merge)], []), merge, tip)
+                recorded = main_merge.standing(w.worktree, land_tally.Reviews([], [], [merge], []), merge, tip)
+
+                self.assertEqual(reported, None if exempt else unreviewed)
+                self.assertIsNone(recorded)  # a command's own record needs no sign
+
+    def reverse_settle(self, text: str = "A\nB\n") -> str:
+        """A person merges the branch into main's tip (`git switch -C tmp origin/main && git merge branch`), settles the
+        conflict by hand and the result is the branch head: main's tip is the merge's FIRST parent."""
+        w = self.w
+        w.worktree_git("fetch", "origin")
+        branch = w.head()
+        w.worktree_git("switch", "-C", "reverse-tmp", "origin/main")
+        w.worktree_git("merge", "--no-ff", "--no-edit", branch, check=False)
+        (w.worktree / "shared.txt").write_text(text, encoding="utf-8")
+        w.worktree_git("add", "shared.txt")
+        w.worktree_git("commit", "--no-edit")
+        return w.head()
+
+    def test_a_hand_settled_merge_whose_first_parent_is_mains_tip_is_unreviewed_until_a_review_accepts_it(self):
+        w = self.w
+        self.conflicting()
+        merge = self.reverse_settle()
+        holder = w.delivery()
+        tip = self.tip()
+        self.assertEqual(w.worktree_git("rev-parse", f"{merge}^1").stdout.strip(), tip)
+        unreviewed = main_merge.Standing("unreviewed", merge, "unreviewed")
+
+        self.assertEqual(main_merge.standing(w.worktree, land_tally.Reviews([], [], [], []), merge, tip), unreviewed)
+        self.assertEqual(main_merge.standing(w.worktree, land_tally.merge_reviews(holder), merge, tip), unreviewed)
+        w.recorded(holder, ("merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge}),
+                   ("merge-review", 1, "pass", PASS),
+                   ("held", 1, "kept", {"verdict": "kept", "files": [], "named": []}))
+
+        self.assertIsNone(main_merge.standing(w.worktree, land_tally.merge_reviews(holder), merge, tip))
+
+    def test_a_merge_whose_first_parent_is_on_mains_line_but_whose_second_holds_it_is_not_a_merge_of_main(self):
+        w = self.w
+        w.worktree_git("switch", "-c", "side")
+        w.commit("side.txt", "side\n", "a side commit")
+        w.worktree_git("switch", "-C", "reverse-tmp", "origin/main")
+        w.worktree_git("merge", "--no-ff", "--no-edit", "side")
+
+        self.assertIsNone(main_merge.standing(w.worktree, land_tally.Reviews([], [], [], []), w.head(), self.tip()))
 
     def test_a_merge_this_run_recorded_as_made_but_settled_by_hand_is_unreviewed(self):
         w = self.w

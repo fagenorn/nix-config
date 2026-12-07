@@ -119,9 +119,11 @@ holder included, is `error` with one `named` entry, as in `main-conflict`.
 branch's whole version of the file" or "... keeps origin/<i>'s whole version of the file", when a file the two parents conflict
 in, of that merge or of a later first-parent merge on HEAD, equals one parent's version at HEAD; else `kept` (`files` and `named` empty). A file git merges cleanly is never judged.
 
-`merge-unsettled --worktree-path <p> --head <h> --files <json list> [--notes <n>]` reads the state a builder left when it gave up
-a merge, first aborting a merge it left open (`MERGE_HEAD`: `main-conflict` refuses a worktree with one, so it is the builder's;
-a failed abort is `left`): `aborted` (no `MERGE_HEAD`, HEAD is `<h>`, `git status --porcelain --untracked-files=no` empty) with `named` one
+`merge-unsettled --worktree-path <p> --head <h> --files <json list> [--notes <n>] [--tip <t>]` reads the state a builder left when it
+gave up a merge, first aborting a merge it left open when it is the builder's (`main_merge.builders_merge`: `MERGE_HEAD` is the
+tip `<t>` and the message opens with `main_merge.RESOLVE_MESSAGE`, which `prove-resolve.md` has the builder's merge carry); a
+merge open without that evidence, an owner's begun after `main-conflict` refused none, is left as it is and is `left`, as is a
+failed abort: `aborted` (no `MERGE_HEAD`, HEAD is `<h>`, `git status --porcelain --untracked-files=no` empty) with `named` one
 `{finding: <file>, restates: <n>}` per file (a blank `<n>` is "the builder gave no reason", no `--notes` "the builder gave no reply or made no merge"; with no `--files` the per-file entries are one "no resolved merge of the integration branch was found"), or `left` with `named` one entry
 naming the state ("a merge is in progress in <p> and git merge --abort failed", "the branch moved from <h[:12]> to <head[:12]>" or "the worktree <p> has
 uncommitted changes", restating `<n>`) followed by the per-file entries. Both carry `files` and `detail`; `--files` that is not
@@ -572,6 +574,11 @@ def integration_sync(args: argparse.Namespace) -> dict:
     except proof.ProofError as error:
         reason = str(error)
     else:
+        if head is None:  # another process took the tip in after the count: this command made no merge, so judge what it left
+            found = _standing(args.holder, Path(path), ref, integration, False)
+            if found:
+                return _sync_standing(found, path, integration)
+            return {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
         return {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
     return {"verdict": "behind", "behind": behind, "files": [], "detail": f"{gap}; {reason}",
             "named": [{"finding": gap, "restates": reason}]}
@@ -735,7 +742,12 @@ def merge_unsettled(args: argparse.Namespace) -> dict:
         or [{"finding": "no resolved merge of the integration branch was found", "restates": reason}]
     note = ""
     if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
-        # `main-conflict` refuses a worktree with a merge in progress, so this merge is the builder's own: end it
+        if not _main_merge(main_merge.builders_merge, path, args.tip):
+            # `main-conflict` refused a worktree with a merge in progress, so one that is not the builder's merge of the
+            # tip began after it: the owner's work, which an abort would discard
+            state = f"a merge is in progress in {path} that the builder did not start: it is left as it is"
+            return {"verdict": "left", "files": files, "named": [{"finding": state, "restates": reason}, *per_file],
+                    "detail": state}
         undone = _git(path, "merge", "--abort", check=False)
         if undone.returncode != 0:
             state = f"a merge is in progress in {path} and git merge --abort failed: {undone.stderr.strip()}"
@@ -1705,6 +1717,7 @@ def build_parser() -> argparse.ArgumentParser:
     for option in ("--worktree-path", "--head", "--files"):
         sub.add_argument(option, required=True)
     sub.add_argument("--notes")
+    sub.add_argument("--tip", default="")
     for name in ("worktree", "worktree-check"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo-root", required=True)

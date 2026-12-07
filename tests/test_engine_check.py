@@ -1378,25 +1378,23 @@ SHIPPED_MEMBERS = {
 # `repush` call step, entered once per visit of its group or re-review, is bounded the same way.
 #
 # A walk starts at the first step, so a step only a continue re-enters (`reverified` and `look-reverified`, which a checks stop
-# names as its `reenter`) is on no walk, and `verification`, entered once per walk, never outlasts its bound of 4 (the landing
-# gate's `merged` answer sends a walk back to it, and so back to `look-gate`, which is why that one is walked);
-# `tests/test_engine_verify_checks_continue.py` replays the continue through those two steps. `continue-sync` and the
-# `main-merge` call are walked: the landing gate `land-held` sends a merge no review accepted to `continue-sync`, whose `held`
-# and `conflict` answers hand it to `main-merge`. What no walk outlasts is the bound of a step the walk enters at most once per
-# visit of a step with an equal or smaller bound (`land-held` after `land-gate`, `continue-sync` after `land-held` and
-# `main-merge`, `main-merge-gap` once from `main-merge`'s `exhausted`).
+# names as its `reenter`) is on no walk. `look-gate` has the bound of 4 `verification` has (it is entered once per visit of
+# `verification`, which the landing gate's `merged` answer and `land-held`'s `held` answer, through `continue-sync`, send a walk
+# back to), so it never outlasts it: `verification`, `continue-sync` and the `main-merge` call are walked to their own
+# `exhausted`; `tests/test_engine_verify_checks_continue.py` replays the continue through the two reverified steps. What no
+# walk outlasts is the bound of a step the walk enters at most once per visit of a step with an equal or smaller bound
+# (`land-held` after `land-gate`, `look-gate` after `verification`, `main-merge-gap` once from `main-merge`'s `exhausted`).
 # `tests/test_engine_main_merge.py` and `tests/test_engine_continue_sync.py` replay the continues.
 CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverified")
                       for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted")),
-                    ("continue-sync", "exhausted"), ("land-held", "exhausted"), ("main-merge-gap", "exhausted"))
+                    ("land-held", "exhausted"), ("main-merge-gap", "exhausted"))
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
 # `prove-unresolved` (`run.stopped`), which no walk from the start is; `tests/test_engine_fail_proof_stop_on_dotnet.py` replays it
 # in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.
 PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-gate", "exhausted"),
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
 UNREACHABLE_EXHAUSTED = {
-    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-verify", "exhausted"),
-                ("stack-sync-build", "exhausted")),  # on the cycle `continue-sync` closes
+    "deliver": (("look-gate", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-build", "exhausted")),
     # `direct`'s `prove-gate` reads no `prove.verdict`, so the grader never answers `resolve` there (issue 2339).
     "direct": PROVE_ANSWER_ROUTE + (("prove-gate", "resolve"),) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),

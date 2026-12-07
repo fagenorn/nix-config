@@ -180,11 +180,12 @@ def guard_breaches(documents: Mapping[str, dict]) -> list[str]:
         unconditional = {step for stop in document["stops"] if stop in reached for step in
                          (*document["stops"][stop].get("again", ()),
                           *((document["stops"][stop]["reenter"],) if document["stops"][stop].get("pinned") else ()))}
-        for guard, goal in (("prepare", "done"), ("expect", "merge-pr")):
-            before = _reach(graph, "renew", blocked=frozenset({guard}))
+        for guard, goal, passes in (("prepare", "done", ("ready", "synced")), ("expect", "merge-pr", ("clean",))):
+            # only the guard's passing outcomes are cut: a refusal edge of the guard that routes on to the goal is a breach
+            passed = lambda source, label, guard=guard, passes=passes: source == guard and label in passes
+            before = _reach(graph, "renew", passed)
             found += [f"land-attempt: a re-entry at {start} reaches {goal} without {guard}" for start in starts
-                      if start != guard and (start in before or start in unconditional)
-                      and goal in _reach(graph, start, blocked=frozenset({guard}))]
+                      if (start in before or start in unconditional) and goal in _reach(graph, start, passed)]
             if by_id[guard].get("holds") != "live":
                 found.append(f"land-attempt: {guard} does not hold live, so a re-entry after it does not run it again")
         if "expect.head" not in by_id["merge-pr"]["in"]:
@@ -243,7 +244,9 @@ class Route:
         return edges_of(self.replay())
 
 
-class MainMergeTest(Replayed):
+class ChildCases:
+    """The cases of the `main-merge` child; `MainMergeTest` runs them with `LandHeldCases`."""
+
     def conflicted(self) -> SyncWorld:
         """The base file, the branch's change to line 1 and main's change to line 2 (adjacent lines conflict). The world's
         `holder` is the one delivery that syncs, runs the child and judges, so the merge its sync made is its own."""
@@ -262,6 +265,12 @@ class MainMergeTest(Replayed):
         prepared = route.real("prepare")
         self.assertEqual(prepared["verdict"], "conflict")
         return world, route, prepared
+
+    @staticmethod
+    def builders_merge(world: SyncWorld, tip: str) -> None:
+        """The merge `prove-resolve.md` has the builder start, left open and conflicted."""
+        world.worktree_git("merge", "--no-ff", "--no-commit", "-m", main_merge.RESOLVE_MESSAGE.format(tip=tip), tip,
+                           check=False)
 
     @staticmethod
     def merge_by_hand(world: SyncWorld, tip: str, settle: str | None = "A\nB\n") -> None:
@@ -479,7 +488,7 @@ class MainMergeTest(Replayed):
             with self.subTest(outcome=outcome):
                 world, route, prepared = self.to_the_builder()
                 before = world.head()
-                world.worktree_git("merge", "--no-ff", prepared["tip"], check=False)  # the builder's merge, left conflicted
+                self.builders_merge(world, prepared["tip"])  # the builder's merge, left conflicted
                 self.assertEqual(world.worktree_git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode, 0)
 
                 self.assertEqual(route.report("resolve", outcome).action.step, "unanswered")
@@ -495,7 +504,7 @@ class MainMergeTest(Replayed):
     def test_a_builder_that_blocks_with_its_merge_open_has_the_merge_aborted(self):
         world, route, prepared = self.to_the_builder()
         before = world.head()
-        world.worktree_git("merge", "--no-ff", prepared["tip"], check=False)
+        self.builders_merge(world, prepared["tip"])
         route.report("resolve", "blocked", {"status": "blocked", "notes": "line 2 means two things"})
 
         answer = route.real("unsettled")
@@ -505,6 +514,32 @@ class MainMergeTest(Replayed):
         self.assertEqual(route.replay().action, Stop("out-of-date", "owner-decision", "preflight"))
         self.assertEqual(world.head(), before)
         self.assertEqual(world.worktree_git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode, 1)
+
+    def test_a_builder_that_finds_the_owners_merge_blocks_and_the_owners_merge_and_resolution_are_left_alone(self):
+        world, route, prepared = self.to_the_builder()
+        before = world.head()
+        world.worktree_git("merge", "--no-ff", prepared["tip"], check=False)  # the owner began it after the prepare
+        (world.worktree / "shared.txt").write_text("half resolved\n", encoding="utf-8")
+        route.report("resolve", "blocked", {"status": "blocked", "notes": "a merge is in progress: the owner is resolving it"})
+
+        answer = route.real("unsettled")
+
+        self.assertEqual(answer["verdict"], "left")
+        self.assertEqual(route.replay().action, Stop("out-of-date", "owner-decision", "preflight"))
+        self.assertEqual(world.head(), before)
+        self.assertEqual(world.worktree_git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode, 0)
+        self.assertEqual((world.worktree / "shared.txt").read_text(encoding="utf-8"), "half resolved\n")
+
+    def test_the_resolvers_prompt_carries_the_message_the_unsettled_step_recognises_and_a_no_commit_merge(self):
+        world, route, prepared = self.to_the_builder()
+        action = route.replay().action
+        prompt = engine_session.render_prompt((PROCEDURES / action.prompt).read_text(encoding="utf-8"), action.args)
+
+        self.assertIn(f'merge --no-ff --no-commit -m "{main_merge.RESOLVE_MESSAGE.format(tip=prepared["tip"])}" <tip>', prompt)
+        self.assertIn("ls-files --others --ignored --exclude-standard", prompt)  # the check is made again right before the merge
+        self.assertLess(len(prompt.encode("utf-8")), 8192)
+        self.assertIn("prepare.tip", SPECS["unsettled"]["in"])
+        self.assertIn("prepare.tip", SPECS["unanswered"]["in"])
 
     def test_a_rejected_merge_stays_rejected_when_the_run_is_continued_on_the_unchanged_branch(self):
         world, route, _ = self.to_the_review(settle=None)
@@ -654,7 +689,8 @@ class MainMergeTest(Replayed):
         text = (PROCEDURES / "main-merge-review.md").read_text(encoding="utf-8")
         for needle in ("git -C <worktree> show --cc {{merge-of.merge_commit}}", "{{sides.named}}", "{{prepare.intent}}",
                        "gh issue view {{run.issue}} --repo {{run.repo}} --comments", "one side's whole version",
-                       "Edit nothing."):
+                       "diff {{merge-of.merge_commit}}^1 {{merge-of.merge_commit}} -- <file>",  # a hunk --cc omits
+                       "diff {{merge-of.merge_commit}}^2 {{merge-of.merge_commit}} -- <file>", "Edit nothing."):
             self.assertIn(needle, text)
         self.assertLess(len(text.encode("utf-8")), 8192)
         self.assertEqual(sorted(set(re.findall(r"\{\{([^}]+)\}\}", text))), sorted(SPECS["merge-review"]["in"]))
@@ -698,6 +734,10 @@ class MainMergeTest(Replayed):
                                          {"need": "retry", "reenter": "push", "pinned": True}), "land-attempt", "push"),
             "again past expect": (route("land-attempt", "pushed", "absent", "q",
                                         {"need": "retry", "reenter": "renew", "again": ["push"]}), "land-attempt", "push"),
+            "expect refusal straight to merge-pr": (route("land-attempt", "expect", "unreviewed", "merge-pr"),
+                                                    "land-attempt", "reaches merge-pr without expect"),
+            "prepare refusal straight to done": (route("land-attempt", "prepare", "unreviewed", "done"),
+                                                 "land-attempt", "reaches done without prepare"),
             "guard not live": (mutated("land-attempt", unguarded), "land-attempt", "expect"),
             "unknown re-entry": (mutated("deliver", unknown), "deliver", "nowhere"),
             "held past land-held": (route("deliver", "land-held", "held", "landing"), "deliver",
@@ -772,7 +812,9 @@ class Parent:
             self.case.assertFalse(isinstance(action, RunCall) and action.step == "landing", action)
 
 
-class LandHeldTest(Replayed):
+class LandHeldCases:
+    """The cases of the `land-held` gate and the land attempt's two guards; `MainMergeTest` runs them."""
+
     def settled(self) -> tuple[SyncWorld, str]:
         """A branch holding a hand-settled merge M of main (the base file, the branch's change to line 1 and main's to
         line 2, settled to both), and M."""
@@ -794,10 +836,13 @@ class LandHeldTest(Replayed):
         world.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
         return world, world.head()
 
-    def landing_held(self, parent: Parent, merge: str) -> None:
+    def landing_held(self, parent: Parent, merge: str, merged_first: bool = False) -> None:
         """The walk to `land-gate` `free`: the next action is `land-held`, which for real answers `held`; the next action is
-        the real `continue-sync` (D29), which answers `held` too, and only then the `main-merge` call."""
-        parent.forward()
+        the real `continue-sync` (D29), which answers `held` too, and only then the `main-merge` call. With `merged_first`
+        the stacked run's `land-gate` answered `merged` once before, and the walk was verified again to `free`."""
+        parent.forward("merged" if merged_first else "free")
+        if merged_first:
+            parent.report(("verification", "done", ended("done")), ("land-gate", "free", {"verdict": "free"}))
         action = parent.replay().action
         self.assertEqual((type(action), action.step, action.subcommand), (RunCommand, "land-held", "main-held"))
         held = parent.real("land-held")
@@ -808,12 +853,12 @@ class LandHeldTest(Replayed):
         self.assertEqual((synced["verdict"], synced["merge_commit"]), ("held", merge))
         self.assertTrue(parent.called("main-merge"))
 
-    def reviewed(self, world: SyncWorld, merge: str) -> tuple[Parent, Route]:
+    def reviewed(self, world: SyncWorld, merge: str, name: str = "deliver", merged_first: bool = False) -> tuple[Parent, Route]:
         """A plain merge `merge` made outside the run: held at `land-held`, read, reviewed and accepted by the child
         (recorded as the run records it), the parent's sync `current`, and the walk back at `land-gate` `free`."""
         world.holder = holder = world.delivery()
-        parent = Parent(self, world, holder)
-        self.landing_held(parent, merge)
+        parent = Parent(self, world, holder, name)
+        self.landing_held(parent, merge, merged_first)
         route = Route(self, world)
         route.cleared()
         prepared = route.real("prepare")
@@ -987,6 +1032,24 @@ class LandHeldTest(Replayed):
         self.assertEqual(parent.real("land-held")["verdict"], "none")
         self.assertTrue(parent.called("landing"))
 
+    def test_a_held_merge_approved_after_a_land_gate_merge_is_verified_again_and_reaches_land_held_in_every_entry(self):
+        for name in ("deliver", "default", "outline"):
+            with self.subTest(procedure=name):
+                world, merge = self.plain()
+                parent, _ = self.reviewed(world, merge, name, merged_first=True)
+
+                replay = parent.replay()
+
+                self.assertEqual(replay.action.step, "land-held")  # not `awaiting-look`: the gate has the budget of its own loop
+                edges = edges_of(replay)
+                self.assertEqual(edges.count(("look-gate", "unmarked")), 3)
+                self.assertNotIn(("look-gate", "exhausted"), edges)
+                self.assertEqual(edges.count(("verification", "done")), 3)
+                self.assertEqual(parent.real("land-held")["verdict"], "none")
+                self.assertTrue(parent.called("landing"))
+                spec = {each["id"]: each for each in procedure_of(name)["steps"]}
+                self.assertGreaterEqual(spec["look-gate"]["max_visits"], spec["verification"]["max_visits"])
+
     def test_the_land_attempt_reaches_merge_pr_and_done_only_through_prepare_and_expect(self):
         def reach(document: dict, start: str, removed: str = "") -> set[str]:
             graph = {each["id"]: set(each["on"].values()) for each in document["steps"] if each["id"] != removed}
@@ -1025,6 +1088,10 @@ class LandHeldTest(Replayed):
                         if target in document["stops"]:
                             self.assertIn(document["stops"][target]["reenter"],
                                           ("continue-sync", "criteria", "start", "verification"), (step, outcome, target))
+
+
+class MainMergeTest(ChildCases, LandHeldCases, Replayed):
+    """Every case of the merge-of-main route: the child's, the `land-held` gate's and the land attempt's guards."""
 
 
 class LandAttemptRouteTest(LedgerMaker, unittest.TestCase):

@@ -69,11 +69,13 @@ Rules, each with the program line it ports:
   raises `ledger_unreadable` for a missing, unreadable or non-object document (`stored` stays lenient for its other callers).
   A read is a `merge-of` of a run whose procedure is in `READS` graded in its outcomes (`review` for a land attempt and a look
   run, `review`, `moved` or `clean` for a main-merge run): the pair `(merge_commit, head)`. A settle (`SETTLES`: a merge review
-  or re-review `pass`, or a main-merge run's `held` answering `kept`) settles only the open read of its own run, and accepts
+  or re-review `pass`, or a main-merge run's `held` answering `kept`; its stored result must read and carry that verdict, else
+  `ledger_unreadable`) settles only the open read of its own run, and accepts
   `(merge_commit, end)`, `end` the read's head or, when a `merge-fixed` `committed` came between, the `merge-fix` commit. A read
   no settle of its own run followed is refused, and no other run removes that refusal. `made` is the merge commit each sync
   operation of the run recorded when it made it (`MADE`: the `head` of a `merged` answer, the `synced` member of a prove or the
-  outline lanes, the `merge` member of a landing sync agent's reply), `blockers` the `tip` of every `BLOCKER_TIPS` result; a
+  outline lanes, the `merge` member of a landing sync agent's reply, a `Reported` entry that `main_merge` credits only when the
+  merge carries the sign the agent's own merge wrote, `SYNC_SIGN`), `blockers` the `tip` of every `BLOCKER_TIPS` result; a
   `merge-of` is in neither, as it reads history that may hold a merge made outside the run. A carried child with fewer events
   than the `seen` its continue recorded is `ledger_short`. `unpassed_merges(holder)` is the `refused` of it.
   `held_refusal(holder, git, target)` is the first refused merge that `target` holds (`git` runs one git command and answers
@@ -575,6 +577,17 @@ class Reviews(NamedTuple):
     blockers: list[str]
 
 
+class Reported(str):
+    """A merge commit a sync agent's reply named in `Reviews.made`, where the other entries are what a command recorded
+    in-process: an agent's word is no proof it made the commit, so `main_merge` exempts one only when its message carries
+    the sign the agent's own merge wrote (`SYNC_SIGN`). It compares and hashes as the plain sha."""
+
+    __slots__ = ()
+
+
+SYNC_SIGN = " (landing sync of {head})"  # the end of the subject the agent's merge writes, `head` the head it merged into
+
+
 def _unreadable(run_dir: Path, step: str, visit: int, what: str) -> TallyError:
     return TallyError("ledger_unreadable", f"the {step} result {visit} of {Path(run_dir).name} {what}")
 
@@ -617,6 +630,8 @@ def _reads(run: Path, procedure: str, graded: Sequence[tuple[str, int, str]], fo
                 raise _unreadable(run, step, visit, "follows a merge fix that names no commit")
             fix = commit
         elif (step, outcome) in settles and read is not None:
+            if result(run, step, visit).get("verdict") != outcome:  # a grade with no readable result of it accepts nothing
+                raise _unreadable(run, step, visit, f"does not carry the verdict {outcome} it was graded")
             if read[0] in own:
                 own.remove(read[0])
             found.accepted.append((read[0], fix or read[1]))
@@ -643,7 +658,7 @@ def _made(run: Path, procedure: str, step: str, visit: int, outcome: str, found:
                     raise _unreadable(run, step, visit, "names a synced merge that is no commit")
                 found.made.append(value)
         elif _is_sha(value):  # an agent's reply: anything but a commit is no merge, never an error
-            found.made.append(value)
+            found.made.append(Reported(value))
     if tips and "tip" in document:
         if not _is_sha(document["tip"]):
             raise _unreadable(run, step, visit, "names a tip that is no commit")

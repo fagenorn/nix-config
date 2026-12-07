@@ -154,7 +154,9 @@ def merge_effect(effect: dict) -> str:
     tree = effect["worktree"]
     git_in(tree, "fetch", "-q", "origin")
     before = git_in(tree, "rev-parse", "HEAD").stdout.strip()
-    merged = git_in(tree, "merge", "--no-edit", effect.get("ref", "origin/main"), check=False)
+    ref = effect.get("ref", "origin/main")
+    branch = git_in(tree, "branch", "--show-current").stdout.strip() or "HEAD"
+    merged = git_in(tree, "merge", "-m", f"Merge {ref} into {branch} (landing sync of {before})", ref, check=False)  # the agent's sign
     if merged.returncode != 0:
         conflicted = git_in(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0
         if not conflicted:

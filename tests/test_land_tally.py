@@ -330,18 +330,49 @@ class MergeRecordTest(LedgerMaker, unittest.TestCase):
 
         self.assertEqual(land_tally.merge_reviews(f"host-a/{root.name}").made, [self.M1])
 
-    def test_a_land_sync_reply_may_name_the_merge_it_made(self):
-        schema = json.loads((PROCEDURES / "land-sync.reply.json").read_text(encoding="utf-8"))
+    def test_a_land_sync_reply_must_name_the_merge_it_made_and_the_resolvers_reply_need_not(self):
+        sync = json.loads((PROCEDURES / "land-sync.reply.json").read_text(encoding="utf-8"))
+        resolver = json.loads((PROCEDURES / "land-resolve.reply.json").read_text(encoding="utf-8"))
         reply = {"status": "done", "notes": "n", "tests": []}
 
-        self.assertIsNone(engine_reply.schema_problem(schema))
-        self.assertIsNone(engine_reply.reply_problem(schema, {**reply, "merge": "a" * 40}))
-        self.assertIsNone(engine_reply.reply_problem(schema, reply))
+        self.assertIsNone(engine_reply.schema_problem(sync))
+        self.assertIsNone(engine_reply.reply_problem(sync, {**reply, "merge": "a" * 40}))
+        self.assertIsNone(engine_reply.reply_problem(sync, {**reply, "merge": ""}))
+        self.assertIsNotNone(engine_reply.reply_problem(sync, reply))  # a sync reply that omits `merge` is refused
+        self.assertIsNone(engine_reply.reply_problem(resolver, reply))  # the resolver's reply keeps its contract
+        for document in (PROCEDURES / "land-attempt.json", PROCEDURES / "look.json"):
+            steps = {each["id"]: each for each in json.loads(document.read_text(encoding="utf-8"))["steps"]}
+            self.assertEqual(steps["resolve"]["reply"], "land-resolve.reply.json")
+            self.assertEqual({each["reply"] for each in steps.values() if each.get("prompt") == "land-sync.md"},
+                             {"land-sync.reply.json"})
 
         root, run = self.child("land-attempt")
         self.visit(run, "lock-sync", 1, "done", {**reply, "merge": "abc"})
 
         self.assertEqual(land_tally.merge_reviews(f"host-a/{root.name}").made, [])
+
+    def test_a_settle_whose_result_is_missing_or_does_not_carry_its_grade_accepts_nothing_and_is_unreadable(self):
+        settles = {"main-merge": ("held", "kept", self.SETTLED), "land-attempt": ("merge-review", "pass",
+                                                                                  {"verdict": "pass", "findings": []})}
+        for procedure, (step, outcome, document) in settles.items():
+            for name, damage in (("deleted", lambda stored: stored.unlink()),
+                                 ("an array", lambda stored: stored.write_text("[]", encoding="utf-8")),
+                                 ("another verdict", lambda stored: stored.write_text(
+                                     json.dumps({"verdict": "findings", "findings": []}), encoding="utf-8"))):
+                with self.subTest(f"{procedure}: the {step} result is {name}"):
+                    root, run = self.child(procedure)
+                    holder = f"host-a/{root.name}"
+                    self.visit(run, "merge-of", 1, "review",
+                               {"verdict": "review", "merge_commit": self.M1, "head": self.M2})
+                    self.visit(run, step, 1, outcome, document)
+                    self.assertEqual(land_tally.merge_reviews(holder),
+                                     land_tally.Reviews([], [(self.M1, self.M2)], [], []))  # the control: it reads
+
+                    damage(run / "results" / f"{step}.1.json")
+
+                    with self.assertRaises(land_tally.TallyError) as caught:
+                        land_tally.merge_reviews(holder)
+                    self.assertEqual(caught.exception.code, "ledger_unreadable")
 
     def test_the_made_record_is_unreadable_when_a_result_it_reads_is_missing_or_malformed(self):
         def broken(name: str, build) -> None:

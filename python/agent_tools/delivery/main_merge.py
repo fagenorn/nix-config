@@ -23,13 +23,16 @@ side held before the merge.
 `standing(path, reviews, head, tip, fence)` is the one rule that says whether a head may be landed with the merges of the
 integration branch it holds: None, or `Standing(state, merge, reason)` for the first merge the delivery's record
 (`land_tally.merge_reviews`) does not clear. A merge of main is a commit `head` reaches with a parent other than the first on
-`tip`'s first-parent line; `refused` is one a review read and none of its own run accepted. The walk takes every commit `head`
+`tip`'s first-parent line, or with its first parent on that line (a merge made from main's tip, the branch its second parent)
+and another parent off it that does not hold that first parent (`_takes_main`); `refused` is one a review read and none of
+its own run accepted. The walk takes every commit `head`
 reaches through any parent and stops at that line and at the ancestry of the fence revisions (a stacked run's blocker head
 and the blocker tips its syncs read, `fence`) and of the first commit of `head`'s first-parent sequence (the chain) that is on
 it, so a head main already holds keeps its merges in view. A merge reached only off the chain (a lane merged into the issue
 branch) is `imported`: nothing clears it. A chain merge is cleared by an accepted range whose both ends are on the chain
 with it between them (a range ends at the reviewed fix, so it covers nothing in a head that lacks the fix), or when it is a
-plain merge (`_plain`) the delivery's own sync recorded as made (a merge another delivery recorded is no credit). A walked
+plain merge (`_plain`) the delivery's own sync recorded as made (a merge another delivery recorded is no credit; one only a
+sync agent's reply named, `land_tally.Reported`, also needs the agent's sign in its subject, `_signed`). A walked
 commit that is a shallow boundary has parents this repository cannot show, so it is a `MergeError` that starts
 `shallow_history:`; any git failure is one too.
 
@@ -42,7 +45,8 @@ the record of or a history it cannot walk is never None but `Standing("unreviewe
 first-parent merge on `HEAD` (a merge made on top of a resolution the review must read too), conflicts in
 (`stages(M^1, M^2)`, so a both-sides edit git merged cleanly is never judged) whose blob at `HEAD` equals the stage-2 blob
 (side `"first"`, the branch's whole version) or the stage-3 blob (side `"second"`, the integration branch's whole version)
-while the two differ. A side with no blob compares as absent. HEAD is read, not the merge commit, so a fix committed on top
+while the two differ. A side with no blob compares as absent; a revision or history git cannot read is a `MergeError`, never an
+absent file. HEAD is read, not the merge commit, so a fix committed on top
 that restores the other side's change makes the file kept."""
 
 from __future__ import annotations
@@ -55,6 +59,7 @@ from typing import NamedTuple
 from agent_tools.delivery import engine_ledger, land_tally, stacked_branch
 from agent_tools.delivery import fail_proof as proof
 
+RESOLVE_MESSAGE = "Merge the integration branch at {tip}"  # the message `prove-resolve.md` has the builder's merge carry
 MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+) from ")
 SQUASH_SUBJECT = re.compile(r" \(#(\d+)\)$")
 
@@ -139,6 +144,23 @@ def _plain(path: Path, merge: str) -> bool:
     return done.returncode == 0 and done.stdout.split("\n")[0].strip() == tree
 
 
+def _signed(path: Path, merge: str) -> bool:
+    """Whether `merge`'s subject ends with the sign a landing sync agent's own merge writes for the head it merged into
+    (`land_tally.SYNC_SIGN`, with `merge`'s first parent): a merge made outside the run, or one that replaced it, has none."""
+    parent = _git(path, "rev-parse", "--verify", f"{merge}^1").stdout.strip()
+    subject = _git(path, "log", "-1", "--format=%s", merge).stdout.strip()
+    return subject.endswith(land_tally.SYNC_SIGN.format(head=parent))
+
+
+def _own_sync(path: Path, reviews: land_tally.Reviews, merge: str) -> bool:
+    """Whether `merge` is a plain merge this delivery's own sync recorded as made: a command's record is its own word, a
+    sync agent's reply (`land_tally.Reported`) counts only when the merge carries the agent's sign (`_signed`)."""
+    named = [made for made in reviews.made if made == merge]
+    if not named or not _plain(path, merge):
+        return False
+    return any(not isinstance(made, land_tally.Reported) for made in named) or _signed(path, merge)
+
+
 class Standing(NamedTuple):
     """What a head's merges of the integration branch stand at: `state` `refused` or `unreviewed`; `merge` the merge commit
     ("" when the record or the history could not be read); `reason` `refused`, `imported`, `unreviewed` or the code of a
@@ -148,6 +170,20 @@ class Standing(NamedTuple):
     state: str
     merge: str
     reason: str
+
+
+def builders_merge(path: Path | str, tip: str) -> bool:
+    """Whether the merge open in `path` is the one the builder started: its `MERGE_HEAD` is `tip` and its message opens
+    with `RESOLVE_MESSAGE` for `tip`. A merge the owner began on their own is neither, so it is never taken for the builder's."""
+    if not tip:
+        return False
+    head = _git(Path(path), "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False)
+    named = _git(Path(path), "rev-parse", "--path-format=absolute", "--git-path", "MERGE_MSG").stdout.strip()
+    try:
+        first = Path(named).read_text(encoding="utf-8").partition("\n")[0]
+    except OSError:
+        return False
+    return head.returncode == 0 and head.stdout.strip() == tip and first == RESOLVE_MESSAGE.format(tip=tip)
 
 
 def _exit(path: Path, *args: str) -> tuple[int, str]:
@@ -202,14 +238,33 @@ def _walk(path: Path, head: str, tip_line: set[str], fences: Sequence[str]) -> t
     return [(commit, rows[commit]) for commit in order if commit in walked], chain
 
 
+def _takes_main(path: Path, parents: list[str], tip_line: set[str]) -> bool:
+    """Whether a commit with these parents merges main's line: a parent after the first is on it, or the first is on it (a
+    merge made from main's tip, the branch as the second parent) and another parent is off it without holding that first
+    parent (a parent that holds it, a lane or side branch grown from main's line, takes nothing of main's)."""
+    if len(parents) < 2:
+        return False
+    if any(parent in tip_line for parent in parents[1:]):
+        return True
+    if parents[0] not in tip_line:
+        return False
+    for parent in parents[1:]:
+        code, error = _exit(path, "merge-base", "--is-ancestor", parents[0], parent)
+        if code == 1:
+            return True
+        if code != 0:
+            raise MergeError(f"git merge-base: {error or code}")
+    return False
+
+
 def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence: Sequence[str] = ()) -> Standing | None:
     """The first merge of `tip`'s history that `head` holds and the record does not clear, else None (D7, D16, D22, D23).
 
     A merge the record refused (`reviews.refused`) that `head` holds is `refused`. Else the walk takes every commit `head`
     reaches through any parent, stopping at `tip`'s first-parent line and at the ancestry of the `fence` revisions and of the
     first commit of `head`'s own first-parent line on that line; a walked commit that is a shallow boundary is a `MergeError`
-    whose text starts `shallow_history:`. A merge of main is a walked commit with a parent other than the first on the tip's
-    first-parent line; one on `head`'s first-parent sequence (the chain) is a chain merge, any other came in through a merged
+    whose text starts `shallow_history:`. A merge of main is a walked commit `_takes_main` names (a parent other than the first
+    on the tip's first-parent line, or the first on it with another parent off it that does not hold it); one on `head`'s first-parent sequence (the chain) is a chain merge, any other came in through a merged
     branch and is `imported`: no range and no made record clears it. A chain merge is cleared by an accepted range that holds
     both its ends on the chain with the merge between them, or when the delivery recorded it as its own plain sync merge.
     Raises `MergeError` for any git failure."""
@@ -221,8 +276,7 @@ def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence
         return Standing("refused", refused, "refused")
     tip_line = set(_lines(path, "rev-list", "--first-parent", tip))
     walked, chain = _walk(path, head, tip_line, [rev for rev in fence if rev not in tip_line])
-    merges = [commit for commit, parents in walked
-              if len(parents) >= 2 and any(parent in tip_line for parent in parents[1:])]
+    merges = [commit for commit, parents in walked if _takes_main(path, parents, tip_line)]
     on_chain = set(chain)
     imported = [commit for commit in reversed(merges) if commit not in on_chain]
     if imported:
@@ -232,7 +286,7 @@ def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence
         if start in on_chain and end in on_chain:
             covered.update(chain[chain.index(end):chain.index(start) + 1])
     for commit in reversed(chain):
-        if commit in merges and commit not in covered and not (commit in reviews.made and _plain(path, commit)):
+        if commit in merges and commit not in covered and not _own_sync(path, reviews, commit):
             return Standing("unreviewed", commit, "unreviewed")
     return None
 
@@ -298,14 +352,22 @@ def standing_named(found: Standing, integration: str) -> list[dict]:
 
 
 def _blob(path: Path, revision: str, name: str) -> str | None:
+    """The blob of `name` at `revision`, None when `revision` holds no such file; a revision git cannot read is a
+    `MergeError`, never an absent file."""
+    _git(path, "rev-parse", "--verify", f"{revision}^{{commit}}")
     done = _git(path, "rev-parse", "--verify", "--quiet", f"{revision}:{name}", check=False)
-    return done.stdout.strip() if done.returncode == 0 else None
+    if done.returncode == 0:
+        return done.stdout.strip()
+    if done.returncode == 1:
+        return None
+    raise MergeError(f"git rev-parse: {done.stderr.strip() or done.returncode}")
 
 
 def _later_merges(path: Path, merge_commit: str) -> list[str]:
-    """`merge_commit` and each first-parent merge after it on `HEAD`, oldest first."""
-    later = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--reverse", f"{merge_commit}^1..HEAD",
-                 check=False).stdout.split()
+    """`merge_commit` and each first-parent merge after it on `HEAD`, oldest first; a history git cannot walk is a
+    `MergeError`."""
+    later = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--reverse",
+                 f"{merge_commit}^1..HEAD").stdout.split()
     return later if merge_commit in later else [merge_commit, *later]
 
 
