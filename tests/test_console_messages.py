@@ -938,7 +938,7 @@ class NudgeServiceTest(MessageRouteTest):
         svc.approve_brief("owner/p01", sid, 1)
         self.queued.run_next()
         svc.read_inbox(sid, secret)
-        round_id, _ = svc.ask_questions(sid, secret, ROUND)
+        round_id, _, _ = svc.ask_questions(sid, secret, ROUND)
         start = len(self.nudges)
         answer = svc.answer_question("owner/p01", sid, round_id, 0, 0, None)
         self.queued.run_next()

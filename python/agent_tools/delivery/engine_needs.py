@@ -14,11 +14,11 @@ non-empty after the same tag rule; anything else, or a file that cannot be read,
 
 `start_round(entries)` returns a `Start`: `round`, the one round of `sprint ask` (None for no entry) of at most
 `sprints.MAX_ROUND_QUESTIONS` questions, one per entry in order and not marked as a blocker, and `overflow`,
-the entries past that cap. Each question carries the need mark `{issue, credential?, start?: true}`, `start` unless
+the entries past that cap or past what one request takes (`card_parts.fitting`). Each question carries the need mark `{issue, credential?, start?: true}`, `start` unless
 the entry is `late` (the issue ran in an earlier batch, so its need is one the start missed); its ask
 names the issue (`#<n>`) and what is needed, cut to `sprints.MAX_ASK_CHARS`; the text read into the question has each
 `.png` and screenshot word of `sprints.LOOK_WORDS` respelled, so the console never takes the card for a look at a
-picture; its context holds the entry's text
+picture; its `steps` come from `card_parts.start_steps`, so the console never warns of none; its context holds the entry's text
 (cut so the context fits `sprints.MAX_CONTEXT_CHARS`); its `blocks` says only the step of that issue that uses
 the thing waits. A credential question offers only `IN_PLACE`, takes no `needs_words`, and its context says
 where the key goes (sops or the service's settings) and never to type it in the console. Any other question
@@ -33,7 +33,7 @@ from pathlib import Path
 
 from agent_tools.claims import issue_body
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import sprints
+from agent_tools.console import card_parts, sprints
 from agent_tools.delivery.engine_runs import Refused
 
 HEADING = re.compile(r"#{2}\s+needs from a person\s*#*\s*$", re.IGNORECASE)
@@ -173,10 +173,10 @@ def _question(entry: Entry) -> dict:
             **({} if entry.late else {"start": True})}
     return {"question": _cut(ask, sprints.MAX_ASK_CHARS), "context": context,
             "blocks": BLOCKS.format(n=n), "options": options, "recommended": options[0],
-            **extra, "need": need}
+            "steps": card_parts.start_steps(entry.credential, options), **extra, "need": need}
 
 
 def start_round(entries: list[Entry]) -> Start:
-    asked = entries[:sprints.MAX_ROUND_QUESTIONS]
-    overflow = list(entries[sprints.MAX_ROUND_QUESTIONS:])
-    return Start({"questions": [_question(e) for e in asked]} if asked else None, overflow)
+    questions = [_question(e) for e in entries[:sprints.MAX_ROUND_QUESTIONS]]
+    count = card_parts.fitting(questions)
+    return Start({"questions": questions[:count]} if count else None, list(entries[count:]))
