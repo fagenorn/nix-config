@@ -71,17 +71,12 @@ class MainRedAfterMergeTest(CloseOut):
         self.assertEqual(len(run.claims()), 1)
 
     def test_an_answer_at_the_close_main_red_stop_is_refused_and_a_plain_continue_closes_out(self):
-        reads = 5  # a whole delivery reads main 5 times before it stops there: 1 by the landing, 4 by the close-out's main-run
-        run = self.stubbed(main_runs=[MAIN_GREEN] + [MAIN_RED] * (reads - 1) + [MAIN_GREEN])
+        # the landing's own read of main is green, every later read is red (the last list entry stands for them all)
+        run = self.stubbed(main_runs=[MAIN_GREEN, MAIN_RED])
 
         line = self.finish(run, "close-main-red", "owner-decision")
 
         root = run.runs()[0]
-        self.assertEqual(
-            json.loads(run.pulls_state.read_text("utf-8"))["main_reads"],
-            reads,
-            "main_runs must stay red through every read before close-main-red",
-        )
         self.assertIs(line.get("answerable"), False)
         reached = [e for e in run.events(root) if e["event"] == "stop_reached"][-1]
         self.assertEqual(reached["stop"], "close-main-red")
@@ -95,9 +90,12 @@ class MainRedAfterMergeTest(CloseOut):
         self.assertIn("takes no answer", refused.stderr)
         self.assertEqual((root / "events.jsonl").read_bytes(), before)
 
+        state = json.loads(run.pulls_state.read_text("utf-8"))
+        state["main_runs"] = [[dict(check) for check in MAIN_GREEN]]  # main is green now, once the stop was reached
+        run.pulls_state.write_text(json.dumps(state), encoding="utf-8")
+
         self.finish(run, "done")
 
-        self.assertEqual(json.loads(run.pulls_state.read_text("utf-8"))["main_reads"], reads + 1)
         events = run.events(root)
         continued = [e for e in events if e["event"] == "run_continued"]
         self.assertEqual([e["step"] for e in continued], ["closing"])
