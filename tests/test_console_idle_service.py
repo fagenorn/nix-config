@@ -227,8 +227,13 @@ class IdleServiceTest(IdleCase):
         self.poll(svc, 8399.999)
         self.assertEqual(self.rows("manager.no_progress"), [])
         self.assertEqual(len(self.continues()), 3)
+        # The run moved after the third nudge, so once the wait ages out the manager is nudged once more, not given up on (#2399) ...
         self.poll(svc, 8400)
-        self.assertEqual(len(self.continues()), 3)
+        self.assertEqual(len(self.continues()), 4)
+        self.assertEqual(self.rows("manager.no_progress"), [])
+        # ... and the silence that follows that nudge raises the card.
+        self.poll(svc, 9100)
+        self.assertEqual(len(self.continues()), 4)
         self.assertEqual(len(self.rows("manager.no_progress")), 1)
 
     def test_a_nudge_is_judged_on_the_session_the_fresh_listing_selects(self):
@@ -372,6 +377,43 @@ class IdleServiceTest(IdleCase):
         self.assertEqual(len(self.continues()), 3)
         self.now[0] = T0 + 1600
         svc.send_report(sid, self.secret(sid), REPORT)
+        self.poll(svc, 2100)
+        self.assertEqual(len(self.continues()), 4)
+        self.assertEqual(self.rows("manager.no_progress"), [])
+
+    def test_a_manager_answering_after_the_card_clears_it_and_is_nudged_again(self):
+        svc, sid = self.idle_service()
+        self.reach_no_progress(svc, sid)
+        self.assertEqual(len(self.continues()), 3)
+        self.assertEqual(len(self.rows("manager.no_progress")), 1)
+        self.assertEqual(self.rows("manager.progressed"), [])
+        self.poll(svc, 2200)
+        self.assertEqual(self.rows("manager.progressed"), [], "nothing moved since the nudge: the card stands")
+        self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+        said = self.said(svc)
+        self.now[0] = T0 + 2300
+        self.seen_row(svc, sid, state="working")
+        self.poll(svc, 2400)
+        self.assertEqual(self.rows("manager.progressed"), [{"sprint_id": sid}])
+        self.assertIsNone(svc._sprints[sid].no_progress_at)
+        self.assertEqual(svc._sprints[sid].idle_nudges, 0)
+        self.assertEqual(self.said(svc), said, "the digest does not read it as the owner's Continue")
+        self.assertEqual([i for i in self.live(svc)["inbox"]["open"] if i["reason"] == "progress"], [])
+        self.poll(svc, 2500)
+        self.assertEqual(len(self.rows("manager.progressed")), 1, "one row per stale card")
+        self.now[0] = T0 + 2600
+        self.seen_row(svc, sid, state="idle")
+        self.poll(svc, 3300)
+        self.assertEqual(len(self.continues()), 4, "nudging resumes")
+
+    def test_a_manager_that_answered_each_nudge_is_never_given_up_on(self):
+        svc, sid = self.idle_service()
+        for seconds in (300, 900, 1500):
+            self.poll(svc, seconds)
+            self.now[0] = T0 + seconds + 100
+            self.seen_row(svc, sid, state="working")
+            self.now[0] = T0 + seconds + 150
+            self.seen_row(svc, sid, state="idle")
         self.poll(svc, 2100)
         self.assertEqual(len(self.continues()), 4)
         self.assertEqual(self.rows("manager.no_progress"), [])

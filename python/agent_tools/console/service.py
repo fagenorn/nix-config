@@ -1828,7 +1828,12 @@ waiting count and its quota; a sprint not out whose manager row is not `started`
 nothing while the report's stated wait or pause holds, `sprints.stated_hold`, #1380: no nudge and
 no `manager.no_progress` row are made then, while message, answer, brief and stop sends do not
 read it): `GIVE_UP` appends one `manager.no_progress {sprint_id, goal, status}` (the report's status line or
-null), `NUDGE` reserves the sprint in `_nudging` and dispatches `_idle_nudge` after the lock.
+null), `NUDGE` reserves the sprint in `_nudging` and dispatches `_idle_nudge` after the lock. `idle.next_step` also gets
+`answered_ms` (#2399), the first of `view.sprint_progress`'s two readings (the manager session's latest working moment from `_worked`), here
+and in `_idle_due`, so a manager that answered its last nudge is nudged again, not given up on. Before it decides, a sprint whose `no_progress_at` is set
+but for which `view.no_progress_shown` is false (the manager worked, or a delivery moved, after the card's window start) gets one
+`manager.progressed {sprint_id}` row and nothing else that poll; the sprint fold clears `no_progress_at` and `idle_nudges` on it, so nudging resumes,
+and it is not the owner's Continue (the digest and the thread ignore it). It is written once per stale card.
 `_idle_nudge(sprint_id, forced)` decides again under the lock (`_idle_due`), reads the listing off
 the lock (a manager not listed sends nothing and appends nothing: the bring-back owns a gone
 manager), decides once more under the lock (the quota recheck, bound to the listed session: a folded manager session with another id sends nothing, #1381) and sends nothing when the fresh listing's reading of the manager shows it `working` (`_working_now`: a reading not newer than the session's newest hook does not count), calls the nudger off the lock with a
@@ -2021,7 +2026,7 @@ from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermi
 from agent_tools.console.pictures import NotPng, checked_complete_png, store as store_png  # `state_goal` has a `pictures` parameter
 from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
-    MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
+    MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_PROGRESSED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
     MANAGER_STOPPED, MANAGER_WAITING, MANAGER_WOKEN, NOTICE_NUDGED, NOTICE_POSTED, NOTICE_WITHDRAWN,
     LOOK_RECORDED, PERMIT_JUDGED, PERMIT_LANDED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_KEYED,
     QUESTION_ANSWERED, QUESTION_WITHDRAWN, QUESTIONS_ASKED,
@@ -2031,7 +2036,7 @@ from agent_tools.console.event_log import (
 from agent_tools.console.view import (
     HOST_WEEK_DAYS, INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
     inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
-    registry_changes, sprint_absent_managers, sprint_nudge_replies, sprint_sessions_of,
+    registry_changes, no_progress_shown, sprint_absent_managers, sprint_nudge_replies, sprint_progress, sprint_sessions_of,
     sprint_waiting, tracker_sprint, wait_signals)
 from agent_tools.project_contract import agent_platform
 from agent_tools.system.forge_api import ForgeError
@@ -9453,9 +9458,15 @@ class ConsoleService(ActionPermit):
                         sprint.manager is None or sprint.manager.state != sprints.STARTED
                         or (session is not None and session.state == sessions.WORKING)):
                     self._quota_held.discard(sprint_id)
+                answered, moved = sprint_progress(sprint, self._worked, self._deliveries, self._engine_states,
+                                                  self._engine_events, now)
+                if sprint.no_progress_at is not None and not no_progress_shown(sprint, answered, moved):
+                    # the card is no longer true: the manager answered or a delivery moved since its window start
+                    self._apply(self.log.append([(MANAGER_PROGRESSED, sprint.project_id, {"sprint_id": sprint_id})]))
+                    continue
                 step = idle.next_step(sprint, waiting, session, self._active_ms(sprint, session),
                                       quota is not None, now, run_ms=self._run_moved(session),
-                                      run_wait=self._run_wait(sprint, session, now))
+                                      run_wait=self._run_wait(sprint, session, now), answered_ms=answered)
                 if step == idle.GIVE_UP:
                     status = sprint.report.status if sprint.report is not None else None
                     self._apply(self.log.append([(MANAGER_NO_PROGRESS, sprint.project_id, {
@@ -9512,7 +9523,9 @@ class ConsoleService(ActionPermit):
         step = idle.next_step(
             sprint, self._waiting(sprint), session, self._active_ms(sprint, session),
             self._quota_wait(sprint) is not None, now, forced, self._run_moved(session),
-            run_wait=self._run_wait(sprint, session, now))
+            run_wait=self._run_wait(sprint, session, now),
+            answered_ms=sprint_progress(sprint, self._worked, self._deliveries, self._engine_states,
+                                        self._engine_events, now)[0])
         return (sprint, project.root) if step == idle.NUDGE else None
 
     def _working_now(self, observed: sessions.Observation) -> bool:
