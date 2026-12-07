@@ -1,21 +1,19 @@
 """Migrate a run's procedure copy to its source when the active commands refuse the copy.
 
-`migrate(run_dir, source, table)` returns `Kept` (the copy checks and `lags` is false; nothing is written), `Migrated` or
-`Moved` (nothing is changed: the source lacks the run's procedure, the ledger reaches another pending action through it, or
-the ledger does not replay through it and no step of it survives); a source that is not a runnable set, as a new run's is
-judged, is refused. A copy that checks but has a stop re-entering another step than the source's `lags` and is migrated too
-(issue 2301), else `Kept` where that would be `Moved`: the run continues on its copy. A migration appends
-`procedure_migrated {from, to, changed}` (the sha256 of each `SHA256SUMS`; the `<procedure>/<step>`s whose `on` differs), renames
-the copy to `procedure-<from>/` and the staged `.procedure-next/` to `procedure/`; `finish` completes a swap cut after its event or between renames.
+`migrate(run_dir, source, table)` returns `Kept` (the copy checks and `lags` is false; nothing is written), `Migrated` or `Moved` (nothing is changed: the source
+lacks the run's procedure, the ledger reaches another pending action through it, or the ledger does not replay through it and no step of it survives); a source
+that is not a runnable set, as a new run's is judged, is refused. A copy that checks but has a stop re-entering another step than the source's `lags` and is
+migrated too (issue 2301), else `Kept` where that would be `Moved`: the run continues on its copy. A migration appends `procedure_migrated {from, to, changed}`
+(the sha256 of each `SHA256SUMS`; the `<procedure>/<step>`s whose `on` differs), renames the copy to `procedure-<from>/` and the staged `.procedure-next/` to
+`procedure/`; `finish` completes a swap cut after its event or between renames.
 
-A ledger that does not replay through the source (a step it recorded is renamed or gone) does not stop the run while the
-source still has its procedure: the migration commits and appends `procedure_reentered {from, to, step, stood}` after
-`procedure_migrated` (ADR-delivery-027). `stood` is the step the run entered last; `step` is that step when the source has
-it and the ledger replays from it (every earlier step's result is still there for its inputs), else the nearest earlier
-entered step of the ledger that does. `engine_core` replays from the latest such event, so a continue re-enters there, and
-a step that mutates is checked first as on any continue. Only a ledger that replays through the source to another pending
-action stays `Moved`, except that a run at a stop is not held to that action: a continue re-enters it where `engine_core.reentry`
-puts it, so a ledger that reaches the same re-entry (step, visit, stale steps) or the same stop (name and need) is migrated."""
+A ledger that does not replay through the source (a step it recorded is renamed or gone) does not stop the run while the source still has its procedure: the
+migration commits and appends `procedure_reentered {from, to, step, stood}` after `procedure_migrated` (ADR-delivery-027). `stood` is the step the run entered
+last; `step` is that step when the source has it and the ledger replays from it (every earlier step's result is still there for its inputs), else the nearest
+earlier entered step of the ledger that does. `engine_core` replays from the latest such event, so a continue re-enters there, and a step that mutates is
+checked first as on any continue. Only a ledger that replays through the source to another pending action stays `Moved`, except that a run at a stop is not held
+to that action: a continue re-enters it where `engine_core.reentry` puts it, so a ledger that reaches the same re-entry (step, visit, stale steps) or the same
+stop (name and need) is migrated."""
 
 from __future__ import annotations
 
@@ -144,13 +142,16 @@ def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated
         for needed in procedure["inputs"]:  # a built-in the run never recorded has no value for its walk
             if needed not in (*run["inputs"], *engine_rounds.LEDGER_INPUTS):
                 raise engine_core.CoreError(f"the run recorded no input {needed}")
-        before = _pending(run_dir, copy, run)
+        try:
+            before = _pending(run_dir, copy, run)
+        except (engine_core.CoreError, KeyError) if not checks else ():  # a copy that does not check may not map what a grader now gives
+            before = None  # it holds the run to no action: the source's walk below decides
         try:
             reached = _pending(run_dir, staged, run)
         except (engine_core.CoreError, KeyError):  # the ledger does not replay through the source: re-enter in it
             reentered = _reentry(run_dir, staged, run, digest(copy), digest(staged))
         else:
-            if before != reached and not (isinstance(before, engine_core.Stop) and (  # a stop that re-enters elsewhere is held
+            if before is not None and before != reached and not (isinstance(before, engine_core.Stop) and (  # a stop that re-enters elsewhere is held
                     replace(before, reenter=getattr(reached, "reenter", None)) == reached or _same_continue(run_dir, copy, staged, run))):
                 raise engine_core.CoreError("the ledger reaches another pending action through the source")
     except BaseException as error:

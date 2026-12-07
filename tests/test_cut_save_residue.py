@@ -56,6 +56,29 @@ class CutSaveResidueTest(unittest.TestCase):
     def test_a_tree_with_nothing_loose_saves_nothing(self):
         self.assertIsNone(self.save())
 
+    def test_a_merge_left_unresolved_is_not_saved_and_stays_with_its_conflict_markers(self):
+        notes = self.tree / "notes.txt"
+        notes.write_text("base\n", encoding="utf-8")
+        git(self.tree, "add", "notes.txt")
+        git(self.tree, "commit", "-q", "-m", "notes")
+        git(self.tree, "checkout", "-q", "-b", "other")
+        notes.write_text("other\n", encoding="utf-8")
+        git(self.tree, "commit", "-q", "-am", "other")
+        git(self.tree, "checkout", "-q", "main")
+        notes.write_text("main\n", encoding="utf-8")
+        git(self.tree, "commit", "-q", "-am", "main")
+        merged = subprocess.run(["git", *IDENTITY, "-C", str(self.tree), "merge", "other"], capture_output=True, text=True)
+        self.assertNotEqual(merged.returncode, 0)  # the merge conflicts in notes.txt
+        head, loose = git(self.tree, "rev-parse", "HEAD"), notes.read_text(encoding="utf-8")
+
+        self.assertIsNone(self.save())
+
+        self.assertEqual(git(self.tree, "rev-parse", "HEAD"), head)
+        self.assertEqual(git(self.tree, "rev-parse", "-q", "--verify", "MERGE_HEAD"), git(self.tree, "rev-parse", "other"))
+        self.assertEqual(notes.read_text(encoding="utf-8"), loose)
+        self.assertIn("<<<<<<<", loose)
+        self.assertEqual(git(self.tree, "diff", "--name-only", "--diff-filter=U"), "notes.txt")
+
 
 if __name__ == "__main__":
     unittest.main()
