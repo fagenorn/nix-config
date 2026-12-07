@@ -36,10 +36,13 @@ class RootIo(ClassIo):
     def omlx_pid(self):
         return self._read("omlx_pid") or self.omlx
 
-    def table(self):
-        found = super().table()
+    def _rows(self):
+        found = super()._rows()
         if self.signals:
-            found.update({pid: p for pid, p in self.late.items() if pid not in self.dead})
+            found.update({
+                pid: p if p.started is not None else dataclasses.replace(p, started=pid)
+                for pid, p in self.late.items() if pid not in self.dead
+            })
         return found
 
     def io(self):
@@ -450,6 +453,27 @@ class UnattributedQuietTest(unittest.TestCase):
             daemon.sample()
             self.assertEqual(len([line for line in daemon.lines if "reason=runaway" in line]), sample)
             self.assertEqual(len(logged(daemon)), 1 if sample == 6 else 0, f"sample {sample}")
+
+    def test_a_failed_table_read_after_a_runaway_kill_keeps_the_count_of_an_unattributed_tree(self):
+        daemon = Daemon([100], table_of(proc(9000, 1, 501, SCRATCH, 0.01, "sleep 300")))
+        daemon.sample(4)
+        daemon.fake.base.update({
+            10_000 + i: proc(10_000 + i, 10_000 + i - 1 if i else 400, 501, W1, 0.001, "node fork.js")
+            for i in range(1001)
+        })
+        real = daemon.fake.signal
+
+        def signal_then_break(pid, sig):
+            real(pid, sig)
+            daemon.fake.broken.add("table")  # the table read after the kill fails
+
+        daemon.fake.signal = signal_then_break
+        daemon.io = daemon.fake.io()
+        daemon.sample()  # the fifth sample of the small tree
+        daemon.fake.broken.clear()
+        self.assertEqual([line for line in daemon.lines if " unattributed_root " in line], [])
+        daemon.sample()  # the sixth
+        self.assertEqual(len([line for line in daemon.lines if " unattributed_root " in line]), 1)
 
 
 if __name__ == "__main__":

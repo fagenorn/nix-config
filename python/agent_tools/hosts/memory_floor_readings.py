@@ -12,6 +12,7 @@ import os
 import struct
 from collections.abc import Callable, Collection
 
+from agent_tools.hosts.memory_floor_trees import UNREAD_UID, Owners, Proc
 from agent_tools.hosts.omlx_memory_watch import (
     CommandFailed, ReadingError, _run, parse_launchctl, parse_vm_stat, used_bytes,
 )
@@ -177,3 +178,37 @@ def parse_launchctl_list(text: str) -> set[int]:
         if first.isdigit():
             pids.add(int(first))
     return pids
+
+
+def read_table(
+    listing: dict[int, tuple[int, int, str]], owners: Owners,
+    footprint: Callable[[int], int | None], cwd: Callable[[int], str | None],
+    executable: Callable[[int], str | None], started: Callable[[int], tuple[int, int, int] | None],
+    listed_at: int | None = None,
+) -> dict[int, Proc]:
+    """The process table: only the owners' processes are measured. An unread footprint is None, never 0.
+
+    The parent is the kernel's, so a reparented process keeps its start. A row whose pid was reused, whose user
+    changed, that began after `listed_at` (microseconds) or that nothing could be read of stays as an `UNREAD_UID`
+    row: it keeps `ps`'s parent for protection and joins no workload."""
+    relevant = {owners.agent_uid, *(uid for uid, _ in owners.runners)}
+
+    def row(pid: int, ppid: int, uid: int, command: str) -> Proc:
+        if uid not in relevant:
+            return Proc(pid, ppid, uid, command, None, 0)
+        before = started(pid)
+        read = (cwd(pid) if uid == owners.agent_uid else None, footprint(pid), executable(pid))
+        after = started(pid)
+        gone = Proc(pid, ppid, UNREAD_UID, command, None, 0)
+        if any(seen is not None and seen[2] != uid for seen in (before, after)):
+            return gone
+        if listed_at is not None and any(seen is not None and seen[1] > listed_at for seen in (before, after)):
+            return gone  # it began after `ps` listed the pid: the listed command is another process's
+        if not (before or after or any(r is not None for r in read)):
+            return Proc(pid, ppid, UNREAD_UID, command, None, None, None, None, uid)
+        if (after and after[1]) != (before and before[1]):
+            return gone
+        live = after or before  # the kernel's parent as of the last read; a reparented process keeps its start
+        return Proc(pid, live[0] if live else ppid, uid, command, *read, live[1] if live else None)
+
+    return {pid: row(pid, ppid, uid, command) for pid, (ppid, uid, command) in listing.items()}

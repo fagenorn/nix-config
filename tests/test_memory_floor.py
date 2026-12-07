@@ -43,6 +43,7 @@ from agent_tools.hosts.memory_floor import (
     protected_pids,
     read_omlx_pid,
     UNREAD_UID,
+    runaways,
     read_table,
     selection,
     step,
@@ -50,6 +51,7 @@ from agent_tools.hosts.memory_floor import (
     workloads,
 )
 from agent_tools.hosts.memory_floor_readings import libproc_readers
+from agent_tools.hosts.memory_floor_trees import depths
 from agent_tools.hosts.omlx_memory_watch import ReadingError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -478,9 +480,22 @@ class FakeIo:
         value = self.readings.pop(0) if len(self.readings) > 1 else self.readings[0]
         return int(value * GIB)
 
+    lingering = frozenset()  # pids that stay in the table once ended
+
+    def _rows(self):
+        return {
+            pid: p if p.started is not None else dataclasses.replace(p, started=pid)  # a start the kernel read
+            for pid, p in self.base.items() if pid not in self.dead or pid in self.lingering
+        }
+
     def table(self):
         self._read("table")
-        return {pid: p for pid, p in self.base.items() if pid not in self.dead}
+        return self._rows()
+
+    def identity(self, pid):
+        """The kernel's `(ppid, start, uid)` of a pid now, read of no table: None once the pid is gone."""
+        row = self._rows().get(pid)
+        return None if row is None else (row.ppid, row.started, row.uid)
 
     def services(self):
         self._read("services")
@@ -517,7 +532,7 @@ class FakeIo:
     def io(self):
         return Io(
             self.available, self.table, self.services, self.omlx_pid, self.signal, self.alive,
-            self.sleep, self.clock, self.now, self.priority_get, self.priority_set,
+            self.sleep, self.clock, self.now, self.priority_get, self.priority_set, identity=self.identity,
         )
 
 
@@ -1216,6 +1231,74 @@ class RunawayTest(unittest.TestCase):
                 daemon.sample()
                 self.assertEqual([pid for sig, pid in daemon.fake.signals if sig == signal.SIGKILL], [2400])
                 self.assertEqual([sig for sig, pid in daemon.fake.signals if pid == 2500], [signal.SIGTERM])
+
+    def test_a_pid_another_process_takes_before_the_first_signal_reaches_it_gets_no_sigterm(self):
+        reuse = {
+            "another user's process": dataclasses.replace(proc(2500, 400, 502, SCRATCH, 0.001, "other"), started=2),
+            "another process of the agent user": dataclasses.replace(
+                proc(2500, 400, 501, SCRATCH, 0.001, "node new.js"), started=2
+            ),
+        }
+        for name, replacement in reuse.items():
+            with self.subTest(name):
+                daemon = Daemon([100], table_of(*(
+                    dataclasses.replace(
+                        proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js"), started=1
+                    )
+                    for i in range(1001)
+                )))
+                real = daemon.fake.signal
+
+                def signal_then_reuse(pid, sig):
+                    real(pid, sig)
+                    daemon.fake.base[2500] = replacement  # its pid is taken while the loop is still signalling
+
+                daemon.fake.signal = signal_then_reuse
+                daemon.io = daemon.fake.io()
+                daemon.sample()
+                self.assertEqual([sig for sig, pid in daemon.fake.signals if pid == 2500], [])
+                self.assertEqual(len({pid for sig, pid in daemon.fake.signals}), 1000)
+
+    def test_a_member_whose_start_the_sample_could_not_read_gets_no_signal_even_when_it_reads_the_same_again(self):
+        for name, now_read in (("unread now too", lambda row: None), ("read now", lambda row: (row.ppid, 7, row.uid))):
+            with self.subTest(name):
+                daemon = Daemon([100], table_of(*(
+                    proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js") for i in range(1001)
+                )), stubborn=[2400])
+                table, identity = daemon.fake.table, daemon.fake.identity
+                daemon.fake.table = lambda: {
+                    pid: dataclasses.replace(row, started=None) if pid == 2400 else row for pid, row in table().items()
+                }
+                daemon.fake.identity = lambda pid: now_read(daemon.fake.base[pid]) if pid == 2400 else identity(pid)
+                daemon.io = daemon.fake.io()
+                daemon.sample()
+                self.assertEqual([sig for sig, pid in daemon.fake.signals if pid == 2400], [])
+                self.assertEqual(len({pid for sig, pid in daemon.fake.signals}), 1000)
+
+    def test_depths_are_walked_once_per_row_for_both_rules(self):
+        class Counting(dict):
+            reads = 0
+
+            def __getitem__(self, pid):
+                Counting.reads += 1
+                return super().__getitem__(pid)
+
+        chain = Counting(table_of(*(
+            proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js") for i in range(1401)
+        )))
+        Counting.reads = 0
+        found = runaways(chain, OWNERS, set())
+        self.assertEqual([(r.by, r.count) for r in found], [("tree", 1401), ("command", 1401)])
+        self.assertEqual(found[0].pids[:2], (3400, 3399))  # deepest first
+        self.assertLess(Counting.reads, 20 * len(chain))  # each member's own ancestor walk would read ~1M rows
+
+    def test_the_depths_of_a_table_with_loops_and_missing_parents_are_each_ancestor_count(self):
+        rows = {pid: proc(pid, parent, 501, SCRATCH, 0, "x") for pid, parent in
+                ((1, 9), (2, 1), (3, 4), (4, 5), (5, 3), (6, 4), (7, 7), (8, 6), (9, 0))}
+        expected = {1: 1, 2: 2, 3: 2, 4: 2, 5: 2, 6: 3, 7: 0, 8: 4, 9: 0}  # counted by hand: ancestors, each once
+        known = {}
+        depths(rows, [8, 2, 3, 7, 6, 1, 5, 4, 9], known)
+        self.assertEqual({pid: known[pid] for pid in expected}, expected)
 
     def test_a_runaway_whose_every_member_left_before_the_signal_is_no_kill(self):
         daemon = Daemon([100], table_of(*(

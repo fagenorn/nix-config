@@ -9,6 +9,7 @@ over a stubbed table; `agent_tools.hosts.memory_floor` re-exports the names and 
 from collections.abc import Collection
 from dataclasses import dataclass
 
+UNREAD_UID = -1  # the uid of a row that is no one's: kept for `ps`'s parentage, never in a workload
 RUNAWAY_PROCESSES = 1000  # a tree of more signallable agent-user processes than this is ended at once
 # A process whose parent is launchd and whose program lives here is a service launchd runs for a user.
 LAUNCHD_SERVICE_PREFIXES = ("/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/")
@@ -76,6 +77,28 @@ def depth_of(table: dict[int, Proc], pid: int) -> int:
     return depth
 
 
+def depths(table: dict[int, Proc], pids: Collection[int], known: dict[int, int]) -> dict[int, int]:
+    """Fill `known` with `depth_of` of each pid, walking each table row once however many calls share `known`."""
+    for start in pids:
+        path: list[int] = []
+        on_path = set()
+        pid = start
+        while pid in table and pid not in known and pid not in on_path:
+            on_path.add(pid)
+            path.append(pid)
+            pid = table[pid].ppid
+        ends_known = pid in known
+        loop_at = path.index(pid) if pid in on_path else len(path)  # where a loop starts, else the walk's end
+        for step, node in enumerate(path):
+            if ends_known:  # the walk ends on a pid of known depth
+                known[node] = known[pid] + len(path) - step
+            elif step >= loop_at:  # a loop member sees each other member
+                known[node] = len(path) - loop_at - 1
+            else:
+                known[node] = len(path) - 1 - step
+    return known
+
+
 def launchd_started(proc: Proc) -> bool:
     """Whether launchd started the process: its parent is pid 1 and its program is a system one."""
     if proc.ppid != 1:
@@ -126,10 +149,12 @@ def runaways(table: dict[int, Proc], owners: Owners, protected: Collection[int])
         if pid > 1 and p.uid == owners.agent_uid and pid not in protected and not launchd_started(p)
     }
     found = []
+    deep: dict[int, int] = {}  # each row's depth, walked once for both rules
     for root, pids in trees(table, left).items():
         if len(pids) <= RUNAWAY_PROCESSES:
             continue
-        deepest_first = tuple(sorted(pids, key=lambda pid: (-depth_of(table, pid), pid)))
+        depths(table, pids, deep)
+        deepest_first = tuple(sorted(pids, key=lambda pid: (-deep[pid], pid)))
         size, unread = size_of(table, pids)
         found.append(Runaway(owners.agent_user, root, table[root].command, deepest_first, size, unread))
     found.sort(key=lambda r: (-r.count, r.root_pid))
@@ -139,7 +164,8 @@ def runaways(table: dict[int, Proc], owners: Owners, protected: Collection[int])
             shared.setdefault(table[pid].command, []).append(pid)
     for command, pids in sorted(shared.items(), key=lambda item: item[1][0]):
         if len(pids) > RUNAWAY_PROCESSES:
-            deepest_first = tuple(sorted(pids, key=lambda pid: (-depth_of(table, pid), pid)))
+            depths(table, pids, deep)
+            deepest_first = tuple(sorted(pids, key=lambda pid: (-deep[pid], pid)))
             size, unread = size_of(table, pids)
             found.append(Runaway(owners.agent_user, pids[0], command, deepest_first, size, unread, "command"))
     return found

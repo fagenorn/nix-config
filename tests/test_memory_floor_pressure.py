@@ -177,6 +177,26 @@ class PressureEdgesTest(unittest.TestCase):
         due = {"samples": [sample("2026-12-01T10:00:00.900000+00:00", 120, 0), sample("2026-12-01T10:30:00.900000+00:00", 120, 0)]}
         self.assertEqual(len(replay(due, 3)[1]), 2)
 
+    def test_a_runaway_whose_every_member_left_before_the_signal_does_not_hold_pressure_relief_back(self):
+        runaway = [
+            proc(10_000 + i, 10_000 + i - 1 if i else 1, 501, "/private/tmp/claude-501/scratch", 0.001, "node fork.js")
+            for i in range(1001)
+        ]
+        fake = SampleIo({**agent_trees(3), **table_of(*runaway)})
+        real = fake.signal
+
+        def signal(pid, sig):
+            if pid >= 10_000:
+                raise ProcessLookupError(pid)  # the runaway's members have all left
+            real(pid, sig)
+
+        fake.signal = signal
+        fake.set(sample("2026-12-01T10:00:00+00:00", 116, 0))
+        record = {}
+        enforce_once(LIMITS, OWNERS, fake.io(), restore_loop({}), record, lambda line: None)
+        self.assertEqual([entry["reason"] for entry in record["recent"]], ["pressure"])
+        self.assertEqual(record.get("runaway_kills", 0), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -99,9 +99,11 @@ earlier kill's wait let another process take and a runaway counts only what is s
 no command for is never a command line; the later passes of the sample use the last table read.
 A runaway's kill line carries ` runaway_by=<tree|command> bound=1000` before ` local_processes=` and no ` class=`,
 since it spans workloads; the record's `runaway_kills` counts them beside `kills`, cumulative and never reset.
-A runaway whose every member had already left before the SIGTERM counts no kill and logs nothing. Before any
-SIGKILL a member still alive is read again, and one whose owner or start changed (a pid another process took during
-the grace) gets none; a table that cannot be read gives no SIGKILL. The table is `ps -axwwo`, so a long command line is
+A runaway whose every member had already left before the SIGTERM counts no kill and logs nothing, and leaves
+pressure relief free to end a workload in that sample. Before every signal, SIGTERM and SIGKILL, the pid is read
+again (`Io.identity`: parent, start and owner from libproc) and gets the signal only when its start was known in the
+sample and is the same and its owner is the same: a pid another process took, or one whose start was never read, gets
+none. The table is `ps -axwwo`, so a long command line is
 read whole and two lines differing past the screen width are never one command line.
 A protected process, a launchd-started one, another user's and a runner user's are never in the count or signalled,
 so the bound always leaves something to end.
@@ -184,10 +186,10 @@ from typing import NamedTuple
 from agent_tools.delivery import verify_queue, verify_slot
 from agent_tools.hosts.memory_floor_readings import (
     LIBSYSTEM, libproc_readers, memory_reader, memory_readings, memorystatus_control, parse_launchctl_list, parse_ps,
-    read_git_worktrees, read_omlx_pid,
+    read_git_worktrees, read_omlx_pid, read_table,
 )
 from agent_tools.hosts.memory_floor_trees import (
-    RUNAWAY_PROCESSES, Owners, Proc, depth_of, launchd_started, runaways, size_of, trees,
+    RUNAWAY_PROCESSES, UNREAD_UID, Owners, Proc, depth_of, launchd_started, runaways, size_of, trees,
 )
 from agent_tools.hosts.omlx_memory_watch import (
     GIB,
@@ -213,7 +215,6 @@ JETSAM_PRIORITY_DEFAULT = 180
 JETSAM_PRIORITY_MAX = 210
 CLASSES = ("agent_run", "verify_run", "agent_session", "ci_job")
 VERIFY_SLOT_MODULE = "agent_tools.delivery.verify_slot"
-UNREAD_UID = -1  # the uid of a row that is no one's: kept for `ps`'s parentage, never in a workload
 # The shells a session runs its Bash tool through: what runs below one is the session's agent work.
 SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "fish")
 # The programs a shell pipes a command's output through: beside the command, never work of their own.
@@ -729,6 +730,7 @@ class Io:
     git_worktrees: Callable[[], set[str]] = set
     compressor: Callable[[], int | None] = lambda: None
     census: Callable[[], int | None] = lambda: None
+    identity: Callable[[int], tuple[int, int, int] | None] = lambda pid: None  # `(ppid, start, uid)` of a pid now
 
 
 @dataclass
@@ -815,33 +817,31 @@ def _send(io: Io, pid: int, sig: int) -> None:
         pass
 
 
-def _same_process(sampled: Proc, now: Proc | None) -> bool:
-    """Whether a row read again is the process sampled: same owner and same start, not a pid another took."""
-    return now is not None and now.uid == sampled.uid and now.started == sampled.started
+def _same_process(sampled: Proc, seen: tuple[int, int, int] | None) -> bool:
+    """Whether a pid read now (`(ppid, start, uid)`) is the process sampled: a known start and an owner both equal."""
+    return seen is not None and sampled.started is not None and seen[1] == sampled.started and seen[2] == sampled.uid
 
 
 def end_workload(
-    workload: Workload, io: Io, grace_seconds: float, sampled: dict[int, Proc] | None = None, poll_seconds: float = 0.25
+    workload: Workload, io: Io, grace_seconds: float, sampled: dict[int, Proc], poll_seconds: float = 0.25
 ) -> str:
     """SIGTERM every member, then SIGKILL what lives on after the grace.
 
-    Given the `sampled` table, a member still alive is read again first and killed only when it is the process
-    sampled: a pid another process took during the grace gets no signal, and no table read means no SIGKILL."""
-    for pid in workload.pids:
-        _send(io, pid, signal.SIGTERM)
+    A member is signalled only when the pid read just before is the process `sampled`, by a known start and the
+    owner: a pid another process took, or one whose start the sample could not read, gets no signal."""
+
+    def send(pid: int, sig: int) -> bool:
+        """Signal the pid when the read just before is the sampled process; whether it was."""
+        if pid not in sampled or not _same_process(sampled[pid], io.identity(pid)):
+            return False
+        _send(io, pid, sig)
+        return True
+
+    sent = [pid for pid in workload.pids if send(pid, signal.SIGTERM)]
     deadline = io.clock() + grace_seconds
-    while io.clock() < deadline and any(io.alive(pid) for pid in workload.pids):
+    while io.clock() < deadline and any(io.alive(pid) for pid in sent):
         io.sleep(poll_seconds)
-    stubborn = [pid for pid in workload.pids if io.alive(pid)]
-    if stubborn and sampled is not None:
-        try:
-            now = io.table()
-        except ReadingError as error:
-            _complain(error)
-            return "term"
-        stubborn = [pid for pid in stubborn if pid in sampled and _same_process(sampled[pid], now.get(pid))]
-    for pid in stubborn:
-        _send(io, pid, signal.SIGKILL)
+    stubborn = [pid for pid in sent if io.alive(pid) and send(pid, signal.SIGKILL)]
     return "term+kill" if stubborn else "term"
 
 
@@ -935,7 +935,8 @@ def _candidates(
         git_worktrees = _timed(limits, io, record, out, "git_worktrees", io.git_worktrees)
     except ReadingError as error:
         _complain(error)
-        loop.unattributed_seen.clear()  # a sample that saw no tree breaks every run of consecutive ones
+        if counted:
+            loop.unattributed_seen.clear()  # a sample that saw no tree breaks every run of consecutive ones
         return None
     protected = protected_pids(table, omlx_pid, services)
     found, refused = selection(table, owners, protected, holders, git_worktrees, loop.remembered)
@@ -1023,6 +1024,7 @@ def enforce_once(
     if loop.streak == 0:
         loop.unmet_open = False
     attempted: set[int] = set()
+    killed: set[int] = set()  # the roots a signal reached: an attempt that found every member gone is none
 
     def end(workload: Workload, reason: str, among: Candidates, extra: dict | None = None) -> bool:
         """End one workload and read memory again; False when that reading failed."""
@@ -1055,6 +1057,7 @@ def enforce_once(
                 else:
                     record["pressure_last_kill_at"] = held[1]
             return True
+        killed.add(workload.root_pid)
         started = io.now().isoformat(timespec="seconds")
         try:
             available = _timed(limits, io, record, out, "available", io.available)
@@ -1164,7 +1167,7 @@ def enforce_once(
         if any(_holds(again.table, w, chosen, again[0]) for w in again[0]):
             break
         unreadable = not end(chosen, "floor", again)
-    if not unreadable and not attempted:
+    if not unreadable and not killed:
         unreadable = not _relieve_pressure(limits, owners, io, loop, record, out, fresh, end)
     if first is not None:
         _prioritize(limits, io, loop, record, first[1], out)
@@ -1324,40 +1327,6 @@ def read_record(path: Path) -> dict | None:
     return document if isinstance(document, dict) else None
 
 
-def read_table(
-    listing: dict[int, tuple[int, int, str]], owners: Owners,
-    footprint: Callable[[int], int | None], cwd: Callable[[int], str | None],
-    executable: Callable[[int], str | None], started: Callable[[int], tuple[int, int, int] | None],
-    listed_at: int | None = None,
-) -> dict[int, Proc]:
-    """The process table: only the owners' processes are measured. An unread footprint is None, never 0.
-
-    The parent is the kernel's, so a reparented process keeps its start. A row whose pid was reused, whose user
-    changed, that began after `listed_at` (microseconds) or that nothing could be read of stays as an `UNREAD_UID`
-    row: it keeps `ps`'s parent for protection and joins no workload."""
-    relevant = {owners.agent_uid, *(uid for uid, _ in owners.runners)}
-
-    def row(pid: int, ppid: int, uid: int, command: str) -> Proc:
-        if uid not in relevant:
-            return Proc(pid, ppid, uid, command, None, 0)
-        before = started(pid)
-        read = (cwd(pid) if uid == owners.agent_uid else None, footprint(pid), executable(pid))
-        after = started(pid)
-        gone = Proc(pid, ppid, UNREAD_UID, command, None, 0)
-        if any(seen is not None and seen[2] != uid for seen in (before, after)):
-            return gone
-        if listed_at is not None and any(seen is not None and seen[1] > listed_at for seen in (before, after)):
-            return gone  # it began after `ps` listed the pid: the listed command is another process's
-        if not (before or after or any(r is not None for r in read)):
-            return Proc(pid, ppid, UNREAD_UID, command, None, None, None, None, uid)
-        if (after and after[1]) != (before and before[1]):
-            return gone
-        live = after or before  # the kernel's parent as of the last read; a reparented process keeps its start
-        return Proc(pid, live[0] if live else ppid, uid, command, *read, live[1] if live else None)
-
-    return {pid: row(pid, ppid, uid, command) for pid, (ppid, uid, command) in listing.items()}
-
-
 def build_io(args, owners: Owners) -> Io:
     footprint, cwd, executable, started = libproc_readers(args.libproc)
     available, compressor = memory_readings(args.vm_stat, args.sysctl)
@@ -1403,7 +1372,7 @@ def build_io(args, owners: Owners) -> Io:
         lambda: datetime.now().astimezone(),
         lambda pid: kernel_priority(pid, control),
         lambda pid, priority: set_kernel_priority(pid, priority, control),
-        holders, git_worktrees, compressor, census,
+        holders, git_worktrees, compressor, census, started,
     )
 
 
