@@ -37,7 +37,10 @@ step reported is model text, which never rides this command's line.
    refusing (an `error`) when an ignored local file lies at a path the tip adds or at a directory of one, which the merge would overwrite
    (`<ref>` is `origin/<name>` when that ref exists, else `<name>`). The merge base, the changed paths and the head are
    then read again from the merged tip (and from the fetched tip when nothing was merged), so the proof selects with the integration branch's code and measures only the
-   branch's own tests. A branch that already holds the tip, a `--head` call, a change with no changed test and a stacked
+   branch's own tests. Every result of that call after a merge it made (`proved`, `passing`, `unmeasured`) carries
+   `"synced": <the merge commit>`, the new head; no merge (the branch held the tip), a stacked run and a `--head` call carry no
+   `synced`, and the proof record item 8 writes is unchanged. The delivery's merge-review record reads it as the run's own merge
+   (`land_tally.MADE`). A branch that already holds the tip, a `--head` call, a change with no changed test and a stacked
    run (its `--run-dir` holds a `stack.json`: it takes in only its blocker's head until the blocker lands,
    ADR-delivery-040) are never merged; a stack record that cannot be read is an `error`. A merge that leaves unmerged
    paths is aborted and is the `error` verdict, before any checkout, with the conflicting `files`, `named` findings that
@@ -487,6 +490,11 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     fail_proof_dir = Path(os.path.abspath(run_dir)) / "fail-proof"
     clear_leftovers(root, fail_proof_dir)
     keep_for = None
+    synced = None  # the merge commit this call made, named by every result it returns after the merge
+
+    def named_merge(result: dict) -> dict:
+        return result if synced is None else {**result, "synced": synced}
+
     if head is None:
         head = local_tip(root, branch or "")
         keep_for = branch
@@ -506,7 +514,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
             base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
             changed, is_test, test_paths = select_tests(root, base, head, declared["paths"])
             if not test_paths:
-                return unmeasured(NO_CHANGED_TEST)
+                return named_merge(unmeasured(NO_CHANGED_TEST))
             limit = run_limit(len(test_paths))
     non_test = [(status, path) for status, path in changed if not is_test[path]]
     documented = read_documents([] if documents is None else documents)
@@ -521,7 +529,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         try:
             with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code, test_paths)
         except NoTestsSelected:
-            return unmeasured(f"{NO_CHANGED_TEST} case: the run selected none of {', '.join(test_paths)}")
+            return named_merge(unmeasured(f"{NO_CHANGED_TEST} case: the run selected none of {', '.join(test_paths)}"))
         failing = sorted(name for name, row in with_change.items() if row["ran"] and not row["passed"])
         if failing:
             idle = sorted(name for name, row in with_change.items() if not row["ran"])
@@ -554,7 +562,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
               **({} if row["text"] is None else {"text": row["text"]})}
              for name, row in sorted(with_change.items()) if name not in ran_nothing]
     if len(ran_nothing) == len(with_change):
-        return {**unmeasured(f"{NO_TEST_RAN} {', '.join(ran_nothing)}"), "unmeasured": ran_nothing}
+        return named_merge({**unmeasured(f"{NO_TEST_RAN} {', '.join(ran_nothing)}"), "unmeasured": ran_nothing})
     for row in tests:
         name = row["name"]
         if with_change[name]["untouched"]:
@@ -577,7 +585,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
             suite_record.write_proof(proof_path(root, keep_for), head, result)
         except OSError as error:
             raise ProofError(f"the proof could not be kept for the checks run: {error}") from None
-    return result
+    return named_merge(result)
 
 
 def json_list(text: str) -> object:

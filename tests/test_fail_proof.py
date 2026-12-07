@@ -434,6 +434,19 @@ class ProveTest(unittest.TestCase):
             / "agent-fail-proof" / "issue.json"
         self.assertEqual(suite_record.read_proof(kept)["head"], new_head)
 
+    def test_a_proof_that_merges_the_integration_branch_names_the_merge_it_made_as_synced(self):
+        main_tip = self.move_main("tests/main.sh", "main\n")
+        result = self.prove(self.declared(), which=["--branch", "issue"])
+        new_head = git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(git(self.root, "rev-list", "--parents", "-n", "1", "HEAD"),
+                         f"{new_head} {self.head} {main_tip}")
+        self.assertEqual(result["synced"], new_head)
+
+    def test_a_proof_of_a_branch_that_holds_the_tip_carries_no_synced(self):
+        result = self.prove(self.declared(), which=["--branch", "issue"])
+        self.assertEqual(result["verdict"], "passing")
+        self.assertNotIn("synced", result)
+
     def test_a_merge_with_the_integration_branch_that_conflicts_is_an_error_naming_the_files_before_any_proof(self):
         main_tip = self.move_main("src/lib.txt", "main\n")
         result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)

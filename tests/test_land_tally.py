@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_ledger, land_tally
+from agent_tools.delivery import engine_ledger, engine_reply, land_tally
 
 from .engine_procedure_copies import PROCEDURES
 from .land_ledger_support import AT, LedgerMaker
@@ -322,6 +322,26 @@ class MergeRecordTest(LedgerMaker, unittest.TestCase):
         reviews = land_tally.merge_reviews(holder)
 
         self.assertEqual((reviews.made, reviews.blockers), (["a" * 40, "b" * 40, "c" * 40], ["e" * 40]))
+
+    def test_a_proof_merge_the_record_names_is_the_runs_own(self):
+        root = self.run_of("deliver")
+        _, run = self.child("direct", root)
+        self.visit(run, "prove", 1, "proved", {"verdict": "proved", "synced": self.M1})
+
+        self.assertEqual(land_tally.merge_reviews(f"host-a/{root.name}").made, [self.M1])
+
+    def test_a_land_sync_reply_may_name_the_merge_it_made(self):
+        schema = json.loads((PROCEDURES / "land-sync.reply.json").read_text(encoding="utf-8"))
+        reply = {"status": "done", "notes": "n", "tests": []}
+
+        self.assertIsNone(engine_reply.schema_problem(schema))
+        self.assertIsNone(engine_reply.reply_problem(schema, {**reply, "merge": "a" * 40}))
+        self.assertIsNone(engine_reply.reply_problem(schema, reply))
+
+        root, run = self.child("land-attempt")
+        self.visit(run, "lock-sync", 1, "done", {**reply, "merge": "abc"})
+
+        self.assertEqual(land_tally.merge_reviews(f"host-a/{root.name}").made, [])
 
     def test_the_made_record_is_unreadable_when_a_result_it_reads_is_missing_or_malformed(self):
         def broken(name: str, build) -> None:

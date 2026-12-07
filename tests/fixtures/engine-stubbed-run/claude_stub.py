@@ -17,7 +17,7 @@ the new HEAD (`start_head` stays the first commit's start);
 (as `stub upstream`: author and committer are both named in the effect's own environment, so an inherited
 git identity does not apply to it) after any `commit`; `"merge": {"worktree", "resolve": {path: text}}` fetches
 origin and merges `origin/main` (or the effect's `ref`) into the worktree (a conflict is resolved with the given files and
-committed, or aborted when `resolve` is absent); `"blocker": {"repo", "branch", "path", "text"}` commits that file onto
+committed, or aborted when `resolve` is absent; without `resolve` the reply's `merge` is the new HEAD when a merge commit was made, else `""`); `"blocker": {"repo", "branch", "path", "text"}` commits that file onto
 the local branch `branch` of the repository `repo` without checking it out (a blocker's later commit, made while the step runs); `"same_head": {"worktree"}` answers
 `start_head` and `commit` both as the worktree's HEAD and commits nothing;
 `"leave": {"worktree", "path", "text"}` writes that file in the worktree after every other effect
@@ -146,23 +146,29 @@ def blocker_effect(effect: dict) -> None:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def merge_effect(effect: dict) -> None:
-    """Merge `origin/main` (or the effect's `ref`) into the worktree; resolve a conflict with the given files, else abort it."""
+def merge_effect(effect: dict) -> str:
+    """Merge `origin/main` (or the effect's `ref`) into the worktree; resolve a conflict with the given files, else abort it.
+
+    Answers the new HEAD when the merge made a merge commit, else an empty string (a fast-forward, no change, an aborted merge).
+    """
     tree = effect["worktree"]
     git_in(tree, "fetch", "-q", "origin")
+    before = git_in(tree, "rev-parse", "HEAD").stdout.strip()
     merged = git_in(tree, "merge", "--no-edit", effect.get("ref", "origin/main"), check=False)
-    if merged.returncode == 0:
-        return
-    conflicted = git_in(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0
-    if not conflicted:
-        raise subprocess.CalledProcessError(merged.returncode, "git merge", merged.stdout, merged.stderr)
-    if not effect.get("resolve"):
-        git_in(tree, "merge", "--abort")
-        return
-    for path, text in effect["resolve"].items():
-        (Path(tree) / path).write_text(text, encoding="utf-8")
-        git_in(tree, "add", path)
-    git_in(tree, "commit", "--no-edit")
+    if merged.returncode != 0:
+        conflicted = git_in(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0
+        if not conflicted:
+            raise subprocess.CalledProcessError(merged.returncode, "git merge", merged.stdout, merged.stderr)
+        if not effect.get("resolve"):
+            git_in(tree, "merge", "--abort")
+            return ""
+        for path, text in effect["resolve"].items():
+            (Path(tree) / path).write_text(text, encoding="utf-8")
+            git_in(tree, "add", path)
+        git_in(tree, "commit", "--no-edit")
+    after = git_in(tree, "rev-parse", "HEAD").stdout.strip()
+    made = after != before and git_in(tree, "rev-parse", "-q", "--verify", "HEAD^2", check=False).returncode == 0
+    return after if made else ""
 
 
 def same_head_effect(effect: dict) -> str:
@@ -248,7 +254,9 @@ def run_entry(result: dict, scenario: dict, name: str | None, session: str | Non
             if "blocker" in entry:
                 blocker_effect(entry["blocker"])
             if "merge" in entry:
-                merge_effect(entry["merge"])
+                made = merge_effect(entry["merge"])
+                if not entry["merge"].get("resolve"):  # a land-sync step names its merge; a resolve step's reply has no such member
+                    reply["merge"] = made
             if "same_head" in entry:
                 reply["start_head"] = reply["commit"] = same_head_effect(entry["same_head"])
             if "leave" in entry:
