@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 from unittest import mock
 
@@ -63,6 +64,132 @@ def tearDownModule() -> None:
 
 def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], Replayed)
+
+
+ENTRIES = ("deliver", "default", "outline")
+
+
+def _graph(name: str, document: dict) -> dict[str, list[tuple[str, str]]]:
+    """A node per step, per stop and `done`; a node's edges are (label, target): a step's `on`, a stop's `reenter`
+    and `again`. `land`'s `release` is split into one node per outcome of `attempt` (and one from `waited`)."""
+    graph: dict[str, list[tuple[str, str]]] = {"done": []}
+    steps = {each["id"]: each for each in document["steps"]}
+    split = name == "land" and {"attempt", "waited", "release"} <= set(steps)
+    for step, each in steps.items():
+        if split and step == "release":
+            continue
+        graph[step] = [(label, f"release@{label if step == 'attempt' else 'done'}" if split and target == "release"
+                        else target) for label, target in each.get("on", {}).items()]
+    if split:
+        on = steps["release"]["on"]
+        failures = [(label, target) for label, target in on.items() if label not in landing.RELEASE_ENDS]
+        for outcome in {label for label, target in graph["attempt"] if target.startswith("release@")} | {"done"}:
+            end = outcome if outcome in landing.RELEASE_ENDS else "land"
+            graph[f"release@{outcome}"] = [(end, on[end]), *failures]
+    for stop, each in document["stops"].items():
+        graph[stop] = [("reenter", each["reenter"]), *(("again", step) for step in each.get("again", ()))]
+    return graph
+
+
+def _reach(graph: dict[str, list[tuple[str, str]]], start: str, drop=lambda source, label: False,
+           blocked: frozenset[str] = frozenset()) -> set[str]:
+    """The nodes reachable from `start` over the edges `drop` keeps, never entering a `blocked` node."""
+    seen, todo = {start}, [start]
+    while todo:
+        source = todo.pop()
+        for label, target in graph.get(source, ()):
+            if not drop(source, label) and target not in seen and target not in blocked:
+                seen.add(target)
+                todo.append(target)
+    return seen
+
+
+def _starts(name: str, document: dict, graph: dict[str, list[tuple[str, str]]]) -> set[str]:
+    """Every step (a pending re-entry can be any step the run reached; `release` as its split nodes) and every stop's
+    `reenter` and `again` steps."""
+    starts = {each["id"] for each in document["steps"]}
+    if name == "land":
+        starts = starts - {"release"} | {node for node in graph if node.startswith("release@")}
+    for stop in document["stops"].values():
+        starts |= {stop["reenter"], *stop.get("again", ())}
+    return starts
+
+
+def guard_breaches(documents: Mapping[str, dict]) -> list[str]:
+    """Every way a re-entry passes a guarding step, one sentence each naming the procedure and the start.
+
+    A graph per procedure (`_graph`): a node per step, per stop and the terminal `done`; a step's edges are its `on`
+    values, a stop's are its `reenter` and each `again` step (a continue, an answer continue or a carried child re-enters
+    there: `engine_core.reentry`, `engine_core.again`, and `engine_shell`'s continue with `pending_reentry`, `again`,
+    `carry` and `answer`). `landing.release` answers `unreleased` or its lock's failure before it reads the attempt's
+    end, else the attempt item's `end` when it is in `RELEASE_ENDS`, else `land`: `release` is one node per outcome of
+    `attempt`, with the edge of that outcome and every edge of its own failures. A start is every step and every stop's
+    `reenter` and `again` step. Rules: (1) an entry's Done only through its landing's done; (2) `land`'s Done only through
+    the attempt's done; (3) `land-attempt`'s Done only through `prepare` and `merge-pr` only through `expect`, for
+    every start before the guard and every unconditional start of a stop reached from `renew`; (4) both guards hold
+    `live` and `merge-pr` holds `expect.head`; (5) every re-entry names a step and every called procedure is
+    present; (6) an entry's `landing` only through `land-held` `none`; (7) `land-held` `held` runs the real sync."""
+    found: list[str] = []
+    graphs = {name: _graph(name, document) for name, document in documents.items()}
+    for name, document in documents.items():
+        for stop, each in document["stops"].items():
+            for step in (each["reenter"], *each.get("again", ())):
+                if step not in {each["id"] for each in document["steps"]}:
+                    found.append(f"{name}: the stop {stop} re-enters at {step}, which is no step")
+    for entry in ENTRIES:
+        called, todo = set(), [entry]
+        while todo:
+            name = todo.pop()
+            if name in called:
+                continue
+            called.add(name)
+            if name not in documents:
+                found.append(f"{entry}: the procedure {name} is not in the documents")
+                continue
+            todo += [each["procedure"] for each in documents[name]["steps"] if each.get("kind") == "call"]
+    for name in ENTRIES:
+        if name not in documents:
+            continue
+        graph, first = graphs[name], documents[name]["steps"][0]["id"]
+        starts = _starts(name, documents[name], graph)
+        cut = lambda source, label: (source, label) == ("landing", "done")
+        before = _reach(graph, first, cut)
+        found += [f"{name}: a re-entry at {start} reaches done without a landing" for start in starts
+                  if start in before and "done" in _reach(graph, start, cut)]
+        cut6 = lambda source, label: source == "landing" or (source, label) == ("land-held", "none")
+        before6 = _reach(graph, first, cut6)
+        stops = {each for stop, spec in documents[name]["stops"].items() if stop in before6
+                 for each in (spec["reenter"], *spec.get("again", ()))}
+        found += [f"{name}: a re-entry at {start} reaches landing without land-held none" for start in
+                  sorted((before6 | stops) & starts - {"landing"}) if "landing" in _reach(graph, start, cut6)]
+        by_id = {each["id"]: each for each in documents[name]["steps"]}
+        if by_id.get("land-held", {}).get("on", {}).get("held") != "continue-sync":
+            found.append(f"{name}: land-held held does not go to continue-sync")
+        if by_id.get("continue-sync", {}).get("on", {}).get("held") != "main-merge":
+            found.append(f"{name}: continue-sync held does not go to main-merge")
+    if "land" in documents:
+        graph, none = graphs["land"], lambda source, label: (source, label) == ("attempt", "done")
+        reached = _reach(graph, "attempt", none)
+        found += [f"land: a re-entry at {start} reaches done without the attempt's done"
+                  for start in _starts("land", documents["land"], graph)
+                  if start in reached and "done" in _reach(graph, start, none)]
+    if "land-attempt" in documents:
+        document, graph = documents["land-attempt"], graphs["land-attempt"]
+        starts, by_id = _starts("land-attempt", document, graph), {each["id"]: each for each in document["steps"]}
+        reached = _reach(graph, "renew")
+        unconditional = {step for stop in document["stops"] if stop in reached for step in
+                         (*document["stops"][stop].get("again", ()),
+                          *((document["stops"][stop]["reenter"],) if document["stops"][stop].get("pinned") else ()))}
+        for guard, goal in (("prepare", "done"), ("expect", "merge-pr")):
+            before = _reach(graph, "renew", blocked=frozenset({guard}))
+            found += [f"land-attempt: a re-entry at {start} reaches {goal} without {guard}" for start in starts
+                      if start != guard and (start in before or start in unconditional)
+                      and goal in _reach(graph, start, blocked=frozenset({guard}))]
+            if by_id[guard].get("holds") != "live":
+                found.append(f"land-attempt: {guard} does not hold live, so a re-entry after it does not run it again")
+        if "expect.head" not in by_id["merge-pr"]["in"]:
+            found.append("land-attempt: merge-pr does not hold expect.head")
+    return found
 
 
 class Route:
@@ -531,6 +658,62 @@ class MainMergeTest(Replayed):
             self.assertIn(needle, text)
         self.assertLess(len(text.encode("utf-8")), 8192)
         self.assertEqual(sorted(set(re.findall(r"\{\{([^}]+)\}\}", text))), sorted(SPECS["merge-review"]["in"]))
+
+    def test_every_reentry_point_reaches_merge_pr_and_done_only_through_the_guarding_steps(self):
+        documents = {path.stem: procedure_of(path.stem) for path in sorted(PROCEDURES.glob("*.json"))
+                     if "steps" in json.loads(path.read_text("utf-8"))}
+        self.assertEqual(guard_breaches(documents), [])
+
+        def mutated(name: str, change) -> dict[str, dict]:
+            copy_of = copy.deepcopy(documents)
+            change(copy_of[name])
+            return copy_of
+
+        def step_of(document: dict, step: str) -> dict:
+            return next(each for each in document["steps"] if each["id"] == step)
+
+        def route(name: str, step: str, outcome: str, target: str, stop: dict | None = None):
+            def change(document: dict) -> None:
+                if stop is not None:
+                    document["stops"][target] = stop
+                step_of(document, step)["on"][outcome] = target
+            return mutated(name, change)
+
+        def unguarded(document: dict) -> None:
+            step_of(document, "expect")["holds"] = "run"
+
+        def unknown(document: dict) -> None:
+            document["stops"]["w"] = {"need": "retry", "reenter": "nowhere"}
+
+        cases = {
+            "closing before landing": (route("deliver", "land-gate", "waiting", "x",
+                                             {"need": "retry", "reenter": "closing"}), "deliver", "closing"),
+            "release done": (route("land", "release", "land", "done"), "land", "release@land"),
+            "release failure done": (route("land", "release", "unreleased", "done"), "land", "release@land"),
+            "re-entry past prepare": (route("land-attempt", "renew", "error", "y",
+                                            {"need": "retry", "reenter": "settled"}), "land-attempt", "settled"),
+            "re-entry past expect": (route("land-attempt", "prepare", "error", "z",
+                                           {"need": "retry", "reenter": "push"}), "land-attempt", "push"),
+            "pinned past expect": (route("land-attempt", "pushed", "absent", "p",
+                                         {"need": "retry", "reenter": "push", "pinned": True}), "land-attempt", "push"),
+            "again past expect": (route("land-attempt", "pushed", "absent", "q",
+                                        {"need": "retry", "reenter": "renew", "again": ["push"]}), "land-attempt", "push"),
+            "guard not live": (mutated("land-attempt", unguarded), "land-attempt", "expect"),
+            "unknown re-entry": (mutated("deliver", unknown), "deliver", "nowhere"),
+            "held past land-held": (route("deliver", "land-held", "held", "landing"), "deliver",
+                                    "at land-held reaches landing"),
+            "gate past land-held": (route("deliver", "land-gate", "free", "landing"), "deliver",
+                                    "at land-gate reaches landing"),
+            "held re-entry past land-held": (route("deliver", "land-held", "held", "h",
+                                                   {"need": "retry", "reenter": "landing"}), "deliver",
+                                             "at land-held reaches landing"),
+            "held straight to the child": (route("deliver", "land-held", "held", "main-merge"), "deliver",
+                                           "land-held held does not go to continue-sync"),
+        }
+        for label, (broken, name, start) in cases.items():
+            with self.subTest(label):
+                found = guard_breaches(broken)
+                self.assertTrue([each for each in found if name in each and start in each], found)
 
 
 class Parent:
