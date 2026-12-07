@@ -380,7 +380,8 @@ parameter).
    check up to `LOOK_CARRY_RUNS` (3) more times with run one's payload plus `"carry": {"base": B, "reads": {<path>:
    <JSON>}}`, `reads` empty at first. An admit passes under step 4's pinning rule. An exit 1 `refuse` whose `need` is a
    non-empty list of paths proceeds when this is not the last run, no path was read already, every path is
-   `compare/<sha>...<sha>` (full lowercase shas, matched in full) or exactly `contents/.github/look-files.json?ref=<B>`,
+   `compare/<sha>...<sha>` (full lowercase shas, matched in full), `pulls/<n>` (a positive decimal without a leading
+   zero), `commits/<sha>` (a full lowercase sha) or exactly `contents/.github/look-files.json?ref=<B>`,
    and the reads so far plus `need` stay within `LOOK_READ_LIMIT` (48); the guard reads each as `gh api
    repos/<slug>/<path>`, in order, and the next run gets the answers. A path outside that grammar, a repeated path, a
    failed, timed-out or unreadable read (a `404` included), any other refusal and a run left asking after the last run
@@ -394,6 +395,16 @@ parameter).
    `rule=look-files` when the pull request's change to the look files is unchanged (issue 1597); that rule reads the set
    file, the three compares and, when more than one merge came in, each merge's compare with its first parent, and
    refuses when any of them lists a look file.
+6. A release honours the approval its issue's own pull request merged under. When the PR merges the declared
+   integration branch into the default branch, the payload also carries `"integration": <branch>`, and a marked issue
+   with no approval of this PR passes when one of its other pull requests, named by an approval of the issue, merged
+   into that branch under an approval (exact, or kept by a carry line from the merge commit's first parent, the rule of
+   step 5) and the release head holds that merge commit (`compare/<merge commit>...<head>` is `ahead` or `identical`).
+   A run one refusal that names `need` paths and no candidate leads to the carry runs too: the guard reads the base tip,
+   then those paths (`pulls/<n>`), before the first carry run, which reads the merge commit and the containment compare;
+   the next reads the carry's compares and the last decides. A failed read, a path outside the grammar or a run left
+   asking refuses as step 4 does. The look files rule reads the set file at a ref the grammar does not allow, so a
+   release is not admitted by it.
 Every lookup runs with the token variables scrubbed and the child timeout; a timed-out lookup is `PR body lookup timed
 out`, `PR commit lookup timed out`, `issue <n> lookup timed out` or `issue <n> comment lookup timed out`, a non-zero one
 `PR body lookup failed`, `PR commit lookup failed`, `issue <n> lookup failed` or `issue <n> comment lookup failed` with
@@ -1141,9 +1152,10 @@ LOOK_COMMIT_LIMIT = 250
 LOOK_FILES_PATH = ".github/look-files.json"
 LOOK_CARRY_RUNS = 3
 LOOK_READ_LIMIT = 48
-# The one shape of read besides the set file at the pinned base: a compare of two
-# full commit shas.
-LOOK_READ_PATH = re.compile(r"compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}")
+# The shapes of read besides the set file at the pinned base: a compare of two full
+# commit shas, a pull request by number and a commit by full sha (a release's merged pull request).
+LOOK_READ_PATH = re.compile(
+    r"compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}|pulls/[1-9][0-9]*|commits/[0-9a-f]{40}")
 # A linked issue's URL as `closingIssuesReferences` gives it: `(slug, number)`.
 LOOK_ISSUE_URL = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)")
@@ -6380,6 +6392,9 @@ def look_problem(context, number, pr_facts, head_commit, subject=None):
     if context.look_bin is None:
         return block("look check failed: no --look-bin was given")
     payload = {"pr": int(number), "head": head, "issues": issues}
+    integration = declared_integration(context)
+    if integration is not None and head_ref == integration and pr_facts.get("baseRefName") == context.base_branch:
+        payload["integration"] = integration
     child, verdict = look_child(context, payload)
     if child is None:
         return block("look check timed out")
@@ -6399,8 +6414,12 @@ def look_problem(context, number, pr_facts, head_commit, subject=None):
             problem = (
                 f"issue {issue} needs the owner's look before merge, and head {head[:7]} "
                 "has no recorded approval; ask the owner and record the answer")
-            if look_candidates(verdict):
-                return look_carry(context, payload, pr_facts, head, head_commit, problem)
+            first_need = verdict.get("need") if "integration" in payload else None
+            if not isinstance(first_need, list):
+                first_need = []
+            if look_candidates(verdict) or first_need:
+                return look_carry(
+                    context, payload, pr_facts, head, head_commit, problem, first_need)
             return refuse("merge", problem)
     return block_child_failure("look check failed", child)
 
@@ -6496,14 +6515,37 @@ def look_base(context, base_ref):
     return None
 
 
-def look_carry(context, payload, pr_facts, head, head_commit, problem):
-    """The look gate's status once the look check has named a kept approval's candidates
-    (issue 1211): None when a carry run admits, else the step 4 refusal `problem`, or the look
-    check's own failure.
+def look_fetch(context, need, reads, allowed):
+    """Whether every path of `need` is inside the read grammar and the read limit and was read
+    into `reads` (the parsed answers by path); False leaves the gate to refuse."""
+    if (
+        not isinstance(need, list)
+        or not need
+        or len(reads) + len(need) > LOOK_READ_LIMIT
+        or not all(
+            isinstance(path, str)
+            and path not in reads
+            and (path == allowed or LOOK_READ_PATH.fullmatch(path) is not None)
+            for path in need)
+    ):
+        return False
+    for path in need:
+        answer = look_read(context, f"repos/{context.repository}/{path}")
+        if answer is None:
+            return False
+        reads[path] = answer
+    return True
 
-    The guard reads the base branch's tip once, then each path a run names (the set file
-    at that sha or a compare of two full shas), at most `LOOK_READ_LIMIT` reads over at
-    most `LOOK_CARRY_RUNS` runs; any other path, a failed read or a run left asking
+
+def look_carry(context, payload, pr_facts, head, head_commit, problem, first_need=()):
+    """The look gate's status once the look check has named a kept approval's candidates
+    (issue 1211) or, for a release, the pull requests it needs to read: None when a carry run
+    admits, else the step 4 refusal `problem`, or the look check's own failure.
+
+    The guard reads the base branch's tip once, then each path the check named (the set file
+    at that sha, a compare of two full shas, a pull request or a commit), `first_need` before
+    the first carry run and each run's `need` after it, at most `LOOK_READ_LIMIT` reads over
+    at most `LOOK_CARRY_RUNS` runs; any other path, a failed read or a run left asking
     refuses with `problem`.
     """
     base_ref = pr_facts.get("baseRefName")
@@ -6514,6 +6556,8 @@ def look_carry(context, payload, pr_facts, head, head_commit, problem):
         return refuse("merge", problem)
     allowed = f"contents/{LOOK_FILES_PATH}?ref={base}"
     reads = {}
+    if first_need and not look_fetch(context, first_need, reads, allowed):
+        return refuse("merge", problem)
     for run in range(1, LOOK_CARRY_RUNS + 1):
         child, verdict = look_child(
             context, {**payload, "carry": {"base": base, "reads": reads}})
@@ -6533,23 +6577,8 @@ def look_carry(context, payload, pr_facts, head, head_commit, problem):
             and not isinstance(issue, bool)
         ):
             return block_child_failure("look check failed", child)
-        if (
-            not isinstance(need, list)
-            or not need
-            or run == LOOK_CARRY_RUNS
-            or len(reads) + len(need) > LOOK_READ_LIMIT
-            or not all(
-                isinstance(path, str)
-                and path not in reads
-                and (path == allowed or LOOK_READ_PATH.fullmatch(path) is not None)
-                for path in need)
-        ):
+        if run == LOOK_CARRY_RUNS or not look_fetch(context, need, reads, allowed):
             return refuse("merge", problem)
-        for path in need:
-            answer = look_read(context, f"repos/{context.repository}/{path}")
-            if answer is None:
-                return refuse("merge", problem)
-            reads[path] = answer
     return refuse("merge", problem)
 
 
