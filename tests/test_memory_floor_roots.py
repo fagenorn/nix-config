@@ -85,7 +85,7 @@ class RootTest(unittest.TestCase):
         self.assertRegex(
             lines[0],
             r"2026-11-24T12:33:05\+00:00 refused_root reason=launchd_service owner=_github-runner-jarbird"
-            r' root_pid=800 root="/usr/libexec/lsd" processes=2 tree_gib=20\.1 unread=0\n',
+            r' root_pid=800 root="/usr/libexec/lsd" processes=2 tree_gib=20\.1\n',
         )
         self.assertTrue(re.fullmatch(r".*\n", lines[0]))
 

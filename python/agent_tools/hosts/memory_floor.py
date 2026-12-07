@@ -42,7 +42,8 @@ runs) of the agent user or a runner user: a climb stops at it,
 so an agent-user process below it with its own cwd in a root is the root of its own tree. The tree
 below such a process (it and the owner's descendants no workload holds) is refused: never a
 candidate, never held back for, and logged once per root pid while it stays as
-`refused_root reason=launchd_service owner= root_pid= root= processes= tree_gib= unread=`, whatever its size.
+`refused_root reason=launchd_service owner= root_pid= root= processes= tree_gib=[ unread=]`, whatever its size
+(` unread=<n>` ends the line only when n, the members whose footprint was unread, is above 0).
 
 Each workload group has a class, and the floor ends trees in the class order `CLASSES`: `agent_run`
 (agent work no verify slot holds, run below a session's shell: a program a session starts itself,
@@ -898,7 +899,7 @@ def _refusals(io: Io, loop: Loop, refused: list[Refused], out: Callable[[str], N
             out(
                 f"{at} refused_root reason=launchd_service owner={r.owner} root_pid={r.root_pid}"
                 f" root={json.dumps(r.root_command[:200])} processes={len(r.pids)}"
-                f" tree_gib={r.size / GIB:.1f} unread={r.unread}\n"
+                f" tree_gib={r.size / GIB:.1f}{f' unread={r.unread}' if r.unread else ''}\n"
             )
     loop.refused_logged = {r.root_pid for r in refused}
 
