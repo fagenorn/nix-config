@@ -564,6 +564,8 @@ def _fold_floor(state: dict, found: dict | None, reading: dict, events: list) ->
                     line = _int(found.get("pressure_line_bytes"))
                     why = (f"compressor plus unowned memory {pressure / GIB:.1f} GiB"
                            + (f" over the {line // GIB} GiB pressure line" if line is not None else ""))
+                elif entry["reason"] == "runaway" and _int(entry.get("runaway_bound")) is not None:
+                    why = f"over the {entry['runaway_bound']} process runaway bound"
                 elif entry["reason"] == "run_bound":
                     why = f"over the {found['run_bound_bytes'] // GIB} GiB run bound"
                 else:

@@ -682,6 +682,19 @@ class FloorRecordTest(WatchCase):
         (event,) = [e for e in json.loads(day.read_text().splitlines()[-1])["events"] if e["kind"] == "floor_kill"]
         self.assertEqual((event["reason"], event["pressure_gib"]), ("pressure", 135.4))
 
+    def test_a_runaway_kill_names_the_process_bound(self):
+        self.put_state(state(floor_kills_seen=1))
+        self.floor(kills=2, recent=[
+            kill(2, reason="runaway", processes=1400, runaway_by="tree", runaway_bound=1000, tree_bytes=2 * GIB)])
+        self.health()
+        self.settings_on()
+        done = self.sample()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.texts(), [
+            "eleven-m5: the memory floor ended anis's workload node vitest run (1400 processes, 2.0 GiB, "
+            "over the 1000 process runaway bound). Available 0.2 GiB before, 140.3 GiB after. " + SEE])
+        self.assertIn("reason=runaway", done.stdout)
+
     def test_a_long_workload_command_is_cut_in_the_alert_as_in_the_log(self):
         self.put_state(state(floor_kills_seen=1))
         self.floor(kills=2, recent=[kill(2, root_command="x" * 5000)])
