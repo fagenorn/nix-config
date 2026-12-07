@@ -182,8 +182,8 @@ class RootTest(unittest.TestCase):
 
 
 class GitDirectoryTest(unittest.TestCase):
-    def test_a_1400_deep_ppid_1_chain_in_a_worktree_git_directory_is_ended_under_the_floor(self):
-        depth = 1400
+    def test_a_1000_deep_ppid_1_chain_in_a_worktree_git_directory_is_ended_under_the_floor(self):
+        depth = 1000  # at the runaway bound, not over it: only the floor ends it
         git_dir = "/Users/anis/Projects/nix-config/.git/worktrees/issue-2372"
         chain = [proc(10 + i, 1 if i == 0 else 9 + i, 501, git_dir, 20 / depth) for i in range(depth)]
         pids = {p.pid for p in chain}
@@ -202,7 +202,7 @@ class GitDirectoryTest(unittest.TestCase):
         self.assertEqual(len(kills), 1)
         self.assertIn(" reason=floor ", kills[0])
         self.assertIn(f" workload=agent:{git_dir} root_pid=10 ", kills[0])
-        self.assertIn(" processes=1400 ", kills[0])
+        self.assertIn(" processes=1000 ", kills[0])
 
     def test_only_a_directory_below_a_worktrees_directory_is_a_worktree(self):
         with tempfile.TemporaryDirectory() as temp:
