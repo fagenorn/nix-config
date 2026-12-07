@@ -303,6 +303,17 @@ class SelectionTest(unittest.TestCase):
             [(w.key, w.owner, set(w.pids)) for w in found], [(f"agent:{W1}", "anis", {10, 11})]
         )
 
+    def test_a_workload_is_not_inherited_across_owners_on_the_way_back_down_the_chain(self):
+        # A rooted agent parent, an unrooted runner child (not a worker, not an orphan), an unrooted agent
+        # grandchild: the runner child cannot take the parent's workload, so neither can anything below it.
+        table = table_of(
+            proc(10, 1, 501, W1, 0),
+            proc(11, 10, 534, SCRATCH, 0),
+            proc(12, 11, 501, SCRATCH, 0),
+        )
+        found = workloads(table, OWNERS, protected_pids(table, None, set()))
+        self.assertEqual([(w.key, w.owner, set(w.pids)) for w in found], [(f"agent:{W1}", "anis", {10})])
+
     def test_a_protected_service_between_a_verify_slot_holder_and_its_child_cuts_the_child_off(self):
         holder = proc(10, 1, 501, SCRATCH, 0, "python3 -m agent_tools.delivery.verify_slot run")
         table = table_of(holder, proc(11, 10, 501, SCRATCH, 0), proc(12, 11, 501, SCRATCH, 0))
