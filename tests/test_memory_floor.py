@@ -1069,6 +1069,38 @@ class RunawayTest(unittest.TestCase):
         self.assertIn(" processes=1001 ", line)
 
 
+    def test_an_agent_tree_over_1000_processes_ends_in_the_first_sample_over_the_floor_and_1000_does_not(self):
+        def chain(depth):
+            """A chain of `depth` agent-user processes in a scratch cwd; the root's parent is no table row."""
+            return table_of(*(
+                proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js")
+                for i in range(depth)
+            ))
+
+        for depth in (1001, 1400):
+            with self.subTest(depth=depth):
+                daemon = Daemon([100], chain(depth))  # memory is 84 GiB over the floor
+                daemon.sample()
+                self.assertEqual(sorted(pid for _, pid in daemon.fake.signals), list(range(2000, 2000 + depth)))
+                (line,) = [line for line in daemon.lines if "memory_kill" in line]
+                for field in (
+                    "reason=runaway", "runaway_by=tree", "bound=1000", f"processes={depth}", "root_pid=2000",
+                ):
+                    self.assertIn(f" {field} ", line)
+                self.assertLess(line.index(" runaway_by="), line.index(" local_processes="))
+                self.assertNotIn(" class=", line)
+                self.assertEqual(daemon.record["runaway_kills"], 1)
+                self.assertEqual(daemon.record["kills"], 1)
+                self.assertEqual(daemon.record["recent"][0]["runaway_by"], "tree")
+                self.assertEqual(daemon.record["recent"][0]["runaway_bound"], 1000)
+        with self.subTest(depth=1000):
+            daemon = Daemon([100], chain(1000))
+            daemon.sample()
+            self.assertEqual(daemon.fake.signals, [])
+            self.assertEqual([line for line in daemon.lines if "memory_kill" in line], [])
+            self.assertEqual(daemon.record.get("runaway_kills", 0), 0)
+
+
 class CadenceTest(unittest.TestCase):
     def test_the_interval_is_fast_while_memory_falls_or_sits_near_the_floor(self):
         rows = [

@@ -59,7 +59,7 @@ missing directory is no holder, and any other failure is an unreadable reading, 
 that is not a JSON object with an integer `pid` while its slot is locked; such a record in a slot
 nobody holds is a leftover and names no holder (the slot is probed with a momentary shared lock).
 
-Every kill line ends `class=<class> local_processes=<n>`: the ended workload's class and the number of
+Every kill line but a runaway's ends `class=<class> local_processes=<n>`: the ended workload's class and the number of
 agent-user processes with a cwd a workload takes (a declared root, a git root, or an active common git
 directory) that the kill leaves running, counted on the table the kill was decided on (a kill after another in the same sample reads the table again first, so a tree
 ended before it is not counted once gone). The count excludes the ended tree, protected pids, other users
@@ -89,6 +89,8 @@ such ancestor by parent links, in a workload or not, and returns each tree of mo
 them, with its root, command, pids (deepest first) and count. The first table of every sample is searched, before the
 run-bound pass and whatever available memory reads, and each runaway is ended through the same grace as any workload
 (reason `runaway`, a synthetic workload `runaway:tree:<root>`); later passes of that sample read the table again.
+A runaway's kill line carries ` runaway_by=tree bound=1000` before ` local_processes=` and no ` class=`, since it spans
+workloads; the record's `runaway_kills` counts them beside `kills`, cumulative and never reset.
 A protected process, a launchd-started one, another user's and a runner user's are never in the count or signalled,
 so the bound always leaves something to end.
 
@@ -1128,7 +1130,8 @@ def enforce_once(
             "reason": reason, "owner": workload.owner, "workload": workload.key, "root_pid": workload.root_pid,
             "root_command": workload.root_command, "processes": len(workload.pids),
             "tree_bytes": workload.size, "available_before_bytes": before,
-            "available_after_bytes": available, "signals": signals, "class": workload.cls,
+            "available_after_bytes": available, "signals": signals,
+            **({} if reason == "runaway" else {"class": workload.cls}),  # a runaway spans workloads
             "local_processes": local_processes(
                 among.table, owners, among.protected, workload.pids, among.holders, among.git_worktrees
             ),
@@ -1136,6 +1139,8 @@ def enforce_once(
             **(extra or {}),
         }
         record["kills"] = entry["seq"]
+        if reason == "runaway":
+            record["runaway_kills"] = record.get("runaway_kills", 0) + 1
         record["recent"] = [*record.get("recent", []), entry][-RECENT:]
         out(kill_line(entry))
         return readable
@@ -1152,7 +1157,8 @@ def enforce_once(
                 runaway.pids, runaway.size, CLASSES[0], runaway.unread,
             )
             current = fresh = None
-            if not end(workload, "runaway", first):
+            extra = {"runaway_by": "tree", "runaway_bound": RUNAWAY_PROCESSES}
+            if not end(workload, "runaway", first, extra):
                 unreadable = True
                 break
     while first is not None and not unreadable:
@@ -1329,6 +1335,7 @@ def _stamp(
     at = io.now().isoformat(timespec="seconds")
     record.setdefault("since", at)
     record.setdefault("kills", 0)
+    record.setdefault("runaway_kills", 0)
     record.setdefault("recent", [])
     record.setdefault("floor_unmets", 0)
     record.setdefault("floor_unmet_recent", [])
