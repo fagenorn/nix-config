@@ -1136,8 +1136,8 @@ class ScreenshotsTest(unittest.TestCase):
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_seventy_three_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 73)
+    def test_the_set_is_seventy_four_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 74)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1161,13 +1161,13 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STATES[shots.STATES.index("adoption-moved") + 1],
                          "adoption-failed")
         self.assertEqual(shots.ADOPTION_STATES, ("adoption-merge", "adoption-moved", "adoption-failed"))
-        self.assertEqual(shots.STATES[-39:-9], ("goal-open", "goal-near", "goal-over", "goal-picture", "inbox-card",
+        self.assertEqual(shots.STATES[-40:-9], ("goal-open", "goal-near", "goal-over", "goal-picture", "inbox-card",
                                               "question-words", "question-refused", "action-question",
                                               "look-card", "look-moved", "look-failed", "look-words-refused",
                                               "accounts-panel", "ask-box", "questions-closed",
                                               "questions-open", "ask-goal", "question-read",
                                               "deeper-offer", "deeper-answer",
-                                              "activation-tooling", "activation-host", "activation-cards", "register-apply",
+                                              "activation-tooling", "activation-host", "activation-cards-open", "activation-cards", "register-apply",
                                               "register-draft", "register-reconcile-apply", "register-reconcile-draft",
                                               "adoption-merge", "adoption-moved", "adoption-failed"))
         self.assertEqual(shots.STATES.index("tell-box-open"), shots.STATES.index("held-sprint") + 1)
@@ -1203,14 +1203,17 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertTrue(steer["brief"])
         self.assertFalse(steer["verify-approve"])
 
-    def test_the_activation_cards_seed_holds_one_open_and_one_activated_card(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            fixture = shots.build_fixture(Path(tmp).resolve(), "activation-cards", time.time())
-            log = shots.EventLog(fixture.store)
-            try:
-                events = log.events()
-            finally:
-                log.close()
+    def test_the_activation_cards_seeds_are_the_before_and_the_after_of_one_stale_card(self) -> None:
+        def seeded(state):
+            with tempfile.TemporaryDirectory() as tmp:
+                fixture = shots.build_fixture(Path(tmp).resolve(), state, time.time())
+                log = shots.EventLog(fixture.store)
+                try:
+                    return log.events()
+                finally:
+                    log.close()
+
+        events = seeded("activation-cards")
         asked = [(e, i, q) for e in events if e.kind == "questions.asked"
                  for i, q in enumerate(e.payload["questions"]) if "activate" in q]
         self.assertEqual(len(asked), 2)
@@ -1226,6 +1229,10 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(sorted(closed[0]["activated"]), ["merge", "revision"])
         second = asked[1][2]["question"]
         self.assertNotIn(second, [w["question"] for w in withdrawn])
+        before = seeded("activation-cards-open")
+        self.assertEqual([q["activate"]["merge"] for e in before if e.kind == "questions.asked"
+                          for q in e.payload["questions"] if "activate" in q], merges)
+        self.assertEqual([e for e in before if e.kind == "question.withdrawn"], [])
 
     def test_the_guest_seed_holds_a_colleagues_own_account(self) -> None:
         for state in ("guest-page", "guest-steer", "owner-actors", "owner-accounts"):
