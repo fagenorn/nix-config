@@ -80,10 +80,10 @@ and no new visit starts. The session recorded for the visit is launched again un
 `prompt.md`. The launch's prompt is stored as `sessions/<step>.<visit>.continue-<attempt>.prompt.md` when absent, and
 each record as `.continue-<attempt>.json`. A miss on a continued launch is `no-reply` at once; a denial is asked again
 once unless the visit's persisted `.denied.prompt.md` shows it already was; every later launch of the visit resumes. A
-visit with a stored result (with or without its outcome) or a recorded stop after its entry (`quota-wait`,
-`tool-denied`, `stopped-by-request`) or a launch that ended with its record stored (a `Fault` such as no structured
-reply; each record names its `attempt`) is not resumed but rewound to a new visit as before, its `run_continued`
-clearing the stop and closing an open usage-limit wait. A resumed visit appends no `run_continued`, so the continuing
+visit with a stored result (graded or not), a recorded stop after its entry (`quota-wait`, `tool-denied`,
+`stopped-by-request`) or an all-out last launch is not resumed but rewound to a new visit, its `run_continued` clearing
+the stop and closing an open usage-limit wait; a stored refusal records its `tool-denied` stop and launches nothing; any
+other launch, or one that saved a re-ask, resumes. A resumed visit appends no `run_continued`, so the continuing
 call closes every wait the killed engine left open with a `wait_ended` of its kind (a usage-limit or `host-slot` wait)
 before the visit launches. The same holds with earlier results stale when each stale step is a `read` command that
 answers as it did (`engine_resume.unchanged`), and for a `call` visit a killed engine left interrupted (`engine_resume`, `_owed_at_entry`).
