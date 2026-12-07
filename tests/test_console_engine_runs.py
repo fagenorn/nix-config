@@ -92,7 +92,7 @@ class ReadingTest(unittest.TestCase):
         cases = {
             "moving.jsonl": (LIVE, "moving", "planning, moving"),
             "waiting.jsonl": (LIVE, "waiting", "building, waiting for a free session slot on this host"),
-            "stopped.jsonl": (LIVE, "stopped", "stopped at claim lost, needs your decision"),
+            "stopped.jsonl": (LIVE, "stopped", "stopped at claim lost, with its manager"),
             "not-running.jsonl": (DEAD, "stopped", "stopped at an end it left no record of, needs a retry"),
             "done.jsonl": (LIVE, "done", "done"),
         }
@@ -121,7 +121,7 @@ class ReadingTest(unittest.TestCase):
 
     def test_a_stop_without_the_member_still_reads_needs_your_decision(self):
         entry = self._stopped_at_dirty()
-        self.assertEqual(entry["text"], "stopped at dirty, needs your decision")
+        self.assertEqual(entry["text"], "stopped at dirty, with its manager")
         self.assertEqual(entry["reading"], "stopped")
 
     def test_a_not_answerable_stop_keeps_the_unread_suffix(self):
@@ -280,7 +280,7 @@ class EngineRunsTest(unittest.TestCase):
         state = bare_state(stage="building", stop={"name": "slice-conflict", "need": "owner-decision"},
                            last_event=LAST_AT)
         self.assertEqual(engine_runs.line_text(state),
-                         "stopped at work that overlaps other work or main, needs your decision")
+                         "stopped at work that overlaps other work or main, with its manager")
 
 
 class RunTrackerTest(unittest.TestCase):
@@ -654,9 +654,9 @@ class EnginePageTest(unittest.TestCase):
         return item
 
     def test_the_stage_of_an_open_run_is_one_member_beside_its_number(self):
-        item = self.drawn({"issue": 42, "text": "stopped at claim lost, needs your decision", "wait_until": None})
+        item = self.drawn({"issue": 42, "text": "stopped at claim lost, with its manager", "wait_until": None})
         self.assertEqual([(c["cls"], page.full(c)) for c in item["children"]],
-                         [("issue", "#42"), ("stage", "stopped at claim lost, needs your decision")])
+                         [("issue", "#42"), ("stage", "stopped at claim lost, with its manager")])
 
     def test_an_engine_runs_spend_figure_links_to_its_spend_item(self):
         run = {"issue": 42, "run_id": RUN_ID, "text": "building, moving", "wait_until": None,

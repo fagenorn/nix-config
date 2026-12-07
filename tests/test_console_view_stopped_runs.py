@@ -21,7 +21,7 @@ class StoppedRunViewTest(unittest.TestCase):
         statement = derived["statement"]
         self.assertEqual((statement["inbox_items"], statement["headline"]), (0, "You're done for now"))
         (run_line,) = derived["entries"][0]["engine_runs"]
-        self.assertEqual(run_line["text"], "stopped at claim lost, needs your decision")
+        self.assertEqual(run_line["text"], "stopped at claim lost, with its manager")
 
     def test_a_stopped_run_shows_on_its_projects_line_unless_its_issue_is_closed(self):
         state = bare_state(project="acme/app", issue=41, stage="landing", last_event=LAST_AT,
@@ -45,7 +45,7 @@ class StoppedRunViewTest(unittest.TestCase):
                 entry = view.derive_view(states=PROJECTS, now_ms=LAST_MS, engine_runs=[state],
                                          closed_issues=closed)["entries"][0]
                 self.assertEqual([run["text"] for run in entry["engine_runs"]],
-                                 ["stopped at claim lost, needs your decision"] if shown else [])
+                                 ["stopped at claim lost, with its manager"] if shown else [])
 
 
 if __name__ == "__main__":
