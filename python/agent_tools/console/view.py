@@ -828,9 +828,9 @@ else `legend` is the same as `time`'s and `today` (UTC midnight to now) and `wee
 Each running or finished sprint's tasks are placed over the span (`sprint_time.place_task`), each engine run once, for the first sprint (by id) that
 shows it; the runs of a registered project no sprint shows are one row with `sprint_id` and `project_id` null and the title `OUTSIDE_TITLE`.
 `rows` hold the rows with a placed minute, most waiting first (the wait set `HOST_WAITS`: checking, in line to merge, waiting on you, waiting on the lead and idle or stuck),
-and `buckets` and `unknown` are the sums of the rows. `unknown` is `sprint_time`'s: the minutes inside a task's own span that no signal
-places. `text` is "Most waiting today: checking, 6 h across 2 sprints" (the largest wait bucket by its table label (`LANE_WORDS`), its amount, and the sprints with minutes in
-it; the 7-day sentence reads "in the last 7 days", an outside row is no sprint), or "Nothing waited today." / "Nothing waited in the last 7 days." when no wait reached half a minute.
+and `buckets` and `unknown` are the sums of the rows. A row's `unknown` is `sprint_time.lane_unknown`: the minutes inside its tasks' own spans that its lane (activity
+included) places nowhere, each once. `text` is "Most waiting today: checking, 6 h across 2 sprints" (the largest wait bucket by its table label (`LANE_WORDS`), its amount, and the sprints with minutes in
+it: "in p00's Quiet one" naming the sprint when exactly one has; the 7-day sentence reads "in the last 7 days", an outside row is no sprint), or "Nothing waited today." / "Nothing waited in the last 7 days." when no wait reached half a minute.
 `ended_at` is `sprints.ended_at` for every route to done (a stop, a closing, or a latest report of
 phase `done`), so the `done` state and `ended_at` never disagree; `stoppable` is true exactly when
 the sprint has no stop request, is not stopped and has not ended; `stop_text` is `STOP_FAILED_TEXT`
@@ -2310,8 +2310,9 @@ def _host_span(rows: list[dict], label: str) -> dict:
     if buckets[biggest] < 0.5:
         text = f"Nothing waited {label}."
     else:
-        sprints = sum(1 for r in shown if r["sprint_id"] is not None and r["buckets"][biggest] > 0)
-        across = " outside a sprint" if sprints == 0 else f" across {sprints} sprint{'' if sprints == 1 else 's'}"
+        named = [r for r in shown if r["sprint_id"] is not None and r["buckets"][biggest] > 0]
+        across = (" outside a sprint" if not named else f" in {named[0]['project_id']}'s {named[0]['title']}" if len(named) == 1
+                  else f" across {len(named)} sprints")
         text = f"Most waiting {label}: {LANE_WORDS[biggest]}, {_hours(buckets[biggest])}{across}"
     return {"buckets": buckets, "unknown": sum(r["unknown"] for r in shown), "rows": shown, "text": text}
 
@@ -2331,10 +2332,11 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
     """The host's minutes over today (UTC midnight to now) and the last 7 days (UTC midnight six days ago to now): None with no clock
     or no kept ledger. Each engine run is placed once, for the sprint that shows it and was alive at its first event, else a running
     one, else the first by id; a run no sprint shows is the outside-a-sprint row.
-    A sprint row's buckets are `sprint_time.lane_minutes` of its runs' tasks plus the working and delivery-moving intervals of its
-    manager sessions (`activity`, #2399), resolved per minute, the same stretches the desk lane draws: a row never counts more than the
-    span, a working manager leaves no idle, and runs idle together are idle once. The outside-a-sprint row keeps its tasks' sum
-    (`sprint_minutes`), having no sessions. ADR-console-110's 'a sprint sums its tasks' is stale on the sprint rows."""
+    A row's buckets are `sprint_time.lane_minutes` of its runs' tasks plus, for a sprint, its activity (`activity`, #2399: the
+    working and delivery-moving intervals `_sprint_active` gives), resolved per minute, the same stretches the desk lane draws, and its
+    `unknown` is `sprint_time.lane_unknown` of the same lane: a row never counts more than the span, a working manager leaves no idle
+    and no unknown, and runs idle or unknown together count once. A sprint with activity and no run has its row too; the
+    outside-a-sprint row has no activity. ADR-console-110's 'a sprint sums its tasks' is stale on every row."""
     if now_ms is None or not events:
         return None
     records, sprints = list(records), list(sprints)
@@ -2358,7 +2360,7 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
     for name, window in windows.items():
         rows = []
         for sprint, mine in owners:
-            if not mine:
+            if not mine and sprint is None:
                 continue
             if sprint is None:
                 tasks = [_run_task(run, [r for r in records if r.item.get("project_id") == run.project and not is_waiting(r.item)],
@@ -2367,9 +2369,8 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
                 named = [r for r in records if r.item.get("project_id") == sprint.project_id and not is_waiting(r.item)]
                 lines = {id(r) for r in sprint_checks(sprint, named)}
                 tasks = [_run_task(run, named, sprint.holds, events, window, roots, lines, closed) for run in mine]
-            placed, _, unknown = sprint_time.sprint_minutes(tasks)
-            if sprint is not None:
-                placed = sprint_time.lane_minutes(sprint_time.sprint_lane(tasks, _sprint_active(sprint, activity, end), window))
+            lane = sprint_time.sprint_lane(tasks, [] if sprint is None else _sprint_active(sprint, activity, end), window)
+            placed, unknown = sprint_time.lane_minutes(lane), sprint_time.lane_unknown(tasks, lane)
             rows.append({"sprint_id": None if sprint is None else sprint.sprint_id,
                          "project_id": None if sprint is None else sprint.project_id,
                          "title": OUTSIDE_TITLE if sprint is None else sprint_title(sprint),

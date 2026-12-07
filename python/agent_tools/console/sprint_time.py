@@ -44,7 +44,8 @@ The activity layer (`L_ACTIVE`, #2399) belongs to the sprint, not to a task: `sp
 recorded session and delivery rows (`console/activity.py`), never from sampling. It ranks just above idle and is drawn as working time
 (`WORKING_BUILD`), so a stopped run with no card reads working while its manager session works or a delivery moves, and it also
 fills minutes no task places; it never beats owner, lead, a step stage, a stated hold, the usage-limit pause, the merge line or
-checks. `lane_minutes` gives a lane's minutes per bucket, each minute once: a sprint's idle hours count the lane, not its tasks'
+checks. `lane_unknown` gives the minutes inside the tasks' spans (`TaskTime.span`) that the lane places nowhere, each once, so the spend page's
+not-known figure never overlaps its placed minutes. `lane_minutes` gives a lane's minutes per bucket, each minute once: a sprint's idle hours count the lane, not its tasks'
 sum, so two runs idle together are idle once (this replaces ADR-console-110's "a sprint sums its tasks" for the sentences).
 """
 from datetime import datetime
@@ -110,6 +111,7 @@ class TaskTime(NamedTuple):
     unplaced: float
     segments: list[Segment]
     unknown: float = 0.0  # the unplaced minutes inside the task's own span, never the ones before its first event or after its end
+    span: tuple[datetime, datetime] | None = None  # the task's own span clipped to the window, None when it has none
 
 
 def _time(value: str) -> datetime:
@@ -283,7 +285,8 @@ def place_task(events: Sequence[Mapping], inbox: Iterable[Mapping], holds: Itera
     segments = _resolve(_clip(layers, span_start, span_end)) if span_start < span_end else []
     minutes = _minutes(segments)
     span = (span_end - span_start).total_seconds() / 60 if span_start < span_end else 0.0
-    return TaskTime(_stretches(segments), minutes, total - sum(minutes.values()), segments, span - sum(minutes.values()))
+    return TaskTime(_stretches(segments), minutes, total - sum(minutes.values()), segments, span - sum(minutes.values()),
+                    (span_start, span_end) if span_start < span_end else None)
 
 
 def sprint_minutes(tasks: Sequence[TaskTime]) -> tuple[dict[str, float], float, float]:
@@ -304,6 +307,19 @@ def sprint_lane(tasks: Sequence[TaskTime], active: Iterable[tuple[datetime, date
         if start < end:
             segments.append(Segment(L_ACTIVE, WORKING_BUILD, start, end))
     return _stretches(_resolve(segments))
+
+
+def lane_unknown(tasks: Sequence[TaskTime], stretches: Iterable[Stretch]) -> float:
+    """The minutes inside any of the tasks' own spans (`TaskTime.span`) that the sprint's lane places nowhere: each minute once, so
+    parallel tasks unknown together are unknown once and a minute the lane places (its activity included) is not unknown."""
+    merged: list[tuple[datetime, datetime]] = []
+    for start, end in sorted(task.span for task in tasks if task.span is not None):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    gaps = _subtract(merged, [(stretch.start, stretch.end) for stretch in stretches])
+    return sum((end - start).total_seconds() for start, end in gaps) / 60
 
 
 def lane_minutes(stretches: Iterable[Stretch]) -> dict[str, float]:

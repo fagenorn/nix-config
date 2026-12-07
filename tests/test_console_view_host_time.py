@@ -9,7 +9,7 @@ from agent_tools.console.view import InboxRecord, _host_span, derive_view
 from agent_tools.delivery.engine_ledger import RunState
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_view import item, iso, state
+from .test_console_view import PARTS, item, iso, state
 from .test_console_view_turns import running
 
 TIER = "fast"
@@ -44,6 +44,10 @@ def run_of(issue: int, project: str = "p00") -> RunState:
 
 def owner_card(issue: int, since: float, answered: float) -> InboxRecord:
     return InboxRecord({**item("p00", f"k{issue}", answered=True), "issue": issue}, at(since), iso(NOW), at(answered))
+
+
+def titled(sprint, title: str):
+    return dataclasses.replace(sprint, brief=dataclasses.replace(sprint.brief, parts={**PARTS, "title": title}))
 
 
 def owning(sprint, *issues: int):
@@ -114,8 +118,8 @@ class ViewHostTimeTest(unittest.TestCase):
                  for issue in (10, 11, 12, 13)]
         events = {stop.run: (entered(6, "building"), ev("stop_reached", 5, step="step", stop="claim-lost", need="retry"))
                   for stop in stops}
-        busy = dataclasses.replace(owning(running(IDS["a"], 2, 10), 10, 11, 12), manager_session="m1")
-        sprints = {IDS["a"]: busy, IDS["b"]: running(IDS["b"], 1, 13)}
+        busy = dataclasses.replace(titled(owning(running(IDS["a"], 2, 10), 10, 11, 12), "Busy one"), manager_session="m1")
+        sprints = {IDS["a"]: busy, IDS["b"]: titled(running(IDS["b"], 1, 13), "Quiet one")}
         hour = 3600_000
 
         def today(**inputs):
@@ -130,7 +134,34 @@ class ViewHostTimeTest(unittest.TestCase):
         self.assertEqual([r["sprint_id"] for r in span["rows"]], [IDS["b"], IDS["a"]], "the idle sprint ranks first")
         for row in span["rows"]:
             self.assertLessEqual(sum(row["buckets"].values()), 14 * 60, "a row never counts more than the span")
-        self.assertEqual(span["text"], "Most waiting today: idle or stuck, 5 h across 1 sprint")
+        self.assertEqual(span["text"], "Most waiting today: idle or stuck, 5 h in p00's Quiet one",
+                         "a single sprint is named, the idle one and not the working one")
+
+    def test_a_working_sprint_with_no_engine_run_has_its_row_and_parallel_runs_count_each_minute_once(self):
+        runs = [run_of(10), run_of(11)]
+        events = {run.run: (ev("process_started", 6),) for run in runs}  # no layer places any of the six hours
+        sprints = {IDS["a"]: dataclasses.replace(owning(running(IDS["a"], 2, 10), 10, 11), manager_session="m1"),
+                   IDS["b"]: dataclasses.replace(running(IDS["b"], 1, 14), manager_session="m3")}
+        hour = 3600_000
+        got = view_of(sprints=sprints, runs=runs, events=events, records={},
+                      activity=Fold(working={"m1": ((NOW - 2 * hour, None),), "m3": ((NOW - 3 * hour, NOW - hour),)}))["host_time"]
+        for name in ("today", "week"):
+            rows = {r["sprint_id"]: r for r in got[name]["rows"]}
+            self.assertEqual(rows[IDS["a"]]["unknown"], 240.0, "two runs unknown together are unknown once, and not where working")
+            self.assertEqual(rows[IDS["a"]]["buckets"]["working-build"], 120.0)
+            self.assertLessEqual(rows[IDS["a"]]["unknown"] + sum(rows[IDS["a"]]["buckets"].values()), 6 * 60)
+            self.assertEqual(rows[IDS["b"]]["buckets"]["working-build"], 120.0, "a sprint with no run has its row")
+            self.assertEqual(rows[IDS["b"]]["unknown"], 0.0)
+        quiet = view_of(sprints=sprints, runs=runs, events=events, records={})["host_time"]["today"]
+        self.assertEqual([(r["sprint_id"], r["unknown"]) for r in quiet["rows"]], [(IDS["a"], 360.0)])
+
+    def test_parallel_runs_outside_a_sprint_count_each_minute_once(self):
+        loose = [run_of(30), run_of(34)]
+        events = {run.run: (entered(4, "building"), *checks(3, 1)) for run in loose}
+        today = view_of(sprints={}, runs=loose, events=events, records={})["host_time"]["today"]
+        (outside,) = today["rows"]
+        self.assertEqual(outside["buckets"], minutes(working_build=120, working_checks=120), "two runs' checks overlap: one 2 h")
+        self.assertEqual(today["text"], "Most waiting today: checking, 2 h outside a sprint")
 
     def test_the_headline_names_every_wait_bucket_by_the_words_of_its_table_row(self):
         legend = {e["bucket"]: e["words"] for e in view_of()["host_time"]["legend"]}
@@ -138,7 +169,7 @@ class ViewHostTimeTest(unittest.TestCase):
             with self.subTest(bucket):
                 row = {"sprint_id": IDS["a"], "project_id": "p00", "title": "t", "buckets": minutes(**{bucket.replace("-", "_"): 90}),
                        "unknown": 0.0}
-                self.assertEqual(_host_span([row], "today")["text"], f"Most waiting today: {legend[bucket]}, 1 h 30 across 1 sprint")
+                self.assertEqual(_host_span([row], "today")["text"], f"Most waiting today: {legend[bucket]}, 1 h 30 in p00's t")
 
     def test_a_run_no_sprint_claims_is_its_own_row_and_a_run_two_sprints_claim_counts_once(self):
         loose = run_of(30)
@@ -187,7 +218,7 @@ class ViewHostTimeTest(unittest.TestCase):
     def test_a_wait_crossing_utc_midnight_or_the_week_start_counts_only_the_part_inside_each_span(self):
         # NOW is 14:00 UTC on 12 Nov: today starts 14 h back and the week 158 h back (midnight of 6 Nov), not 24 h and 168 h.
         day, week = run_of(32), run_of(33)
-        events = {day.run: (entered(17, "building"), *checks(16, 12)), week.run: (entered(161, "building"), *checks(160, 156))}
+        events = {day.run: (entered(17, "building"), *checks(16, 12)), week.run: (entered(161, "building"), *checks(160, 156), ev("run_done", 155))}  # it ends before the first runs, which share no minute
         host = view_of(sprints={}, runs=[day, week], events=events, records={})["host_time"]
         self.assertEqual((host["today"]["buckets"]["working-checks"], host["week"]["buckets"]["working-checks"]),
                          (120.0, 120.0 + 240.0), "the first wait is half inside today, the second is outside it; the second is half inside the week")
@@ -199,7 +230,7 @@ class ViewHostTimeTest(unittest.TestCase):
         host = view_of(sprints=sprints, runs=[RUNS[0]], events=events, records={}, engine_earlier=[first])["host_time"]
         self.assertEqual([(r["sprint_id"], r["buckets"]["working-checks"]) for r in host["today"]["rows"]], [(IDS["a"], 240.0)])
         self.assertEqual([(r["sprint_id"], r["buckets"]["working-checks"]) for r in host["week"]["rows"]], [(IDS["a"], 480.0)])
-        self.assertEqual(host["week"]["text"], "Most waiting in the last 7 days: checking, 8 h across 1 sprint")
+        self.assertEqual(host["week"]["text"], "Most waiting in the last 7 days: checking, 8 h in p00's Ship the importer")
 
     def test_there_is_no_host_time_without_a_clock_or_ledgers_and_a_guests_view_has_none(self):
         self.assertIsNone(view_of(events={})["host_time"])
