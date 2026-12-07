@@ -18,11 +18,13 @@ import tempfile
 import threading
 import time
 import unittest
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from tests.engine_cut_sweep import (BROKEN_CUT, OUTLINE_ANSWERED, OUTLINE_SAMPLE, RECIPE, RECORD_OUTLINE, SAMPLE,
-                                    STATE_KEYS, CutPoint, CutSweep, Outcome, OutlineCutSweep, again, contained, cut_at, judge, outcome, read_record,
+                                    STATE_KEYS, CutPoint, CutSweep, Outcome, OutlineCutSweep, again, contained, continue_to_end, cut_at, judge, outcome, read_record,
                                     reading, record_problems, select, write_record)
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
@@ -149,6 +151,26 @@ class OutlineCutSweepTest(OutlineCutSweep):
             self.assertEqual(failures, [],
                              f"if the uninterrupted run changed on purpose, rewrite the record with {RECIPE}")
 
+    def test_a_build_session_that_answered_before_the_cut_is_launched_once_whether_fresh_or_resumed(self):
+        for point in OUTLINE_ANSWERED:
+            with self.subTest(cut=point.name()):
+                run, _ = self.world()
+                try:
+                    cut_at(run, point, self.PLAN)
+                    answered = {event["session"] for directory in run.run_dirs() for event in run.events(directory)
+                                if event["event"] == "session_answered" and event["step"] == "build"}
+                    continue_to_end(run, plan=self.PLAN)
+
+                    launched = Counter(launch["argv"][launch["argv"].index(
+                        "--resume" if "--resume" in launch["argv"] else "--session-id") + 1]
+                                       for launch in run.launches() if launch["key"] == "build")
+
+                    self.assertTrue(answered)
+                    self.assertEqual({session: launched[session] for session in answered},
+                                     dict.fromkeys(answered, 1))
+                finally:
+                    self.doCleanups()
+
     def test_the_sampled_outline_cut_leaves_no_session_spawned_that_the_ledger_never_recorded(self):
         run, _ = self.world()
         cut_at(run, OUTLINE_SAMPLE[0], self.PLAN)
@@ -210,6 +232,33 @@ class AwaitRecordedSessionsTest(unittest.TestCase):
         self.assertGreaterEqual(elapsed, 0.3)
         self.assertLess(elapsed, self.engine.WAIT_RECORDED)
         self.assertEqual(self.engine.starting_sessions(self.runs, (self.own / "events.jsonl", "build", 1)), [])
+
+    def test_a_result_file_cut_waits_for_a_sibling_session_starting_without_its_process_before_it_kills(self):
+        for name, sequence in (("own", 1), ("sibling", 2)):
+            (self.runs / name / "results").mkdir()
+            (self.runs / name / "run.json").write_text(
+                json.dumps({"procedure": "outline-slice", "sequence": sequence}), encoding="utf-8")
+        self.append(self.sibling, event="session_starting", step="build", visit=1)
+        self.engine.TARGET = {"run": "outline-slice#1", "event": "result-file", "step": "build", "visit": 1,
+                              "occurrence": 1}
+        seen: list[bool] = []
+
+        def record():
+            time.sleep(0.3)
+            self.append(self.sibling, event="process_started", step="build", visit=1, pid=1, started="x")
+
+        def killed(point):  # what the harness does at the target: kill the group
+            seen.append(any("process_started" in line for line in
+                            (self.sibling / "events.jsonl").read_text(encoding="utf-8").splitlines()))
+
+        write = self.engine.wrap_result(lambda path, result: None)
+        thread = threading.Thread(target=record)
+        thread.start()
+        with mock.patch.object(self.engine, "reached", killed):
+            write(self.own / "results" / "build.1.json", {})
+        thread.join()
+
+        self.assertEqual(seen, [True])
 
     def test_the_session_whose_process_is_the_write_being_made_is_not_waited_for(self):
         self.append(self.own, event="session_starting", step="build", visit=1)

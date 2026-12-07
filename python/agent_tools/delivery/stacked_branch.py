@@ -13,8 +13,7 @@ the run has none and a `StackError` for a file that is not a record.
 `built(runs_root, issue, project, repo_root)` reads the newest root run of the blocker `issue` under `runs_root`. It
 gives a `Stack` only when that run stored a `verification` result whose items all ended `done` and the tip of the
 branch its `start` result names has the tree the run's verified-tree record names; otherwise None. A blocker whose
-tip is past the verified tree (a fix in progress) reads not built, so a dependent never starts from an unverified
-head.
+tip is past the verified tree (a fix in progress) reads not built, so a dependent never starts from an unverified head.
 
 `blocker_state(stack, repo_root, integration)` recomputes one `Reading(state, tip, detail)` from git on each call:
 `landed` when the recorded head is an ancestor of `origin/<integration>`, with `tip` that integration commit (it holds

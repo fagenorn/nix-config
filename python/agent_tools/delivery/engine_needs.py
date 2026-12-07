@@ -13,16 +13,15 @@ no other member. Each `issue` must be a member of `issues` (a whole number, not 
 non-empty after the same tag rule; anything else, or a file that cannot be read, raises `Refused`.
 
 `start_round(entries)` returns a `Start`: `round`, the one round of `sprint ask` (None for no entry) of at most
-`sprints.MAX_ROUND_QUESTIONS` questions, one per entry in order and not marked as a blocker, and `overflow`,
-the entries past that cap. Each question carries the need mark `{issue, credential?, start?: true}`, `start` unless
-the entry is `late` (the issue ran in an earlier batch, so its need is one the start missed); its ask
-names the issue (`#<n>`) and what is needed, cut to `sprints.MAX_ASK_CHARS`; the text read into the question has each
-`.png` and screenshot word of `sprints.LOOK_WORDS` respelled, so the console never takes the card for a look at a
-picture; its context holds the entry's text
-(cut so the context fits `sprints.MAX_CONTEXT_CHARS`); its `blocks` says only the step of that issue that uses
-the thing waits. A credential question offers only `IN_PLACE`, takes no `needs_words`, and its context says
-where the key goes (sops or the service's settings) and never to type it in the console. Any other question
-offers `DONE` and `ANSWER`, the latter in `needs_words`. The module does no I/O but reading the file."""
+`sprints.MAX_ROUND_QUESTIONS` questions, one per entry in order and not marked as a blocker, and `overflow`, the entries
+past that cap. Each question carries the need mark `{issue, credential?, start?: true}`, `start` unless the entry is
+`late` (the issue ran in an earlier batch, so its need is one the start missed); its ask names the issue (`#<n>`) and
+what is needed, cut to `sprints.MAX_ASK_CHARS`; the text read into the question has each `.png` and screenshot word of
+`sprints.LOOK_WORDS` respelled, so the console never takes the card for a look at a picture; its context holds the
+entry's text (cut so the context fits `sprints.MAX_CONTEXT_CHARS`); its `blocks` says only the step of that issue that
+uses the thing waits. A credential question offers only `IN_PLACE`, takes no `needs_words`, and its context says where
+the key goes (sops or the service's settings) and never to type it in the console. Any other question offers `DONE` and
+`ANSWER`, the latter in `needs_words`. The module does no I/O but reading the file."""
 
 from __future__ import annotations
 

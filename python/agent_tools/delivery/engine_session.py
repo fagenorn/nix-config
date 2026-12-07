@@ -93,7 +93,7 @@ import signal
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Callable, Mapping, Sequence
@@ -112,8 +112,7 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 LAUNCHER: tuple[str, ...] = ("claude-account", "run")
 HOST_SETTINGS_SWITCH = "CLAUDE_ACCOUNT_HOST_SETTINGS"
 WALL_TIME = "wall-time"
-CAP_SUBTYPES: Mapping[str, str] = MappingProxyType(
-    {"error_max_turns": "turns", "error_max_budget_usd": "spend"})
+CAP_SUBTYPES: Mapping[str, str] = MappingProxyType({"error_max_turns": "turns", "error_max_budget_usd": "spend"})
 NOT_STARTED = 127
 STRUCTURED_OUTPUT_EXHAUSTED = "error_max_structured_output_retries"
 MISS_SUBTYPES: tuple[str, ...] = ("success", STRUCTURED_OUTPUT_EXHAUSTED)
@@ -386,8 +385,7 @@ def summed(launched: Launched, reading: Reading,
 
 
 def reading_problem(schema: Mapping, reading: Reading) -> str | None:
-    return ("no structured_output" if reading.reply is None
-            else engine_reply.reply_problem(schema, reading.reply))
+    return "no structured_output" if reading.reply is None else engine_reply.reply_problem(schema, reading.reply)
 
 
 def store_record(run_dir: Path, visit_of: tuple[str, int, str, int], launched: Launched,
@@ -409,6 +407,26 @@ def store_record(run_dir: Path, visit_of: tuple[str, int, str, int], launched: L
     engine_ledger.store_session_file(
         run_dir, f"{name}.{visit}{suffix}.json",
         json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
+def store_answered(run_dir: Path, visit_of: tuple[str, int, int], launched: Launched, account: str) -> None:
+    """Store an answering launch before its `session_answered`, so a continued run replays it and launches nothing."""
+    name, visit, attempt = visit_of
+    text = {key: getattr(launched, key).decode("latin-1") for key in ("stdout", "stderr")}
+    path = f"{name}.{visit}.answered-{attempt}.answer"
+    (run_dir / "sessions" / path).unlink(missing_ok=True)  # a launch of this attempt supersedes any earlier answer
+    engine_ledger.store_session_file(run_dir, path, json.dumps(
+        {**asdict(launched), **text, "account": account}, sort_keys=True).encode("utf-8"))
+
+
+def stored_answer(run_dir: Path, name: str, visit: int, attempt: int) -> tuple[Launched, str] | None:
+    """The launch and account `store_answered` stored for the attempt; None when none reads back."""
+    try:
+        d = json.loads((run_dir / "sessions" / f"{name}.{visit}.answered-{attempt}.answer").read_text(encoding="utf-8"))
+        account, text = d.pop("account"), {key: d[key].encode("latin-1") for key in ("stdout", "stderr")}
+        return Launched(**{**d, **text, "ended": tuple(d["ended"])}), account
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def joined(stops: Sequence[EngineStop]) -> EngineStop:
@@ -506,8 +524,7 @@ def read_result(stdout: bytes) -> Reading:
     usage = usage if isinstance(usage, dict) else {}
     wall = _amount(document.get("duration_ms"))
     denials = document.get("permission_denials")
-    reply, prose, subtype = (document.get("structured_output"), document.get("result"),
-                             document.get("subtype"))
+    reply, prose, subtype = (document.get("structured_output"), document.get("result"), document.get("subtype"))
     return Reading(
         reply=reply if isinstance(reply, dict) else None,
         prose=prose if isinstance(prose, str) else None,
@@ -574,8 +591,7 @@ def startup_seconds(launched: Launched, reading: Reading) -> float | None:
 
 def diagnostic(stderr: bytes) -> str:
     """The last non-blank line of `stderr`, spaces collapsed, cut to 300 characters."""
-    lines = [line for line in stderr.decode("utf-8", errors="replace").splitlines()
-             if line.strip()]
+    lines = [line for line in stderr.decode("utf-8", errors="replace").splitlines() if line.strip()]
     return " ".join(lines[-1].split())[:DIAGNOSTIC_CHARS] if lines else ""
 
 
@@ -771,8 +787,7 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
         # either comes first (nothing starts) or finds this session registered and kills it.
         with _registry:
             if _is_closed():
-                return Launched(NOT_STARTED, b"", b"the engine is ending\n",
-                                time.monotonic() - started)
+                return Launched(NOT_STARTED, b"", b"the engine is ending\n", time.monotonic() - started)
             if stop is not None and stop():
                 raise engine_stop.Stopped
             try:
@@ -783,8 +798,7 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
             except OSError as error:
                 if deferred:  # no group to end, but the engine was told to stop
                     raise SystemExit(128 + deferred[0])
-                return Launched(NOT_STARTED, b"", f"{error}\n".encode("utf-8", "replace"),
-                                time.monotonic() - started)
+                return Launched(NOT_STARTED, b"", f"{error}\n".encode("utf-8", "replace"), time.monotonic() - started)
             _live[process.pid] = registered = _Registered()
         if previous is not None:  # the deferred signals end here: from now on the group is owned
             signal.signal(signal.SIGTERM, _terminate)

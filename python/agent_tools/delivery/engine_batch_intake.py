@@ -1,12 +1,11 @@
 """The pure intake of `engine batch` (#2063): which issues of a batch are final before any child runs.
 
-`intake(issues, facts)` takes the batch's issue numbers in the owner's order and, for each, its `IssueFacts`:
-the tracker state (`open` or `closed`), its native blockers with their states, whether its lane read and, in `needs`
+`intake(issues, facts)` takes the batch's issue numbers in the owner's order and, for each, its `IssueFacts`: the
+tracker state (`open` or `closed`), its native blockers with their states, whether its lane read and, in `needs`
 (#2175), the entries its body lists under `## Needs from a person` (`engine_needs.Entry`s, none by default); the intake
-decides nothing by them.
-A `Blocker` is one `blocked_by` ref; its `number` is the issue number in this project's repository, and None
-for a ref in another repository, so an outside blocker is never taken for a batch member of the same number.
-It does no I/O.
+decides nothing by them. A `Blocker` is one `blocked_by` ref; its `number` is the issue number in this project's
+repository, and None for a ref in another repository, so an outside blocker is never taken for a batch member of the
+same number. It does no I/O.
 
 It returns an `Intake`:
 - `rows`: one `Row(issue, end, need, detail)` for each issue that is already final, in the owner's order, the

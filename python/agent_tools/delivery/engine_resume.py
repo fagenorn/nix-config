@@ -46,14 +46,15 @@ class Resumed:
     attempt: int
     resume: bool
     stop: str | None = None  # the detail of a `tool-denied` stop the visit reached and a killed engine never recorded
+    answered: tuple[engine_session.Launched, str] | None = None  # the stored answer of the last launch: replayed, not run again
 
 
 def resumed(run_dir: Path, ledger: list[dict], name: str, visit: int) -> Resumed | None:
     """The interrupted visit's session to launch again, or None when the visit is to be entered (again): it was never
     entered or never recorded a session, stored a result (graded or not), or ended at a recorded stop after its entry,
     or whose last launch was all-out (a `Fault` ends at its `engine-fault` stop, so the record's `attempt` is what tells
-    a launch that ended from one a killed engine cut short; a launch that answered and stored its record, cut before its
-    result was stored, resumes its session)."""
+    a launch that ended from one a killed engine cut short; a launch that answered carries its stored answer, which the
+    visit handles again, and a launch cut before it answered resumes its session)."""
     here = [e for e in ledger if e.get("step") == name and e.get("visit") == visit]
     entered = [i for i, e in enumerate(ledger) if e["event"] == "step_entered"
                and (e["step"], e["visit"]) == (name, visit)]
@@ -69,8 +70,7 @@ def resumed(run_dir: Path, ledger: list[dict], name: str, visit: int) -> Resumed
     if any(document.get("exit_code") == engine_session.ALL_OUT_EXIT for document in ended) and retry is None:
         return None  # an all-out launch ends at `quota-wait` whatever it reported, so its visit is entered again
     if ended and retry is None and any(document.get("denials") for document in ended):
-        # the launch ended with a refusal it was not asked about again, and was cut before its stop was recorded;
-        # one with none, cut before its result was stored, resumes its session below, so no builder is launched fresh
+        # the launch ended with a refusal it was not asked about again, and was cut before its stop was recorded
         refused = [document for document in sorted(records, key=lambda d: d.get("attempt") or 0)
                    if isinstance(document.get("denials"), list)]
         calls = tuple(dict.fromkeys(call for document in refused
@@ -89,9 +89,12 @@ def resumed(run_dir: Path, ledger: list[dict], name: str, visit: int) -> Resumed
     started = any(e["event"] == "process_started" for e in here)
     text = retry or (engine_session.CONTINUE_PROMPT if started else
                      (run_dir / "sessions" / f"{name}.{visit}.prompt.md").read_text(encoding="utf-8"))
+    last_attempt = max(launched, default=1)
+    answered = engine_session.stored_answer(run_dir, name, visit, last_attempt) if retry is None and any(
+        e["event"] == "session_answered" and e.get("attempt") == last_attempt for e in here) else None
     return Resumed(session=starting[-1]["session"],
                    system=run_dir / "sessions" / f"{name}.{visit}.system.md",
-                   text=text, attempt=attempt, resume=started)
+                   text=text, attempt=last_attempt if answered else attempt, resume=started, answered=answered)
 
 
 def _recorded(path: Path) -> dict:
@@ -125,8 +128,7 @@ def named_children(ledger: list[dict], step: str, visit: int) -> dict[int, str]:
     if not entered or any(e["event"] == "stop_reached" and e["stop"] not in procedure_terms.WALKED_ON
                           for e in ledger[entered[-1]:]):  # an engine update or fault ends no child run
         return {}
-    return {e["index"]: e["child"] for e in ledger
-            if e["event"] == "call" and (e["step"], e["visit"]) == (step, visit)}
+    return {e["index"]: e["child"] for e in ledger if e["event"] == "call" and (e["step"], e["visit"]) == (step, visit)}
 
 
 def names_child(run_dir: Path, child: str) -> bool:

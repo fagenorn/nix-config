@@ -19,11 +19,10 @@ seconds, so a descendant holding a pipe never holds the caller (the agent slot o
 against the engine's recording of the stop and removal of the file (`engine_shell.request_stop`).
 `sigterm_exits` makes a SIGTERM to the engine raise `SystemExit` while a process group runs.
 
-A leftover process group is the one a killed engine left running (`engine_shell._end_leftover`). It is the
-recorded process only when `same_process` finds the pid alive with the start time `ps -o lstart=` reports
-(read with `TZ=UTC` and `LC_ALL=C`, so in UTC) within `START_SLACK_SECONDS` of the recorded `started`; a start
-time that cannot be read is no match, and a process that does not match is never signalled. `end_leftover`
-ends the group through `end_tree`.
+A leftover process group is the one a killed engine left running (`engine_shell._end_leftover`). It is the recorded
+process only when `same_process` finds the pid alive with the start time `ps -o lstart=` reports (read with `TZ=UTC` and
+`LC_ALL=C`, so in UTC) within `START_SLACK_SECONDS` of the recorded `started`; a start time that cannot be read is no
+match, and a process that does not match is never signalled. `end_leftover` ends the group through `end_tree`.
 
 `end_tree(root)` ends a whole process tree and returns the sorted pids it signalled. It freezes `root` with SIGSTOP
 (a root already gone is skipped), then reads the process table with `ps -A -o pid=,ppid=,pgid=,stat=` (the walk,
@@ -56,16 +55,15 @@ The walk and the grace are shared. `end_trees(roots)` freezes each root on the c
 poller thread, started when work arrives and gone when it has none (at most one is ever alive, under a lock), then waits
 on a per-root event for at most `END_SECONDS` plus `WAIT_SLACK_SECONDS`; it returns {root: sorted pids signalled}. Each
 poll reads the process table once for every root in hand, and each root counts its own `GRACE_POLLS` from the walk it
-joined at (a root that joins between polls is first walked at the next one, up to `POLL_SECONDS` later), so the
-signals and the grace are those described above. A failure inside the poller SIGKILLs the known pids of every root in
-hand and wakes every waiter. `end_tree(root)` is `end_trees([root])[root]`, so every caller shares the poller. The
-poller holds at most `MAX_ROOTS` roots; the roots of one call offered past that are ended by the caller at once, with
-no grace, no wait and no thread, so a pile-up is bounded: each is frozen, shared walks of the table (at most
-`OVERFLOW_WALKS`, each freezing the members it finds) name the tree of every one of them, whatever session a member
-runs in, and then every member and each group gets SIGKILL; the sorted members are returned. A root already in hand is
-shared, not added twice. A root that is not
-a positive `int` (0, a negative pid and a bool mean a group or a broadcast to `kill`) is never signalled and returns
-no pid.
+joined at (a root that joins between polls is first walked at the next one, up to `POLL_SECONDS` later), so the signals
+and the grace are those described above. A failure inside the poller SIGKILLs the known pids of every root in hand and
+wakes every waiter. `end_tree(root)` is `end_trees([root])[root]`, so every caller shares the poller. The poller holds
+at most `MAX_ROOTS` roots; the roots of one call offered past that are ended by the caller at once, with no grace, no
+wait and no thread, so a pile-up is bounded: each is frozen, shared walks of the table (at most `OVERFLOW_WALKS`, each
+freezing the members it finds) name the tree of every one of them, whatever session a member runs in, and then every
+member and each group gets SIGKILL; the sorted members are returned. A root already in hand is shared, not added twice.
+A root that is not a positive `int` (0, a negative pid and a bool mean a group or a broadcast to `kill`) is never
+signalled and returns no pid.
 
 The group is always signalled by its id as well, whether or not the table was read: `killpg(root)` with SIGTERM and
 SIGCONT beside the first per-pid signals and with SIGKILL beside the last (and when the first walk finds nothing), a
