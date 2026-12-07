@@ -1845,7 +1845,8 @@ lock held, and no row or stderr line carries the owner's text or the sprint's se
 
 A manager turn that ended early (#2398, ADR-console-115): `ingest_hook`, for a `StopFailure` hook whose `error` is not `rate_limit`
 from the session an open sprint holds as `manager_session`, calls `sprints.lost_reads` with the session's previous `turn_ms`
-(read before the hook is folded), the hook's own time and the sprint's latest send (`_last_send_ms`) and, when it names messages,
+(read before the hook is folded), the hook's own time and the sprint's latest send (`_last_send_ms`: a message reply, the report, a question round, a notice, the closing or a
+project question of the sprint's project; a message read before that send is not given back) and, when it names messages,
 appends one `sprint.turn_lost` row in the same locked section. `retry_lost()`, called by `_poll_loop` after `nudge_idle()` in
 its own try (a failure is `console: retry_failed <Type>: <message>`) and returning at once without a nudger, reserves in
 `_nudging` each reachable sprint (`_reachable`) that is in none of `_nudging`, `_launching` and `_stopping` and for which
@@ -5481,12 +5482,18 @@ class ConsoleService(ActionPermit):
         self._apply(appended)
         return appended
 
-    @staticmethod
-    def _last_send_ms(sprint: sprints.SprintState) -> int | None:
-        """The time, in epoch milliseconds, of the manager's latest send to the owner: a reply or the report."""
+    def _last_send_ms(self, sprint: sprints.SprintState) -> int | None:
+        """The time, in epoch milliseconds, of the sprint manager's latest send to the owner (#2398, ADR-console-115).
+
+        A send is a message reply, the report, a question round's ask, a notice posted, the closing, or
+        a project question of the sprint's project (the asked row names no asker, so one the owner asked
+        counts too: that only ever holds a retry back). Under the ingest lock.
+        """
         times = [message.reply_at for message in sprint.messages if message.reply_at is not None]
-        if sprint.report is not None:
-            times.append(sprint.report.at)
+        times += [question.at for question in sprint.questions]
+        times += [notice.at for notice in sprint.notices]
+        times += [held.at for held in (sprint.report, sprint.closing) if held is not None]
+        times += [asked.asked_at for asked in self._project_questions.get(sprint.project_id, ())]
         return max((_epoch_ms(at) for at in times), default=None)
 
     def ingest_reading(self, body: bytes) -> list[Event]:

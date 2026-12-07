@@ -9,6 +9,10 @@ from datetime import datetime, timezone
 from agent_tools.console import manager, nudge, sessions, sprints
 
 from . import console_test_support as support
+from .test_console_briefs import PARTS
+from .test_console_notices import CLAIM
+from .test_console_questions import ROUND
+from .test_console_reports import REPORT
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -114,6 +118,66 @@ class LostTurnServiceTest(Case):
         self.assertEqual(self.queued.jobs, [])
         self.assertEqual(len(self.retries()), sprints.RETRY_LIMIT)
         self.assertEqual(len(self.rows("sprint.retried")), sprints.RETRY_LIMIT)
+
+    def approved(self, svc):
+        """`running`, with the brief approved so the manager may report and ask: only later sends count."""
+        sid = self.running(svc)
+        svc.send_brief(sid, self.secret(sid), PARTS)
+        svc.approve_brief("owner/p01", sid, 1)
+        while self.queued.jobs:
+            self.queued.run_next()
+        self.now[0] += 10
+        svc.read_inbox(sid, self.secret(sid))
+        self.now[0] += 10
+        self.hook(svc, "Stop")
+        self.nudges.clear()
+        return sid
+
+    def read_message(self, svc, sid):
+        """The owner sends a message and the manager reads it; the message's id."""
+        self.now[0] += 10
+        svc.send_message("owner/p01", sid, TEXT)
+        while self.queued.jobs:
+            self.queued.run_next()
+        self.now[0] += 10
+        (entry,) = svc.read_inbox(sid, self.secret(sid))
+        return entry["id"]
+
+    def test_a_turn_that_replied_reported_asked_or_posted_a_notice_or_ended_normally_is_not_woken_again(self):
+        svc = self.begin()
+        sid = self.approved(svc)
+        secret = self.secret(sid)
+        sends = {
+            "a reply": lambda message_id: svc.answer_message(sid, secret, message_id, "done"),
+            "a report": lambda message_id: svc.send_report(sid, secret, REPORT),
+            "a question round": lambda message_id: svc.ask_questions(sid, secret, ROUND),
+            "a notice": lambda message_id: svc.post_notice(sid, secret, CLAIM)}
+        for name, send in sends.items():
+            with self.subTest(name):
+                message_id = self.read_message(svc, sid)
+                self.now[0] += 10
+                send(message_id)
+                self.now[0] += 10
+                self.hook(svc, "StopFailure", error="server_error")
+                self.assertEqual(self.rows("sprint.turn_lost"), [])
+        for name, end in {"a normal stop": ("Stop", {}),
+                          "a rate limit": ("StopFailure", {"error": "rate_limit"})}.items():
+            with self.subTest(name):
+                self.read_message(svc, sid)
+                self.now[0] += 10
+                self.hook(svc, end[0], **end[1])
+                self.assertEqual(self.rows("sprint.turn_lost"), [])
+        self.now[0] += 10 ** 6
+        svc.retry_lost()
+        self.assertEqual(self.queued.jobs, [])
+        self.assertEqual(self.retries(), [])
+        self.assertEqual(self.rows("sprint.retried"), [])
+
+        message_id = self.read_message(svc, sid)
+        self.now[0] += 10
+        self.hook(svc, "StopFailure", error="server_error")
+        self.assertEqual(self.rows("sprint.turn_lost"), [
+            {"sprint_id": sid, "covers": [message_id], "error": "server_error"}])
 
 
 if __name__ == "__main__":

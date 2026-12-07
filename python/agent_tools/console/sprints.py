@@ -313,7 +313,7 @@ their project column:
 reply: it ends the give-up and the sprint's tries start again. `lost_reads(state, since_ms, end_ms,
 last_send_ms)` is pure and names (message ids, in order) the messages read after `since_ms` (the manager session's
 previous turn end, `sessions.SessionState.turn_ms`; with None, after `last_send_ms`) up to `end_ms` and still without a
-reply, and nothing when `last_send_ms` is after `since_ms`: the manager sent something in that turn. `retry_step(state,
+reply, except a message the manager sent something after reading (`last_send_ms` at or after its `read_at`): a send ends the claim. `retry_step(state,
 now_ms)` gives `RETRY` when a message that is unread again after a lost turn has `retries` under `RETRY_LIMIT` (3)
 and its `lost_at` and `retried_at` are at least `RETRY_AFTER_MS` (120000) old, else None. `unwakeable_since(state)`
 is the earliest `lost_at` among such messages whose `retries` reached `RETRY_LIMIT` and whose `lost_turns` is
@@ -2227,16 +2227,15 @@ def lost_reads(state: SprintState, since_ms: int | None, end_ms: int,
     """The ids of the messages read in the turn that ended early at `end_ms` and still unanswered.
 
     The turn began at `since_ms`, the end of the session's previous turn; with None it began at the
-    manager's last send, so a message read before that send is not given back. Nothing is named when
-    the manager sent anything (`last_send_ms`) inside the turn.
+    manager's last send, so a message read before that send is not given back. A message the manager
+    sent something after reading (`last_send_ms`, in the turn) is not named: the send ends the claim.
     """
-    if since_ms is not None and last_send_ms is not None and last_send_ms > since_ms:
-        return ()
     begin = since_ms if since_ms is not None else last_send_ms
     return tuple(message.message_id for message in state.messages
                  if message.read_at is not None and message.reply is None and not message.held
                  and (begin is None or _ms(message.read_at) > begin)
-                 and _ms(message.read_at) <= end_ms)
+                 and _ms(message.read_at) <= end_ms
+                 and (last_send_ms is None or last_send_ms < _ms(message.read_at)))
 
 
 def _lost_unread(state: SprintState) -> tuple[Message, ...]:
