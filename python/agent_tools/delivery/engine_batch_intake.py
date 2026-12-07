@@ -67,8 +67,7 @@ class Intake:
 
 def _open_inside(fact: IssueFacts, members: set[int]) -> list[int]:
     """The batch issues that still block `fact`, sorted."""
-    return sorted({b.number for b in fact.blockers
-                   if b.state == OPEN and b.number is not None and b.number in members})
+    return sorted({b.number for b in fact.blockers if b.state == OPEN and b.number is not None and b.number in members})
 
 
 def _cycles(graph: Mapping[int, list[int]]) -> dict[int, list[int]]:
@@ -121,8 +120,7 @@ def intake(issues: Sequence[int], facts: Mapping[int, IssueFacts]) -> Intake:
     eligible: list[int] = []
     for n in issues:
         fact = facts[n]
-        outside = [b.ref for b in fact.blockers
-                   if b.state == OPEN and (b.number is None or b.number not in members)]
+        outside = [b.ref for b in fact.blockers if b.state == OPEN and (b.number is None or b.number not in members)]
         if fact.state == CLOSED:
             rows.append(Row(n, CLOSED, None, f"issue #{n} is closed"))
         elif outside:
@@ -143,8 +141,7 @@ def _blockers_first(eligible: list[int], blockers: Mapping[int, list[int]]) -> l
     remaining = list(eligible)
     ordered: list[int] = []
     while remaining:
-        ready = next(n for n in remaining
-                     if all(b in ordered for b in blockers[n] if b in blockers))
+        ready = next(n for n in remaining if all(b in ordered for b in blockers[n] if b in blockers))
         ordered.append(ready)
         remaining.remove(ready)
     return ordered

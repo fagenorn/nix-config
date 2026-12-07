@@ -506,8 +506,7 @@ def _api_failure(document: dict) -> str | None:
     error, status = document.get("api_error"), document.get("api_error_status")
     if document.get("is_error") is not True:
         return None
-    if not (isinstance(error, str) and error) and not (
-            isinstance(status, int) and not isinstance(status, bool)):
+    if not (isinstance(error, str) and error) and not (isinstance(status, int) and not isinstance(status, bool)):
         return None
     return USAGE_LIMIT if error == "usage_limit_reached" else API_ERROR
 

@@ -147,8 +147,7 @@ def fetch_origin(root: str) -> None:
 
 def ref_dates(root: str) -> dict[str, int]:
     """Commit time per branch name over local branches and origin's, the larger time winning."""
-    out = _git(root, "for-each-ref", "--format=%(refname)%00%(committerdate:unix)",
-               "refs/heads", "refs/remotes/origin")
+    out = _git(root, "for-each-ref", "--format=%(refname)%00%(committerdate:unix)", "refs/heads", "refs/remotes/origin")
     dates: dict[str, int] = {}
     for line in out.splitlines():
         ref, _, stamp = line.partition("\0")

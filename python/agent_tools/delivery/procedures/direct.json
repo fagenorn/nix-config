@@ -28,7 +28,7 @@
      "on": {"proved": "implemented", "unmeasured": "implemented", "passing": "prove-gate", "error": "task", "refused": "task", "exhausted": "prove-unresolved"}},
     {"id": "prove-gate", "stage": "building", "kind": "decide", "grader": "prove-gate", "holds": "run", "max_visits": 2,
      "in": ["run.stopped", "prove.named"],
-     "on": {"stop": "test-passes", "answer": "prove-answer", "exhausted": "prove-unresolved"}},
+     "on": {"stop": "test-passes", "answer": "prove-answer", "resolve": "test-passes", "exhausted": "prove-unresolved"}},
     {"id": "prove-answer", "stage": "building", "kind": "agent", "role": "implementer", "prompt": "prove-answer.md", "reply": "prove-answer.reply.json", "outcome_from": "status", "worktree": {"path": "preflight.worktree_path", "branch": "preflight.branch"}, "holds": "run", "mutates": true, "max_visits": 1,
      "in": ["run.issue", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "implement.acceptance", "prove.tests", "prove.passing"],
      "on": {"done": "prove", "blocked": "prove-unresolved", "no-reply": "test-passes", "out-of-bounds": "test-passes", "exhausted": "prove-unresolved"}},

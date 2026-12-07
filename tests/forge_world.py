@@ -475,7 +475,10 @@ if tool == "gh" and (state / "store.json").exists():
                 comments = store["comments"]
                 found = [c for c in comments if c["id"] == target]
                 if kind == "list":
-                    out = sorted(comments, key=lambda c: c["id"])
+                    # With the store's `default_association` (see `comment_store`) a comment that names none has it.
+                    default = store.get("default_association")
+                    out = [{**({} if default is None else {"author_association": default}), **c}
+                           for c in sorted(comments, key=lambda c: c["id"])]
                 elif kind == "post":
                     out = {"id": store["next_id"], "body": body, "created_at": store["clock"],
                            "updated_at": store["clock"]}
@@ -655,13 +658,17 @@ class ForgeWorld:
 
     def comment_store(self, slug: str, issue: int, comments=(), *, next_id: int = 100,
                       clock: str = "2026-11-06T10:00:00Z", schedule=(), labels=None,
-                      next_issue: int = 500, fail_once=(), created=(), lose_reply=()) -> None:
+                      next_issue: int = 500, fail_once=(), created=(), lose_reply=(),
+                      default_association: str | None = None) -> None:
         """Serve one issue's comments from shared state (see STORE_HANDLER); `labels` (a list)
         also gives the issue its state, labels and issue creation and listing, and `created`
-        seeds the issues it already holds (dicts shaped like the ones the fake creates)."""
+        seeds the issues it already holds (dicts shaped like the ones the fake creates). With
+        `default_association` the listing gives each comment that names no `author_association`
+        that one, the posted ones included, so a trusted listing reads them; a comment that names
+        its own keeps it."""
         store = {"slug": slug, "issue": issue, "comments": list(comments), "next_id": next_id,
                  "clock": clock, "schedule": list(schedule), "cursor": 0, "fail_once": list(fail_once),
-                 "lose_reply": list(lose_reply)}
+                 "lose_reply": list(lose_reply), "default_association": default_association}
         if labels is not None:
             store["issue_state"] = {"state": "open", "state_reason": None, "labels": list(labels),
                                     "created": [dict(c) for c in created], "next_issue": next_issue}

@@ -606,7 +606,7 @@ class IdleServiceTest(IdleCase):
                 self.drain()
                 self.assertEqual([n.route for n in self.nudges], ["relay"])
                 self.nudges.clear()
-                round_id, _ = svc.ask_questions(sid, secret, ROUND)
+                round_id, _, _ = svc.ask_questions(sid, secret, ROUND)
                 svc.answer_question("owner/p01", sid, round_id, 0, 0, None)
                 self.drain()
                 self.assertEqual([n.route for n in self.nudges], ["relay"])
@@ -626,7 +626,7 @@ class IdleServiceTest(IdleCase):
                     if send == "message":
                         svc.send_message("owner/p01", sid, "hello")
                     else:
-                        round_id, _ = svc.ask_questions(sid, secret, ROUND)
+                        round_id, _, _ = svc.ask_questions(sid, secret, ROUND)
                         svc.answer_question("owner/p01", sid, round_id, 0, 0, None)
                     self.drain()
                     self.assertEqual([n.route for n in self.nudges], ["relay"])

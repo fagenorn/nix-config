@@ -27,11 +27,10 @@ needs a reading of the process table that a console poll does not take. The rule
 - P3. Waits are keyed by the ledger's `WAITS`; the `checks` and `lock` waits keep the sprint wording.
 - P4. The reading is the first that holds of: done, stopped, waiting, moving; a poll no longer produces `not running` (P16).
 - P5. Engine run states live in memory and are not logged (but for the ending of P10); a restart reads each ledger once from its start.
-- P6. The newest root run of each (project, issue) is shown once it entered a step; a done run or one stopped
+- P6. The newest root run of each (project, issue) is shown once it entered a step or stopped; a done run or one stopped
   with need `nothing` leaves the page a day after its last event.
 - P7. A fan-out reads `building task n of m` from the newest `call` event since the last step entered.
-- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>` (`a continue` for a stop whose `answerable` is false, issue 2331); it shows on its project's run line and is not counted in the heading (#2303, ADR-console-111), except that a stop of need
-  `owner-decision` also raises one `stopped_run` card for a day (`card_entries.stop_cards`).
+- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, <need words>` (`with its manager` for need `owner-decision`, which the page's heading never counts as the owner's; `needs a continue` for a stop whose `answerable` is false, issue 2331); it shows on its project's run line only and is not counted in the heading (#2303, ADR-console-111).
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
   issues are its engine sessions. A run of the project whose `starter` (the session id in `run.json`) is the sprint's
@@ -95,10 +94,12 @@ READINGS = ("moving", "waiting", "stopped", "not_running", "done")
 WAIT_TEXT = {"usage-limit": "waiting out a usage limit",
              "host-slot": "waiting for a free session slot on this host",
              "lock": sprints.NOW_LOCK_TEXT, "checks": sprints.NOW_CI_TEXT}
-NEED_TEXT = {"owner-decision": "your decision", "owner-look": "your check of the pictures", "retry": "a retry",
-             "nothing": "nothing"}
+# What follows the stop's name. A stop for the owner's decision is the manager's to answer, so it reads that and
+# never asks the owner, whose heading says they are done for now.
+NEED_TEXT = {"owner-decision": "with its manager", "owner-look": "needs your check of the pictures",
+             "retry": "needs a retry", "nothing": "needs nothing"}
 # What a stop the procedure declares not answerable needs, whatever its need (issue 2331).
-CONTINUE_TEXT = "a continue"
+CONTINUE_TEXT = "needs a continue"
 # The built-in stops whose name holds a word the owner is not written to in; the others read as their name.
 STOP_TEXT = {"verify": "testing the change", "verify-unrelated": "a test that fails for another reason",
              "verify-fix": "fixing a failed test", "verify-fix-review": "reviewing the fix of a failed test",
@@ -141,15 +142,12 @@ UNREAD_TEXT = "your instruction was not read by any step"
 
 
 def line_text(state: RunState) -> str:
-    """The run's one line; the run has a stage. It ends with `UNREAD_TEXT` while the run's answer was read by no step."""
+    """The run's one line; the run has a stage, or it stopped.
+
+    It ends with `UNREAD_TEXT` while the run's answer was read by no step.
+    """
     text = _line_reading(state)
     return f"{text}; {UNREAD_TEXT}" if state.answer_unread else text
-
-
-def stop_words(state: RunState) -> str:
-    """The stop's name in words: its `STOP_TEXT` words, else its name with hyphens as spaces."""
-    name = state.stop["name"]  # type: ignore[index]
-    return STOP_TEXT.get(name, name.replace("-", " "))
 
 
 def _line_reading(state: RunState) -> str:
@@ -157,8 +155,9 @@ def _line_reading(state: RunState) -> str:
     if kind == "done":
         return "done"
     if kind == "stopped":
+        name = STOP_TEXT.get(state.stop["name"], state.stop["name"].replace("-", " "))  # type: ignore[index]
         need = CONTINUE_TEXT if state.stop.get("answerable") is False else NEED_TEXT[state.stop["need"]]  # type: ignore[union-attr,index]
-        return f"stopped at {stop_words(state)}, needs {need}"
+        return f"stopped at {name}, {need}"
     if kind == "not_running":
         return f"{stage_text(state)}, {NOT_RUNNING_TEXT}"
     if kind == "waiting":
@@ -171,11 +170,12 @@ def _ended(state: RunState, kind: str) -> bool:
 
 
 def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = None) -> dict | None:
-    """The run's entry for the page; None before its first step, or a day after it ended.
+    """The run's entry for the page; None before its first step unless it stopped there (a claim lost),
+    or a day after it ended.
 
     Its `spend` is the run's figure over the days of the spend view (`spend.run_figure`), null without one.
     """
-    if state.stage is None:
+    if state.stage is None and not state.stop:
         return None
     kind = reading(state)
     if now_ms is not None and _ended(state, kind):
@@ -198,7 +198,7 @@ def ended_changes(states: Iterable[RunState], recorded: Collection[str],
     changes = []
     for state in states:
         entry = engine_entry(state, now_ms)
-        if entry is None or state.run in recorded or not _ended(state, entry["reading"]):
+        if entry is None or state.stage is None or state.run in recorded or not _ended(state, entry["reading"]):
             continue
         changes.append((ENGINE_RUN_ENDED, state.project,
                         {"run_id": state.run, "issue": state.issue, "stage": state.stage, "done": state.done}))
@@ -290,8 +290,11 @@ def sprint_started(states: Iterable[RunState], project: str, is_manager: Callabl
 
 
 def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[int],
-                  now_ms: int | None, is_manager: Callable[[str], bool] | None = None) -> SprintEngine:
-    """The reading of the runs of `project` whose issue is in `issues` or that `is_manager` admits the starter of; see P9."""
+                  now_ms: int | None, is_manager: Callable[[str], bool] | None = None,
+                  closed: Collection[int] = ()) -> SprintEngine:
+    """The reading of the runs of `project` whose issue is in `issues` or that `is_manager` admits the starter of;
+    see P9. A stopped run of an issue in `closed` (the tracker reads it closed) is no stop and shows nowhere,
+    but its sessions stay the engine's, so its child sessions' output is never the sprint's movement."""
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
     building: set[int] = set()
     for state in states:
@@ -300,8 +303,10 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
         sessions.update(state.sessions)
         if engine_entry(state, now_ms) is None:
             continue
-        shown.add(state.issue)
         kind = reading(state)
+        if kind == "stopped" and state.issue in closed:
+            continue
+        shown.add(state.issue)
         if kind in ("moving", "waiting"):
             stages.append((state.issue, state.stage, stage_text(state)))
         moving = moving or kind == "moving"
@@ -352,6 +357,18 @@ def _root_of(name: str, parents: dict[str, str]) -> str:
             break
         seen.add(name)
     return name
+
+
+def run_tracker(run: Mapping[str, object]) -> str | None:
+    """The tracker identity the run's `run.json` records; a run from before that member (a legacy one) names its
+    repository only in `inputs.repo`, which reads as the identity of that repository on github.com. None when it
+    records neither."""
+    recorded = run.get("tracker")
+    if isinstance(recorded, str) and recorded:
+        return recorded
+    inputs = run.get("inputs")
+    repo = inputs.get("repo") if isinstance(inputs, Mapping) else None
+    return f"github:{repo}" if isinstance(repo, str) and repo else None
 
 
 def _one_per_head(found: Iterable[DeliveryRerun]) -> list[DeliveryRerun]:
@@ -436,6 +453,7 @@ class EngineRuns:
                 measured = proofs.get(name)
                 self._states[name] = replace(
                     self._states[name], delivery_reruns=tuple(child_reruns.get(name, ())),
+                    tracker=run_tracker(self._documents[name]),
                     tests_measured=measured[0] if measured else None, tests_reason=measured[1] if measured else None,
                     sessions=known + tuple(dict.fromkeys(
                         session for session in child_sessions.get(name, ()) if session not in known)))

@@ -114,6 +114,20 @@ class PressureEdgesTest(unittest.TestCase):
         over = {"samples": [sample("2026-12-01T10:00:00+00:00", 116, 0)]}
         self.assertEqual([entry["reason"] for entry in replay(over, 3)[1]], ["pressure"])
 
+    def test_a_tree_whose_every_footprint_read_failed_is_no_small_tree_that_holds_a_later_class(self):
+        verify = "python3 -I -m agent_tools.delivery.verify_slot run --wait-limit 600 -- just test"
+        table = dict(agent_trees(0))
+        table[300] = dataclasses.replace(proc(300, 1, 501, f"{WORKTREES}u", 0, "node vitest run"), footprint=None)
+        table[310] = proc(310, 1, 501, f"{WORKTREES}v", 5, verify)
+        fake = SampleIo(table)
+        fake.holders = lambda: {310}
+        fake.io = lambda: dataclasses.replace(SampleIo.io(fake), holders=fake.holders)
+        fake.set(sample("2026-12-01T10:00:00+00:00", 120, 0))
+        record = {}
+        enforce_once(LIMITS, OWNERS, fake.io(), restore_loop({}), record, lambda line: None)
+        # The unread agent run is a candidate and goes first; read as 0 bytes it would be skipped and block 310.
+        self.assertEqual([(e["reason"], e["root_pid"]) for e in record["recent"]], [("pressure", 300)])
+
     def test_a_tree_gone_before_its_signal_does_not_start_the_gap(self):
         tried = []
 
@@ -162,6 +176,26 @@ class PressureEdgesTest(unittest.TestCase):
         self.assertEqual(len(replay(early, 3)[1]), 1)
         due = {"samples": [sample("2026-12-01T10:00:00.900000+00:00", 120, 0), sample("2026-12-01T10:30:00.900000+00:00", 120, 0)]}
         self.assertEqual(len(replay(due, 3)[1]), 2)
+
+    def test_a_runaway_whose_every_member_left_before_the_signal_does_not_hold_pressure_relief_back(self):
+        runaway = [
+            proc(10_000 + i, 10_000 + i - 1 if i else 1, 501, "/private/tmp/claude-501/scratch", 0.001, "node fork.js")
+            for i in range(1001)
+        ]
+        fake = SampleIo({**agent_trees(3), **table_of(*runaway)})
+        real = fake.signal
+
+        def signal(pid, sig):
+            if pid >= 10_000:
+                raise ProcessLookupError(pid)  # the runaway's members have all left
+            real(pid, sig)
+
+        fake.signal = signal
+        fake.set(sample("2026-12-01T10:00:00+00:00", 116, 0))
+        record = {}
+        enforce_once(LIMITS, OWNERS, fake.io(), restore_loop({}), record, lambda line: None)
+        self.assertEqual([entry["reason"] for entry in record["recent"]], ["pressure"])
+        self.assertEqual(record.get("runaway_kills", 0), 0)
 
 
 if __name__ == "__main__":

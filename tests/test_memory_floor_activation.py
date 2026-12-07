@@ -4,7 +4,8 @@ Runs `agent_tools.hosts.memory_floor_check week --activated SHA` as a child agai
 repository, a scratch console event store and scratch record, state and reports directories: the
 week starts at the earliest ok `activation.finished` whose commit has SHA as an ancestor, an anchor
 or the environment's anchor beats it, a merge not yet activated is not yet, and a store or a
-repository that cannot be read, or a value that is not a SHA, is exit 2.
+repository that cannot be read, or a value that is not a SHA, is exit 2. The file also reads the eleven-m5 floor daemon's
+git-directory argument through tests/host_readings.py.
 Run: just agent-workflow-tests
 """
 
@@ -15,6 +16,11 @@ import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
+
+try:
+    from . import host_readings
+except ImportError:  # run directly: no parent package, and tests/ is sys.path[0]
+    import host_readings
 
 from .test_memory_floor_check import (ANCHOR_ENV, LATER_PANIC, THROUGH_DEC_5, Scratch, write_week)
 from .test_verify_pending import HERMETIC_GIT
@@ -117,6 +123,16 @@ class ActivationWeekTest(Scratch):
     def test_an_activated_value_that_is_not_a_sha_is_unreadable(self):
         self.arrange(self.rows())
         self.assert_unreadable(self.week(activated="main"))
+
+
+class FloorDaemonArgumentsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.got = host_readings.read("eleven-m5", "memory-budget")
+
+    def test_the_eleven_m5_floor_daemon_declares_the_git_directory_of_agent_worktrees(self):
+        flag = f"--agent-git-root '/Users/{self.got['owner']}/Projects/*/.git/worktrees/*' "
+        self.assertEqual(self.got["floor"]["command"].count(flag), 1)
 
 
 if __name__ == "__main__":

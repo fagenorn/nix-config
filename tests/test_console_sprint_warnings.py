@@ -2,10 +2,12 @@
 
 Run: just agent-workflow-tests
 """
+import contextlib
+import io
 import json
 import unittest
 
-from agent_tools.console import sprint
+from agent_tools.console import card_parts, sprint
 
 from . import console_test_support as support
 from . import test_console_sprint_command as commands
@@ -91,12 +93,54 @@ class SprintWarningTest(Case):
                          "--port", self.port(svc))
         self.assertEqual(got.returncode, 0)
         self.assertEqual(got.stdout, f"sprint: round {self.asked_rows()[-1][0]} sent, 2 questions\n")
+        sent = self.asked_rows()[-1][0]
         self.assertEqual(got.stderr.splitlines(), [
             "sprint: warning: " + line for line in (
                 'rewrite "It waits on the land lock." without "land lock"; write instead: its turn to merge',
                 'rewrite "The PR is open." without "PR"; write instead: the proposed change',
                 'rewrite "May I rerun the check?" without "rerun"; write instead: ran the failed check again',
-                'rewrite "Ask the CI" without "CI"; write instead: the automatic checks')])
+                'rewrite "Ask the CI" without "CI"; write instead: the automatic checks',
+                'question 1 "May I rerun the check?" has no steps; send it again with steps, what, why_you '
+                f'and "replaces": {{"round": {sent}, "index": 0}}',
+                'question 2 "Should I rerun the reader?" has no steps; send it again with steps, what, why_you '
+                f'and "replaces": {{"round": {sent}, "index": 1}}')])
+
+    def test_the_no_steps_warning_is_one_line_per_question_and_ignores_a_bad_member(self):
+        round_ = {"questions": [{"question": "Which disk?\nOr the net?\n"}, {"question": "Which café?"}]}
+        answer = [{"index": 0, "lacks": ["steps", "what"]}, {"index": 1, "lacks": ["steps"]},
+                  {"index": 1, "lacks": []}, {"index": 1, "lacks": ["what"]},
+                  {"index": 1, "lacks": ["what", "steps"]}, {"index": 1, "lacks": ["steps", 3]},
+                  {"index": 5, "lacks": ["steps"]}, {"index": True, "lacks": ["steps"]}, "steps"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            sprint.warn_no_steps(7, answer, round_)
+        self.assertEqual(err.getvalue().splitlines(), [
+            'sprint: warning: question 1 "Which disk?\\nOr the net?\\n" has no steps; send it again with '
+            'steps, what and "replaces": {"round": 7, "index": 0}',
+            'sprint: warning: question 2 "Which café?" has no steps; send it again with '
+            'steps and "replaces": {"round": 7, "index": 1}'])
+
+    def test_every_lacks_the_console_can_answer_for_a_question_without_steps_is_warned(self):
+        for what in ("", "w"):
+            for why in ("", "y"):
+                with self.subTest(what=what, why_you=why):
+                    lacks = list(card_parts.lacking({"what": what, "why_you": why}))
+                    self.assertEqual(lacks[0], "steps")
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        sprint.warn_no_steps(7, [{"index": 0, "lacks": lacks}], {"questions": [{"question": "Q?"}]})
+                    self.assertEqual(len(err.getvalue().splitlines()), 1, lacks)
+
+    def test_the_no_steps_warning_stays_one_line_for_every_unicode_line_separator(self):
+        ask = "Which disk\u2028or the net\u2029or the cloud\x85or the tape\x0bor the \x1cdrum?"
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            sprint.warn_no_steps(7, [{"index": 0, "lacks": ["steps"]}], {"questions": [{"question": ask}]})
+        (line,) = err.getvalue().splitlines()
+        self.assertEqual(line, (
+            'sprint: warning: question 1 "Which disk\\u2028or the net\\u2029or the cloud\\u0085or the tape'
+            '\\u000bor the \\u001cdrum?" has no steps; send it again with steps and "replaces": '
+            '{"round": 7, "index": 0}'))
 
     def test_a_notice_with_a_listed_word_is_posted_and_warns(self):
         svc = self.open()

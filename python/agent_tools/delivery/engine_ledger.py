@@ -174,8 +174,7 @@ def _is_name(value: object) -> bool:
 def make_run_id(issue: int, started: datetime, token: str) -> str:
     if not _is_int(issue) or issue < 1:
         raise LedgerError("issue must be an integer of at least 1")
-    if not isinstance(started, datetime) or started.tzinfo is None \
-            or started.utcoffset() is None:
+    if not isinstance(started, datetime) or started.tzinfo is None or started.utcoffset() is None:
         raise LedgerError("start time must be timezone-aware")
     if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
         raise LedgerError("token must be four characters of [a-z0-9]")
@@ -251,8 +250,7 @@ def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path
     """Create the run directory and return its path; a `before_publish(staged)` raise leaves no run.
 
     With `parent` (a run id) the run is a child: its `run.json` also names the parent."""
-    for label, value in (("project", project), ("platform_revision", platform_revision),
-                         ("host", host)):
+    for label, value in (("project", project), ("platform_revision", platform_revision), ("host", host)):
         if not _is_name(value):
             raise LedgerError(f"{label} must be a non-empty string")
     if not isinstance(procedure, str) or not NAME_RE.fullmatch(procedure):
@@ -870,6 +868,7 @@ class RunState:
     delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
     tests_measured: bool | None = None  # the console's reading of the run's latest `prove` result (issue 2139); not in `as_json`
     tests_reason: str | None = None  # why it measured nothing, when `tests_measured` is false; not in `as_json`
+    tracker: str | None = None  # the tracker identity of the run's issue, set by the console poll; not in `as_json`
 
     def as_json(self) -> dict:
         return {"run": self.run, "project": self.project, "issue": self.issue,
@@ -881,8 +880,7 @@ class RunState:
 
 
 def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
-         alive: Callable[[int, str], bool],
-         holder: Mapping[str, object] | None = None) -> RunState:
+         alive: Callable[[int, str], bool], holder: Mapping[str, object] | None = None) -> RunState:
     """Derive a run's state from its events in one pass; no file, clock or process.
 
     `process` is the last one with no stored result, `alive` its probe's answer, whatever the stop or done state;

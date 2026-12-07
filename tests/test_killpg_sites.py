@@ -40,10 +40,12 @@ SITES = {
     "console/manager.py::_kill_group": "gone",
     "console/signin_run.py::_Client.kill_group": "conditional",  # EPERM is ended only on macOS once the leader exited
     "delivery/engine_stop.py::_send_group": "gone",
+    "delivery/never_rise.py::_end_child": "gone",
     "delivery/verify_slot.py::_Run.handle": "gone",
     "delivery/verify_slot.py::_group_alive": "gone",
     "delivery/verify_slot.py::_kill_group": "gone",
     "hosts/omlx_reactive_restart.py::run_gate": "gone",
+    "release/railway_deploy_adapter.py::_git": "gone",
     "system/forge_api.py::_run_cancellable": "gone",
     "verification/verified_tree.py::_signal_group": "gone",
     "verification/verify_exec.py::execute": "gone",

@@ -465,8 +465,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
     engine_strays.sweep(engine_ledger.runs_root(), _now)  # the strays of every run whose lock is free are ended
     try:
         root = engine_ledger.runs_root()
-        if (not os.path.lexists(creation_lock_path(root, issue))
-                and not engine_ledger.find_runs(root, issue, project)):
+        if not os.path.lexists(creation_lock_path(root, issue)) and not engine_ledger.find_runs(root, issue, project):
             # A new run's set is judged before the runs root or the issue's creation lock exists; when either exists the
             # judgement waits for the lock, so a running or open run answers first.
             checked = _validate(procedures_dir, table, caps=True, entry=entry)

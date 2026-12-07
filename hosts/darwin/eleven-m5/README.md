@@ -321,11 +321,11 @@ entries); it changes no decision.
 Each kill is one line:
 
 ```
-<time> memory_kill reason=<floor|run_bound> owner=<user> workload=<agent:dir|agent:session:pid|ci:user:pid|ci:user:orphans> root_pid=<pid> root="<command>" processes=<n> tree_gib=<size> available_before_gib=<n> available_after_gib=<n> signals=<term|term+kill> class=<agent_run|verify_run|agent_session|ci_job> local_processes=<n>
+<time> memory_kill reason=<floor|run_bound|runaway> owner=<user> workload=<agent:dir|agent:session:pid|ci:user:pid|ci:user:orphans|runaway:tree:pid|runaway:command> root_pid=<pid> root="<command>" processes=<n> tree_gib=<size> available_before_gib=<n> available_after_gib=<n> signals=<term|term+kill> [runaway_by=<tree|command> bound=<n>] [class=<agent_run|verify_run|agent_session|ci_job>] local_processes=<n>
 ```
 
 The workload key is percent-encoded (`/` and `:` kept), so a directory name with a
-space or a newline stays on one line. `class` is the ended workload's class.
+space or a newline stays on one line. `class` is the ended workload's class. A `reason=runaway` kill (more than 1000 signallable agent-user processes in one tree or on one command line, ended whatever memory reads) has `runaway_by=<tree|command> bound=1000` in place of `class` (`tree` for one tree, rooted at its topmost ancestor, and `command` for processes sharing one exact command line, rooted at the lowest pid), because it spans workloads; the record's `runaway_kills` counts such kills beside `kills`.
 `local_processes` is the number of agent-user processes with a cwd in a declared
 root that the kill leaves running, counted on a table read for that kill and
 without the ended tree, protected pids, other users and cwds outside every root;
@@ -401,6 +401,12 @@ has both totals and at least one process: the record carries `skipped_reads`, th
 the sample line `census_skipped_reads`. The unowned figure then includes the skipped processes' footprint,
 so it reads higher. A report with no totals or no process is an incomplete census: it records an `error`
 and no figure, and so does a timeout, a failed run or output that is not parseable.
+
+A census record with an `error` is an unread census: the unowned and top-owner figures stay null, never 0. After
+two samples in a row found one (each census record counted once, by its `at`, and only within 150 s of the sample), the watcher queues one `census_unread` alert for the episode, naming the census's
+error, the live process count per user (every user) and the five command lines held by the most processes (values of credential arguments and `NAME=value` words redacted), all from one
+`ps -axwwo user=,pid=,args=` listing (a failed listing is said in the alert; `footprint` is never run for it). The
+episode ends at the next census that reads, and a later run of two alerts again.
 
 Each sample line also ends with `events`, what changed since the previous sample. `ram_disk_attached` and
 `ram_disk_detached` come from `hdiutil info -plist` (the `ram://` images, named by their whole disk and

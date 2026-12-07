@@ -505,8 +505,7 @@ def communicate(process: subprocess.Popen, data: bytes | None, *,
         feeder.start()
     deadline = None if timeout is None else time.monotonic() + timeout
     while True:
-        wait = POLL_SECONDS if deadline is None else max(
-            0, min(POLL_SECONDS, deadline - time.monotonic()))
+        wait = POLL_SECONDS if deadline is None else max(0, min(POLL_SECONDS, deadline - time.monotonic()))
         try:
             output = process.communicate(None, timeout=wait)
         except subprocess.TimeoutExpired:
