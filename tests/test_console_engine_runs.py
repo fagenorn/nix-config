@@ -92,7 +92,7 @@ class ReadingTest(unittest.TestCase):
         cases = {
             "moving.jsonl": (LIVE, "moving", "planning, moving"),
             "waiting.jsonl": (LIVE, "waiting", "building, waiting for a free session slot on this host"),
-            "stopped.jsonl": (LIVE, "stopped", "stopped at claim lost, needs your decision"),
+            "stopped.jsonl": (LIVE, "stopped", "stopped at claim lost, with its manager"),
             "not-running.jsonl": (DEAD, "stopped", "stopped at an end it left no record of, needs a retry"),
             "done.jsonl": (LIVE, "done", "done"),
         }
@@ -121,7 +121,7 @@ class ReadingTest(unittest.TestCase):
 
     def test_a_stop_without_the_member_still_reads_needs_your_decision(self):
         entry = self._stopped_at_dirty()
-        self.assertEqual(entry["text"], "stopped at dirty, needs your decision")
+        self.assertEqual(entry["text"], "stopped at dirty, with its manager")
         self.assertEqual(entry["reading"], "stopped")
 
     def test_a_not_answerable_stop_keeps_the_unread_suffix(self):
@@ -242,6 +242,11 @@ class ReadingTest(unittest.TestCase):
             "acme/app": [engine_runs.engine_entry(states[1], None), engine_runs.engine_entry(states[0], None)],
             "other/app": [engine_runs.engine_entry(states[2], None)]})
 
+    def test_a_run_stopped_before_its_first_step_shows_but_records_no_ending(self):
+        state = bare_state(stage=None, last_event=LAST_AT, stop={"name": "claim-lost", "need": "nothing"})
+        self.assertEqual(engine_runs.engine_entry(state, LAST_MS)["text"], "stopped at claim lost, needs nothing")
+        self.assertEqual(engine_runs.ended_changes([state], frozenset(), LAST_MS), [])
+
 
 class EngineRunsTest(unittest.TestCase):
     def test_a_poll_carries_each_shown_runs_events_with_its_child_runs_in_time_order(self):
@@ -275,7 +280,22 @@ class EngineRunsTest(unittest.TestCase):
         state = bare_state(stage="building", stop={"name": "slice-conflict", "need": "owner-decision"},
                            last_event=LAST_AT)
         self.assertEqual(engine_runs.line_text(state),
-                         "stopped at work that overlaps other work or main, needs your decision")
+                         "stopped at work that overlaps other work or main, with its manager")
+
+
+class RunTrackerTest(unittest.TestCase):
+    RUN = {"run": "1511-20261121T160231Z-a1b2", "project": "example/project", "issue": 1511}
+
+    def test_the_poll_keeps_the_recorded_tracker_else_a_legacy_runs_repository_as_a_github_identity(self):
+        recorded = {**self.RUN, "tracker": "github:upstream/app", "inputs": {"repo": "fork/app"}}
+        self.assertEqual(engine_runs.run_tracker(recorded), "github:upstream/app")
+        legacy = {**self.RUN, "inputs": {"repo": "upstream/app"}}
+        self.assertEqual(engine_runs.run_tracker(legacy), "github:upstream/app")
+        for bare in ({**self.RUN}, {**self.RUN, "inputs": {}}, {**self.RUN, "inputs": {"repo": 7}},
+                     {**self.RUN, "inputs": {"repo": ""}}):
+            with self.subTest(run=bare):
+                self.assertIsNone(engine_runs.run_tracker(bare))
+        self.assertNotIn("tracker", engine_ledger.fold(legacy, [], lambda pid, started: False).as_json())
 
 
 class SprintEngineTest(unittest.TestCase):
@@ -599,15 +619,16 @@ class NeedsYouTest(unittest.TestCase):
         projects = [view.ProjectState("acme/app", "/srv/app", 1, "2026-11-21T10:00:00Z", 0)]
         return view.derive_view(states=projects, now_ms=LAST_MS, engine_runs=list(states))
 
-    def test_a_stop_that_waits_on_a_look_or_a_retry_counts_nothing_and_stays_on_its_run_line(self):
-        for need in ("owner-look", "retry"):
+    def test_a_stop_that_asks_for_the_owner_counts_nothing_and_stays_on_its_run_line(self):
+        for need in ("owner-decision", "owner-look", "retry"):
             with self.subTest(need=need):
                 derived = self.derive(stopped_state(need), bare_state(run="42-20261121T160000Z-ab12", issue=42,
                                                                       stage="landing", last_event=LAST_AT,
                                                                       stop={"name": "claim-lost", "need": need}))
                 statement = derived["statement"]
                 self.assertEqual((statement["inbox_items"], statement["headline"]), (0, inbox.DONE_HEADLINE))
-                self.assertEqual([r["need"] for r in derived["entries"][0]["engine_runs"]], [need, need])
+                self.assertCountEqual([(r["issue"], r["need"]) for r in derived["entries"][0]["engine_runs"]],
+                                      [(41, need), (42, need)])
 
     def test_a_run_that_asks_nothing_of_the_owner_counts_none(self):
         states = (stopped_state("nothing"), live_state(), bare_state(stage="landing", done=True, last_event=LAST_AT),
@@ -633,9 +654,9 @@ class EnginePageTest(unittest.TestCase):
         return item
 
     def test_the_stage_of_an_open_run_is_one_member_beside_its_number(self):
-        item = self.drawn({"issue": 42, "text": "stopped at claim lost, needs your decision", "wait_until": None})
+        item = self.drawn({"issue": 42, "text": "stopped at claim lost, with its manager", "wait_until": None})
         self.assertEqual([(c["cls"], page.full(c)) for c in item["children"]],
-                         [("issue", "#42"), ("stage", "stopped at claim lost, needs your decision")])
+                         [("issue", "#42"), ("stage", "stopped at claim lost, with its manager")])
 
     def test_an_engine_runs_spend_figure_links_to_its_spend_item(self):
         run = {"issue": 42, "run_id": RUN_ID, "text": "building, moving", "wait_until": None,
