@@ -59,7 +59,9 @@ beside `github-actions-health`. Its target is a `github_repository` (`kind`, `re
 `environment` and `services` (a non-empty `string_list`), all required. Its executables are
 `gh` and `railway`. It also runs `git` when the host has it, without the variables that select
 another repository or override its history or configuration, each in its own process group
-that a timeout ends whole, and addressing the cache by `--git-dir`; `git` is undeclared because a host without it falls back to GitHub's
+that a timeout ends whole (automatic maintenance is off, through `--no-auto-maintenance` on the
+fetch and `gc.auto=0` and `maintenance.auto=false` in the store, so no child detaches from that
+group), and addressing the cache by `--git-dir`; `git` is undeclared because a host without it falls back to GitHub's
 compare, and the descriptor, whose digest a compiled profile pins, stays unchanged.
 
 The `railway` it runs is the one on the release's PATH, which the project's dev shell provides:
@@ -212,10 +214,12 @@ def git_fetch_argv(store: str, base: str, head: str) -> list[str]:
     """Fetch both commits, without blobs, through the `gh auth login` credential.
 
     Each commit lands in `refs/railway/<sha>`: a ref-less store has nothing to negotiate from,
-    so every later fetch would download the whole history again.
+    so every later fetch would download the whole history again. Auto maintenance is off,
+    because `git maintenance run --auto` detaches into its own session by default
+    (`maintenance.autoDetach`), where the process-group kill cannot reach it.
     """
     return ["git", "--git-dir", store, *_git_credentials(), "fetch", "--quiet", "--no-tags",
-            "--filter=blob:none", "origin", f"{base}:{GIT_KEEP_REFS}/{base}",
+            "--no-auto-maintenance", "--filter=blob:none", "origin", f"{base}:{GIT_KEEP_REFS}/{base}",
             f"{head}:{GIT_KEEP_REFS}/{head}"]
 
 
@@ -698,7 +702,8 @@ def _local_compare(repository: str, base: str, head: str,
     steps = [["git", "init", "--bare", "--quiet", store]]
     steps += [["git", "config", "--file", f"{store}/config", key, value] for key, value in (
         ("remote.origin.url", git_remote(repository)), ("remote.origin.promisor", "true"),
-        ("remote.origin.partialclonefilter", "blob:none"))]
+        ("remote.origin.partialclonefilter", "blob:none"), ("gc.auto", "0"),
+        ("maintenance.auto", "false"))]
     steps.append(git_fetch_argv(store, base, head))
     for argv in steps:
         done = _git(argv, deadline)
