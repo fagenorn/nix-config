@@ -873,6 +873,7 @@ class RunState:
     delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
     tests_measured: bool | None = None  # the console's reading of the run's latest `prove` result (issue 2139); not in `as_json`
     tests_reason: str | None = None  # why it measured nothing, when `tests_measured` is false; not in `as_json`
+    tracker: str | None = None  # the tracker identity of the run's issue, set by the console poll; not in `as_json`
 
     def as_json(self) -> dict:
         return {"run": self.run, "project": self.project, "issue": self.issue,
@@ -884,8 +885,7 @@ class RunState:
 
 
 def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
-         alive: Callable[[int, str], bool],
-         holder: Mapping[str, object] | None = None) -> RunState:
+         alive: Callable[[int, str], bool], holder: Mapping[str, object] | None = None) -> RunState:
     """Derive a run's state from its events in one pass; no file, clock or process.
 
     `process` is the last one with no stored result, `alive` its probe's answer, whatever the stop or done state;

@@ -122,8 +122,7 @@ null when `derive_view` is given none.
 The headline is "1 card needs you" or "<n> cards need you", `inbox_items` being the length of `inbox.open` (a waiting brief is one,
 and so is each open question of the registration's plan, and each retry, apply, confirm,
 failure or trust card, see below, and each open permission card, and each held sprint card (`held_sprint`);
-a run stopped with need `owner-decision` is one `stopped_run` card (`card_entries`) for a day, counted like any card, while a run stopped
-with another need and a sprint whose manager cannot hear the console count nothing, #2303, ADR-console-111;
+a run stopped with a need and a sprint whose manager cannot hear the console count nothing, #2303, ADR-console-111;
 a stale-check prompt (`inbox.addresses_nobody`), restored from the log or past, is dropped before any reader and counts nowhere, #2276. A manager's
 waiting state alone (a session waiting for an answer or a permission) counts nothing, #1424: only an open permission card does), else
 `ALL_OUT_HEADLINE` ("No account has allowance left", #1799) when every profile is out of usage, else `STALE_HEADLINE` when a registered
@@ -560,8 +559,10 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
 
     `engine_runs` is the `engine_runs` argument's runs of this project as `engine_runs.project_lines` gives them (each with
     its `spend`), in issue order; it is empty without the argument, a run of an unregistered project shows nowhere, and a project with one is active.
-    A run stopped with a `need` shows on its project's run line, and counts nowhere in `inbox_items` or the headline (#2303), except
-    that a run stopped with need `owner-decision` is also one `stopped_run` card (`card_entries`) for a day, counted like any card.
+    A run stopped with a `need` other than `nothing` shows on its project's run line only and counts nowhere in `inbox_items` or the headline (#2303).
+    A stopped run whose issue the tracker reads closed (the `closed_issues` argument: a project id to the issue numbers read closed, None
+    by default) shows nowhere: no run line, no active project, no count, and its time in the sprint lane and the host totals ends at its last event
+    (`sprint_time.place_task(closed=...)`), keeping what was worked; an open or unknown one shows on its project's run line only (#2357).
     With `engine_lines` false (a guest's view) no engine run line is shown or counted, while the states still feed each sprint's movement.
 
     `suite_time` is present only with a reading (`suite_time.py`): the project's suite seconds over the last weeks, oldest
@@ -2138,25 +2139,31 @@ def _claimed_runs(sprint: SprintState, runs: Iterable[engine_runs_module.RunStat
 
 def _run_task(run: engine_runs_module.RunState, records: Sequence[InboxRecord], holds: Iterable[sprint_time.Hold],
               events: Mapping[str, Sequence[Mapping]], window: tuple[datetime, datetime],
-              roots: Mapping[str, Sequence[Mapping]], lines: Collection[int] = frozenset()) -> sprint_time.TaskTime:
+              roots: Mapping[str, Sequence[Mapping]], lines: Collection[int] = frozenset(),
+              closed: Collection[str] = frozenset()) -> sprint_time.TaskTime:
     owned = [{"waiting_since": r.waiting_since, "answered_at": r.answered_at} for r in records
              if r.item.get("issue") == run.issue and id(r) not in lines
              and (r.answered_at is not None or not r.item["answered"])]
-    return sprint_time.place_task(events[run.run], owned, holds, run.engine_alive, window, roots.get(run.run))
+    return sprint_time.place_task(events[run.run], owned, holds, run.engine_alive, window, roots.get(run.run),
+                                  run.run in closed)
 
 
 def _sprint_tasks(sprint: SprintState, records: Sequence[InboxRecord], runs: Iterable[engine_runs_module.RunState],
                   events: Mapping[str, Sequence[Mapping]], window: tuple[datetime, datetime],
-                  roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> list[sprint_time.TaskTime]:
+                  roots: Mapping[str, Sequence[Mapping]] = EMPTY,
+                  closed: Collection[str] = frozenset()) -> list[sprint_time.TaskTime]:
     """The time of each task of a sprint over `window`: its shown engine runs with kept events."""
     lines = {id(r) for r in sprint_checks(sprint, records)}
-    return [_run_task(run, records, sprint.holds, events, window, roots, lines) for run in _claimed_runs(sprint, runs, events)]
+    return [_run_task(run, records, sprint.holds, events, window, roots, lines, closed)
+            for run in _claimed_runs(sprint, runs, events)]
 
 
 def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: Sequence[engine_runs_module.RunState],
           events: Mapping[str, Sequence[Mapping]], now_ms: int | None,
-          roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> tuple[dict[str, dict], dict | None]:
-    """The lane of each running sprint with a placed minute, by sprint id, and the view's `time` (None with no lane)."""
+          roots: Mapping[str, Sequence[Mapping]] = EMPTY,
+          closed: Collection[str] = frozenset()) -> tuple[dict[str, dict], dict | None]:
+    """The lane of each running sprint with a placed minute, by sprint id, and the view's `time` (None with no lane).
+    A run in `closed` (stopped, its issue read closed, #2357) ends at its last event, so it accrues no more time."""
     if now_ms is None or not events:
         return {}, None
     found: dict[str, dict] = {}
@@ -2166,7 +2173,8 @@ def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: 
             continue
         named = [r for r in records if r.item.get("project_id") == sprint.project_id and not is_waiting(r.item)]
         window_end = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
-        tasks = _sprint_tasks(sprint, named, runs, events, (window_end - timedelta(hours=LANE_HOURS), window_end), roots)
+        tasks = _sprint_tasks(sprint, named, runs, events, (window_end - timedelta(hours=LANE_HOURS), window_end), roots,
+                              closed)
         stretches = sprint_time.sprint_lane(tasks)
         if stretches:
             found[sprint.sprint_id] = {"stretches": [_stretch_entry(s) for s in stretches]}
@@ -2219,7 +2227,7 @@ def _claim_order(sprint: SprintState, first: datetime | None) -> tuple[bool, boo
 
 def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: Sequence[engine_runs_module.RunState],
               events: Mapping[str, Sequence[Mapping]], now_ms: int | None, registered: Collection[str],
-              roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> dict | None:
+              roots: Mapping[str, Sequence[Mapping]] = EMPTY, closed: Collection[str] = frozenset()) -> dict | None:
     """The host's minutes over today (UTC midnight to now) and the last 7 days (UTC midnight six days ago to now): None with no clock
     or no kept ledger. Each engine run is placed once, for the sprint that shows it and was alive at its first event, else a running
     one, else the first by id; a run no sprint shows is the outside-a-sprint row."""
@@ -2250,11 +2258,11 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
                 continue
             if sprint is None:
                 tasks = [_run_task(run, [r for r in records if r.item.get("project_id") == run.project and not is_waiting(r.item)],
-                                   (), events, window, roots) for run in mine]
+                                   (), events, window, roots, closed=closed) for run in mine]
             else:
                 named = [r for r in records if r.item.get("project_id") == sprint.project_id and not is_waiting(r.item)]
                 lines = {id(r) for r in sprint_checks(sprint, named)}
-                tasks = [_run_task(run, named, sprint.holds, events, window, roots, lines) for run in mine]
+                tasks = [_run_task(run, named, sprint.holds, events, window, roots, lines, closed) for run in mine]
             placed, _, unknown = sprint_time.sprint_minutes(tasks)
             rows.append({"sprint_id": None if sprint is None else sprint.sprint_id,
                          "project_id": None if sprint is None else sprint.project_id,
@@ -2448,6 +2456,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    waits: Sequence[Mapping] = (), read: ReadState | None = None,
                    questions: Mapping | None = None, prompted: Collection[str] = (),
                    engine_runs: Sequence[Mapping] = (), engine_states: Sequence[engine_runs_module.RunState] = (),
+                   closed_issues: Collection[int] = (),
                    moves: Mapping[str, MoveNote] | None = None, titles: Mapping[int, str] = EMPTY,
                    repo: str | None = None, associated: Mapping[str, Sequence[str]] | None = None,
                    permission_held: Collection[str] = (), suite_time: SuiteTime | None = None,
@@ -2475,7 +2484,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               prompted=s.sprint_id in prompted,
                               engine=engine_runs_module.sprint_engine(
                                   engine_states, s.project_id, sprint_issue_numbers(s), now_ms,
-                                  lambda session, sprint=s: is_manager_session(sprint, session)),
+                                  lambda session, sprint=s: is_manager_session(sprint, session),
+                                  closed_issues),
                               move=(moves or {}).get(s.sprint_id), titles=titles,
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held, repo=repo,
@@ -2824,6 +2834,7 @@ def derive_view(
     sharing: Mapping | None = None, moves: Mapping[str, MoveNote] | None = None,
     engine_runs: Iterable[engine_runs_module.RunState] | None = None, engine_lines: bool = True,
     issue_titles: Mapping[str, Mapping[int, str]] | None = None, issue_repos: Mapping[str, str] | None = None,
+    closed_issues: Mapping[str, Collection[int]] | None = None,
     suite_time: Mapping[str, SuiteTime] | None = None,
     prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None, host: str | None = None,
     engine_events: Mapping[str, Sequence[Mapping]] | None = None,
@@ -2873,6 +2884,12 @@ def derive_view(
     stale_projects = sorted(p for p in registered if p in health and not health[p].ok)
     engine_states = list(engine_runs or ())
     lines = engine_runs_module.project_lines(engine_states, now_ms, spend) if engine_lines else {}
+    for project_id, closed in (closed_issues or {}).items():
+        kept = [e for e in lines.get(project_id, ()) if not (e["reading"] == "stopped" and e["issue"] in closed)]
+        if kept:
+            lines[project_id] = kept
+        else:
+            lines.pop(project_id, None)
     drafted: dict[str, list[SprintState]] = {}
     finished: dict[str, list[SprintState]] = {}
     for sprint in sorted((sprints or {}).values(), key=lambda s: (-s.stated_seq, s.sprint_id)):
@@ -3002,10 +3019,13 @@ def derive_view(
                                  if (r.item["answered"] or not inbox.is_not_ready(r.item))
                                  and (r.item["project_id"], r.item["key"]) not in held_away) if r is not None]
     owned_gone = [r for r in (owner_time(r) for r in gone) if r is not None]
+    closed_runs = {run.run for run in (*engine_states, *engine_earlier)
+                   if engine_runs_module.reading(run) == "stopped" and run.issue in (closed_issues or {}).get(run.project, ())}
     sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*owned_records, *owned_gone],
-                                     engine_states, engine_events or {}, now_ms, engine_roots or {})
+                                     engine_states, engine_events or {}, now_ms, engine_roots or {}, closed_runs)
     host_spans = host_time((s for group in (*drafted.values(), *finished.values()) for s in group),
-                           [*owned_records, *owned_gone], [*engine_states, *engine_earlier], engine_events or {}, now_ms, registered, engine_roots or {})
+                           [*owned_records, *owned_gone], [*engine_states, *engine_earlier], engine_events or {}, now_ms, registered,
+                           engine_roots or {}, closed_runs)
     active = _order(s for s in states if is_active(s))
     quiet = _order(s for s in states if not is_active(s))
     open_by_project: dict[str, list[InboxRecord]] = {}
@@ -3018,6 +3038,7 @@ def derive_view(
                               sprint_waits=sprint_waits, waits=project_waits.get(s.project_id, ()),
                               read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
                               engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves,
+                              closed_issues=(closed_issues or {}).get(s.project_id, ()),
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
                               repo=(issue_repos or {}).get(s.project_id),
                               associated=associated, permission_held=permission_held,
@@ -3040,16 +3061,9 @@ def derive_view(
     deaf = [sprint["sprint_id"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
             if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["sprint_id"] not in counted]
     held = card_entries.held_cards(entries, SENTENCE_STOPS)
-
-    def issue_url(project_id: str, issue: int) -> str | None:
-        repo = (issue_repos or {}).get(project_id)
-        return None if repo is None else ISSUE_URL.format(repo=repo, issue=issue)
-
-    stopped = (card_entries.stop_cards(engine_states, registered, issue_titles or {}, issue_url, now_ms)
-               if engine_lines else [])
     open_count = (len(briefs) + len(stalls) + len(starts) + len(unprogressed) + len(signins) + len(adoptions)
                   + len(releases) + len(prompts) + len(asked) + len(retries) + len(registering) + len(applies) + len(confirms)
-                  + len(failures) + len(trusts) + len(placed) + len(card_entries_open) + len(held) + len(stopped))
+                  + len(failures) + len(trusts) + len(placed) + len(card_entries_open) + len(held))
     all_out = bool(capacity["all_out"])
     headline = _headline(open_count, bool(stale_projects), all_out, len(states), len(deaf))
     next_expected = inbox.next_expected(entries + quiet_entries, headline)
@@ -3075,8 +3089,6 @@ def derive_view(
         sentence = PERMISSION_SENTENCE
     elif held and open_count == len(held):
         sentence = card_entries.HELD_SENTENCE
-    elif stopped and open_count == len(stopped):
-        sentence = card_entries.STOP_SENTENCE
     elif retries or applies or confirms or failures or trusts or any(e["questions"] for e in registering):
         sentence = REGISTER_SENTENCE
     elif any(e["text"] for e in registering):
@@ -3090,8 +3102,7 @@ def derive_view(
     elif releases and open_count == len(releases):
         sentence = RELEASE_SENTENCE
     elif open_count:
-        sentence = (card_entries.stop_mixed_sentence(held=bool(held), others=open_count > len(held) + len(stopped))
-                    if stopped else (card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE))
+        sentence = card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE
     elif deaf:
         sentence = DEAF_SENTENCE
     else:
@@ -3132,7 +3143,6 @@ def derive_view(
                           + [_failed_start_entry(s) for s in starts]
                           + [_progress_entry(s) for s in unprogressed]
                           + held
-                          + stopped
                           + [_signin_entry(e, signin_runs) for e in signins]
                           + adoptions
                           + releases

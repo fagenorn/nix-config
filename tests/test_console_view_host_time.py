@@ -95,6 +95,19 @@ class ViewHostTimeTest(unittest.TestCase):
         self.assertEqual(host["today"]["buckets"], minutes(working_build=300, working_checks=360, owner=60))
         self.assertEqual(host["week"]["buckets"], minutes(working_build=420, working_checks=600, owner=60))
 
+    def test_a_stopped_run_whose_issue_reads_closed_keeps_its_worked_time_and_stops_accruing_idle_time(self):
+        run = dataclasses.replace(run_of(10), stop={"name": "claim-lost", "need": "owner-decision"}, engine_alive=False)
+        events = {run.run: (entered(6, "building"), ev("stop_reached", 5, step="step", stop="claim-lost", need="owner-decision"))}
+        sprints = {IDS["a"]: SPRINTS[IDS["a"]]}
+        for name, closed, idle in (("open", {"p00": set()}, 300), ("unknown", {}, 300), ("closed", {"p00": {10}}, 0)):
+            with self.subTest(name):
+                view = view_of(sprints=sprints, runs=[run], events=events, records={}, closed_issues=closed)
+                self.assertEqual(view["host_time"]["today"]["buckets"], minutes(working_build=60, idle=idle))
+                self.assertEqual(view["host_time"]["week"]["buckets"], minutes(working_build=60, idle=idle))
+                (sprint,) = (s for e in view["entries"] for s in e["sprints"])
+                self.assertEqual([(s["bucket"], s["words"]) for s in sprint["lane"]["stretches"]],
+                                 [("working-build", "building")] + ([("idle", "idle or stuck")] if idle else []))
+
     def test_the_headline_names_every_wait_bucket_by_the_words_of_its_table_row(self):
         legend = {e["bucket"]: e["words"] for e in view_of()["host_time"]["legend"]}
         for bucket in WAITS:
