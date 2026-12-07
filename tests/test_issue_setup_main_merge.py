@@ -249,20 +249,38 @@ class MainMergeTest(unittest.TestCase):
         self.assertEqual((code, answer["verdict"]), (0, "aborted"), answer)
         self.assertEqual(answer["named"], [{"finding": "shared.txt", "restates": "the builder gave no reason"}])
 
-    def test_merge_unsettled_names_a_merge_left_in_progress_or_a_moved_branch(self):
+    def test_merge_unsettled_aborts_the_merge_a_builder_left_open_and_keeps_the_files_and_the_reason(self):
+        w = self.w
+        self.conflicting()
+        head = w.head()
+        self.merge_into_worktree()
+        self.assertTrue(self.merge_head())
+
+        code, answer = self.unsettled(head, "unsure")
+
+        self.assertEqual((code, answer["verdict"], answer["files"]), (0, "aborted", ["shared.txt"]), answer)
+        self.assertEqual(answer["named"], [{"finding": "shared.txt", "restates": "unsure"}])
+        self.assertIn("aborted", answer["detail"])
+        self.assertFalse(self.merge_head())
+        self.assertEqual((w.head(), self.porcelain()), (head, ""))
+
+    def test_merge_unsettled_with_no_notes_names_the_files_and_that_the_builder_gave_no_reply(self):
         w = self.w
         self.conflicting()
         head = w.head()
         self.merge_into_worktree()
 
-        code, answer = self.unsettled(head, "unsure")
+        code, answer = w.run(["merge-unsettled", "--worktree-path", str(w.worktree), "--head", head,
+                              "--files", json.dumps(["shared.txt"])])
 
-        self.assertEqual((code, answer["verdict"]), (0, "left"), answer)
-        self.assertEqual(answer["named"][0], {"finding": f"a merge is in progress in {w.worktree}", "restates": "unsure"})
-        self.assertEqual(answer["named"][1:], [{"finding": "shared.txt", "restates": "unsure"}])
-        self.assertEqual(answer["files"], ["shared.txt"])
+        self.assertEqual((code, answer["verdict"]), (0, "aborted"), answer)
+        self.assertEqual(answer["named"], [{"finding": "shared.txt", "restates": "the builder gave no reply or made no merge"}])
+        self.assertFalse(self.merge_head())
 
-        w.worktree_git("merge", "--abort")
+    def test_merge_unsettled_names_a_moved_branch(self):
+        w = self.w
+        self.conflicting()
+        head = w.head()
         w.commit("extra.txt", "x\n", "an extra commit")
 
         code, answer = self.unsettled(head, "unsure")
@@ -281,6 +299,71 @@ class MainMergeTest(unittest.TestCase):
         self.assertEqual((code, answer["verdict"]), (0, "left"), answer)
         self.assertEqual(answer["named"][0], {"finding": f"the worktree {w.worktree} has uncommitted changes",
                                               "restates": "unsure"})
+
+    def test_merge_sides_judges_a_renamed_file_by_the_content_each_side_had_before_the_merge(self):
+        w = self.w
+        w.advance_main("old.py", "a\nb\nc\nd\n")
+        w.sync(w.unstacked)
+        w.worktree_git("mv", "old.py", "new.py")
+        (w.worktree / "new.py").write_text("A\nb\nc\nd\n", encoding="utf-8")
+        w.worktree_git("add", "new.py")
+        w.worktree_git("commit", "-m", "rename and edit line 1")
+        w.advance_main("old.py", "a\nB\nc\nd\n")
+        self.merge_into_worktree()
+        self.assertEqual(w.worktree_git("diff", "--name-only", "--diff-filter=U").stdout.split(), ["new.py"])
+        main_old = w.worktree_git("show", "origin/main:old.py").stdout
+        (w.worktree / "new.py").write_text(main_old, encoding="utf-8")  # main's whole version, under the new name
+        w.worktree_git("add", "new.py")
+        w.worktree_git("commit", "--no-edit")
+
+        code, answer = self.sides(w.head())
+
+        self.assertEqual((code, answer["verdict"], answer["files"]), (0, "one-sided", ["new.py"]), answer)
+        self.assertEqual(answer["named"], [{"finding": "new.py",
+                                            "restates": "a resolution that keeps origin/main's whole version of the file"}])
+
+    def test_intent_reads_a_commit_body_that_holds_the_record_separator_bytes(self):
+        w = self.w
+        tip = self.conflicting(message="Merge pull request #41 from o/b\n\nTeach b \x1e and \x1f too")
+
+        code, answer = self.conflict()
+
+        self.assertEqual((code, answer["verdict"]), (0, "conflict"), answer)
+        self.assertEqual(answer["intent"], [{"file": "shared.txt", "pulls": [
+            {"number": 41, "commit": tip, "title": "Teach b \x1e and \x1f too"}]}])
+
+    def test_main_conflict_refuses_a_merge_in_progress_and_names_it(self):
+        w = self.w
+        self.conflicting()
+        self.merge_into_worktree()
+
+        code, answer = self.conflict()
+
+        self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "merge_in_progress"), answer)
+        self.assertEqual(answer["named"][0]["finding"], f"a merge is in progress in {w.worktree}")
+
+    def test_main_conflict_refuses_an_ignored_local_file_main_adds_under_another_spelling(self):
+        w = self.w
+        w.worktree_git("config", "core.ignorecase", "true")  # as on APFS, where out.log and Out.log are one file
+        self.conflicting()
+        w.commit(".gitignore", "*.log\n", "ignore logs")
+        (w.worktree / "out.log").write_text("mine\n", encoding="utf-8")
+        w.advance_main("Out.log", "main's\n")
+
+        code, answer = self.conflict()
+
+        self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "ignored_file"), answer)
+        self.assertEqual([entry["finding"] for entry in answer["named"]], ["out.log"])
+        self.assertEqual((w.worktree / "out.log").read_text(encoding="utf-8"), "mine\n")
+
+    def test_main_conflict_names_what_it_could_not_read_when_it_fails(self):
+        w = self.w
+        self.conflicting()
+
+        code, answer = w.run(["main-conflict", "--worktree-path", str(w.worktree), "--branch", "other"])
+
+        self.assertEqual(answer["named"], [{"finding": "the conflict with the integration branch could not be read",
+                                            "restates": answer["detail"]}])
 
     def test_merge_unsettled_files_must_be_a_json_list_of_strings(self):
         w = self.w

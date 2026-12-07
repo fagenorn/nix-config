@@ -261,7 +261,7 @@ class ProveResolveRouteTests(Replayed):
                        "git -C <worktree> merge-base --is-ancestor <tip> HEAD",
                        "Do not fetch and do not read origin/{{preflight.integration_branch}}",
                        "the commit to merge, called the tip, is {{prepare.tip}}",  # merged as given: the conflicts stay named
-                       "ls-files --others --ignored --exclude-standard",  # the proof's ignored-file check, on the tip
+                       "The engine has already checked that the merge cannot overwrite an ignored local file",  # `main-conflict`'s check
                        "If the files left conflicted are not exactly {{prepare.files}}",
                        "Where the two cannot both stand, do not choose one",
                        "gh issue view {{run.issue}} --repo {{run.repo}} --comments",  # the issue's side, with the plan
@@ -271,7 +271,7 @@ class ProveResolveRouteTests(Replayed):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
         for forgotten in ("keep the issue's own intent", "git -C <worktree> fetch", "rev-parse origin/", "{{prove.",
-                          "test proof"):
+                          "test proof", "ls-files --others"):  # the builder's own spelling-blind ignored-file check
             self.assertNotIn(forgotten, text)
         self.assertLess(len(raw.encode("utf-8")), 8192)
 

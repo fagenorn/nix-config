@@ -19,7 +19,7 @@ import unittest
 from unittest import mock
 
 from agent_tools.delivery import engine_core, engine_session, landing
-from agent_tools.delivery.engine_core import Done, RunCall, StartSession, Stop
+from agent_tools.delivery.engine_core import Done, RunCall, RunCommand, StartSession, Stop
 from tests.engine_look_support import edges_of, ended, events_of, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import Replayed, reported
@@ -227,7 +227,7 @@ class MainMergeTest(Replayed):
         self.assertEqual([step for step, _ in route.edges()].count("merge-fix"), 1)
         stop = self.parent(route.world, ("continue-sync", "conflict", {"verdict": "conflict"}),
                            ("main-merge", "sync-review", ended("sync-review")))
-        self.assertEqual(stop.action, Stop("sync-review", "owner-decision", "verification"))
+        self.assertEqual(stop.action, Stop("main-merge-review", "owner-decision", "main-merge"))
 
     def test_a_fix_that_the_rereview_passes_is_held_and_done(self):
         route = self.to_the_fix()
@@ -259,43 +259,115 @@ class MainMergeTest(Replayed):
         found = route.fork().report("merge-review", "findings", {"verdict": "findings", "findings": [FINDING]}).action
         self.assertEqual((type(found), found.step), (StartSession, "merge-fix"))
 
-    def test_a_resolver_with_no_reply_or_out_of_bounds_stops_out_of_date(self):
+    def test_a_resolver_that_times_out_with_its_merge_open_has_the_merge_aborted_and_the_files_named(self):
         for outcome in ("no-reply", "out-of-bounds"):
             with self.subTest(outcome=outcome):
-                _, route, _ = self.to_the_builder()
+                world, route, prepared = self.to_the_builder()
+                before = world.head()
+                world.worktree_git("merge", "--no-ff", prepared["tip"], check=False)  # the builder's merge, left conflicted
+                self.assertEqual(world.worktree_git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode, 0)
 
-                self.assertEqual(route.report("resolve", outcome).action, Stop("out-of-date", "owner-decision", "preflight"))
+                self.assertEqual(route.report("resolve", outcome).action.step, "unanswered")
+                answer = route.real("unanswered")
+
+                self.assertEqual(answer["verdict"], "aborted")
+                self.assertEqual(answer["named"], [{"finding": "shared.txt", "restates": "the builder gave no reply or made no merge"}])
+                self.assertEqual(route.replay().action, Stop("out-of-date", "owner-decision", "preflight"))
+                self.assertEqual(world.head(), before)
+                self.assertEqual(world.worktree_git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode, 1)
+                self.assertEqual(world.worktree_git("status", "--porcelain").stdout.strip(), "")
+
+    def test_a_builder_that_blocks_with_its_merge_open_has_the_merge_aborted(self):
+        world, route, prepared = self.to_the_builder()
+        before = world.head()
+        world.worktree_git("merge", "--no-ff", prepared["tip"], check=False)
+        route.report("resolve", "blocked", {"status": "blocked", "notes": "line 2 means two things"})
+
+        answer = route.real("unsettled")
+
+        self.assertEqual((answer["verdict"], answer["named"]), (
+            "aborted", [{"finding": "shared.txt", "restates": "line 2 means two things"}]))
+        self.assertEqual(route.replay().action, Stop("out-of-date", "owner-decision", "preflight"))
+        self.assertEqual(world.head(), before)
+        self.assertEqual(world.worktree_git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode, 1)
+
+    def test_a_rejected_merge_stays_rejected_when_the_run_is_continued_on_the_unchanged_branch(self):
+        world, route, _ = self.to_the_review(settle=None)
+        route.report("merge-review", "pass", {"verdict": "pass", "findings": []})
+        first = route.real("held")
+        self.assertEqual(first["verdict"], "one-sided")
+        self.assertEqual(route.replay().action, Stop("sync-review", "owner-decision", "merge-review"))
+        before = world.head()
+
+        point = engine_core.reentry(CHILD, route.inputs, route.events, None)
+        route.events.append({"type": "continued", "step": point.step, "visit": point.visit})
+        route.cleared()
+        self.assertEqual(route.replay().action.step, "prepare")
+        self.assertEqual(route.real("prepare")["verdict"], "current")  # main is in the branch now
+        self.assertEqual(route.real("merge-of")["verdict"], "review")  # so the merge is read again, not skipped
+        route.real("sides")
+        self.assertEqual(route.replay().action.step, "merge-review")  # reviewed afresh, and a pass is still held
+        route.report("merge-review", "pass", {"verdict": "pass", "findings": []})
+        again = route.real("held")
+
+        self.assertEqual(again["verdict"], "one-sided")
+        self.assertEqual(route.replay().action, Stop("sync-review", "owner-decision", "merge-review"))
+        self.assertEqual(world.head(), before)
+
+    def test_a_fix_the_fixer_made_on_another_branch_is_not_the_fix_of_the_delivery_head(self):
+        world, route, _ = self.to_the_review()
+        merged = world.head()
+        route.report("merge-review", "findings", {"verdict": "findings", "findings": [FINDING]})
+        world.worktree_git("switch", "-c", "elsewhere")
+        elsewhere = world.commit("elsewhere.txt", "x\n", "a fix on another branch")
+        world.worktree_git("switch", world.BRANCH)
+        route.report("merge-fix", "done", {**FIX, "start_head": merged, "commit": elsewhere, "tests": ["t"]})
+
+        answer = route.real("merge-fixed")
+
+        self.assertEqual(answer["verdict"], "not-done")
+        self.assertEqual(route.replay().action, Stop("sync-review", "owner-decision", "merge-review"))
+        self.assertEqual(world.head(), merged)
 
     def test_a_closed_issue_stops_setup(self):
         route = Route(self, self.conflicted())
 
         self.assertEqual(route.report("preflight", "closed").action, Stop("setup", "owner-decision", "preflight"))
 
-    def test_a_prepare_that_finds_main_clean_or_held_is_done_with_no_session(self):
-        for outcome in ("clean", "current"):
-            with self.subTest(outcome=outcome):
-                route = Route(self, self.conflicted())
-                route.cleared()
+    def test_a_prepare_that_finds_main_clean_is_done_with_no_session(self):
+        route = Route(self, self.conflicted())
+        route.cleared()
 
-                self.assertEqual(route.report("prepare", outcome, {"verdict": outcome}).action, Done())
+        self.assertEqual(route.report("prepare", "clean", {"verdict": "clean"}).action, Done())
+
+    def test_a_prepare_that_finds_main_already_in_the_branch_reads_the_merge_again(self):
+        route = Route(self, self.conflicted())
+        route.cleared()
+
+        action = route.report("prepare", "current", {"verdict": "current", "head": "c" * 40}).action
+
+        self.assertEqual((type(action), action.step), (RunCommand, "merge-of"))
 
     def test_a_done_resolver_that_made_no_merge_is_unsettled(self):
         _, route, _ = self.to_the_builder()
         route.report("resolve", "done", {"status": "done", "notes": "n"})
 
         self.assertEqual(route.real("merge-of")["verdict"], "none")
-        self.assertEqual(route.replay().action.step, "unsettled")
+        self.assertEqual(route.replay().action.step, "unanswered")
+        self.assertEqual(route.real("unanswered")["verdict"], "aborted")
 
     def test_the_child_is_shaped_as_the_route_needs(self):
         routes = {"preflight": {"clear": "prepare", "closed": "setup", "parked": "setup", "duplicate": "setup",
                                 "open-pr": "setup", "error": "setup", "refused": "setup"},
-                  "prepare": {"conflict": "resolve", "clean": "done", "current": "done", "error": "out-of-date",
+                  "prepare": {"conflict": "resolve", "clean": "done", "current": "merge-of", "error": "out-of-date",
                               "refused": "out-of-date"},
-                  "resolve": {"done": "merge-of", "blocked": "unsettled", "no-reply": "out-of-date",
-                              "out-of-bounds": "out-of-date", "exhausted": "out-of-date"},
+                  "resolve": {"done": "merge-of", "blocked": "unsettled", "no-reply": "unanswered",
+                              "out-of-bounds": "unanswered", "exhausted": "unanswered"},
                   "unsettled": {"aborted": "out-of-date", "left": "out-of-date", "error": "out-of-date",
                                 "refused": "out-of-date"},
-                  "merge-of": {"clean": "done", "review": "sides", "moved": "sides", "none": "unsettled",
+                  "unanswered": {"aborted": "out-of-date", "left": "out-of-date", "error": "out-of-date",
+                                 "refused": "out-of-date"},
+                  "merge-of": {"clean": "done", "review": "sides", "moved": "sides", "none": "unanswered",
                                "error": "out-of-date", "refused": "out-of-date"},
                   "sides": {"kept": "merge-review", "one-sided": "merge-review", "error": "out-of-date",
                             "refused": "out-of-date"},
@@ -324,6 +396,7 @@ class MainMergeTest(Replayed):
                           "merge-rereview": ("land-sync-rereview.md", "direct-rereview.reply.json")})
         self.assertEqual({id_: SPECS[id_]["max_visits"] for id_ in ("resolve", "merge-fix", "merge-fixed", "held")},
                          {"resolve": 1, "merge-fix": 1, "merge-fixed": 1, "held": 2})
+        self.assertIn("preflight.worktree_path", SPECS["merge-fixed"]["in"])  # the fix must be the worktree's own HEAD
         text = (PROCEDURES / "main-merge-review.md").read_text(encoding="utf-8")
         for needle in ("git -C <worktree> show --cc {{merge-of.merge_commit}}", "{{sides.named}}", "{{prepare.intent}}",
                        "gh issue view {{run.issue}} --repo {{run.repo}} --comments", "one side's whole version",

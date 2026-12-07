@@ -14,13 +14,16 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
-from agent_tools.delivery import engine_core
+from agent_tools.delivery import engine_core, engine_ledger, engine_rounds
 from agent_tools.delivery.engine_core import RunCall, RunCommand, Stop
 from tests.engine_look_support import edges_of, ended, events_of, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.land_ledger_support import LedgerMaker
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.integration_sync_world import SyncWorld
 from tests.test_engine_verify_checks_continue import BODY, PLANNED, PREFLIGHT
@@ -31,7 +34,7 @@ setUpModule = install_platform_manifest_in_environ
 
 NAMES = ("deliver", "default", "outline")
 STEPS = StepCoverage(PROCEDURES, NAMES, only=tuple(f"{name}.{step}" for name in NAMES
-                                                   for step in ("continue-sync", "main-merge")))
+                                                   for step in ("continue-sync", "main-merge", "main-merge-gap")))
 STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command": "issue-setup",
         "subcommand": "integration-sync", "holds": "run", "max_visits": 4,
         "mutates": True, "check": {"command": "issue-setup", "subcommand": "integration-sync"},
@@ -41,7 +44,11 @@ STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command
 MAIN_MERGE = {"id": "main-merge", "stage": "verifying", "kind": "call", "procedure": "main-merge", "holds": "run",
               "max_visits": 2,
               "on": {"done": "continue-sync", "setup": "setup", "claim-lost": "claim-lost", "out-of-date": "out-of-date",
-                     "sync-review": "sync-review", "exhausted": "out-of-date"}}
+                     "sync-review": "main-merge-review", "exhausted": "main-merge-gap"}}
+MAIN_MERGE_GAP = {"id": "main-merge-gap", "stage": "verifying", "kind": "command", "command": "issue-setup",
+                  "subcommand": "main-conflict", "holds": "run", "in": ["start.worktree_path", "start.branch", "continue-sync.tip"],
+                  "on": {"conflict": "out-of-date", "clean": "out-of-date", "current": "out-of-date",
+                         "error": "out-of-date", "refused": "out-of-date", "exhausted": "out-of-date"}}
 CONFLICT = {"verdict": "conflict", "behind": 1, "files": ["shared.txt"], "tip": "1" * 40, "detail": "d", "named": []}
 VERIFY_STOPS = ("verify", "verify-unrelated", "verify-fix", "verify-fix-review")
 KEPT_STOPS = {"look": "owner-decision", "look-approve": "owner-decision", "look-fix": "owner-decision",
@@ -87,7 +94,7 @@ def continue_at(procedure: dict, inputs: dict, events: list[dict]) -> tuple[engi
     return point, engine_core.replay(procedure, inputs, events).action
 
 
-class ContinueSyncTest(unittest.TestCase):
+class ContinueSyncTest(LedgerMaker, unittest.TestCase):
     def run(self, result=None):
         STEPS.select(self.id())  # the runner runs only the tests it selected: select on the coverage of this module
         return super().run(result)
@@ -158,6 +165,9 @@ class ContinueSyncTest(unittest.TestCase):
                 # the engine renews the claim, enforced, before a pending mutating step of a procedure with a keep-alive
                 self.assertTrue(by_id["continue-sync"]["mutates"] is True and "keep_alive" in document)
                 self.assertEqual(by_id["main-merge"], MAIN_MERGE)
+                self.assertEqual(by_id["main-merge-gap"], MAIN_MERGE_GAP)
+                self.assertEqual(stops["main-merge-review"],
+                                 {"need": "owner-decision", "reenter": "main-merge", "answerable": False})
                 self.assertEqual(steps.index("resync-verify") + 1, steps.index("main-merge"))
                 self.assertEqual(steps.index("continue-sync") + 1, steps.index("stack-sync-verify"))
                 self.assertEqual(by_id["verification"]["max_visits"], 4)
@@ -189,11 +199,46 @@ class ContinueSyncTest(unittest.TestCase):
                 replay = engine_core.replay(procedure, inputs, events)
                 self.addCleanup(lambda replay=replay, name=name: STEPS.record({(name, step) for step, _ in edges_of(replay)}))
 
-                self.assertEqual(replay.action, Stop("out-of-date", "owner-decision", "continue-sync"))
                 self.assertEqual(edges_of(replay)[-1], ("main-merge", "exhausted"))
                 self.assertEqual(edges_of(replay).count(("main-merge", "done")), 2)
+                self.assertIsInstance(replay.action, RunCommand)  # the third conflict is read again, to name it
+                self.assertEqual((replay.action.step, replay.action.subcommand), ("main-merge-gap", "main-conflict"))
+                events += events_of([("main-merge-gap", "conflict", {**CONFLICT, "named": []})])
+                stopped_at = engine_core.replay(procedure, inputs, events)
+                self.addCleanup(lambda replay=stopped_at, name=name: STEPS.record({(name, step) for step, _ in edges_of(replay)}))
+                self.assertEqual(stopped_at.action, Stop("out-of-date", "owner-decision", "continue-sync"))
+
+    def test_a_third_conflict_stops_out_of_date_naming_the_files_that_conflict(self):
+        self.use_home(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        world = SyncWorld(self)
+        world.commit("shared.txt", "own\n", "own change")
+        world.advance_main("shared.txt", "main")
+        procedure, inputs = procedure_of("deliver"), inputs_of(world.unstacked)
+        events = stopped("deliver", world.worktree)
+        continue_at(procedure, inputs, events)
+        for _ in range(2):
+            events += events_of([("continue-sync", "conflict", CONFLICT), ("main-merge", "done", ended("done"))])
+        third = self.run_sync(world, procedure, engine_core.replay(procedure, inputs, events).action, world.unstacked)[1]
+        events += events_of([("continue-sync", "conflict", third)])
+        action = engine_core.replay(procedure, inputs, events).action
+        self.assertEqual((action.step, action.subcommand), ("main-merge-gap", "main-conflict"))
+        values = {"start.worktree_path": str(world.worktree), "start.branch": world.BRANCH, "continue-sync.tip": third["tip"]}
+        gap = world.run(step_argv(procedure, "main-merge-gap", values))[1]
+        events += events_of([("main-merge-gap", gap["verdict"], gap)])
+        replay = engine_core.replay(procedure, inputs, events)
+        self.addCleanup(lambda: STEPS.record({("deliver", step) for step, _ in edges_of(replay)}))
+
+        self.assertEqual((third["verdict"], gap["verdict"], gap["files"], gap["tip"]), ("conflict", "conflict", ["shared.txt"], third["tip"]))
+        self.assertEqual(replay.action, Stop("out-of-date", "owner-decision", "continue-sync"))
+        self.assertEqual(edges_of(replay)[-2:], [("main-merge", "exhausted"), ("main-merge-gap", "conflict")])
+        run = self.run_of("deliver")  # the stop's card is read from the ledger: the stored result and the stop transition
+        self.visit(run, "main-merge-gap", replay.transitions[-1].visit, gap["verdict"], gap)
+        named = engine_rounds.stop_names(run, engine_ledger.replay(run / "events.jsonl"), replay.transitions[-1])
+        self.assertEqual(named, gap["named"])
+        self.assertIn("shared.txt restates a file that conflicts with origin/main", engine_rounds.named_sentence(named))
 
     def test_a_child_stop_maps_to_the_entrys_stop(self):
+        mapped = {"sync-review": "main-merge-review"}  # the entry's own sync-review is the landing's: it re-enters the checks
         for name in NAMES:
             stops = procedure_of(name)["stops"]
             for end in ("setup", "claim-lost", "out-of-date", "sync-review"):
@@ -205,7 +250,23 @@ class ContinueSyncTest(unittest.TestCase):
                     replay = engine_core.replay(procedure, inputs, events)
                     self.addCleanup(lambda replay=replay, name=name: STEPS.record({(name, step) for step, _ in edges_of(replay)}))
 
-                    self.assertEqual(replay.action, Stop(end, stops[end]["need"], stops[end]["reenter"]))
+                    target = mapped.get(end, end)
+                    self.assertEqual(replay.action, Stop(target, stops[target]["need"], stops[target]["reenter"]))
+
+    def test_a_rejected_merge_is_reviewed_again_by_a_plain_continue_not_landed_through_the_checks(self):
+        for name in NAMES:
+            with self.subTest(procedure=name):
+                procedure, inputs = procedure_of(name), inputs_of("host-a/7-unstacked")
+                events = stopped(name, "/w")
+                continue_at(procedure, inputs, events)
+                events += events_of([("continue-sync", "conflict", CONFLICT), ("main-merge", "sync-review", ended("sync-review"))])
+                replay = engine_core.replay(procedure, inputs, events)
+                self.addCleanup(lambda replay=replay, name=name: STEPS.record({(name, step) for step, _ in edges_of(replay)}))
+                self.assertEqual(replay.action, Stop("main-merge-review", "owner-decision", "main-merge"))
+
+                point = engine_core.reentry(procedure, inputs, events, None)
+
+                self.assertEqual(point.step, "main-merge")  # the child continues at its merge review: never `verification`
 
     def test_a_continue_on_a_branch_that_holds_main_goes_to_its_checks_with_no_new_commit(self):
         world = SyncWorld(self)
