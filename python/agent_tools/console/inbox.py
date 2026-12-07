@@ -67,7 +67,8 @@ from, so the card shows the pictures and never a bare path. A text left with no 
 Every review item and every `verify-ask` item also carries `held_check` and `steps_missing`.
 A live `verify-act` item carries `activates` (#2403, ADR-console-115), the sha, when its held check (the check at the
 prompt's `check` index of the held block keyed by its `block`, `verify_answer.held_check_at`) has a `run.then` of
-`{"probe": "deployed_includes", "sha": <40 hex>}` and a `host` that is `any`, this host's name or a list holding it
+`{"probe": "deployed_includes", "sha": <40 hex>}`, a `host` that is `any`, this host's name or a list holding it
+and a prompt whose own `host` field is this host's name (the runner's prompt names the computer to act on)
 (`read_items`' `host`, this computer's short hostname when None); every other item carries none. It is read anew on each read.
 `held_check` is a list of `{"part", "text"}` in `HELD_PARTS` order (`why`, `steps`, `pass`, `blocks`), a part with
 no text left out and `blocks` always present: `Only you can check this: <why>`, `<Steps or Where>: <steps>`,
@@ -740,8 +741,8 @@ _SHA = re.compile("[0-9a-f]{40}")
 
 def _activates(marker: fm.Marker, runner_comments: Sequence[tuple[int, str, str]], host: str) -> str | None:
     """The sha a live `verify-act` prompt's held check has its `then` probe `deployed_includes` for this host, else None."""
-    if marker.fields.get("reason") != verify_owner.ACT:
-        return None
+    if marker.fields.get("reason") != verify_owner.ACT or marker.fields.get("host") != host:
+        return None  # the runner's prompt names the computer the owner is to act on (`verify_run.act`)
     try:
         index = int(marker.fields["check"])
     except (KeyError, TypeError, ValueError):
