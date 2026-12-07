@@ -42,7 +42,6 @@ from agent_tools.hosts.memory_floor import (
     parse_ps,
     protected_pids,
     read_omlx_pid,
-    UNREAD_UID,
     runaways,
     read_table,
     selection,
@@ -51,7 +50,7 @@ from agent_tools.hosts.memory_floor import (
     workloads,
 )
 from agent_tools.hosts.memory_floor_readings import libproc_readers
-from agent_tools.hosts.memory_floor_trees import depths
+from agent_tools.hosts.memory_floor_trees import UNREAD_UID, depths
 from agent_tools.hosts.omlx_memory_watch import ReadingError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1301,6 +1300,10 @@ class RunawayTest(unittest.TestCase):
         self.assertEqual({pid: known[pid] for pid in expected}, expected)
 
     def test_a_runaway_whose_every_member_left_before_the_signal_is_no_kill(self):
+        """Pins that a runaway whose every member was already gone when signalled records no kill, no kill line and no runaway count.
+
+        Main ends nothing here either, so it passes before and after; it fails if the rule counts a kill that signalled no live process.
+        """
         daemon = Daemon([100], table_of(*(
             proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js") for i in range(1001)
         )))
