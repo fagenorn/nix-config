@@ -4245,3 +4245,60 @@ class TrackerReadViewTest(unittest.TestCase):
             derive_view([state("p00", 1)],
                         health={"p00": ReadState(True, self.READ_AT)})["statement"],
             derive_view([state("p00", 1)])["statement"])
+
+
+class ViewTest(unittest.TestCase):
+    """The no-progress card reads what the manager and its deliveries did since the last nudge (#2399)."""
+
+    SID = "a" * 16
+
+    def card(self, nudged=True, activity=None, moved=None, engine=None):
+        """The view of a running sprint whose card was raised ten minutes in and, when `nudged`, nudged at twenty."""
+        from agent_tools.console.activity import Fold
+
+        base = started(self.SID) if engine is None else reported(started(self.SID), T0_MS)  # a report names the run's issue
+        stated = dataclasses.replace(
+            base, manager_session="m1", no_progress_at=iso(T0_MS + 10 * MIN),
+            idle_nudged_at=iso(T0_MS + 20 * MIN) if nudged else None)
+        runs = {} if moved is None else run("m1", "r1", T0_MS + moved * MIN, IssueStage(5, "building"))
+        ledger = {}
+        if engine is not None:
+            from agent_tools.delivery.engine_ledger import RunState
+            at = iso(T0_MS + engine * MIN)
+            ledger = {"engine_runs": [RunState("4-20261112T100100Z-ab12", "p00", 4, "building", "step", None, None, False,
+                                               at, None, True, engine_alive=True)],
+                      "engine_events": {"4-20261112T100100Z-ab12": ({"event": "step_entered", "at": at, "step": "building", "visit": 1, "stage": "building"},)}}
+        shown = derive_view([state("p00", 1)], sprints={self.SID: stated}, now_ms=T0_MS + 60 * MIN, deliveries=runs, **ledger,
+                            activity=Fold(working={"m1": tuple((T0_MS + a * MIN, None if b is None else T0_MS + b * MIN)
+                                                               for a, b in activity or ())}))
+        (found,) = [s for e in shown["entries"] for s in e["sprints"]]
+        keys = [i["key"] for i in shown["inbox"]["open"]]
+        return f"progress/{self.SID}" in keys, found["ball"], found["now_text"], shown["statement"]["headline"]
+
+    def test_the_no_progress_card_shows_only_when_neither_the_manager_answered_nor_a_delivery_moved_since_the_last_nudge(self):
+        card, ball, now_text, headline = self.card()
+        self.assertEqual((card, ball, now_text), (True, "owner", view.NOW_NO_PROGRESS_TEXT))
+        self.assertEqual(headline, "1 card needs you")
+        for label, inputs in (("a manager working after the nudge", {"activity": [(30, 40)]}),
+                              ("a manager still working", {"activity": [(5, None)]}),
+                              ("a delivery moved after the nudge", {"moved": 30}),
+                              ("an engine run of its issue moved after the nudge", {"engine": 30})):
+            with self.subTest(label):
+                card, ball, now_text, headline = self.card(**inputs)
+                self.assertFalse(card)
+                self.assertNotEqual(ball, "owner")
+                self.assertNotEqual(now_text, view.NOW_NO_PROGRESS_TEXT)
+                self.assertNotEqual(headline, "1 card needs you")
+        for label, inputs in (("a manager that worked only before the nudge", {"activity": [(11, 19)]}),
+                              ("a delivery that moved only before the nudge", {"moved": 15}),
+                              ("an engine run that moved only before the nudge", {"engine": 15})):
+            with self.subTest(label):
+                card, ball, now_text, headline = self.card(**inputs)
+                self.assertEqual((card, ball, headline), (True, "owner", "1 card needs you"))
+        for label, inputs, shown in (("worked after the card with no nudge", {"activity": [(15, 16)]}, False),
+                                     ("worked before the card with no nudge", {"activity": [(1, 9)]}, True),
+                                     ("moved after the card with no nudge", {"moved": 15}, False),
+                                     ("moved before the card with no nudge", {"moved": 5}, True)):
+            with self.subTest(label):
+                self.assertEqual(self.card(nudged=False, **inputs)[0], shown)
+        self.assertEqual(view.no_progress_shown(dataclasses.replace(started(self.SID), no_progress_at=None), 9**15, 9**15), False)

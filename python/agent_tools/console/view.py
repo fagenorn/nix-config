@@ -255,7 +255,10 @@ is one entry of `inbox.open`, after the stalls and before the progress entries, 
 briefs, stalls, failed starts, then the progress ones below. A later `manager.started`, a
 withdrawal, a brief, a listed own session or a takeover removes the card.
 
-A shown sprint whose `no_progress_at` is set (#929, a manager that stopped making progress) is
+A shown sprint whose `no_progress_at` is set (#929, a manager that stopped making progress) and for which
+`no_progress_shown` holds (#2399: nothing came after the card's window start, the last nudge `idle_nudged_at`, else
+`no_progress_at`; a working moment of the sprint's manager session in `activity`, a `DeliveryState.moved_ms` of a run of its
+manager session or its issues, or an event of an engine run it claims, is something that came after) is
 one entry of `inbox.open`, after the stalls and the failed starts and before the questions, ordered by
 `(no_progress_at, sprint_id)`, and counts in `inbox_items` and the headline. Its entry is
 
@@ -759,7 +762,7 @@ phase is `closing`, `closing`; no report, `starting`; else `on_track` ("on track
 `ball`, `ball_text` and `now_text` (#1086) are null for an ended sprint (`ended_at` set); a running sprint has exactly one ball
 and a non-empty now-sentence, and `state` and `state_text` are unchanged. `ball` (`sprint_ball`) is the first that holds:
 `owner` ("waiting on you") when `waiting` is above 0, the brief waits on the owner (decision none), the sprint is stalled,
-`no_progress_at` is set, its manager failed to start with no brief (`sprints.failed_start`), the sprint has an open permission
+`no_progress_shown` holds for it (`no_progress_at` is set and nothing moved or answered since the last nudge, #2399), its manager failed to start with no brief (`sprints.failed_start`), the sprint has an open permission
 card (`prompted`, #1424; a listed session waiting for an answer or a permission is no longer read here), or its manager cannot
 hear the console (below); `manager` ("manager working") while the movement reading moves; else `nobody` ("nothing running, may
 be stuck"), except that a stated pause (`paused`, "paused") or a stated wait whose time is ahead (`waiting`, "waiting";
@@ -1904,10 +1907,48 @@ def brief_pending(state: SprintState) -> bool:
             and takes_questions(state))
 
 
+def no_progress_shown(state: SprintState, answered_ms: int | None, moved_ms: int | None) -> bool:
+    """Whether the sprint's no-progress card (#929) shows (#2399): `no_progress_at` is set and nothing came after the card's
+    window start, the last nudge (`idle_nudged_at`), else `no_progress_at`. `answered_ms` is the manager's latest working
+    moment and `moved_ms` the latest movement of a delivery of the sprint (`sprint_progress`); each is None when there is none,
+    and one at or before the window start leaves the card. The card, its owner ball, its now-rule and the inbox count read this."""
+    if state.no_progress_at is None:
+        return False
+    start = _millis(state.idle_nudged_at or state.no_progress_at)
+    return not any(ms is not None and ms > start for ms in (answered_ms, moved_ms))
+
+
+NO_SIGNALS: tuple[int | None, int | None] = (None, None)
+
+
+def sprint_progress(sprint: SprintState, activity: ActivityFold, deliveries: Mapping[tuple[str, str], DeliveryState],
+                    runs: Iterable[engine_runs_module.RunState], events: Mapping[str, Sequence[Mapping]],
+                    now_ms: int | None) -> tuple[int | None, int | None]:
+    """`(answered_ms, moved_ms)` of a sprint for `no_progress_shown` (#2399). `answered_ms` is the latest working moment of
+    the sessions `is_manager_session` ties to it (`activity`; an interval still open reads `now_ms`, else its start). `moved_ms`
+    is the latest `DeliveryState.moved_ms` of a run of its project that its manager session runs or that names one of its issues,
+    or the latest event of an engine run it claims (`_claimed_runs`). Only a working reading or a movement counts, so the row
+    a nudge itself causes (a resume's idle SessionStart) never does."""
+    worked = [now_ms if stop is None and now_ms is not None else stop if stop is not None else start
+              for session_id, spans in activity.working.items() if is_manager_session(sprint, session_id)
+              for start, stop in spans]
+    named = sprint_issue_numbers(sprint)
+    moved = [d.moved_ms for d in deliveries.values()
+             if d.project in (None, sprint.project_id)
+             and (is_manager_session(sprint, d.session_id) or named & {i.issue for i in d.issues})]
+    for run in _claimed_runs(sprint, runs, events):
+        for event in events[run.run]:
+            try:
+                moved.append(_millis(event["at"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+    return max(worked, default=None), max(moved, default=None)
+
+
 def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
                 listed: Collection[str], waits: WaitSignals = NO_WAITS,
                 failed_start: bool = False, deaf: bool = False,
-                prompted: bool = False) -> str | None:
+                prompted: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS) -> str | None:
     """Who holds a running sprint's ball (#1086), or None once it has ended. `listed` is the
     `state` of each of the sprint's own listed sessions. The owner when anything waits on them: an
     open item (`waiting`), a brief awaiting a decision, a stall, no progress, an open permission
@@ -1924,7 +1965,7 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
     if ended_at(state) is not None:
         return None
     if (waiting or deaf or prompted or brief_pending(state) or state.stalled is not None
-            or state.no_progress_at is not None or failed_start):
+            or no_progress_shown(state, *signals) or failed_start):
         return BALL_OWNER
     hold = stated_hold(state, now_ms)
     if hold is not None:
@@ -1950,7 +1991,8 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
                    wait: str | None = None, failed_start: bool = False,
                    deaf: bool = False, prompted: bool = False,
                    hold: tuple[str, str] | None = None, work: str | None = None,
-                   moving: str | None = None, idle: bool = False) -> tuple[str | None, str | None]:
+                   moving: str | None = None, idle: bool = False,
+                   signals: tuple[int | None, int | None] = NO_SIGNALS) -> tuple[str | None, str | None]:
     """The rule that wrote a running sprint's now-sentence and the sentence, `(None, None)` once it has ended. The one
     place the order of the rules lives (the view docstring gives it); `turns.sprint_turn` maps the rule to whose turn it
     is, so the label and the sentence never disagree. The rule is a `turns.RULE_*` name: the owner's rules `owner`, a
@@ -1990,7 +2032,7 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
     if state.stalled is not None:
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_STALLED_TEXT)
-    if state.no_progress_at is not None:
+    if no_progress_shown(state, *signals):
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_NO_PROGRESS_TEXT)
     if quota is not None:
         return RULE_QUOTA, moving or NOW_QUOTA_TEXT
@@ -2306,7 +2348,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   move: MoveNote | None = None, titles: Mapping[int, str] = EMPTY,
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
                   lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = (),
-                  manager_known_working: bool = False) -> dict:
+                  manager_known_working: bool = False,
+                  signals: tuple[int | None, int | None] = NO_SIGNALS) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
@@ -2345,7 +2388,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   if m.sprint_id == state.sprint_id), key=lambda m: m.session_id)
     deaf = any(m.held and m.session_id in manager_ids for m in own)
     ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
-                       prompted=prompted)
+                       prompted=prompted, signals=signals)
     wait = sprint_wait(state, now_ms, listed, waits)
     manager_working = manager_known_working or any(
         s.state == WORKING and s.session_id in manager_ids for s in sessions)
@@ -2368,7 +2411,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     rule, now_text = ((RULE_QUOTA, with_refusal(state, building) if building and shows_moving(state) else move.text)
                       if move is not None else sprint_reading(
         state, quota, listed, waiting, stages, ball, wait,
-        failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building, idle=idle))
+        failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building, idle=idle,
+        signals=signals))
     limit = rule == RULE_OTHER and "usage-limit" in engine.waits and now_text == engine.later
     first_wait = state.brief is None and state.manager is not None and state.manager.state == WAITING
     until = (quota.until if quota is not None else state.manager.until if first_wait else None) if rule == RULE_QUOTA else (
@@ -2487,7 +2531,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    permission_held: Collection[str] = (), suite_time: SuiteTime | None = None,
                    lane_of: Mapping[str, Mapping] | None = None,
                    held_away: Collection[tuple[str, str]] = (),
-                   working_managers: Collection[str] = ()) -> dict:
+                   working_managers: Collection[str] = (),
+                   progress: Mapping[str, tuple[int | None, int | None]] | None = None) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2515,7 +2560,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held, repo=repo,
                               lane=(lane_of or {}).get(s.sprint_id), held_away=held_away,
-                              manager_known_working=s.sprint_id in working_managers)
+                              manager_known_working=s.sprint_id in working_managers,
+                              signals=(progress or {}).get(s.sprint_id, NO_SIGNALS))
                 for s in group]
 
     return {
@@ -2930,7 +2976,10 @@ def derive_view(
                                      pair[1].round_id, pair[1].index))
     stalls = sorted((s for group in drafted.values() for s in group if s.stalled is not None),
                     key=lambda s: (s.stalled_at, s.sprint_id))
-    unprogressed = sorted((s for group in drafted.values() for s in group if s.no_progress_at is not None),
+    progress = {s.sprint_id: sprint_progress(s, activity, deliveries or {}, engine_runs or (), engine_events or {}, now_ms)
+                for group in drafted.values() for s in group if s.no_progress_at is not None}
+    unprogressed = sorted((s for group in drafted.values() for s in group
+                           if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))),
                           key=lambda s: (s.no_progress_at, s.sprint_id))
     signins = sorted((e for e in capacity["profiles"] if isinstance(e.get("signin"), Mapping)
                       and e["signin"].get("ask") and not e.get("owner")), key=lambda e: e["profile"])
@@ -3068,7 +3117,7 @@ def derive_view(
                               repo=(issue_repos or {}).get(s.project_id),
                               associated=associated, permission_held=permission_held,
                               suite_time=(suite_time or {}).get(s.project_id), lane_of=sprint_lanes,
-                              held_away=held_away, working_managers=working_managers)
+                              held_away=held_away, working_managers=working_managers, progress=progress)
                for s in active]
     quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
                                     finished=finished.get(s.project_id, ()), capacity=capacity,
