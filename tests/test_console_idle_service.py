@@ -406,6 +406,18 @@ class IdleServiceTest(IdleCase):
         self.poll(svc, 3300)
         self.assertEqual(len(self.continues()), 4, "nudging resumes")
 
+    def test_a_delivery_of_the_sprints_issue_that_moved_after_the_last_nudge_is_not_given_up_on(self):
+        svc, sid = self.idle_service()
+        for seconds in (300, 900, 1500):
+            self.poll(svc, seconds)
+        self.assertEqual(len(self.continues()), 3)
+        self.now[0] = T0 + 1600  # a run of another session, on the sprint's issue 12, that its manager does not run
+        self.append(svc, [("delivery.seen", "owner/p01",
+                           {**self.RUN_SEEN, "session_id": "s-2", "moved_ms": int((T0 + 1600) * 1000)})])
+        self.poll(svc, 2100)
+        self.assertEqual(self.rows("manager.no_progress"), [], "no card is raised over work that moved")
+        self.assertEqual(len(self.continues()), 4)
+
     def test_a_manager_that_answered_each_nudge_is_never_given_up_on(self):
         svc, sid = self.idle_service()
         for seconds in (300, 900, 1500):

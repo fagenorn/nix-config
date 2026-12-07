@@ -98,18 +98,20 @@ class IdleStepTest(unittest.TestCase):
         nudged = now - 50 * MIN  # a run after it is still over RUN_STILL_MS old
         state = replace(ON, idle_nudges=idle.LIMIT, idle_nudged_at=iso(nudged))
 
-        def decide(answered=None, run=None):
-            return idle.next_step(state, 0, session(), None, False, now, run_ms=run, answered_ms=answered)
+        def decide(answered=None, run=None, moved=None):
+            return idle.next_step(state, 0, session(), None, False, now, run_ms=run, answered_ms=answered, moved_ms=moved)
 
-        for label, answered, run, expected in (
+        for label, answered, run, expected, *moved in (
                 ("answered after the nudge", nudged + MIN, None, idle.NUDGE),
                 ("a run moved after the nudge", None, nudged + MIN, idle.NUDGE),
                 ("both after the nudge", nudged + MIN, nudged + 2 * MIN, idle.NUDGE),
+                ("an issue's delivery moved after the nudge", None, None, idle.NUDGE, nudged + MIN),
+                ("an issue's delivery moved only before the nudge", None, None, idle.GIVE_UP, nudged - MIN),
                 ("neither", None, None, idle.GIVE_UP),
                 ("both before the nudge", nudged - MIN, nudged - 2 * MIN, idle.GIVE_UP),
                 ("at the nudge", nudged, nudged, idle.GIVE_UP)):
             with self.subTest(label):
-                self.assertEqual(decide(answered, run), expected)
+                self.assertEqual(decide(answered, run, *moved), expected)
         fewer = replace(state, idle_nudges=idle.LIMIT - 1)
         self.assertEqual(idle.next_step(fewer, 0, session(), None, False, now), idle.NUDGE)
 

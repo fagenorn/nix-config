@@ -4252,14 +4252,15 @@ class ViewTest(unittest.TestCase):
 
     SID = "a" * 16
 
-    def card(self, nudged=True, activity=None, moved=None, engine=None, lazy=False):
+    def card(self, nudged=True, activity=None, moved=None, engine=None, lazy=False, retained=None):
         """The view of a running sprint whose card was raised ten minutes in and, when `nudged`, nudged at twenty."""
         from agent_tools.console.activity import Fold
 
         base = started(self.SID) if engine is None else reported(started(self.SID), T0_MS)  # a report names the run's issue
         stated = dataclasses.replace(
             base, manager_session="m1", no_progress_at=iso(T0_MS + 10 * MIN),
-            idle_nudged_at=iso(T0_MS + 20 * MIN) if nudged else None)
+            idle_nudged_at=iso(T0_MS + 20 * MIN) if nudged else None,
+            moved_ms=None if retained is None else T0_MS + retained * MIN)
         runs = {} if moved is None else run("m1", "r1", T0_MS + moved * MIN, IssueStage(5, "building"))
         ledger = {}
         if engine is not None:
@@ -4285,7 +4286,8 @@ class ViewTest(unittest.TestCase):
                               ("a manager still working", {"activity": [(5, None)]}),
                               ("a delivery moved after the nudge", {"moved": 30}),
                               ("an engine run of its issue moved after the nudge", {"engine": 30}),
-                              ("an engine run of its issue passed as a generator", {"engine": 30, "lazy": True})):
+                              ("an engine run of its issue passed as a generator", {"engine": 30, "lazy": True}),
+                              ("a delivery that moved after the nudge and has ended since", {"retained": 30})):
             with self.subTest(label):
                 card, ball, now_text, headline = self.card(**inputs)
                 self.assertFalse(card)
@@ -4294,7 +4296,8 @@ class ViewTest(unittest.TestCase):
                 self.assertNotEqual(headline, "1 card needs you")
         for label, inputs in (("a manager that worked only before the nudge", {"activity": [(11, 19)]}),
                               ("a delivery that moved only before the nudge", {"moved": 15}),
-                              ("an engine run that moved only before the nudge", {"engine": 15})):
+                              ("an engine run that moved only before the nudge", {"engine": 15}),
+                              ("a delivery that moved before the nudge and has ended since", {"retained": 15})):
             with self.subTest(label):
                 card, ball, now_text, headline = self.card(**inputs)
                 self.assertEqual((card, ball, headline), (True, "owner", "1 card needs you"))

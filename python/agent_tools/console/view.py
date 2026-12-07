@@ -1943,12 +1943,14 @@ def sprint_progress(sprint: SprintState, activity: ActivityFold, deliveries: Map
     """`(answered_ms, moved_ms)` of a sprint for `no_progress_shown` (#2399). `answered_ms` is the latest working moment of
     the sessions `is_manager_session` ties to it (`activity`; an interval still open reads `now_ms`, else its start). `moved_ms`
     is the latest `DeliveryState.moved_ms` of a run of its project that its manager session runs or that names one of its issues,
-    or the latest event of an engine run it claims (`_claimed_runs`). Only a working reading or a movement counts, so the row
+    the sprint's own kept `moved_ms` (the same movement, which outlives a run that ended since the last poll), or the latest event of an engine run it claims (`_claimed_runs`). Only a working reading or a movement counts, so the row
     a nudge itself causes (a resume's idle SessionStart) never does."""
     worked = [now_ms if stop is None and now_ms is not None else stop if stop is not None else start
               for session_id, spans in activity.working.items() if is_manager_session(sprint, session_id)
               for start, stop in spans]
     moved = sprint_delivery_moves(sprint, deliveries)
+    if sprint.moved_ms is not None:  # kept after a run ends (`delivery.gone`), so a run that moved and ended between polls counts
+        moved.append(sprint.moved_ms)
     for run in _claimed_runs(sprint, runs, events):
         for event in events[run.run]:
             try:

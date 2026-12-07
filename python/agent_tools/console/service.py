@@ -1829,8 +1829,9 @@ nothing while the report's stated wait or pause holds, `sprints.stated_hold`, #1
 no `manager.no_progress` row are made then, while message, answer, brief and stop sends do not
 read it): `GIVE_UP` appends one `manager.no_progress {sprint_id, goal, status}` (the report's status line or
 null), `NUDGE` reserves the sprint in `_nudging` and dispatches `_idle_nudge` after the lock. `idle.next_step` also gets
-`answered_ms` (#2399), the first of `view.sprint_progress`'s two readings (the manager session's latest working moment from `_worked`), here
-and in `_idle_due`, so a manager that answered its last nudge is nudged again, not given up on. Before it decides, a sprint whose `no_progress_at` is set
+`answered_ms` and `moved_ms` (#2399), `view.sprint_progress`'s two readings (the manager session's latest working moment from `_worked`; the latest
+movement of any delivery or engine run of the sprint, whichever session runs it), here and in `_idle_due`, so a manager that answered its last nudge,
+or a sprint whose work moved since it, is nudged again, not given up on. Before it decides, a sprint whose `no_progress_at` is set
 but for which `view.no_progress_shown` is false (the manager worked, or a delivery moved, after the card's window start) gets one
 `manager.progressed {sprint_id}` row and nothing else that poll; the sprint fold clears `no_progress_at` and `idle_nudges` on it, so nudging resumes,
 and it is not the owner's Continue (the digest and the thread ignore it). It is written once per stale card.
@@ -9466,7 +9467,8 @@ class ConsoleService(ActionPermit):
                     continue
                 step = idle.next_step(sprint, waiting, session, self._active_ms(sprint, session),
                                       quota is not None, now, run_ms=self._run_moved(session),
-                                      run_wait=self._run_wait(sprint, session, now), answered_ms=answered)
+                                      run_wait=self._run_wait(sprint, session, now), answered_ms=answered,
+                                      moved_ms=moved)
                 if step == idle.GIVE_UP:
                     status = sprint.report.status if sprint.report is not None else None
                     self._apply(self.log.append([(MANAGER_NO_PROGRESS, sprint.project_id, {
@@ -9520,12 +9522,12 @@ class ConsoleService(ActionPermit):
         if selected is not None and session is not None and session.session_id != selected:
             return None
         now = int(self._clock() * 1000)
+        answered, moved = sprint_progress(sprint, self._worked, self._deliveries, self._engine_states,
+                                          self._engine_events, now)
         step = idle.next_step(
             sprint, self._waiting(sprint), session, self._active_ms(sprint, session),
             self._quota_wait(sprint) is not None, now, forced, self._run_moved(session),
-            run_wait=self._run_wait(sprint, session, now),
-            answered_ms=sprint_progress(sprint, self._worked, self._deliveries, self._engine_states,
-                                        self._engine_events, now)[0])
+            run_wait=self._run_wait(sprint, session, now), answered_ms=answered, moved_ms=moved)
         return (sprint, project.root) if step == idle.NUDGE else None
 
     def _working_now(self, observed: sessions.Observation) -> bool:
