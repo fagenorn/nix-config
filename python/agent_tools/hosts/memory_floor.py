@@ -18,6 +18,13 @@ belongs to a declared owner: the agent user, or a CI runner user.
   workload), and a process with no session ancestor is in no workload, unless a verify-slot holder
   is at or above it: the holder and the agent-user processes below it then join `agent:holder:<pid>`
   (a verify run started from a checkout outside every root, by a shell that is no session).
+- A process keeps its workload after its parent dies: an agent-user process that no root matches, whose
+  parent is pid 1 or missing from the table, takes the workload the daemon remembered for its pid in the
+  last sample when the start time (`Proc.started`, microseconds from libproc `PROC_PIDTBSDINFO`) is the same,
+  and its descendants reach it through the climb. A reused pid has another start, and an unread start never
+  matches. The memory (`Loop.remembered`, pid to start and workload key) is the daemon's alone, rebuilt each
+  sample from the agent-user members of its workloads that have a known start, so a pid that left the table
+  drops out, and a restart clears it.
 - A runner-user `Runner.Worker` starts the workload `ci:<user>:<pid>` and its descendants join it;
   a runner-user process whose parent is pid 1 and that is not protected joins `ci:<user>:orphans`.
 - A process of any other user is never in a workload, wherever its cwd or ancestors are.
@@ -153,6 +160,10 @@ RECENT = 50
 FOOTPRINT_OFFSET = 72
 CWD_OFFSET = 152
 PROC_PIDVNODEPATHINFO = 9
+PROC_PIDTBSDINFO = 3
+BSDINFO_SIZE = 136
+BSDINFO_START = struct.Struct("<QQ")  # pbi_start_tvsec, pbi_start_tvusec, at offset 120 of proc_bsdinfo
+BSDINFO_START_OFFSET = 120
 LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
 GET_PRIORITY_LIST = 1
 SET_PRIORITY_PROPERTIES = 2
@@ -186,6 +197,7 @@ class Proc:
     cwd: str | None
     footprint: int
     executable: str | None = None
+    started: int | None = None  # the start time in microseconds; None when it could not be read
 
 
 @dataclass(frozen=True)
@@ -414,7 +426,7 @@ def workloads(
 
 def selection(
     table: dict[int, Proc], owners: Owners, protected: set[int], holders: Collection[int] = frozenset(),
-    git_worktrees: Collection[str] = frozenset(),
+    git_worktrees: Collection[str] = frozenset(), remembered: dict[int, tuple[int, str]] | None = None,
 ) -> tuple[list[Workload], list[Refused]]:
     """The workloads in class order, and the trees refused because launchd started their root."""
     runner_names = dict(owners.runners)
@@ -445,6 +457,14 @@ def selection(
                 matched = agent_dir_of(proc.cwd, owners) or common_git_dir_of(proc.cwd, git_worktrees)
                 if matched is not None:
                     found = (f"agent:{matched}", owners.agent_user)
+                    assigned[pid] = found
+                    break
+                kept = remembered.get(pid) if remembered else None
+                if (
+                    kept is not None and proc.started is not None and kept[0] == proc.started
+                    and (proc.ppid == 1 or proc.ppid not in table)
+                ):
+                    found = (kept[1], owners.agent_user)
                     assigned[pid] = found
                     break
             elif proc.uid in runner_names:
@@ -653,6 +673,7 @@ class Loop:
     priority_set: bool = False
     priority_kept_pid: int | None = None
     refused_logged: set[int] = field(default_factory=set)
+    remembered: dict[int, tuple[int, str]] = field(default_factory=dict)
     announced: bool = True
     pressure_last_kill_at: datetime | None = None
 
@@ -792,7 +813,12 @@ def _candidates(
         _complain(error)
         return None
     protected = protected_pids(table, omlx_pid, services)
-    found, refused = selection(table, owners, protected, holders, git_worktrees)
+    found, refused = selection(table, owners, protected, holders, git_worktrees, loop.remembered)
+    loop.remembered = {
+        pid: (table[pid].started, w.key)
+        for w in found if w.owner == owners.agent_user
+        for pid in w.pids if table[pid].started is not None
+    }
     _refusals(io, loop, refused, out)
     return Candidates(found, omlx_pid, refused, table, protected, holders)
 
@@ -1140,7 +1166,9 @@ def read_record(path: Path) -> dict | None:
 
 def _libproc_readers(
     path: str,
-) -> tuple[Callable[[int], int], Callable[[int], str | None], Callable[[int], str | None]]:
+) -> tuple[
+    Callable[[int], int], Callable[[int], str | None], Callable[[int], str | None], Callable[[int], int | None]
+]:
     lib = ctypes.CDLL(path)
     lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
     lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
@@ -1165,7 +1193,14 @@ def _libproc_readers(
         length = lib.proc_pidpath(pid, buffer, PROC_PIDPATHINFO_MAXSIZE)
         return buffer.raw[:length].decode(errors="replace") if length > 0 else None
 
-    return footprint, cwd, executable
+    def started(pid: int) -> int | None:
+        buffer = ctypes.create_string_buffer(BSDINFO_SIZE)
+        if lib.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, buffer, BSDINFO_SIZE) < BSDINFO_SIZE:
+            return None
+        seconds, microseconds = BSDINFO_START.unpack_from(buffer, BSDINFO_START_OFFSET)
+        return seconds * 1_000_000 + microseconds if seconds else None
+
+    return footprint, cwd, executable, started
 
 
 def _memorystatus_control(path: str) -> Callable[[int, int, int, bytearray], int]:
@@ -1229,7 +1264,7 @@ def memory_readings(vm_stat: str, sysctl: str) -> tuple[Callable[[], int], Calla
 
 
 def build_io(args, owners: Owners) -> Io:
-    footprint, cwd, executable = _libproc_readers(args.libproc)
+    footprint, cwd, executable, started = _libproc_readers(args.libproc)
     relevant = {owners.agent_uid, *(uid for uid, _ in owners.runners)}
 
     available, compressor = memory_readings(args.vm_stat, args.sysctl)
@@ -1252,6 +1287,7 @@ def build_io(args, owners: Owners) -> Io:
                 cwd(pid) if uid == owners.agent_uid else None,
                 footprint(pid) if uid in relevant else 0,
                 executable(pid) if uid in relevant else None,
+                started(pid) if uid in relevant else None,
             )
             for pid, (ppid, uid, command) in listing.items()
         }

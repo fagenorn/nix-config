@@ -11,9 +11,9 @@ import dataclasses
 import re
 import unittest
 
-from agent_tools.hosts.memory_floor import Refused, launchd_started, protected_pids, selection
+from agent_tools.hosts.memory_floor import Refused, _candidates, launchd_started, protected_pids, selection
 
-from .test_memory_floor import GIB, OWNERS, W1, W2, W4, proc, table_of
+from .test_memory_floor import GIB, LIMITS, OWNERS, SCRATCH, W1, W2, W4, proc, table_of
 from .test_memory_floor_classes import ClassIo, daemon_of, every_class, termed
 
 TIER = "fast"
@@ -206,6 +206,34 @@ class GitDirectoryTest(unittest.TestCase):
                 daemon.io = dataclasses.replace(daemon.io, git_worktrees=lambda reading=reading: set(reading))
                 daemon.sample(3)
                 self.assertEqual({pid for _, pid in daemon.fake.signals}, signalled)
+
+
+class OrphanTest(unittest.TestCase):
+    def test_a_member_keeps_its_workload_after_its_parent_dies_and_a_reused_pid_does_not(self):
+        def started(pid, ppid, cwd, start):
+            return dataclasses.replace(proc(pid, ppid, 501, cwd, 1), started=start)
+
+        first = table_of(
+            started(10, 1, W1, 1_000), started(20, 10, SCRATCH, 2_000), started(21, 20, SCRATCH, 3_000)
+        )
+        second = {
+            "the same start": table_of(started(20, 1, SCRATCH, 2_000), started(21, 20, SCRATCH, 3_000)),
+            "a different start": table_of(started(20, 1, SCRATCH, 2_001), started(21, 20, SCRATCH, 3_000)),
+        }
+        wanted = {"the same start": {"agent:" + W1: {20, 21}}, "a different start": {}}
+
+        def members_of(found):
+            return {w.key: set(w.pids) for w in found.workloads}
+
+        for name, table in second.items():
+            with self.subTest(name):
+                daemon = daemon_of_roots([40], first)
+                sample = lambda: _candidates(LIMITS, daemon.io, OWNERS, daemon.loop, daemon.record, daemon.lines.append)
+                self.assertEqual(members_of(sample()), {"agent:" + W1: {10, 20, 21}})
+                daemon.fake.base = dict(table)
+                self.assertEqual(members_of(sample()), wanted[name])
+
+        self.assertEqual(selection(second["the same start"], OWNERS, protected_pids(second["the same start"], None, set()))[0], [])
 
 
 if __name__ == "__main__":
