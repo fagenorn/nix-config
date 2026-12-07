@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -49,6 +50,14 @@ class IssueStatesReadTest(unittest.TestCase):
         self.assertIn("name=p00", argv)
 
 
+class IssueStatesAnswerTest(unittest.TestCase):
+    def test_an_answer_that_omits_a_requested_alias_is_payload_invalid_not_unknown(self):
+        answer = {"data": {"repository": {"i3": {"number": 3, "state": "CLOSED"}}}}  # no i7
+        with self.assertRaises(ForgeError) as caught:
+            movement.read_issue_states("owner/p00", [3, 7], call=lambda argv: answer)
+        self.assertEqual(caught.exception.code, "payload_invalid")
+
+
 class States:
     """A state reader answering or raising its steps in order and repeating the last one."""
 
@@ -79,6 +88,19 @@ def stopped_run(runs, name, *, tracker="github:owner/p00", **members):
     return run_dir
 
 
+AFTER_STOP = datetime(2026, 11, 21, 16, 3, tzinfo=timezone.utc).timestamp()  # a minute after the fixture's stop
+
+
+def lines_of(case, svc, project):
+    """The project's engine run entries, after asserting the published inbox holds no stopped_run item.
+
+    The services run on a clock just after the fixture's stop, so a card with a one-day expiry would still be open.
+    """
+    derived = json.loads(svc.view_bytes)
+    case.assertEqual([item for item in derived["inbox"]["open"] if item["reason"] == "stopped_run"], [])
+    return next(e for e in project_entries(derived) if e["project_id"] == project)["engine_runs"]
+
+
 class IssueStatesServiceTest(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch.dict(os.environ, {"GH_HOST": "github.com"})  # the runs record github.com trackers
@@ -99,13 +121,13 @@ class IssueStatesServiceTest(unittest.TestCase):
             self.root / "state/console/events.sqlite3", registry, port=0, session_dirs=lambda: [],
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
             dispatch=lambda job: job(), engine_runs_root=self.runs, slug_of=lambda path: slug,
-            state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0)
+            state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
+            clock=lambda: AFTER_STOP)
         self.addCleanup(self.svc.close)
         return self.svc
 
     def shown(self):
-        entry = next(e for e in project_entries(json.loads(self.svc.view_bytes)) if e["project_id"] == self.project)
-        return {run["issue"] for run in entry["engine_runs"]}
+        return {run["issue"] for run in lines_of(self, self.svc, self.project)}
 
     def test_a_stopped_run_leaves_its_line_once_the_tracker_reads_its_issue_closed(self):
         tmp = tempfile.TemporaryDirectory()
@@ -123,15 +145,13 @@ class IssueStatesServiceTest(unittest.TestCase):
             root / "state/console/events.sqlite3", registry, port=0, session_dirs=lambda: [],
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
             dispatch=lambda job: job(), engine_runs_root=runs, slug_of=lambda path: "owner/p00",
-            state_reader=states, write_sleep=lambda seconds: None, monotonic=lambda: 0.0)
+            state_reader=states, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
+            clock=lambda: AFTER_STOP)
         self.addCleanup(svc.close)
         svc.poll_engine_runs()
 
         def drawn():
-            derived = json.loads(svc.view_bytes)
-            self.assertEqual([i for i in derived["inbox"]["open"] if i["reason"] == "stopped_run"], [])
-            entry = next(e for e in project_entries(derived) if e["project_id"] == project)
-            return [run["text"] for run in entry["engine_runs"]]
+            return [run["text"] for run in lines_of(self, svc, project)]
 
         line = ["stopped at claim lost, needs your decision"]
         self.assertEqual(drawn(), line, "before any read")
@@ -173,13 +193,13 @@ class IssueStatesServiceTest(unittest.TestCase):
             root / "state/console/events.sqlite3", registry, port=0, session_dirs=lambda: [],
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
             dispatch=lambda job: job(), engine_runs_root=runs, slug_of=lambda path: "owner/p00",
-            state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0)
+            state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
+            clock=lambda: AFTER_STOP)
         self.addCleanup(svc.close)
         svc.poll_engine_runs()
 
         def shown():
-            entry = next(e for e in project_entries(json.loads(svc.view_bytes)) if e["project_id"] == project)
-            return {run["issue"] for run in entry["engine_runs"]}
+            return {run["issue"] for run in lines_of(self, svc, project)}
 
         svc.poll_issue_states()
         self.assertEqual(shown(), set(issues) - {last}, "the first batch holds the smallest numbers only")
@@ -217,13 +237,13 @@ class IssueStatesServiceTest(unittest.TestCase):
             root / "state/console/events.sqlite3", registry, port=0, session_dirs=lambda: [],
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
             dispatch=lambda job: job(), engine_runs_root=runs, slug_of=lambda path: "owner/p00",
-            state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0)
+            state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
+            clock=lambda: AFTER_STOP)
         self.addCleanup(svc.close)
         svc.poll_engine_runs()
 
         def shown():
-            entry = next(e for e in project_entries(json.loads(svc.view_bytes)) if e["project_id"] == project)
-            return {run["issue"] for run in entry["engine_runs"]}
+            return {run["issue"] for run in lines_of(self, svc, project)}
 
         svc.poll_issue_states()
         svc.poll_issue_states()
@@ -259,13 +279,13 @@ class IssueStatesServiceTest(unittest.TestCase):
             root / "state/console/events.sqlite3", registry, port=0, session_dirs=lambda: [],
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
             dispatch=lambda job: job(), engine_runs_root=runs, slug_of=lambda path: "fork/app",
-            state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0)
+            state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
+            clock=lambda: AFTER_STOP)
         self.addCleanup(svc.close)
         svc.poll_engine_runs()
         svc.poll_issue_states()
         self.assertEqual(asked, ["upstream/app"])
-        entry = next(e for e in project_entries(json.loads(svc.view_bytes)) if e["project_id"] == project)
-        self.assertEqual([run["issue"] for run in entry["engine_runs"]], [41])
+        self.assertEqual([run["issue"] for run in lines_of(self, svc, project)], [41])
 
     def test_a_legacy_run_is_read_in_the_repository_its_inputs_name_not_the_checkouts_origin(self):
         asked = []
@@ -333,6 +353,7 @@ class IssueStatesServiceTest(unittest.TestCase):
         for _ in range(4):
             svc.poll_issue_states()
         self.assertEqual(asked, [("aaa/app", per), ("bbb/app", per), ("aaa/app", per), ("bbb/app", per)])
+        lines_of(self, svc, self.project)  # no stopped_run item either
 
 
 if __name__ == "__main__":

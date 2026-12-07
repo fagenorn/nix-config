@@ -139,7 +139,7 @@ round. `titles_plan` applies that to the report issues of each project's sprints
 
 Issue states. `read_issue_states` asks the tracker whether issues are closed, so the console can drop the stopped run of a closed issue. It is the titles read with another query (`states_query`, `states_argv`, `states_from_answer`):
 `issueOrPullRequest(number: n) { ... on Issue { number state } }` per number, and the same halving of a batch that fails with an unresolved number (`_read_halving`, shared with `read_titles`) and the same
-`MAX_TITLES_PER_CALL`, ascending, one call, so a caller with more numbers asks them in turns (`states_batch`, a cursor over the numbers). It returns number to True when the issue is CLOSED and False when OPEN; a pull request (its node is empty), a null node and a number that does not resolve are left out, which means unknown, and a
+`MAX_TITLES_PER_CALL`, ascending, one call, so a caller with more numbers asks them in turns (`states_batch`, a cursor over the numbers). It returns number to True when the issue is CLOSED and False when OPEN; a pull request (its node is empty), a null node and a number that does not resolve are left out, which means unknown, and an alias missing from the answer, a
 state other than OPEN or CLOSED or a node of another number is `ForgeError("payload_invalid")`. Nothing here is logged or written.
 """
 
@@ -549,12 +549,14 @@ def states_argv(slug: str, numbers: Sequence[int]) -> list[str]:
 
 def states_from_answer(answer: object, numbers: Sequence[int]) -> dict[int, bool]:
     """Each issue's closed flag from `data.repository.i<n>`; a null node, or an empty one (a pull request
-    matches no `... on Issue`), is left out; a state that is not OPEN or CLOSED or a node of another number is
-    `ForgeError("payload_invalid")`."""
+    matches no `... on Issue`), is left out; a missing alias, a state that is not OPEN or CLOSED or a node of
+    another number is `ForgeError("payload_invalid")`."""
     repository = _dict(_dict(_dict(answer, "answer").get("data"), "data").get("repository"), "repository")
     closed: dict[int, bool] = {}
     for number in numbers:
-        node = repository.get(f"i{number}")
+        if f"i{number}" not in repository:
+            raise _invalid(f"i{number} is missing")
+        node = repository[f"i{number}"]
         if node is None:
             continue
         node = _dict(node, f"i{number}")

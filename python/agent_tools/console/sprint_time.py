@@ -26,7 +26,9 @@ Where layers overlap the lowest `LAYERS` rank wins: owner, lead, step stage, sta
 checks, idle; every open wait and a stop cut the step stage, so they win where they did. The last stage entered (the root's or a child's) is the step stage. A task is placed from its first event
 to the end of its run (a `run_done`, or a `stop_reached` with need `nothing`, as the last decisive event) or to the window's end;
 the minutes before the first event and after the end are unplaced, and so is any minute no layer covers: nothing is guessed.
-A live engine's open waits and stage run to the window's end, a dead engine's end at its last event.
+A live engine's open waits and stage run to the window's end, a dead engine's end at its last event. A task passed `closed`
+(its run is stopped and the tracker reads its issue closed, #2357) ends at its last event unless its run ended earlier, so
+no idle or owner time accrues after it; the time already worked stays.
 
 A pause stretch also carries the deadline its stated wait or usage limit names (`Stretch.until`), whole even where the window's end clips the stretch.
 
@@ -255,14 +257,18 @@ def _minutes(segments: Iterable[Segment]) -> dict[str, float]:
 
 
 def place_task(events: Sequence[Mapping], inbox: Iterable[Mapping], holds: Iterable[Hold], engine_alive: bool,
-               window: tuple[datetime, datetime], root_events: Sequence[Mapping] | None = None) -> TaskTime:
-    """One task's time over `window`: see the module docstring. No event leaves every minute unplaced."""
+               window: tuple[datetime, datetime], root_events: Sequence[Mapping] | None = None,
+               closed: bool = False) -> TaskTime:
+    """One task's time over `window`: see the module docstring. No event leaves every minute unplaced.
+    A `closed` task (its stopped run's issue reads closed) with no end of its own ends at its last event."""
     start, end = window
     total = (end - start).total_seconds() / 60
     ordered = sorted(events, key=lambda e: _time(e["at"]))
     if not ordered:
         return TaskTime([], dict.fromkeys(BUCKETS, 0.0), total, [])
     ended = _ended(ordered if root_events is None else sorted(root_events, key=lambda e: _time(e["at"])))
+    if ended is None and closed:
+        ended = _time(ordered[-1]["at"])
     span_start, span_end = max(_time(ordered[0]["at"]), start), min(ended or end, end)
     layers = _layers(ordered, inbox, holds, engine_alive, ended, end)
     segments = _resolve(_clip(layers, span_start, span_end)) if span_start < span_end else []

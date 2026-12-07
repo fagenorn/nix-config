@@ -561,7 +561,8 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
     its `spend`), in issue order; it is empty without the argument, a run of an unregistered project shows nowhere, and a project with one is active.
     A run stopped with a `need` other than `nothing` shows on its project's run line only and counts nowhere in `inbox_items` or the headline (#2303).
     A stopped run whose issue the tracker reads closed (the `closed_issues` argument: a project id to the issue numbers read closed, None
-    by default) shows nowhere: no run line, no active project, no count; an open or unknown one shows on its project's run line only (#2357).
+    by default) shows nowhere: no run line, no active project, no count, and its time in the sprint lane and the host totals ends at its last event
+    (`sprint_time.place_task(closed=...)`), keeping what was worked; an open or unknown one shows on its project's run line only (#2357).
     With `engine_lines` false (a guest's view) no engine run line is shown or counted, while the states still feed each sprint's movement.
 
     `suite_time` is present only with a reading (`suite_time.py`): the project's suite seconds over the last weeks, oldest
@@ -2138,25 +2139,31 @@ def _claimed_runs(sprint: SprintState, runs: Iterable[engine_runs_module.RunStat
 
 def _run_task(run: engine_runs_module.RunState, records: Sequence[InboxRecord], holds: Iterable[sprint_time.Hold],
               events: Mapping[str, Sequence[Mapping]], window: tuple[datetime, datetime],
-              roots: Mapping[str, Sequence[Mapping]], lines: Collection[int] = frozenset()) -> sprint_time.TaskTime:
+              roots: Mapping[str, Sequence[Mapping]], lines: Collection[int] = frozenset(),
+              closed: Collection[str] = frozenset()) -> sprint_time.TaskTime:
     owned = [{"waiting_since": r.waiting_since, "answered_at": r.answered_at} for r in records
              if r.item.get("issue") == run.issue and id(r) not in lines
              and (r.answered_at is not None or not r.item["answered"])]
-    return sprint_time.place_task(events[run.run], owned, holds, run.engine_alive, window, roots.get(run.run))
+    return sprint_time.place_task(events[run.run], owned, holds, run.engine_alive, window, roots.get(run.run),
+                                  run.run in closed)
 
 
 def _sprint_tasks(sprint: SprintState, records: Sequence[InboxRecord], runs: Iterable[engine_runs_module.RunState],
                   events: Mapping[str, Sequence[Mapping]], window: tuple[datetime, datetime],
-                  roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> list[sprint_time.TaskTime]:
+                  roots: Mapping[str, Sequence[Mapping]] = EMPTY,
+                  closed: Collection[str] = frozenset()) -> list[sprint_time.TaskTime]:
     """The time of each task of a sprint over `window`: its shown engine runs with kept events."""
     lines = {id(r) for r in sprint_checks(sprint, records)}
-    return [_run_task(run, records, sprint.holds, events, window, roots, lines) for run in _claimed_runs(sprint, runs, events)]
+    return [_run_task(run, records, sprint.holds, events, window, roots, lines, closed)
+            for run in _claimed_runs(sprint, runs, events)]
 
 
 def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: Sequence[engine_runs_module.RunState],
           events: Mapping[str, Sequence[Mapping]], now_ms: int | None,
-          roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> tuple[dict[str, dict], dict | None]:
-    """The lane of each running sprint with a placed minute, by sprint id, and the view's `time` (None with no lane)."""
+          roots: Mapping[str, Sequence[Mapping]] = EMPTY,
+          closed: Collection[str] = frozenset()) -> tuple[dict[str, dict], dict | None]:
+    """The lane of each running sprint with a placed minute, by sprint id, and the view's `time` (None with no lane).
+    A run in `closed` (stopped, its issue read closed, #2357) ends at its last event, so it accrues no more time."""
     if now_ms is None or not events:
         return {}, None
     found: dict[str, dict] = {}
@@ -2166,7 +2173,8 @@ def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: 
             continue
         named = [r for r in records if r.item.get("project_id") == sprint.project_id and not is_waiting(r.item)]
         window_end = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
-        tasks = _sprint_tasks(sprint, named, runs, events, (window_end - timedelta(hours=LANE_HOURS), window_end), roots)
+        tasks = _sprint_tasks(sprint, named, runs, events, (window_end - timedelta(hours=LANE_HOURS), window_end), roots,
+                              closed)
         stretches = sprint_time.sprint_lane(tasks)
         if stretches:
             found[sprint.sprint_id] = {"stretches": [_stretch_entry(s) for s in stretches]}
@@ -2219,7 +2227,7 @@ def _claim_order(sprint: SprintState, first: datetime | None) -> tuple[bool, boo
 
 def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: Sequence[engine_runs_module.RunState],
               events: Mapping[str, Sequence[Mapping]], now_ms: int | None, registered: Collection[str],
-              roots: Mapping[str, Sequence[Mapping]] = EMPTY) -> dict | None:
+              roots: Mapping[str, Sequence[Mapping]] = EMPTY, closed: Collection[str] = frozenset()) -> dict | None:
     """The host's minutes over today (UTC midnight to now) and the last 7 days (UTC midnight six days ago to now): None with no clock
     or no kept ledger. Each engine run is placed once, for the sprint that shows it and was alive at its first event, else a running
     one, else the first by id; a run no sprint shows is the outside-a-sprint row."""
@@ -2250,11 +2258,11 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
                 continue
             if sprint is None:
                 tasks = [_run_task(run, [r for r in records if r.item.get("project_id") == run.project and not is_waiting(r.item)],
-                                   (), events, window, roots) for run in mine]
+                                   (), events, window, roots, closed=closed) for run in mine]
             else:
                 named = [r for r in records if r.item.get("project_id") == sprint.project_id and not is_waiting(r.item)]
                 lines = {id(r) for r in sprint_checks(sprint, named)}
-                tasks = [_run_task(run, named, sprint.holds, events, window, roots, lines) for run in mine]
+                tasks = [_run_task(run, named, sprint.holds, events, window, roots, lines, closed) for run in mine]
             placed, _, unknown = sprint_time.sprint_minutes(tasks)
             rows.append({"sprint_id": None if sprint is None else sprint.sprint_id,
                          "project_id": None if sprint is None else sprint.project_id,
@@ -3011,10 +3019,13 @@ def derive_view(
                                  if (r.item["answered"] or not inbox.is_not_ready(r.item))
                                  and (r.item["project_id"], r.item["key"]) not in held_away) if r is not None]
     owned_gone = [r for r in (owner_time(r) for r in gone) if r is not None]
+    closed_runs = {run.run for run in (*engine_states, *engine_earlier)
+                   if engine_runs_module.reading(run) == "stopped" and run.issue in (closed_issues or {}).get(run.project, ())}
     sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*owned_records, *owned_gone],
-                                     engine_states, engine_events or {}, now_ms, engine_roots or {})
+                                     engine_states, engine_events or {}, now_ms, engine_roots or {}, closed_runs)
     host_spans = host_time((s for group in (*drafted.values(), *finished.values()) for s in group),
-                           [*owned_records, *owned_gone], [*engine_states, *engine_earlier], engine_events or {}, now_ms, registered, engine_roots or {})
+                           [*owned_records, *owned_gone], [*engine_states, *engine_earlier], engine_events or {}, now_ms, registered,
+                           engine_roots or {}, closed_runs)
     active = _order(s for s in states if is_active(s))
     quiet = _order(s for s in states if not is_active(s))
     open_by_project: dict[str, list[InboxRecord]] = {}
