@@ -188,6 +188,29 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         )
         self.check_unreviewed(cases)
 
+    def test_an_answer_fix_is_unreviewed_by_the_answer_flag_alone(self):
+        """`answer_unreviewed` follows the answer fix and its `answer-graded` `clear`, and no other kind's commit."""
+        cases = (
+            ("look", [("answer-fixed", "committed")], True),
+            ("look", [("answer-fixed", "error")], True),
+            ("look", [("answer-fixed", "committed"), ("answer-graded", "findings")], True),
+            ("look", [("answer-fixed", "committed"), ("answer-graded", "clear")], False),
+            ("look", [("answer-fixed", "unchanged")], False),
+            ("look", [("ci-fixed", "committed")], False),
+            ("look", [("owner-fixed", "committed")], False),
+            ("land-attempt", [("merge-of", "moved")], False),
+            ("verify", [("fixed", "done")], False),
+            ("verify", [("fixed", "unrelated")], False),
+        )
+        for procedure, visits, want in cases:
+            with self.subTest(procedure=procedure, visits=visits):
+                root = self.run_of("deliver")
+                run = self.run_of(procedure, parent=root)
+                self.call(root, run)
+                for at, (step, outcome) in enumerate(visits):
+                    self.visit(run, step, 1 + sum(1 for earlier, _ in visits[:at] if earlier == step), outcome, {})
+                self.assertIs(land_tally.answer_unreviewed("host-a/" + root.name), want)
+
     def test_a_fix_that_stopped_where_it_may_have_committed_is_unreviewed_until_a_review_passes(self):
         """`untested`, `not-done` and `silent` of a fix step raise the flag a `committed` one does; `unchanged`
         made no commit."""

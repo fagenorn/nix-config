@@ -435,6 +435,21 @@ def unreviewed(holder: str, root: Path | None = None) -> bool:
     return any(flags.values())
 
 
+def answer_unreviewed(holder: str, root: Path | None = None) -> bool:
+    """Whether the look run's answer fix may have left a commit its `answer-graded` `clear` has not passed: the answer
+    fix's own flag of `unreviewed`, which a check or merge fix, a verify fix and a merge main moved past never raise
+    (the placement base of an answer fix does not cover them)."""
+    flag = False
+    for run in delivery_runs(holder, root):
+        procedure = _procedure(run)
+        for step, outcome in transitions(run):
+            if step == "answer-fixed" and (procedure, step, outcome) in COMMITS:
+                flag = True
+            elif step == "answer-graded" and (procedure, step, outcome) in REVIEWED:
+                flag = False
+    return flag
+
+
 def synced_head(holder: str, root: Path | None = None) -> str | None:
     """The latest head the delivery's landing made that a review passed or that holds no commit of its own; None when
     there is none (see the module docstring)."""

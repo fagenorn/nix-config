@@ -1745,6 +1745,45 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
             status, answer = self.answer_place(land, self.delivery([("answer-fixed", "committed", {})]))
             self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "review_base_unknown"), answer)
 
+    def verify_fix_pending(self, *earlier: list[tuple[str, str, dict]]) -> str:
+        """The holder of a delivery whose look run, before any publication, called a verify child that committed a
+        fix (`fixed` `done`) whose review said nothing (`fix-review` `no-reply`), after the `earlier` look runs."""
+        root = self.run_of("deliver")
+        for visit, steps in enumerate(earlier, 1):
+            past = self.run_of("look", parent=root)
+            self.call(root, past, visit)
+            for at, (step, outcome, result) in enumerate(steps):
+                self.visit(past, step, 1 + sum(1 for before, _, _ in steps[:at] if before == step), outcome, result)
+        look = self.run_of("look", parent=root)
+        self.call(root, look, len(earlier) + 1)
+        verify = self.run_of("verify", parent=look)
+        self.call(look, verify, 1)
+        self.visit(verify, "fixed", 1, "done", {})
+        self.visit(verify, "fix-review", 1, "no-reply", {})
+        return f"host-a/{root.name}"
+
+    def test_looked_is_first_before_publication_for_a_verify_fix_no_answer_fix_made(self):
+        with self.subTest(case="no placement"):
+            land, worktree, _ = self.world()
+            land.commit(worktree, "verify-fix.txt")
+            status, answer = self.looked(land, self.verify_fix_pending())
+            self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+        with self.subTest(case="after a settled answer fix"):
+            land, worktree, h0 = self.world()
+            a = land.commit(worktree, "answer.txt")
+            land.commit(worktree, "verify-fix.txt")
+            holder = self.verify_fix_pending([self.placed(land, worktree, h0, h0), ("answer-fixed", "committed", {}),
+                                              ("answer-graded", "clear", {})])
+            status, answer = self.looked(land, holder)
+            self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+            self.assertNotEqual(a, answer.get("worktree"))
+
+    def test_answer_place_places_over_the_head_for_a_verify_fix_no_answer_fix_made(self):
+        land, worktree, _ = self.world()
+        fix = land.commit(worktree, "verify-fix.txt")
+        status, answer = self.answer_place(land, self.verify_fix_pending())
+        self.assertEqual((status, answer["verdict"], answer["base"], answer["head"]), (0, "placed", fix, fix), answer)
+
     def test_looked_is_first_for_a_failed_answer_check_that_left_no_commit(self):
         land, worktree, h0 = self.world()
         holder = self.delivery([self.placed(land, worktree, h0, h0), ("answer-fixed", "error", {})])
