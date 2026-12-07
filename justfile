@@ -100,10 +100,18 @@ system_result := justfile_directory() / "result"
 # The command that prints the saved ./result build's `agent-tools` executable (`agent-tools-dotnet-path`), quoted for a shell.
 dotnet_lookup := quote(just_executable()) + ' --justfile ' + quote(justfile()) + ' agent-tools-dotnet-path'
 
+# The command that builds this tree's agent-tools-dotnet package (a cached store path when unchanged) and prints its `agent-tools` executable (`agent-tools-dotnet-build`), quoted for a shell.
+dotnet_build := quote(just_executable()) + ' --justfile ' + quote(justfile()) + ' agent-tools-dotnet-build'
+
 # Shell text that gives the suite runner AGENT_TOOLS_DOTNET: a value already set is kept, else the saved ./result build's
 # (`dotnet_lookup`), and with no saved build the variable stays unset (a CI shard has none). A failed lookup stops the recipe.
-# A recipe that builds first (`test-touched`) cannot use it, because the build replaces ./result: it passes `dotnet_lookup` to `--env-after-build`.
+# `test-touched` does not use it: it gives the on-dotnet members a fresh build's executable (`dotnet_build` through `--member-env`).
 dotnet_env := 'if [ -z "${AGENT_TOOLS_DOTNET:-}" ]; then AGENT_TOOLS_DOTNET="$(' + dotnet_lookup + ')" || exit 1; fi; if [ -n "$AGENT_TOOLS_DOTNET" ]; then export AGENT_TOOLS_DOTNET; else unset AGENT_TOOLS_DOTNET; fi'
+
+# The `SUITE_RUNNER_MEMBER_ENV` value of `test-files` up to its command: the runner gives the members it finally
+# selects that match `tests/test_*_on_dotnet.py`, and no other, the `agent-tools` the command prints, when
+# `dotnet_env` found none. A command that fails skips those members (`suite_member_env`).
+dotnet_member_env := 'tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET='
 
 # Run the lints (verification command `lint`): every member runs and each failing one is named.
 lint:
@@ -116,7 +124,7 @@ test:
 # Run the named test files, classes (`file.py::Class`) and methods (`file.py::Class.method`) in parallel through the suite runner and name each failed file (the `test-files` command); `--changed-since REF` first adds the test cases the working tree changed since REF (a method, a class, or a whole file with its reason printed on a `suite-runner: whole` line); the runner's own default sets the parallelism. It runs inside one of the host's verify slots and waits at most 600 s for one (ADR-delivery-014 D9): when none comes free it exits 75 with verify-slot's no-slot line and nothing ran, and the caller runs the identical call again (same files, same order, same directory), which takes back its reserved queue place (ADR-delivery-022). The recipe does not retry.
 [positional-arguments]
 test-files +files:
-  {{dotnet_env}}; tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && platform="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform')" && test -n "$platform" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" "$platform/bin/verify-slot" run --wait-limit 600 -- python3 -m agent_tools.delivery.suite_runner "$@"
+  {{dotnet_env}}; tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" || exit 1; member_cmd={{quote(dotnet_build)}}; platform="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform')"; if [ -z "$platform" ]; then if {{dotnet_build}} >/dev/null; then exit 1; fi; echo "test-files: the .NET build failed, so the platform package did not build: the verify slot comes from the source tree" >&2; member_cmd=false; fi; slot() { if [ -n "$platform" ]; then "$platform/bin/verify-slot" "$@"; else python3 -m agent_tools.delivery.verify_slot "$@"; fi; }; export AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" SUITE_RUNNER_MEMBER_ENV="{{dotnet_member_env}}$member_cmd"; slot run --wait-limit 600 -- python3 -m agent_tools.delivery.suite_runner "$@"
 
 # The nix-config adapter of the fail proof (`fail-proof prove`, issue 2139): run each test case of the test files named after BASE, the base sha the engine passes, that changed since BASE (every case of a new file) as a member of its own, and write each case's name, verdict and seconds to `.test-proof/results.json` (gitignored; each run replaces it) in the common results form. The row of each case the change neither adds nor edits carries "untouched": true, so only an added or edited case that passes without the change stops the run (ADR-delivery-039). The engine runs it in its throwaway checkout, first with the change and then with the change's non-test part removed on a second, clean checkout, and names the same test paths both times: only those paths are read (`--proof-base`), so no other changed path and no suite judge adds a member and both runs select the same cases. A file that gains only module-level names (an import alias, a constant, a helper class) is measured as its added or edited cases plus the tests that reach an added name, not whole (ADR-delivery-039); any other module-level change keeps the whole file. It calls the suite runner straight from this tree's python, builds nothing from the checkout's flake, and takes no verify slot (a slot comes from a platform build of that flake). `AGENT_PLATFORM_TOOLS`, when the engine's environment has it, reaches the tests through the contract's `env` entry.
 [positional-arguments]
@@ -125,7 +133,7 @@ test-proof base +files:
 
 # Run the members this branch touches (all on a build input) but the ones `python/agent_tools/delivery/online_only.json` lists (the `test-touched` command).
 test-touched:
-  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.touched_tests --base origin/main --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover-table python/agent_tools/delivery/step_covers.json --new-test-judges python/agent_tools/delivery/new_test_judges.json --cover 'python/agent_tools/delivery/step_covers.json=tests/test_touched_tests.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'tests/dotnet_solution_copy.py=tests/test_dotnet_solution_copy.py' --results .test-proof/results.json --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --online-only-file python/agent_tools/delivery/online_only.json --env-after-build "AGENT_TOOLS_DOTNET={{dotnet_lookup}}" --dotnet-tests --dotnet-input 'tests/fixtures/forge-issue-dependencies.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/forge-markers-grammar.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/claims-parity/forge-claim.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/fleet-registry-cases.json=dotnet/ProjectContract.Tests/ProjectContract.Tests.csproj'
+  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.touched_tests --base origin/main --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover-table python/agent_tools/delivery/step_covers.json --new-test-judges python/agent_tools/delivery/new_test_judges.json --cover 'python/agent_tools/delivery/step_covers.json=tests/test_touched_tests.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'tests/dotnet_solution_copy.py=tests/test_dotnet_solution_copy.py' --results .test-proof/results.json --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --online-only-file python/agent_tools/delivery/online_only.json --member-env "tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET={{dotnet_build}}" --dotnet-tests --dotnet-input 'tests/fixtures/forge-issue-dependencies.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/forge-markers-grammar.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/claims-parity/forge-claim.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/fleet-registry-cases.json=dotnet/ProjectContract.Tests/ProjectContract.Tests.csproj'
 
 # Run Conformance over every rule as the required CI check does (the conformance command).
 conformance:
@@ -185,6 +193,10 @@ agent-tools-dotnet-path:
     printf '%s/bin/agent-tools\n' "$1"; \
   fi
 
+# Build this tree's agent-tools-dotnet package and print its `agent-tools` executable. A failed build shows nix's error and exits non-zero.
+agent-tools-dotnet-build:
+  @out="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-tools-dotnet')" && test -n "$out" && printf '%s/bin/agent-tools\n' "$out"
+
 # Validate every explicit pipeline dispatch and print the representative trace.
 agent-model-matrix:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.agent_model_matrix validate
@@ -198,7 +210,7 @@ agent-instruction-load *args:
 verify host *args:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.verification.verify_pending run --host {{host}} {{args}}
 
-# Shoot the console's sprint states against a fixture console, 142 PNGs into out (default ~/tmp/clarity-screenshots), then the four desk moments at 1440 and 390 px (#1086, #2303), then the desk rows and the opened row at 390 px (#2270), then the desk rows' fit with a Chromium required.
+# Shoot the console's sprint states against a fixture console, 142 PNGs into out (default ~/tmp/clarity-screenshots), then the four desk moments at 1440 and 390 px (#1086, #2303), then the desk rows and the opened row at 390 px (#2270), then the desk lanes at 1440 and 390 px (#2310), then the desk rows' fit and the desk lanes' colours with a Chromium required.
 console-screenshots out="":
   #!/usr/bin/env bash
   set -euo pipefail
@@ -211,7 +223,8 @@ console-screenshots out="":
   PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" || code=$?
   PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshot_desk_moments --out "$dir" || code=$?
   PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" --states desk-rows,desk-row-open --widths 390 || code=$?
-  CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows || code=$?
+  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" --states desk-lanes --widths 1440,390 || code=$?
+  CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes || code=$?
   exit "$code"
 
 # Cut the stubbed delivery after each event and result file of its ledger and continue it (nightly, daily in CI).

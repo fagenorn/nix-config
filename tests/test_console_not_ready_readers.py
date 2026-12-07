@@ -110,7 +110,9 @@ class NotReadyWaitingTest(Case):
         svc.poll_tracker()
         shown = json.loads(svc.view_bytes)
         self.assertEqual((shown["statement"]["inbox_items"], shown["inbox"]["coming_up"]), (1, []))
-        self.assertEqual([i["key"] for i in shown["inbox"]["open"]], [item["key"]])
+        (card,) = shown["inbox"]["open"]
+        self.assertEqual(card["reason"], "held_checks")
+        self.assertEqual([c["key"] for c in card["checks"]], [item["key"]])
         svc.close()
 
 

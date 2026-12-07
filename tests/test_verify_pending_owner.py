@@ -5,7 +5,7 @@ import io
 import json
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
 from unittest import mock
@@ -142,12 +142,19 @@ class PromptOnceTest(OwnerBase):
         self.assertEqual(self.results(), ["fail"])
 
     def test_stale(self):
+        """A stale prompt an earlier runner posted is still honoured: it is stored, never posted by a pass."""
         offline = ok_check(host="eleven-m5")
-        self.world.comment_store(SLUG, ISSUE, [stored_comment(10, hold(block(offline)), at="2026-10-20T10:00:00Z")],
+        fields = {"reason": "verify-stale-check", "block": bkey(offline), "check": "0", "host": "eleven-m5",
+                  "cause": "silent", "last": "never"}
+        old = fm.render("owner-action", fields, "AC1 waits on eleven-m5, which last reported never.",
+                        "- [ ] Accept without eleven-m5")
+        self.world.comment_store(SLUG, ISSUE, [stored_comment(10, hold(block(offline)), at="2026-11-05T10:00:00Z"),
+                                               stored_comment(11, old, at="2026-11-05T10:00:00Z")],
                                  labels=["needs-verification"])
-        prompt = self.three_passes("verify-stale-check", lambda p: self.tick(p.comment_id, "Accept without eleven-m5"))
-        self.assertEqual(prompt.fields, {"reason": "verify-stale-check", "block": bkey(offline), "check": "0",
-                                         "host": "eleven-m5", "cause": "silent", "last": "never"})
+        self.run_pass()
+        prompt = self.three_passes_after_first("verify-stale-check",
+                                               lambda p: self.tick(p.comment_id, "Accept without eleven-m5"))
+        self.assertEqual(prompt.fields, fields)
         waived, = self.markers("verify-result")
         self.assertEqual((waived.fields["state"], waived.fields["waived"]), ("pass", "eleven-m5"))
         self.assertEqual(self.world.issue()["state"], "closed")
@@ -700,49 +707,64 @@ class StaleTest(OwnerBase):
     # agent, so its runner completes no pass; the switch is recorded on the host, not the forge.
     HEADLESS = dict(host="eleven-m5", when={"deployed_includes": MERGE})
 
-    def test_a_headless_host_that_never_reported_is_reported_silent(self):
+    def expiries(self):
+        return [m for m in self.markers("verify-result") if m.fields["state"] == "expired"]
+
+    def land(self, make):
+        """Land one comment of `make(id)` between two reads, with an id no other comment takes."""
+        path = self.world.state / "store.json"
+        store = json.loads(path.read_text("utf-8"))
+        store["comments"].append(make(store["next_id"]))
+        store["next_id"] += 1
+        path.write_text(json.dumps(store), encoding="utf-8")
+
+    def test_a_silent_hosts_check_expires_on_the_next_reporting_host_with_one_failure_card(self):
         offline = ok_check(**self.HEADLESS)
         self.held_since(self.OLD, offline)
         self.assertEqual(self.run_pass("mbp"), [line(0, "AC1", "pending", "not_this_host")])
-        stale, = self.prompts("verify-stale-check")
-        self.assertEqual(stale.fields, {"reason": "verify-stale-check", "block": bkey(offline), "check": "0",
-                                        "host": "eleven-m5", "cause": "silent", "last": "never"})
+        self.assertEqual(self.prompts("verify-stale-check"), [])
+        expired, = self.markers("verify-result")
+        self.assertEqual({k: expired.fields[k] for k in ("state", "host", "stale")},
+                         {"state": "expired", "host": "mbp", "stale": "eleven-m5"})
+        card, = self.prompts("verify-failure")
+        self.assertEqual(card.fields["checks"], "0")
         self.assertEqual(self.spawned("verify-ok"), 0)
+        self.assertEqual(self.world.issue()["state"], "open")
 
-    def test_a_headless_host_silent_past_the_window_is_reported_with_its_last_date(self):
-        offline = ok_check(**self.HEADLESS)
-        seen = marker("verify-seen", {"block": bkey(offline), "host": "eleven-m5", "on": "2026-10-22"})
-        self.held_since(self.OLD, offline, extra=[stored_comment(11, seen, at="2026-10-22T08:00:00Z")])
-        self.run_pass("mbp")
-        stale, = self.prompts("verify-stale-check")
-        self.assertEqual((stale.fields["host"], stale.fields["cause"], stale.fields["last"]),
-                         ("eleven-m5", "silent", "2026-10-22"))
+    def test_a_silent_host_expires_seven_days_after_its_last_report(self):
+        for day, expires in (("2026-10-30", True), ("2026-10-31", False)):
+            with self.subTest(on=day):
+                offline = ok_check(**self.HEADLESS)
+                seen = marker("verify-seen", {"block": bkey(offline), "host": "eleven-m5", "on": day})
+                self.held_since(self.OLD, offline, extra=[stored_comment(11, seen, at=f"{day}T00:00:00Z")])
+                self.advance("2026-11-06T01:00:00Z")
+                self.run_pass("mbp")
+                self.assertEqual(len(self.expiries()), 1 if expires else 0)
 
     def test_a_headless_host_inside_its_window_is_not_reported(self):
         offline = ok_check(**self.HEADLESS)
         seen = marker("verify-seen", {"block": bkey(offline), "host": "eleven-m5", "on": "2026-11-01"})
         self.held_since(self.OLD, offline, extra=[stored_comment(11, seen, at="2026-11-01T08:00:00Z")])
         self.run_pass("mbp")
-        self.assertEqual(self.prompts(), [])
+        self.assertEqual((self.prompts(), self.markers("verify-result")), ([], []))
 
     def test_a_young_block_is_not_stale(self):
         self.held_since("2026-11-01T10:00:00Z", ok_check(host="eleven-m5"))
         self.run_pass()
-        self.assertEqual(self.prompts(), [])
+        self.assertEqual((self.prompts(), self.markers("verify-result")), ([], []))
 
     def test_any_and_a_host_list_never_go_stale(self):
         self.held_since(self.OLD, ok_check(host="any", when={"not_before": "2030-01-01T00:00:00+00:00"}),
                         ok_check(ac="AC2", host=["eleven-m5", "anis-desktop"]))
         self.run_pass()
-        self.assertEqual(self.prompts(), [])
+        self.assertEqual((self.prompts(), self.markers("verify-result")), ([], []))
 
-    def test_last_names_the_date_the_host_last_reported(self):
+    def test_a_due_marker_of_the_silent_host_counts_as_its_report(self):
         offline = ok_check(host="eleven-m5")
-        due = marker("verify-due", {"block": "9.0000000000000000", "check": "0", "host": "eleven-m5"})
-        self.held_since(self.OLD, offline, extra=[stored_comment(11, due, at="2026-10-21T08:00:00Z")])
+        due = marker("verify-due", {"block": bkey(offline), "check": "0", "host": "eleven-m5"})
+        self.held_since(self.OLD, offline, extra=[stored_comment(11, due, at="2026-10-31T08:00:00Z")])
         self.run_pass()
-        stale, = self.prompts("verify-stale-check")
-        self.assertEqual((stale.fields["cause"], stale.fields["last"]), ("silent", "2026-10-21"))
+        self.assertEqual(self.markers("verify-result"), [])
 
     def test_a_reporting_host_whose_check_is_not_due_is_never_stale(self):
         waits = ok_check(when={"not_before": "2030-01-01T00:00:00+00:00"})  # e.g. a release not cut yet
@@ -751,7 +773,83 @@ class StaleTest(OwnerBase):
         seen, = self.markers("verify-seen")
         self.assertEqual(seen.fields, {"block": bkey(waits), "host": "mbp", "on": "2026-11-06"})
         self.assertEqual(self.run_pass("eleven-m5"), [line(0, "AC1", "pending", "not_this_host")])
-        self.assertEqual((self.prompts(), self.label_calls()), ([], []))
+        self.assertEqual((self.prompts(), self.markers("verify-result"), self.label_calls()), ([], [], []))
+
+    def test_a_second_reporting_host_records_no_second_expiry(self):
+        self.held_since(self.OLD, ok_check(**self.HEADLESS))
+        self.run_pass("mbp")
+        self.assertEqual(self.run_pass("anis-desktop"), [line(0, "AC1", "expired", "resolved")])
+        self.assertEqual((len(self.markers("verify-result")), len(self.prompts("verify-failure"))), (1, 1))
+
+    def test_the_card_of_a_silent_hosts_check_says_seven_days(self):
+        self.held_since(self.OLD, ok_check(**self.HEADLESS))
+        self.run_pass("mbp")
+        card, = self.prompts("verify-failure")
+        self.assertIn("AC1 ran out of time: no result in 7 days.", card.body)
+
+    def test_a_host_report_landing_before_the_lease_writes_no_expiry(self):
+        offline = ok_check(**self.HEADLESS)
+        self.held_since(self.OLD, offline)
+        original, landed = vr._Pass.take_lease, []
+
+        def landing(run, ac, key):
+            if not landed:
+                landed.append(True)
+                seen = marker("verify-seen", {"block": bkey(offline), "host": "eleven-m5", "on": "2026-11-06"})
+                self.land(lambda cid: stored_comment(cid, seen, at="2026-11-06T09:00:00Z"))
+            return original(run, ac, key)
+        with mock.patch.object(vr._Pass, "take_lease", landing):
+            self.run_pass("mbp")
+        self.assertEqual(landed, [True])
+        self.assertEqual((self.markers("verify-result"), self.prompts("verify-failure"), self.leases()), ([], [], []))
+
+    def test_a_waiver_pass_that_landed_before_a_second_checks_lease_is_not_expired_over(self):
+        first, second = ok_check(**self.HEADLESS), ok_check(ac="AC2", **self.HEADLESS)
+        self.held_since(self.OLD, first, second)
+        original, landed = vr._Pass.take_lease, []
+
+        def landing(run, ac, key):
+            if not landed:  # the first check's lease refresh then reads this pass into the run's markers
+                landed.append(True)
+                passed = result(bkey(first, second), 1, "pass", ac="AC2", host="anis-desktop", waived="eleven-m5")
+                self.land(lambda cid: stored_comment(cid, passed, at="2026-11-06T09:00:00Z"))
+            return original(run, ac, key)
+        with mock.patch.object(vr._Pass, "take_lease", landing):
+            self.run_pass("mbp")
+        self.assertEqual(landed, [True])
+        by_check = {m.fields["check"]: [] for m in self.markers("verify-result")}
+        for m in self.markers("verify-result"):
+            by_check[m.fields["check"]].append(m.fields["state"])
+        self.assertEqual(by_check, {"0": ["expired"], "1": ["pass"]})
+
+    def test_a_requested_run_again_gets_a_fresh_seven_days(self):
+        self.held_since(self.OLD, ok_check(**self.HEADLESS))
+        self.run_pass("mbp")
+        first, = self.prompts("verify-failure")
+        self.tick(first.comment_id, "Run it again")
+        self.run_pass("mbp")
+        self.run_pass("mbp")
+        states = [m.fields["state"] for m in self.markers("verify-result")]
+        self.assertEqual(sorted(states), ["expired", "rerun"])
+        rerun, = [m for m in self.markers("verify-result") if m.fields["state"] == "rerun"]
+        self.advance((rerun.updated_at + timedelta(days=7, hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.run_pass("mbp")
+        second, = [m for m in self.expiries() if m.comment_id > rerun.comment_id]
+        self.assertEqual(second.fields["stale"], "eleven-m5")
+        self.assertEqual(len(self.prompts("verify-failure")), 2)
+        self.assertEqual([p.comment_id for p in self.live_prompts()][-1], self.prompts("verify-failure")[-1].comment_id)
+
+    def test_a_live_stale_prompt_posted_before_ends_resolved_when_the_check_expires(self):
+        offline = ok_check(host="eleven-m5")
+        fields = {"reason": "verify-stale-check", "block": bkey(offline), "check": "0", "host": "eleven-m5",
+                  "cause": "silent", "last": "never"}
+        old = fm.render("owner-action", fields, "AC1 waits on eleven-m5, which last reported never.",
+                        "- [ ] Accept without eleven-m5")
+        self.held_since(self.OLD, offline, extra=[stored_comment(11, old)])
+        self.run_pass("mbp")
+        self.assertEqual(len(self.expiries()), 1)
+        self.assertIn(post_end(11, "resolved"), self.world.argvs("gh"))
+        self.assertEqual([p.comment_id for p in self.prompts("verify-stale-check")], [11])
 
     def test_the_report_marker_is_posted_once_and_edited_once_a_day(self):
         self.held_since(self.OLD, ok_check(when={"not_before": "2030-01-01T00:00:00+00:00"}))
@@ -765,30 +863,15 @@ class StaleTest(OwnerBase):
         self.assertEqual(seen.fields["on"], "2026-11-07")
         self.assertEqual(len([a for a in self.world.argvs("gh") if a[1:3] == ["-X", "PATCH"]]), 1)
 
-    def test_a_due_check_unresolved_past_the_stale_age_is_reported_by_its_own_host(self):
+    def test_a_due_check_unresolved_past_the_stale_age_keeps_running_until_its_own_expiry(self):
         later = check(run={"command": "check-later"})
         due = marker("verify-due", {"block": bkey(later), "check": "0", "host": "mbp"})
         self.held_since(self.OLD, later, extra=[stored_comment(11, due, at="2026-10-28T10:00:00Z")])
         self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
-        stale, = self.prompts("verify-stale-check")
-        self.assertEqual((stale.fields["host"], stale.fields["cause"], stale.fields["last"]),
-                         ("mbp", "unresolved", "2026-11-06"))
-        self.assertIn("since 2026-10-28", stale.body)
-
-    def test_repeated_unresolved_runs_go_stale_once_seven_days_after_the_check_fell_due(self):
-        self.held_since(self.OLD, check(run={"command": "check-later"}))
-        for day in ("2026-10-21", "2026-10-24", "2026-10-27"):
-            self.advance(f"{day}T10:00:00Z")
-            self.assertEqual(self.run_pass(), [line(0, "AC1", "could_not_run", "not_yet")])
-        self.assertEqual(self.prompts(), [])  # every pass took and deleted a lease: none moved the clock
-        self.advance("2026-10-29T10:00:00Z")
-        self.run_pass()
-        stale, = self.prompts("verify-stale-check")
-        self.assertEqual((stale.fields["cause"], stale.fields["last"]), ("unresolved", "2026-10-29"))
-        self.assertIn("since 2026-10-21", stale.body)
-        self.advance("2026-11-02T10:00:00Z")
-        self.run_pass()
-        self.assertEqual((len(self.prompts("verify-stale-check")), self.spawned("verify-later")), (1, 5))
+        self.assertEqual((self.prompts(), self.markers("verify-result")), ([], []))
+        self.advance("2026-11-18T10:00:00Z")  # 21 days after the due marker
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "expired", "changed")])
+        self.assertEqual(len(self.prompts("verify-failure")), 1)
 
     def test_a_failed_or_prompted_check_is_not_reported_stale(self):
         bad = check(run={"command": "check-bad"})
@@ -814,8 +897,9 @@ class StaleTest(OwnerBase):
                    stored_comment(12, result(bkey(*checks), 1, "fail", ac="AC2", host="eleven-m5"), at=self.OLD)]
         self.held_since(self.OLD, *checks, extra=results)
         self.run_pass()
-        stale, = self.prompts("verify-stale-check")
-        self.assertEqual(stale.fields["check"], "2")
+        expired, = self.expiries()
+        self.assertEqual((expired.fields["check"], self.prompts("verify-stale-check")), ("2", []))
+        self.assertEqual([m.fields["state"] for m in self.markers("verify-result")], ["pass", "fail", "expired"])
 
     def test_a_check_asked_this_pass_or_holding_a_live_prompt_is_not_also_reported_stale(self):
         asking = ask_check()
@@ -823,9 +907,19 @@ class StaleTest(OwnerBase):
         self.held_since(self.OLD, asking, extra=[stored_comment(11, due, at="2026-10-28T10:00:00Z")])
         self.run_pass()  # asks this pass
         self.run_pass()  # the ask is live
-        self.assertEqual([p.fields["reason"] for p in self.prompts()], ["verify-ask"])
+        self.assertEqual(([p.fields["reason"] for p in self.prompts()], self.markers("verify-result")),
+                         (["verify-ask"], []))
 
-    def test_an_ended_stale_prompt_is_never_posted_again(self):
+    def test_a_silent_hosts_check_holding_a_live_ask_waits_on_its_person(self):
+        asking = ask_check(host="eleven-m5")
+        ask = fm.render("owner-action", {"reason": "verify-ask", "block": bkey(asking), "check": "0",
+                                         "host": "eleven-m5"}, "AC1: the owner's answer is needed.",
+                        "- [ ] Accept\n- [ ] Reject")
+        self.held_since(self.OLD, asking, extra=[stored_comment(11, ask)])
+        self.run_pass("mbp")
+        self.assertEqual(self.markers("verify-result"), [])
+
+    def test_an_ended_stale_prompt_neither_blocks_the_expiry_nor_is_posted_again(self):
         offline = ok_check(host="eleven-m5")
         fields = {"reason": "verify-stale-check", "block": bkey(offline), "check": "0", "host": "eleven-m5",
                   "cause": "silent", "last": "never"}
@@ -835,13 +929,16 @@ class StaleTest(OwnerBase):
         self.held_since(self.OLD, offline, extra=[stored_comment(11, old), stored_comment(12, ended)])
         self.run_pass()
         self.assertEqual([p.comment_id for p in self.prompts("verify-stale-check")], [11])
+        self.assertEqual(len(self.expiries()), 1)
 
-    def test_the_waive_box_records_a_pass_whichever_runner_reads_it(self):
+    def test_a_ticked_stale_prompt_posted_before_still_waives(self):
         offline = ok_check(host="eleven-m5")
-        self.held_since(self.OLD, offline, ok_check(ac="AC2", host="eleven-m5"))
-        self.run_pass()
-        prompt = self.prompts("verify-stale-check")[0]
-        self.assertIn("AC1 waits on eleven-m5, which last reported never.", prompt.body)
+        fields = {"reason": "verify-stale-check", "block": bkey(offline, ok_check(ac="AC2", host="eleven-m5")),
+                  "check": "0", "host": "eleven-m5", "cause": "silent", "last": "never"}
+        old = fm.render("owner-action", fields, "AC1 waits on eleven-m5, which last reported never.",
+                        "- [ ] Accept without eleven-m5")
+        self.held_since(self.OLD, offline, ok_check(ac="AC2", host="eleven-m5"), extra=[stored_comment(11, old)])
+        prompt, = self.prompts("verify-stale-check")
         self.tick(prompt.comment_id, "Accept without eleven-m5")
         self.assertEqual(self.run_pass("anis-desktop")[0], line(0, "AC1", "pass", "owner_waived"))
         waived = self.markers("verify-result")[0]
@@ -853,23 +950,23 @@ class StaleTest(OwnerBase):
         seen = marker("verify-seen", {"block": bkey(c), "host": "new-box", "on": "2026-10-25"})
         self.held_since(self.OLD, c, extra=[stored_comment(11, seen, at="2026-10-25T08:00:00Z")])
         self.run_pass("mbp", retired=RETIRED)
-        stale, = self.prompts("verify-stale-check")
-        self.assertEqual((stale.fields["host"], stale.fields["cause"], stale.fields["last"]),
-                         ("new-box", "silent", "2026-10-25"))
+        expired, = self.expiries()
+        self.assertEqual((expired.fields["host"], expired.fields["stale"]), ("mbp", "new-box"))
+        self.assertEqual(self.prompts("verify-stale-check"), [])
 
     def test_a_non_successor_running_first_posts_no_stale_prompt(self):
         c = ok_check(host="old-box")
         due = marker("verify-due", {"block": bkey(c), "check": "0", "host": "old-box"})
         self.held_since(self.OLD, c, extra=[stored_comment(11, due, at="2026-10-21T08:00:00Z")])
         self.run_pass("mbp", retired=RETIRED)
-        self.assertEqual(self.prompts(), [])
+        self.assertEqual((self.prompts(), self.markers("verify-result")), ([], []))
         ends = [m for m in self.markers("end") if m.fields == {"of": "11", "reason": "host_retired"}]
         self.assertEqual(len(ends), 1)
 
     def test_a_check_no_host_can_take_gets_no_stale_prompt(self):
         self.held_since(self.OLD, ask_check(host="old-box"))
         self.assertEqual(self.run_pass("mbp", retired=RETIRED), [line(0, "AC1", "pending", "host_retired")])
-        self.assertEqual(self.prompts(), [])
+        self.assertEqual((self.prompts(), self.markers("verify-result")), ([], []))
 
     def test_the_successor_reports_seen_for_a_taken_check(self):
         self.held_since(self.OLD, ok_check(host="old-box", when=HOLD_LATER))
@@ -889,10 +986,9 @@ class StaleTest(OwnerBase):
         self.held_since(self.OLD, c, extra=[stored_comment(11, seen, at="2026-10-25T08:00:00Z"),
                                             stored_comment(12, old), stored_comment(13, fm.end_body(12, "closed"))])
         self.run_pass("mbp", retired=RETIRED)
-        prompts = self.prompts("verify-stale-check")
-        self.assertEqual([p.comment_id for p in prompts][0], 12)
-        self.assertEqual(len(prompts), 2)
-        self.assertEqual(prompts[1].fields["host"], "new-box")
+        self.assertEqual([p.comment_id for p in self.prompts("verify-stale-check")], [12])
+        expired, = self.expiries()
+        self.assertEqual(expired.fields["stale"], "new-box")
 
 
 class RetiredPromptTest(OwnerBase):

@@ -207,7 +207,7 @@ class PageTest(unittest.TestCase):
              "/api/guest-signin-cancel", "/api/adoption-merge", "/api/account-signout",
              "/api/guest-account-signout", "/api/guest-account-remove",
              "/api/project-question-delete", "/api/release-answer", "/api/permission-answer",
-             "/api/live-fault-withdraw", "/api/host-alerts-save", "/api/host-alerts-switch",
+             "/api/check-accept-all", "/api/live-fault-withdraw", "/api/host-alerts-save", "/api/host-alerts-switch",
              "/api/host-alerts-chats", "/api/host-alerts-test"},
         )
         self.assertEqual(
@@ -217,7 +217,7 @@ class PageTest(unittest.TestCase):
     def test_the_page_takes_its_view_only_from_the_stream(self) -> None:
         # A separate snapshot request can answer after a newer streamed frame
         # and render over it; the stream's first frame is already the snapshot.
-        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 61)
+        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 62)
         self.assertIsNotNone(
             re.search(r'fetch\("/api/looked",\s*\{\s*method:\s*"POST"', self.text)
         )
@@ -226,6 +226,9 @@ class PageTest(unittest.TestCase):
         )
         self.assertIsNotNone(
             re.search(r'fetch\("/api/check-answer",\s*\{\s*method:\s*"POST"', self.text)
+        )
+        self.assertIsNotNone(
+            re.search(r'fetch\("/api/check-accept-all",\s*\{\s*method:\s*"POST"', self.text)
         )
         for route in ("/api/goal", "/api/withdraw", "/api/retry-manager", "/api/approve",
                       "/api/reply", "/api/message", "/api/stop", "/api/round-answer",

@@ -31,5 +31,6 @@ public sealed record TakeoverReport(
     IReadOnlyList<string>? Uncommitted,
     string? Reason = null);
 
-/// <summary><c>acquire</c>'s own keys: the claims the owner released by ticking the box, and the takeover (null unless one happened).</summary>
-public sealed record AcquireReport(IReadOnlyList<BigInteger> ReleasedByOwner, TakeoverReport? Takeover);
+/// <summary><c>acquire</c>'s own keys: the claims the owner released by ticking the box, the claims released as abandoned, and
+/// the takeover (null unless one happened).</summary>
+public sealed record AcquireReport(IReadOnlyList<BigInteger> ReleasedByOwner, IReadOnlyList<BigInteger> ReleasedAbandoned, TakeoverReport? Takeover);

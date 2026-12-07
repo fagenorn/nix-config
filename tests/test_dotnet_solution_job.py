@@ -154,7 +154,7 @@ DOTNET_RUNS = {
         "> \"$RUNNER_TEMP/parity.txt\" || code=$?",
         '          cat "$RUNNER_TEMP/parity.txt"',
         '          test "$code" = 0',
-        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 188 cases, 0 differ"',
+        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 190 cases, 0 differ"',
         "          code=0",
         "          python3 tests/claims_parity.py --only owner-action/ "
         "--forge-claim \"$exe forge-claim\" > \"$RUNNER_TEMP/parity-owner-action.txt\" || code=$?",
@@ -295,14 +295,14 @@ class DotnetSolutionJobTest(unittest.TestCase):
             step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
         # (last line and exit of the claim run, last line and exit of the owner-action run, whether the step passes)
         for claims, owner, passes in (
-            (("parity: 188 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
-            (("parity: 187 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 188 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 188 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 188 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
-            (("parity: 188 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
-            (("parity: 188 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
-            (("parity: 188 cases, 0 differ", 0), ("parity: 188 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
+            (("parity: 189 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 190 cases, 0 differ", 0), False),
         ):
             with self.subTest(claims=claims, owner=owner), tempfile.TemporaryDirectory() as scratch:
                 stand_ins = {
@@ -351,7 +351,7 @@ class DotnetSolutionJobTest(unittest.TestCase):
                        "case \"$1\" in archive) tar -cf - -T /dev/null;; esac\n",
                 "python3": "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/python.log\"\necho 'a/case: same'\n"
                            "case \"$*\" in\n  *--only\\ owner-action/\\ *) echo 'parity: 71 cases, 0 differ';;\n"
-                           "  *) echo 'parity: 188 cases, 0 differ';;\nesac\n",
+                           "  *) echo 'parity: 190 cases, 0 differ';;\nesac\n",
             }
             make_stand_ins(scratch, stand_ins)
             done = run_replay(script, scratch, stand_ins)
