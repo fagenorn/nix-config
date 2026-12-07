@@ -21,6 +21,24 @@ prints one `console: lock_bump <project> <action> <revision> <pull> <issue>` lin
 `console: lock_bump_failed` line when the pass is refused. `start` runs it in a daemon thread every ten
 minutes until its stop event is set, and that event is the pass's `cancel`.
 
+A refused pass (`BumpRefused` only, never a forge or registry error) that refuses with the same cause as the
+pass before it also raises one decision card on the platform repository per project and cause, so a project
+that keeps refusing is not only a log line and one transient refusal (a fetch that failed once) is only a log
+line. A green bump whose verification is refused (an `unverified` step) is a refusal of the pass for this.
+The cause is the refusal before its first `: ` with every commit name replaced by `<commit>`, and the repair id
+a refusal ends with, so a new base head does not make a new cause and two repairs behind one refusal are two.
+The card is a marked issue (`<!-- agent:lock-bump-refused v1 <project> <key> -->`) posted as a console decision
+(holder `console/lock-bump`) through `decision_card`, its question the refusal with commit names replaced, and
+its key is written to `~/.agents/state/console/lock-bump-cards.json`, `{"format": 1, "raised": {<project>:
+[<key>]}}`, only after the card was raised. Before it posts, the tracker reads the card's prompt on the issue:
+an open one is kept, and so is an answered one when this refusal episode already raised the card (a retry
+after an unwritable record), so a lost record raises no second prompt on the issue. A cause that comes back
+after a clean pass is a new episode: an answered prompt does not hold it and a new round is posted. That record is apart from the bump record so a malformed bump record can still be carded.
+A pass that returns steps and no `unverified` one removes the project's keys, so a cause that comes back raises
+its card again. The failed line is printed on every refused pass; `console: lock_bump_card <project> <key>`
+marks a raised card and `console: lock_bump_card_failed <project> <reason>` a card or record that could not be
+written.
+
 `python -m agent_tools.project_contract.lock_bump observed --repo O/N --base BRANCH (--since STAMP [--within-days 7] |
 --merge SHA --platform-repo O/N [--store FILE]) [--proven FILE]` is the evidence check, judged on the pull
 request's required contexts as the merge does, and met only when the lock of the merged tree pins the revision.
@@ -37,6 +55,7 @@ exits 0 met, 1 not met (red, a lock that does not pin the revision, or a merge p
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -50,7 +69,7 @@ from pathlib import Path
 from typing import NamedTuple, Protocol, TextIO
 
 from agent_tools.console import activation_check, approve, service
-from agent_tools.delivery import proof_run
+from agent_tools.delivery import cleanup_issue, decision_card, proof_run
 from agent_tools.project_contract import agent_platform, lock_bump_forge
 from agent_tools.project_contract.lock_bump_forge import Checks, GitHubBumpForge, OpenBump
 from agent_tools.project_contract.lock_bump_tree import (
@@ -65,6 +84,14 @@ WITHIN_DAYS = 7
 STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 OUTCOMES = frozenset(("open", "merged", "red", "closed"))
 REVISION = re.compile(r"[0-9a-f]{40}")
+CARD_MARKER = "<!-- agent:lock-bump-refused v1 {project} {key} -->"
+CARD_HOLDER = "console/lock-bump"
+CARD_PROG = "lock-bump"
+CARD_OPTIONS = ("I will make the project or the platform bumpable again.",
+                "Leave it: the bump tries again every ten minutes.")
+CARDS_FORMAT = 1
+_HEX = re.compile(r"\b[0-9a-f]{7,40}\b")
+_REPAIR = re.compile(r"(?<=: )adopt\.[A-Za-z0-9_.]+$")
 
 
 class Step(NamedTuple):
@@ -74,6 +101,37 @@ class Step(NamedTuple):
     pull: int | None
     issue: int | None
     detail: str | None
+
+
+class RefusalCard(NamedTuple):
+    project: str
+    key: str
+    cause: str
+    marker: str
+    title: str
+    body: str
+    question: str
+    options: tuple[str, ...]
+
+
+def refusal_cause(message: str) -> str:
+    """The part of a refusal before its first ': ', with every commit name replaced, and the repair id the
+    refusal ends with: two repairs behind one lock refusal are two causes."""
+    cause = _HEX.sub("<commit>", message.split(": ", 1)[0])
+    repair = _REPAIR.search(message)
+    return f"{cause}: {repair[0]}" if repair else cause
+
+
+def refusal_card(project: str, message: str) -> RefusalCard:
+    cause = refusal_cause(message)
+    key = hashlib.sha256(f"{project}\n{cause}".encode("utf-8")).hexdigest()[:16]
+    marker = CARD_MARKER.format(project=project, key=key)
+    body = (f"{marker}\nThe console's lock bump raised this card because its pass on {project} is refused: "
+            f"{message}\n\nNothing acts on the answer. The same cause raises no other card until a pass of "
+            f"{project} is no longer refused.\n")
+    return RefusalCard(project, key, cause, marker, f"The lock bump of {project} is refused: {cause}", body,
+                       f"The lock bump of {project} is refused on every pass: {_HEX.sub('<commit>', message)}",
+                       CARD_OPTIONS)
 
 
 class BumpForge(Protocol):
@@ -96,6 +154,9 @@ class Tracker(Protocol):
 
     def find(self, project: str, revision: str) -> int | None: ...
 
+    def raise_card(self, card: RefusalCard, cancel: threading.Event | None = None,
+                   asked: bool = False) -> bool: ...
+
 
 class Builder(Protocol):
     def pin(self, root: Path, slug: str, base: str, cancel: threading.Event | None = None) -> str: ...
@@ -109,6 +170,42 @@ class Builder(Protocol):
 
 def default_state_path() -> Path:
     return agent_platform.state_root() / "console" / "lock-bumps.json"
+
+
+def default_cards_path() -> Path:
+    return agent_platform.state_root() / "console" / "lock-bump-cards.json"
+
+
+def read_cards(path: Path) -> dict[str, list[str]]:
+    """The causes already carded per project; an absent or damaged record is empty."""
+    try:
+        raw = Path(path).read_bytes()
+    except FileNotFoundError:
+        return {}
+    try:
+        record = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):  # ValueError holds UnicodeDecodeError and JSONDecodeError
+        return {}
+    raised =record.get("raised") if isinstance(record, dict) else None
+    if (not isinstance(record, dict) or record.get("format") != CARDS_FORMAT or not isinstance(raised, dict)
+            or not all(isinstance(project, str) and isinstance(keys, list)
+                       and all(isinstance(key, str) for key in keys) for project, keys in raised.items())):
+        return {}
+    return {project: list(keys) for project, keys in raised.items()}
+
+
+def write_cards(path: Path, raised: Mapping[str, Sequence[str]]) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".lock-bump-cards-")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps({"format": CARDS_FORMAT, "raised": {p: list(k) for p, k in raised.items()}},
+                                    indent=2, sort_keys=True) + "\n")
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def _number(value: object) -> bool:
@@ -285,11 +382,39 @@ def _account_login() -> object:
 class PlatformTracker:
     def __init__(self, platform_repo: str, *, pages: Callable[[str], list] = forge_api.api_pages,
                  create: Callable[[str, str, str], int] = forge_api.create_issue,
-                 author: Callable[[], object] = lambda: _account_login()):
+                 author: Callable[[], object] = lambda: _account_login(),
+                 marked: Callable[..., int] = decision_card.marked_issue,
+                 post: Callable[..., bool] = decision_card.post,
+                 state: Callable[..., str] = decision_card.prompt_state,
+                 label: Callable[[str, int], None] = decision_card.label):
         self._platform_repo = platform_repo
         self._pages = pages
         self._create = create
         self._author = author
+        self._marked = marked
+        self._post = post
+        self._state = state
+        self._label = label
+
+    def raise_card(self, card: RefusalCard, cancel: threading.Event | None = None, asked: bool = False) -> bool:
+        """Raised, or already held by the forge, else False. An open prompt is always kept. An answered one is
+        kept only when `asked` (this refusal episode already raised the card, so this is its retry); a cause that
+        comes back after an answer is a new episode and is asked again, a new round of the same prompt."""
+        try:
+            number = self._marked(self._platform_repo, marker=card.marker, title=card.title, body=card.body)
+            held = self._state(self._platform_repo, number, question=card.question, options=card.options)
+            if held == decision_card.CLOSED:
+                raise forge_api.ForgeError("payload_invalid", "the card's issue was closed")
+            if held == decision_card.UNLABELLED:
+                self._label(self._platform_repo, number)
+        except (cleanup_issue.Refusal, forge_api.ForgeError, OSError, ValueError) as error:
+            print(f"console: lock_bump_card_failed {card.project} {error}", file=sys.stderr)
+            return False
+        if held == decision_card.OPEN or held == decision_card.UNLABELLED or (
+                held == decision_card.ANSWERED and asked):
+            return True
+        return self._post(self._platform_repo, number, holder=CARD_HOLDER, question=card.question,
+                          options=card.options, prog=CARD_PROG, cancel=cancel)
 
     def create(self, title: str, body: str) -> int:
         return self._create(self._platform_repo, title, body)
@@ -325,7 +450,7 @@ class Bumper:
                  tracker: Tracker | None = None, builder: Builder | None = None,
                  registry: Callable[[], list[dict]] = agent_platform.read_registry,
                  latest: Callable[[], str | None] | None = None, state_path: Path | None = None,
-                 out: TextIO | None = None):
+                 cards_path: Path | None = None, out: TextIO | None = None):
         self._project = project
         self._branch = branch
         self._platform_repo = platform_repo
@@ -335,7 +460,50 @@ class Bumper:
         self._registry = registry
         self._latest = latest or (lambda: proof_run.latest_proven(proof_run.proven_path()))
         self._state_path = state_path
+        self._cards_path = cards_path
         self._out = out
+        self._refusing: set[str] = set()
+        self._asked: set[str] = set()
+
+    def _failed(self, reason: object, out: TextIO) -> None:
+        print(f"console: lock_bump_card_failed {self._project} {reason}", file=out)
+
+    def _refused(self, messages: Sequence[str], cancel: threading.Event, out: TextIO) -> None:
+        """A card for each cause that refused this pass and the one before it: one refusal is a log line."""
+        cards = [refusal_card(self._project, message) for message in messages]
+        previous, self._refusing = self._refusing, {card.key for card in cards}
+        for card in cards:
+            if card.key in previous:
+                self._card(card, cancel, out)
+
+    def _card(self, card: RefusalCard, cancel: threading.Event, out: TextIO) -> None:
+        """One decision card per cause that refuses this project, recorded only once it was raised."""
+        path = self._cards_path or default_cards_path()
+        try:
+            raised = read_cards(path)
+        except OSError as error:
+            return self._failed(error, out)
+        if card.key in raised.get(self._project, []):
+            return
+        if not self._tracker.raise_card(card, cancel, asked=card.key in self._asked):
+            return
+        self._asked.add(card.key)
+        raised[self._project] = [*raised.get(self._project, []), card.key]
+        try:
+            write_cards(path, raised)
+        except OSError as error:
+            self._failed(error, out)
+        print(f"console: lock_bump_card {self._project} {card.key}", file=out)
+
+    def _clear(self, out: TextIO) -> None:
+        path = self._cards_path or default_cards_path()
+        try:
+            raised = read_cards(path)
+            if self._project in raised:
+                del raised[self._project]
+                write_cards(path, raised)
+        except OSError as error:
+            self._failed(error, out)
 
     def __call__(self, cancel: threading.Event) -> list[Step]:
         out = self._out or sys.stderr
@@ -349,7 +517,15 @@ class Bumper:
             return []
         except (BumpRefused, forge_api.ForgeError, agent_platform.PlatformManifestError) as error:
             print(f"console: lock_bump_failed {self._project} {type(error).__name__}: {error}", file=out)
+            if isinstance(error, BumpRefused):
+                self._refused([str(error)], cancel, out)
             return []
+        refusals = [step.detail for step in steps if step.action == "unverified" and step.detail]
+        if refusals:
+            self._refused(refusals, cancel, out)
+        else:
+            self._refusing, self._asked = set(), set()
+            self._clear(out)
         for step in steps:
             print(_line(step), file=out)
         return steps
