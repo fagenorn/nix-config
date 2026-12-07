@@ -6,6 +6,7 @@ The rules are pure functions of transitions and lock answers; the ledger readers
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine_ledger, land_tally
 
+from .engine_procedure_copies import PROCEDURES
 from .land_ledger_support import AT, LedgerMaker
 
 TIER = "fast"
@@ -210,6 +212,14 @@ class UnpassedMergeTest(LedgerMaker, unittest.TestCase):
             land_tally.unpassed_merges(holder)
         self.assertEqual(caught.exception.code, "ledger_unreadable")
 
+    def test_a_same_run_settle_clears_a_refusal_and_records_the_accepted_range(self):
+        holder, run = self.attempt()
+        self.read(run, self.M1)
+        self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
+        self.visit(run, "merge-rereview", 1, "pass", self.PASS)
+
+        self.assertEqual(land_tally.merge_reviews(holder), land_tally.Reviews([], [(self.M1, self.M1)], [], []))
+
     def test_each_route_that_ends_a_refused_review_at_land_keeps_its_merge_named(self):
         routes = {"merge-fixes error": [("merge-fixes", "error")],
                   "merge-fixes refused": [("merge-fixes", "refused")],
@@ -224,6 +234,147 @@ class UnpassedMergeTest(LedgerMaker, unittest.TestCase):
                     self.visit(run, step, 1, outcome, {})
 
                 self.assertEqual(land_tally.unpassed_merges(holder), [self.M1])
+
+
+class MergeRecordTest(LedgerMaker, unittest.TestCase):
+    """`merge_reviews`: the one fail-closed record of a delivery's merge reviews and its own sync merges (issue 2368)."""
+
+    M1, M2 = "1" * 40, "2" * 40
+    SETTLED = {"verdict": "kept", "files": [], "named": []}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.dict(os.environ, {"HOME": tmp.name})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.use_home(Path(tmp.name))
+
+    def child(self, procedure: str, root: Path | None = None) -> tuple[Path, Path]:
+        root = root or self.run_of("deliver")
+        run = self.run_of(procedure, parent=root)
+        self.call(root, run)
+        return root, run
+
+    def test_the_record_reads_a_main_merge_run_and_its_held_kept_accepts_the_read_range(self):
+        for outcome in ("review", "moved", "clean"):
+            with self.subTest(outcome):
+                root, run = self.child("main-merge")
+                holder = f"host-a/{root.name}"
+                self.visit(run, "merge-of", 1, outcome, {"verdict": outcome, "merge_commit": self.M1, "head": self.M2})
+
+                self.assertEqual(land_tally.merge_reviews(holder), land_tally.Reviews([self.M1], [], [], []))
+
+                self.visit(run, "held", 1, "kept", self.SETTLED)
+
+                self.assertEqual(land_tally.merge_reviews(holder),
+                                 land_tally.Reviews([], [(self.M1, self.M2)], [], []))
+
+    def test_a_land_attempts_merge_of_moved_or_clean_is_no_read(self):
+        for outcome in ("moved", "clean"):
+            with self.subTest(outcome):
+                root, run = self.child("land-attempt")
+                self.visit(run, "merge-of", 1, outcome, {"verdict": outcome, "merge_commit": self.M1, "head": self.M2})
+
+                self.assertEqual(land_tally.merge_reviews(f"host-a/{root.name}"), land_tally.Reviews([], [], [], []))
+
+    def test_a_holder_with_no_run_raises_no_run(self):
+        with self.assertRaises(land_tally.TallyError) as caught:
+            land_tally.merge_reviews("host-a/no-such-run")
+        self.assertEqual(caught.exception.code, "no_run")
+
+    def test_a_carried_child_shorter_than_the_count_the_continue_recorded_is_ledger_short(self):
+        root, run = self.child("main-merge")
+        self.visit(run, "merge-of", 1, "clean", {"verdict": "clean", "merge_commit": self.M1, "head": self.M1})
+        count = len(engine_ledger.replay(run / "events.jsonl"))
+
+        def carried(seen: int) -> None:
+            engine_ledger.append_event(root, {"event": "run_continued", "at": AT, "step": "call",
+                                              "carry": {"step": "call", "child": run.name, "seen": seen}})
+
+        carried(count)
+        land_tally.merge_reviews(f"host-a/{root.name}")  # equal to the count: no error
+
+        carried(count + 1)
+        with self.assertRaises(land_tally.TallyError) as caught:
+            land_tally.merge_reviews(f"host-a/{root.name}")
+        self.assertEqual(caught.exception.code, "ledger_short")
+
+    def made_ledger(self) -> tuple[str, Path]:
+        """A `deliver` root and its `direct` and `land-attempt` children, with the made and blocker members the record reads."""
+        a, b, c, d, t = "a" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40
+        root = self.run_of("deliver")
+        self.visit(root, "continue-sync", 1, "merged", {"verdict": "merged", "head": a})
+        self.visit(root, "stack-sync-verify", 1, "current", {"verdict": "current", "tip": t})
+        _, first = self.child("direct", root)
+        self.visit(first, "prove", 1, "proved", {"verdict": "proved", "synced": b})
+        _, second = self.child("direct", root)
+        self.visit(second, "prove", 1, "proved", {"verdict": "proved"})  # a readable legacy result: no merge
+        _, attempt = self.child("land-attempt", root)
+        self.visit(attempt, "lock-sync", 1, "done", {"status": "done", "notes": "n", "tests": [], "merge": c})
+        self.visit(attempt, "resync", 1, "done", {"status": "done", "notes": "n", "tests": [], "merge": ""})
+        self.visit(attempt, "merge-of", 1, "clean", {"verdict": "clean", "merge_commit": d, "head": d})
+        return f"host-a/{root.name}", root
+
+    def test_the_made_record_reads_each_made_step_and_its_member(self):
+        holder, _ = self.made_ledger()
+
+        reviews = land_tally.merge_reviews(holder)
+
+        self.assertEqual((reviews.made, reviews.blockers), (["a" * 40, "b" * 40, "c" * 40], ["e" * 40]))
+
+    def test_the_made_record_is_unreadable_when_a_result_it_reads_is_missing_or_malformed(self):
+        def broken(name: str, build) -> None:
+            with self.subTest(name):
+                root = self.run_of("deliver")
+                build(root)
+                with self.assertRaises(land_tally.TallyError) as caught:
+                    land_tally.merge_reviews(f"host-a/{root.name}")
+                self.assertEqual(caught.exception.code, "ledger_unreadable")
+
+        def no_head(root):
+            self.visit(root, "continue-sync", 1, "merged", {"verdict": "merged"})
+
+        def no_fix_commit(root):
+            _, run = self.child("land-attempt", root)
+            self.visit(run, "merge-of", 1, "review", {"verdict": "review", "merge_commit": self.M1, "head": self.M1})
+            self.visit(run, "merge-fix", 1, "done", {})
+            self.visit(run, "merge-fixed", 1, "committed", {})
+
+        def prove(result):
+            def build(root):
+                _, run = self.child("direct", root)
+                self.visit(run, "prove", 1, "proved", result)
+                return run
+            return build
+
+        def deleted(root):
+            (prove({"verdict": "proved"})(root) / "results" / "prove.1.json").unlink()
+
+        broken("a merged continue-sync with no head", no_head)
+        broken("a committed merge-fixed with no fix commit", no_fix_commit)
+        broken("a graded prove whose result is gone", deleted)
+        broken("a graded prove whose result is not an object", prove([]))
+        broken("a synced that is no commit", prove({"verdict": "proved", "synced": "nope"}))
+        broken("a tip that is no commit", lambda root: self.visit(
+            root, "stack-sync-verify", 1, "conflict", {"verdict": "conflict", "tip": "nope"}))
+
+    def test_the_made_table_names_every_step_that_merges_main_for_the_run(self):
+        merging = {("issue-setup", "integration-sync"), ("issue-setup", "stack-sync"), ("issue-setup", "stack-landed"),
+                   ("fail-proof", "prove"), ("issue-setup", "outline-lanes")}
+        found: set[tuple[str, str]] = set()
+        tips: set[tuple[str, str]] = set()
+        for path in sorted(PROCEDURES.glob("*.json")):
+            for step in json.loads(path.read_text(encoding="utf-8")).get("steps", []):
+                if (step.get("command"), step.get("subcommand")) in merging or step.get("prompt") == "land-sync.md":
+                    found.add((path.stem, step["id"]))
+                if step.get("subcommand") in ("stack-sync", "stack-landed"):
+                    tips.add((path.stem, step["id"]))
+
+        self.assertEqual(found, set(land_tally.MADE))
+        self.assertNotIn(("main-merge", "merge-of"), land_tally.MADE)
+        self.assertNotIn(("land-attempt", "merge-of"), land_tally.MADE)
+        self.assertEqual(tips, set(land_tally.BLOCKER_TIPS))
 
 
 class LedgerTest(LedgerMaker, unittest.TestCase):
@@ -254,21 +405,6 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         self.visit(direct, "full-independent", 1, "pass", clean)
 
         self.assertIsNone(land_tally.review_fallback("host-a/" + root.name))
-
-    def test_the_passed_merge_heads_are_the_heads_a_main_merge_review_settled_newest_first(self):
-        root = self.run_of("deliver")
-        first, second = self.run_of("main-merge", parent=root), self.run_of("main-merge", parent=root)
-        self.call(root, first, 1)
-        self.call(root, second, 2)
-        self.visit(first, "merge-of", 1, "review", {"verdict": "review", "head": "a" * 40})
-        self.visit(first, "held", 1, "one-sided", {"verdict": "one-sided"})  # a refused review settles nothing
-        self.visit(first, "merge-of", 2, "review", {"verdict": "review", "head": "b" * 40})
-        self.visit(first, "held", 2, "kept", {"verdict": "kept"})
-        self.visit(second, "merge-of", 1, "clean", {"verdict": "clean", "head": "c" * 40})  # nothing to review: settled
-        holder = "host-a/" + root.name
-
-        self.assertEqual(land_tally.passed_merge_heads(holder), ["c" * 40, "b" * 40])
-        self.assertEqual(land_tally.passed_merge_heads("host-a/no-such-run"), [])
 
     def test_looked_is_whether_the_delivery_has_a_look_run(self):
         root, _, _, _, _ = self.delivery()

@@ -54,7 +54,7 @@ class Route:
 
     def __init__(self, case: Replayed, world: SyncWorld) -> None:
         self.case, self.world = case, world
-        self.inputs = {"holder": world.unstacked, "issue": "7", "repo": "o/r", "repo_root": str(world.root)}
+        self.inputs = {"holder": world.holder, "issue": "7", "repo": "o/r", "repo_root": str(world.root)}
         self.events: list[dict] = []
         self.results: dict[str, dict] = {}
 
@@ -102,10 +102,12 @@ class Route:
 
 class MainMergeTest(Replayed):
     def conflicted(self) -> SyncWorld:
-        """The base file, the branch's change to line 1 and main's change to line 2 (adjacent lines conflict)."""
+        """The base file, the branch's change to line 1 and main's change to line 2 (adjacent lines conflict). The world's
+        `holder` is the one delivery that syncs, runs the child and judges, so the merge its sync made is its own."""
         world = SyncWorld(self)
+        world.holder = world.delivery()
         world.advance_main("shared.txt", "a\nb\n")
-        world.sync(world.unstacked)
+        world.sync(world.holder)
         world.commit("shared.txt", "A\nb\n", "own change")
         world.advance_main("shared.txt", "a\nB\n", message=MERGE_MESSAGE)
         return world
@@ -145,19 +147,19 @@ class MainMergeTest(Replayed):
 
     def parent(self, world: SyncWorld, *steps: tuple) -> engine_core.Replay:
         """The shipped `deliver` continued at its verify stop, then over `steps`."""
-        procedure, inputs = procedure_of("deliver"), inputs_of(world.unstacked)
+        procedure, inputs = procedure_of("deliver"), inputs_of(world.holder)
         events = stopped("deliver", world.worktree)
         continue_at(procedure, inputs, events)
         return engine_core.replay(procedure, inputs, events + events_of(steps))
 
     def run_sync(self, world: SyncWorld, holder: str | None = None) -> dict:
-        values = {"run.holder": holder or world.unstacked, "run.issue": "7", "start.branch": world.BRANCH,
+        values = {"run.holder": holder or world.holder, "run.issue": "7", "start.branch": world.BRANCH,
                   "start.worktree_path": str(world.worktree)}
         return world.run(step_argv(procedure_of("deliver"), "continue-sync", values))[1]
 
     def test_a_continue_whose_merge_conflicts_resolves_main_through_the_builder_and_goes_on_to_land(self):
         world = self.conflicted()
-        procedure, inputs = procedure_of("deliver"), inputs_of(world.unstacked)
+        procedure, inputs = procedure_of("deliver"), inputs_of(world.holder)
         events = stopped("deliver", world.worktree)
         continue_at(procedure, inputs, events)
         first = self.run_sync(world)
@@ -188,8 +190,9 @@ class MainMergeTest(Replayed):
 
         events += events_of([("main-merge", "done", ended("done"))])
         self.assertEqual(engine_core.replay(procedure, inputs, events).action.step, "continue-sync")
-        passed = world.delivery((route.results["merge-of"]["head"], "kept"))  # the pass the child recorded, as the run reads it
-        second = self.run_sync(world, passed)
+        world.recorded(world.holder, ("merge-of", 1, "review", route.results["merge-of"]),
+                       ("held", 1, "kept", route.results["held"]))  # the child's reads, recorded on the one holder as the run reads them
+        second = self.run_sync(world)
         events +=events_of([("continue-sync", second["verdict"], second), ("verification", "done", ended("done")),
                              ("land-gate", "free", {"verdict": "free"})])
         landing_call = engine_core.replay(procedure, inputs, events).action
@@ -422,7 +425,7 @@ class MainMergeTest(Replayed):
                 answer = route.real("unanswered")
                 self.assertEqual((answer["verdict"], route.replay().action),
                                  ("left", Stop("out-of-date", "owner-decision", "preflight")))
-                procedure, inputs = procedure_of("deliver"), inputs_of(world.unstacked)
+                procedure, inputs = procedure_of("deliver"), inputs_of(world.holder)
                 events = stopped("deliver", world.worktree)
                 continue_at(procedure, inputs, events)
                 events += events_of([("continue-sync", "conflict", {"verdict": "conflict", "tip": prepared["tip"]}),

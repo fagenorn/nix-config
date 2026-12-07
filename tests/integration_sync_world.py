@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_ledger, issue_setup, stacked_branch
+from agent_tools.delivery import engine_ledger, issue_setup, land_tally, stacked_branch
 from tests.guard_policy_world import REAL_GIT, GuardPolicyWorld
 from tests.land_ledger_support import LedgerMaker
 from tests.outline_runs import RunTree
@@ -84,27 +84,43 @@ class SyncWorld:
         self.world.git(other, "push", "origin", "HEAD:refs/heads/main")
         return self.world.git(other, "rev-parse", "HEAD").strip()
 
-    def stacked(self) -> str:
-        """The holder of a run stacked on a blocker, #41."""
+    def stacked(self, head: str | None = None) -> str:
+        """The holder of a run stacked on a blocker, #41, whose recorded head is `head` (the world's base by default)."""
         run = self.runs.run("default", [{"id": "start", "kind": "command"}], issue=ISSUE, inputs={})
-        self.git("branch", "issue-41-the-blocker", self.base)
-        stacked_branch.write(run, stacked_branch.Stack(41, "41-20261127T120000Z-0001", "issue-41-the-blocker", self.base))
+        self.git("branch", "issue-41-the-blocker", head or self.base)
+        stacked_branch.write(run, stacked_branch.Stack(41, "41-20261127T120000Z-0001", "issue-41-the-blocker",
+                                                       head or self.base))
         return f"host-a/{run.name}"
 
-    def delivery(self, *reads: tuple[str, str]) -> str:
-        """The holder of a run whose `main-merge` child ran `merge-of` (reading HEAD at the given sha) and then `held`
-        (answering the given verdict) once per `(sha, held verdict)` of `reads`, in order, as the engine records them."""
+    def delivery(self, *reads: tuple[str, str, str]) -> str:
+        """The holder of a root run of procedure `default` with one `main-merge` child that, per `(merge commit, head,
+        held verdict)` of `reads`, ran `merge-of` (graded `review`, reading the merge at the head) and then `held`
+        (answering the verdict), in order, as the engine records them."""
         runs = self.runs  # the one tree, so `unstacked` and a second call name other runs
         steps = [{"id": "start", "kind": "command"}]
         root = runs.run("default", steps, issue=ISSUE, inputs={})
         child = runs.run("main-merge", steps, issue=ISSUE, inputs={})
         runs.call(root, "main-merge", 1, child, 0, 1)
-        for visit, (sha, held) in enumerate(reads, start=1):
-            runs.result(child, "merge-of", visit, {"verdict": "review", "head": sha})
-            for step, outcome in (("merge-of", "review"), ("held", held)):
-                engine_ledger.append_event(child, {"event": "outcome_graded", "at": "2026-11-27T12:00:00Z", "step": step,
-                                                   "visit": visit, "outcome": outcome})
-        return f"host-a/{root.name}"
+        holder = f"host-a/{root.name}"
+        for visit, (merge, head, held) in enumerate(reads, start=1):
+            self.recorded(holder, ("merge-of", visit, "review", {"verdict": "review", "merge_commit": merge, "head": head}),
+                          ("held", visit, held, {"verdict": held, "files": [], "named": []}))
+        return holder
+
+    def recorded(self, holder: str, *steps: tuple[str, int, str, dict], run: str = "main-merge") -> None:
+        """Append each `(step, visit, outcome, result)` (the stored result, its grade and its transition) to the holder's
+        last `main-merge` child, or to its root run with `run="root"`."""
+        root = self.runs.root / holder.rsplit("/", 1)[-1]
+        target = root
+        if run != "root":
+            children = [path for path in land_tally.delivery_runs(holder) if path.name != root.name
+                        and engine_ledger.read_run(path)["procedure"] == run]
+            target = children[-1]
+        for step, visit, outcome, result in steps:
+            self.runs.result(target, step, visit, result)
+            for kind, extra in (("outcome_graded", {}), ("transition_taken", {"to": "next"})):
+                engine_ledger.append_event(target, {"event": kind, "at": "2026-11-27T12:00:00Z", "step": step,
+                                                    "visit": visit, "outcome": outcome, **extra})
 
     def merged_main(self) -> str:
         """Advance `origin/main` once and merge it into the worktree's branch (`--no-ff`); the merge commit."""
@@ -139,6 +155,13 @@ class SyncWorld:
         return code, json.loads(out.getvalue())
 
     def sync(self, holder: str) -> tuple[int, dict]:
-        """`issue-setup integration-sync` for `holder` over the worktree."""
-        return self.run(["integration-sync", "--holder", holder, "--issue", str(ISSUE), "--branch", BRANCH,
-                         "--worktree-path", str(self.worktree)])
+        """`issue-setup integration-sync` for `holder` over the worktree; an answer `merged` is recorded on the holder's
+        root run, when it exists, as the next `continue-sync` visit graded `merged`, as the engine does."""
+        code, answer = self.run(["integration-sync", "--holder", holder, "--issue", str(ISSUE), "--branch", BRANCH,
+                                 "--worktree-path", str(self.worktree)])
+        root = self.runs.root / holder.rsplit("/", 1)[-1]
+        if answer.get("verdict") == "merged" and (root / "run.json").is_file():
+            visits = sum(1 for event in engine_ledger.replay(root / "events.jsonl")
+                         if event["event"] == "outcome_graded" and event["step"] == "continue-sync")
+            self.recorded(holder, ("continue-sync", visits + 1, "merged", answer), run="root")
+        return code, answer

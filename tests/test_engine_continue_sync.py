@@ -311,7 +311,7 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
         refused = world.head()
         if main_moves_to:
             world.advance_main("shared.txt", main_moves_to, message="Merge pull request #42 from o/more\n\nMore")
-        return world, refused, world.delivery((refused, "one-sided"))
+        return world, refused, world.delivery()  # a record of no review that accepted M1
 
     def third_continue_after_two_refused_merges(self, main_moves_to: str | None) -> None:
         self.use_home(Path(self.enterContext(tempfile.TemporaryDirectory())))

@@ -5,9 +5,12 @@ aborted, over a real git project with a local bare origin."""
 from __future__ import annotations
 
 import json
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from agent_tools.delivery import engine_ledger, land_tally, main_merge
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.integration_sync_world import SyncWorld
 
@@ -26,7 +29,8 @@ class MainMergeTest(unittest.TestCase):
         """The fixture: the base file, the branch's change to line 1, main's change to line 2 (adjacent lines conflict)."""
         w = self.w
         w.advance_main("shared.txt", "a\nb\n")
-        w.sync(w.unstacked)
+        w.worktree_git("fetch", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        w.worktree_git("rebase", "origin/main")  # the branch holds no merge of main
         w.commit("shared.txt", "A\nb\n", "own change")
         return w.advance_main("shared.txt", "a\nB\n", message=message)
 
@@ -108,13 +112,13 @@ class MainMergeTest(unittest.TestCase):
         w.sync(w.unstacked)
         w.advance_main("shared.txt", "a\nB\n")
 
-        code, answer = self.conflict()
+        code, answer = self.conflict("--holder", w.unstacked)  # the holder whose syncs made the merges in HEAD
 
         self.assertEqual((code, answer["verdict"], answer["files"], answer["named"], answer["intent"]),
                          (0, "clean", [], [], []), answer)
 
         w.sync(w.unstacked)
-        code, answer = self.conflict()
+        code, answer = self.conflict("--holder", w.unstacked)
 
         self.assertEqual((code, answer["verdict"], answer["files"], answer["named"], answer["intent"]),
                          (0, "current", [], [], []), answer)
@@ -147,7 +151,7 @@ class MainMergeTest(unittest.TestCase):
                 self.assertEqual(answer["since"], w.git(f"rev-parse", f"{merge}^1"))
                 self.assertEqual([each["restates"] for each in answer["named"]],
                                  ["a resolution of origin/main that no review has passed"])
-        code, answer = self.conflict("--holder", w.delivery((merge, "kept")))
+        code, answer = self.conflict("--holder", w.delivery((merge, merge, "kept")))
         self.assertEqual((code, answer["named"]), (0, []), answer)  # a passed resolution is named no more
 
     def test_integration_sync_does_not_answer_current_or_merged_for_a_held_resolution_no_review_has_passed(self):
@@ -155,16 +159,18 @@ class MainMergeTest(unittest.TestCase):
             with self.subTest(main_moved_cleanly=moved):
                 self.w = w = SyncWorld(self)
                 self.conflicting()
-                merge = self.resolve_with("ours")  # a one-sided M1 a review refused: no pass is recorded for it
+                merge = self.resolve_with("ours")  # a one-sided M1: no review of the run accepted it
                 tip = w.advance_main("other.txt", "x\n") if moved else w.git("rev-parse", "origin/main")
 
-                code, answer = w.sync(w.delivery((merge, "one-sided")))
+                code, answer = w.sync(w.delivery())
 
                 self.assertEqual((code, answer["verdict"], answer["files"], answer["tip"]), (0, "conflict", [], tip), answer)
                 self.assertEqual(answer["behind"], 1 if moved else 0)
                 self.assertEqual([each["restates"] for each in answer["named"]],
                                  ["a resolution of origin/main that no review has passed"])
-                self.assertEqual(w.worktree_git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode, 0)
+                # the head the run had is judged before the command's own merge, which a standing merge leaves unmade
+                self.assertEqual(w.worktree_git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode,
+                                 1 if moved else 0)
 
     def test_integration_sync_answers_current_or_merged_once_a_review_passed_the_resolution(self):
         for moved, verdict in ((False, "current"), (True, "merged")):
@@ -175,7 +181,7 @@ class MainMergeTest(unittest.TestCase):
                 if moved:
                     w.advance_main("other.txt", "x\n")
 
-                code, answer = w.sync(w.delivery((merge, "kept")))
+                code, answer = w.sync(w.delivery((merge, merge, "kept")))
 
                 self.assertEqual((code, answer["verdict"]), (0, verdict), answer)
 
@@ -226,11 +232,12 @@ class MainMergeTest(unittest.TestCase):
         w.advance_main("other.txt", "x\n")
         before_first = w.git("rev-parse", f"{first}^1")
         for reads, verdict, since, why in (
-                ([(second, "kept")], "clean", second, "the review passed everything in HEAD"),
-                ([(first, "kept")], "resolved", first, "the review passed M1 only, so M2 is still under review"),
-                ([(second, "one-sided")], "resolved", before_first, "a refused review passed nothing"),
-                ([("f" * 40, "kept")], "resolved", before_first, "a pass at a head the branch does not hold"),
-                ([(first, "kept"), (second, "one-sided")], "resolved", first, "the latest pass counts, not the latest read")):
+                ([(first, second, "kept")], "clean", second, "the review passed everything in HEAD"),
+                ([(first, first, "kept")], "resolved", first, "the review passed M1 only, so M2 is still under review"),
+                ([(first, second, "one-sided")], "resolved", before_first, "a refused review passed nothing"),
+                ([("f" * 40, "f" * 40, "kept")], "resolved", before_first, "a pass at a head the branch does not hold"),
+                ([(first, first, "kept"), (second, second, "one-sided")], "resolved", first,
+                 "the latest pass counts, not the latest read")):
             with self.subTest(why):
                 code, answer = self.conflict("--holder", w.delivery(*reads))
                 self.assertEqual((code, answer["verdict"], answer["since"]), (0, verdict, since), answer)
@@ -270,7 +277,7 @@ class MainMergeTest(unittest.TestCase):
         w.sync(w.unstacked)  # a plain merge of main: a fresh merge of its parents has its tree
         w.advance_main("more.txt", "y\n")
 
-        code, answer = self.conflict()
+        code, answer = self.conflict("--holder", w.unstacked)
 
         self.assertEqual((code, answer["verdict"], answer["files"]), (0, "clean", []), answer)
 
@@ -541,7 +548,7 @@ class MainMergeTest(unittest.TestCase):
                 self.assertEqual([each["restates"] for each in answer["named"]],
                                  ["a resolution of origin/main that no review has passed"])
                 self.assertEqual((w.head(), self.porcelain()), (before, ""))
-        code, answer = self.held("--holder", w.delivery((merge, "kept")))
+        code, answer = self.held("--holder", w.delivery((merge, merge, "kept")))
         self.assertEqual((code, answer["verdict"], answer["named"]), (0, "none", []), answer)
 
     def test_main_held_is_none_for_a_branch_with_no_hand_settled_merge_and_names_what_it_could_not_read(self):
@@ -562,6 +569,378 @@ class MainMergeTest(unittest.TestCase):
                               "--files", '"shared.txt"', "--notes", "n"])
 
         self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "usage"), answer)
+
+
+FINDINGS = {"verdict": "findings", "findings": [
+    {"severity": "important", "file": "shared.txt:1", "failing_input": "x", "finding": "drops a side"}]}
+PASS = {"verdict": "pass", "findings": []}
+
+
+class MergeStandingTest(unittest.TestCase):
+    """`main_merge.standing`, `fence` and `judge` over the delivery's own record of its merge reviews (issue 2368)."""
+
+    def setUp(self):
+        self.w = SyncWorld(self)
+        patch = mock.patch.dict(os.environ, {"HOME": str(self.w.world.home)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def conflicting(self, w: SyncWorld | None = None) -> None:
+        """The base file on main, the branch's change to line 1 and main's change to line 2: adjacent lines conflict. The
+        branch takes the base by rebase, so it holds no merge of main."""
+        w = w or self.w
+        w.advance_main("shared.txt", "a\nb\n")
+        w.worktree_git("fetch", "origin")
+        w.worktree_git("rebase", "origin/main")
+        w.commit("shared.txt", "A\nb\n", "own change")
+        w.advance_main("shared.txt", "a\nB\n")
+
+    def settle(self, text: str = "A\nB\n", ref: str = "origin/main", w: SyncWorld | None = None) -> str:
+        """Merge `ref` into the worktree by hand, settling `shared.txt` to `text`; the merge commit."""
+        w = w or self.w
+        w.worktree_git("fetch", "origin")
+        w.worktree_git("merge", "--no-ff", "--no-edit", ref, check=False)
+        (w.worktree / "shared.txt").write_text(text, encoding="utf-8")
+        w.worktree_git("add", "shared.txt")
+        w.worktree_git("commit", "--no-edit")
+        return w.head()
+
+    def plain(self, w: SyncWorld | None = None) -> str:
+        """Main moves in a file the branch never touched; merge it by hand, with no conflict: the merge commit."""
+        w = w or self.w
+        w.advance_main("other.txt", "x\n")
+        w.worktree_git("fetch", "origin")
+        w.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
+        return w.head()
+
+    def tip(self, w: SyncWorld | None = None) -> str:
+        w = w or self.w
+        w.worktree_git("fetch", "origin")
+        return w.worktree_git("rev-parse", "origin/main").stdout.strip()
+
+    def standing(self, holder: str, head: str | None = None, fence: tuple = ()):
+        w = self.w
+        reviews = land_tally.merge_reviews(holder)
+        return main_merge.standing(w.worktree, reviews, head or w.head(), self.tip(), fence)
+
+    def read(self, merge: str, head: str, held: str = "kept", visit: int = 1) -> tuple:
+        return (("merge-of", visit, "review", {"verdict": "review", "merge_commit": merge, "head": head}),
+                ("held", visit, held, {"verdict": held, "files": [], "named": []}))
+
+    def main_merges(self, branch: str) -> None:
+        """Origin's main merges the local branch `branch`, with `--no-ff`."""
+        w = self.w
+        other = Path(w.world.home) / "main-clone"
+        w.world.git(other, "merge", "--no-ff", "-m", f"Merge {branch}", branch)
+        w.world.git(other, "push", "origin", "HEAD:refs/heads/main")
+
+    def test_a_merge_the_resolver_committed_with_no_review_recorded_is_unreviewed_until_a_held_kept_accepts_it(self):
+        w = self.w
+        self.conflicting()
+        merge = self.settle()
+        holder = w.delivery()
+        tip = self.tip()
+
+        self.assertEqual(main_merge.standing(w.worktree, land_tally.merge_reviews(holder), merge, tip),
+                         main_merge.Standing("unreviewed", merge, "unreviewed"))
+
+        w.recorded(holder, ("merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge}),
+                   ("merge-review", 1, "pass", PASS),
+                   ("held", 1, "kept", {"verdict": "kept", "files": [], "named": []}))
+
+        self.assertIsNone(main_merge.standing(w.worktree, land_tally.merge_reviews(holder), merge, tip))
+
+    def test_a_main_merge_read_with_no_held_kept_is_refused(self):
+        w = self.w
+        self.conflicting()
+        merge = self.settle()
+        holder = w.delivery()
+        w.recorded(holder, ("merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge}),
+                   ("merge-review", 1, "findings", FINDINGS))
+
+        self.assertEqual(self.standing(holder), main_merge.Standing("refused", merge, "refused"))
+
+    def test_a_refusal_wins_over_a_later_runs_acceptance_of_the_same_merge(self):
+        w = self.w
+        self.conflicting()
+        merge = self.settle()
+        holder = w.delivery((merge, merge, "one-sided"))
+        fix = w.commit("fix.txt", "fix\n", "a fix on the merge")
+        root = w.runs.root / holder.rsplit("/", 1)[-1]
+        second = w.runs.run("main-merge", [{"id": "start", "kind": "command"}], issue=w.ISSUE, inputs={})
+        w.runs.call(root, "main-merge", 2, second, 0, 1)
+        w.recorded(holder, *self.read(merge, fix))
+
+        reviews = land_tally.merge_reviews(holder)
+
+        self.assertEqual((reviews.refused, reviews.accepted), ([merge], [(merge, fix)]))
+        self.assertEqual(self.standing(holder), main_merge.Standing("refused", merge, "refused"))
+
+    def test_an_accepted_range_covers_only_the_merges_inside_it(self):
+        w = self.w
+        self.conflicting()
+        first = self.settle("A\nb\n")
+        w.advance_main("shared.txt", "a\nB2\n")
+        second = self.settle("A\nB2\n")
+        holder = w.delivery((second, second, "kept"))
+
+        self.assertEqual(self.standing(holder), main_merge.Standing("unreviewed", first, "unreviewed"))
+
+    def test_a_plain_merge_of_main_made_outside_the_run_is_unreviewed_until_this_runs_record_exempts_it(self):
+        w = self.w
+        merge = self.plain()
+        holder, other = w.delivery(), w.delivery()
+        outside = main_merge.Standing("unreviewed", merge, "unreviewed")
+        made = ("continue-sync", 1, "merged", {"verdict": "merged", "head": merge})
+
+        self.assertEqual(self.standing(holder), outside)
+
+        w.recorded(other, made, run="root")  # another delivery's merge is no credit to this one
+
+        self.assertEqual(self.standing(holder), outside)
+
+        w.recorded(holder, made, run="root")
+
+        self.assertIsNone(self.standing(holder))
+        self.assertIsNone(self.standing(w.delivery((merge, merge, "kept"))))  # or a review of this run accepted it
+
+    def test_a_merge_this_run_recorded_as_made_but_settled_by_hand_is_unreviewed(self):
+        w = self.w
+        self.conflicting()
+        merge = self.settle()
+        holder = w.delivery()
+        w.recorded(holder, ("continue-sync", 1, "merged", {"verdict": "merged", "head": merge}), run="root")
+
+        self.assertEqual(self.standing(holder), main_merge.Standing("unreviewed", merge, "unreviewed"))
+
+    def test_a_merge_of_a_commit_main_does_not_hold_is_not_judged(self):
+        w = self.w
+        w.worktree_git("switch", "-c", "side")
+        w.commit("side.txt", "side\n", "a side commit")
+        w.worktree_git("switch", w.BRANCH)
+        w.worktree_git("merge", "--no-ff", "--no-edit", "side")
+
+        self.assertIsNone(self.standing(w.delivery()))
+
+    def test_an_empty_record_leaves_a_hand_settled_merge_unreviewed(self):
+        w = self.w
+        self.conflicting()
+        merge = self.settle()
+
+        self.assertEqual(main_merge.standing(w.worktree, land_tally.Reviews([], [], [], []), merge, self.tip()),
+                         main_merge.Standing("unreviewed", merge, "unreviewed"))
+
+    def test_a_review_pass_the_held_gate_refused_settles_nothing(self):
+        w = self.w
+        self.conflicting()
+        merge = self.settle()
+        holder = w.delivery()
+        w.recorded(holder, ("merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge}),
+                   ("merge-review", 1, "pass", PASS),
+                   ("held", 1, "one-sided", {"verdict": "one-sided", "files": ["shared.txt"], "named": []}))
+
+        self.assertEqual(self.standing(holder), main_merge.Standing("refused", merge, "refused"))
+
+    def test_an_accepted_fix_covers_the_merge_only_in_a_head_that_holds_the_fix(self):
+        w = self.w
+        self.conflicting()
+        merge = self.settle()
+        fix = w.commit("fix.txt", "fix\n", "the reviewed fix")
+        holder = w.delivery()
+        w.recorded(holder, ("merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge}),
+                   ("merge-review", 1, "findings", FINDINGS),
+                   ("merge-fix", 1, "done", {"status": "done", "commit": fix, "notes": "n", "tests": []}),
+                   ("merge-fixed", 1, "committed", {"verdict": "committed"}),
+                   ("merge-rereview", 1, "pass", PASS),
+                   ("held", 1, "kept", {"verdict": "kept", "files": [], "named": []}))
+
+        self.assertEqual(land_tally.merge_reviews(holder).accepted, [(merge, fix)])
+        self.assertIsNone(self.standing(holder, fix))
+
+        w.worktree_git("reset", "--hard", merge)
+
+        self.assertEqual(self.standing(holder), main_merge.Standing("unreviewed", merge, "unreviewed"))
+
+    def test_an_accepted_range_does_not_cover_a_merge_that_entered_it_off_the_first_parent_line(self):
+        w = self.w
+        self.conflicting()
+        first = self.settle("A\nb\n")
+        w.worktree_git("switch", "-c", "side")
+        w.advance_main("shared.txt", "a\nB2\n")
+        second = self.settle("A\nB2\n")
+        w.worktree_git("switch", w.BRANCH)
+        w.worktree_git("merge", "--no-ff", "--no-edit", "side")
+        entered = w.head()
+        holder = w.delivery((first, entered, "kept"))
+
+        self.assertEqual(self.standing(holder), main_merge.Standing("unreviewed", second, "imported"))
+
+        w.worktree_git("reset", "--hard", second)
+
+        self.assertEqual(self.standing(holder), main_merge.Standing("unreviewed", first, "unreviewed"))
+
+    def test_a_merge_of_a_blocker_branch_is_not_judged_after_the_blocker_lands(self):
+        w = self.w
+        w.advance_main("shared.txt", "a\nb\n")
+        w.worktree_git("fetch", "origin")
+        w.worktree_git("rebase", "origin/main")
+        w.commit("shared.txt", "A\nb\n", "own change")
+        w.worktree_git("switch", "-c", "blocker", "origin/main")
+        w.commit("shared.txt", "a\nB\n", "the blocker's change")
+        w.worktree_git("switch", w.BRANCH)
+        w.worktree_git("merge", "--no-ff", "--no-edit", "blocker", check=False)
+        (w.worktree / "shared.txt").write_text("A\nB\n", encoding="utf-8")
+        w.worktree_git("add", "shared.txt")
+        w.worktree_git("commit", "--no-edit")
+        merge = w.head()
+        self.main_merges("blocker")
+
+        self.assertIsNone(main_merge.standing(w.worktree, land_tally.Reviews([], [], [], []), merge, self.tip()))
+
+    def test_a_head_main_already_holds_keeps_its_hand_settled_merge_in_view(self):
+        w = self.w
+        self.conflicting()
+        merge = self.settle()
+        self.main_merges(w.BRANCH)
+
+        self.assertEqual(main_merge.standing(w.worktree, land_tally.Reviews([], [], [], []), merge, self.tip()),
+                         main_merge.Standing("unreviewed", merge, "unreviewed"))
+
+    def blocker_branch(self) -> str:
+        """A blocker branch that holds a hand-settled merge of main, and the run's branch on it plus one commit; the
+        blocker's tip."""
+        w = self.w
+        self.conflicting()
+        blocker = self.settle()
+        w.commit("run.txt", "run\n", "the run's own commit")
+        return blocker
+
+    def test_a_stacked_runs_chain_stops_at_its_blocker(self):
+        w = self.w
+        blocker = self.blocker_branch()
+        holder = w.stacked(blocker)
+        reviews = land_tally.merge_reviews(holder)
+
+        self.assertEqual(main_merge.fence(holder, reviews), [blocker])
+        self.assertIsNone(main_merge.standing(w.worktree, reviews, w.head(), self.tip(), [blocker]))
+        self.assertEqual(main_merge.standing(w.worktree, reviews, w.head(), self.tip()),
+                         main_merge.Standing("unreviewed", blocker, "unreviewed"))
+
+    def test_a_stacked_runs_fence_holds_the_blocker_tips_its_syncs_read(self):
+        w = self.w
+        blocker = self.blocker_branch()
+        holder = w.stacked(blocker)
+        w.worktree_git("switch", "issue-41-the-blocker")
+        second = self.plain()
+        moved = w.commit("blocker2.txt", "more\n", "the blocker moves on")
+        w.worktree_git("switch", w.BRANCH)
+        w.worktree_git("merge", "--no-ff", "--no-edit", "issue-41-the-blocker")
+        w.recorded(holder, ("stack-sync-verify", 1, "conflict", {
+            "verdict": "conflict", "tip": moved, "blocker": 3, "branch": "b", "files": ["shared.txt"]}), run="root")
+        reviews = land_tally.merge_reviews(holder)
+
+        self.assertEqual(main_merge.fence(holder, reviews), [blocker, moved])
+        self.assertIsNone(main_merge.standing(w.worktree, reviews, w.head(), self.tip(), [blocker, moved]))
+        self.assertEqual(main_merge.standing(w.worktree, reviews, w.head(), self.tip(), [blocker]),
+                         main_merge.Standing("unreviewed", second, "imported"))
+
+    def test_the_judge_answers_unreviewed_and_never_none_when_it_cannot_read(self):
+        def case(name: str, reason: str, *, holder=None, **given) -> None:
+            with self.subTest(name):
+                self.w = w = SyncWorld(self)
+                self.conflicting(w)
+                prepare = given.pop("prepare", None)
+                shown = holder(w) if callable(holder) else holder
+                shown = prepare(w, shown) if prepare else shown
+                ref = given.pop("ref", "HEAD")
+                found = main_merge.judge(w.worktree, shown, ref, "main", **given)
+                self.assertEqual(found, main_merge.Standing("unreviewed", "", reason))
+
+        def child_of(holder: str, w: SyncWorld) -> Path:
+            return [path for path in land_tally.delivery_runs(holder) if path.name != holder.rsplit("/", 1)[-1]][0]
+
+        def corrupt(w, holder):
+            with (child_of(holder, w) / "events.jsonl").open("a", encoding="utf-8") as events:
+                events.write("not json\n")
+            return holder
+
+        def short(w, holder):
+            child = child_of(holder, w)
+            engine_ledger.append_event(w.runs.root / holder.rsplit("/", 1)[-1], {
+                "event": "run_continued", "at": "2026-11-27T12:00:00Z", "step": "call",
+                "carry": {"step": "main-merge", "child": child.name,
+                          "seen": len(engine_ledger.replay(child / "events.jsonl")) + 1}})
+            return holder
+
+        def unreachable(w, holder):
+            w.git("remote", "set-url", "origin", f"{w.world.home}/no-such-origin")
+            return holder
+
+        def broken_stack(w, holder):
+            (w.runs.root / holder.rsplit("/", 1)[-1] / "stack.json").write_text("not json", encoding="utf-8")
+            return holder
+
+        def shallow(w, holder):
+            merge = self.settle(w=w)
+            w.commit("after.txt", "x\n", "a commit on the merge")
+            path = w.worktree_git("rev-parse", "--path-format=absolute", "--git-path", "shallow").stdout.strip()
+            Path(path).write_text(merge + "\n", encoding="utf-8")
+            return holder
+
+        case("no holder", "no_holder")
+        case("no run", "no_run", holder="host-a/no-such-run")
+        case("unreadable ledger", "ledger_unreadable", holder=lambda w: w.delivery(), prepare=corrupt)
+        case("short ledger", "ledger_short", holder=lambda w: w.delivery(), prepare=short)
+        case("fetch failed", "fetch_failed", holder=lambda w: w.delivery(), prepare=unreachable)
+        case("unknown ref", "git_failed", holder=lambda w: w.delivery(), ref="f" * 40)
+        case("stack unreadable", "stack_unreadable", holder=lambda w: w.delivery(), prepare=broken_stack)
+        case("shallow", "shallow_history", holder=lambda w: w.delivery(), prepare=shallow)
+
+    def test_the_judge_reads_the_local_tracking_ref_without_fetch(self):
+        w = self.w
+        self.conflicting()
+        merge = self.settle()
+        holder = w.delivery()
+        w.git("remote", "set-url", "origin", f"{w.world.home}/no-such-origin")
+
+        self.assertEqual(main_merge.judge(w.worktree, holder, "HEAD", "main", fetch=False),
+                         main_merge.Standing("unreviewed", merge, "unreviewed"))
+
+    def test_a_merge_of_main_inside_a_merged_lane_is_imported_and_never_covered(self):
+        for kind in ("a conflict settled by hand", "a plain merge"):
+            with self.subTest(kind):
+                self.w = w = SyncWorld(self)
+                if kind != "a plain merge":
+                    self.conflicting(w)
+                w.worktree_git("switch", "-c", "lane")
+                lane = self.settle(w=w) if kind != "a plain merge" else self.plain(w)
+                w.commit("slice.txt", "slice\n", "the slice")
+                w.worktree_git("switch", w.BRANCH)
+                w.worktree_git("merge", "--no-ff", "-m", "Merge slice 1 of issue 7", "lane")
+                merged = w.head()
+                holder = w.delivery((merged, merged, "kept"))
+
+                self.assertEqual(main_merge.standing(w.worktree, land_tally.merge_reviews(holder), merged, self.tip(w)),
+                                 main_merge.Standing("unreviewed", lane, "imported"))
+
+    def test_the_named_shapes_of_a_standing(self):
+        merge = "1" * 40
+        self.assertEqual(main_merge.standing_named(main_merge.Standing("refused", merge, "refused"), "main"),
+                         land_tally.refusal_named(merge))
+        self.assertEqual(
+            main_merge.standing_named(main_merge.Standing("unreviewed", merge, "unreviewed"), "main"),
+            [{"finding": f"the branch holds merge {merge} of origin/main, which no review of this run accepted",
+              "restates": "a merge of the integration branch no review accepted: no head that holds it lands"}])
+        self.assertEqual(
+            main_merge.standing_named(main_merge.Standing("unreviewed", merge, "imported"), "main"),
+            [{"finding": f"the branch holds merge {merge} of origin/main inside a branch it merged, "
+                         "which no review of this run reads",
+              "restates": "a merge of the integration branch brought in through a merged branch: "
+                          "no head that holds it lands"}])
+        self.assertEqual(
+            main_merge.standing_named(main_merge.Standing("unreviewed", "", "ledger_short"), "main"),
+            [{"finding": "the merge-review record could not be read: ledger_short",
+              "restates": "an unreadable merge-review record: no head lands until it reads"}])
 
 
 if __name__ == "__main__":

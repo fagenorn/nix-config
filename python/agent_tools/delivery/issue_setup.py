@@ -75,11 +75,13 @@ integration branch is fetched by an explicit refspec (a failed fetch is `error`,
 `merged` with `head`, and `behind`, the commits the branch was behind. A conflict is aborted, leaving HEAD, the index and the
 tree as they were, and is `conflict` (issue 2368), with `behind`, the unmerged `files`, the `tip` merged and one `named` entry
 (`finding` the gap, `restates` the reason); a merge in progress is left untouched and an ignored local file at a path main
-adds is never overwritten; each is `behind`, with `files` `[]` and the same one `named` entry. A branch that holds
-`origin/<integration>` (before or after that merge) while HEAD holds a hand-settled merge of it that no review has passed
-(`main_merge.held_resolution`, read as `main-conflict` reads it, from the passes `--holder` records) is `conflict` too, with
-`files` `[]` and one `named` entry for the resolution, never `current` or `merged`: the run reads that merge through
-`main-merge` and cannot land it unreviewed, however often it is continued.
+adds is never overwritten; each is `behind`, with `files` `[]` and the same one `named` entry. A HEAD that holds a merge of
+the integration branch no review of the run accepted and the run did not itself make (`main_merge.standing`, read as
+`main-conflict` reads it, from the record `land_tally.merge_reviews` makes of `--holder`) is `conflict` too, with `files` `[]`
+and one `named` entry for the merge, never `current` or `merged`: the run reads that merge through `main-merge` and cannot
+land it unreviewed, however often it is continued. That reading is made once, after the fetch and before the command's own
+merge, so the merge the command makes is the run's own and is never judged by it: the engine records it as the continue's
+`merged` answer with its `head`.
 
 `main-conflict --worktree-path <p> --branch <b> [--tip <t>] [--holder <h>]` (issue 2368) reads, without changing the worktree, the index, HEAD or
 any branch, what merging the integration branch into the branch would conflict in (`main_merge.conflicted`). A worktree not on
@@ -87,9 +89,8 @@ any branch, what merging the integration branch into the branch would conflict i
 `origin/<integration>`; with `--tip` that commit is read and nothing is fetched. Every non-error answer carries
 `worktree_path`, `branch`, `integration_branch`, `head`, `since` (`head`, but for `resolved`, and for a `current` or `conflict` while HEAD holds a resolved
 merge of the integration branch no review has passed, the first parent of the oldest such merge: the commit `landing merge-of`
-reads merges from, so the review covers every held resolution and every merge on top of them. A review has passed the merges up
-to the newest head the run `--holder <h>` names records (`land_tally.passed_merge_heads`: a `main-merge` child that ended `done`)
-that HEAD holds; with none, every merge after the merge base of HEAD and the tip is under review), `tip`, `files`, `intent`, `named` and `detail`: `current` (the tip is
+reads merges from, so the review covers every held merge and every merge on top of them. A merge is under review unless the
+record of the run `--holder <h>` names clears it (`main_merge.standing`; with no holder the record is empty), `tip`, `files`, `intent`, `named` and `detail`: `current` (the tip is
 already in HEAD; `files` is `[]`), `clean` (no conflict; `files` is `[]`), `resolved` (no conflict, but HEAD's latest first-parent
 merge took part of the tip and settled a conflict, `main_merge.holds_resolution`: a resolution to be reviewed before the
 branch goes on; `files` is `[]`) or `conflict` (`files` the conflicted paths,
@@ -102,8 +103,8 @@ the disk's spelling where git ignores case), is `error` (`merge_in_progress`, `i
 `error` of this command carries `named`, one entry for what could not be read or one per ignored file.
 
 `main-held --worktree-path <p> --branch <b> [--tip <t>] [--holder <h>]` (issue 2368) reads, as `main-conflict` does and changing
-nothing, only whether HEAD holds a merge of the integration branch that settled a conflict by hand and no review the run `<h>`
-records has passed (`main_merge.held_resolution`): `held` (`since` the commit `landing merge-of --since` reads from, `named` one
+nothing, only whether HEAD holds a merge of the integration branch that the record of the run `<h>` does not clear
+(`main_merge.standing`): `held` (`since` the commit `landing merge-of --since` reads from, `named` one
 entry, `restates` "a resolution of origin/<integration> that no review has passed") or `none` (`named` `[]`); both carry
 `head`, `tip` and `detail`. A failure is `error` with one `named` entry, as in `main-conflict`.
 
@@ -556,9 +557,11 @@ def integration_sync(args: argparse.Namespace) -> dict:
     except proof.ProofError as error:
         raise Failure("git_failed", str(error)) from None
     behind = int(_git(path, "rev-list", "--count", f"HEAD..{target}").stdout.strip())
+    held = _held_conflict(args, Path(path), integration, behind)  # the head the run had, before the merge this run makes
+    if held:
+        return held
     if behind == 0:
-        held = _held_conflict(args, Path(path), integration, 0)
-        return held or {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
+        return {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
     gap = f"the branch is {behind} {'commit' if behind == 1 else 'commits'} behind {target}"
     try:
         head = proof.sync_branch(Path(path), args.branch, integration)
@@ -569,20 +572,24 @@ def integration_sync(args: argparse.Namespace) -> dict:
     except proof.ProofError as error:
         reason = str(error)
     else:
-        held = _held_conflict(args, Path(path), integration, behind)
-        return held or {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
+        return {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
     return {"verdict": "behind", "behind": behind, "files": [], "detail": f"{gap}; {reason}",
             "named": [{"finding": gap, "restates": reason}]}
 
 
-def _unreviewed(holder: str, path: Path, head: str, tip: str) -> str | None:
-    """The commit `landing merge-of --since` reads from when HEAD holds a resolved merge of `tip`'s history that no review of
-    the run `holder` names has passed (`main_merge.held_resolution`), else None."""
-    try:  # the heads the run's reviews settled: every merge after the newest one HEAD holds is under review
-        passed = land_tally.passed_merge_heads(holder) if holder else []
+def _unreviewed(holder: str | None, path: Path, head: str, tip: str) -> str | None:
+    """The commit `landing merge-of --since` reads from when HEAD holds a merge of `tip`'s history that the record of the run
+    `holder` names does not clear (`main_merge.standing`, any state): the merge's first parent; else None. No holder, and a
+    holder naming no run, read an empty record (until the routes read `main_merge.judge`)."""
+    empty = land_tally.Reviews([], [], [], [])
+    try:
+        reviews = land_tally.merge_reviews(holder) if holder else empty
     except land_tally.TallyError as error:
-        raise Failure(error.code, error.detail) from None
-    return _main_merge(main_merge.held_resolution, path, head, tip, passed)
+        if error.code != "no_run":
+            raise Failure(error.code, error.detail) from None
+        reviews = empty
+    found = _main_merge(lambda: main_merge.standing(path, reviews, head, tip, main_merge.fence(holder, reviews)))
+    return _git(path, "rev-parse", f"{found.merge}^1").stdout.strip() if found else None
 
 
 def _held_named(integration: str) -> dict:

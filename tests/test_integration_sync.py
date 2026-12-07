@@ -37,6 +37,22 @@ class IntegrationSyncTest(unittest.TestCase):
                          "Merge origin/main into issue-7-the-change")
         self.assertEqual(self.porcelain(), "")
 
+    def test_the_sync_does_not_judge_the_merge_it_makes(self):
+        w = self.w
+        holder = w.delivery()
+        w.advance_main("main.txt", "main")
+        argv = ["integration-sync", "--holder", holder, "--issue", str(w.ISSUE), "--branch", w.BRANCH,
+                "--worktree-path", str(w.worktree)]
+
+        code, answer = w.run(argv)  # not `w.sync`, which records the answer the engine records
+
+        self.assertEqual((code, answer["verdict"]), (0, "merged"), answer)  # never `conflict`: the merge is this run's own
+
+        w.recorded(holder, ("continue-sync", 1, "merged", answer), run="root")
+        code, again = w.run(argv)
+
+        self.assertEqual((code, again["verdict"]), (0, "current"), again)
+
     def test_a_conflicting_merge_is_aborted_and_names_the_gap_and_the_files(self):
         w = self.w
         before = w.commit("shared.txt", "own\n", "own change")

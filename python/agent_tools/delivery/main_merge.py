@@ -1,5 +1,6 @@
-"""`main_merge`: five readings of a branch's merge with the integration branch (issue 2368); none changes a worktree, the
-index, HEAD or a branch. Only `issue_setup` imports it, so the engine package never holds it.
+"""`main_merge`: the readings of a branch's merge with the integration branch (issue 2368); none changes a worktree, the
+index, HEAD or a branch. It imports `land_tally`, `stacked_branch`, `engine_ledger` and `fail_proof`, and no engine module
+imports it, so the engine package never holds it.
 
 `conflicted(path, ours, theirs)` is the list of paths a merge of the commit `theirs` into the commit `ours` would leave
 conflicted, read by `git merge-tree --write-tree --name-only --no-messages -z`, which touches neither the index nor the
@@ -19,10 +20,23 @@ holding the record separator bytes (0x1e, 0x1f) is read whole.
 stage 3 (`theirs`), None where a side has none: the conflict's own stages, so a file one side renamed is compared by what each
 side held before the merge.
 
-`held_resolution(path, head, tip, passed)` is the first parent of the oldest first-parent merge of `head` that took part of
-`tip` and settled a conflict (a fresh merge of its parents conflicts or has another tree), among the merges after the newest
-head of `passed` that `head` holds (else after the merge base of `head` and `tip`), else None: a resolution no review may
-be skipped for, however many merges lie on top of it (issue 2368).
+`standing(path, reviews, head, tip, fence)` is the one rule that says whether a head may be landed with the merges of the
+integration branch it holds: None, or `Standing(state, merge, reason)` for the first merge the delivery's record
+(`land_tally.merge_reviews`) does not clear. A merge of main is a commit `head` reaches with a parent other than the first on
+`tip`'s first-parent line; `refused` is one a review read and none of its own run accepted. The walk takes every commit `head`
+reaches through any parent and stops at that line and at the ancestry of the fence revisions (a stacked run's blocker head
+and the blocker tips its syncs read, `fence`) and of the first commit of `head`'s first-parent sequence (the chain) that is on
+it, so a head main already holds keeps its merges in view. A merge reached only off the chain (a lane merged into the issue
+branch) is `imported`: nothing clears it. A chain merge is cleared by an accepted range whose both ends are on the chain
+with it between them (a range ends at the reviewed fix, so it covers nothing in a head that lacks the fix), or when it is a
+plain merge (`_plain`) the delivery's own sync recorded as made (a merge another delivery recorded is no credit). A walked
+commit that is a shallow boundary has parents this repository cannot show, so it is a `MergeError` that starts
+`shallow_history:`; any git failure is one too.
+
+`judge(path, holder, ref, integration, fetch=, root=)` is the one entry that fails closed: it reads the record, fetches the
+integration branch (with `fetch`), resolves `ref` and `origin/<integration>` and answers `standing`; a holder it cannot read
+the record of or a history it cannot walk is never None but `Standing("unreviewed", "", <reason>)`, with the reasons of
+`Standing`. `standing_named(standing, integration)` is the `named` entry of a stop that refuses the head.
 
 `one_sided(path, merge_commit)` is `(file, side)` for each file the merge of `merge_commit`'s parents, or of any later
 first-parent merge on `HEAD` (a merge made on top of a resolution the review must read too), conflicts in
@@ -36,7 +50,9 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NamedTuple
 
+from agent_tools.delivery import engine_ledger, land_tally, stacked_branch
 from agent_tools.delivery import fail_proof as proof
 
 MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+) from ")
@@ -114,19 +130,6 @@ def intent(path: Path, base: str, tip: str, files: list[str]) -> list[dict]:
     return [{"file": name, "pulls": pulls[name]} for name in files]
 
 
-def _under_review(path: Path, head: str, tip: str, passed: Sequence[str]) -> list[str]:
-    """The first-parent merges of `head`, oldest first, that took part of `tip` (the second parent is in `tip`), after the
-    newest of `passed` that `head` holds, else after the merge base of `head` and `tip`: the merges no review has passed."""
-    base = next((sha for sha in passed
-                 if _git(path, "merge-base", "--is-ancestor", sha, head, check=False).returncode == 0), "")
-    if not base:
-        base = _git(path, "merge-base", head, tip, check=False).stdout.strip()
-    span = f"{base}..{head}" if base else head
-    merges = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--reverse", span).stdout.split()
-    return [merge for merge in merges
-            if _git(path, "merge-base", "--is-ancestor", f"{merge}^2", tip, check=False).returncode == 0]
-
-
 def _plain(path: Path, merge: str) -> bool:
     """Whether a fresh merge of `merge`'s parents has `merge`'s tree: no conflict was settled by hand."""
     done = _git(path, "merge-tree", "--write-tree", f"{merge}^1", f"{merge}^2", check=False)
@@ -136,18 +139,162 @@ def _plain(path: Path, merge: str) -> bool:
     return done.returncode == 0 and done.stdout.split("\n")[0].strip() == tree
 
 
-def held_resolution(path: Path, head: str, tip: str, passed: Sequence[str] = ()) -> str | None:
-    """The first parent of the oldest merge of `tip`'s history into `head` that is not a plain merge (a fresh merge of its
-    parents conflicts, or has another tree than the commit) among the merges no review has passed, else None. Such a merge
-    settled a conflict by hand, so its resolution is one a review must read, whatever has moved on main since, and so is
-    every merge made after it, whatever its shape: the first parent is the commit `landing merge-of --since` reads the
-    merges from. A review has passed the merges up to the newest of `passed` (heads, newest first, as the run records them
-    in `land_tally.passed_merge_heads`) that `head` holds; with none that `head` holds, every merge after the merge base
-    of `head` and `tip` is under review."""
-    for merge in _under_review(path, head, tip, passed):
-        if not _plain(path, merge):
-            return _git(path, "rev-parse", f"{merge}^1").stdout.strip()
+class Standing(NamedTuple):
+    """What a head's merges of the integration branch stand at: `state` `refused` or `unreviewed`; `merge` the merge commit
+    ("" when the record or the history could not be read); `reason` `refused`, `imported`, `unreviewed` or the code of a
+    failure (`no_holder`, `no_run`, `ledger_unreadable`, `ledger_short`, `fetch_failed`, `git_failed`, `shallow_history`,
+    `stack_unreadable`)."""
+
+    state: str
+    merge: str
+    reason: str
+
+
+def _exit(path: Path, *args: str) -> tuple[int, str]:
+    done = _git(path, *args, check=False)
+    return done.returncode, done.stderr.strip()
+
+
+def _lines(path: Path, *args: str) -> list[str]:
+    return _git(path, *args).stdout.split()
+
+
+def _shallow(path: Path) -> set[str]:
+    """The commits the repository's `shallow` file marks as boundaries (their parents are not here), else none."""
+    if _git(path, "rev-parse", "--is-shallow-repository").stdout.strip() != "true":
+        return set()
+    name = _git(path, "rev-parse", "--path-format=absolute", "--git-path", "shallow").stdout.strip()
+    try:
+        return set(Path(name).read_text(encoding="utf-8").split())
+    except OSError as error:
+        raise MergeError(f"shallow_history: the shallow file cannot be read: {error}") from None
+
+
+def _walk(path: Path, head: str, tip_line: set[str], fences: Sequence[str]) -> tuple[list[tuple[str, list[str]]], list[str]]:
+    """Every commit `head` reaches outside the tip's first-parent line and the fence (D23), as `(commit, parents)` in
+    git's topological order, newest first, and `head`'s own first-parent sequence through them, newest first."""
+    first = _lines(path, "rev-list", "--first-parent", head)
+    cut = next((commit for commit in first if commit in tip_line), None)
+    excluded = ([cut] if cut else []) + list(fences)
+    rows = {}
+    order = []
+    for line in _git(path, "rev-list", "--topo-order", "--parents", head,
+                     *(["--not", *excluded] if excluded else [])).stdout.splitlines():
+        commit, *parents = line.split()
+        rows[commit] = parents
+        order.append(commit)
+    boundary = _shallow(path)
+    walked: set[str] = set()
+    pending = [head]
+    while pending:
+        commit = pending.pop()
+        if commit in walked or commit in tip_line or commit not in rows:
+            continue
+        if commit in boundary:
+            raise MergeError(f"shallow_history: {commit} is a shallow boundary: its parents are not in this repository")
+        walked.add(commit)
+        pending.extend(rows[commit])
+    chain = []
+    commit = head
+    while commit in walked:
+        chain.append(commit)
+        commit = rows[commit][0] if rows[commit] else ""
+    return [(commit, rows[commit]) for commit in order if commit in walked], chain
+
+
+def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence: Sequence[str] = ()) -> Standing | None:
+    """The first merge of `tip`'s history that `head` holds and the record does not clear, else None (D7, D16, D22, D23).
+
+    A merge the record refused (`reviews.refused`) that `head` holds is `refused`. Else the walk takes every commit `head`
+    reaches through any parent, stopping at `tip`'s first-parent line and at the ancestry of the `fence` revisions and of the
+    first commit of `head`'s own first-parent line on that line; a walked commit that is a shallow boundary is a `MergeError`
+    whose text starts `shallow_history:`. A merge of main is a walked commit with a parent other than the first on the tip's
+    first-parent line; one on `head`'s first-parent sequence (the chain) is a chain merge, any other came in through a merged
+    branch and is `imported`: no range and no made record clears it. A chain merge is cleared by an accepted range that holds
+    both its ends on the chain with the merge between them, or when the delivery recorded it as its own plain sync merge.
+    Raises `MergeError` for any git failure."""
+    try:
+        refused = land_tally.held_refusal(None, lambda *args: _exit(path, *args), head, merges=reviews.refused)
+    except land_tally.TallyError as error:
+        raise MergeError(f"{error.code}: {error.detail}") from None
+    if refused:
+        return Standing("refused", refused, "refused")
+    tip_line = set(_lines(path, "rev-list", "--first-parent", tip))
+    walked, chain = _walk(path, head, tip_line, [rev for rev in fence if rev not in tip_line])
+    merges = [commit for commit, parents in walked
+              if len(parents) >= 2 and any(parent in tip_line for parent in parents[1:])]
+    on_chain = set(chain)
+    imported = [commit for commit in reversed(merges) if commit not in on_chain]
+    if imported:
+        return Standing("unreviewed", imported[0], "imported")
+    covered: set[str] = set()
+    for start, end in reviews.accepted:
+        if start in on_chain and end in on_chain:
+            covered.update(chain[chain.index(end):chain.index(start) + 1])
+    for commit in reversed(chain):
+        if commit in merges and commit not in covered and not (commit in reviews.made and _plain(path, commit)):
+            return Standing("unreviewed", commit, "unreviewed")
     return None
+
+
+def fence(holder: str | None, reviews: land_tally.Reviews, root: Path | None = None) -> list[str]:
+    """`[stack.head, *reviews.blockers]` when the root run `holder` names has a `stack.json`, else `[]`: the run's own walk
+    stops at the head it started from and at every blocker tip its stack syncs read (D22). The holder is `<host>/<run id>`."""
+    name = holder.partition("/")[2] if holder else ""
+    if "/" not in (holder or "") or name in ("", ".", "..") or "/" in name:
+        return []
+    try:
+        stack = stacked_branch.read((engine_ledger.runs_root() if root is None else Path(root)) / name)
+    except stacked_branch.StackError as error:
+        raise MergeError(f"stack_unreadable: {error}") from None
+    return [] if stack is None else [stack.head, *reviews.blockers]
+
+
+def judge(path: Path, holder: str | None, ref: str, integration: str, *, fetch: bool = True,
+          root: Path | None = None) -> Standing | None:
+    """`standing` of `ref` in `path` against `origin/<integration>`, fetched first with `fetch`. It never answers None
+    when it cannot read: no holder, no run, an unreadable or short record, a failed fetch, a ref or tip it cannot resolve,
+    a shallow boundary and an unreadable stack record are each `Standing("unreviewed", "", <reason>)`; it never raises."""
+    if not holder:
+        return Standing("unreviewed", "", "no_holder")
+    try:
+        reviews = land_tally.merge_reviews(holder, root)
+    except land_tally.TallyError as error:
+        return Standing("unreviewed", "", error.code if error.code in ("no_run", "ledger_short") else "ledger_unreadable")
+    if fetch:
+        try:
+            proof.fetch_integration(path, integration)
+        except proof.ProofError:
+            return Standing("unreviewed", "", "fetch_failed")
+    try:
+        revisions = [_git(path, "rev-parse", "--verify", f"{name}^{{commit}}", check=False) for name in
+                     (ref, f"origin/{integration}")]
+        if any(done.returncode != 0 for done in revisions):
+            return Standing("unreviewed", "", "git_failed")
+        head, tip = (done.stdout.strip() for done in revisions)
+        try:
+            revs = fence(holder, reviews, root)
+        except MergeError:
+            return Standing("unreviewed", "", "stack_unreadable")
+        return standing(path, reviews, head, tip, revs)
+    except MergeError as error:
+        return Standing("unreviewed", "", "shallow_history" if str(error).startswith("shallow_history:") else "git_failed")
+
+
+def standing_named(found: Standing, integration: str) -> list[dict]:
+    """The `named` entry of a stop that refuses the head `found` stands for (D11)."""
+    if found.state == "refused":
+        return land_tally.refusal_named(found.merge)
+    if not found.merge:
+        return [{"finding": f"the merge-review record could not be read: {found.reason}",
+                 "restates": "an unreadable merge-review record: no head lands until it reads"}]
+    if found.reason == "imported":
+        return [{"finding": f"the branch holds merge {found.merge} of origin/{integration} inside a branch it merged, "
+                            "which no review of this run reads",
+                 "restates": "a merge of the integration branch brought in through a merged branch: "
+                             "no head that holds it lands"}]
+    return [{"finding": f"the branch holds merge {found.merge} of origin/{integration}, which no review of this run accepted",
+             "restates": "a merge of the integration branch no review accepted: no head that holds it lands"}]
 
 
 def _blob(path: Path, revision: str, name: str) -> str | None:
