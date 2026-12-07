@@ -354,6 +354,8 @@ message_id, reply)`. All three are as strict as `parse_reply` (`ValueError` othe
 characters>}` and returns the frozen `PermitRequest` of those six members, `ValueError` for any other body (#1377).
 `inbox_entry(message)` is the wire entry `{"id", "kind", "version", "text", "at"}`, and for a
 `MESSAGE_ANSWER` message also `"question"`, `"round"`, `"chosen"` and `"words"` (see below).
+A message a lost turn gave back (`lost_at` set, #2398) carries `"earlier_turn_ended": true` too. `retry_due(state,
+now_ms)` is the ids of the messages `retry_step` finds due.
 
 Rounds of questions (#891) are what an approved sprint's manager asks the owner. Three rows carry
 them, all kept (`event_log.QUESTIONS_ASKED`, `QUESTION_ANSWERED`, `QUESTION_WITHDRAWN`; each with
@@ -2248,13 +2250,16 @@ def retry_step(state: SprintState, now_ms: int) -> str | None:
     Due: the message is unread again after a lost turn, its tries are under `RETRY_LIMIT` and
     `RETRY_AFTER_MS` have passed since its latest loss or try.
     """
-    for message in _lost_unread(state):
-        if message.retries >= RETRY_LIMIT:
-            continue
-        latest = max(_ms(message.lost_at), _ms(message.retried_at) if message.retried_at else 0)
-        if now_ms - latest >= RETRY_AFTER_MS:
-            return RETRY
-    return None
+    return RETRY if retry_due(state, now_ms) else None
+
+
+def retry_due(state: SprintState, now_ms: int) -> tuple[int, ...]:
+    """The ids of the given-back messages `retry_step` finds due another try, in order."""
+    return tuple(
+        message.message_id for message in _lost_unread(state)
+        if message.retries < RETRY_LIMIT and now_ms - max(
+            _ms(message.lost_at), _ms(message.retried_at) if message.retried_at else 0)
+        >= RETRY_AFTER_MS)
 
 
 def unwakeable_since(state: SprintState) -> str | None:
@@ -2768,6 +2773,8 @@ def inbox_entry(message: Message) -> dict:
     entry = {"id": message.message_id, "kind": message.kind, "version": message.version,
              "text": message.text, "at": message.at}
     entry.update({k: v for k, v in (("by", message.by), ("check", message.check)) if v is not None})
+    if message.lost_at is not None:
+        entry["earlier_turn_ended"] = True
     if message.kind == MESSAGE_ANSWER:
         words = (message.words if message.words is not None
                  else message.text if message.chosen is None else None)
