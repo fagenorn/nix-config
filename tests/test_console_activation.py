@@ -27,6 +27,7 @@ from agent_tools.project_contract import resolve_project
 
 from . import accounts_sandbox
 from . import console_test_support as support
+from .test_console_messages import PARTS
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -633,6 +634,72 @@ class ActivationServiceTest(Trees):
                 contextlib.redirect_stderr(io.StringIO()):
             console.main(["--port", "0"])
         self.assertTrue(callable(recorded["activation_reader"]))
+
+    def sprint(self, svc, project_id, goal, merges):
+        """An approved sprint of the project with one open question per merge (a None merge: no `activate`)."""
+        sid = svc.state_goal(project_id, goal)
+        secret = (self.store.parent / "sprint-secrets" / sid).read_text().strip()
+        self.assertTrue(svc.send_brief(sid, secret, PARTS))
+        svc.approve_brief(project_id, sid, 1)
+        svc.ask_questions(sid, secret, {"questions": [
+            {"question": f"Switch {goal} {n} on?", "blocks": "the next slice", "options": ["done", "later"],
+             "recommended": "done", **({} if merge is None else {"activate": {"merge": merge}})}
+            for n, merge in enumerate(merges)]})
+        return sid
+
+    def card_of(self, svc, sid):
+        entries = json.loads(svc.view_bytes)["entries"]
+        projects = [member for entry in entries
+                    for member in (entry["projects"] if entry["type"] == "quiet_group" else [entry])]
+        return next(found for project in projects for found in project["sprints"] if found["sprint_id"] == sid)
+
+    def withdrawn(self):
+        return [json.loads(row[4]) for row in support.log_rows(self.store) if row[2] == "question.withdrawn"]
+
+    def test_an_activation_question_this_host_runs_is_closed_and_one_it_does_not_run_stays(self):
+        self.advance({SKILL: "demo v2\n"})
+        tip, built, unknown = self.origin_commit(), self.built, "f" * 40
+        support.write_registry(self.registry, [
+            {"project_id": "owner/cfg", "root": str(self.checkout)},
+            {"project_id": "owner/other", "root": str(self.tmp / "other")}])
+        host = Activation(str(self.checkout), (), tip, (), built)
+        reader = Fake(RuntimeError("boom"), None, host)
+        svc = self.opened(reader)
+        both = self.sprint(svc, "owner/cfg", "both", [built, tip])
+        only = self.sprint(svc, "owner/cfg", "only", [built])
+        lost = self.sprint(svc, "owner/cfg", "lost", [unknown])
+        plain = self.sprint(svc, "owner/cfg", "plain", [None])
+        foreign = self.sprint(svc, "owner/other", "foreign", [built])
+        waiting = {name: (self.card_of(svc, sid)["waiting"], self.card_of(svc, sid)["turn_text"])
+                   for name, sid in (("both", both), ("only", only), ("lost", lost), ("plain", plain),
+                                     ("foreign", foreign))}
+        self.assertEqual(waiting["both"], (2, "waits on you"))
+        self.assertEqual(waiting["only"], (1, "waits on you"))
+        before = support.log_rows(self.store)
+        with contextlib.redirect_stderr(io.StringIO()):
+            svc.poll_activation()
+        svc.poll_activation()
+        self.assertEqual(support.log_rows(self.store), before)
+
+        svc.poll_activation()
+        (first, second) = self.withdrawn()
+        self.assertEqual(first["sprint_id"], both)
+        self.assertEqual(first["question"], "Switch both 0 on?")
+        self.assertEqual(first["index"], 0)
+        self.assertEqual(first["activated"], {"merge": built, "revision": built})
+        self.assertEqual((second["sprint_id"], second["activated"]), (only, {"merge": built, "revision": built}))
+        self.assertEqual(self.card_of(svc, both)["waiting"], 1)
+        self.assertEqual(self.card_of(svc, only)["waiting"], 0)
+        self.assertNotEqual(self.card_of(svc, only)["turn_text"], "waits on you")
+        for sid in (lost, plain, foreign):
+            self.assertEqual((self.card_of(svc, sid)["waiting"], self.card_of(svc, sid)["turn_text"]),
+                             (1, "waits on you"))
+        self.assertEqual([item["key"].split("/")[1] for item in json.loads(svc.view_bytes)["inbox"]["open"]
+                          if item["key"].startswith("question/")].count(only), 0)
+
+        rows = support.log_rows(self.store)
+        svc.poll_activation()
+        self.assertEqual(support.log_rows(self.store), rows)
 
     def test_a_failed_revision_read_keeps_the_line(self):
         for patcher in (mock.patch.object(activation, "integration_branch", lambda root: "main"),

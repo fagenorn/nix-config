@@ -1318,6 +1318,13 @@ commit again on a reading taken before it; a run that ended not `ok` withholds n
 is one stderr line `console: activation_poll_failed <Type>: <message>` and the loop goes on. Without a reader no
 thread starts and no line is shown.
 
+After each poll that returned a reading (#2403, ADR-console-115), `_close_activated` reads the open questions with an
+`activate` merge in the sprints of the project whose root is the reading's root, under the ingest lock, then asks
+`activation.contains(root, merge, reading.revision)` for each distinct merge outside it. Under the lock again it
+appends, in one append, a `question.withdrawn` row `{"sprint_id", "goal", "round", "index", "question", "activated":
+{"merge", "revision"}}` for each whose answer was True and that is still open; False, None, a reading without a
+revision and a card of another project's root append nothing.
+
 The owner's Activate (#1193): `POST /api/activate`, a page write whose body is exactly one JSON
 object `{"commit": <40 lowercase hex>}` of at most `MAX_ACTIVATE_BYTES` (the `_json_body` 411, 415
 and 413 rules apply; any other body is 400 `bad activation`). It is answered 409 `text/plain`, one
@@ -10840,6 +10847,43 @@ class ConsoleService(ActionPermit):
             if found != self._activation or self._shown_activation() != before:
                 self._activation = found
                 self._publish()
+        if found is not None:
+            self._close_activated(found)
+
+    def _close_activated(self, reading: activation.Activation) -> None:
+        """Withdraw each open activation question of the reading's project whose merge this host runs (#2403).
+
+        `activation.contains` runs git, so it runs outside the ingest lock; a question is withdrawn only if it is
+        still open under the lock, so an owner's answer meanwhile is never overwritten.
+        """
+        revision = reading.revision
+        if revision is None:
+            return
+        with self._ingest:
+            cards = [(sprint.sprint_id, question.round_id, question.index, question.activate)
+                     for sprint in self._sprints.values()
+                     if (project := self._states.get(sprint.project_id)) is not None
+                     and project.root == reading.root
+                     for question in sprints.activation_cards(sprint)]
+        merges = {merge: activation.contains(reading.root, merge, revision)
+                  for merge in {card[3] for card in cards}}
+        contained = [card for card in cards if merges[card[3]] is True]
+        if not contained:
+            return
+        with self._ingest:
+            rows = []
+            for sprint_id, round_id, index, merge in contained:
+                sprint = self._sprints.get(sprint_id)
+                still = sprint is not None and any(
+                    (question.round_id, question.index, question.activate) == (round_id, index, merge)
+                    for question in sprints.activation_cards(sprint))
+                if still:
+                    asked = next(q for q in sprint.questions if (q.round_id, q.index) == (round_id, index))
+                    rows.append((QUESTION_WITHDRAWN, sprint.project_id, {
+                        "sprint_id": sprint_id, "goal": sprint.goal, "round": round_id, "index": index,
+                        "question": asked.question, "activated": {"merge": merge, "revision": revision}}))
+            if rows:
+                self._apply(self.log.append(rows))
 
     def _shown_activation(self) -> activation.Activation | None:
         """The reading the page and Activate go by: none while a successful run awaits a reading begun after it."""

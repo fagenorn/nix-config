@@ -355,7 +355,7 @@ console did about a look card's approval:
                                       "need"?: {"issue": <int>, "credential"?: true, "start"?: true},
                                       "activate"?: {"merge": <40 hex>}}]}
     question.withdrawn {"sprint_id", "goal": <str>, "round": <int>, "index": <int>,
-                        "question": <str>}
+                        "question": <str>, "activated"?: {"merge": <40 hex>, "revision": <40 hex>}}
     question.answered {"sprint_id", "goal": <str>, "round": <int>, "index": <int>,
                        "question": <str>, "answer": <str>, "chosen": <str> | null,
                        "recommended": <str>, "differs": <bool>, "words"?: <str>,
@@ -525,7 +525,9 @@ question of `state` but one of a sprint in `others`, else `UNKNOWN_QUESTION`; `A
 `parse_withdraw_question_request(body)` reads the manager's `{"sprint_id", "secret", "round": <int >= 1>, "index":
 <int >= 0>}` and returns `(sprint_id, secret, round_id, index)`, as strict as `parse_ask_request`.
 `open_questions(state)` is the unanswered, unwithdrawn questions in `(round_id, index)` order, none once the sprint
-has `stopped_at` or a `closing`, and `round_open(state)` is true while there is one. `takes_questions(state)` is
+has `stopped_at` or a `closing`, and `round_open(state)` is true while there is one. `activation_cards(state)` (#2403) is
+those of them with an `activate` merge, in the same order; the service withdraws one, with an `activated` member
+naming the merge and the revision this host runs, when it runs the merge (ADR-console-115). `takes_questions(state)` is
 false once the sprint has `stopped_at`, a `closing` or has ended (`ended_at`); then a `questions.asked` or
 `question.answered` row changes nothing (the service refuses `ENDED`). An answer's inbox entry is `{"id", "kind":
 "answer", "version": null, "text": <the answer>, "at", "question": <question text>, "round": <int>, "chosen":
@@ -2220,6 +2222,11 @@ def open_questions(state: SprintState) -> tuple[Question, ...]:
     return tuple(sorted((question for question in state.questions
                          if question.answer is None and question.withdrawn_at is None),
                         key=lambda question: (question.round_id, question.index)))
+
+
+def activation_cards(state: SprintState) -> tuple[Question, ...]:
+    """The open questions of `state` that name a merge to switch on (#2403), in `open_questions` order."""
+    return tuple(question for question in open_questions(state) if question.activate is not None)
 
 
 def withdrawable(state: SprintState, round_id: int, index: int,
