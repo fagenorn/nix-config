@@ -1039,6 +1039,36 @@ class RunBoundTest(unittest.TestCase):
         self.assertEqual(daemon.record["recent"][0]["workload"], "agent:session:300")
 
 
+class RunawayTest(unittest.TestCase):
+    def test_a_runaway_tree_never_signals_a_protected_launchd_started_runner_or_other_user_process(self):
+        root, service, omlx = 601, 650, 500
+        signallable = [root, *range(1000, 2000)]  # 1001 processes of the agent user: over the 1000 bound
+        excluded = {
+            600: proc(600, 1, 501, SCRATCH, 0.001, "/usr/sbin/cupsd"),  # launchd started: the root's parent
+            service: proc(service, root, 501, SCRATCH, 0.001, "node service"),
+            omlx: proc(omlx, root, 501, SCRATCH, 0.001, "/opt/omlx serve"),
+            501: proc(501, omlx, 501, SCRATCH, 0.001, "omlx worker"),
+            502: proc(502, 501, 501, SCRATCH, 0.001, "omlx helper"),
+            700: proc(700, root, 502, SCRATCH, 0.001, "other user"),  # another user's
+            701: proc(701, root, 534, SCRATCH, 0.001, "runner job"),  # a runner user's
+        }
+        table = table_of(
+            proc(root, 600, 501, SCRATCH, 0.001, "node fork.js"),
+            *(proc(pid, root, 501, SCRATCH, 0.001, "node fork.js") for pid in signallable[1:]),
+            *excluded.values(),
+        )
+        daemon = Daemon([100], table)  # memory is 84 GiB over the floor
+        daemon.io = dataclasses.replace(daemon.io, services=lambda: {service}, omlx_pid=lambda: omlx)
+        daemon.sample()
+        signalled = [pid for _, pid in daemon.fake.signals]
+        self.assertEqual(sorted(signalled), sorted(signallable))
+        self.assertEqual({sig for sig, _ in daemon.fake.signals}, {signal.SIGTERM})
+        self.assertFalse(set(signalled) & set(excluded))
+        (line,) = [line for line in daemon.lines if "reason=runaway" in line]
+        self.assertIn(f" root_pid={root} ", line)
+        self.assertIn(" processes=1001 ", line)
+
+
 class CadenceTest(unittest.TestCase):
     def test_the_interval_is_fast_while_memory_falls_or_sits_near_the_floor(self):
         rows = [

@@ -83,6 +83,15 @@ tree_gib=<size> unread=<n>` line per root pid while it stays (`Loop.unattributed
 sample to the roots still unattributed, so a root logs again after it leaves and returns). It only logs: such a
 tree is never ended.
 
+A runaway is the one exception, and it needs no memory shortfall. `runaways()` looks only at the agent user's
+processes the floor may signal (not pid 0 or 1, not protected, not launchd-started), groups them under their topmost
+such ancestor by parent links, in a workload or not, and returns each tree of more than `RUNAWAY_PROCESSES` (1000) of
+them, with its root, command, pids (deepest first) and count. The first table of every sample is searched, before the
+run-bound pass and whatever available memory reads, and each runaway is ended through the same grace as any workload
+(reason `runaway`, a synthetic workload `runaway:tree:<root>`); later passes of that sample read the table again.
+A protected process, a launchd-started one, another user's and a runner user's are never in the count or signalled,
+so the bound always leaves something to end.
+
 The selection is pure over a process table, so it runs against stubbed tables. The enforcement loop
 reaches the machine only through `Io`: it samples available memory, ends workloads in class order
 while memory stays under the floor for the declared samples (and any workload over the run bound),
@@ -175,6 +184,7 @@ from agent_tools.hosts.omlx_memory_watch import (
 PROG = "memory-floor"
 WORKER = "Runner.Worker"
 RECENT = 50
+RUNAWAY_PROCESSES = 1000  # a tree of more signallable agent-user processes than this is ended at once
 GET_PRIORITY_LIST = 1
 SET_PRIORITY_PROPERTIES = 2
 ENTRY = struct.Struct("<iiQiI")  # memorystatus_priority_entry_t: pid, priority, user_data, limit, state
@@ -257,6 +267,22 @@ class Unattributed:
     pids: tuple[int, ...]
     size: int
     unread: int = 0
+
+
+@dataclass(frozen=True)
+class Runaway:
+    """An agent-user tree of more signallable processes than `RUNAWAY_PROCESSES`; `pids` run deepest first."""
+
+    owner: str
+    root_pid: int
+    root_command: str
+    pids: tuple[int, ...]
+    size: int
+    unread: int = 0
+
+    @property
+    def count(self) -> int:
+        return len(self.pids)
 
 
 class Candidates(NamedTuple):
@@ -693,21 +719,8 @@ def remember(
     return memory
 
 
-def unattributed(
-    table: dict[int, Proc], owners: Owners, protected: Collection[int],
-    workloads: Collection[Workload], refused: Collection[Refused],
-) -> list[Unattributed]:
-    """The agent-user trees left out of every workload, so the floor never silently leaves a process out.
-
-    A process counts when it is the agent user's, not protected, not launchd-started, in no workload and no
-    refused tree; each is grouped under its topmost such ancestor, by a loop (a cycle's root is its lowest pid).
-    """
-    taken = {pid for w in workloads for pid in w.pids} | {pid for r in refused for pid in r.pids}
-    left = {
-        pid for pid, p in table.items()
-        if pid > 1 and p.uid == owners.agent_uid and pid not in protected and pid not in taken
-        and not launchd_started(p)
-    }
+def _trees(table: dict[int, Proc], left: Collection[int]) -> dict[int, list[int]]:
+    """The pids of `left` grouped under their topmost ancestor in `left`, by a loop (a cycle's root is its lowest pid)."""
     roots: dict[int, int] = {}
     for start in sorted(left):
         path, on_path, pid = [], set(), start
@@ -730,6 +743,25 @@ def unattributed(
     members: dict[int, list[int]] = {}
     for pid, root in roots.items():
         members.setdefault(root, []).append(pid)
+    return members
+
+
+def unattributed(
+    table: dict[int, Proc], owners: Owners, protected: Collection[int],
+    workloads: Collection[Workload], refused: Collection[Refused],
+) -> list[Unattributed]:
+    """The agent-user trees left out of every workload, so the floor never silently leaves a process out.
+
+    A process counts when it is the agent user's, not protected, not launchd-started, in no workload and no
+    refused tree; each is grouped under its topmost such ancestor, by a loop (a cycle's root is its lowest pid).
+    """
+    taken = {pid for w in workloads for pid in w.pids} | {pid for r in refused for pid in r.pids}
+    left = {
+        pid for pid, p in table.items()
+        if pid > 1 and p.uid == owners.agent_uid and pid not in protected and pid not in taken
+        and not launchd_started(p)
+    }
+    members = _trees(table, left)
     result = []
     for root, pids in members.items():
         size, unread = size_of(table, pids)
@@ -739,6 +771,27 @@ def unattributed(
             )
         )
     return sorted(result, key=lambda u: (-u.size, u.root_pid))
+
+
+def runaways(table: dict[int, Proc], owners: Owners, protected: Collection[int]) -> list[Runaway]:
+    """The agent-user trees of more than `RUNAWAY_PROCESSES` processes the floor may signal, largest first.
+
+    Only a process the floor may signal counts: the agent user's, not pid 0 or 1, not protected, not
+    launchd-started. Trees are grouped under their topmost such ancestor, so another user's or a protected
+    parent splits the count, and no member of a runaway is one the floor may not end.
+    """
+    left = {
+        pid for pid, p in table.items()
+        if pid > 1 and p.uid == owners.agent_uid and pid not in protected and not launchd_started(p)
+    }
+    found = []
+    for root, pids in _trees(table, left).items():
+        if len(pids) <= RUNAWAY_PROCESSES:
+            continue
+        deepest_first = tuple(sorted(pids, key=lambda pid: (-_depth(table, pid), pid)))
+        size, unread = size_of(table, pids)
+        found.append(Runaway(owners.agent_user, root, table[root].command, deepest_first, size, unread))
+    return sorted(found, key=lambda r: (-r.count, r.root_pid))
 
 
 @dataclass(frozen=True)
@@ -1091,7 +1144,18 @@ def enforce_once(
     fresh = first
     unreadable = first is None
     current = first
-    while first is not None:
+    if first is not None:
+        # A runaway is ended whatever memory reads; the passes below then read the table again.
+        for runaway in runaways(first.table, owners, first.protected):
+            workload = Workload(
+                f"runaway:tree:{runaway.root_pid}", runaway.owner, runaway.root_pid, runaway.root_command,
+                runaway.pids, runaway.size, CLASSES[0], runaway.unread,
+            )
+            current = fresh = None
+            if not end(workload, "runaway", first):
+                unreadable = True
+                break
+    while first is not None and not unreadable:
         if current is None:
             # A kill of this sample happened: decide on a fresh table, so the count, the hold and the
             # next tree over the bound (its size now, not as it was) all see it.
