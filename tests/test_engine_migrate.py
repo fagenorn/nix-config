@@ -579,7 +579,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(result, engine_migrate.Migrated(from_digest, sums_digest(source), changed))
         migrated = {name: json.loads((run / "procedure" / f"{name}.json").read_text(encoding="utf-8"))
                     for name in ("deliver", "look")}
-        self.assertEqual(self.reentry(run).step, migrated["deliver"]["stops"]["look-fix"]["reenter"])
+        self.assertEqual(self.reentry(run).step, "looking")
         asked = engine_core.replay(migrated["look"], {**INPUTS, "answered": "look-fix", "root_dir": "/run"}, [])
         self.assertEqual(asked.action.step, "answer-placed")
 

@@ -15,7 +15,7 @@ import unittest
 
 from agent_tools.delivery import engine_core, engine_session
 from agent_tools.delivery.engine_core import RunCommand, StartSession, Stop
-from tests.engine_look_support import HEAD, HOLDER, LOOK, Replayed, edges_of, events_of, sessions_along
+from tests.engine_look_support import DELIVERED, HEAD, HOLDER, LOOK, Replayed, edges_of, ended, events_of, sessions_along
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.test_engine_graders import NAMED
@@ -25,6 +25,8 @@ TIER = "fast"  # the shipped procedures are replayed in this process; no reposit
 STEPS = StepCoverage(PROCEDURES, ("look",), only=("look-answered", "answer-placed", "answer-bound", "answer-fix",
                                                   "answer-fixed", "answer-review", "answer-graded", "relooked"))
 H2 = "b" * 40
+LOOK_STOPS = ("look", "look-approve", "look-fix", "look-fix-review", "look-checks", "look-checks-fix",
+              "look-checks-fix-review")  # the composites' stops of the look call that re-enter it
 PLACED_AT = ("answer-placed", "placed", {"worktree_path": "/w", "branch": "b", "integration_branch": "main",
                                          "head": HEAD, "base": HEAD, "read": False})
 DONE = ("answer-fix", "done", {"status": "done", "notes": "n", "declines": [], "tests": ["checks/check_greet.py"],
@@ -155,6 +157,24 @@ class LookAnswerReplayTest(unittest.TestCase):
             with self.subTest(stop=name):
                 self.assertEqual(stop["reenter"], "look-answered")
         self.assertEqual(document["steps"][0]["id"], "look-answered")
+
+    def test_a_composite_look_stop_re_enters_the_look_call(self):
+        document = json.loads((PROCEDURES / "deliver.json").read_text("utf-8"))
+        for child_end, stop in (("look-fix", "look-fix"), ("checks", "look-checks"),
+                                ("checks-fix-review", "look-checks-fix-review")):
+            with self.subTest(procedure="deliver", stop=stop):
+                events = events_of([*DELIVERED, ("looking", child_end, ended(child_end))])
+
+                stopped = engine_core.replay(document, HOLDER, events)
+                point = engine_core.reentry(document, HOLDER, events, None)
+
+                self.assertEqual(stopped.action, Stop(stop, "owner-decision", "looking"))
+                self.assertEqual(point.step, "looking")
+        for name in ("default", "outline"):
+            stops = json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))["stops"]
+            for stop in LOOK_STOPS:
+                with self.subTest(procedure=name, stop=stop):
+                    self.assertEqual(stops[stop]["reenter"], "looking")
 
 
 if __name__ == "__main__":

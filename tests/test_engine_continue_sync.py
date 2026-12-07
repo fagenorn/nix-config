@@ -40,8 +40,8 @@ STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command
         "on": {"stacked": "stack-sync-verify", "current": "verification", "merged": "verification", "behind": "out-of-date",
                "error": "out-of-date", "refused": "out-of-date", "exhausted": "out-of-date"}}
 VERIFY_STOPS = ("verify", "verify-unrelated", "verify-fix", "verify-fix-review")
-KEPT_STOPS = {"look": "owner-decision", "look-approve": "owner-decision", "look-fix": "owner-decision",
-              "look-fix-review": "owner-decision", "land": "owner-decision", "head-moved": "owner-decision",
+LOOK_STOPS = ("look", "look-approve", "look-fix", "look-fix-review")
+KEPT_STOPS = {"land": "owner-decision", "head-moved": "owner-decision",
               "land-contended": "retry", "main-red": "retry", "sync-contention": "retry", "sync": "owner-decision",
               "sync-review": "owner-decision", "sync-fix": "owner-decision"}
 MERGED = {"verdict": "merged", "head": "0" * 40, "behind": 2, "detail": "merged origin/main"}
@@ -149,6 +149,8 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
                 for stop, need in KEPT_STOPS.items():
                     state = {"answerable": False} if stop in ("land", "head-moved") else {}
                     self.assertEqual(stops[stop], {"need": need, "reenter": "verification", **state}, stop)
+                for stop in LOOK_STOPS:
+                    self.assertEqual(stops[stop], {"need": "owner-decision", "reenter": "looking"}, stop)
                 by_id = {each["id"]: each for each in document["steps"]}
                 self.assertEqual(by_id["continue-sync"], STEP)
                 # the engine renews the claim, enforced, before a pending mutating step of a procedure with a keep-alive

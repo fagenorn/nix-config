@@ -1,8 +1,8 @@
 """Step tests of the continue of a run stopped at a checks stop: the stop re-enters `reverified`, which reports the real
 `verify-rounds verified` answer over the delivery's done verify run, and the walk goes to the landing when the worktree's HEAD
 is the head the verification passed at and back to the verification when a commit moved it. A checks stop the look raised
-(`look-checks*`) re-enters `look-reverified` instead, which sends the unchanged head back to the look, never to the landing
-the look has not yet approved.
+(`look-checks*`) differs: the look's retry stop `look-checks-pending` re-enters `look-reverified`, which sends the unchanged
+head back to the look, never to the landing the look has not yet approved; its answerable checks stops re-enter `looking`.
 
 `engine_core.reentry` says where the continue re-enters (`reverified` holds `run`, so it is never stale); the continued run is
 replayed over the shipped `deliver`, `default` and `outline` procedures; the command is built from the step's own `in` list and
@@ -56,7 +56,7 @@ def part_finished() -> None:
 def stopped_delivery(name: str, marked: bool, look: str | None) -> list[dict]:
     """A delivery on the standard lane up to its checks stop: the look of a marked issue ended `look` (`done`, or a
     stop it raised); a look that is done is followed by a landing a red check stopped at `checks-fix`."""
-    issue = ("issue", "read", {"body": BODY, "marked": marked, "lane_paths": {}})
+    issue =("issue", "read", {"body": BODY, "marked": marked, "lane_paths": {}})
     opened = [START, issue] if name == "deliver" else [("criteria", "clear"), START, issue]
     synced = [("stack-sync-plan", "free", {"verdict": "free"})] if name == "default" else []
     walked = [*opened, *synced, ("plan-preflight", "clear", PREFLIGHT), *PLANNED[name], ("verification", "done", ended("done"))]
@@ -85,9 +85,10 @@ class ChecksContinueTest(RoundCase):
         procedure = json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))
         inputs = {"holder": self.holder, "issue": "1", "repo": "o/r", "repo_root": "/r", "answers": []}
         events = stopped_delivery(name, marked, look)
-        reverified = "look-reverified" if look == "checks-fix" else "reverified"
+        in_look = look not in (None, "done")
+        reverified = "look-reverified" if in_look else "reverified"
         stop = engine_core.replay(procedure, inputs, events).action
-        self.assertEqual((stop.name, stop.reenter), (("look-" if look == "checks-fix" else "") + "checks-fix", reverified))
+        self.assertEqual((stop.name, stop.reenter), (f"look-{look}" if in_look else "checks-fix", reverified))
         point = engine_core.reentry(procedure, inputs, events, None)
         self.assertEqual((point.step, point.visit, point.stale), (reverified, None, ()))
         events.append({"type": "continued", "step": point.step, "visit": point.visit})
@@ -128,10 +129,22 @@ class ChecksContinueTest(RoundCase):
 
         for name in NAMES:
             with self.subTest(procedure=name):
-                replay = self.continued_to(name, True, "checks-fix")
+                replay = self.continued_to(name, True, "checks-pending")
 
                 self.assertIn(("look-reverified", "current"), edges_of(replay))
                 self.assertCalls(replay, "looking")
+
+    def test_an_answerable_checks_stop_raised_in_the_look_re_enters_the_look_call(self):
+        for name in NAMES:
+            with self.subTest(procedure=name):
+                procedure = json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))
+                inputs = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r", "answers": []}
+                events = stopped_delivery(name, True, "checks-fix")
+
+                stop = engine_core.replay(procedure, inputs, events).action
+
+                self.assertEqual((stop.name, stop.reenter), ("look-checks-fix", "looking"))
+                self.assertEqual(engine_core.reentry(procedure, inputs, events, None).step, "looking")
 
     def test_a_continue_from_a_checks_stop_after_a_commit_re_enters_verification(self):
         self.verified_at_head()
@@ -139,16 +152,17 @@ class ChecksContinueTest(RoundCase):
         self.commit_all("a later commit")
 
         for name in NAMES:
-            for marked, look in ((False, None), (True, "done"), (True, "checks-fix")):
+            for marked, look in ((False, None), (True, "done"), (True, "checks-pending")):
                 with self.subTest(procedure=name, marked=marked, look=look):
                     replay = self.continued_to(name, marked, look)
 
-                    self.assertIn(("look-reverified" if look == "checks-fix" else "reverified", "moved"), edges_of(replay))
+                    self.assertIn(("look-reverified" if look not in (None, "done") else "reverified", "moved"),
+                                  edges_of(replay))
                     self.assertCalls(replay, "verification")
 
     def test_a_continue_whose_answer_is_cut_by_its_bound_re_enters_verification(self):
         for name in NAMES:
-            for marked, look in ((False, None), (True, "checks-fix")):
+            for marked, look in ((False, None), (True, "checks-pending")):
                 with self.subTest(procedure=name, look=look):
                     replay = self.continued_to(name, marked, look, outcome="out-of-bounds")
 

@@ -120,7 +120,7 @@ class ReentryTest(unittest.TestCase):
         self.assertEqual(engine_core.reentry(document, INPUTS, events, "a" * 40),
                          engine_core.Reentry("closing", 1, ()))
 
-    def test_a_marked_run_stopped_at_an_unpinned_look_stop_re_enters_the_verification(self):
+    def test_a_marked_run_stopped_at_an_unpinned_look_stop_re_enters_the_look_call(self):
         for stop in ("look", "look-approve", "look-fix", "look-fix-review"):
             with self.subTest(stop=stop):
                 document, events = self.marked_walk()
@@ -128,7 +128,7 @@ class ReentryTest(unittest.TestCase):
 
                 point = engine_core.reentry(document, INPUTS, events, "a" * 40)
 
-                self.assertEqual((point.step, point.visit), ("verification", 1))
+                self.assertEqual((point.step, point.visit), ("looking", 1))
 
     def test_a_marked_run_stopped_at_awaiting_look_re_enters_the_looking_with_nothing_stale(self):
         document, events = self.marked_walk()

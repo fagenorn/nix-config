@@ -93,7 +93,7 @@ class LookClosedTest(Replayed):
         self.assertEqual(self.sessions("look", *unmarked), [])
         stopped = self.walk("deliver", *DELIVERED, ("looking", "look", ended("look")))
 
-        self.assertEqual(stopped.action, Stop("look", "owner-decision", "verification"))  # not on to landing
+        self.assertEqual(stopped.action, Stop("look", "owner-decision", "looking"))  # not on to landing
         self.assertNotIn("landing", {step for step, _ in edges_of(stopped)})
 
         closed = self.walk("look", ("renew", "renewed"), ("looked", "closed"))

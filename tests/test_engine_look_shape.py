@@ -54,8 +54,11 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual(procedure("deliver")["stops"]["awaiting-look"],
                          {"need": "owner-look", "reenter": "looking", "pinned": True})
         self.assertEqual(steps_of("deliver")["looking"]["holds"], "run")
-        for name in ("look", "look-approve", "look-fix", "look-fix-review"):
-            self.assertEqual(procedure("deliver")["stops"][name], {"need": "owner-decision", "reenter": "verification"})
+        for name in ("look", "look-approve", "look-fix", "look-fix-review", "look-checks", "look-checks-fix",
+                     "look-checks-fix-review"):
+            self.assertEqual(procedure("deliver")["stops"][name], {"need": "owner-decision", "reenter": "looking"})
+        self.assertEqual(procedure("deliver")["stops"]["look-checks-pending"],
+                         {"need": "retry", "reenter": "look-reverified"})
 
     def test_the_look_bounds_and_answer_routes_are_the_programs(self):
         steps = steps_of("look")
@@ -131,7 +134,7 @@ class LookShapeTest(unittest.TestCase):
         deliver_stops = procedure("deliver")["stops"]
         for name in procedure("look")["stops"]:
             with self.subTest(stop=name):
-                # a checks stop of the look is the deliver stop `look-<name>`, whose continue re-enters `look-reverified`
+                # a checks stop of the look is the deliver stop `look-<name>`, whose continue re-enters `looking` (the retry `look-checks-pending` re-enters `look-reverified`)
                 target = f"look-{name}" if name.startswith("checks") else name
                 self.assertEqual(looking["on"][name], target)
                 self.assertIn(target, deliver_stops)
