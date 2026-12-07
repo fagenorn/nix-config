@@ -19,7 +19,7 @@ from unittest import mock
 
 from agent_tools.delivery import land_tally, landing
 from agent_tools.delivery.engine_core import Done, Stop
-from tests.engine_land_replay import (H1, H2, SYNCED, LandReplay, lock_held, merged, published, read, republished)
+from tests.engine_land_replay import (H1, H2, H3, SYNCED, WORKTREE, LandReplay, lock_held, merged, published, read, republished)
 from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage, test_ids
@@ -104,6 +104,24 @@ class SyncTest(Replayed):
         self.assertEqual(edges_of(landed)[-1], ("release", "done"))
         self.assertEqual(self.released(steps, "done")["verdict"], "done")
 
+    def test_an_attempt_whose_prepare_reads_a_refused_merge_stops_sync_review_and_never_merges(self):
+        result = self.attempt(("renew", "renewed"),
+                              ("prepare", "unreviewed", {**WORKTREE, "head": H1, "verdict": "unreviewed",
+                                                         "merge_commit": H3}))
+
+        self.assertEqual(result.action, Stop("sync-review", "owner-decision", "renew"))
+        self.assertEqual(edges_of(result)[-1], ("prepare", "unreviewed"))
+        self.assertNotIn("merge-pr", {step for step, _ in edges_of(result)})
+
+    def test_an_attempt_whose_expect_reads_a_refused_merge_stops_sync_review_before_any_push_or_merge(self):
+        result = self.attempt(("renew", "renewed"), ("prepare", "ready", {**WORKTREE, "head": H1}),
+                              ("settled", "unmerged"),
+                              ("expect", "unreviewed", {"head": H1, "verdict": "unreviewed", "merge_commit": H3}))
+
+        self.assertEqual(result.action, Stop("sync-review", "owner-decision", "renew"))
+        self.assertEqual(edges_of(result)[-1], ("expect", "unreviewed"))
+        self.assertFalse({"push", "merge-pr"} & {step for step, _ in edges_of(result)})
+
     def test_a_third_sync_at_the_lock_stops_sync_contention_with_the_lock_released(self):
         steps = [*published(), *read(), *self.cycle(H1), *self.cycle(H2), lock_held(H2), ("fresh", "forced"),
                  ("sync-unlock", "released")]
@@ -162,7 +180,7 @@ BOUNDS = {
 }
 
 STOP_TARGETS = {
-    "renew": ("claim-lost", "claim"), "prepare": ("land",), "settled": (), "expect": ("land",),
+    "renew": ("claim-lost", "claim"), "prepare": ("land", "sync-review"), "settled": (), "expect": ("land", "sync-review"),
     "pushed": ("head-moved", "land"), "find-pull": ("land",), "opened": ("land",),
     "probe": ("land",), "gate": ("head-moved", "land"),
     "lock": ("land",), "fresh": ("land",), "head": ("head-moved", "land"),
@@ -194,6 +212,23 @@ class ShapeTest(unittest.TestCase):
             with self.subTest(step):
                 self.assertEqual(steps[step].get("max_visits"), bound)
                 self.assertEqual(steps[step]["on"]["exhausted"], stop)
+
+    def test_prepare_maps_unreviewed_to_sync_review_in_the_attempt_and_the_look_and_to_push_in_publish(self):
+        want = {
+            "land-attempt": {"ready": "settled", "synced": "settled", "unreviewed": "sync-review", "unverified": "land",
+                             "error": "land", "refused": "land"},
+            "look": {"ready": "expect", "synced": "reverify", "unreviewed": "sync-review", "unverified": "reverify",
+                     "error": "look", "refused": "look", "exhausted": "look"},
+            "publish": {"ready": "push", "synced": "push", "unreviewed": "push", "unverified": "push", "error": "done",
+                        "refused": "done"}}
+        for name, on in want.items():
+            with self.subTest(name):
+                self.assertEqual(steps_of(name)["prepare"]["on"], on)
+        for name in ("land-attempt", "look"):  # the head merge-pr receives is read by `expect`, which checks it too
+            with self.subTest(name=name, step="expect"):
+                expect = steps_of(name)["expect"]
+                self.assertEqual(expect["on"]["unreviewed"], "sync-review")
+                self.assertEqual(expect["in"], ["prepare.worktree_path", "run.holder"])
 
     def test_checks_read_green_after_the_lock_was_retaken_are_followed_by_main_and_the_lock_again(self):
         steps = steps_of("land-attempt")
@@ -260,11 +295,13 @@ class ShapeTest(unittest.TestCase):
         for name in STOPS:
             stop = deliver["stops"][name]
             # a stop after a merge-less change is verified again, a checks stop only when the head moved (`reverified`
-            # reads that); a pinned one follows an effect nothing may redo
+            # reads that); a refused merge review's stop is re-entered at the re-entry sync, which stops while the
+            # branch holds that merge (issue 2389); a pinned one follows an effect nothing may redo
             wanted = ("start" if name in ("claim", "claim-lost") else
                       "looking" if name == "awaiting-look" else
                       "landing" if stop.get("pinned") else
-                      "reverified" if name.startswith("checks") else "verification")
+                      "reverified" if name.startswith("checks") else
+                      "continue-sync" if name in ("sync-review", "sync-fix") else "verification")
             self.assertEqual(stop["reenter"], wanted, name)
             self.assertEqual(stop["need"], need_of(name), name)
         for name in ("merge", "unreleased-lock", "awaiting-look"):
