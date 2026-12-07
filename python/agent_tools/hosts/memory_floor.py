@@ -1316,28 +1316,27 @@ def read_omlx_pid(launchctl: str, label: str) -> int | None:
 def read_table(
     listing: dict[int, tuple[int, int, str]], owners: Owners,
     footprint: Callable[[int], int | None], cwd: Callable[[int], str | None],
-    executable: Callable[[int], str | None], started: Callable[[int], tuple[int, int] | None],
+    executable: Callable[[int], str | None], started: Callable[[int], tuple[int, int, int] | None],
 ) -> dict[int, Proc]:
     """The process table: only the owners' processes can join a workload, so only theirs are measured.
 
-    A footprint that could not be read is None, never 0. A start counts only when the kernel's parent for
-    the pid is the one `ps` listed; with none the process is remembered for nothing. A row whose start read
-    changed while its attributes were read is dropped: its pid was reused."""
+    A footprint that could not be read is None, never 0. The kernel's parent and start are read for the pid:
+    the parent is the row's (a process reparented since `ps` listed it keeps its start), a pid now owned by
+    another user is dropped, and so is a row whose start changed during its reads: its pid was reused."""
     relevant = {owners.agent_uid, *(uid for uid, _ in owners.runners)}
 
     def row(pid: int, ppid: int, uid: int, command: str) -> Proc | None:
         if uid not in relevant:
             return Proc(pid, ppid, uid, command, None, 0)
         before = started(pid)
-        made = Proc(
-            pid, ppid, uid, command,
-            cwd(pid) if uid == owners.agent_uid else None,
-            footprint(pid), executable(pid),
-            before[1] if before is not None and before[0] == ppid else None,
-        )
-        # A pid another process took while its attributes were read pairs one process's cwd with another's
-        # start: a row whose start read changed is dropped, and the next sample reads the new process.
-        return made if started(pid) == before else None
+        if before is not None and before[2] != uid:
+            return None
+        read = (cwd(pid) if uid == owners.agent_uid else None, footprint(pid), executable(pid))
+        after = started(pid)
+        if (after and after[1]) != (before and before[1]):
+            return None
+        live = after or before  # the kernel's parent as of the last read; a reparented process keeps its start
+        return Proc(pid, live[0] if live else ppid, uid, command, *read, live[1] if live else None)
 
     rows = (row(pid, ppid, uid, command) for pid, (ppid, uid, command) in listing.items())
     return {made.pid: made for made in rows if made is not None}

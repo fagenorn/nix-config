@@ -778,8 +778,8 @@ def fake_libproc(rusage=0, bsdinfo=None, footprint=0, written=136):
             return -1
         if size < 136:
             return 0
-        found, ppid, seconds, microseconds = bsdinfo
-        struct.pack_into("<II", buffer, 12, found, ppid)
+        found, ppid, uid, seconds, microseconds = bsdinfo
+        struct.pack_into("<III", buffer, 12, found, ppid, uid)
         struct.pack_into("<QQ", buffer, 120, seconds, microseconds)
         return written
 
@@ -795,33 +795,45 @@ class LibprocReaderTest(unittest.TestCase):
         self.assertEqual(fake_libproc(rusage=0, footprint=5 * GIB)[0](7), 5 * GIB)
 
     def test_the_start_reading_is_the_kernels_parent_and_start_for_that_pid_only(self):
-        read = fake_libproc(bsdinfo=(20, 10, 1_000, 5))[3]
-        self.assertEqual(read(20), (10, 1_000_000_005))
+        read = fake_libproc(bsdinfo=(20, 10, 501, 1_000, 5))[3]
+        self.assertEqual(read(20), (10, 1_000_000_005, 501))
         self.assertIsNone(read(21))  # the kernel answered for another pid
         self.assertIsNone(fake_libproc(bsdinfo=None)[3](20))
-        self.assertIsNone(fake_libproc(bsdinfo=(20, 10, 0, 0))[3](20))  # no start time
-        self.assertIsNone(fake_libproc(bsdinfo=(20, 10, 1_000, 5), written=100)[3](20))  # a short read
+        self.assertIsNone(fake_libproc(bsdinfo=(20, 10, 501, 0, 0))[3](20))  # no start time
+        self.assertIsNone(fake_libproc(bsdinfo=(20, 10, 501, 1_000, 5), written=100)[3](20))  # a short read
+
+
+def table_read(listing, *reads):
+    """read_table over `listing` with a start reader answering `reads` in order for every pid."""
+    answers = iter(reads)
+    return read_table(listing, OWNERS, lambda pid: GIB, lambda pid: W1, lambda pid: None, lambda pid: next(answers))
 
 
 class StartedTest(unittest.TestCase):
-    def test_a_start_whose_parent_is_not_the_listed_one_is_a_reused_or_reparented_pid_and_is_unread(self):
+    def test_a_start_is_read_for_a_row_and_an_unread_one_is_none(self):
         listing = {301: (300, 501, "node")}
-        for name, read, wanted in (
-            ("the listed parent", (300, 7_000), 7_000),
-            ("another parent", (999, 7_000), None),
-            ("unread", None, None),
+        self.assertEqual(table_read(listing, (300, 7_000, 501), (300, 7_000, 501))[301].started, 7_000)
+        self.assertIsNone(table_read(listing, None, None)[301].started)
+
+    def test_a_pid_taken_by_another_user_after_the_listing_is_dropped(self):
+        listing = {301: (300, 501, "node")}
+        self.assertEqual(table_read(listing, (300, 7_000, 502), (300, 7_000, 502)), {})
+
+    def test_a_row_whose_parent_changed_keeps_its_start_and_takes_the_kernels_parent(self):
+        listing = {301: (300, 501, "node")}
+        for name, reads in (
+            ("reparented before the reads", [(1, 7_000, 501), (1, 7_000, 501)]),
+            ("reparented between the reads", [(300, 7_000, 501), (1, 7_000, 501)]),
         ):
             with self.subTest(name):
-                table = read_table(
-                    listing, OWNERS, lambda pid: GIB, lambda pid: W1, lambda pid: None, lambda pid, read=read: read
-                )
-                self.assertEqual(table[301].started, wanted)
+                table = table_read(listing, *reads)
+                self.assertEqual((table[301].ppid, table[301].started), (1, 7_000))
 
 
 class ReusedPidTest(unittest.TestCase):
     def test_a_row_whose_start_changed_while_its_attributes_were_read_is_dropped(self):
         listing = {301: (300, 501, "node"), 302: (300, 501, "node")}
-        reads = {301: [(300, 7_000), (300, 8_000)], 302: [(300, 7_000), (300, 7_000)]}
+        reads = {301: [(300, 7_000, 501), (300, 8_000, 501)], 302: [(300, 7_000, 501), (300, 7_000, 501)]}
 
         def started(pid):
             return reads[pid].pop(0)

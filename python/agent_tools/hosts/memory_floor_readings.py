@@ -1,9 +1,9 @@
 """The machine readings of the memory floor: libproc and memorystatus per pid, and available memory.
 
 `libproc_readers(path)` returns four readers over libSystem. A reading the kernel refuses is None, never 0:
-a footprint that could not be read is no memory-free process. `started(pid)` is `(ppid, start)` from the
-same `proc_bsdinfo` read, the start in microseconds, so a caller can tell the process it asked about from a
-pid the kernel reused; None when the read failed or answered for another pid.
+a footprint that could not be read is no memory-free process. `started(pid)` is `(ppid, start, uid)` from
+the same `proc_bsdinfo` read, the start in microseconds, so a caller can tell the process it asked about from
+a pid the kernel reused; None when the read failed or answered for another pid.
 """
 
 import ctypes
@@ -19,7 +19,7 @@ CWD_OFFSET = 152
 PROC_PIDVNODEPATHINFO = 9
 PROC_PIDTBSDINFO = 3
 BSDINFO_SIZE = 136
-BSDINFO_IDS = struct.Struct("<II")  # pbi_pid, pbi_ppid, at offset 12 of proc_bsdinfo
+BSDINFO_IDS = struct.Struct("<III")  # pbi_pid, pbi_ppid, pbi_uid, at offset 12 of proc_bsdinfo
 BSDINFO_IDS_OFFSET = 12
 BSDINFO_START = struct.Struct("<QQ")  # pbi_start_tvsec, pbi_start_tvusec, at offset 120 of proc_bsdinfo
 BSDINFO_START_OFFSET = 120
@@ -30,7 +30,7 @@ def libproc_readers(
     path: str,
 ) -> tuple[
     Callable[[int], int | None], Callable[[int], str | None], Callable[[int], str | None],
-    Callable[[int], tuple[int, int] | None],
+    Callable[[int], tuple[int, int, int] | None],
 ]:
     lib = ctypes.CDLL(path)
     lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
@@ -56,13 +56,13 @@ def libproc_readers(
         length = lib.proc_pidpath(pid, buffer, PROC_PIDPATHINFO_MAXSIZE)
         return buffer.raw[:length].decode(errors="replace") if length > 0 else None
 
-    def started(pid: int) -> tuple[int, int] | None:
+    def started(pid: int) -> tuple[int, int, int] | None:
         buffer = ctypes.create_string_buffer(BSDINFO_SIZE)
         if lib.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, buffer, BSDINFO_SIZE) < BSDINFO_SIZE:
             return None
-        found, ppid = BSDINFO_IDS.unpack_from(buffer, BSDINFO_IDS_OFFSET)
+        found, ppid, uid = BSDINFO_IDS.unpack_from(buffer, BSDINFO_IDS_OFFSET)
         seconds, microseconds = BSDINFO_START.unpack_from(buffer, BSDINFO_START_OFFSET)
-        return (ppid, seconds * 1_000_000 + microseconds) if found == pid and seconds else None
+        return (ppid, seconds * 1_000_000 + microseconds, uid) if found == pid and seconds else None
 
     return footprint, cwd, executable, started
 
