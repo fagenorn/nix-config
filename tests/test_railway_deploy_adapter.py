@@ -991,7 +991,87 @@ class LocalWatchProofTest(unittest.TestCase):
     def store(self):
         return Path(os.environ["HOME"]) / ".cache/agent-platform/railway-deploy/fagenorn/nix-config.git"
 
+    def tripping_store(self):
+        """A store whose next fetch trips git's auto maintenance, and the marker its hook leaves.
+
+        Returns `(M1, M2, marker, store)`: the store holds `M1`, its gc thresholds are one pack,
+        and `M2` is a commit on the origin that no read has fetched yet.
+        """
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+        self.world.gitconfig.write_text("[fetch]\n\tunpackLimit = 1\n", encoding="utf-8")
+        M1 = self.origin.commit(self.S, write={"docs/1.md": "1"})
+        entry = self.admin(M1)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        store = self.store()
+        # `maintenance.strategy=gc` pins the task the hook belongs to: a newer git defaults to a
+        # geometric repack, which never runs `gc --auto` and so never reaches `pre-auto-gc`.
+        for key, value in (("gc.auto", "1"), ("gc.autoPackLimit", "1"),
+                           ("maintenance.auto", "true"), ("maintenance.strategy", "gc")):
+            subprocess.run([REAL_GIT, "config", "--file", str(store / "config"), key, value],
+                           check=True, capture_output=True, env=git_isolation.git_env())
+        marker = self.world.root / "auto-gc.pid"
+        armed = self.world.root / "auto-gc.armed"
+        hook =store / "hooks" / "pre-auto-gc"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text(
+            f"#!{sys.executable}\nimport os\n"
+            f"if os.path.exists({str(armed)!r}):\n"
+            f"    open({str(marker)!r}, 'a').close()\n"
+            "raise SystemExit(1)\n", encoding="utf-8")
+        hook.chmod(0o755)
+        armed.touch()
+
+        def end_maintenance():
+            """Stop the hook from leaving a marker, then wait out the detached maintenance a
+            trip starts, which outlives the fetch and can run the hook again during cleanup."""
+            armed.unlink(missing_ok=True)
+            busy = (store / "gc.pid", store / "objects" / "maintenance.lock")
+            deadline = time.monotonic() + 10
+            while any(path.exists() for path in busy) and time.monotonic() < deadline:
+                time.sleep(0.05)
+
+        self.addCleanup(end_maintenance)
+        M2 = self.origin.commit(M1, write={"docs/2.md": "2"})
+        return M1, M2, marker, store
+
+    def test_a_read_in_a_store_whose_gc_thresholds_trip_leaves_no_maintenance_behind(self):
+        M1, M2, marker, store = self.tripping_store()
+        entry = self.admin(M2, serving=M1)
+        self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
+        self.assertIn(f"git:{SLUG}/{M1}...{M2}", self.last["references"])
+        deadline = time.monotonic() + 3
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(marker.exists(), "an adapter git child started auto maintenance")
+        self.assertFalse((store / "gc.pid").exists())
+
+    def test_the_tripping_fixture_starts_auto_maintenance_from_a_plain_fetch(self):
+        M1, M2, marker, store = self.tripping_store()
+        stray = self.world.root / "stray-objects"
+        stray.mkdir()
+        os.environ["GIT_OBJECT_DIRECTORY"] = str(stray)
+        os.environ["GIT_COMMON_DIR"] = str(stray)
+        env = {**git_isolation.git_env(), "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_CONFIG_GLOBAL": str(self.world.gitconfig), "GIT_TERMINAL_PROMPT": "0",
+               "GIT_NO_LAZY_FETCH": "1"}
+        done = subprocess.run(
+            [REAL_GIT, "--git-dir", str(store), "fetch", "--quiet", "--no-tags",
+             f"file://{self.origin.path}", f"{M2}:refs/railway/{M2}"],
+            capture_output=True, timeout=30, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(list(stray.iterdir()), [], "the fetch wrote outside the store")
+        deadline = time.monotonic() + 10
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(marker.exists(),
+                        "the fixture did not trip auto maintenance, so case A proves nothing")
+
     def test_the_store_is_a_blob_less_partial_clone_under_the_cache(self):
+        self.world.gitconfig.write_text(
+            "[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n", encoding="utf-8")
         M = self.origin.commit(self.S, write=F)
         entry = self.admin(M)
         self.assertEqual((entry["outcome"], entry["reason"]), ("satisfied", "skipped"))
@@ -999,8 +1079,9 @@ class LocalWatchProofTest(unittest.TestCase):
         self.assertEqual(adapter.git_store(SLUG), store)
         for key, value in (("remote.origin.promisor", "true"),
                            ("remote.origin.partialclonefilter", "blob:none"),
-                           ("remote.origin.url", "https://github.com/fagenorn/nix-config.git")):
-            done = subprocess.run([REAL_GIT, "-C", str(store), "config", "--get", key],
+                           ("remote.origin.url", "https://github.com/fagenorn/nix-config.git"),
+                           ("gc.auto", "0"), ("maintenance.auto", "false")):
+            done = subprocess.run([REAL_GIT, "config", "--file", str(store / "config"), "--get", key],
                                   capture_output=True, text=True, env=git_isolation.git_env())
             self.assertEqual(done.stdout.strip(), value, key)
         entry = self.admin(M)
@@ -1041,7 +1122,7 @@ class LocalWatchProofTest(unittest.TestCase):
         helper = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
         self.assertEqual(adapter.git_fetch_argv("/s", "b", "h"), [
             "git", "--git-dir", "/s", *helper, "fetch", "--quiet", "--no-tags",
-            "--filter=blob:none", "origin", "b:refs/railway/b", "h:refs/railway/h"])
+            "--no-auto-maintenance", "--filter=blob:none", "origin", "b:refs/railway/b", "h:refs/railway/h"])
         self.assertEqual(adapter.git_diff_argv("/s", "b", "h"), [
             "git", "--git-dir", "/s", *helper, "diff", "--name-status",
             "--no-renames", "-z", "--no-ext-diff", "--ignore-submodules=none", "b", "h"])
