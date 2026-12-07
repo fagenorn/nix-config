@@ -28,7 +28,7 @@ JUSTFILE = Path(__file__).resolve().parents[1] / "justfile"
 STATES_RUN = '-m tests.console_screenshots --out "$dir" || code=$?'
 MOMENTS_RUN = '-m tests.console_screenshot_desk_moments --out "$dir" || code=$?'
 PHONE_RUN = ('-m tests.console_screenshots --out "$dir" --states desk-rows,desk-row-open,stopped-runs --widths 390 || code=$?')
-LANES_RUN = '-m tests.console_screenshots --out "$dir" --states desk-lanes --widths 1440,390 || code=$?'
+LANES_RUN = '-m tests.console_screenshots --out "$dir" --states desk-lanes,desk-busy-idle --widths 1440,390 || code=$?'
 FIT_RUN = ('CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" '
            '"$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes || code=$?')
 
@@ -100,7 +100,7 @@ class DeskMomentsCommandTest(unittest.TestCase):
 
     def test_the_recipe_exits_with_the_status_of_whichever_command_failed_and_runs_every_command(self):
         ran = ["tests.console_screenshots", "tests.console_screenshot_desk_moments",
-               "tests.console_screenshots desk-rows,desk-row-open,stopped-runs 390", "tests.console_screenshots desk-lanes 1440,390",
+               "tests.console_screenshots desk-rows,desk-row-open,stopped-runs 390", "tests.console_screenshots desk-lanes,desk-busy-idle 1440,390",
                "unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes chromium_required=1"]
         self.assertEqual(self.run_recipe(), (0, ran))
         self.assertEqual(self.run_recipe(states=3), (3, ran), "the states failing still lets the moments be drawn")
