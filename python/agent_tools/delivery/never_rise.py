@@ -159,6 +159,7 @@ from typing import NamedTuple
 from agent_tools.delivery import rule_ids
 
 REMOTE = "origin"
+REAP_SECONDS = 5.0
 SELECTION_VARIABLES = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR")
@@ -337,13 +338,32 @@ def _git(root: Path, args: Sequence[str], timeout: float | None,
         stack.callback(child.stdout.close)
         try:
             out, _ = child.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(OSError):
-                os.killpg(child.pid, signal.SIGKILL)
-            child.stdout.close()
-            child.wait()
+        except (subprocess.TimeoutExpired, OSError):
+            _end_child(child)
             return None
+        except BaseException:
+            _end_child(child)
+            raise
     return out if child.returncode == 0 else None
+
+
+def _end_child(child: subprocess.Popen) -> None:
+    """End a git child that is still running and wait a bounded time for it to go.
+
+    The whole group is killed first; a group the system refuses is answered by
+    killing the leader itself, and a leader that still does not go is left, never waited
+    for without a bound."""
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    with contextlib.suppress(OSError):
+        child.kill()
+    child.stdout.close()
+    try:
+        child.wait(timeout=REAP_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def _revision(output: bytes | None) -> str | None:

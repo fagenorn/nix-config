@@ -35,6 +35,7 @@ from agent_tools.delivery.never_rise import (
 
 from .never_rise_world import (
     commit_all, fixture_env, git, mark_base, merge_no_commit, repo, write)
+from .process_liveness import process_alive
 
 TIER = "integration"
 
@@ -735,12 +736,55 @@ class BlobReadBoundTest(unittest.TestCase):
         holder = int(pid_file.read_text())
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            try:
-                os.kill(holder, 0)
-            except ProcessLookupError:
+            if not process_alive(holder):
                 return
             time.sleep(0.05)
         self.fail("the forked pipe holder outlived the timeout")
+
+    def test_a_refused_group_signal_still_ends_the_read_and_the_leader(self):
+        refused = PermissionError(1, "Operation not permitted")
+        with mock.patch.object(never_rise.os, "killpg", side_effect=refused):
+            self.read_with("exec sleep 60", "read_snapshot hung on a refused group signal")
+
+    def test_an_interrupt_while_reading_ends_and_reaps_the_git_child(self):
+        children = self.read_interrupted(KeyboardInterrupt, raises=KeyboardInterrupt)
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].returncode)
+
+    def test_a_read_failure_while_reading_is_unread_and_ends_the_git_child(self):
+        children = self.read_interrupted(OSError("read failed"), raises=None)
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].returncode)
+
+    def read_interrupted(self, error, raises):
+        """Read a one-file snapshot whose `cat-file` child sleeps and whose `communicate` raises
+        `error`; returns the `cat-file` children, expecting `raises` to propagate when not None."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = repo(tmp.name)
+        write(root, "a.py", "one\n")
+        commit_all(root)
+        head = git(root, "rev-parse", "HEAD").strip()
+        children = []
+
+        class Failing(subprocess.Popen):
+            def communicate(self, *args, **kwargs):
+                if "cat-file" not in self.args:
+                    return super().communicate(*args, **kwargs)
+                children.append(self)
+                raise error
+
+        self.addCleanup(lambda: [c.kill() for c in children if c.poll() is None])
+        bin_dir = stub_git(Path(tmp.name), "exec sleep 60")
+        path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        with mock.patch.dict(os.environ, {"PATH": path}), \
+                mock.patch.object(never_rise.subprocess, "Popen", Failing):
+            if raises is None:
+                self.assertIsNone(never_rise.read_snapshot(root, head, timeout=2))
+            else:
+                with self.assertRaises(raises):
+                    never_rise.read_snapshot(root, head, timeout=2)
+        return children
 
     def test_a_pipe_holder_outside_the_process_group_does_not_hold_the_read(self):
         self.read_with(
