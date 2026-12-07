@@ -69,7 +69,8 @@ needs a reading of the process table that a console poll does not take. The rule
   engine reads stopped at `no-record`, need `retry`; an `engine-fault` stop reads as stopped unless a live engine that took
   the lock after it (its `started` later than the stop) walks on.
 
-- P17. The service posts one `sprint.messaged` row with `engine_stop` (`stop_key`) and `stop_message`'s text per stop of a
+- P17. The service posts one `sprint.messaged` row with `engine_stop` (`stop_key`, which a housekeeping event such as a
+  stray sweep's `process_stopped` does not move) and `stop_message`'s text per stop of a
   shown stopped run whose stop waits on someone (need not `nothing`, and not `engine-updated`, which the engine continues
   itself by reload), to its newest open sprint, once the issue is read open or cannot be read.
 
@@ -80,7 +81,7 @@ import json
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import BinaryIO, Callable, Collection, Iterable, Mapping, NamedTuple
+from typing import BinaryIO, Callable, Collection, Iterable, Mapping, NamedTuple, Sequence
 
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import spend as spend_module, sprints
@@ -181,9 +182,15 @@ def stop_awaited(state: RunState) -> bool:
             and state.stop["name"] != procedure_terms.ENGINE_UPDATED)  # type: ignore[index]
 
 
-def stop_key(state: RunState) -> str:
-    """The identity of one stop of a run: the run, the stop's name and the time of the run's last event."""
-    return f"{state.run} {state.stop['name']} {state.last_event}"  # type: ignore[index]
+def stop_key(state: RunState, events: Sequence[Mapping] = ()) -> str:
+    """The identity of one stop of a run: the run, the stop's name and the time of the run's last decisive event.
+
+    `events` are the run's own events. A housekeeping event (`engine_ledger.NOT_DECISIVE`, such as a stray sweep's
+    `process_stopped`) can land on a stopped run and leaves its stop in place, so it does not move the key.
+    """
+    last = engine_ledger.last_decisive(events)
+    at = last["at"] if last is not None else state.last_event
+    return f"{state.run} {state.stop['name']} {at}"  # type: ignore[index]
 
 
 def stop_message(state: RunState) -> str:

@@ -10637,7 +10637,7 @@ class ConsoleService(ActionPermit):
             if not named:
                 continue
             sprint = max(named, key=lambda s: s.stated_seq)
-            key = engine_runs.stop_key(state)
+            key = engine_runs.stop_key(state, self._engine_roots.get(state.run, ()))
             if (sprint.sprint_id, key) in queued or any(m.engine_stop == key for m in sprint.messages):
                 continue
             queued.add((sprint.sprint_id, key))

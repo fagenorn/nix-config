@@ -156,6 +156,22 @@ class StopMessageServiceTest(unittest.TestCase):
         first, second = self.posted()
         self.assertNotEqual(first["engine_stop"], second["engine_stop"])
 
+    def test_a_housekeeping_event_appended_to_a_stopped_run_does_not_post_its_stop_again(self):
+        for fixture in ("stopped.jsonl", "faulted.jsonl", "crashed.jsonl"):
+            with self.subTest(fixture):
+                svc = self.serve(States({41: False}))
+                run_dir = make_run(self.runs, RUN_ID, fixture, project="owner/p00", holder=None)
+                record(run_dir, tracker="github:owner/p00")
+                self.poll(svc)
+                self.assertEqual(len(self.posted()), 1)
+                jobs = len(self.queued.jobs)
+                with (run_dir / "events.jsonl").open("ab") as ledger:
+                    ledger.write(line(at="2026-11-21T16:02:00Z", event="process_stopped", step="claim", visit=1,
+                                      cause="stray", ended=[4242]))
+                self.poll(svc)
+                self.assertEqual(len(self.posted()), 1)
+                self.assertEqual(len(self.queued.jobs), jobs)
+
     def test_a_restarted_console_posts_no_second_message_for_a_stop_it_already_posted(self):
         svc = self.serve(States({41: False}))
         stopped_run(self.runs, RUN_ID, project="owner/p00")
