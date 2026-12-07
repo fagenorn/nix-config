@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import issue_setup, stacked_branch
+from agent_tools.delivery import engine_ledger, issue_setup, stacked_branch
 from tests.guard_policy_world import REAL_GIT, GuardPolicyWorld
 from tests.outline_runs import RunTree
 
@@ -87,6 +87,23 @@ class SyncWorld:
         self.git("branch", "issue-41-the-blocker", self.base)
         stacked_branch.write(run, stacked_branch.Stack(41, "41-20261127T120000Z-0001", "issue-41-the-blocker", self.base))
         return f"host-a/{run.name}"
+
+    def delivery(self, *reads: tuple[str, str]) -> str:
+        """The holder of a run whose `main-merge` child ran `merge-of` (reading HEAD at the given sha) and then `held`
+        (answering the given verdict) once per `(sha, held verdict)` of `reads`, in order, as the engine records them."""
+        if not hasattr(self, "_deliveries"):  # one tree, so a second call names another run
+            self._deliveries = RunTree(self.case, Path(self.world.home) / ".agents" / "state" / "engine" / "runs")
+        runs = self._deliveries
+        steps = [{"id": "start", "kind": "command"}]
+        root = runs.run("default", steps, issue=ISSUE, inputs={})
+        child = runs.run("main-merge", steps, issue=ISSUE, inputs={})
+        runs.call(root, "main-merge", 1, child, 0, 1)
+        for visit, (sha, held) in enumerate(reads, start=1):
+            runs.result(child, "merge-of", visit, {"verdict": "review", "head": sha})
+            for step, outcome in (("merge-of", "review"), ("held", held)):
+                engine_ledger.append_event(child, {"event": "outcome_graded", "at": "2026-11-27T12:00:00Z", "step": step,
+                                                   "visit": visit, "outcome": outcome})
+        return f"host-a/{root.name}"
 
     def run(self, argv: list[str]) -> tuple[int, dict]:
         """`issue-setup <argv>`, run in this process: (exit status, the document it printed)."""

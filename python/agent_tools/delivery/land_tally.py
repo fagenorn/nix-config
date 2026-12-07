@@ -64,6 +64,10 @@ Rules, each with the program line it ports:
   the review passed) or a `ci-review` that passed (a check fix the review passed). A fix no review passed is no such
   `expect`'s predecessor. `landing prepare --holder` answers `synced` for a clean worktree on that head when
   `unreviewed(holder)` is false; the gate's required checks on that head are its verification. None when there is none.
+- `passed_merge_heads(holder)` (issue 2368): the heads at which a `main-merge` run settled its merges of the integration
+  branch, newest first, each the `head` of the latest `merge-of` result graded before a `held` that answered `kept` or a
+  `merge-of` that answered `clean`; a refused review (`held` answering `one-sided`) records none. `issue-setup
+  main-conflict` starts the merges under review after the newest such head that HEAD holds.
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
   that has one, which is what a re-entered look reads of the earlier ones (`LOOK_READS`, `OPENED`).
 - `review_fallback(holder)`: the `fallback` member of the newest `INDEPENDENT_STEPS` result across the delivery's
@@ -96,6 +100,8 @@ EXPECT = "expect"
 # passed (or no commit of its own is on): `synced_head` takes that `expect`'s head.
 SYNCED_BY = frozenset({(MERGE_OF, "clean"), ("merge-review", "pass"), ("merge-rereview", "pass"),
                        ("ci-review", "pass")})
+MAIN_MERGE = "main-merge"  # issue 2368: the child run that resolves a conflict with main and reviews the merge
+MERGE_PASSED = frozenset({("held", "kept"), (MERGE_OF, "clean")})  # the graded steps after which a main merge is settled
 RERUN_FROM = "ci-fixed"
 UNRELATED = "unrelated"
 CI_RERUN = "ci-rerun"
@@ -427,6 +433,31 @@ def synced_head(holder: str, root: Path | None = None) -> str | None:
                 if isinstance(head, str) and head:
                     return head
     return None
+
+
+def passed_merge_heads(holder: str, root: Path | None = None) -> list[str]:
+    """The heads a main-merge review settled, newest first: for each `MERGE_PASSED` graded visit of a `MAIN_MERGE` run of
+    the delivery (a `held` answered `kept`, a `merge-of` answered `clean`), the `head` of the latest `merge-of` result
+    graded before it in that run, the head every merge of the integration branch in it had been judged at. A run with
+    none, and a holder with no run, give []."""
+    heads: list[str] = []
+    try:
+        runs = delivery_runs(holder, root)
+    except TallyError as error:
+        if error.code == "no_run":
+            return []
+        raise
+    for run in runs:
+        if _procedure(run) != MAIN_MERGE:
+            continue
+        read = ""
+        for step, visit, outcome in _graded(run):
+            if step == MERGE_OF:
+                head = stored(run, step, visit).get("head")
+                read = head if isinstance(head, str) else ""
+            if (step, outcome) in MERGE_PASSED and read:
+                heads.append(read)
+    return heads[::-1]
 
 
 def _is_count(value: object) -> bool:

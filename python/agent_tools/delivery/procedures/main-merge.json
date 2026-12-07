@@ -11,7 +11,7 @@
   "steps": [
     {"id": "preflight", "stage": "verifying", "kind": "command", "command": "issue-setup", "subcommand": "preflight", "holds": "live", "in": ["run.repo_root", "run.issue"],
      "on": {"clear": "prepare", "closed": "setup", "parked": "setup", "duplicate": "setup", "open-pr": "setup", "error": "setup", "refused": "setup"}},
-    {"id": "prepare", "stage": "verifying", "kind": "command", "command": "issue-setup", "subcommand": "main-conflict", "holds": "run", "in": ["preflight.worktree_path", "preflight.branch"],
+    {"id": "prepare", "stage": "verifying", "kind": "command", "command": "issue-setup", "subcommand": "main-conflict", "holds": "run", "in": ["preflight.worktree_path", "preflight.branch", "run.holder"],
      "on": {"conflict": "resolve", "clean": "done", "resolved": "merge-of", "current": "merge-of", "error": "out-of-date", "refused": "out-of-date"}},
     {"id": "resolve", "stage": "verifying", "kind": "agent", "role": "implementer", "prompt": "prove-resolve.md", "reply": "restack-resolve.reply.json", "outcome_from": "status", "worktree": {"path": "preflight.worktree_path", "branch": "preflight.branch"}, "holds": "run", "mutates": true, "max_visits": 1,
      "in": ["run.issue", "run.repo", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "prepare.files", "prepare.tip", "prepare.intent"],

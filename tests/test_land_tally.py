@@ -137,6 +137,21 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
 
         self.assertIsNone(land_tally.review_fallback("host-a/" + root.name))
 
+    def test_the_passed_merge_heads_are_the_heads_a_main_merge_review_settled_newest_first(self):
+        root = self.run_of("deliver")
+        first, second = self.run_of("main-merge", parent=root), self.run_of("main-merge", parent=root)
+        self.call(root, first, 1)
+        self.call(root, second, 2)
+        self.visit(first, "merge-of", 1, "review", {"verdict": "review", "head": "a" * 40})
+        self.visit(first, "held", 1, "one-sided", {"verdict": "one-sided"})  # a refused review settles nothing
+        self.visit(first, "merge-of", 2, "review", {"verdict": "review", "head": "b" * 40})
+        self.visit(first, "held", 2, "kept", {"verdict": "kept"})
+        self.visit(second, "merge-of", 1, "clean", {"verdict": "clean", "head": "c" * 40})  # nothing to review: settled
+        holder = "host-a/" + root.name
+
+        self.assertEqual(land_tally.passed_merge_heads(holder), ["c" * 40, "b" * 40])
+        self.assertEqual(land_tally.passed_merge_heads("host-a/no-such-run"), [])
+
     def test_looked_is_whether_the_delivery_has_a_look_run(self):
         root, _, _, _, _ = self.delivery()
         self.assertIs(land_tally.looked("host-a/" + root.name), False)

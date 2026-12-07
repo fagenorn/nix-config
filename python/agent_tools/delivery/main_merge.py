@@ -19,9 +19,10 @@ holding the record separator bytes (0x1e, 0x1f) is read whole.
 stage 3 (`theirs`), None where a side has none: the conflict's own stages, so a file one side renamed is compared by what each
 side held before the merge.
 
-`held_resolution(path, head, tip)` is the first parent of `head`'s latest first-parent merge when that merge took part of `tip`
-and settled a conflict (a fresh merge of its parents conflicts or has another tree), else None: a resolution no review may
-be skipped for (issue 2368).
+`held_resolution(path, head, tip, passed)` is the first parent of the oldest first-parent merge of `head` that took part of
+`tip` and settled a conflict (a fresh merge of its parents conflicts or has another tree), among the merges after the newest
+head of `passed` that `head` holds (else after the merge base of `head` and `tip`), else None: a resolution no review may
+be skipped for, however many merges lie on top of it (issue 2368).
 
 `one_sided(path, merge_commit)` is `(file, side)` for each file the merge of `merge_commit`'s parents, or of any later
 first-parent merge on `HEAD` (a merge made on top of a resolution the review must read too), conflicts in
@@ -33,6 +34,7 @@ that restores the other side's change makes the file kept."""
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 from agent_tools.delivery import fail_proof as proof
@@ -112,22 +114,40 @@ def intent(path: Path, base: str, tip: str, files: list[str]) -> list[dict]:
     return [{"file": name, "pulls": pulls[name]} for name in files]
 
 
-def held_resolution(path: Path, head: str, tip: str) -> str | None:
-    """The first parent of `head`'s latest first-parent merge when that merge took part of `tip` (its second parent is in
-    `tip`) and is not a plain merge (a fresh merge of its parents conflicts, or has another tree than the commit), else
-    None. Such a merge settled a conflict by hand, so its resolution is the one a review must read, whatever has moved on
-    main since; the first parent is the commit `landing merge-of --since` reads that merge from."""
-    merge = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--max-count=1", head).stdout.strip()
-    if not merge:
-        return None
-    if _git(path, "merge-base", "--is-ancestor", f"{merge}^2", tip, check=False).returncode != 0:
-        return None
+def _under_review(path: Path, head: str, tip: str, passed: Sequence[str]) -> list[str]:
+    """The first-parent merges of `head`, oldest first, that took part of `tip` (the second parent is in `tip`), after the
+    newest of `passed` that `head` holds, else after the merge base of `head` and `tip`: the merges no review has passed."""
+    base = next((sha for sha in passed
+                 if _git(path, "merge-base", "--is-ancestor", sha, head, check=False).returncode == 0), "")
+    if not base:
+        base = _git(path, "merge-base", head, tip, check=False).stdout.strip()
+    span = f"{base}..{head}" if base else head
+    merges = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--reverse", span).stdout.split()
+    return [merge for merge in merges
+            if _git(path, "merge-base", "--is-ancestor", f"{merge}^2", tip, check=False).returncode == 0]
+
+
+def _plain(path: Path, merge: str) -> bool:
+    """Whether a fresh merge of `merge`'s parents has `merge`'s tree: no conflict was settled by hand."""
     done = _git(path, "merge-tree", "--write-tree", f"{merge}^1", f"{merge}^2", check=False)
     if done.returncode not in (0, 1):
         raise MergeError(f"git merge-tree: {done.stderr.strip() or done.returncode}")
     tree = _git(path, "rev-parse", f"{merge}^{{tree}}").stdout.strip()
-    plain = done.returncode == 0 and done.stdout.split("\n")[0].strip() == tree
-    return None if plain else _git(path, "rev-parse", f"{merge}^1").stdout.strip()
+    return done.returncode == 0 and done.stdout.split("\n")[0].strip() == tree
+
+
+def held_resolution(path: Path, head: str, tip: str, passed: Sequence[str] = ()) -> str | None:
+    """The first parent of the oldest merge of `tip`'s history into `head` that is not a plain merge (a fresh merge of its
+    parents conflicts, or has another tree than the commit) among the merges no review has passed, else None. Such a merge
+    settled a conflict by hand, so its resolution is one a review must read, whatever has moved on main since, and so is
+    every merge made after it, whatever its shape: the first parent is the commit `landing merge-of --since` reads the
+    merges from. A review has passed the merges up to the newest of `passed` (heads, newest first, as the run records them
+    in `land_tally.passed_merge_heads`) that `head` holds; with none that `head` holds, every merge after the merge base
+    of `head` and `tip` is under review."""
+    for merge in _under_review(path, head, tip, passed):
+        if not _plain(path, merge):
+            return _git(path, "rev-parse", f"{merge}^1").stdout.strip()
+    return None
 
 
 def _blob(path: Path, revision: str, name: str) -> str | None:

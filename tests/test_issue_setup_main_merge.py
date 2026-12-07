@@ -148,6 +148,49 @@ class MainMergeTest(unittest.TestCase):
         self.assertEqual(answer["since"], w.git("rev-parse", f"{merge}^1"))  # the review reads the held merge too
         self.assertEqual(answer["head"], before)
 
+    def two_merges(self) -> tuple[str, str]:
+        """A held one-sided merge M1, then main conflicts again and the builder's M2 settles that conflict on top of it."""
+        w = self.w
+        self.conflicting()
+        first = self.resolve_with("ours")
+        w.advance_main("shared.txt", "a\nB2\n")
+        self.merge_into_worktree()
+        (w.worktree / "shared.txt").write_text("A\nB2\n", encoding="utf-8")
+        w.worktree_git("add", "shared.txt")
+        w.worktree_git("commit", "--no-edit")
+        return first, w.head()
+
+    def test_main_conflict_reads_every_merge_of_the_integration_branch_since_the_last_pass_not_only_the_latest(self):
+        for step, move, verdict in (("main moved cleanly", ("other.txt", "x\n"), "resolved"),
+                                    ("main moved with a conflict", ("shared.txt", "a\nB3\n"), "conflict"),
+                                    ("main did not move", None, "current")):
+            with self.subTest(step):
+                self.w = w = SyncWorld(self)
+                first, second = self.two_merges()
+                before = w.head()
+                self.assertEqual(w.git("rev-parse", f"{second}^1"), first)  # M2 sits on the held M1
+                if move:
+                    w.advance_main(*move)
+                code, answer = self.conflict()
+                self.assertEqual((code, answer["verdict"]), (0, verdict), answer)
+                self.assertEqual(answer["since"], w.git("rev-parse", f"{first}^1"))  # from before M1, not from M2's parent
+                self.assertEqual(answer["head"], before)
+
+    def test_main_conflict_starts_after_the_head_a_passed_review_recorded_and_ignores_one_that_did_not_pass(self):
+        w = self.w
+        first, second = self.two_merges()
+        w.advance_main("other.txt", "x\n")
+        before_first = w.git("rev-parse", f"{first}^1")
+        for reads, verdict, since, why in (
+                ([(second, "kept")], "clean", second, "the review passed everything in HEAD"),
+                ([(first, "kept")], "resolved", first, "the review passed M1 only, so M2 is still under review"),
+                ([(second, "one-sided")], "resolved", before_first, "a refused review passed nothing"),
+                ([("f" * 40, "kept")], "resolved", before_first, "a pass at a head the branch does not hold"),
+                ([(first, "kept"), (second, "one-sided")], "resolved", first, "the latest pass counts, not the latest read")):
+            with self.subTest(why):
+                code, answer = self.conflict("--holder", w.delivery(*reads))
+                self.assertEqual((code, answer["verdict"], answer["since"]), (0, verdict, since), answer)
+
     def test_main_conflict_reads_a_conflict_with_no_held_resolution_from_head(self):
         w = self.w
         self.conflicting()

@@ -74,13 +74,15 @@ tree as they were, and is `conflict` (issue 2368), with `behind`, the unmerged `
 (`finding` the gap, `restates` the reason); a merge in progress is left untouched and an ignored local file at a path main
 adds is never overwritten; each is `behind`, with `files` `[]` and the same one `named` entry.
 
-`main-conflict --worktree-path <p> --branch <b> [--tip <t>]` (issue 2368) reads, without changing the worktree, the index, HEAD or
+`main-conflict --worktree-path <p> --branch <b> [--tip <t>] [--holder <h>]` (issue 2368) reads, without changing the worktree, the index, HEAD or
 any branch, what merging the integration branch into the branch would conflict in (`main_merge.conflicted`). A worktree not on
 `<b>` is `error`, before any fetch. Without `--tip` the integration branch is fetched by the explicit refspec and `<t>` is
 `origin/<integration>`; with `--tip` that commit is read and nothing is fetched. Every non-error answer carries
-`worktree_path`, `branch`, `integration_branch`, `head`, `since` (`head`, but for `resolved`, and for a `conflict` while HEAD holds a resolved
-merge no review has passed, the first parent of that merge: the commit `landing merge-of` reads merges from, so the review
-covers the held resolution and the builder's merge on top of it), `tip`, `files`, `intent`, `named` and `detail`: `current` (the tip is
+`worktree_path`, `branch`, `integration_branch`, `head`, `since` (`head`, but for `resolved`, and for a `current` or `conflict` while HEAD holds a resolved
+merge of the integration branch no review has passed, the first parent of the oldest such merge: the commit `landing merge-of`
+reads merges from, so the review covers every held resolution and every merge on top of them. A review has passed the merges up
+to the newest head the run `--holder <h>` names records (`land_tally.passed_merge_heads`: a `main-merge` child that ended `done`)
+that HEAD holds; with none, every merge after the merge base of HEAD and the tip is under review), `tip`, `files`, `intent`, `named` and `detail`: `current` (the tip is
 already in HEAD; `files` is `[]`), `clean` (no conflict; `files` is `[]`), `resolved` (no conflict, but HEAD's latest first-parent
 merge took part of the tip and settled a conflict, `main_merge.holds_resolution`: a resolution to be reviewed before the
 branch goes on; `files` is `[]`) or `conflict` (`files` the conflicted paths,
@@ -278,7 +280,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (engine_graders, engine_ledger, holding, issue_branch,issue_reads, lane_rule, look_marker, main_merge, outline_lanes,
+from agent_tools.delivery import (engine_graders, engine_ledger, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, main_merge, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -579,10 +581,14 @@ def _main_conflict(args: argparse.Namespace) -> dict:
     head = _git(args.worktree_path, "rev-parse", "HEAD").stdout.strip()
     out = {"worktree_path": args.worktree_path, "branch": args.branch, "integration_branch": integration, "head": head,
            "since": head, "tip": tip, "files": [], "intent": [], "named": []}
+    try:  # the heads the run's reviews settled: every merge after the newest one HEAD holds is under review
+        passed = land_tally.passed_merge_heads(args.holder) if args.holder else []
+    except land_tally.TallyError as error:
+        raise Failure(error.code, error.detail) from None
+    held = _main_merge(main_merge.held_resolution, path, head, tip, passed)  # a resolved merge no review has passed
     if _git(args.worktree_path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
-        return {**out, "verdict": "current", "detail": f"HEAD holds {tip[:12]}"}
+        return {**out, "verdict": "current", "since": held or head, "detail": f"HEAD holds {tip[:12]}"}
     files = _main_merge(main_merge.conflicted, path, head, tip)
-    held = _main_merge(main_merge.held_resolution, path, head, tip)  # a resolved merge no review has passed may be in HEAD
     if not files:
         since = held
         if since:
@@ -1587,6 +1593,7 @@ def build_parser() -> argparse.ArgumentParser:
     for option in ("--worktree-path", "--branch"):
         sub.add_argument(option, required=True)
     sub.add_argument("--tip", default="")
+    sub.add_argument("--holder", default="")
     sub = commands.add_parser("merge-sides")
     for option in ("--worktree-path", "--integration-branch", "--merge-commit"):
         sub.add_argument(option, required=True)
