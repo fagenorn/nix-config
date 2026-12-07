@@ -25,7 +25,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_markers, land_lock_adapter
-from agent_tools.delivery import engine_commands, issue_branch, landing
+from agent_tools.delivery import engine_commands, issue_branch, land_tally, landing
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api, siblings
 from agent_tools.verification import verified_tree
@@ -1110,6 +1110,7 @@ class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", head), answer)
         self.assertIn(head, answer["detail"])
         self.assertEqual(answer["head"], head)
+        self.assertEqual(answer["named"], land_tally.refusal_named(head))
 
         # a refused merge the head does not hold: a commit of the head's tree that no ref reaches
         other = land.world.git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
@@ -1123,6 +1124,65 @@ class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.visit(attempt, "merge-rereview", 1, "pass", {"verdict": "pass", "findings": []})
         code, answer = prepare(holder)
         self.assertEqual((code, answer["verdict"]), (0, "ready"), answer)
+
+    def refuse(self, attempt: Path, merge: str, visit: int = 1) -> None:
+        findings = {"verdict": "findings", "findings": [
+            {"severity": "important", "file": "a.py:1", "failing_input": "x", "finding": "drops a side"}]}
+        self.visit(attempt, "merge-of", visit, "review", {"verdict": "review", "merge_commit": merge, "head": merge})
+        self.visit(attempt, "merge-review", visit, "findings", findings)
+
+    def test_head_answers_unreviewed_with_the_sha_it_hands_on_while_that_head_holds_a_refused_merge(self):
+        land, worktree = self.shared, self.shared_worktree
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        holder, attempt = self.holder()
+        self.refuse(attempt, head)
+        args = ("head", "--worktree-path", str(worktree))
+
+        code, answer = land.call(*args, "--holder", holder)
+
+        self.assertEqual((code, answer), (0, {"verdict": "unreviewed", "head": head, "merge_commit": head,
+                                              "named": land_tally.refusal_named(head)}))
+        self.assertEqual(land.call(*args), (0, {"verdict": "clean", "head": head}))  # no holder, no gate
+        self.visit(attempt, "merge-rereview", 1, "pass", {"verdict": "pass", "findings": []})
+        self.assertEqual(land.call(*args, "--holder", holder), (0, {"verdict": "clean", "head": head}))
+
+    def test_a_later_refusal_never_hides_an_earlier_one_in_head(self):
+        land, worktree = self.shared, self.shared_worktree
+        first = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        other = land.world.git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "commit-tree", "HEAD^{tree}", "-m", "elsewhere").strip()
+        holder, attempt = self.holder()
+        self.refuse(attempt, first)
+        self.refuse(attempt, other, visit=2)  # the replacement merge's refusal overwrote the first in a single-slot read
+
+        code, answer = land.call("head", "--worktree-path", str(worktree), "--holder", holder)
+
+        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", first), answer)
+
+    def test_a_refused_merge_missing_from_the_repository_is_held_by_nothing(self):
+        land, worktree = self.shared, self.shared_worktree
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        holder, attempt = self.holder()
+        self.refuse(attempt, "1" * 40)  # a merge git pruned: no such object
+
+        code, answer = land.call("head", "--worktree-path", str(worktree), "--holder", holder)
+
+        self.assertEqual((code, answer), (0, {"verdict": "clean", "head": head}))
+
+    def test_release_at_sync_review_names_the_refused_merge_the_head_holds(self):
+        land, worktree = self.shared, self.shared_worktree
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        holder, attempt = self.holder()
+        self.refuse(attempt, head)
+        args = ("release", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE), "--repo", SLUG,
+                "--holder", holder)
+
+        code, answer = land.call(*args, "--items", json.dumps([{"end": "sync-review"}]))
+
+        self.assertEqual((code, answer), (0, {"verdict": "sync-review", "merge_commit": head,
+                                              "named": land_tally.refusal_named(head)}))
+        code, answer = land.call(*args, "--items", json.dumps([{"end": "land"}]))
+        self.assertEqual((code, answer), (0, {"verdict": "land"}))
 
     def test_red_answers_presync_behind_without_the_lock_sync_behind_with_it_and_carries_the_failing_names(self):
         land, worktree = self.shared, self.shared_worktree

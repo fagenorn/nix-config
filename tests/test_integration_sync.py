@@ -127,6 +127,38 @@ class IntegrationSyncTest(unittest.TestCase):
 
         self.assertEqual((code, answer["verdict"]), (0, "merged"), answer)
 
+    def test_a_refused_merge_that_git_pruned_is_held_by_nothing_and_the_sync_goes_on(self):
+        w = self.w
+        merge = w.merged_main()
+        holder = w.refused(merge)
+        w.worktree_git("reset", "--hard", f"{merge}^1")  # the owner's recovery: the branch no longer holds the merge
+        w.worktree_git("reflog", "expire", "--expire=now", "--all")
+        w.worktree_git("gc", "--prune=now", "--quiet")
+        gone = w.worktree_git("rev-parse", "--verify", "--quiet", f"{merge}^{{commit}}", check=False)
+        self.assertEqual(gone.returncode, 1, "the fixture must have pruned the merge")
+        w.advance_main("later.txt", "later")
+
+        code, answer = w.sync(holder)
+
+        self.assertEqual((code, answer["verdict"]), (0, "merged"), answer)
+
+    def test_a_later_refusal_never_hides_an_earlier_one_the_branch_is_restored_to(self):
+        w = self.w
+        first = w.merged_main()
+        holder = w.refused(first)
+        w.worktree_git("reset", "--hard", f"{first}^1")  # off the first merge
+        w.advance_main("other.txt", "other")
+        w.worktree_git("fetch", "origin")
+        w.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
+        second = w.head()
+        w.refused(second, root=w.runs.root / holder.partition("/")[2], visit=2)  # a replacement merge, refused too
+        w.worktree_git("reset", "--hard", first)  # back to the first, whose refusal no pass settled
+
+        code, answer = w.sync(holder)
+
+        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", first), answer)
+        self.assertEqual(w.head(), first)
+
     def test_a_holder_with_no_run_is_an_error_and_nothing_is_fetched(self):
         w = self.w
         w.advance_main("main.txt", "main")

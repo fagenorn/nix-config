@@ -113,6 +113,15 @@ class SyncTest(Replayed):
         self.assertEqual(edges_of(result)[-1], ("prepare", "unreviewed"))
         self.assertNotIn("merge-pr", {step for step, _ in edges_of(result)})
 
+    def test_an_attempt_whose_expect_reads_a_refused_merge_stops_sync_review_before_any_push_or_merge(self):
+        result = self.attempt(("renew", "renewed"), ("prepare", "ready", {**WORKTREE, "head": H1}),
+                              ("settled", "unmerged"),
+                              ("expect", "unreviewed", {"head": H1, "verdict": "unreviewed", "merge_commit": H3}))
+
+        self.assertEqual(result.action, Stop("sync-review", "owner-decision", "renew"))
+        self.assertEqual(edges_of(result)[-1], ("expect", "unreviewed"))
+        self.assertFalse({"push", "merge-pr"} & {step for step, _ in edges_of(result)})
+
     def test_a_third_sync_at_the_lock_stops_sync_contention_with_the_lock_released(self):
         steps = [*published(), *read(), *self.cycle(H1), *self.cycle(H2), lock_held(H2), ("fresh", "forced"),
                  ("sync-unlock", "released")]
@@ -171,7 +180,7 @@ BOUNDS = {
 }
 
 STOP_TARGETS = {
-    "renew": ("claim-lost", "claim"), "prepare": ("land", "sync-review"), "settled": (), "expect": ("land",),
+    "renew": ("claim-lost", "claim"), "prepare": ("land", "sync-review"), "settled": (), "expect": ("land", "sync-review"),
     "pushed": ("head-moved", "land"), "find-pull": ("land",), "opened": ("land",),
     "probe": ("land",), "gate": ("head-moved", "land"),
     "lock": ("land",), "fresh": ("land",), "head": ("head-moved", "land"),
@@ -215,6 +224,11 @@ class ShapeTest(unittest.TestCase):
         for name, on in want.items():
             with self.subTest(name):
                 self.assertEqual(steps_of(name)["prepare"]["on"], on)
+        for name in ("land-attempt", "look"):  # the head merge-pr receives is read by `expect`, which checks it too
+            with self.subTest(name=name, step="expect"):
+                expect = steps_of(name)["expect"]
+                self.assertEqual(expect["on"]["unreviewed"], "sync-review")
+                self.assertEqual(expect["in"], ["prepare.worktree_path", "run.holder"])
 
     def test_checks_read_green_after_the_lock_was_retaken_are_followed_by_main_and_the_lock_again(self):
         steps = steps_of("land-attempt")

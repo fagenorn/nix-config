@@ -26,6 +26,7 @@ ISSUE = 7
 
 class SyncWorld:
     SLUG, BRANCH, ISSUE = SLUG, BRANCH, ISSUE
+    maker: LedgerMaker | None = None
 
     def __init__(self, case: unittest.TestCase) -> None:
         self.case = case
@@ -97,14 +98,17 @@ class SyncWorld:
         self.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
         return self.head()
 
-    def refused(self, merge: str, root: Path | None = None) -> str:
-        """The holder of a delivery (a new `deliver` root, or `root`) whose landing review of `merge` was refused: a
-        `land` run, its `land-attempt` with a `merge-of` that read `merge` for review and a `merge-review` that found."""
-        maker = LedgerMaker()
-        maker.use_home(Path(self.world.home))
+    def refused(self, merge: str, root: Path | None = None, visit: int = 1) -> str:
+        """The holder of a delivery (a new `deliver` root, or `root`, whose `land` call is `visit`) whose landing review of
+        `merge` was refused: a `land` run, its `land-attempt` with a `merge-of` that read `merge` for review and a
+        `merge-review` that found."""
+        if self.maker is None:  # one maker, so a second refusal's run ids never repeat the first's
+            self.maker = LedgerMaker()
+            self.maker.use_home(Path(self.world.home))
+        maker = self.maker
         top = maker.run_of("deliver") if root is None else root
         land = maker.run_of("land", parent=top)
-        maker.call(top, land)
+        maker.call(top, land, visit)
         attempt = maker.run_of("land-attempt", parent=land)
         maker.call(land, attempt)
         maker.visit(attempt, "merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge})

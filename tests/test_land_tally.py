@@ -109,7 +109,7 @@ class StaleTest(unittest.TestCase):
 
 
 class UnpassedMergeTest(LedgerMaker, unittest.TestCase):
-    """`unpassed_merge`: the merge a landing review read and no later review pass settled (issue 2389)."""
+    """`unpassed_merges`: the merges a landing review read and no review pass of their run settled (issue 2389)."""
 
     M1, M2 = "1" * 40, "2" * 40
     FINDINGS = {"verdict": "findings", "findings": [
@@ -138,7 +138,7 @@ class UnpassedMergeTest(LedgerMaker, unittest.TestCase):
         self.read(run, self.M1)
         self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
 
-        self.assertEqual(land_tally.unpassed_merge(holder), self.M1)
+        self.assertEqual(land_tally.unpassed_merges(holder), [self.M1])
 
     def test_a_merge_rereview_pass_after_findings_names_no_merge(self):
         holder, run = self.attempt()
@@ -146,7 +146,7 @@ class UnpassedMergeTest(LedgerMaker, unittest.TestCase):
         self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
         self.visit(run, "merge-rereview", 1, "pass", self.PASS)
 
-        self.assertIsNone(land_tally.unpassed_merge(holder))
+        self.assertEqual(land_tally.unpassed_merges(holder), [])
 
     def test_a_later_look_runs_refused_merge_is_named_after_an_attempts_pass(self):
         holder, run = self.attempt()
@@ -158,14 +158,56 @@ class UnpassedMergeTest(LedgerMaker, unittest.TestCase):
         self.read(look, self.M2)
         self.visit(look, "merge-review", 1, "findings", self.FINDINGS)
 
-        self.assertEqual(land_tally.unpassed_merge(holder), self.M2)
+        self.assertEqual(land_tally.unpassed_merges(holder), [self.M2])
+
+    def test_a_later_refusal_keeps_the_earlier_one_and_a_pass_settles_only_its_own_merge(self):
+        holder, run = self.attempt()
+        self.read(run, self.M1)
+        self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
+        root = Path(self.home / ".agents" / "state" / "engine" / "runs" / holder.partition("/")[2])
+        look = self.run_of("look", parent=root)
+        self.call(root, look, 2)
+        self.read(look, self.M2)
+        self.visit(look, "merge-review", 1, "findings", self.FINDINGS)
+
+        self.assertEqual(land_tally.unpassed_merges(holder), [self.M1, self.M2])
+
+        self.visit(look, "merge-rereview", 1, "pass", self.PASS)
+
+        self.assertEqual(land_tally.unpassed_merges(holder), [self.M1])
+
+    def test_a_held_refusal_is_the_first_unpassed_merge_the_target_holds_and_a_missing_one_is_held_by_nothing(self):
+        holder, run = self.attempt()
+        self.read(run, self.M1)
+        self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
+        root = Path(self.home / ".agents" / "state" / "engine" / "runs" / holder.partition("/")[2])
+        look = self.run_of("look", parent=root)
+        self.call(root, look, 2)
+        self.read(look, self.M2)
+        self.visit(look, "merge-review", 1, "findings", self.FINDINGS)
+
+        def git(held: set[str], missing: set[str], broken: bool = False):
+            def run_git(*args: str) -> tuple[int, str]:
+                if args[0] == "rev-parse":  # `rev-parse --verify --quiet <merge>^{commit}`: 1 when the object is gone
+                    return (1 if args[-1].removesuffix("^{commit}") in missing else 0), ""
+                if broken:
+                    return 128, "fatal: not a git repository"
+                return (0 if args[2] in held else 1), ""  # `merge-base --is-ancestor <merge> <target>`
+            return run_git
+
+        self.assertEqual(land_tally.held_refusal(holder, git({self.M2}, set()), "HEAD"), self.M2)
+        self.assertIsNone(land_tally.held_refusal(holder, git({self.M1, self.M2}, {self.M1, self.M2}), "HEAD"))
+        self.assertEqual(land_tally.held_refusal(holder, git({self.M1, self.M2}, {self.M1}), "HEAD"), self.M2)
+        with self.assertRaises(land_tally.TallyError) as caught:
+            land_tally.held_refusal(holder, git(set(), set(), broken=True), "HEAD")
+        self.assertEqual(caught.exception.code, "git_failed")
 
     def test_a_review_result_without_a_merge_commit_is_unreadable(self):
         holder, run = self.attempt()
         self.visit(run, "merge-of", 1, "review", {"verdict": "review"})
 
         with self.assertRaises(land_tally.TallyError) as caught:
-            land_tally.unpassed_merge(holder)
+            land_tally.unpassed_merges(holder)
         self.assertEqual(caught.exception.code, "ledger_unreadable")
 
     def test_each_route_that_ends_a_refused_review_at_land_keeps_its_merge_named(self):
@@ -181,7 +223,7 @@ class UnpassedMergeTest(LedgerMaker, unittest.TestCase):
                 for step, outcome in steps:
                     self.visit(run, step, 1, outcome, {})
 
-                self.assertEqual(land_tally.unpassed_merge(holder), self.M1)
+                self.assertEqual(land_tally.unpassed_merges(holder), [self.M1])
 
 
 class LedgerTest(LedgerMaker, unittest.TestCase):

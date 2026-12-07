@@ -67,7 +67,7 @@ aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dr
 `integration-sync --holder <h> --issue <n> --branch <b> --worktree-path <p>` is the re-entry sync of a continued verification
 (issue 2301): it takes `origin/<integration>` into the branch when the branch is behind it. It is also the re-entry sync of a refused
 merge review (`sync-review`, `sync-fix`): first, before the stacked read and any fetch, a branch that holds the merge
-`land_tally.unpassed_merge` names is `unreviewed` with `merge_commit` and one `named` entry, merging and fetching nothing
+`land_tally.held_refusal` names is `unreviewed` with `merge_commit` and one `named` entry, merging and fetching nothing
 (issue 2389); a ledger it cannot read, or a holder naming no run, is `error`. A stacked run is `stacked`, with its
 `blocker`, read before any fetch and left to `stack-sync`. A worktree not on `<b>` is `error`, before any fetch. Else the
 integration branch is fetched by an explicit refspec (a failed fetch is `error`, never `current`); HEAD already holding
@@ -484,19 +484,20 @@ def stack_landed(args: argparse.Namespace) -> dict:
 def integration_sync(args: argparse.Namespace) -> dict:
     """Take `origin/<integration>` into the worktree's branch when it is behind (see `integration-sync`)."""
     path = args.worktree_path
+
+    def git(*git_args: str) -> tuple[int, str]:
+        done = _git(path, *git_args, check=False)
+        return done.returncode, done.stderr.strip()
+
     try:
-        merge = land_tally.unpassed_merge(args.holder)
+        merge = land_tally.held_refusal(args.holder, git, f"refs/heads/{args.branch}")
     except land_tally.TallyError as error:
         raise Failure(error.code, error.detail) from None
     if merge is not None:
-        held =_git(path, "merge-base", "--is-ancestor", merge, f"refs/heads/{args.branch}", check=False)
-        if held.returncode == 0:
-            finding = f"the branch holds merge {merge}, which no landing review passed"
-            return {"verdict": "unreviewed", "merge_commit": merge,
-                    "detail": f"{finding}; reset the branch off it or resolve the merge again, then continue",
-                    "named": [{"finding": finding, "restates": "a refused merge review: no head that holds it lands"}]}
-        if held.returncode != 1:
-            raise Failure("git_failed", held.stderr.strip())
+        named = land_tally.refusal_named(merge)
+        return {"verdict": "unreviewed", "merge_commit": merge,
+                "detail": f"{named[0]['finding']}; reset the branch off it or resolve the merge again, then continue",
+                "named": named}
     stack = run_stack(args.holder)
     if stack is not None:
         return {"verdict": "stacked", "blocker": stack.blocker,

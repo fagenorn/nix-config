@@ -256,7 +256,7 @@
       "move-budget": ["again", "spent", "error"],
       "unrelated": ["rerun", "rerun-done", "related", "unread", "rerun-seen", "spent", "error"],
       "sync-fixes": ["fix", "spent", "error"],
-      "head": ["clean", "dirty", "error"],
+      "head": ["clean", "dirty", "unreviewed", "error"],
       "probe": ["clean", "behind", "conflicted", "error"],
       "fresh": ["clean", "disjoint", "behind", "forced", "conflicted", "red", "error"],
       "forced-wait": ["forced", "none", "error"],

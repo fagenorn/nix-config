@@ -64,10 +64,13 @@ Rules, each with the program line it ports:
   the review passed) or a `ci-review` that passed (a check fix the review passed). A fix no review passed is no such
   `expect`'s predecessor. `landing prepare --holder` answers `synced` for a clean worktree on that head when
   `unreviewed(holder)` is false; the gate's required checks on that head are its verification. None when there is none.
-- `unpassed_merge(holder)` (issue 2389): the `merge_commit` of the latest `merge-of` result graded `review`, in `counting`
-  order, that no later `merge-review` or `merge-rereview` pass settled (a refused merge review, or a route that left it
-  at `land`), else None; a `review` result with no merge commit is `ledger_unreadable`. `issue-setup integration-sync` and
-  `landing prepare` refuse a head that holds it.
+- `unpassed_merges(holder)` (issue 2389): the `merge_commit` of every `merge-of` result graded `review`, in `counting`
+  order, that no `merge-review` or `merge-rereview` pass settled (a refused merge review, or a route that left it at
+  `land`); a pass settles only the merge its own run's latest `merge-of` review read, so a later refusal never hides an
+  earlier one. A `review` result with no merge commit is `ledger_unreadable`. `held_refusal(holder, git, target)` is the
+  first of them that `target` holds (`git` runs one git command and answers its exit status and text): a merge missing from
+  the object store is held by nothing, and any exit other than 0 or 1 of the ancestry check is `git_failed`.
+  `issue-setup integration-sync`, `landing prepare` and `landing head` refuse a head that holds one.
 - `answer_read(holder)`: whether the owner answer standing on the delivery's root run was read by a step (true when
   none stands), as `engine_rounds.unread_standing` reads it.
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
@@ -508,20 +511,46 @@ def synced_head(holder: str, root: Path | None = None) -> str | None:
     return None
 
 
-def unpassed_merge(holder: str, root: Path | None = None) -> str | None:
-    """The `merge_commit` of the latest `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass
-    followed, across the delivery's counting runs in order; None when there is none (see the module docstring)."""
-    pending = None
+def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:
+    """The `merge_commit` of each `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass of its
+    run followed, across the delivery's counting runs in order; empty when there is none (see the module docstring)."""
+    pending: list[str] = []
     for run in counting(holder, root):
+        read = None  # the merge this run's latest `merge-of` review read: the one a pass of its run settles
         for step, visit, outcome in _graded(run):
             if (step, outcome) == (MERGE_OF, "review"):
-                merge = stored(run, step, visit).get("merge_commit")
-                if not isinstance(merge, str) or not merge:
+                read = stored(run, step, visit).get("merge_commit")
+                if not isinstance(read, str) or not read:
                     raise TallyError("ledger_unreadable", f"the {MERGE_OF} result {visit} of {run.name} names no merge commit")
-                pending = merge
-            elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass")):
-                pending = None
+                if read not in pending:
+                    pending.append(read)
+            elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass")) and read in pending:
+                pending.remove(read)
     return pending
+
+
+def held_refusal(holder: str, git: Callable[..., tuple[int, str]], target: str, root: Path | None = None) -> str | None:
+    """The first of `unpassed_merges(holder)` that `target` holds, else None. `git(*args)` runs one git command in the
+    worktree and answers its (exit status, text); a merge no longer in the object store (a reset-off merge git pruned)
+    cannot be an ancestor of `target`, so it is held by nothing."""
+    for merge in unpassed_merges(holder, root):
+        status, _ = git("rev-parse", "--verify", "--quiet", f"{merge}^{{commit}}")
+        if status == 1:
+            continue
+        if status != 0:
+            raise TallyError("git_failed", f"git rev-parse could not read {merge}")
+        status, text = git("merge-base", "--is-ancestor", merge, target)
+        if status == 0:
+            return merge
+        if status != 1:
+            raise TallyError("git_failed", text)
+    return None
+
+
+def refusal_named(merge: str) -> list[dict]:
+    """The `named` entry of a stop that refuses a head holding `merge` (see `held_refusal`)."""
+    return [{"finding": f"the branch holds merge {merge}, which no landing review passed",
+             "restates": "a refused merge review: no head that holds it lands"}]
 
 
 def _is_count(value: object) -> bool:

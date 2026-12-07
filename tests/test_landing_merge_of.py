@@ -60,25 +60,60 @@ class MergeOfTest(SharedLandingWorld, unittest.TestCase):
         commit_text(land, worktree, "fixture/farewell.py", resolution)
         return since, self.head(land, worktree)
 
-    def test_the_landing_review_prompts_show_a_file_the_resolution_took_whole_from_the_branch(self):
+    def review_prompts(self, worktree: Path, answer: dict) -> dict[str, str]:
+        """The prompt each step the shipped `merge-of` `review` edge leads through renders for `answer`: `merge-review`,
+        then the fix and the re-review its findings lead to, each with the inputs its own `in` list names."""
+        document = json.loads((PROCEDURES / "land-attempt.json").read_text("utf-8"))
+        steps = {step["id"]: step for step in document["steps"]}
+        self.assertEqual(steps["merge-of"]["on"]["review"], "merge-review")
+        self.assertEqual(steps["merge-review"]["on"]["findings"], "merge-fixes")
+        self.assertEqual(steps["merge-fixes"]["on"]["fix"], "merge-fix")
+        known = {"prepare.worktree_path": str(worktree), "prepare.integration_branch": "main",
+                 "merge-of.merge_commit": answer["merge_commit"], "merge-of.head": answer["head"],
+                 "merge-review.findings": "[]", "merge-fix.start_head": answer["head"],
+                 "merge-fix.commit": answer["head"], "merge-fix.notes": "n", "merge-fix.declines": "[]"}
+        return {step: engine_session.render_prompt((PROCEDURES / steps[step]["prompt"]).read_text("utf-8"),
+                                                   [(name, known[name]) for name in steps[step]["in"]])
+                for step in ("merge-review", "merge-fix", "merge-rereview")}
+
+    def test_a_resolution_that_took_a_file_whole_from_the_branch_is_reviewed_by_prompts_that_show_the_dropped_hunk(self):
         land, worktree = self.shared, self.shared_worktree
-        _, merge = self.conflicted_merge(land, worktree, "one\n")  # the branch's file kept whole, main's change dropped
+        since, merge = self.conflicted_merge(land, worktree, "one\n")  # the branch's file kept whole, main's change dropped
+        answer = self.shipped(land, worktree, since)
+        self.assertEqual(answer, (0, {"verdict": "review", "merge_commit": merge, "head": merge}))  # never graded clean
         self.assertNotIn("diff --cc", land.world.git(worktree, "show", "--cc", merge))  # the old form hides the file
         rule = ("A change of either side that the merge drops is a finding: a branch hunk that the first diff reverts, "
                 "or an origin/main hunk that the second diff reverts.")
-        values = [("prepare.worktree_path", str(worktree)), ("prepare.integration_branch", "main"),
-                  ("merge-of.merge_commit", merge), ("merge-of.head", merge), ("merge-review.findings", "[]"),
-                  ("merge-fix.start_head", merge), ("merge-fix.commit", merge), ("merge-fix.notes", "n"),
-                  ("merge-fix.declines", "[]")]
-        for name in ("land-sync-review", "land-sync-rereview", "land-sync-fix"):
-            with self.subTest(name=name):
-                text = engine_session.render_prompt((PROCEDURES / f"{name}.md").read_text("utf-8"), values)
+        for step, text in self.review_prompts(worktree, answer[1]).items():
+            with self.subTest(step=step):
                 self.assertIn(f"git -C <worktree> diff {merge}^1 {merge}", text)
                 self.assertIn(f"git -C <worktree> diff {merge}^2 {merge}", text)
                 self.assertNotIn("show --cc", text)
-                if name == "land-sync-review":
+                if step == "merge-review":
                     self.assertIn(rule, text)
         self.assertIn("-two", land.world.git(worktree, "diff", f"{merge}^2", merge).splitlines())
+
+    def test_the_review_prompts_send_the_reviewer_to_a_later_merge_that_dropped_a_hunk_the_first_merge_never_touched(self):
+        land, worktree = self.shared, self.shared_worktree
+        commit_text(land, worktree, "mine.txt", "mine\n")
+        since = self.head(land, worktree)
+        publish(land, "theirs.txt", "theirs\n")
+        land.world.git(worktree, "fetch", "--quiet", "origin")
+        land.world.git(worktree, "merge", "--quiet", "--no-edit", "origin/main")  # M1: a clean merge of main
+        first = self.head(land, worktree)
+        _, second = self.conflicted_merge(land, worktree, "one\n")  # M2: main moved again; the branch's file kept whole
+        status, answer = self.shipped(land, worktree, since)
+        self.assertEqual((status, answer), (0, {"verdict": "review", "merge_commit": first, "head": second}))
+
+        listing = f"git -C <worktree> rev-list --first-parent --merges {first}..{second}"
+        for step, text in self.review_prompts(worktree, answer).items():
+            with self.subTest(step=step):
+                self.assertIn(listing, text)
+        self.assertEqual(land.world.git(worktree, "rev-list", "--first-parent", "--merges", f"{first}..{second}").split(),
+                         [second])
+        for parent in ("^1", "^2"):  # M1's own diffs never show the file M2 resolved; only M2's second-parent diff drops main's hunk
+            self.assertNotIn("fixture/farewell.py", land.world.git(worktree, "diff", f"{first}{parent}", first))
+        self.assertIn("-two", land.world.git(worktree, "diff", f"{second}^2", second).splitlines())
 
     def test_a_clean_merge_of_main_at_head_answers_clean(self):
         land = self.shared
