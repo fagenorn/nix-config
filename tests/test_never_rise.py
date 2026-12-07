@@ -15,10 +15,12 @@ this enforcer. `RecordHistoryTest` judges the record enforcers of
 
 import contextlib
 import gzip
+import io
 import os
 import random
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -711,6 +713,114 @@ class SnapshotFilesTest(unittest.TestCase):
             self.assertEqual([path for path in opened if str(inside) in path], [])
             self.assertEqual(list(inside.iterdir()), [])
 
+    def test_a_differently_spelled_name_of_the_repository_is_still_inside_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, snap, inside, opened, watch = self.inside_watch(tmp)
+            top = root.resolve()
+            real_resolve = Path.resolve
+
+            def respelled(path, *args, **kwargs):
+                resolved = real_resolve(path, *args, **kwargs)
+                if resolved == top:
+                    return Path(top.parent, top.name.swapcase() + "-alias")
+                return resolved
+
+            names = {name: str(inside) for name in ("TMPDIR", "TEMP", "TMP")}
+            with mock.patch.object(never_rise.tempfile, "tempdir", None), \
+                    mock.patch.dict(os.environ, names), \
+                    mock.patch.object(never_rise, "TEMPORARY_DIRECTORIES", ()), \
+                    mock.patch.object(Path, "resolve", respelled), \
+                    mock.patch.object(os, "open", watch):
+                with self.assertRaises(never_rise.HistoryUnavailable):
+                    never_rise.read_files(snap, ["a.py"])
+            self.assertEqual([path for path in opened if str(inside) in path], [])
+            self.assertEqual(list(inside.iterdir()), [])
+
+    def test_a_temporary_directory_given_as_bytes_is_used(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "a.py", "one\n")
+            commit_all(root)
+            snap = committed_snapshot(root)
+            outside = Path(tmp) / "outside"
+            outside.mkdir()
+            with mock.patch.object(never_rise.tempfile, "tempdir", os.fsencode(outside)):
+                contents = never_rise.read_files(snap, ["a.py"])
+            self.assertEqual(contents, {"a.py": b"one\n"})
+
+    def test_an_object_id_file_that_fails_when_flushed_and_closed_is_an_unread_read(self):
+        class FailingRaw(io.RawIOBase):
+            def readable(self):
+                return True
+
+            def writable(self):
+                return True
+
+            def seekable(self):
+                return True
+
+            def seek(self, offset, whence=0):
+                return 0
+
+            def tell(self):
+                return 0
+
+            def write(self, data):
+                raise OSError(28, "No space left on device")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "a.py", "one\n")
+            commit_all(root)
+            head = git(root, "rev-parse", "HEAD").strip()
+            snap = committed_snapshot(root)
+            made = mock.Mock(side_effect=lambda **kwargs: io.BufferedRandom(FailingRaw()))
+            with mock.patch.object(never_rise.tempfile, "TemporaryFile", made):
+                snapshot = never_rise.read_snapshot(root, head, 60)
+                with self.assertRaises(never_rise.HistoryUnavailable):
+                    never_rise.read_files(snap, ["a.py"])
+            self.assertIsNone(snapshot)
+            self.assertTrue(made.called)
+
+    def test_a_sigterm_to_the_reader_ends_the_git_group_and_its_holder(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = repo(tmp.name)
+        write(root, "a.py", "one\n")
+        commit_all(root)
+        head = git(root, "rev-parse", "HEAD").strip()
+        pid_file = Path(tmp.name) / "holder.pid"
+        leader_file = Path(tmp.name) / "leader.pid"
+        self.addCleanup(BlobReadBoundTest.kill_holder, pid_file)
+        self.addCleanup(BlobReadBoundTest.kill_holder, leader_file)
+        bin_dir = stub_git(
+            Path(tmp.name),
+            f'echo $$ > "{leader_file}"; sleep 60 & echo $! > "{pid_file}"; sleep 60')
+        program = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from agent_tools.delivery import never_rise\n"
+            "never_rise.read_snapshot(Path(sys.argv[1]), sys.argv[2], timeout=60)\n")
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+               "PYTHONPATH": str(Path(never_rise.__file__).parents[2])}
+        reader = subprocess.Popen(
+            [sys.executable, "-c", program, str(root), head], env=env, cwd=tmp.name)
+        self.addCleanup(lambda: (reader.kill(), reader.wait()) if reader.poll() is None else None)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not (
+                pid_file.exists() and pid_file.read_text() and leader_file.exists()
+                and leader_file.read_text()):
+            time.sleep(0.05)
+        self.assertTrue(pid_file.exists() and leader_file.exists(), "cat-file never started")
+        holder, leader = int(pid_file.read_text()), int(leader_file.read_text())
+        reader.send_signal(signal.SIGTERM)
+        self.assertEqual(reader.wait(timeout=10), 128 + signal.SIGTERM)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (process_alive(holder) or process_alive(leader)):
+            time.sleep(0.05)
+        self.assertFalse(process_alive(holder), "the pipe holder outlived the reader's SIGTERM")
+        self.assertFalse(process_alive(leader), "git outlived the reader's SIGTERM")
+
 
 def finish_within(seconds, call):
     outcome = {}
@@ -770,7 +880,11 @@ class BlobReadBoundTest(unittest.TestCase):
         head = git(root, "rev-parse", "HEAD").strip()
         pid_file = Path(tmp.name) / "holder.pid"
         self.addCleanup(self.kill_holder, pid_file)
-        bin_dir = stub_git(Path(tmp.name), cat_file_body.format(pid_file=pid_file))
+        response = Path(tmp.name) / "response.bin"
+        blob = git(root, "rev-parse", "HEAD:a.py").strip()
+        response.write_bytes(f"{blob} blob 4\none\n\n".encode("ascii"))
+        bin_dir = stub_git(
+            Path(tmp.name), cat_file_body.format(pid_file=pid_file, response=response))
         path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
         with mock.patch.dict(os.environ, {"PATH": path}):
             finished, snapshot, elapsed = finish_within(
@@ -896,9 +1010,10 @@ class BlobReadBoundTest(unittest.TestCase):
 
     def test_a_git_that_exits_leaving_only_a_holder_outside_its_group_is_unread_at_its_timeout(
             self):
-        self.read_with(
-            holder_command("{pid_file}"),
+        pid_file = self.read_with(
+            'cat "{response}"; ' + holder_command("{pid_file}"),
             "read_snapshot did not end when git left only a holder outside its group")
+        self.assertTrue(pid_file.exists(), "the holder never started")
 
     def test_a_snapshot_of_six_hundred_blobs_is_read_within_ten_seconds(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -927,7 +1042,10 @@ class BlobReadBoundTest(unittest.TestCase):
             calls = []
 
             def recording(*args, **kwargs):
-                calls.append((args[0], kwargs))
+                source = kwargs.get("stdin")
+                regular = hasattr(source, "fileno") and stat.S_ISREG(
+                    os.fstat(source.fileno()).st_mode)
+                calls.append((args[0], {**kwargs, "regular": regular}))
                 return real(*args, **kwargs)
 
             with mock.patch.object(never_rise.subprocess, "Popen", recording):
@@ -937,7 +1055,7 @@ class BlobReadBoundTest(unittest.TestCase):
             self.assertEqual(len(batch), 1)
             kwargs = batch[0]
             self.assertIsNot(kwargs["stdin"], subprocess.PIPE)
-            self.assertTrue(hasattr(kwargs["stdin"], "fileno"))
+            self.assertTrue(kwargs["regular"], "git's standard input was no regular file")
             self.assertIs(kwargs["stderr"], subprocess.DEVNULL)
             self.assertIs(kwargs["stdout"], subprocess.PIPE)
 
