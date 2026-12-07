@@ -413,6 +413,17 @@ class UnattributedQuietTest(unittest.TestCase):
                 self.assertEqual(len(logged(daemon)), 1)
                 daemon.sample(3)
                 self.assertEqual(len(logged(daemon)), 1)
+        for name in ("table", "available"):
+            with self.subTest(f"samples whose {name} could not be read break the run of six"):
+                daemon = Daemon([100], tree(1, 0.01))
+                daemon.sample()
+                daemon.fake.broken.add(name)
+                daemon.sample(4)
+                daemon.fake.broken.clear()
+                daemon.sample(5)  # five observations in a row since the break
+                self.assertEqual(logged(daemon), [])
+                daemon.sample()
+                self.assertEqual(len(logged(daemon)), 1)
         with self.subTest("a root that leaves and returns starts its count again"):
             small = tree(1, 0.01)
             daemon = Daemon([100], small)

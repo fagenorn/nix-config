@@ -1128,6 +1128,65 @@ class RunawayTest(unittest.TestCase):
             self.assertEqual(daemon.fake.signals, [])
             self.assertEqual([line for line in daemon.lines if "memory_kill" in line], [])
 
+    def test_one_command_line_is_grouped_by_its_whole_text_and_never_by_a_missing_one(self):
+        def singles(count, command, start):
+            """`count` agent-user processes, each its own tree rooted at a pid that is no table row."""
+            return [proc(start + i, 400, 501, SCRATCH, 0.001, command) for i in range(count)]
+
+        rows = {
+            "the same program with other arguments": (
+                singles(1000, "node fork.js", 3000) + singles(1, "node other.js", 5000)
+            ),
+            "1001 rows whose command ps could not list": singles(1001, "", 3000),
+        }
+        for name, procs in rows.items():
+            with self.subTest(name):
+                daemon = Daemon([100], table_of(*procs))
+                daemon.sample()
+                self.assertEqual(daemon.fake.signals, [])
+                self.assertEqual([line for line in daemon.lines if "memory_kill" in line], [])
+
+    def test_a_second_runaway_is_decided_on_a_table_read_after_the_first_one_ended(self):
+        def chain(first, command, cwd):
+            return [
+                proc(first + i, first + i - 1 if i else 400, 501, cwd, 0.001, command) for i in range(1001)
+            ]
+
+        table = table_of(*chain(2000, "node a.js", W1), *chain(5000, "node b.js", W1))
+        daemon = Daemon([100], table)
+        real = daemon.fake.signal
+
+        def signal_then_reuse(pid, sig):
+            real(pid, sig)
+            # While the first runaway ended, another user's process took the second runaway's root pid.
+            daemon.fake.base[5000] = proc(5000, 400, 502, SCRATCH, 0.001, "other user")
+
+        daemon.fake.signal = signal_then_reuse
+        daemon.io = daemon.fake.io()
+        daemon.sample()
+        self.assertFalse(any(pid == 5000 for _, pid in daemon.fake.signals))
+        self.assertEqual(len(daemon.record["recent"]), 1)
+
+    def test_a_runaway_counts_only_the_processes_other_runaways_leave_running(self):
+        def chain(first, command):
+            return [proc(first + i, first + i - 1 if i else 400, 501, W1, 0.001, command) for i in range(1001)]
+
+        daemon = Daemon([100], table_of(*chain(2000, "node a.js"), *chain(5000, "node b.js")))
+        daemon.sample()
+        first, second = daemon.record["recent"]
+        self.assertEqual((first["root_pid"], first["local_processes"]), (2000, 1001))
+        self.assertEqual((second["root_pid"], second["local_processes"]), (5000, 0))
+        self.assertEqual(daemon.record["runaway_kills"], 2)
+
+    def test_a_command_runaway_overlapping_a_tree_runaway_ends_only_what_is_left(self):
+        # One chain of 1001 is both a tree and a command runaway: the second is decided on what the first left.
+        daemon = Daemon([100], table_of(*(
+            proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js") for i in range(1001)
+        )))
+        daemon.sample()
+        (entry,) = daemon.record["recent"]
+        self.assertEqual((entry["runaway_by"], entry["processes"], entry["root_pid"]), ("tree", 1001, 2000))
+
 
 class CadenceTest(unittest.TestCase):
     def test_the_interval_is_fast_while_memory_falls_or_sits_near_the_floor(self):

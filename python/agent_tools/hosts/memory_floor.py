@@ -81,20 +81,21 @@ is not protected, not started by launchd, in no workload and in no refused tree,
 ancestor, and the loop logs one `unattributed_root owner=<user> root_pid=<pid> root=<json> processes=<n>
 tree_gib=<size> unread=<n>` line per root pid while it stays, but only for a tree of at least `UNATTRIBUTED_GIB`
 (1 GiB) or `UNATTRIBUTED_PROCESSES` (50) processes, or whose root has been unattributed for `UNATTRIBUTED_SAMPLES`
-(6) samples in a row, so a short-lived small tree writes nothing. `Loop.samples` counts `enforce_once` calls and
-`Loop.unattributed_since` maps each unattributed root pid to the sample it was first seen in; each read resets that
-map and `Loop.unattributed_logged` to the roots still unattributed (in memory only, so a root counts again and logs
-again after it leaves and returns). It only logs: such a tree is never ended.
+(6) samples in a row, so a short-lived small tree writes nothing. `Loop.unattributed_seen` counts the consecutive
+samples that saw each unattributed root pid; each read resets it and `Loop.unattributed_logged` to the roots still
+unattributed, and a sample whose memory or table could not be read clears the counts (in memory only, so a root
+counts again and logs again after it leaves and returns). It only logs: such a tree is never ended.
 
 A runaway is the one exception, and it needs no memory shortfall. `runaways()` looks only at the agent user's
 processes the floor may signal (not pid 0 or 1, not protected, not launchd-started), groups them under their topmost
 such ancestor by parent links, in a workload or not, and returns each tree of more than `RUNAWAY_PROCESSES` (1000) of
 them, with its root, command, pids (deepest first) and count. It also returns the processes sharing one exact command
 line, wherever they sit, when more than 1000 do: root the lowest pid, the command line as its command. The first table
-of every sample is searched, before the run-bound pass and whatever available memory reads, and each runaway is ended
+of every sample is searched, before the run-bound pass and whatever available memory reads, and one runaway is ended
 through the same grace as any workload (reason `runaway`, a synthetic workload `runaway:tree:<root>` or
-`runaway:command`), skipping pids an earlier runaway of the sample signalled and a runaway left with none; later passes
-of that sample read the table again.
+`runaway:command`); the table is then read again and searched for the next, so a kill never signals a pid an
+earlier kill's wait let another process take and a runaway counts only what is still running. A row `ps` listed
+no command for is never a command line; the later passes of the sample use the last table read.
 A runaway's kill line carries ` runaway_by=<tree|command> bound=1000` before ` local_processes=` and no ` class=`,
 since it spans workloads; the record's `runaway_kills` counts them beside `kills`, cumulative and never reset.
 A protected process, a launchd-started one, another user's and a runner user's are never in the count or signalled,
@@ -180,6 +181,9 @@ from agent_tools.hosts.memory_floor_readings import (
     LIBSYSTEM, libproc_readers, memory_reader, memory_readings, memorystatus_control, parse_launchctl_list, parse_ps,
     read_git_worktrees, read_omlx_pid,
 )
+from agent_tools.hosts.memory_floor_trees import (
+    RUNAWAY_PROCESSES, Owners, Proc, depth_of, launchd_started, runaways, size_of, trees,
+)
 from agent_tools.hosts.omlx_memory_watch import (
     GIB,
     ReadingError,
@@ -192,7 +196,6 @@ from agent_tools.hosts.omlx_memory_watch import (
 PROG = "memory-floor"
 WORKER = "Runner.Worker"
 RECENT = 50
-RUNAWAY_PROCESSES = 1000  # a tree of more signallable agent-user processes than this is ended at once
 UNATTRIBUTED_GIB = 1  # an unattributed tree this large, this many processes or this old is logged
 UNATTRIBUTED_PROCESSES = 50
 UNATTRIBUTED_SAMPLES = 6
@@ -214,33 +217,6 @@ PIPE_FILTERS = (
     "rg", "ugrep", "ag", "jq", "yq", "less", "more", "bat", "column", "fold", "nl", "tac", "rev", "xxd",
 )
 HOLDER_READ_BYTES = 65536
-# A process whose parent is launchd and whose program lives here is a service launchd runs for a user.
-LAUNCHD_SERVICE_PREFIXES = ("/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/")
-# The one program outside those directories that a per-user launchd starts for a runner or the agent.
-LAUNCHD_SERVICE_PROGRAMS = ("/usr/bin/ssh-agent",)
-
-
-@dataclass(frozen=True)
-class Proc:
-    pid: int
-    ppid: int
-    uid: int
-    command: str
-    cwd: str | None
-    footprint: int | None  # None when the read failed: unread, never 0 bytes
-    executable: str | None = None
-    started: int | None = None  # the start time in microseconds; None when it could not be read
-    listed_uid: int | None = None  # the uid `ps` listed for an `UNREAD_UID` row nothing could be read of
-
-
-@dataclass(frozen=True)
-class Owners:
-    agent_uid: int
-    agent_user: str
-    agent_roots: tuple[str, ...]
-    runners: tuple[tuple[int, str], ...]
-    agent_sessions: tuple[str, ...] = ()
-    agent_git_roots: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -280,26 +256,6 @@ class Unattributed:
     unread: int = 0
 
 
-@dataclass(frozen=True)
-class Runaway:
-    """More signallable agent-user processes than `RUNAWAY_PROCESSES` in one tree or on one command line.
-
-    `pids` run deepest first.
-    """
-
-    owner: str
-    root_pid: int
-    root_command: str
-    pids: tuple[int, ...]
-    size: int
-    unread: int = 0
-    by: str = "tree"  # the rule that found it: `tree` or `command`
-
-    @property
-    def count(self) -> int:
-        return len(self.pids)
-
-
 class Candidates(NamedTuple):
     workloads: list[Workload]
     omlx_pid: int | None
@@ -319,12 +275,6 @@ class Memory(NamedTuple):
     holder: int  # the verify-slot holder it was below, else 0
     holder_started: int  # that holder's start, 0 when unread: a pid a new run reused is not the holder
     cls: str
-
-
-def size_of(table: dict[int, Proc], pids: Collection[int]) -> tuple[int, int]:
-    """The footprint bytes read among the pids, and how many of them could not be read."""
-    read = [table[pid].footprint for pid in pids]
-    return sum(f for f in read if f is not None), sum(1 for f in read if f is None)
 
 
 def root_of(cwd: str | None, roots: tuple[str, ...]) -> str | None:
@@ -440,26 +390,6 @@ def _locked(descriptor: int) -> bool:
         return True
     fcntl.flock(descriptor, fcntl.LOCK_UN)
     return False
-
-
-def _depth(table: dict[int, Proc], pid: int) -> int:
-    seen = {pid}
-    depth = 0
-    parent = table[pid].ppid
-    while parent in table and parent not in seen:
-        seen.add(parent)
-        depth += 1
-        parent = table[parent].ppid
-    return depth
-
-
-def launchd_started(proc: Proc) -> bool:
-    """Whether launchd started the process: its parent is pid 1 and its program is a system one."""
-    if proc.ppid != 1:
-        return False
-    words = proc.command.split(None, 1)
-    program = proc.executable if proc.executable is not None else (words[0] if words else "")
-    return program.startswith(LAUNCHD_SERVICE_PREFIXES) or program in LAUNCHD_SERVICE_PROGRAMS
 
 
 def local_processes(
@@ -662,7 +592,7 @@ def selection(
 
     result = []
     for (key, cls, holder), (owner, pids) in groups.items():
-        depths = {pid: _depth(table, pid) for pid in pids}
+        depths = {pid: depth_of(table, pid) for pid in pids}
         root = min(pids, key=lambda pid: (depths[pid], pid))
         ordered = tuple(sorted(pids, key=lambda pid: (-depths[pid], -pid)))
         size, unread = size_of(table, pids)
@@ -734,33 +664,6 @@ def remember(
     return memory
 
 
-def _trees(table: dict[int, Proc], left: Collection[int]) -> dict[int, list[int]]:
-    """The pids of `left` grouped under their topmost ancestor in `left`, by a loop (a cycle's root is its lowest pid)."""
-    roots: dict[int, int] = {}
-    for start in sorted(left):
-        path, on_path, pid = [], set(), start
-        while True:
-            if pid in roots:
-                root = roots[pid]
-                break
-            path.append(pid)
-            on_path.add(pid)
-            parent = table[pid].ppid
-            if parent not in left:
-                root = pid
-                break
-            if parent in on_path:
-                root = min(path[path.index(parent):])
-                break
-            pid = parent
-        for below in path:
-            roots[below] = root
-    members: dict[int, list[int]] = {}
-    for pid, root in roots.items():
-        members.setdefault(root, []).append(pid)
-    return members
-
-
 def unattributed(
     table: dict[int, Proc], owners: Owners, protected: Collection[int],
     workloads: Collection[Workload], refused: Collection[Refused],
@@ -776,7 +679,7 @@ def unattributed(
         if pid > 1 and p.uid == owners.agent_uid and pid not in protected and pid not in taken
         and not launchd_started(p)
     }
-    members = _trees(table, left)
+    members = trees(table, left)
     result = []
     for root, pids in members.items():
         size, unread = size_of(table, pids)
@@ -786,38 +689,6 @@ def unattributed(
             )
         )
     return sorted(result, key=lambda u: (-u.size, u.root_pid))
-
-
-def runaways(table: dict[int, Proc], owners: Owners, protected: Collection[int]) -> list[Runaway]:
-    """The agent-user runaways the floor may end: trees, largest first, then one per over-bound command line.
-
-    Only a process the floor may signal counts: the agent user's, not pid 0 or 1, not protected, not
-    launchd-started. A tree is grouped under its topmost such ancestor, so another user's or a protected
-    parent splits the count. More than `RUNAWAY_PROCESSES` of them sharing one exact command line, wherever
-    they sit, are a runaway rooted at the lowest pid; it may overlap a tree runaway. No member is one the
-    floor may not end.
-    """
-    left = {
-        pid for pid, p in table.items()
-        if pid > 1 and p.uid == owners.agent_uid and pid not in protected and not launchd_started(p)
-    }
-    found = []
-    for root, pids in _trees(table, left).items():
-        if len(pids) <= RUNAWAY_PROCESSES:
-            continue
-        deepest_first = tuple(sorted(pids, key=lambda pid: (-_depth(table, pid), pid)))
-        size, unread = size_of(table, pids)
-        found.append(Runaway(owners.agent_user, root, table[root].command, deepest_first, size, unread))
-    found.sort(key=lambda r: (-r.count, r.root_pid))
-    shared: dict[str, list[int]] = {}
-    for pid in sorted(left):
-        shared.setdefault(table[pid].command, []).append(pid)
-    for command, pids in sorted(shared.items(), key=lambda item: item[1][0]):
-        if len(pids) > RUNAWAY_PROCESSES:
-            deepest_first = tuple(sorted(pids, key=lambda pid: (-_depth(table, pid), pid)))
-            size, unread = size_of(table, pids)
-            found.append(Runaway(owners.agent_user, pids[0], command, deepest_first, size, unread, "command"))
-    return found
 
 
 @dataclass(frozen=True)
@@ -869,8 +740,7 @@ class Loop:
     refused_logged: set[int] = field(default_factory=set)
     unread_logged: set[int] = field(default_factory=set)
     unattributed_logged: set[int] = field(default_factory=set)
-    unattributed_since: dict[int, int] = field(default_factory=dict)
-    samples: int = 0
+    unattributed_seen: dict[int, int] = field(default_factory=dict)
     remembered: dict[int, Memory] = field(default_factory=dict)
     announced: bool = True
     pressure_last_kill_at: datetime | None = None
@@ -1001,14 +871,14 @@ def _unattributed(
 ) -> None:
     """Log one line per large, wide or old unattributed root not yet logged; a root that left starts again on return."""
     at = io.now().isoformat(timespec="seconds")
-    since = {u.root_pid: loop.unattributed_since.get(u.root_pid, loop.samples) for u in left}
+    seen = {u.root_pid: loop.unattributed_seen.get(u.root_pid, 0) + 1 for u in left}
     logged = set()
     for u in left:
         if u.root_pid in loop.unattributed_logged:
             logged.add(u.root_pid)
         elif (
             u.size >= UNATTRIBUTED_GIB * GIB or len(u.pids) >= UNATTRIBUTED_PROCESSES
-            or loop.samples - since[u.root_pid] + 1 >= UNATTRIBUTED_SAMPLES
+            or seen[u.root_pid] >= UNATTRIBUTED_SAMPLES
         ):
             logged.add(u.root_pid)
             out(
@@ -1016,7 +886,7 @@ def _unattributed(
                 f" root={json.dumps(u.root_command[:200])} processes={len(u.pids)}"
                 f" tree_gib={u.size / GIB:.1f} unread={u.unread}\n"
             )
-    loop.unattributed_since = since
+    loop.unattributed_seen = seen
     loop.unattributed_logged = logged
 
 
@@ -1032,6 +902,7 @@ def _candidates(
         git_worktrees = _timed(limits, io, record, out, "git_worktrees", io.git_worktrees)
     except ReadingError as error:
         _complain(error)
+        loop.unattributed_seen.clear()  # a sample that saw no tree breaks every run of consecutive ones
         return None
     protected = protected_pids(table, omlx_pid, services)
     found, refused = selection(table, owners, protected, holders, git_worktrees, loop.remembered)
@@ -1103,7 +974,6 @@ def enforce_once(
     limits: Limits, owners: Owners, io: Io, loop: Loop, record: dict, out: Callable[[str], None],
     persist: Callable[[dict], None] | None = None,
 ) -> float:
-    loop.samples += 1
     if not loop.announced:
         loop.announced = True
         out(f"{io.now().isoformat(timespec='seconds')} floor_start classes={','.join(CLASSES)}\n")
@@ -1113,6 +983,7 @@ def enforce_once(
         available = _timed(limits, io, record, out, "available", io.available)
     except ReadingError as error:
         _complain(error)
+        loop.unattributed_seen.clear()
         _stamp(limits, io, loop, record, None, None, limits.fast_seconds)
         return limits.fast_seconds
     loop.streak = loop.streak + 1 if available < limits.floor_bytes else 0
@@ -1185,24 +1056,27 @@ def enforce_once(
     fresh = first
     unreadable = first is None
     current = first
-    if first is not None:
-        # A runaway is ended whatever memory reads; the passes below then read the table again.
-        signalled: set[int] = set()
-        for runaway in runaways(first.table, owners, first.protected):
-            pids = tuple(pid for pid in runaway.pids if pid not in signalled)  # an earlier runaway ended those
-            if not pids:
-                continue
-            size, unread = (runaway.size, runaway.unread) if pids == runaway.pids else size_of(first.table, pids)
-            key = f"runaway:tree:{runaway.root_pid}" if runaway.by == "tree" else "runaway:command"
-            workload = Workload(
-                key, runaway.owner, runaway.root_pid, runaway.root_command, pids, size, CLASSES[0], unread
-            )
-            signalled.update(pids)
-            current = fresh = None
-            extra = {"runaway_by": runaway.by, "runaway_bound": RUNAWAY_PROCESSES}
-            if not end(workload, "runaway", first, extra):
-                unreadable = True
-                break
+    tried: set[tuple[str, int]] = set()
+    while first is not None and not unreadable:
+        # A runaway is ended whatever memory reads, each decided on a table read after the last kill, so a
+        # pid another process took meanwhile and the processes an earlier kill ended are never counted.
+        runaway = next(
+            (r for r in runaways(current.table, owners, current.protected) if (r.by, r.root_pid) not in tried), None
+        )
+        if runaway is None:
+            break
+        tried.add((runaway.by, runaway.root_pid))
+        key = f"runaway:tree:{runaway.root_pid}" if runaway.by == "tree" else "runaway:command"
+        workload = Workload(
+            key, runaway.owner, runaway.root_pid, runaway.root_command, runaway.pids, runaway.size, CLASSES[0],
+            runaway.unread,
+        )
+        extra = {"runaway_by": runaway.by, "runaway_bound": RUNAWAY_PROCESSES}
+        if not end(workload, "runaway", current, extra):
+            unreadable = True
+            break
+        current = fresh = _candidates(limits, io, owners, loop, record, out)
+        unreadable = current is None
     while first is not None and not unreadable:
         if current is None:
             # A kill of this sample happened: decide on a fresh table, so the count, the hold and the
