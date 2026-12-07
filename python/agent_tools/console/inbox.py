@@ -65,6 +65,10 @@ and `1440/480` stay; `heading_text`), and without a connecting word (`in`, `unde
 dangling before one; `criterion_text` is the whole text, which is what `attach_pictures` reads the pictures
 from, so the card shows the pictures and never a bare path. A text left with no word reads `REVIEW_HEADING`; the whole text, tail included, stays in `criterion_text`.
 Every review item and every `verify-ask` item also carries `held_check` and `steps_missing`.
+A live `verify-act` item carries `activates` (#2403, ADR-console-115), the sha, when its held check (the check at the
+prompt's `check` index of the held block keyed by its `block`, `verify_answer.held_check_at`) has a `run.then` of
+`{"probe": "deployed_includes", "sha": <40 hex>}` and a `host` that is `any`, this host's name or a list holding it
+(`read_items`' `host`, this computer's short hostname when None); every other item carries none. It is read anew on each read.
 `held_check` is a list of `{"part", "text"}` in `HELD_PARTS` order (`why`, `steps`, `pass`, `blocks`), a part with
 no text left out and `blocks` always present: `Only you can check this: <why>`, `<Steps or Where>: <steps>`,
 `A pass: <pass>` and `It holds back "<own title>"; <the open blocked tasks, named by title>` (`this task` when
@@ -248,6 +252,7 @@ activity is at most `ACTIVE_WITHIN` seconds old; an unreadable or offset-less ti
 
 import os
 import re
+import socket
 import stat
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timezone
@@ -730,6 +735,27 @@ def _card_detail(card: fm.Marker, runner_markers: Sequence[fm.Marker]) -> str:
     return evidence + "\n\n" + lines[1].removesuffix("\r") if len(lines) > 1 else evidence
 
 
+_SHA = re.compile("[0-9a-f]{40}")
+
+
+def _activates(marker: fm.Marker, runner_comments: Sequence[tuple[int, str, str]], host: str) -> str | None:
+    """The sha a live `verify-act` prompt's held check has its `then` probe `deployed_includes` for this host, else None."""
+    if marker.fields.get("reason") != verify_owner.ACT:
+        return None
+    try:
+        index = int(marker.fields["check"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    check = verify_answer.held_check_at(runner_comments, marker.fields.get("block"), index)
+    if check is None:
+        return None
+    bound, run = check.get("host"), check.get("run")
+    then = run.get("then") if isinstance(run, dict) else None
+    sha = then.get("sha") if isinstance(then, dict) and then.get("probe") == "deployed_includes" else None
+    here = bound == "any" or bound == host or (isinstance(bound, list) and host in bound)
+    return sha if here and isinstance(sha, str) and _SHA.fullmatch(sha) else None
+
+
 def _verify_item(project_id: str, slug: str, issue: int, held: int, marker: fm.Marker,
                  runner_markers: Sequence[fm.Marker], blocking: list[int],
                  ask_card: Callable[[fm.Marker, str], dict] | None = None) -> dict:
@@ -799,7 +825,7 @@ def _waiting_item(project_id: str, slug: str, issue: int, held_work: int, held, 
 
 def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], datetime] | None = None,
                     cancelled: Callable[[], bool] = lambda: False,
-                    call: Callable[[list[str]], Any] | None = None) -> list[dict]:
+                    call: Callable[[list[str]], Any] | None = None, host: str | None = None) -> list[dict]:
     """The inbox items of one search node: one per live owner-action marker of a trusted comment, and
     for an issue holding a verify block one more per owner check that waits with no prompt (`wait`)."""
     if cancelled():
@@ -854,6 +880,11 @@ def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], 
     prompts = [(m, _verify_item(project_id, slug, number, held_work, m, runner_markers, blocks, ask_card))
                for m in live]
     items += [item for _, item in prompts]
+    here = host if host is not None else socket.gethostname().split(".")[0]
+    for marker, item in prompts:
+        sha = _activates(marker, runner_comments, here)
+        if sha is not None:
+            item["activates"] = sha
     if (node.get("__typename") == "Issue" and HELD_LABEL in _labels(node)
             and node.get("authorAssociation") in verify_answer.TRUSTED and not live
             and not _closed(node) and not verify_answer.held_settled(runner_comments)):
@@ -921,7 +952,7 @@ def _read_pages(argv: Callable[[str | None], list[str]], call: Callable[[list[st
 def read_items(project_id: str, slug: str, *,
                call: Callable[[list[str]], Any] = forge_api.gh_json,
                cancelled: Callable[[], bool] = lambda: False,
-               now: Callable[[], datetime] | None = None) -> list[dict]:
+               now: Callable[[], datetime] | None = None, host: str | None = None) -> list[dict]:
     """Every inbox item of one repository, sorted by `key`; raises `forge_api.ForgeError`.
 
     `now` is the clock of the waits, `forge_api.server_now` when None (looked up at call time); it is
@@ -938,14 +969,14 @@ def read_items(project_id: str, slug: str, *,
         raise forge_api.ForgeError("payload_incomplete", f"more than {MAX_CALLS} pages")
     if len(nodes) < total:
         raise forge_api.ForgeError("payload_incomplete", f"{len(nodes)} of {total} search results")
-    items = [i for node in nodes for i in items_from_node(project_id, slug, node, clock, cancelled, call)]
+    items = [i for node in nodes for i in items_from_node(project_id, slug, node, clock, cancelled, call, host)]
     seen = {node.get("number") for node in nodes if isinstance(node, dict)}
     held, _, _ = _read_pages(lambda after: held_argv(slug, after), call, cancelled)
     for node in held:
         if isinstance(node, dict) and node.get("number") in seen:
             continue
         try:
-            items += items_from_node(project_id, slug, node, clock, cancelled, call)
+            items += items_from_node(project_id, slug, node, clock, cancelled, call, host)
         except forge_api.ForgeError as error:
             if error.code != "payload_incomplete":
                 raise
