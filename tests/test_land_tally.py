@@ -196,6 +196,10 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
             ("look", [("answer-fixed", "committed"), ("answer-graded", "findings")], True),
             ("look", [("answer-fixed", "committed"), ("answer-graded", "clear")], False),
             ("look", [("answer-fixed", "unchanged")], False),
+            ("look", [("answer-fix", "done"), ("answer-fixed", "unchanged")], False),
+            ("look", [("answer-fix", "done"), ("answer-fix", "done"), ("answer-fixed", "unchanged")], True),
+            ("look", [("answer-fix", "done"), ("answer-fix", "done"), ("answer-fixed", "unchanged"),
+                      ("answer-graded", "clear")], False),
             ("look", [("ci-fixed", "committed")], False),
             ("look", [("owner-fixed", "committed")], False),
             ("land-attempt", [("merge-of", "moved")], False),
@@ -210,6 +214,52 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
                 for at, (step, outcome) in enumerate(visits):
                     self.visit(run, step, 1 + sum(1 for earlier, _ in visits[:at] if earlier == step), outcome, {})
                 self.assertIs(land_tally.answer_unreviewed("host-a/" + root.name), want)
+
+    def test_an_answer_fix_is_pending_from_its_entry_until_the_answer_fixed_check_took_a_transition(self):
+        """A run cut after the fixer started and before `answer-fixed` recorded its verdict leaves the fix pending."""
+        cases = (
+            ([], False),
+            ([("enter", "answer-fix")], True),
+            ([("visit", "answer-fix", "done")], True),
+            ([("visit", "answer-fix", "done"), ("visit", "answer-fixed", "committed")], False),
+            ([("visit", "answer-fix", "done"), ("visit", "answer-fixed", "not-done")], False),
+            ([("visit", "answer-fix", "done"), ("visit", "answer-fixed", "committed"), ("enter", "answer-fix")], True),
+        )
+        for visits, want in cases:
+            with self.subTest(visits=visits):
+                root = self.run_of("deliver")
+                run = self.run_of("look", parent=root)
+                self.call(root, run)
+                for kind, step, *outcome in visits:
+                    (self.enter(run, step) if kind == "enter" else self.visit(run, step, 1, outcome[0], {}))
+                self.assertIs(land_tally.answer_fix_pending("host-a/" + root.name), want)
+
+    def test_the_commit_a_moved_relook_covered_is_held_until_a_look_read_passes_it(self):
+        """The `commit` of the latest `answer-fixed` result is kept while the look's last re-entry read of it stopped
+        `moved`: a `looked` that stopped `moved` leaves it held, any other `looked` or `relooked` outcome frees it."""
+        fixed = ("answer-fixed", "committed", {"commit": "a" * 40})
+        cases = (
+            ([fixed], None),
+            ([fixed, ("relooked", "first", {})], None),
+            ([fixed, ("relooked", "moved", {})], "a" * 40),
+            ([fixed, ("relooked", "moved", {}), ("looked", "moved", {})], "a" * 40),
+            ([fixed, ("relooked", "moved", {}), ("looked", "first", {})], None),
+            ([fixed, ("relooked", "moved", {}), ("looked", "open", {})], None),
+            ([fixed, ("relooked", "moved", {}), ("answer-fixed", "committed", {"commit": "b" * 40}),
+              ("relooked", "moved", {})], "b" * 40),
+            ([fixed, ("relooked", "moved", {}), ("answer-fixed", "committed", {"commit": "b" * 40}),
+              ("relooked", "first", {})], None),
+        )
+        for visits, want in cases:
+            with self.subTest(visits=[(step, outcome) for step, outcome, _ in visits]):
+                root = self.run_of("deliver")
+                run = self.run_of("look", parent=root)
+                self.call(root, run)
+                seen: dict[str, int] = {}
+                for step, outcome, result in visits:
+                    seen[step] = seen.get(step, 0) + 1
+                    self.visit(run, step, seen[step], outcome, result)
+                self.assertEqual(land_tally.moved_commit("host-a/" + root.name), want)
 
     def test_a_fix_that_stopped_where_it_may_have_committed_is_unreviewed_until_a_review_passes(self):
         """`untested`, `not-done` and `silent` of a fix step raise the flag a `committed` one does; `unchanged`

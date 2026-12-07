@@ -72,9 +72,10 @@ of a head it moved, never verified or read for its required checks). The look ru
 its checks before the owner is asked about it, and `land` hands such a head to that run, not to an owner stop.
 With no publication yet it answers `moved` (`pr`, `head` and `remote` None, `worktree`, `dirty`, `detail`) instead of
 `first` when an answer fix's commit no review passed is pending (`land_tally.answer_unreviewed`: a verify, check or
-merge fix is not) and the worktree's `HEAD` is not the `base` of the answer fix's placement (`land_tally.PLACED`), or when the optional `--commit` (the commit the answer's review covered) is not the
-worktree's `HEAD`; after a publication a `--commit` that is not `HEAD` is one more `moved` cause, after the unreviewed
-one and before uncommitted edits.
+merge fix is not) and the worktree's `HEAD` is not the `base` of the answer fix's placement (`land_tally.PLACED`), or when the commit the answer's review covered is not the
+worktree's `HEAD`; after a publication that is one more `moved` cause, after the unreviewed one and before uncommitted
+edits. The covered commit is the optional `--commit`, else the one a `relooked` that stopped `moved` left held
+(`land_tally.moved_commit`), so a continue's plain `looked` still stops at a worktree that advanced past it.
 
 `merged --repo <owner/name> --pr <n> --head <sha>` reads the pull request: `merged` (its
 state is `MERGED`; `merge_commit` is the merge commit's sha) or `open` (it is not merged).
@@ -223,8 +224,15 @@ commit, a merge or another tip is `not-done`), so a fix review sees, and a push 
 `answer-place --repo-root <path> --issue <n> --holder <h>` places an owner answer's fix: `placed` with `worktree_path`,
 `branch`, `integration_branch`, `head` (the worktree's `HEAD`), `base` (the head the delivery published, else `head`) and
 `read` (whether a step read the standing answer, `land_tally.answer_read`). A worktree with uncommitted tracked edits is
-`error` `dirty_worktree`, and a `base` that is not under `HEAD` is `error` `base_unreachable`. With `--worktree-path`, a
+`error` `dirty_worktree`, a worktree not checked out on the issue's branch is `error` `wrong_branch`, and a `base` that
+is not under `HEAD` is `error` `base_unreachable`. An answer fix cut after its fixer started, before its check ran
+(`land_tally.answer_fix_pending`), is placed again as unread (`read` false) over the recorded placement's `base`, so the
+answer is applied once more on the head the fixer left, and its review covers that range; an unreviewed commit it may have
+left holds a plain `looked` as a committed one does. With `--worktree-path`, a
 reply that names `head` as its commit (`unchanged`, `silent`) while the worktree's `HEAD` is another commit is `not-done`.
+With the optional `--base B` of `fixed --holder`, an `unchanged` reply with `B` not `H` while an answer commit no review
+passed is pending (`land_tally.answer_unreviewed`, which an answer fix entered again after a cut one raises) is
+`committed`: the commit is `H`, the range `B..H` still owes its review.
 
 `fixed --holder X --worktree-path W --head H` reads the latest `ci-fix` or `answer-fix` result of the run's ledger instead of the
 flags (which stay accepted, for a procedure copy saved before issue 2062, and are then all required but
@@ -567,11 +575,17 @@ def _head_of(result: dict | None) -> str | None:
     return head if isinstance(head, str) and TREE_ID.match(head) else None
 
 
+def _owed(holder: str) -> bool:
+    """Whether an answer fix may have left a commit no review passed: one it committed (`land_tally.answer_unreviewed`)
+    or one a run cut after the fixer started may hold (`land_tally.answer_fix_pending`, its check never ran)."""
+    return _tally(land_tally.answer_unreviewed, holder) or _tally(land_tally.answer_fix_pending, holder)
+
+
 def _pending_base(holder: str) -> str | None:
     """The `base` the latest answer placement of the delivery's ledger recorded while an answer fix's commit no review
-    passed is pending (`land_tally.answer_unreviewed`), which is the head the review of that commit must cover; None
-    when no answer commit is pending or no placement has a base."""
-    if not _tally(land_tally.answer_unreviewed, holder):
+    passed is pending (`_owed`), which is the head the review of that commit must cover; None when no answer commit
+    is pending or no placement has a base."""
+    if not _owed(holder):
         return None
     placed = _tally(land_tally.recorded, holder, land_tally.PLACED, None,
                     lambda result: _head_of({"head": result.get("base")}) is not None)  # base is a 40-hex id
@@ -579,10 +593,11 @@ def _pending_base(holder: str) -> str | None:
 
 
 def looked(args: argparse.Namespace) -> dict:
-    """The look's re-entry read (see the module docstring). With `--commit`, the commit the answer fix's review
-    covered: a worktree whose `HEAD` is another is `moved`. Before the first publication an answer fix's commit no
-    review passed (`land_tally.answer_unreviewed`, whose head is not the pending placement's `base`) is `moved` too,
-    never `first`; a verify, check or merge fix pending then is not held, as no answer placement covers it."""
+    """The look's re-entry read (see the module docstring). The covered commit is the answer fix's reviewed commit,
+    `--commit` or else the one a `moved` re-entry left held: a worktree whose `HEAD` is another is `moved`. Before the
+    first publication an answer fix's commit no review passed (`land_tally.answer_unreviewed`, whose head is not the
+    pending placement's `base`) is `moved` too, never `first`; a verify, check or merge fix pending then is not held,
+    as no answer placement covers it."""
     place = placement(args.repo_root, args.issue)
     where = {key: place[key] for key in ("worktree_path", "branch", "integration_branch")}
     read = _tally(land_tally.recorded, args.holder, land_tally.LOOK_READS)
@@ -590,11 +605,12 @@ def looked(args: argparse.Namespace) -> dict:
                        lambda result: _int_pr(result) is not None and _head_of(result) is not None)
     worktree = _git(place["worktree_path"], "rev-parse", "HEAD").strip()
     dirty = bool(_git(place["worktree_path"], "status", "--porcelain", "--untracked-files=no").strip())
+    covered = args.commit or _tally(land_tally.moved_commit, args.holder)
     uncovered = "the worktree's head is not the commit the answer's review covered"
     if _int_pr(published) is None or _head_of(published) is None:
         detail = ("the worktree holds a commit no review passed"
-                  if _tally(land_tally.answer_unreviewed, args.holder) and worktree != _pending_base(args.holder)
-                  else uncovered if args.commit and worktree != args.commit else "")
+                  if _owed(args.holder) and worktree != _pending_base(args.holder)
+                  else uncovered if covered and worktree != covered else "")
         if detail:
             return {"verdict": "moved", "pr": None, "head": None, "remote": None, "worktree": worktree,
                     "dirty": dirty, "detail": detail}
@@ -608,11 +624,11 @@ def looked(args: argparse.Namespace) -> dict:
     remote = view.get("headRefOid") if isinstance(view.get("headRefOid"), str) else ""
     # a commit made after publishing is the delivery's own, to be verified and pushed, once its reviews passed;
     # one that no review passed (or that a review rejected) is never pushed by a continue
-    unreviewed = worktree != head and _tally(land_tally.unreviewed, args.holder)
+    unreviewed = worktree != head and (_tally(land_tally.unreviewed, args.holder) or _owed(args.holder))
     pushed_by_hand = remote == worktree and worktree != head and not unreviewed
     detail = ("the pull request's head is not the one the delivery published" if remote != head and not pushed_by_hand
               else "the worktree's head is not the one the delivery published" if unreviewed
-              else uncovered if args.commit and worktree != args.commit
+              else uncovered if covered and worktree != covered
               else "the worktree has uncommitted edits" if dirty else "")
     if detail:
         return {"verdict": "moved", "pr": pr, "head": head, "remote": remote, "worktree": worktree,
@@ -635,6 +651,8 @@ def answer_place(args: argparse.Namespace) -> dict:
     unknown."""
     place = placement(args.repo_root, args.issue)
     path = place["worktree_path"]
+    if _git(path, "branch", "--show-current").strip() != place["branch"]:
+        raise Failure("wrong_branch", f"{path} is not checked out on the branch {place['branch']}")
     head = _git(path, "rev-parse", "HEAD").strip()
     if _git(path, "status", "--porcelain", "--untracked-files=no").strip():
         raise Failure("dirty_worktree", "the worktree has uncommitted edits")
@@ -642,13 +660,14 @@ def answer_place(args: argparse.Namespace) -> dict:
                        lambda result: _int_pr(result) is not None and _head_of(result) is not None)
     base = _head_of(published) or _pending_base(args.holder)
     if base is None:
-        if _tally(land_tally.answer_unreviewed, args.holder):
+        if _owed(args.holder):
             raise Failure("review_base_unknown",
                           "an answer fix's commit no review passed is pending and no placement recorded its base")
         base = head
     if base != head and _git_exit(path, "merge-base", "--is-ancestor", base, "HEAD")[0] != 0:
         raise Failure("base_unreachable", f"the published head {base} is not under the worktree's head")
-    read = _tally(land_tally.answer_read, args.holder)
+    # an answer fix cut after its fixer started has not applied the answer: its read does not count
+    read = _tally(land_tally.answer_read, args.holder) and not _tally(land_tally.answer_fix_pending, args.holder)
     return {"verdict": "placed", **{key: place[key] for key in ("worktree_path", "branch", "integration_branch")},
             "head": head, "base": base, "read": read}
 
@@ -1326,6 +1345,9 @@ def _holder_fixed(args: argparse.Namespace) -> dict:
     start_head, commit, notes = (_text(reply.get(name)) for name in ("start_head", "commit", "notes"))
     verdict = _fix_verdict(_text(reply.get("status")), start_head, commit, reply.get("tests"), notes, args.head,
                            args.worktree_path)
+    if (verdict == "unchanged" and args.base and args.base != args.head
+            and _tally(land_tally.answer_unreviewed, args.holder)):
+        verdict = "committed"  # the answer changed nothing, and an earlier answer commit in base..head awaits its review
     return {"verdict": verdict, "start_head": start_head, "commit": commit, "notes": notes}
 
 
@@ -1495,6 +1517,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument(f"--{name}")
     sub.add_argument("--worktree-path")
     sub.add_argument("--holder")
+    sub.add_argument("--base")
     sub = commands.add_parser("merge-state")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)

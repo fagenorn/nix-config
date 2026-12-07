@@ -136,6 +136,19 @@ class LookAnswerReplayTest(unittest.TestCase):
         refused = self.replay("look-fix", PLACED_AT, DONE, ("answer-fixed", "not-done", {"verdict": "not-done"}))
         self.assertEqual(refused.action, Stop("look-fix", "owner-decision", "look-answered"))
 
+    def test_the_answer_fix_check_receives_the_placement_base_to_judge_an_unchanged_reply_against(self):
+        result = self.replay("look-fix", PLACED_AT, DONE)
+
+        self.assertEqual(result.action.step, "answer-fixed")
+        self.assertEqual(dict(result.action.args)["answer-placed.base"], HEAD)
+
+    def test_the_answer_review_prompt_does_not_promise_a_second_review_its_step_never_takes(self):
+        review = next(step for step in LOOK["steps"] if step["id"] == "answer-review")
+        text = " ".join((PROCEDURES / "look-answer-review.md").read_text("utf-8").split())
+
+        self.assertEqual(review["max_visits"], 1)
+        self.assertNotIn("this step runs once more", text)
+
     def test_the_answer_reviewer_receives_the_range_from_the_published_base_to_the_answer_commit(self):
         local = "c" * 40  # a local head ahead of the published head
         placed = ("answer-placed", "placed", {**PLACED_AT[2], "head": local, "base": HEAD})

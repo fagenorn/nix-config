@@ -491,7 +491,7 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
         child = engine_ledger.create_run(
             project="example/project", issue=7, procedure="outline-slice", procedures_dir=self.procedures,
             platform_revision="0" * 40, host="host-a", inputs={"holder": self.holder, "item": item}, now=NOW,
-            token=f"{next(self.token)}111", parent=build.name,
+            token=next(self.token), parent=build.name,
             root=self.home / ".agents" / "state" / "engine" / "runs")
         self.call(build, child)
         self.visit(child, "slice", 1, "read", {"verdict": "read", "digest": "d"})

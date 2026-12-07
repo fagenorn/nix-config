@@ -119,7 +119,21 @@ FIX_PROMPT_RULES: dict[str, tuple[str, ...]] = {
         _NO_REPORT,
         _NEVER_LANDING,
     ),
-    "look-answer.md": (),
+    "look-answer.md": (
+        "A reviewer reads this fix next and the program then pushes it, so before committing run each test file, "
+        "test and check member the owner's answer names (a test file in full, a check member alone), even when the "
+        "fix edits a different test file.",
+        "When the owner's answer names a failing suite or check but no member of it, identify the member from the "
+        "failure it quotes; when you cannot, run nothing of that suite or check and say so in notes, because the "
+        "pull request's checks rerun it after the push.",
+        _GUARDS_LANDING,
+        "Also run the regression test you added and each test file the fix itself created or edited; when the "
+        "answer names no test and the fix created or edited none, run the one test file that directly tests a file "
+        "the fix changed.",
+        "Return tests: each command you ran.",
+        _NO_REPORT,
+        _NEVER_LANDING,
+    ),
     "land-sync-fix.md": (
         _PUSHES_NEXT + "run each test file the findings name in their file or failing_input, in full, and each check "
         "member they name alone.",

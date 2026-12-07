@@ -438,16 +438,48 @@ def unreviewed(holder: str, root: Path | None = None) -> bool:
 def answer_unreviewed(holder: str, root: Path | None = None) -> bool:
     """Whether the look run's answer fix may have left a commit its `answer-graded` `clear` has not passed: the answer
     fix's own flag of `unreviewed`, which a check or merge fix, a verify fix and a merge main moved past never raise
-    (the placement base of an answer fix does not cover them)."""
-    flag = False
+    (the placement base of an answer fix does not cover them). An answer fix entered again while an earlier one never
+    reached its `answer-fixed` check (a run cut after the fixer started) raises it too, and an `unchanged` check does
+    not lower it: the earlier fixer may have committed."""
+    return _answer_state(holder, root)[0]
+
+
+def answer_fix_pending(holder: str, root: Path | None = None) -> bool:
+    """Whether an answer fix started (its `answer-fix` step was entered) and no `answer-fixed` check took a transition
+    since: a run cut there may have left a commit the check never judged, and the check is still owed."""
+    return _answer_state(holder, root)[1]
+
+
+def _answer_state(holder: str, root: Path | None) -> tuple[bool, bool]:
+    """`(answer_unreviewed, answer_fix_pending)`, read from the delivery's events in order."""
+    flag = pending = False
     for run in delivery_runs(holder, root):
         procedure = _procedure(run)
-        for step, outcome in transitions(run):
-            if step == "answer-fixed" and (procedure, step, outcome) in COMMITS:
-                flag = True
-            elif step == "answer-graded" and (procedure, step, outcome) in REVIEWED:
+        for event in _events(run):
+            step, kind = event.get("step"), event["event"]
+            if kind == "step_entered" and step == "answer-fix":
+                flag, pending = flag or pending, True
+            elif kind == "transition_taken" and step == "answer-fixed":
+                flag, pending = flag or (procedure, step, event["outcome"]) in COMMITS, False
+            elif step == "answer-graded" and kind == "transition_taken" and (procedure, step, event["outcome"]) in REVIEWED:
                 flag = False
-    return flag
+    return flag, pending
+
+
+def moved_commit(holder: str, root: Path | None = None) -> str | None:
+    """The `commit` of the latest `answer-fixed` result while the look's last `relooked` stopped `moved` and no later
+    `looked` passed: the commit its review covered, which a re-entry's `looked` must still find at the worktree's
+    `HEAD`; else None."""
+    commit = covered = None
+    for run in counting(holder, root):
+        for step, visit, outcome in _graded(run):
+            if step == "answer-fixed":
+                commit = stored(run, step, visit).get("commit")
+            elif step == "relooked":
+                covered = commit if outcome == "moved" else None
+            elif step == "looked" and outcome != "moved":
+                covered = None
+    return covered if isinstance(covered, str) and covered else None
 
 
 def synced_head(holder: str, root: Path | None = None) -> str | None:
