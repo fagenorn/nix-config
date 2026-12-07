@@ -17,8 +17,8 @@ import sys
 import time
 import unittest
 
-from tests.engine_cut_sweep import (BROKEN_CUT, NAMED, OUTLINE_SAMPLE, RECORD, RECORD_OUTLINE, RESULT_NAME, SAMPLE,
-                                    CutPoint, CutSweep, OutlineCutSweep, cut_at, cut_points, deliver, end_spawned,
+from tests.engine_cut_sweep import (BROKEN_CUT, NAMED, OUTLINE_ANSWERED, OUTLINE_SAMPLE, RECORD, RECORD_OUTLINE,
+                                    RESULT_NAME, SAMPLE, CutPoint, CutSweep, OutlineCutSweep, cut_at, cut_points, deliver, end_spawned,
                                     live_started, read_record, record_problems, select, settle, write_record)
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
@@ -229,7 +229,7 @@ class CutSweepDailyTest(EveryCut, CutSweep):
 class OutlineCutSweepDailyTest(EveryCut, OutlineCutSweep):
     """The same two members over the outline delivery, whose slices build in parallel lanes."""
     RECORD = RECORD_OUTLINE
-    REQUIRED = frozenset(OUTLINE_SAMPLE)
+    REQUIRED = frozenset((*OUTLINE_SAMPLE, *OUTLINE_ANSWERED))
 
 
 if __name__ == "__main__":

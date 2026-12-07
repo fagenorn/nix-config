@@ -102,7 +102,7 @@ unreadable or malformed file is exit 2. A new batch asks those entries and the o
 `## Needs from a person` (only for an issue it admits, and none an earlier batch of the project asked) as one start
 round with `sprint ask`, records them in a `needs` event, and starts every issue at once, none waiting on a card. An
 entry that no card was asked for is named with its `reason` (no sprint in the environment, the console's refusal, or
-the entries past the round's ten questions) on stderr as `start_needs: <JSON list>` before the first issue starts, and
+the entries past the questions one round takes) on stderr as `start_needs: <JSON list>` before the first issue starts, and
 again in the table's `start_needs`, only when there is one (`engine_batch` is the contract).
 
 `--answer <file>` continues a run stopped at any stop whose recorded need is `owner-decision` and that is not recorded `answerable: false`, with the owner's binding answer,
@@ -163,11 +163,9 @@ class _Parser(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="engine", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    check_parser = commands.add_parser(
-        "check", help="refuse a malformed procedure by step and defect")
+    check_parser = commands.add_parser("check", help="refuse a malformed procedure by step and defect")
     check_parser.add_argument("--procedures", type=Path, default=PROCEDURES_DIR)
-    status_parser = commands.add_parser(
-        "status", help="print the state a run's recorded events fold to")
+    status_parser = commands.add_parser("status", help="print the state a run's recorded events fold to")
     status_parser.add_argument("issue", type=_issue_number)
     status_parser.add_argument("--project")
     stop_parser = commands.add_parser(

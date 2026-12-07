@@ -19,6 +19,7 @@ from .test_console_page import (
     SIGNIN, SPRINT, ACTIVATION, START, STALL, T0, V, WORK_CAP, ANSWER, ASK_ANSWERED, cards,
     FAILED_LINE, asking, check_item, frame, nodes, panel, postable, project, real_capacity, render,
     FAULT_ENTRY, fault_frame, item, look_answered, thread, view, with_check, with_notices, with_run, with_sprints)
+from .test_console_page_held_checks import TWO as HELD_CHECKS_CARD
 from .test_console_guest_page import (
     CHANGE_FRAME, GUEST, MANUAL, OPEN_OWN, SHARED_FRAME, TICK, UNSHARED_OPEN, attempt_reply, harness)
 
@@ -40,7 +41,7 @@ OPTION_ONLY = frozenset({"btn-option"})
 LINE_ONLY = frozenset({"field-line"})
 AREA_ONLY = frozenset({"field-area"})
 CODE_ONLY = frozenset({"field-code"})
-ANS_PLAIN = ("ans-note", "ans-draft", "ans-accept")
+ANS_PLAIN = ("ans-note", "ans-draft", "ans-accept", "ans-accept-all")
 ANS_ROLE = "ans-*"
 
 
@@ -284,6 +285,8 @@ def desk_scenarios() -> list:
         [START, {"frame": frame([ANSWERABLE])}, {"click": "opt"}, {"click": "send"},
          posting, snapshot],
         [START, {"frame": frame([manual])}, {"click": "ans-passed"}, snapshot],
+        # the daily card of checks that need a person, with its Accept all (#2276)
+        [START, {"frame": frame([HELD_CHECKS_CARD])}, snapshot],
         [*OPEN, {"click": "share-edit"}, snapshot],
         [*UNSHARED_OPEN, snapshot],
         # the Host alerts panel: a saved bot with its found chats and the switch both ways

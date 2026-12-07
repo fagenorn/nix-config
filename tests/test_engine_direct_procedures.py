@@ -111,7 +111,7 @@ class DirectProcedureTest(unittest.TestCase):
         direct = {s["id"]: s["worktree"] for s in load(PROCEDURES, "direct")["steps"] if "worktree" in s}
         self.assertEqual(direct, {"implement": named, "prove-answer": named, "lite-fix": named, "escalated-fix": named,
                                   "full-fix": named})
-        outline = {"outline-build.json": {name: named for name in ("prove-answer", "prove-fix", "lite-fix", "escalated-fix", "full-fix")},
+        outline = {"outline-build.json": {name: named for name in ("prove-answer", "prove-fix", "prove-resolve", "lite-fix", "escalated-fix", "full-fix")},
                    "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}}}
         for path in sorted(PROCEDURES.glob("*.json")):
             if path.name in ("direct.json", "command_verdicts.json"):

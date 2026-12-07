@@ -411,12 +411,12 @@ class CiOrderTest(Scratch):
     ANCHOR = "2026-11-20T00:00:00+00:00"
     START = f"{ANCHOR} floor_start classes=agent_run,verify_run,agent_session,ci_job\n"
 
-    def kill(self, at, reason="floor", cls="ci_job", local=0, pid=601):
+    def kill(self, at, reason="floor", cls="ci_job", local=0, pid=601, unread=0):
         entry = {"at": at, "reason": reason, "owner": "anis", "workload": "ci:_runner:601", "root_pid": pid,
                  "root_command": "Runner.Worker", "processes": 2, "tree_bytes": 8 * 2**30,
                  "available_before_bytes": 10 * 2**30, "available_after_bytes": 18 * 2**30, "signals": "term"}
         if cls is not None:
-            entry.update({"class": cls, "local_processes": local})
+            entry.update({"class": cls, "local_processes": local, "unread_processes": unread})
         return kill_line(entry)
 
     def arrange(self, *lines):
@@ -456,6 +456,14 @@ class CiOrderTest(Scratch):
         self.arrange(before, self.START, after)
         result = self.ci_order()
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_floor_ci_kill_with_unread_members_and_a_local_process_left_is_a_violation(self):
+        inside = "2026-11-21T00:00:00+00:00"
+        self.arrange(self.START, self.kill(inside, local=2, unread=3))
+        result = self.ci_order()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertEqual(answer["violations"], [{"at": inside, "root_pid": 601, "local_processes": 2}])
 
     def test_no_floor_start_line_is_not_yet(self):
         self.arrange(self.kill("2026-11-21T00:00:00+00:00", local=2))

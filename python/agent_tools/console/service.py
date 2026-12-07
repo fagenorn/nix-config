@@ -27,6 +27,7 @@ stream `Content-Length`):
     POST /api/looked 204, no body, the page records that the owner looked (below)
     POST /api/answer 204, a JSON body, the page sends the owner's choice (below)
     POST /api/check-answer 204, a JSON body, the page answers one verification prompt (below)
+    POST /api/check-accept-all 204, a JSON body, the page accepts the viewer's members of a daily card (below)
     POST /api/goal  204, a JSON body, the page states a goal (below)
     POST /api/withdraw 204, a JSON body, the page withdraws a goal (below)
     POST /api/exclusion 204, a JSON body, the page excludes or includes a profile (below)
@@ -164,9 +165,17 @@ before a change of address or name is never kept as one judged under the old. Th
 thread, never on the request's thread (a guest request never waits on Tailscale), the latest waiting
 reading alone kept; `settle_guest_readings` waits for it and `close` does.
 
-Guest writes (#1263). Eleven page writes are open to a listed colleague on the guest door, the members of
+Accept all (#2276). `POST /api/check-accept-all` is a page write on the owner's port and the guest door (in `PAGE_WRITES`
+and `GUEST_WRITES`), read with `_json_body(MAX_ANSWER_BYTES)` whatever the card's size: the body is exactly `project_id`,
+`card` (the daily card's key) and `members` (the digest the viewer was shown), `answer.parse_accept_all_request` (400
+`bad answer`). `accept_all` re-derives the card for the viewer under the ingest lock and refuses `answer.CARD_CHANGED`
+(409, nothing written) when it is gone, holds none of the viewer's members or its digest differs; it then answers `passed`
+to each member in card order through `answer_check`, which judges each again as it reserves the slot (`member_of`). The first
+refusal stops the rest and earlier answers stay; refusals are 409, a `ForgeError` 502 and anything else 500, as above.
+
+Guest writes (#1263). Twelve page writes are open to a listed colleague on the guest door, the members of
 `GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message`,
-`/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/permission-answer`, `/api/retry-manager` and
+`/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/check-accept-all`, `/api/permission-answer`, `/api/retry-manager` and
 `/api/continue`. The last two are the starter's on a sprint they started (a stall, failed-start or no-progress card):
 `retry_manager` and `continue_sprint` take `by`, refuse another's sprint with `guest.NOT_YOUR_SPRINT_TEXT` under the
 ingest lock before anything is reserved or appended, and `sprint.continued` and every row the retry's launch appends
@@ -255,7 +264,7 @@ is one stderr line `console: hook_unreadable <message>`; any other failure is `c
 ignored payload (an unknown event, a missing member) appends nothing. The
 route carries no token: it records observations and answers nothing (ADR-console-004).
 
-A page write (`PAGE_WRITES`, today `POST /api/looked`, `POST /api/answer`, `POST /api/check-answer`,
+A page write (`PAGE_WRITES`, today `POST /api/looked`, `POST /api/answer`, `POST /api/check-answer`, `POST /api/check-accept-all`,
 `POST /api/goal`, `POST /api/withdraw`, `POST /api/approve`, `POST /api/reply`,
 `POST /api/retry-manager`, `POST /api/message`, `POST /api/stop`, `POST /api/round-answer`, `POST /api/continue`, `POST /api/exclusion`, `POST /api/pin`, `POST /api/signin`,
 `POST /api/signin-code`, `POST /api/signin-cancel`, `POST /api/signin-link`, `POST /api/account-add`, `POST /api/account-remove`, `POST /api/account-signout` and
@@ -912,7 +921,7 @@ Questions (#891): `POST /api/ask` is a manager write dispatched like `/api/brief
 is `console: ask_refused <sprint_id> secret refused` and 403 `secret refused`, any other
 `sprints.Refused` is `console: ask_refused <sprint_id> <reason>` and 409 with the reason, any other
 exception is `console: ask_failed <Type>: <message>` and 500 `ask failed`; success is 200
-`application/json` `{"questions":<n>,"round":<id>}` (sorted keys, compact). `ask_questions(sprint_id,
+`application/json` `{"questions":<n>,"round":<id>}` (sorted keys, compact), with `"no_steps"` (#2343: `card_parts.no_steps`, `[{"index":<i>,"lacks":[...]}]`) only when a question lacks steps; the round is taken all the same, and one whose questions all have steps answers as before. `ask_questions(sprint_id,
 secret, round_)`, under the ingest lock, is `_manager_sprint` (`NOT_OPEN`, then `SecretRefused`),
 `Refused(NOT_STARTED)` unless the sprint's brief is approved, `Refused(ENDED)` unless
 `sprints.takes_questions` (a stopped, closed or ended sprint asks no more), `sprints.checked_round`
@@ -923,8 +932,7 @@ picture is not among the sprint's own stored pictures but another sprint has sto
 `pictures.present` finds no regular file for it (the check writes nothing and runs under the lock
 every sweep holds; a sprint's own pictures also include those a kept `questions.asked` row names, so
 retention does not end the ownership), then `Refused(REPEATS_OPEN)` (#2307) for the first question
-whose ask equals that of an open question its own `replaces` does not name, then
-`Refused(REPLACES_UNCHANGED)` (#2332) for the first question whose `replaces` names an open question that
+whose ask equals that of an open question its own `replaces` does not name (a twin already open beside the question it replaces, with that very ask, is no repeat unless `sprints.unchanged` finds the replacement equals that twin, #2343), then `Refused(REPLACES_UNCHANGED)` (#2332) for the first question whose `replaces` names an open question that
 `sprints.unchanged` finds it equals (nothing to change: the open card stays as it is; not for a dry run without `uploading`, whose
 question lacks its file members); it appends exactly one
 `questions.asked` row `{"sprint_id", "goal", "blocker", "questions"}` (the checked round) plus a
@@ -933,8 +941,7 @@ keeps those pictures), folds,
 publishes and returns the row's `seq` (the round's id) and the question count; it nudges nobody.
 A body that also carries `"dry_run": true` runs every one of those refusals through `check_round`
 (the same `_checked_ask` under the same lock) and appends and publishes nothing; the 200 answer is
-`{"questions":<n>}` without a round (`sprint ask` sends its round without its `file` members first,
-so a refusal comes before any upload). A dry run may also carry `"uploading": [<picture id>, ...]`, unique
+`{"questions":<n>}` without a round, and with the same `no_steps` member (`sprint ask` sends its round without its `file` members first, so a refusal comes before any upload). A dry run may also carry `"uploading": [<picture id>, ...]`, unique
 picture ids (an empty list included: the round is whole) and only beside `dry_run` (else 400 `bad round`): `check_round(sprint_id, secret, round_,
 uploading)` passes them to `_checked_ask`, which skips the ownership check (`PICTURE_FOREIGN`,
 `PICTURE_UNKNOWN`) for exactly those ids, the ones the command is about to upload; every other picture is
@@ -1414,6 +1421,11 @@ nothing) and `console: movement_poll_failed <Type>: <message>` (an exception esc
 loop goes on). The cost is two forge calls per project with a running sprint per `MOVEMENT_SECONDS`.
 Issue titles: with a `title_reader` (`movement.read_titles`) the thread then calls `poll_titles()`: at most one
 forge call per project per `MOVEMENT_SECONDS`, none once its titles are known, `console: titles_read_failed <project_id> <Type>: <message>` on a failure (`movement.py`). The slug it reads from is kept per project (`issue_repos`) so the report's issue links name the repository, which the project id may not.
+Issue states (#2357): with a `state_reader` (`movement.read_issue_states`) the thread then calls `poll_issue_states()` after `poll_titles()`. Under the ingest lock it takes,
+per registered project, the issues of the shown stopped runs in the engine states and drops the kept reading of every project with none; outside the lock, per project, it reads those issues through
+`_forge_read` (`console: issue_states_read_failed <project_id> <Type>: <message>`), at most `MAX_TITLES_PER_CALL` issues a poll across all the project's trackers, the others in the next polls in turn (`movement.states_batch`). Each issue is read in the tracker its run recorded in `run.json` (`RunState.tracker`, `movement.tracker_slug`); a legacy run that recorded none reads as `github:<inputs.repo>` (`engine_runs.run_tracker`), and the checkout's origin is never consulted: a run with no readable tracker leaves its issue unknown (`_stopped_trackers`). One poll reads one tracker of the project, the next the following one in sorted order (`_states_turn`). The cursor is kept per (project, tracker) and advances after every attempted batch, a failed one included, so a batch that keeps failing never keeps the others from being asked. A good read replaces the reading of its batch and keeps the rest of the project's, a failed read keeps the last one, and a read finished after the stop changes
+nothing. A reading is kept with the tracker it was read in and counts only while the issue's run still names that tracker: the poll drops the others, the view ignores them, and a result finished after the run's tracker changed is not kept. `derive_view` gets the closed numbers per project as `closed_issues`, so a stopped run whose issue reads closed shows nowhere. The cost is one forge call per project with a shown stopped run per
+`MOVEMENT_SECONDS`, and while a number of the batch does not resolve up to `2 * MAX_TITLES_PER_CALL - 1` calls (the halving of `movement._read_halving`), repeated each poll; the reading is kept in memory only and never logged, so a restart reads again and the run shows until the first good read.
 The sessions half (#1185): under the same lock the poll computes, per running project,
 `view.sprint_sessions_of` (the live sessions that carry a running sprint's manager name, are its
 `manager_session` or run a delivery of one of its issues); only for a project with at least one
@@ -1994,7 +2006,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from agent_tools.console import (
-    action_permit, project_question, account_add, account_remove, activation, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, idle, inbox,
+    action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -2010,10 +2022,10 @@ from agent_tools.console.event_log import (
     SPRINT_ANSWERED, SPRINT_CONTINUED, SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_CLOSED, SPRINT_READ, SPRINT_REPORTED, SPRINT_STOP_REQUESTED, Event,
     EventLog, utc_now)
 from agent_tools.console.view import (
-    INBOX_CHANGED, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
+    INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
     inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
     registry_changes, sprint_absent_managers, sprint_nudge_replies, sprint_sessions_of,
-    sprint_waiting, wait_signals)
+    sprint_waiting, tracker_sprint, wait_signals)
 from agent_tools.project_contract import agent_platform
 from agent_tools.system.forge_api import ForgeError
 from agent_tools.verification import verify_answer
@@ -2091,6 +2103,7 @@ ACTIVATE_UNREADABLE = "the latest main version on origin could not be read"
 ROUND_ANSWER_PATH = "/api/round-answer"
 LOOK_RETRY_PATH = "/api/look-retry"
 CHECK_PATH = "/api/check-answer"
+ACCEPT_ALL_PATH = "/api/check-accept-all"
 SIGNIN_PATH = "/api/signin"
 SIGNIN_CODE_PATH = "/api/signin-code"
 SIGNIN_CANCEL_PATH = "/api/signin-cancel"
@@ -2124,7 +2137,7 @@ GUEST_ACCOUNT_SIGNOUT_PATH = "/api/guest-account-signout"
 GUEST_ACCOUNT_REMOVE_PATH = "/api/guest-account-remove"
 HOST_ALERTS_WRITES = host_alerts_panel.ROUTES
 PAGE_WRITES: frozenset[str] = frozenset({
-    LOOKED_PATH, ANSWER_PATH, CHECK_PATH, GOAL_PATH, WITHDRAW_PATH, APPROVE_PATH, REPLY_PATH,
+    LOOKED_PATH, ANSWER_PATH, CHECK_PATH, ACCEPT_ALL_PATH, GOAL_PATH, WITHDRAW_PATH, APPROVE_PATH, REPLY_PATH,
     RETRY_PATH, MESSAGE_PATH, STOP_PATH, ROUND_ANSWER_PATH, CONTINUE_PATH, EXCLUSION_PATH,
     PIN_PATH, SIGNIN_PATH, SIGNIN_CODE_PATH, SIGNIN_CANCEL_PATH, SIGNIN_LINK_PATH, ACCOUNT_ADD_PATH,
     ACCOUNT_REMOVE_PATH, ACCOUNT_SIGNOUT_PATH, REGISTER_PATH, PLAN_ANSWER_PATH, PLAN_APPROVE_PATH,
@@ -2170,7 +2183,7 @@ MANAGER_WRITES: frozenset[str] = frozenset({BRIEF_PATH, REPORT_PATH, CLOSE_PATH,
                                             NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH,
                                             LIVE_FAULT_PATH, PERMIT_PATH, PROMPT_PATH, PICTURE_PATH})
 MAX_RECAP_BYTES = 4096
-MAX_ASK_BYTES = 65536
+MAX_ASK_BYTES = card_parts.MAX_ASK_BYTES
 MAX_WITHDRAW_QUESTION_BYTES = 4096
 MAX_NOTICE_BYTES = 16384
 MAX_LIVE_FAULT_BYTES = 16384
@@ -2213,7 +2226,7 @@ OWNER_READS: frozenset[str] = frozenset({SPEND_PAGE_PATH, STATUS_PATH, PROFILE_P
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
                                           MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
-                                          PROMPT_ANSWER_PATH, RETRY_PATH, CONTINUE_PATH})
+                                          ACCEPT_ALL_PATH, PROMPT_ANSWER_PATH, RETRY_PATH, CONTINUE_PATH})
 GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH,
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
@@ -2488,6 +2501,34 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         except Exception as error:
             print(f"console: answer_failed {type(error).__name__}: {error}", file=sys.stderr)
+            self._refuse(500, answer.UNEXPECTED_FAILURE)
+            return False
+        return True
+
+    def _accept_all_request(self, console: "ConsoleService",
+                            by: "guest.GuestActor | None" = None) -> bool:
+        """Read and carry out Accept all (#2276); False when it was refused (already answered to the page)."""
+        body = self._json_body(MAX_ANSWER_BYTES)
+        if body is None:
+            return False
+        try:
+            project_id, card, shown = answer.parse_accept_all_request(body)
+        except ValueError:
+            self._refuse(400, "bad answer")
+            return False
+        try:
+            console.accept_all(project_id, card, shown, by=by)
+        except (answer.Refused, verify_answer.Refused, sprints.Refused) as error:
+            print(f"console: accept_all_refused {project_id} {card} {error}", file=sys.stderr)
+            self._refuse(409, str(error))
+            return False
+        except ForgeError as error:
+            detail = " ".join(error.detail.split())
+            print(f"console: accept_all_failed {project_id} {card} {error.code}: {detail}", file=sys.stderr)
+            self._refuse(502, answer.tracker_words(error))
+            return False
+        except Exception as error:
+            print(f"console: accept_all_failed {type(error).__name__}: {error}", file=sys.stderr)
             self._refuse(500, answer.UNEXPECTED_FAILURE)
             return False
         return True
@@ -3180,10 +3221,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return self._refuse(400, "bad round")
         try:
             if dry_run:
-                count = self.server.console.check_round(
+                count, no_steps = self.server.console.check_round(
                     sprint_id, secret, round_, uploading)
             else:
-                round_id, count = self.server.console.ask_questions(sprint_id, secret, round_)
+                round_id, count, no_steps = self.server.console.ask_questions(sprint_id, secret, round_)
         except sprints.SecretRefused:
             print(f"console: ask_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
             return self._refuse(403, sprints.SECRET_REFUSED)
@@ -3193,7 +3234,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         except Exception as error:
             print(f"console: ask_failed {type(error).__name__}: {error}", file=sys.stderr)
             return self._refuse(500, "ask failed")
-        answer = {"questions": count} if dry_run else {"questions": count, "round": round_id}
+        answer = {"questions": count, **({} if dry_run else {"round": round_id}), **({"no_steps": no_steps} if no_steps else {})}
         self._send(200, "application/json", json.dumps(
             answer, sort_keys=True, separators=(",", ":")).encode())
 
@@ -3805,6 +3846,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             if not self._answer_request(console, route):
                 return
+        elif route == ACCEPT_ALL_PATH:
+            self.close_connection = True
+            if not self._accept_all_request(console):
+                return
         elif route in (GOAL_PATH, WITHDRAW_PATH):
             self.close_connection = True
             if not self._goal_request(console, route):
@@ -4261,6 +4306,8 @@ class GuestHandler(ConsoleHandler):
             done = self._look_retry_request(console, by)
         elif route in (ANSWER_PATH, CHECK_PATH):
             done = self._answer_request(console, route, by)
+        elif route == ACCEPT_ALL_PATH:
+            done = self._accept_all_request(console, by)
         elif route == PROMPT_ANSWER_PATH:
             done = self._prompt_answer_request(console, by)
         elif route == RETRY_PATH:
@@ -4558,6 +4605,7 @@ class ConsoleService(ActionPermit):
                  adoption_seconds: float = ADOPTION_SECONDS,
                  pull_reader: Callable[..., tuple[movement.PullRequest, ...]] | None = None,
                  title_reader: Callable[..., Mapping[int, str]] | None = None,
+                 state_reader: Callable[..., Mapping[int, bool]] | None = None,
                  local_reader: Callable[[str, str | None], movement.LocalReading] = movement.read_local,
                  session_reader: Callable[[Sequence[Path], Sequence[movement.SessionTarget]],
                                           tuple[movement.SessionReading, ...]] = movement.read_sessions,
@@ -4804,6 +4852,12 @@ class ConsoleService(ActionPermit):
         self._pull_reader = pull_reader
         self._title_reader = title_reader
         self._titles: dict[str, dict[int, str]] = {}
+        self._state_reader = state_reader
+        # project id to each issue's (tracker slug, closed) last read
+        self._closed_issues: dict[str, dict[int, tuple[str, bool]]] = {}
+        self._states_turn: dict[str, str] = {}  # project id to the tracker slug its states were last asked of
+        # (project id, tracker slug) to the last issue asked (`movement.states_batch`)
+        self._states_cursor: dict[tuple[str, str], int] = {}
         self._titles_asked: dict[str, frozenset[int]] = {}
         self._issue_repos: dict[str, str] = {}  # project id to the repository slug its titles are read from
         self._local_reader = local_reader
@@ -5216,7 +5270,9 @@ class ConsoleService(ActionPermit):
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
-            moves=self._move_notes, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry)
+            moves=self._move_notes, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
+            closed_issues=self._closed_numbers(),
+            owner_view=True)
         return inputs
 
     def _publish(self, *, guests: bool = True) -> None:
@@ -5561,8 +5617,12 @@ class ConsoleService(ActionPermit):
 
     def answer_check(self, project_id: str, key: str, answer_word: str, version: str,
                      note: str | None = None, confirm: str | None = None, *,
-                     by: "guest.GuestActor | None" = None) -> None:
-        """Answer one verification prompt through the owner path; see the module docstring."""
+                     by: "guest.GuestActor | None" = None,
+                     member_of: Callable[[InboxRecord], bool] | None = None) -> None:
+        """Answer one verification prompt through the owner path; see the module docstring.
+
+        `member_of` (Accept all, #2276) is judged on the current record in the section that reserves the slot:
+        False refuses `answer.CARD_CHANGED` before anything is sent."""
         slot = (project_id, key)
         with self._ingest:
             self._guest_refusal(by, project_id)
@@ -5575,6 +5635,8 @@ class ConsoleService(ActionPermit):
             if answer_word == "approve" and (not item.get("confirm", "") or confirm != item["confirm"]):
                 raise answer.Refused(answer.CONFIRM)
             self._tracker_steered(by, project_id, item)
+            if member_of is not None and not member_of(record):
+                raise answer.Refused(answer.CARD_CHANGED)
             if slot in self._sending:
                 raise answer.Refused(answer.SENDING)
             self._sending.add(slot)
@@ -5600,6 +5662,48 @@ class ConsoleService(ActionPermit):
                 if sent and answer_word not in verify_answer.OPEN_ANSWERS and not self._stop.is_set():
                     self._answer_generation += 1
                     self._mark_check_answered(slot, item["comment_id"], by)
+
+    def accept_all(self, project_id: str, card: str, shown_digest: str, *,
+                   by: "guest.GuestActor | None" = None) -> None:
+        """Answer `passed` to every member of the daily card `card` addressed to the viewer; see `held_checks`.
+
+        Under the ingest lock the card is derived again for the viewer from the current records, sprints and clock; it is
+        refused `answer.CARD_CHANGED`, with nothing written, when the card is gone, none of its members is the viewer's
+        or their digest is not `shown_digest`. Each member is then answered in card order through `answer_check`, which
+        judges it again when it reserves the slot (still that version, eligible and addressed to the viewer); the tracker
+        writes run outside the lock. The first refusal or failure stops the rest, and earlier answers stay."""
+        viewer = None if by is None else by.login
+
+        def sprint_of(project: str, issue: object):
+            return tracker_sprint(self._sprints.values(), project, issue)
+
+        with self._ingest:
+            self._guest_refusal(by, project_id)
+            if project_id not in self._states:
+                raise answer.Refused(answer.NOT_OPEN)
+            now_ms = int(self._clock() * 1000)
+            cards = held_checks.daily_cards(
+                [r for (p, _), r in self._inbox.items() if p == project_id and held_checks.eligible(r.item)],
+                sprint_of, now_ms)
+            found = next((c for c in cards if c.key == card), None)
+            members = [] if found is None else held_checks.viewer_members(found, viewer)
+            if by is not None:
+                for member in members:
+                    self._tracker_steered(by, project_id, member.record.item)
+            current_digest = held_checks.membership(held_checks.pairs(members))
+            if not members or current_digest != shown_digest:
+                raise answer.Refused(answer.CARD_CHANGED)
+            plan = held_checks.pairs(members)
+
+        def still_a_member(version):
+            def judged(record: InboxRecord) -> bool:
+                return (record.item.get("version") == version and held_checks.eligible(record.item)
+                        and held_checks.addressee(record, sprint_of, int(self._clock() * 1000)) == viewer)
+            return judged
+
+        for key, version in plan:
+            self.answer_check(project_id, key, held_checks.ACCEPT, version, by=by,
+                              member_of=still_a_member(version))
 
     def _mark_check_answered(self, slot: tuple[str, str], comment_id: int,
                              by: "guest.GuestActor | None" = None) -> None:
@@ -9593,7 +9697,9 @@ class ConsoleService(ActionPermit):
             own = question.get("replaces", {})
             for open_ in sprints.open_questions(sprint):
                 if (open_.question == question["question"]
-                        and (open_.round_id, open_.index) != (own.get("round"), own.get("index"))):
+                        and (open_.round_id, open_.index) != (own.get("round"), own.get("index"))
+                        and not (n in replaced and replaced[n].question == question["question"] and (
+                            files_withheld or not sprints.unchanged(question, open_, checked["blocker"])))):
                     raise sprints.Refused(sprints.REPEATS_OPEN.format(
                         n=n, round=open_.round_id, index=open_.index))
         for n, old in replaced.items():
@@ -9604,16 +9710,16 @@ class ConsoleService(ActionPermit):
         return sprint, checked
 
     def check_round(self, sprint_id: str, secret: str, round_: dict,
-                    uploading: frozenset[str] | None = None) -> int:
-        """The question count of a round `ask_questions` would take now; nothing is written.
+                    uploading: frozenset[str] | None = None) -> tuple[int, list[dict]]:
+        """The question count and the `no_steps` list of a round `ask_questions` would take now; nothing is written.
 
         `uploading` None means the round's file members were left out; a set, even an empty one, means it is whole."""
         with self._ingest:
-            return len(self._checked_ask(
-                sprint_id, secret, round_, uploading is None, uploading or frozenset())[1]["questions"])
+            checked = self._checked_ask(sprint_id, secret, round_, uploading is None, uploading or frozenset())[1]["questions"]
+            return len(checked), card_parts.no_steps(checked)
 
-    def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int]:
-        """Append one `questions.asked` event for an approved sprint; the round's id and size."""
+    def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int, list[dict]]:
+        """Append one `questions.asked` event for an approved sprint; the round's id and size and its `no_steps`."""
         with self._ingest:
             sprint, checked = self._checked_ask(sprint_id, secret, round_)
             payload = {"sprint_id": sprint_id, "goal": sprint.goal, "blocker": checked["blocker"],
@@ -9627,7 +9733,7 @@ class ConsoleService(ActionPermit):
                     payload["look_repo"] = bound
             appended = self.log.append([(QUESTIONS_ASKED, sprint.project_id, payload)])
             self._apply(appended)
-            return appended[-1].seq, len(checked["questions"])
+            return appended[-1].seq, len(checked["questions"]), card_parts.no_steps(checked["questions"])
 
     def withdraw_question(self, sprint_id: str, secret: str, round_id: int, index: int) -> int:
         """Append one `question.withdrawn` event for an open question of the sprint; its seq."""
@@ -10665,7 +10771,11 @@ class ConsoleService(ActionPermit):
             return
         now = self._clock()
         with self._ingest:
-            waiting = {project_id for (project_id, _), record in self._inbox.items() if is_waiting(record.item) or (not record.item.get("answered") and inbox.is_not_ready(record.item))}
+            # An open check that needs a person is read too (#2276): an answer given on the tracker during a colleague's
+            # three days must be seen before the check comes to the owner.
+            waiting = {project_id for (project_id, _), record in self._inbox.items()
+                       if is_waiting(record.item) or held_checks.eligible(record.item)
+                       or (not record.item.get("answered") and inbox.is_not_ready(record.item))}
         for project_id, state in sorted(dict(self._states).items()):
             if self._stop.is_set():
                 return
@@ -11391,6 +11501,89 @@ class ConsoleService(ActionPermit):
                     self._titles_asked[project_id] = asked
                     self._publish()
 
+    def poll_issue_states(self) -> None:
+        """One read of the states of the issues of the shown stopped runs; see the module docstring."""
+        if self._state_reader is None:
+            return
+        with self._ingest:
+            wanted = self._stopped_trackers()
+            changed = False
+            for project_id in list(self._closed_issues):
+                current = wanted.get(project_id, {})
+                kept = {n: read for n, read in self._closed_issues[project_id].items() if current.get(n) == read[0]}
+                if kept != self._closed_issues[project_id]:
+                    changed = True
+                    if kept:
+                        self._closed_issues[project_id] = kept
+                    else:
+                        del self._closed_issues[project_id]
+            for key in [key for key in self._states_cursor if key[0] not in wanted]:
+                del self._states_cursor[key]
+            for project_id in self._states_turn.keys() - wanted.keys():
+                del self._states_turn[project_id]
+            if changed and not self._closed:
+                self._publish()
+        for project_id, trackers in sorted(wanted.items()):
+            if self._stop.is_set():
+                return
+            by_slug: dict[str, list[int]] = {}
+            for number, slug in trackers.items():
+                by_slug.setdefault(slug, []).append(number)
+            slugs = sorted(by_slug)
+            after = self._states_turn.get(project_id)
+            # one tracker a poll: the limit is the project's
+            slug = next((s for s in slugs if after is None or s > after), slugs[0])
+            asked = movement.askable(by_slug[slug])
+            batch, cursor = movement.states_batch(asked, self._states_cursor.get((project_id, slug), 0))
+            ended, found = self._forge_read(
+                project_id, "issue_states_read_failed",
+                lambda: self._state_reader(slug, batch, cancelled=self._stop.is_set))
+            if ended:
+                return
+            with self._ingest:
+                if project_id in self._states and not self._closed and not self._stop.is_set():
+                    self._states_turn[project_id] = slug  # a failed batch is not asked again at once
+                    self._states_cursor[(project_id, slug)] = cursor
+                    if found is None:
+                        continue
+                    # the trackers as they are now, not as they were asked
+                    current = self._stopped_trackers().get(project_id, {})
+                    kept = {n: read for n, read in self._closed_issues.get(project_id, {}).items()
+                            if current.get(n) == read[0] and not (read[0] == slug and n in batch)}
+                    kept.update({n: (slug, closed) for n, closed in found.items() if current.get(n) == slug})
+                    if self._closed_issues.get(project_id, {}) != kept:
+                        if kept:
+                            self._closed_issues[project_id] = kept
+                        else:
+                            self._closed_issues.pop(project_id, None)
+                        self._publish()
+
+    def _stopped_trackers(self) -> dict[str, dict[int, str]]:
+        """Under the ingest lock: per registered project, each issue whose shown run is stopped, mapped to the tracker
+        slug its run recorded; an issue whose tracker cannot be read from here is absent."""
+        lines = engine_runs.project_lines(self._engine_states, int(self._clock() * 1000))
+        recorded = {state.run: state.tracker for state in self._engine_states}
+        found: dict[str, dict[int, str]] = {}
+        for project_id, entries in lines.items():
+            if project_id not in self._states:
+                continue
+            trackers: dict[int, str] = {}
+            for entry in entries:
+                if entry["reading"] == "stopped":
+                    slug = movement.tracker_slug(recorded.get(entry["run_id"]))
+                    if slug is not None:
+                        trackers[entry["issue"]] = slug
+            if trackers:
+                found[project_id] = trackers
+        return found
+
+    def _closed_numbers(self) -> dict[str, frozenset[int]]:
+        """Under the ingest lock: per project, the issues read closed in the tracker their stopped run still names."""
+        current = self._stopped_trackers() if self._closed_issues else {}
+        return {project_id: frozenset(n for n, (slug, closed) in read.items()
+                                      if closed and current.get(project_id, {}).get(n) == slug)
+                for project_id, read in self._closed_issues.items()}
+
     def _live_issues(self, project_id: str) -> tuple[frozenset[int], frozenset[int]]:
         """Under the ingest lock: the issues of the runs in sessions not ended, and those of them sitting in a lock step."""
         sids = {sid for sid, session in self._sessions.items()
@@ -11407,6 +11600,7 @@ class ConsoleService(ActionPermit):
                 if self._pull_reader is not None:
                     self.poll_movement()
                 self.poll_titles()
+                self.poll_issue_states()
             except Exception as error:
                 print(f"console: movement_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
             if self._stop.wait(self._movement_seconds):
@@ -11490,7 +11684,7 @@ class ConsoleService(ActionPermit):
             self._adoption_thread = threading.Thread(
                 target=self._adopt, name=ADOPTION_THREAD, daemon=True)
             self._adoption_thread.start()
-        if self._pull_reader is not None or self._title_reader is not None:
+        if self._pull_reader is not None or self._title_reader is not None or self._state_reader is not None:
             self._movement_thread = threading.Thread(
                 target=self._move, name=MOVEMENT_THREAD, daemon=True)
             self._movement_thread.start()

@@ -167,12 +167,15 @@ def wrap_append(original):
 
 def wrap_result(original):
     def write_result(*args, **kwargs):
+        path = Path(args[0])
+        step, visit, _ = path.name.rsplit(".", 2)
+        point = {"run": label(path.parent.parent), "event": RESULT_FILE, "step": step, "visit": int(visit),
+                 "occurrence": 1}
+        if point == TARGET:  # as for a ledger write: no sibling lane is left between its spawn and its record
+            await_recorded_spawns(path.parent.parent.parent)
         with LOCK:
             result = original(*args, **kwargs)
-            path = Path(args[0])
-            step, visit, _ = path.name.rsplit(".", 2)
-            reached({"run": label(path.parent.parent), "event": RESULT_FILE, "step": step, "visit": int(visit),
-                     "occurrence": 1})
+            reached(point)
             return result
     return write_result
 
@@ -190,7 +193,7 @@ def wrap_resumed(original):
     def resumed(*args, **kwargs):
         found = original(*args, **kwargs)
         if found is not None and found.stop is None:
-            return dataclasses.replace(found, resume=False)
+            return dataclasses.replace(found, resume=False, answered=None)
         return found
     return resumed
 

@@ -19,9 +19,10 @@ Layout, under `~/.agents/state/engine/runs/<run id>/` (mode 0700):
     results/<step>.<visit>.json  a step visit's stored result
     results/<step>.<visit>.event.json  the visit's `result_stored` event, staged before its result file
     sessions/<step>.<visit>.{system.md,prompt.md,json,resume.json,resume.prompt.md,denied.json,denied.prompt.md}
-    sessions/<step>.<visit>.continue-<n>.{json,prompt.md}
-                        an agent step visit's launch files and raw result (the `continue-<n>` ones are a
-                        continued run's launch under attempt `n`, 2 or more), created with the first one stored
+    sessions/<step>.<visit>.continue-<n>.{json,prompt.md}, .answered-<n>.answer
+                        an agent step visit's launch files and raw result (`continue-<n>` is a continued run's launch
+                        under attempt `n`; `answered-<n>.answer` is attempt `n`'s answer, stored before its
+                        `session_answered`), created with the first one stored
 
 The run id is `<issue>-<UTC start as %Y%m%dT%H%M%SZ>-<four [a-z0-9]>`. It orders only to the second, so `run.json` also
 carries `sequence`: one above the greatest `sequence` among the issue's earlier runs, the order `find_runs` returns. The
@@ -80,8 +81,7 @@ from agent_tools.project_contract import agent_platform
 
 RUN_ID_RE = re.compile(r"^([1-9][0-9]*)-([0-9]{8}T[0-9]{6}Z)-([a-z0-9]{4})$")
 TOKEN_RE = re.compile(r"^[a-z0-9]{4}$")
-RUN_MEMBERS = ("host", "inputs", "issue", "platform_revision", "procedure", "project",
-               "run", "sequence", "started")
+RUN_MEMBERS = ("host", "inputs", "issue", "platform_revision", "procedure", "project", "run", "sequence", "started")
 PARENT_MEMBER = "parent"
 STARTER_MEMBER = "starter"
 OPTIONAL_RUN_MEMBERS = ("tracker", PARENT_MEMBER, STARTER_MEMBER)
@@ -133,9 +133,7 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "run_continued": frozenset(("step", "visit", "answer", "carry")),
 }
 # Members `append_event` requires beyond what a reader requires, so a ledger written before them stays readable.
-APPEND_REQUIRED: Mapping[str, frozenset[str]] = {
-    "run_continued": frozenset(("step",)),
-}
+APPEND_REQUIRED: Mapping[str, frozenset[str]] = {"run_continued": frozenset(("step",))}
 REPEAT_ENTRIES = 3  # the build entries in a row at one stop that make it repeated (`stop_reached.repeated`)
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 LOOK_HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -176,8 +174,7 @@ def _is_name(value: object) -> bool:
 def make_run_id(issue: int, started: datetime, token: str) -> str:
     if not _is_int(issue) or issue < 1:
         raise LedgerError("issue must be an integer of at least 1")
-    if not isinstance(started, datetime) or started.tzinfo is None \
-            or started.utcoffset() is None:
+    if not isinstance(started, datetime) or started.tzinfo is None or started.utcoffset() is None:
         raise LedgerError("start time must be timezone-aware")
     if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
         raise LedgerError("token must be four characters of [a-z0-9]")
@@ -253,8 +250,7 @@ def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path
     """Create the run directory and return its path; a `before_publish(staged)` raise leaves no run.
 
     With `parent` (a run id) the run is a child: its `run.json` also names the parent."""
-    for label, value in (("project", project), ("platform_revision", platform_revision),
-                         ("host", host)):
+    for label, value in (("project", project), ("platform_revision", platform_revision), ("host", host)):
         if not _is_name(value):
             raise LedgerError(f"{label} must be a non-empty string")
     if not isinstance(procedure, str) or not NAME_RE.fullmatch(procedure):
@@ -277,8 +273,7 @@ def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path
     final = root / run_id
     if os.path.lexists(final):
         raise LedgerError(f"run {run_id} already exists")
-    sequence = 1 + max((document["sequence"] for _, document in _issue_runs(root, issue)),
-                       default=0)
+    sequence = 1 + max((document["sequence"] for _, document in _issue_runs(root, issue)), default=0)
     temporary = root / f".{run_id}.tmp"
     os.mkdir(temporary, 0o700)
     try:
@@ -723,7 +718,7 @@ def store_result(run_dir: Path, *, step: str, visit: int, result: object, at: st
 SESSION_FILE_RE = re.compile(
     r"[a-z][a-z0-9-]*\.[1-9][0-9]*\."
     r"(json|system\.md|prompt\.md|resume\.json|resume\.prompt\.md|denied\.json|denied\.prompt\.md"
-    r"|continue-[1-9][0-9]*\.json|continue-[1-9][0-9]*\.prompt\.md)")
+    r"|continue-[1-9][0-9]*\.json|continue-[1-9][0-9]*\.prompt\.md|answered-[1-9][0-9]*\.answer)")
 
 
 def store_session_file(run_dir: Path, name: str, data: bytes) -> Path:
@@ -873,6 +868,7 @@ class RunState:
     delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
     tests_measured: bool | None = None  # the console's reading of the run's latest `prove` result (issue 2139); not in `as_json`
     tests_reason: str | None = None  # why it measured nothing, when `tests_measured` is false; not in `as_json`
+    tracker: str | None = None  # the tracker identity of the run's issue, set by the console poll; not in `as_json`
 
     def as_json(self) -> dict:
         return {"run": self.run, "project": self.project, "issue": self.issue,
@@ -884,8 +880,7 @@ class RunState:
 
 
 def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
-         alive: Callable[[int, str], bool],
-         holder: Mapping[str, object] | None = None) -> RunState:
+         alive: Callable[[int, str], bool], holder: Mapping[str, object] | None = None) -> RunState:
     """Derive a run's state from its events in one pass; no file, clock or process.
 
     `process` is the last one with no stored result, `alive` its probe's answer, whatever the stop or done state;
@@ -908,8 +903,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
         for pair in list(open_waits):
             summary, started = pair
             if kind is None or summary["wait"] == kind:
-                summary["seconds"] = (parse_rfc3339_utc(at)
-                                      - parse_rfc3339_utc(started)).total_seconds()
+                summary["seconds"] = (parse_rfc3339_utc(at) - parse_rfc3339_utc(started)).total_seconds()
                 open_waits.remove(pair)
                 if kind is not None:
                     return
@@ -981,8 +975,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                                       startup_seconds=event.get("startup_seconds"))
     process = list(open_processes.values())[-1] if open_processes else None
     running = alive(process["pid"], process["started"]) if process is not None else False
-    engine = ({"pid": holder["pid"], "started": holder["started"]}
-              if holder is not None else None)
+    engine = ({"pid": holder["pid"], "started": holder["started"]} if holder is not None else None)
     engine_running = alive(engine["pid"], engine["started"]) if engine else False  # type: ignore[arg-type]
     return RunState(run=run["run"], project=run["project"], issue=run["issue"],  # type: ignore[arg-type]
                     stage=stage, step=step, wait=wait, stop=stop, done=done,

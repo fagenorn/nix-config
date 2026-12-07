@@ -12,7 +12,6 @@ tools-path integration test's own limits fit the timeout of the job that runs it
 
 import contextlib
 import importlib
-import os
 import re
 import shlex
 import shutil
@@ -26,6 +25,7 @@ from agent_tools.delivery.local_suite import local_members, online_only_entries
 from agent_tools.delivery.suite_patterns import directory_listing, expand
 from agent_tools.delivery.suite_runner import SUITE_RECIPE, suite_members
 from tests import test_dotnet_tools_path
+from tests.dotnet_replay_support import make_stand_ins, run_replay
 from tests.test_branch_protection import (
     REPO_ROOT,
     REQUIRED_CONTEXTS,
@@ -154,7 +154,7 @@ DOTNET_RUNS = {
         "> \"$RUNNER_TEMP/parity.txt\" || code=$?",
         '          cat "$RUNNER_TEMP/parity.txt"',
         '          test "$code" = 0',
-        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 188 cases, 0 differ"',
+        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 190 cases, 0 differ"',
         "          code=0",
         "          python3 tests/claims_parity.py --only owner-action/ "
         "--forge-claim \"$exe forge-claim\" > \"$RUNNER_TEMP/parity-owner-action.txt\" || code=$?",
@@ -295,34 +295,42 @@ class DotnetSolutionJobTest(unittest.TestCase):
             step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
         # (last line and exit of the claim run, last line and exit of the owner-action run, whether the step passes)
         for claims, owner, passes in (
-            (("parity: 188 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
-            (("parity: 187 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 188 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 188 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
-            (("parity: 188 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
-            (("parity: 188 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
-            (("parity: 188 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
-            (("parity: 188 cases, 0 differ", 0), ("parity: 188 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), True),
+            (("parity: 189 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 1 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 0 differ", 1), ("parity: 71 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 70 cases, 0 differ", 0), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 71 cases, 1 differ", 1), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 71 cases, 0 differ", 1), False),
+            (("parity: 190 cases, 0 differ", 0), ("parity: 190 cases, 0 differ", 0), False),
         ):
             with self.subTest(claims=claims, owner=owner), tempfile.TemporaryDirectory() as scratch:
-                bin_dir = Path(scratch, "bin")
-                bin_dir.mkdir()
-                (bin_dir / "nix").write_text("#!/bin/sh\necho /nowhere\n")
-                (bin_dir / "git").write_text(
-                    "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/git.log\"\n"
-                    "case \"$1\" in archive) tar -cf - -T /dev/null;; esac\n")
-                (bin_dir / "python3").write_text(
-                    "#!/bin/sh\necho 'a/case: same'\n"
-                    f"case \"$*\" in\n  *--only\\ owner-action/\\ *) echo '{owner[0]}'; exit {owner[1]};;\n"
-                    f"  *) echo '{claims[0]}'; exit {claims[1]};;\nesac\n")
-                for tool in bin_dir.iterdir():
-                    tool.chmod(0o755)
-                done = subprocess.run(
-                    ["bash", "-e", "-o", "pipefail", "-c", script], cwd=scratch, capture_output=True, text=True,
-                    env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": scratch}, timeout=60,
-                )
+                stand_ins = {
+                    "nix": "#!/bin/sh\necho /nowhere\n",
+                    "git": "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/git.log\"\n"
+                           "case \"$1\" in archive) tar -cf - -T /dev/null;; esac\n",
+                    "python3": "#!/bin/sh\necho 'a/case: same'\n"
+                               f"case \"$*\" in\n  *--only\\ owner-action/\\ *) echo '{owner[0]}'; exit {owner[1]};;\n"
+                               f"  *) echo '{claims[0]}'; exit {claims[1]};;\nesac\n",
+                }
+                make_stand_ins(scratch, stand_ins)
+                done = run_replay(script, scratch, stand_ins)
                 self.assertEqual(passes, done.returncode == 0, done.stdout + done.stderr)
                 self.assertEqual(Path(scratch, "git.log").read_text().splitlines(), PINNED_GIT_CALLS)
+
+    def test_a_replay_stand_in_the_shell_cannot_run_fails_the_test_naming_it(self):
+        script = "\n".join(line[10:] for line in owned(
+            step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
+        script = 'echo started > "$RUNNER_TEMP/started"\n' + script  # the witness that the shell never started
+        for broken in ("nix", "git", "python3"):
+            with self.subTest(stand_in=broken), tempfile.TemporaryDirectory() as scratch:
+                stand_ins = {name: "#!/bin/sh\nexit 0\n" for name in ("nix", "git", "python3")}
+                bin_dir = make_stand_ins(scratch, stand_ins)
+                (bin_dir / broken).chmod(0o644)
+                with self.assertRaisesRegex(AssertionError, f"the stand-in {broken} cannot run"):
+                    run_replay(script, scratch, stand_ins)
+                self.assertFalse(Path(scratch, "started").exists())  # the replay never started
+                self.assertFalse(Path(scratch, "git.log").exists())  # nor did the real tool run
 
     def test_the_rollback_replay_reads_the_previous_forge_claim_from_a_pinned_main_commit(self):
         sha = PREVIOUS_GENERATION
@@ -337,21 +345,16 @@ class DotnetSolutionJobTest(unittest.TestCase):
         self.assertIn(f"--previous-owner-actions {PREVIOUS_OWNER_ACTIONS} ", script)
         # The step fetches and archives the pinned shas only, then passes the archived launcher and python/.
         with tempfile.TemporaryDirectory() as scratch:
-            bin_dir = Path(scratch, "bin")
-            bin_dir.mkdir()
-            (bin_dir / "nix").write_text("#!/bin/sh\necho /nowhere\n")
-            (bin_dir / "git").write_text(
-                "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/git.log\"\n"
-                "case \"$1\" in archive) tar -cf - -T /dev/null;; esac\n")
-            (bin_dir / "python3").write_text(
-                "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/python.log\"\necho 'a/case: same'\n"
-                "case \"$*\" in\n  *--only\\ owner-action/\\ *) echo 'parity: 71 cases, 0 differ';;\n"
-                "  *) echo 'parity: 188 cases, 0 differ';;\nesac\n")
-            for tool in bin_dir.iterdir():
-                tool.chmod(0o755)
-            done = subprocess.run(
-                ["bash", "-e", "-o", "pipefail", "-c", script], cwd=scratch, capture_output=True, text=True,
-                env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": scratch}, timeout=60)
+            stand_ins = {
+                "nix": "#!/bin/sh\necho /nowhere\n",
+                "git": "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/git.log\"\n"
+                       "case \"$1\" in archive) tar -cf - -T /dev/null;; esac\n",
+                "python3": "#!/bin/sh\necho \"$*\" >> \"$RUNNER_TEMP/python.log\"\necho 'a/case: same'\n"
+                           "case \"$*\" in\n  *--only\\ owner-action/\\ *) echo 'parity: 71 cases, 0 differ';;\n"
+                           "  *) echo 'parity: 190 cases, 0 differ';;\nesac\n",
+            }
+            make_stand_ins(scratch, stand_ins)
+            done = run_replay(script, scratch, stand_ins)
             self.assertEqual(0, done.returncode, done.stdout + done.stderr)
             self.assertEqual(Path(scratch, "git.log").read_text().splitlines(), PINNED_GIT_CALLS)
             replay = Path(scratch, "python.log").read_text().splitlines()[0]

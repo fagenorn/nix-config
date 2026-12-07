@@ -80,10 +80,11 @@ and no new visit starts. The session recorded for the visit is launched again un
 `prompt.md`. The launch's prompt is stored as `sessions/<step>.<visit>.continue-<attempt>.prompt.md` when absent, and
 each record as `.continue-<attempt>.json`. A miss on a continued launch is `no-reply` at once; a denial is asked again
 once unless the visit's persisted `.denied.prompt.md` shows it already was; every later launch of the visit resumes. A
-visit with a stored result (with or without its outcome) or a recorded stop after its entry (`quota-wait`,
-`tool-denied`, `stopped-by-request`) or a launch that ended with its record stored (a `Fault` such as no structured
-reply; each record names its `attempt`) is not resumed but rewound to a new visit as before, its `run_continued`
-clearing the stop and closing an open usage-limit wait. A resumed visit appends no `run_continued`, so the continuing
+visit with a stored result (graded or not), a recorded stop after its entry (`quota-wait`, `tool-denied`,
+`stopped-by-request`) or an all-out last launch is not resumed but rewound to a new visit, its `run_continued` clearing
+the stop and closing an open usage-limit wait; a stored refusal records its `tool-denied` stop and launches nothing, and an
+answered last launch (`session_answered`, its `.answered-<attempt>.answer` stored first) is handled again from that file,
+never launched again (a miss whose re-ask was stored and not sent sends that re-ask once); any other launch, or one that saved a re-ask, resumes. A resumed visit appends no `run_continued`, so the continuing
 call closes every wait the killed engine left open with a `wait_ended` of its kind (a usage-limit or `host-slot` wait)
 before the visit launches. The same holds with earlier results stale when each stale step is a `read` command that
 answers as it did (`engine_resume.unchanged`), and for a `call` visit a killed engine left interrupted (`engine_resume`, `_owed_at_entry`).
@@ -464,8 +465,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
     engine_strays.sweep(engine_ledger.runs_root(), _now)  # the strays of every run whose lock is free are ended
     try:
         root = engine_ledger.runs_root()
-        if (not os.path.lexists(creation_lock_path(root, issue))
-                and not engine_ledger.find_runs(root, issue, project)):
+        if not os.path.lexists(creation_lock_path(root, issue)) and not engine_ledger.find_runs(root, issue, project):
             # A new run's set is judged before the runs root or the issue's creation lock exists; when either exists the
             # judgement waits for the lock, so a running or open run answers first.
             checked = _validate(procedures_dir, table, caps=True, entry=entry)
@@ -1446,7 +1446,11 @@ def _launch_until_answered(
     role, schema, system = launch_of
     attempt, limited, waiting, released, retried, no_reply = (
         1 if resumed is None else resumed.attempt), set(), False, False, False, False
-    missed, text = resumed is not None, prompt
+    replay = None if resumed is None else resumed.answered
+    reask_prompt = run_dir / "sessions" / f"{name}.{visit}.resume.prompt.md"
+    missed = resumed is not None and (replay is None or (
+        reask_prompt.exists() and not engine_resume.reask_unsent(run_dir, name, visit, resumed.attempt)))
+    text = prompt
     earlier: list[tuple[engine_session.Launched, engine_session.Reading]] = []
     asked = None if resumed is None else engine_session.asked_calls(run_dir / "sessions", name, visit)
     if resumed is not None:  # a re-asked launch's use stays in the visit when its re-ask was cut short
@@ -1460,10 +1464,11 @@ def _launch_until_answered(
         waiting = True
 
     def record(launched: engine_session.Launched, reading: engine_session.Reading, retry: str | None = None) -> None:
-        engine_session.store_record(
-            run_dir, (name, visit, session, attempt), launched, reading, schema,
-            f".continue-{attempt}" if resumed is not None else ".denied" if asked is not None
-            else ".resume" if missed else "", retry, earlier)
+        suffix = (f".continue-{attempt}" if resumed is not None else ".denied" if asked is not None
+                  else ".resume" if missed else "")
+        if not (run_dir / "sessions" / f"{name}.{visit}{suffix}.json").exists():  # a replayed answer is recorded once
+            engine_session.store_record(run_dir, (name, visit, session, attempt), launched, reading, schema,
+                                        suffix, retry, earlier)
 
     def stop_at(launched: engine_session.Launched, reading: engine_session.Reading, end: str,
                 need: str, detail: str) -> tuple:
@@ -1481,37 +1486,42 @@ def _launch_until_answered(
             engine_process_events.started(run_dir, name, visit, pid, _now, answered=answered and attempt == 1,
                                           cwd=root if worktree else None)  # the first spawn delivers the brief
 
-        root = session_dir()  # the directory is validated before each launch, a resume included
-        guard = _guard(root)
-        if isinstance(guard, engine_guard.Unavailable):
-            raise Fault(f"step {name} was not launched: the host's settings no longer load the "
-                        f"lifecycle guard hook: {guard.reason}")
-        if attempt > 1:
-            _record(run_dir, "session_resuming", step=name, visit=visit, session=session, attempt=attempt)
-        with tempfile.TemporaryDirectory() as scratch:
-            answer_path = Path(scratch) / "answer.json"
-            env = {**os.environ, engine_session.ANSWER_ENV: str(answer_path)}
-            if released:
-                env.pop("CLAUDE_ACCOUNT", None)
-            with engine_process_events.recording(run_dir, name, visit, _now):
-                launched = engine_session.launch(
-                    engine_session.launch_argv(role, schema, session, system,
-                                          resume=attempt > 1 and (resumed is None or resumed.resume
-                                                                  or attempt > resumed.attempt)),
-                    root, text, on_start=on_start, env=env,
-                    timeout=engine_session.bounds(role.name).wall_seconds, stop=stop)
-            engine_process_events.session_ended(run_dir, name, visit, launched, root, worktree, _now)
-            answer = engine_session.read_answer(answer_path)
-        reading = engine_session.read_result(launched.stdout)
-        if answer.all_out and launched.exit_code == engine_session.ALL_OUT_EXIT:
-            wait(answer.resumes_at)
-            return stop_at(launched, reading, procedure_terms.QUOTA_WAIT, QUOTA_NEED, (
-                f"Every account is out of usage; the {ENTRY} procedure waits at step {name} "
-                f"until {answer.resumes_at or 'an unknown time'}."))
-        account = answer.account or "unknown"
-        if started:
-            _record(run_dir, "session_answered", step=name, visit=visit, session=session, attempt=attempt,
-                    account=account)
+        if replay is not None:  # the answer a killed engine stored and never acted on: nothing is launched
+            (launched, account), replay = replay, None
+            reading = engine_session.read_result(launched.stdout)
+        else:
+            root = session_dir()  # the directory is validated before each launch, a resume included
+            guard = _guard(root)
+            if isinstance(guard, engine_guard.Unavailable):
+                raise Fault(f"step {name} was not launched: the host's settings no longer load the "
+                            f"lifecycle guard hook: {guard.reason}")
+            if attempt > 1:
+                _record(run_dir, "session_resuming", step=name, visit=visit, session=session, attempt=attempt)
+            with tempfile.TemporaryDirectory() as scratch:
+                answer_path = Path(scratch) / "answer.json"
+                env = {**os.environ, engine_session.ANSWER_ENV: str(answer_path)}
+                if released:
+                    env.pop("CLAUDE_ACCOUNT", None)
+                with engine_process_events.recording(run_dir, name, visit, _now):
+                    launched = engine_session.launch(
+                        engine_session.launch_argv(role, schema, session, system,
+                                              resume=attempt > 1 and (resumed is None or resumed.resume
+                                                                      or attempt > resumed.attempt)),
+                        root, text, on_start=on_start, env=env,
+                        timeout=engine_session.bounds(role.name).wall_seconds, stop=stop)
+                engine_process_events.session_ended(run_dir, name, visit, launched, root, worktree, _now)
+                answer = engine_session.read_answer(answer_path)
+            reading = engine_session.read_result(launched.stdout)
+            if answer.all_out and launched.exit_code == engine_session.ALL_OUT_EXIT:
+                wait(answer.resumes_at)
+                return stop_at(launched, reading, procedure_terms.QUOTA_WAIT, QUOTA_NEED, (
+                    f"Every account is out of usage; the {ENTRY} procedure waits at step {name} "
+                    f"until {answer.resumes_at or 'an unknown time'}."))
+            account = answer.account or "unknown"
+            if started:
+                engine_session.store_answered(run_dir, (name, visit, attempt), launched, account)
+                _record(run_dir, "session_answered", step=name, visit=visit, session=session, attempt=attempt,
+                        account=account)
         if calls := engine_session.denied_calls(reading):  # a reported refusal outranks a bound
             if (asked is None and not launched.timed_out
                     and reading.subtype not in engine_session.CAP_SUBTYPES
@@ -1542,8 +1552,9 @@ def _launch_until_answered(
                     no_reply = True
                     break
                 record(launched, reading)
-                engine_ledger.store_session_file(run_dir, f"{name}.{visit}.resume.prompt.md",
-                                                 engine_session.REASK_PROMPT.encode("utf-8"))
+                if not reask_prompt.exists():  # a killed engine stored it before it sent it
+                    engine_ledger.store_session_file(run_dir, reask_prompt.name,
+                                                     engine_session.REASK_PROMPT.encode("utf-8"))
                 earlier.append((launched, reading))
                 missed, text, attempt = True, engine_session.REASK_PROMPT, attempt + 1
                 continue

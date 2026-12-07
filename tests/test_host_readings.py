@@ -777,6 +777,7 @@ class RunReadsEachHostOnce(unittest.TestCase):
         "tests.test_omlx_declaration": ("omlx",),
         "tests.test_omlx_activation_hold": ("omlx",),
         "tests.test_memory_budget": ("memory-budget",),
+    "tests.test_memory_floor_activation": ("memory-budget",),
     }
     # test ids the sweep does not run because they evaluate for real
     REAL_EVALUATIONS = ("tests.test_github_runners.RegisterRunnersTest.test_one_recipe_run_evaluates_the_real_configuration",)
