@@ -1,18 +1,22 @@
 """The moments the desk's rows are read against (#2303): one derived view for each, shared by the view and page tests."""
 import dataclasses
 
+from agent_tools.console.event_log import BRIEF_APPROVED, BRIEF_SENT, GOAL_STATED, SPRINT_REPORTED, Event
 from agent_tools.console.movement import SessionMovement
+from agent_tools.console.sprints import SprintState, sprint_states
 from agent_tools.console.view import derive_view
 
 from .test_console_engine_runs import LAST_AT, LIVE, bare_state
 from .test_console_sprint_engine import engine_state
-from .test_console_view import A, MIN, NAME, R, iso, moving, open_item, reported, session, started, state, with_manager
+from .test_console_view import (
+    A, MIN, NAME, PARTS, R, SEVEN, T0_MS, iso, moving, open_item, reported, session, started, state, with_manager)
 
 NOW = R + 20 * MIN
 TITLES = {"p00": {4: "Resume the import", 5: "Retry on a crash", 6: "Keep a checkpoint"}}
 STATED_UNTIL = iso(R + 120 * MIN)
 MOVING_ISSUES = (4, 5, 6)
 WAIT_REASON = "the project's online checks have not started"
+CARD_QUESTION = "Open the Amazon account?"
 
 
 def _running(issues=MOVING_ISSUES):
@@ -54,24 +58,49 @@ def moment_4(**extra) -> dict:
     return derive_view([state("p00", 1)], records=records, now_ms=NOW, issue_titles=TITLES, engine_runs=stopped, **extra)
 
 
-def moment_5(until=STATED_UNTIL, reason=WAIT_REASON, now=R + 5 * MIN, **extra) -> dict:
-    """One owner card opened before the report, no run moving, and a report that states a wait ahead with its reason;
+def folded_sprint(*reports) -> SprintState:
+    """The sprint after real events: a goal and an approved brief at the start, then one report per `(at_ms, rows, extra)`;
+    its manager is started, so no revision of `Report` needs to know how a finish is kept."""
+    events = [Event(1, iso(T0_MS), GOAL_STATED, "p00", {"sprint_id": A, "goal": "make the importer resumable"}),
+              Event(2, iso(T0_MS), BRIEF_SENT, "p00", {"sprint_id": A, "version": 1, "goal": "one", "brief": PARTS}),
+              Event(3, iso(T0_MS), BRIEF_APPROVED, "p00", {"sprint_id": A, "version": 1, "goal": "one"})]
+    for seq, (at_ms, rows, extra) in enumerate(reports, 4):
+        report = {"status": "two slices are building", "phase": "running", "milestone": "Importer resumes",
+                  "tracker_url": "https://github.com/owner/p00/milestone/3", "next": "start the resume slice",
+                  "issues": [{"issue": n, "stage": stage} for n, stage in rows], "inbox": [], **extra}
+        events.append(Event(seq, iso(at_ms), SPRINT_REPORTED, "p00", {"sprint_id": A, "goal": "g", "report": report}))
+    return with_manager(sprint_states(events)[A])
+
+
+def _card(opened_ms) -> dict:
+    """One owner card a reader can open: opened at `opened_ms`, with the question and the blocked work the page draws."""
+    record = open_item("p00", "k1", 4)
+    return {("p00", "k1"): dataclasses.replace(
+        record, waiting_since=iso(opened_ms),
+        item={**record.item, "question": CARD_QUESTION, "blocks": "the purchase slice", "blocker": False})}
+
+
+def moment_5(until=STATED_UNTIL, reason=WAIT_REASON, now=R + 5 * MIN, opened=R - 10 * MIN, **extra) -> dict:
+    """One owner card opened at `opened`, long before a report that states a wait ahead with its reason, no run moving;
     `now` is inside the quiet window, so the card's own sentence reads unless a later `now` makes the sprint idle."""
-    base = reported(with_manager(started(A)), R)
-    stated = dataclasses.replace(base, report=dataclasses.replace(base.report, wait_until=until, wait_reason=reason))
-    records = {("p00", "k1"): open_item("p00", "k1", 4)}
-    return derive_view([state("p00", 1)], sprints={A: stated}, now_ms=now, issue_titles=TITLES, records=records, **extra)
+    stated = {k: v for k, v in (("wait_until", until), ("wait_reason", reason)) if v is not None}
+    sprint = folded_sprint((R + 2 * MIN, SEVEN, stated))
+    return derive_view([state("p00", 1)], sprints={A: sprint}, now_ms=now, issue_titles=TITLES,
+                       records=_card(opened), **extra)
 
 
-def moment_6(opened=R + MIN, finished=R + 2 * MIN, at=R + 2 * MIN, **extra) -> dict:
-    """One owner card opened at `opened`, then a report at `at` listing issue 4 as finished at `finished` (None: no finished
-    issue), nothing moving and no stated wait; `now` is inside the quiet window."""
-    base = reported(with_manager(started(A)), at)
-    landed = dataclasses.replace(base, report=dataclasses.replace(
-        base.report, finished=() if finished is None else (4,), finished_at=None if finished is None else iso(finished)))
-    card = open_item("p00", "k1", 4)
-    records = {("p00", "k1"): dataclasses.replace(card, waiting_since=iso(opened))}
-    return derive_view([state("p00", 1)], sprints={A: landed}, now_ms=R + 5 * MIN, issue_titles=TITLES, records=records, **extra)
+def moment_6(opened=R + MIN, finished=R + 2 * MIN, later=None, **extra) -> dict:
+    """One owner card opened at `opened`; a report at R lists issue 4 building, then one at `finished` (None: no such
+    report) lists it landed, and one at `later` (None: no such report) lists it landed again; nothing moves and no wait is
+    stated, `now` is inside the quiet window."""
+    landed = tuple((n, "landed" if n == 4 else stage) for n, stage in SEVEN)
+    reports = [(R, SEVEN, {})]
+    if finished is not None:
+        reports.append((finished, landed, {}))
+    if later is not None:
+        reports.append((later, landed, {}))
+    return derive_view([state("p00", 1)], sprints={A: folded_sprint(*reports)}, now_ms=R + 5 * MIN, issue_titles=TITLES,
+                       records=_card(opened), **extra)
 
 
 def deaf_only(**extra) -> dict:

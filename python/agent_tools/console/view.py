@@ -774,7 +774,7 @@ one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner
 `NOW_QUESTION_TEXT` with the first one's text; a waiting item (`waiting` above 0) while an answered look card's approval failed
 to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT`; any other waiting item,
 `NOW_DECISION_TEXT` (for those three card waits, a stated wait still ahead with its `wait_reason`, #2401, stands in their sentence, `NOW_WAIT_TEXT`
-with `now_until` and `now_reason`, after the moving sentence and before `NOW_IDLE_TEXT`, and the rule stays `owner`, so the label stays "waits on you"; below the stated wait and above `NOW_IDLE_TEXT`, work finished since the sprint's oldest open owner card opened, `Report.finished_at` later than that card's `at` or `waiting_since`, stands in the same sentences as the just-finished clause, `deliveries.work_parts`' second part, the rule still `owner`); a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; with a run
+with `now_until` and `now_reason`, after the moving sentence and before `NOW_IDLE_TEXT`, and the rule stays `owner`, so the label stays "waits on you"; below the stated wait and above `NOW_IDLE_TEXT`, work finished since the sprint's oldest open owner card opened, `Report.finished_at` later than that card's age, a question's `first_asked` else its `at` (an answered look card not yet posted counts) or a record's `waiting_since`, compared as instants, stands in the same sentences as the just-finished clause, `deliveries.work_parts`' second part, the rule still `owner`); a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; with a run
 that reads `moving` (`SprintEngine.moving_issues`, #2303), the moving sentence (`deliveries.moving_sentence`, "Building 3 issues:
 \u201cA\u201d, \u201cB\u201d and 1 more") in place of every sentence above it that is not a stop, a draft or the brief's, and of every
 one below it, followed by `; ` and the refusal when the merge was refused; else a shown merge refusal (`sprints.merge_refused`),
@@ -2351,10 +2351,12 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         groups, report.finished, titles, sprint_title(state))
     finished_since_card = None
     if report is not None and report.finished_at is not None:
-        opened = [_millis(q.at) for q in open_questions(state)]
-        opened += [_millis(r.waiting_since) for r in _sprint_named(state, mine)
+        # The card's age as the card shows it: a replacing question keeps the first one's, and an answered look
+        # card whose approval is not yet posted still waits (the cards `sprint_waiting` counts).
+        opened = [datetime.fromisoformat(q.first_asked or q.at) for q in (*open_questions(state), *pending_looks(state))]
+        opened += [datetime.fromisoformat(r.waiting_since) for r in _sprint_named(state, mine)
                    if r not in checks and not r.item.get("answered")]
-        if opened and _millis(report.finished_at) > min(opened):
+        if opened and datetime.fromisoformat(report.finished_at) > min(opened):
             finished_since_card = parts[1]
     building = (work_words.moving_sentence(engine.moving_issues, titles, sprint_title(state))
                 if engine.moving_issues else None)

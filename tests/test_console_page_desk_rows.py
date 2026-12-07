@@ -9,7 +9,7 @@ from agent_tools.console import turns as turns_module
 from agent_tools.console.sprints import NOW_DECISION_TEXT
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .console_desk_moments import WAIT_REASON, moment_1, moment_2, moment_3, moment_4, moment_5, moment_6
+from .console_desk_moments import CARD_QUESTION, WAIT_REASON, moment_1, moment_2, moment_3, moment_4, moment_5, moment_6
 from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
 
 TIER = "fast"
@@ -278,6 +278,7 @@ class PageDeskRowsTest(unittest.TestCase):
                 (now,) = [n for n in outside(line) if has_class(n, "sp-now")]
                 self.assertEqual((shown_label, full(now)), ("waits on you", sentence))
                 self.assertEqual(now["title"], sentence)
+                self.assertIn(CARD_QUESTION, full(snap["inbox"]), "the owner's card is drawn beside the row")
 
     def test_a_closed_row_with_work_finished_since_its_card_shows_what_just_finished_beside_its_label(self) -> None:
         finished = "Just finished: \u201cResume the import\u201d"
@@ -290,6 +291,7 @@ class PageDeskRowsTest(unittest.TestCase):
                 (now,) = [n for n in outside(line) if has_class(n, "sp-now")]
                 self.assertEqual((shown_label, full(now)), ("waits on you", sentence))
                 self.assertEqual(now["title"], sentence)
+                self.assertIn(CARD_QUESTION, full(snap["inbox"]), "the owner's card is drawn beside the row")
 
     def test_a_stalled_closed_row_shows_nothing_is_running_beside_its_label(self) -> None:
         (snap,) = render([START, {"frame": moment_3()}, {"snapshot": True}])
