@@ -112,7 +112,7 @@ jobs:
       # The recorded claims corpus replays against the executable just built (the package path is already
       # in the store), in two runs: the claim, usage, help, land, owner-actions and rollback verbs, then the owner-action
       # verbs of forge-claim. A differing case, or a missing forge-claim or owner-actions row, fails the job. Each
-      # count is pinned (188 and 71) so a case removed from the corpus fails it too. The 188 are the 73 claim, usage
+      # count is pinned (190 and 71) so a case removed from the corpus fails it too. The 190 are the 75 claim, usage
       # and help cases, the 29 one-shot land cases, the 5 land/acquire-wait/ cases, the 13 land/forget/ cases, the 5
       # land/hold/ cases, the 60 owner-actions/ cases and the 3 rollback/ cases. A rollback case writes with the
       # executable and reads back with the previous generation's Python (`--previous-forge-claim`, on the fake clock
@@ -143,7 +143,7 @@ jobs:
           python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/,rollback/ --forge-claim "$exe forge-claim" --owner-actions "$exe owner-actions" --previous-forge-claim "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python $(command -v python3) $RUNNER_TEMP/previous/tests/claims_parity_clock.py" --previous-owner-actions "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous-owner-actions/python $(command -v python3) -m agent_tools.claims.owner_actions" > "$RUNNER_TEMP/parity.txt" || code=$?
           cat "$RUNNER_TEMP/parity.txt"
           test "$code" = 0
-          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 188 cases, 0 differ"
+          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 190 cases, 0 differ"
           code=0
           python3 tests/claims_parity.py --only owner-action/ --forge-claim "$exe forge-claim" > "$RUNNER_TEMP/parity-owner-action.txt" || code=$?
           cat "$RUNNER_TEMP/parity-owner-action.txt"
@@ -208,7 +208,14 @@ jobs:
           mkdir "$RUNNER_TEMP/dotnet-home"
           commands="$(HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$AGENT_TOOLS_DOTNET" commands)"
           printf '%s\n' "$commands"
-          printf '%s\n' "$commands" | grep -qx forge-issue
+          # Every command the command table maps to .NET is read from the table, never listed here.
+          rows="$(nix eval --raw '.#packages.x86_64-linux.agent-platform.dotnetCommands' --apply 'rows: builtins.concatStringsSep "\n" rows')"
+          test -n "$rows"
+          missing=0
+          for row in $rows; do
+            printf '%s\n' "$commands" | grep -qx "$row" || { echo "the executable does not list the .NET command $row" >&2; missing=1; }
+          done
+          test "$missing" = 0
       - name: Run the .NET-driven agent workflow tests
         # The runner writes this shard's suite time and every member's time for the next step to upload (ADR-delivery-015).
         env:

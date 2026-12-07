@@ -139,6 +139,7 @@ from agent_tools.verification import verify_answer
 NOT_OPEN = "this is not an open decision prompt"
 CHOOSE = "choose one option under each question"
 SENDING = "an answer to this prompt is already being sent"
+CARD_CHANGED = "the card changed since you read it; read it again before accepting all"
 CLOSED = "the issue or proposed change is closed"
 GONE = "the prompt is no longer open on the tracker"
 CHANGED = "the prompt changed on the tracker"
@@ -287,6 +288,21 @@ def parse_check_request(body: bytes) -> tuple[str, str, str, str, str | None, st
     if "confirm" in value and (not isinstance(confirm, str) or len(confirm) > MAX_CONFIRM_CHARS):
         raise ValueError(f"confirm must be a string of at most {MAX_CONFIRM_CHARS} characters")
     return project_id, key, word, version, note, confirm
+
+
+def parse_accept_all_request(body: bytes) -> tuple[str, str, str]:
+    """`(project_id, card, shown_digest)` of an Accept all body, exactly `project_id`, `card` and `members`, each a non-empty string (#2276)."""
+    try:
+        value = json.loads(body.decode("utf-8"), object_pairs_hook=reject_duplicate_keys,
+                           parse_constant=reject_nonfinite_literal)
+    except RecursionError as error:
+        raise ValueError("the request is nested too deeply") from error
+    if not isinstance(value, dict) or set(value) != {"project_id", "card", "members"}:
+        raise ValueError("the request must be an object of project_id, card and members")
+    for name in ("project_id", "card", "members"):
+        if not isinstance(value[name], str) or not value[name]:
+            raise ValueError(f"{name} must be a non-empty string")
+    return value["project_id"], value["card"], value["members"]
 
 
 def tick_on_tracker(slug: str, issue: int, comment_id: int, questions: list[dict],

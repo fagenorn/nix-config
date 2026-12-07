@@ -33,7 +33,8 @@ a landing makes from the state file, against the bare `origin` the state names, 
   api --paginate --slurp repos/S/commits/<sha>/statuses?per_page=100   one page: that rollup's
                            `StatusContext` entries as `{context, state (lower-cased), updated_at}`
   api graphql (the closingIssuesReferences query of a pull request: its body's `Closes #<n>` lines)
-  api --include rate_limit   with the state's `clock` true: the forge's clock, a `date` header of the host's time
+  api --include rate_limit   with the state's `clock` true: the forge's clock, a `date` header of the host's time,
+                           or of the instant the state's `clock_at` names when it is set
 
 The state is `{"slug", "bare", "git", "next", "pulls", "rollup", "events", "rollups",
 "rollup_heads", "advance", "advanced", "main_change", "main_moves", "merge_behind", "merge_policy",
@@ -514,7 +515,9 @@ def handle(state: dict, argv: list[str]) -> bool:
             "nodes": [{"number": int(n)} for n in closes]}}}}}))
         return True
     if state.get("clock") and argv == ["api", "--include", "rate_limit"]:
-        print(f"HTTP/2.0 200 OK\ndate: {format_datetime(datetime.now(timezone.utc), usegmt=True)}\n\n{{}}")
+        at = (datetime.fromisoformat(state["clock_at"].replace("Z", "+00:00")).astimezone(timezone.utc)
+              if state.get("clock_at") else datetime.now(timezone.utc))
+        print(f"HTTP/2.0 200 OK\ndate: {format_datetime(at, usegmt=True)}\n\n{{}}")
         return True
     paged = argv[:3] == ["api", "--paginate", "--slurp"] and len(argv) == 4
     if (paged and re.search(r"/(pulls/\d+/commits|rules/branches/[^/?]+|commits/[^/?]+/(check-runs|statuses))\?", argv[3])

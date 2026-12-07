@@ -22,6 +22,16 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
     /// <summary>A claim is stale once this long has passed since its latest activity, by the server's clock.</summary>
     public static readonly TimeSpan StaleAfter = TimeSpan.FromHours(24);
 
+    /// <summary>A claim is abandoned once this long has passed since its latest activity, by the server's clock: the next
+    /// <c>status</c> or <c>acquire</c> of another holder releases it (D6).</summary>
+    public static readonly TimeSpan AbandonedAfter = TimeSpan.FromHours(72);
+
+    /// <summary>The reason of the <c>end</c> marker of an abandoned claim, and the value of its <c>released</c> field.</summary>
+    public const string AbandonedReason = "abandoned";
+
+    /// <summary>The reason a stale claim's own prompt is ended with: a stale claim asks nobody (D6, D10).</summary>
+    public const string WithdrawnReason = "withdrawn";
+
     public const string TakeoverReason = "holder-gone";
     public const string HandoverReason = "handover";
 
@@ -161,6 +171,93 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
         new[] { claim.UpdatedAt }.Concat(await BranchActivityAsync(slug, claim, cancellationToken)).Max();
 
     public static bool IsStale(DateTimeOffset activity, DateTimeOffset now) => now - activity >= StaleAfter;
+
+    public static bool IsAbandoned(DateTimeOffset activity, DateTimeOffset now) => now - activity >= AbandonedAfter;
+
+    /// <summary>Ends <paramref name="claim"/>, judged abandoned, when a fresh listing still shows it live with the body and
+    /// <c>updated_at</c> it was judged at; the <c>end</c> (reason <c>abandoned</c>) is the commit point and
+    /// <see cref="FinishAbandonedAsync"/> does the rest. True when this call ended the claim.</summary>
+    public async Task<bool> ReleaseAbandonedAsync(string slug, BigInteger issue, Marker claim, CancellationToken cancellationToken)
+    {
+        var markers = await ForgeMarkers.ListMarkersAsync(forge, slug, issue, null, cancellationToken);
+        var fresh = markers.FirstOrDefault(marker => marker.CommentId == claim.CommentId);
+        if (fresh is null || !ForgeMarkers.IsLive(fresh, markers) || !Unchanged(fresh, claim))
+        {
+            return false;
+        }
+
+        await ForgeMarkers.EndAsync(forge, slug, issue, claim.CommentId, AbandonedReason, cancellationToken: cancellationToken);
+        await FinishAbandonedAsync(slug, issue, await ForgeMarkers.ListMarkersAsync(forge, slug, issue, null, cancellationToken), cancellationToken);
+        return true;
+    }
+
+    /// <summary>Finishes the release of every claim of the issue an <c>end</c> marker ended as abandoned and that carries no
+    /// <c>released</c> field (an earlier try stopped after the <c>end</c>): its prompts are ended, <c>in-progress</c> is settled
+    /// (a claim acquired since keeps it) and <c>released=abandoned</c> is written last, as the completion mark. Returns the claim
+    /// ids finished, ascending, and a fresh listing when it finished any (else <paramref name="markers"/>).</summary>
+    public async Task<(IReadOnlyList<BigInteger> Finished, IReadOnlyList<Marker> Markers)> FinishAbandonedAsync(
+        string slug,
+        BigInteger issue,
+        IReadOnlyList<Marker> markers,
+        CancellationToken cancellationToken)
+    {
+        static HashSet<BigInteger> Abandoned(IEnumerable<Marker> from) => from
+            .Where(marker => marker.Kind == ForgeMarkers.EndKind
+                && Field(marker, "reason") == AbandonedReason
+                && Field(marker, "of") is { Length: > 0 } of
+                && of.All(char.IsAsciiDigit))
+            .Select(marker => BigInteger.Parse(Field(marker, "of")!, CultureInfo.InvariantCulture))
+            .ToHashSet();
+
+        var abandoned = Abandoned(markers);
+        var pending = markers
+            .Where(marker => marker.Kind == ClaimKind
+                && Field(marker, "issue") == issue.ToString()
+                && abandoned.Contains(marker.CommentId)
+                && Field(marker, "released") is null)
+            .OrderBy(marker => marker.CommentId)
+            .ToList();
+        if (pending.Count > 0)
+        {
+            // The end alone can be deleted, but the edit below cannot be undone: only an end of a trusted author is finished,
+            // judged on one trusted listing taken when there is a claim to finish.
+            var trusted = (await ForgeMarkers.ListMarkersAsync(forge, slug, issue, OwnerActionPrompt.Trusted, cancellationToken))
+                .Select(marker => marker.CommentId)
+                .ToHashSet();
+            var byTrusted = Abandoned(markers.Where(marker => trusted.Contains(marker.CommentId)));
+            pending = [.. pending.Where(marker => byTrusted.Contains(marker.CommentId))];
+        }
+
+        foreach (var claim in pending)
+        {
+            if ((await RetireOwnerActionsAsync(slug, issue, markers, claim.CommentId, "released", cancellationToken)).Count == 0)
+            {
+                await RetiredOwnerActionLabelAsync(slug, issue, markers, claim.CommentId, cancellationToken); // a retried release
+            }
+
+            await SettleInProgressAsync(slug, issue, null, cancellationToken);
+            await ForgeMarkers.EditAsync(forge, slug, claim.CommentId, ForgeMarkers.WithFields(claim, [KeyValuePair.Create("released", AbandonedReason)]), cancellationToken);
+        }
+
+        if (pending.Count == 0)
+        {
+            return ([], markers);
+        }
+
+        return ([.. pending.Select(marker => marker.CommentId)], await ForgeMarkers.ListMarkersAsync(forge, slug, issue, null, cancellationToken));
+    }
+
+    // A stale claim asks nobody: ends every live stale-claim prompt posted before (D6, D10), the winner's `withdrawn`, another
+    // claim's as RetireObsoleteAsync words it.
+    private async Task WithdrawPromptsAsync(string slug, BigInteger issue, IReadOnlyList<Marker> markers, BigInteger winnerId, CancellationToken cancellationToken)
+    {
+        var gone = await RetireObsoleteAsync(slug, issue, markers, winnerId, cancellationToken);
+        var rest = markers.Where(marker => !gone.Contains(marker.CommentId)).ToList();
+        if ((await RetireOwnerActionsAsync(slug, issue, rest, winnerId, WithdrawnReason, cancellationToken)).Count == 0)
+        {
+            await RetiredOwnerActionLabelAsync(slug, issue, rest, winnerId, cancellationToken); // a retried withdrawal: its prompt is ended already
+        }
+    }
 
     private async Task<IReadOnlyList<DateTimeOffset>> BranchActivityAsync(string slug, Marker claim, CancellationToken cancellationToken)
     {
@@ -538,7 +635,22 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
     private async Task<ForgeClaimOutcome> AcquireAsync(AcquireRequest request, CancellationToken cancellationToken)
     {
         var listed = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
-        var (markers, freed) = await HonourTicksAsync(request.Repo, request.Issue, listed, cancellationToken);
+        var (honoured, freed) = await HonourTicksAsync(request.Repo, request.Issue, listed, cancellationToken);
+        var (finished, markers) = await FinishAbandonedAsync(request.Repo, request.Issue, honoured, cancellationToken);
+        return await AcquireFromAsync(request, markers, freed, finished, true, cancellationToken);
+    }
+
+    // `acquire` from `markers`. Where it would answer `held_by` it reads the server clock and, when the winner's own `updated_at`
+    // is 72 hours old, its activity: an abandoned winner is released and the verb runs once more from a new listing, which judges
+    // abandonment no more (`mayRelease`).
+    private async Task<ForgeClaimOutcome> AcquireFromAsync(
+        AcquireRequest request,
+        IReadOnlyList<Marker> markers,
+        IReadOnlyList<BigInteger> freed,
+        IReadOnlyList<BigInteger> abandoned,
+        bool mayRelease,
+        CancellationToken cancellationToken)
+    {
         var match = IssueMatch(request.Issue);
         var winner = ForgeMarkers.Contest(markers, ClaimKind, match).FirstOrDefault();
         TakeoverReport? takeover = null;
@@ -574,7 +686,7 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
             if (written.Won)
             {
                 await MarkInProgressAsync(request.Repo, request.Issue, cancellationToken);
-                return new(Result(request, "acquired", written.OwnId, acquire: new(freed, takeover)), ForgeClaimExit.Ok);
+                return new(Result(request, "acquired", written.OwnId, acquire: new(freed, abandoned, takeover)), ForgeClaimExit.Ok);
             }
 
             winner = written.Winner;
@@ -585,19 +697,30 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
                     takeover = null;
                 }
 
-                return new(Result(request, "already_held", winner.CommentId, acquire: new(freed, takeover)), ForgeClaimExit.Ok);
+                return new(Result(request, "already_held", winner.CommentId, acquire: new(freed, abandoned, takeover)), ForgeClaimExit.Ok);
             }
 
-            return new(Result(request, "lost_to", winner?.CommentId, winner is null ? null : Field(winner, "holder"), acquire: new(freed, null)), ForgeClaimExit.Contended);
+            return new(Result(request, "lost_to", winner?.CommentId, winner is null ? null : Field(winner, "holder"), acquire: new(freed, abandoned, null)), ForgeClaimExit.Contended);
         }
 
         if (Field(winner, "holder") == request.Holder)
         {
             await MarkInProgressAsync(request.Repo, request.Issue, cancellationToken);
-            return new(Result(request, "already_held", winner.CommentId, acquire: new(freed, takeover)), ForgeClaimExit.Ok);
+            return new(Result(request, "already_held", winner.CommentId, acquire: new(freed, abandoned, takeover)), ForgeClaimExit.Ok);
         }
 
-        return new(Result(request, "held_by", winner.CommentId, Field(winner, "holder"), acquire: new(freed, null)), ForgeClaimExit.Contended);
+        if (mayRelease)
+        {
+            var now = await forge.ServerNowAsync(cancellationToken);
+            if (now - winner.UpdatedAt >= AbandonedAfter && IsAbandoned(await ActivityAtAsync(request.Repo, winner, cancellationToken), now))
+            {
+                var released = await ReleaseAbandonedAsync(request.Repo, request.Issue, winner, cancellationToken);
+                var again = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
+                return await AcquireFromAsync(request, again, freed, released ? [.. abandoned, winner.CommentId] : abandoned, false, cancellationToken);
+            }
+        }
+
+        return new(Result(request, "held_by", winner.CommentId, Field(winner, "holder"), acquire: new(freed, abandoned, null)), ForgeClaimExit.Contended);
     }
 
     // Whether `claim` records this caller's session and sprint and the taken claim, as this caller's own would.
@@ -891,60 +1014,51 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
     private async Task<ForgeClaimOutcome> StatusAsync(StatusRequest request, CancellationToken cancellationToken)
     {
         var listed = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
-        var (markers, freed) = await HonourTicksAsync(request.Repo, request.Issue, listed, cancellationToken);
-        var held = ForgeMarkers.Contest(markers, ClaimKind, IssueMatch(request.Issue));
-        var report = new StatusReport(freed, null, null, false);
-        if (held.Count == 0)
+        var (honoured, freed) = await HonourTicksAsync(request.Repo, request.Issue, listed, cancellationToken);
+        var (abandoned, markers) = await FinishAbandonedAsync(request.Repo, request.Issue, honoured, cancellationToken);
+        var mayRelease = true;
+        while (true)
         {
-            await RetireObsoleteAsync(request.Repo, request.Issue, markers, null, cancellationToken);
-            return new(Result(request, "free", status: report), ForgeClaimExit.Ok);
-        }
+            var held = ForgeMarkers.Contest(markers, ClaimKind, IssueMatch(request.Issue));
+            var report = new StatusReport(freed, null, abandoned);
+            if (held.Count == 0)
+            {
+                await RetireObsoleteAsync(request.Repo, request.Issue, markers, null, cancellationToken);
+                return new(Result(request, "free", status: report), ForgeClaimExit.Ok);
+            }
 
-        var winner = held[0];
-        var holder = Field(winner, "holder");
-        if (holder != request.Holder && await QualifiesAsync(request.Repo, winner, cancellationToken))
-        {
-            await RetireObsoleteAsync(request.Repo, request.Issue, markers, winner.CommentId, cancellationToken);
-            return new(Result(request, "takeover-eligible", winner.CommentId, holder, status: report), ForgeClaimExit.Ok);
-        }
+            var winner = held[0];
+            var holder = Field(winner, "holder");
+            var activity = await ActivityAtAsync(request.Repo, winner, cancellationToken);
+            var now = await forge.ServerNowAsync(cancellationToken);
+            var mine = holder == request.Holder;
+            if (mayRelease && !mine && IsAbandoned(activity, now))
+            {
+                if (await ReleaseAbandonedAsync(request.Repo, request.Issue, winner, cancellationToken))
+                {
+                    abandoned = [.. abandoned, winner.CommentId];
+                }
 
-        var activity = await ActivityAtAsync(request.Repo, winner, cancellationToken);
-        report = report with { ActivityAt = activity.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) };
-        if (!IsStale(activity, await forge.ServerNowAsync(cancellationToken)))
-        {
-            await RetireObsoleteAsync(request.Repo, request.Issue, markers, null, cancellationToken);
-            return new(Result(request, "held_by", winner.CommentId, holder, status: report), ForgeClaimExit.Ok);
-        }
+                markers = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
+                mayRelease = false;
+                continue;
+            }
 
-        await RetireObsoleteAsync(request.Repo, request.Issue, markers, winner.CommentId, cancellationToken);
-        List<KeyValuePair<string, string>> match =
-        [
-            KeyValuePair.Create("issue", request.Issue.ToString()),
-            KeyValuePair.Create("reason", "stale-claim"),
-            KeyValuePair.Create("claim", winner.CommentId.ToString()),
-        ];
-        var existing = ForgeMarkers.Contest(markers, OwnerActionKind, match);
-        if (existing.Count > 0)
-        {
-            report = report with { OwnerActionCommentId = existing[0].CommentId };
-        }
-        else
-        {
-            var written = await ForgeMarkers.WriteAsync(
-                forge,
-                request.Repo,
-                request.Issue,
-                OwnerActionKind,
-                match,
-                $"The claim of {holder} has had no renewal, push or pull request activity for 24 hours.",
-                match,
-                $"- [ ] {ReleaseBox}",
-                cancellationToken: cancellationToken);
-            report = report with { OwnerActionPosted = written.Won, OwnerActionCommentId = written.Won ? written.OwnId : written.Winner?.CommentId };
-        }
+            report = report with { ActivityAt = activity.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) };
+            if (!mine && await QualifiesAsync(request.Repo, winner, cancellationToken))
+            {
+                await WithdrawPromptsAsync(request.Repo, request.Issue, markers, winner.CommentId, cancellationToken);
+                return new(Result(request, "takeover-eligible", winner.CommentId, holder, status: report), ForgeClaimExit.Ok);
+            }
 
-        await forge.EnsureLabelAsync(request.Repo, OwnerActionLabel, OwnerActionColor, cancellationToken);
-        await forge.AddLabelAsync(request.Repo, request.Issue, OwnerActionLabel, cancellationToken);
-        return new(Result(request, "stale", winner.CommentId, holder, status: report), ForgeClaimExit.Ok);
+            if (!IsStale(activity, now))
+            {
+                await RetireObsoleteAsync(request.Repo, request.Issue, markers, null, cancellationToken);
+                return new(Result(request, "held_by", winner.CommentId, holder, status: report), ForgeClaimExit.Ok);
+            }
+
+            await WithdrawPromptsAsync(request.Repo, request.Issue, markers, winner.CommentId, cancellationToken);
+            return new(Result(request, "stale", winner.CommentId, holder, status: report), ForgeClaimExit.Ok);
+        }
     }
 }

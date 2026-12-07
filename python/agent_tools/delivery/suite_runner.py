@@ -24,6 +24,11 @@ file, whole or named, absorbs the cases of that file, and `members` may then be 
 is selected and no member is named it prints `suite-runner: no test case changed since REF` and
 exits 0. A git failure (an unknown REF) is a usage error.
 
+Member variable (issue 2355). `SUITE_RUNNER_MEMBER_ENV`, `GLOB=NAME=CMD`, gives NAME to the members whose
+file path matches GLOB and to no other, once the members are final (`agent_tools.delivery.suite_member_env`):
+a member that cannot get it is skipped with a `suite-runner: skipped` line on stderr, and a run with no member
+left prints `suite-runner: nothing left to run` and exits 0. Members do not inherit the variable.
+
 Git entries (issue 496). `maintenance.auto=false` and `gc.auto=0` are appended to
 `GIT_CONFIG_PARAMETERS` in the form `git -c` exports (`member_environment`), so a commit or
 a fetch in a test's repository starts no detached `git maintenance run --auto`, which would
@@ -234,7 +239,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
 
-from agent_tools.delivery import engine_stop, host_admission
+from agent_tools.delivery import engine_stop, host_admission, suite_member_env
 from agent_tools.delivery.local_suite import load_online_only
 from agent_tools.delivery.suite_part import FAILED_CLASSES, MEASURED_ENV
 from agent_tools.delivery.suite_patterns import directory_listing, expand, path_listing
@@ -637,6 +642,7 @@ def member_environment(parent: Mapping[str, str], cache: str) -> dict[str, str]:
     environment.pop("AGENT_PLATFORM_ROOT", None)
     environment.pop(REPORT_ENV, None)
     environment.pop(SHARD_ENV, None)
+    environment.pop(suite_member_env.ENV, None)
     for name in (PART_ENV, PART_DIR_ENV, PART_MEMBER_ENV):
         environment.pop(name, None)
     inherited = environment.get("GIT_CONFIG_PARAMETERS", "")
@@ -989,7 +995,7 @@ def _reap(index: int, member: str, process: subprocess.Popen | None,
 
 
 def _run_serial(members: Sequence[str], environment: Mapping[str, str],
-                out: _Output) -> list[MemberResult]:
+                out: _Output, member_env: Mapping[str, Mapping[str, str]] = {}) -> list[MemberResult]:
     results = []
     for index, member in enumerate(members):
         out.write(_line(f"{PREFIX} start {member}") + _line(f"{PREFIX} begin {member}"))
@@ -1000,7 +1006,8 @@ def _run_serial(members: Sequence[str], environment: Mapping[str, str],
         hold = _HeldSigint()
         try:
             try:
-                process = subprocess.Popen(member_command(member), env=environment)
+                process = subprocess.Popen(member_command(member),
+                                           env={**environment, **member_env.get(member, {})})
             except OSError as error:
                 out.write(_line(str(error)))
             finally:
@@ -1211,8 +1218,10 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
               results_path: Path | None = None,
               untouched: Collection[str] = frozenset(),
               texts: Mapping[str, str] | None = None,
-              alone: Collection[str] | None = None) -> int:
+              alone: Collection[str] | None = None,
+              member_env: Mapping[str, Mapping[str, str]] = {}) -> int:
     """Run every member and write the report; 0 when all passed, else 1.
+    `member_env` maps a member (as in `members`) to variables only that member gets, over the common environment.
     Parallel runs start the units of `plan_units` (a long member's parts, else the member) in
     `unit_order`, serial runs start whole members in list order.
 
@@ -1257,19 +1266,20 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
         started = time.monotonic()
         failed_parts: dict[str, list[str]] = {}
         if jobs == 1:
-            results = _run_serial(members, environment, output)
+            results = _run_serial(members, environment, output, member_env)
             labels = list(members)
         else:
             cwd = Path.cwd()
             units = plan_units(members, timings or {},
-                               lambda member: test_classes(member, environment, cwd))
+                               lambda member: test_classes(
+                                   member, {**environment, **member_env.get(member, {})}, cwd))
             held = list(load_alone() if alone is None else alone)
             parts_root = Path(stack.enter_context(
                 tempfile.TemporaryDirectory(prefix="suite-runner-parts-")))
             for unit in units:
                 if unit.parts > 1 and unit.part == 1:
                     (parts_root / str(unit.member_index)).mkdir()
-            environments = [unit_environment(environment, unit, parts_root, cwd)
+            environments = [{**unit_environment(environment, unit, parts_root, cwd), **member_env.get(unit.member, {})}
                             for unit in units]
             unit_results, failures = _run_parallel(
                 units, unit_order(units), jobs, environments, output, scratch,
@@ -1442,9 +1452,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not members:
             parser.error(f"shard {index} of {count} has no member")
     try:
+        kept, member_env = suite_member_env.resolve(
+            members, os.environ.get(suite_member_env.ENV, ""), os.environ, Path.cwd(), sys.stderr)
+    except ValueError as error:
+        parser.error(str(error))
+    if len(kept) < len(members) and not kept:
+        sys.stdout.buffer.write(_line(f"{PREFIX} nothing left to run"))
+        sys.stdout.buffer.flush()
+        if results_path is not None:
+            write_report(results_path, results_form([]))
+        return 0
+    members = kept
+    try:
         return run_suite(members, jobs=args.jobs, out=sys.stdout.buffer,
                          timings=timings, shard=shard, results_path=results_path,
-                         untouched=untouched, texts=texts, alone=alone)
+                         untouched=untouched, texts=texts, alone=alone, member_env=member_env)
     except KeyboardInterrupt:
         return INTERRUPT_EXIT
 

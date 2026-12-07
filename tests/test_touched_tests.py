@@ -742,8 +742,106 @@ class TouchedTestsTest(FixtureRepoCase):
         self.assertEqual((code, out), (0, "A=1\n"))
 
 
+class MemberEnvTest(FixtureRepoCase):
+    FLAGS_FULL = ("--build-command", "just build", "--build-when", "*.nix")
+    ENTRY = ("--member-env", "tests/test_a*.py=TOOL=just tool")
+
+    def making(self, code=0, output=""):
+        def capture(argv, cwd):
+            self.calls.append((argv, cwd))
+            self.environments.append(None)
+            return (code, output) if argv == ["just", "tool"] else (0, "")
+        return capture
+
+    def runs(self):
+        return [(argv, env) for (argv, _), env in zip(self.calls, self.environments) if argv[:3] == RUNNER]
+
+    def test_a_member_variable_reaches_only_the_members_its_glob_matches(self):
+        code, _, _ = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                   capture=self.making(0, "/built/tool\n"))
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls].count(["just", "tool"]), 1)
+        self.assertEqual(self.runs(), [([*RUNNER, "tests/test_alpha.py"], {"TOOL": "/built/tool"}),
+                                       ([*RUNNER, "tests/test_beta.py"], None)])
+
+    def test_a_failing_command_skips_its_members_and_the_rest_decide(self):
+        code, _, err = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                     capture=self.making(4, ""))
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.runs()], [[*RUNNER, "tests/test_beta.py"]])
+        self.assertIn("test-touched: skipped 1: TOOL is unavailable (just tool exited 4): tests/test_alpha.py\n", err)
+        self.assertIn("test-touched: running 1: tests/test_beta.py\n", err)
+
+    def test_a_skip_does_not_hide_another_members_failure(self):
+        code, _, _ = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                   execute=self.stub({"just": 0, "runner": 3}), capture=self.making(4, ""))
+        self.assertEqual(code, 3)
+
+    def test_a_command_that_prints_nothing_skips_its_members(self):
+        code, _, err = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                     capture=self.making(0, " \n"))
+        self.assertEqual(code, 0)
+        self.assertIn("test-touched: skipped 1: TOOL is unavailable (just tool printed nothing): tests/test_alpha.py\n",
+                      err)
+        self.assertFalse(any("tests/test_alpha.py" in argv for argv, _ in self.runs()))
+
+    def test_a_variable_the_environment_has_is_kept_and_not_made(self):
+        with mock.patch.dict(os.environ, {"TOOL": "/given"}):
+            code, _, err = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                         capture=self.making(4, ""))
+        self.assertEqual(code, 0)
+        self.assertNotIn(["just", "tool"], [argv for argv, _ in self.calls])
+        self.assertEqual(self.runs(), [([*RUNNER, "tests/test_alpha.py", "tests/test_beta.py"], None)])
+        self.assertNotIn("skipped", err)
+
+    def test_an_empty_variable_counts_as_none_and_is_made(self):
+        with mock.patch.dict(os.environ, {"TOOL": ""}):
+            code, _, _ = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                       capture=self.making(0, "/built/tool\n"))
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls].count(["just", "tool"]), 1)
+        self.assertEqual(self.runs(), [([*RUNNER, "tests/test_alpha.py"], {"TOOL": "/built/tool"}),
+                                       ([*RUNNER, "tests/test_beta.py"], None)])
+
+    def test_a_command_that_cannot_start_skips_its_members_and_the_rest_run(self):
+        def capture(argv, cwd):
+            self.calls.append((argv, cwd))
+            self.environments.append(None)
+            if argv == ["just", "tool"]:
+                raise FileNotFoundError(2, "No such file or directory", "just")
+            return 0, ""
+        code, _, err = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY, capture=capture)
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.runs()], [[*RUNNER, "tests/test_beta.py"]])
+        self.assertIn("test-touched: skipped 1: TOOL is unavailable (just tool could not start: ", err)
+        self.assertIn("tests/test_alpha.py\n", err)
+
+    def test_no_matching_member_runs_no_command(self):
+        self.run_main("--base", "HEAD~1", "--source-root", "python",
+                      "--member-env", "tests/test_b*.py=TOOL=just tool", capture=self.making(0, "/built/tool\n"))
+        self.assertEqual(self.calls, [([*RUNNER, "tests/test_alpha.py"], self.root)])
+
+    def test_skipping_every_selected_member_passes_with_empty_results(self):
+        code, out, _ = self.run_main("--base", "HEAD~1", "--source-root", "python", *self.ENTRY,
+                                     "--results", "out/results.json", capture=self.making(1, ""))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.runs(), [])
+        self.assertEqual(json.loads((self.root / "out/results.json").read_text(encoding="utf-8")), {"tests": []})
+        self.assertNotIn("no suite member is touched", out)
+
+    def test_a_malformed_member_env_is_a_usage_error(self):
+        cases = [["tests/x.py"], ["tests/x.py=TOOL"], ["tests/x.py=TOOL="], ["=TOOL=cmd"],
+                 ["tests/x.py=not a name=cmd"], ["a=TOOL=x", "b=TOOL=y"]]
+        for values in cases:
+            flags = [word for value in values for word in ("--member-env", value)]
+            with self.subTest(values=values), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as raised:
+                main(["--base", "HEAD", "--root", str(self.root), *flags])
+            self.assertEqual(raised.exception.code, 2)
+
+
 class ResultsTest(FixtureRepoCase):
-    ENV_FLAGS = ("--source-root", "python", "--build-command", "just build",
+    ENV_FLAGS =("--source-root", "python", "--build-command", "just build",
                  "--env-from", "tests/test_alpha.py=just env", "--build-when", "*.nix")
 
     def writing(self, failing):
@@ -1484,12 +1582,12 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("--build-when flake.lock", self.recipe)
         self.assertIn("build target_host=hostname", self.justfile)
 
-    def test_the_recipe_looks_the_dotnet_tool_up_after_its_own_build(self):
+    def test_the_recipe_gives_a_fresh_dotnet_build_to_the_on_dotnet_members(self):
         words = shlex.split(self.recipe.splitlines()[-1])
-        value = words[words.index("--env-after-build") + 1]
-        self.assertTrue(value.startswith("AGENT_TOOLS_DOTNET="), value)
-        self.assertEqual(value, "AGENT_TOOLS_DOTNET={{dotnet_lookup}}")
-        self.assertRegex(self.justfile, r"\ndotnet_lookup := .* ' agent-tools-dotnet-path'\n")
+        self.assertEqual(words[words.index("--member-env") + 1],
+                         "tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET={{dotnet_build}}")
+        self.assertNotIn("--env-after-build", words)
+        self.assertRegex(self.justfile, r"\ndotnet_build := .* ' agent-tools-dotnet-build'\n")
         self.assertNotIn("{{dotnet_env}}", self.recipe)
 
     def test_the_recipe_runs_the_guard_test_with_the_variables_a_fresh_build_gives(self):

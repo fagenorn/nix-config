@@ -13,12 +13,19 @@ this enforcer. `RecordHistoryTest` judges the record enforcers of
 `agent_tools.delivery.record_lint` against real git worlds.
 """
 
+import contextlib
 import gzip
+import io
 import os
 import random
+import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -30,6 +37,7 @@ from agent_tools.delivery.never_rise import (
 
 from .never_rise_world import (
     commit_all, fixture_env, git, mark_base, merge_no_commit, repo, write)
+from .process_liveness import process_alive
 
 TIER = "integration"
 
@@ -515,19 +523,19 @@ class NeverRiseTest(unittest.TestCase):
             first = git(root, "rev-parse", "HEAD").strip()
             git(root, "checkout", "-q", "other")
             git(root, "reset", "-q", "--hard", "main")
-            real_run = subprocess.run
+            real_git = never_rise._git
             moves = []
 
-            def run_then_move_head(command, *args, **kwargs):
-                done = real_run(command, *args, **kwargs)
-                if not moves and "rev-parse" in command and any(
-                        str(arg).startswith("HEAD") for arg in command):
-                    moves.append(real_run(
+            def git_then_move_head(root_, args, timeout, stdin=None):
+                done = real_git(root_, args, timeout, stdin)
+                if not moves and "rev-parse" in args and any(
+                        str(arg).startswith("HEAD") for arg in args):
+                    moves.append(subprocess.run(
                         ["git", "-C", str(root), "checkout", "-q", "other"],
                         env=fixture_env(), capture_output=True, check=True))
                 return done
             git(root, "checkout", "-q", "feature")
-            with mock.patch.object(never_rise.subprocess, "run", run_then_move_head):
+            with mock.patch.object(never_rise, "_git", git_then_move_head):
                 pair = never_rise.revisions(root, "main", 60)
             self.assertEqual(len(moves), 1)
             self.assertEqual(pair, (fork, first))
@@ -647,6 +655,423 @@ class SnapshotFilesTest(unittest.TestCase):
                         with self.assertRaises(never_rise.HistoryUnavailable):
                             never_rise.read_files(snap, ["a.py"])
             self.assertEqual(never_rise.read_files(snap, ["a.py"]), {"a.py": b"one\n"})
+
+    def inside_watch(self, tmp):
+        """A repository with one committed file, a directory inside it and a recorder of
+        every path opened through `os.open`; returns the root, snapshot, directory and
+        the recorded paths with the patched `open`."""
+        root = repo(tmp)
+        write(root, "a.py", "one\n")
+        commit_all(root)
+        snap = committed_snapshot(root)
+        inside = root / "inside"
+        inside.mkdir()
+        opened = []
+        real_open = os.open
+
+        def watch(path, *args, **kwargs):
+            opened.append(os.fspath(path))
+            return real_open(path, *args, **kwargs)
+
+        return root, snap, inside, opened, watch
+
+    def test_the_object_id_file_is_never_made_inside_the_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, snap, inside, opened, watch = self.inside_watch(tmp)
+            places = {
+                "TMPDIR": (mock.patch.object(never_rise.tempfile, "tempdir", None),
+                           mock.patch.dict(os.environ, {"TMPDIR": str(inside)})),
+                "tempfile.tempdir": (
+                    mock.patch.object(never_rise.tempfile, "tempdir", str(inside)),
+                    mock.patch.dict(os.environ, {}))}
+            for name, (tempdir, environment) in places.items():
+                with self.subTest(name):
+                    opened.clear()
+                    with mock.patch.object(os, "open", watch), tempdir, environment:
+                        contents = never_rise.read_files(snap, ["a.py"])
+                        cached = never_rise.tempfile.tempdir
+                    self.assertEqual(contents, {"a.py": b"one\n"})
+                    self.assertEqual([path for path in opened if str(inside) in path], [])
+                    self.assertEqual(list(inside.iterdir()), [])
+                    if name == "TMPDIR":
+                        self.assertIsNone(cached)
+
+    def test_with_no_temporary_directory_outside_the_repository_the_read_is_unread(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, snap, inside, opened, watch = self.inside_watch(tmp)
+            head = git(root, "rev-parse", "HEAD").strip()
+            names = {name: str(inside) for name in ("TMPDIR", "TEMP", "TMP")}
+            with mock.patch.object(never_rise.tempfile, "tempdir", None), \
+                    mock.patch.dict(os.environ, names), \
+                    mock.patch.object(never_rise, "TEMPORARY_DIRECTORIES", (str(inside),)), \
+                    mock.patch.object(os, "getcwd", return_value=str(inside)), \
+                    mock.patch.object(os, "open", watch):
+                snapshot = never_rise.read_snapshot(root, head, 60)
+                with self.assertRaises(never_rise.HistoryUnavailable):
+                    never_rise.read_files(snap, ["a.py"])
+            self.assertIsNone(snapshot)
+            self.assertEqual([path for path in opened if str(inside) in path], [])
+            self.assertEqual(list(inside.iterdir()), [])
+
+    def test_a_differently_spelled_name_of_the_repository_is_still_inside_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, snap, inside, opened, watch = self.inside_watch(tmp)
+            top = root.resolve()
+            real_resolve = Path.resolve
+
+            def respelled(path, *args, **kwargs):
+                resolved = real_resolve(path, *args, **kwargs)
+                if resolved == top:
+                    return Path(top.parent, top.name.swapcase() + "-alias")
+                return resolved
+
+            names = {name: str(inside) for name in ("TMPDIR", "TEMP", "TMP")}
+            with mock.patch.object(never_rise.tempfile, "tempdir", None), \
+                    mock.patch.dict(os.environ, names), \
+                    mock.patch.object(never_rise, "TEMPORARY_DIRECTORIES", ()), \
+                    mock.patch.object(Path, "resolve", respelled), \
+                    mock.patch.object(os, "open", watch):
+                with self.assertRaises(never_rise.HistoryUnavailable):
+                    never_rise.read_files(snap, ["a.py"])
+            self.assertEqual([path for path in opened if str(inside) in path], [])
+            self.assertEqual(list(inside.iterdir()), [])
+
+    def test_a_temporary_directory_given_as_bytes_is_used(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "a.py", "one\n")
+            commit_all(root)
+            snap = committed_snapshot(root)
+            outside = Path(tmp) / "outside"
+            outside.mkdir()
+            with mock.patch.object(never_rise.tempfile, "tempdir", os.fsencode(outside)):
+                contents = never_rise.read_files(snap, ["a.py"])
+            self.assertEqual(contents, {"a.py": b"one\n"})
+
+    def test_an_object_id_file_that_fails_when_flushed_and_closed_is_an_unread_read(self):
+        class FailingRaw(io.RawIOBase):
+            def readable(self):
+                return True
+
+            def writable(self):
+                return True
+
+            def seekable(self):
+                return True
+
+            def seek(self, offset, whence=0):
+                return 0
+
+            def tell(self):
+                return 0
+
+            def write(self, data):
+                raise OSError(28, "No space left on device")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "a.py", "one\n")
+            commit_all(root)
+            head = git(root, "rev-parse", "HEAD").strip()
+            snap = committed_snapshot(root)
+            made = mock.Mock(side_effect=lambda **kwargs: io.BufferedRandom(FailingRaw()))
+            with mock.patch.object(never_rise.tempfile, "TemporaryFile", made):
+                snapshot = never_rise.read_snapshot(root, head, 60)
+                with self.assertRaises(never_rise.HistoryUnavailable):
+                    never_rise.read_files(snap, ["a.py"])
+            self.assertIsNone(snapshot)
+            self.assertTrue(made.called)
+
+    def test_a_sigterm_to_the_reader_ends_the_git_group_and_its_holder(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = repo(tmp.name)
+        write(root, "a.py", "one\n")
+        commit_all(root)
+        head = git(root, "rev-parse", "HEAD").strip()
+        pid_file = Path(tmp.name) / "holder.pid"
+        leader_file = Path(tmp.name) / "leader.pid"
+        self.addCleanup(BlobReadBoundTest.kill_holder, pid_file)
+        self.addCleanup(BlobReadBoundTest.kill_holder, leader_file)
+        bin_dir = stub_git(
+            Path(tmp.name),
+            f'echo $$ > "{leader_file}"; sleep 60 & echo $! > "{pid_file}"; sleep 60')
+        program = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from agent_tools.delivery import never_rise\n"
+            "never_rise.read_snapshot(Path(sys.argv[1]), sys.argv[2], timeout=60)\n")
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+               "PYTHONPATH": str(Path(never_rise.__file__).parents[2])}
+        reader = subprocess.Popen(
+            [sys.executable, "-c", program, str(root), head], env=env, cwd=tmp.name)
+        self.addCleanup(lambda: (reader.kill(), reader.wait()) if reader.poll() is None else None)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not (
+                pid_file.exists() and pid_file.read_text() and leader_file.exists()
+                and leader_file.read_text()):
+            time.sleep(0.05)
+        self.assertTrue(pid_file.exists() and leader_file.exists(), "cat-file never started")
+        holder, leader = int(pid_file.read_text()), int(leader_file.read_text())
+        reader.send_signal(signal.SIGTERM)
+        self.assertEqual(reader.wait(timeout=10), 128 + signal.SIGTERM)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (process_alive(holder) or process_alive(leader)):
+            time.sleep(0.05)
+        self.assertFalse(process_alive(holder), "the pipe holder outlived the reader's SIGTERM")
+        self.assertFalse(process_alive(leader), "git outlived the reader's SIGTERM")
+
+
+def finish_within(seconds, call):
+    outcome = {}
+
+    def run():
+        try:
+            outcome["result"] = call()
+        except BaseException as error:
+            outcome["error"] = error
+
+    worker = threading.Thread(target=run, daemon=True)
+    started = time.monotonic()
+    worker.start()
+    worker.join(seconds)
+    elapsed = time.monotonic() - started
+    finished = not worker.is_alive()
+    if finished and "error" in outcome:
+        raise outcome["error"]
+    return finished, outcome.get("result"), elapsed
+
+
+def stub_git(directory, cat_file_body):
+    """A `git` in `directory/bin` that runs `cat_file_body` for `cat-file` and the real git
+    for every other command; returns the bin directory."""
+    real = shutil.which("git")
+    bin_dir = Path(directory) / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "git"
+    script.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        f"*' cat-file '*)\n{cat_file_body}\n;;\n"
+        f'*) exec "{real}" "$@" ;;\n'
+        "esac\n")
+    script.chmod(0o755)
+    return bin_dir
+
+
+def holder_command(pid_file):
+    """Shell text that starts, in the background, a process of its own session that keeps
+    stdout open for a minute and records its pid in `pid_file`."""
+    return (
+        f"\"{sys.executable}\" -c 'import os, sys, time; os.setsid(); "
+        f"open(sys.argv[1], \"w\").write(str(os.getpid())); time.sleep(60)' "
+        f"\"{pid_file}\" &")
+
+
+class BlobReadBoundTest(unittest.TestCase):
+    def read_with(self, cat_file_body, message):
+        """Read a one-file snapshot with `cat_file_body` standing in for `cat-file`, under a
+        2 s git timeout; asserts the read ended and was unread."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = repo(tmp.name)
+        write(root, "a.py", "one\n")
+        commit_all(root)
+        head = git(root, "rev-parse", "HEAD").strip()
+        pid_file = Path(tmp.name) / "holder.pid"
+        self.addCleanup(self.kill_holder, pid_file)
+        response = Path(tmp.name) / "response.bin"
+        blob = git(root, "rev-parse", "HEAD:a.py").strip()
+        response.write_bytes(f"{blob} blob 4\none\n\n".encode("ascii"))
+        bin_dir = stub_git(
+            Path(tmp.name), cat_file_body.format(pid_file=pid_file, response=response))
+        path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            finished, snapshot, elapsed = finish_within(
+                10, lambda: never_rise.read_snapshot(root, head, timeout=2))
+        self.assertTrue(finished, message)
+        self.assertLess(elapsed, 10)
+        self.assertIsNone(snapshot)
+        return pid_file
+
+    @staticmethod
+    def kill_holder(pid_file):
+        if pid_file.exists():
+            with contextlib.suppress(ValueError, ProcessLookupError):
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+    def test_a_git_that_never_exits_and_forks_a_pipe_holder_is_unread_at_its_timeout(self):
+        pid_file = self.read_with(
+            'sleep 60 & echo $! > "{pid_file}"; sleep 60',
+            "read_snapshot did not end at its timeout")
+        holder = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if not process_alive(holder):
+                return
+            time.sleep(0.05)
+        self.fail("the forked pipe holder outlived the timeout")
+
+    def test_a_refused_group_signal_still_ends_the_read_and_the_leader(self):
+        refused = PermissionError(1, "Operation not permitted")
+        real_popen = subprocess.Popen
+        children = []
+
+        def recording_popen(*args, **kwargs):
+            child = real_popen(*args, **kwargs)
+            if "cat-file" in args[0]:
+                children.append(child)
+            return child
+
+        self.addCleanup(lambda: [
+            (c.kill(), c.wait()) for c in children if c.poll() is None])
+        with mock.patch.object(never_rise.os, "killpg", side_effect=refused), \
+                mock.patch.object(never_rise.subprocess, "Popen", recording_popen):
+            self.read_with("exec sleep 60", "read_snapshot hung on a refused group signal")
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(
+            children[0].returncode, "the leader was left running after a refused group signal")
+
+    def test_a_leader_that_survives_both_signals_is_left_after_a_bounded_reap(self):
+        refused = PermissionError(1, "Operation not permitted")
+        children = []
+
+        class Unkillable(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                if "cat-file" in self.args:
+                    children.append(self)
+
+            def kill(self):
+                if self in children:
+                    raise refused
+                super().kill()
+
+        def reap():
+            for child in children:
+                if child.poll() is None:
+                    os.kill(child.pid, signal.SIGKILL)
+                    child.wait()
+
+        self.addCleanup(reap)
+        with mock.patch.object(never_rise.os, "killpg", side_effect=refused), \
+                mock.patch.object(never_rise.subprocess, "Popen", Unkillable), \
+                mock.patch.object(never_rise, "REAP_SECONDS", 1):
+            self.read_with(
+                "exec sleep 60",
+                "read_snapshot waited without a bound for a leader that survived both signals")
+        self.assertEqual(len(children), 1)
+        self.assertIsNone(children[0].poll())
+
+    def test_an_interrupt_while_reading_ends_and_reaps_the_git_child(self):
+        children = self.read_interrupted(KeyboardInterrupt, raises=KeyboardInterrupt)
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].returncode)
+
+    def test_a_read_failure_while_reading_is_unread_and_ends_the_git_child(self):
+        children = self.read_interrupted(OSError("read failed"), raises=None)
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].returncode)
+
+    def read_interrupted(self, error, raises):
+        """Read a one-file snapshot whose `cat-file` child sleeps and whose `communicate` raises
+        `error`; returns the `cat-file` children, expecting `raises` to propagate when not None."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = repo(tmp.name)
+        write(root, "a.py", "one\n")
+        commit_all(root)
+        head = git(root, "rev-parse", "HEAD").strip()
+        children = []
+
+        class Failing(subprocess.Popen):
+            def communicate(self, *args, **kwargs):
+                if "cat-file" not in self.args:
+                    return super().communicate(*args, **kwargs)
+                children.append(self)
+                raise error
+
+        self.addCleanup(lambda: [c.kill() for c in children if c.poll() is None])
+        bin_dir = stub_git(Path(tmp.name), "exec sleep 60")
+        path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        with mock.patch.dict(os.environ, {"PATH": path}), \
+                mock.patch.object(never_rise.subprocess, "Popen", Failing):
+            if raises is None:
+                self.assertIsNone(never_rise.read_snapshot(root, head, timeout=2))
+            else:
+                with self.assertRaises(raises):
+                    never_rise.read_snapshot(root, head, timeout=2)
+        return children
+
+    def test_a_pipe_holder_outside_the_process_group_does_not_hold_the_read(self):
+        self.read_with(
+            holder_command("{pid_file}") + " sleep 60",
+            "read_snapshot waited for a holder outside its process group")
+
+    def test_a_git_that_exits_leaving_only_a_holder_outside_its_group_is_unread_at_its_timeout(
+            self):
+        pid_file = self.read_with(
+            'cat "{response}"; ' + holder_command("{pid_file}"),
+            "read_snapshot did not end when git left only a holder outside its group")
+        self.assertTrue(pid_file.exists(), "the holder never started")
+
+    def test_a_snapshot_of_six_hundred_blobs_is_read_within_ten_seconds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            for i in range(600):
+                write(root, f"blob-{i:03}.txt", f"{i}\n" + ("x" * 63 + "\n") * 64)
+            commit_all(root)
+            head = git(root, "rev-parse", "HEAD").strip()
+            finished, snapshot, elapsed = finish_within(
+                10, lambda: never_rise.read_snapshot(root, head, timeout=60))
+            self.assertTrue(finished, "read_snapshot did not finish within 10 s")
+            self.assertLess(elapsed, 10)
+            self.assertIsNotNone(snapshot)
+            self.assertEqual(len(snapshot.blobs), 600)
+            self.assertEqual(
+                snapshot.blobs["blob-000.txt"], b"0\n" + (b"x" * 63 + b"\n") * 64)
+            self.assertEqual(snapshot.blobs["blob-599.txt"][:4], b"599\n")
+
+    def test_git_reads_the_object_ids_from_a_file_and_only_stdout_is_a_pipe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "a.py", "one\n")
+            commit_all(root)
+            snap = committed_snapshot(root)
+            real = subprocess.Popen
+            calls = []
+
+            def recording(*args, **kwargs):
+                source = kwargs.get("stdin")
+                regular = hasattr(source, "fileno") and stat.S_ISREG(
+                    os.fstat(source.fileno()).st_mode)
+                calls.append((args[0], {**kwargs, "regular": regular}))
+                return real(*args, **kwargs)
+
+            with mock.patch.object(never_rise.subprocess, "Popen", recording):
+                contents = never_rise.read_files(snap, ["a.py"])
+            self.assertEqual(contents, {"a.py": b"one\n"})
+            batch = [kwargs for argv, kwargs in calls if "cat-file" in argv]
+            self.assertEqual(len(batch), 1)
+            kwargs = batch[0]
+            self.assertIsNot(kwargs["stdin"], subprocess.PIPE)
+            self.assertTrue(kwargs["regular"], "git's standard input was no regular file")
+            self.assertIs(kwargs["stderr"], subprocess.DEVNULL)
+            self.assertIs(kwargs["stdout"], subprocess.PIPE)
+
+    def test_a_temporary_file_that_cannot_be_made_is_an_unread_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "a.py", "one\n")
+            commit_all(root)
+            head = git(root, "rev-parse", "HEAD").strip()
+            snap = committed_snapshot(root)
+            full = OSError(28, "No space left on device")
+            with mock.patch.object(never_rise.tempfile, "TemporaryFile", side_effect=full):
+                snapshot = never_rise.read_snapshot(root, head, 60)
+                with self.assertRaises(never_rise.HistoryUnavailable):
+                    never_rise.read_files(snap, ["a.py"])
+            self.assertIsNone(snapshot)
 
 
 def numbered(count):

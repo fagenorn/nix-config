@@ -450,7 +450,7 @@ class PictureWriteTest(PictureCase):
 
 class PictureRoundTest(PictureCase):
     Q = {"question": "Which layout reads better?", "blocks": "the card slice",
-         "options": ["the old", "the new"], "recommended": "the new"}
+         "options": ["the old", "the new"], "recommended": "the new", "steps": "1. Compare both layouts"}
 
     def stored(self, svc, sid, data):
         status, _, answer = self.send(svc, sid, self.secret(sid), data)
@@ -1356,7 +1356,7 @@ class PictureAskTest(PictureCase):
             return {"questions": [
                 {**self.Q, "question": f"Which layout reads better, {n}?",
                  **({"context": "x" * left} if (left := min(400, max(0, spare - 400 * n))) else {}),
-                 "pictures": [{**m, "line": "\u00e9" * 117} for m in members]}
+                 "pictures": [{**m, "line": "\u00e9" * 116} for m in members]}
                 for n in range(10)]}
 
         def sent(spare):

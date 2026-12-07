@@ -34,7 +34,7 @@ public sealed class ForgeClaimOldShapeTakeoverTests
     private static readonly IReadOnlyList<string> HolderGoneEnd = Post(EndBody(5, "holder-gone", F("successor", TakerSession), F("sprint", Sprint)));
 
     // A stale claim of the dead session with no process, whose session the registry shows gone.
-    private static ForgeClaimTakeoverWorld World(string? body = null, string at = Old, SessionReading reading = SessionReading.Gone)
+    private static ForgeClaimTakeoverWorld World(string? body = null, string at = StaleOnly, SessionReading reading = SessionReading.Gone)
     {
         var world = new ForgeClaimTakeoverWorld(Stamped(5, body ?? OldShape(DeadHolder), at));
         world.StatusReady();
