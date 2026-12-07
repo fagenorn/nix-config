@@ -50,6 +50,9 @@ ANSWER = "Keep the shell call; the contract requires it.\n"
 BLOCKED = {"reply": {**IMPLEMENTED["reply"], "status": "blocked"}}
 OTHER = {"reply": IMPLEMENTED["reply"], "commit": {"path": "fixture/other.py", "text": "OTHER = 1\n"}}
 FINDINGS = dict(CLEAN_LITE, verdict="findings", findings=[FINDING])  # the fix it leads to reports no commit: direct-fix
+# the session that applies an answer to a build stop in the child the continue starts anew: it changes nothing and says so
+APPLIED = {"reply": {"status": "done", "start_head": "a" * 40, "commit": "a" * 40, "tests": [], "declines": [],
+                     "notes": "the answer asks for no change of its own"}}
 
 
 def stops_of(name: str) -> dict:
@@ -129,7 +132,7 @@ class AnswerStopsTest(Scenario):
 
                     self.assertIn("takes no answer", str(refused.exception))
                     refused_at += 1
-        self.assertEqual(refused_at, 90)
+        self.assertEqual(refused_at, 107)
 
     def test_an_answer_at_a_retry_or_nothing_stop_is_still_refused(self):
         run = self.run_of("direct")
@@ -165,7 +168,8 @@ class AnswerStopsTest(Scenario):
 
     def at_direct_fix(self):
         """A run whose answer at the `task` stop led to the `direct-fix` stop of its `direct` child."""
-        run = self.stubbed(replies={"implement#1": BLOCKED, "implement#3": OTHER, "implement": IMPLEMENTED, "lite-review": FINDINGS})
+        run = self.stubbed(replies={"implement#1": BLOCKED, "implement#3": OTHER, "implement": IMPLEMENTED,
+                                    "lite-review": FINDINGS, "answer-apply": APPLIED})
         self.stopped(run, run.deliver(), "task", "owner-decision")
         answer = Path(run.tmp) / "answer.txt"
         answer.write_text(ANSWER, encoding="utf-8")

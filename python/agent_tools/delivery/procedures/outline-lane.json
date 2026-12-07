@@ -4,8 +4,8 @@
   "inputs": ["holder", "issue", "item", "repo", "repo_root"],
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "outline-lane", "answerable": false},
-    "task": {"need": "owner-decision", "reenter": "build-slices"},
-    "split-slice": {"need": "owner-decision", "reenter": "build-slices"},
+    "task": {"need": "owner-decision", "reenter": "build-slices", "answerable": false},
+    "split-slice": {"need": "owner-decision", "reenter": "build-slices", "answerable": false},
     "claim-lost": {"need": "owner-decision", "reenter": "build-slices", "answerable": false}
   },
   "steps": [

@@ -436,7 +436,7 @@ class ContinuedFixTest(BriefWorld):
                     self.assertEqual(stopped["verdict"], "unfillable")
                     self.assertEqual(stopped["named"], [{"finding": NOTES, "restates": PLACEHOLDER_TEXT}])
                     self.assertEqual(engine_core.replay(procedure, inputs, events).action,
-                                     engine_core.Stop("direct-fix", "owner-decision", "implemented"))
+                                     engine_core.Stop("direct-fix", "owner-decision", "preflight"))
 
                     point = engine_core.again(procedure, inputs, events)
                     self.assertEqual(point, engine_core.Reentry(f"{route}-fix", 1, ()))
@@ -512,7 +512,7 @@ class ContinuedFixTest(BriefWorld):
         self.assertEqual(stopped["verdict"], "unfillable")
         events += walk.reported(f"{route}-brief", "unfillable", stopped)
         self.assertEqual(engine_core.replay(old, inputs, events).action,
-                         engine_core.Stop("direct-fix", "owner-decision", "implemented"))
+                         engine_core.Stop("direct-fix", "owner-decision", "preflight"))
 
         point = engine_core.again(old, inputs, events)
         self.assertEqual(point, engine_core.Reentry(f"{route}-fix", 1, ()))
@@ -608,7 +608,7 @@ class ContinuedFixTest(BriefWorld):
                 self.assertEqual(result, {"verdict": "unfillable", "named": [{"finding": MARK, "restates": UNMARKED}],
                                           "detail": UNFILLABLE + f"{MARK}: {UNMARKED}"})
                 self.assertEqual(engine_core.replay(procedure, inputs, events).action,
-                                 engine_core.Stop("direct-fix", "owner-decision", "implemented"))
+                                 engine_core.Stop("direct-fix", "owner-decision", "preflight"))
 
     def test_a_run_left_on_the_transition_into_the_brief_resumes_on_a_plain_continue(self):
         for name in ("direct", "outline-build"):

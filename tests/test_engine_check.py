@@ -1331,6 +1331,10 @@ SHIPPED_INPUTS = {"holder": "h/41-20261122T000000Z-abcd", "issue": 41, "repo": "
 CLEAN ={"findings": [], "acceptance": [{"id": "x", "met": True, "evidence": "e"}]}
 UNNAMED = {"findings": [{"severity": "critical", "file": "", "failing_input": "", "summary": "s", "kind": "other"}]}
 SHIPPED_MEMBERS = {
+    "answer-located": ({"verdict": "placed", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
+                        "head": "h", "base": "h", "read": False},
+                       {"verdict": "placed", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
+                        "head": "h", "base": "h", "read": True}),
     "contract": ({"capabilities": {"review.code": {"state": "available"}, "review.plan": {"state": "available"}}},
                  {"capabilities": {"review.code": {"state": "blocked"}, "review.plan": {"state": "available"}}}),
     **{pre: ({"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t", "plan": "p", "routed": None, "route_detail": "", **extra},)
@@ -1396,7 +1400,7 @@ UNREACHABLE_EXHAUSTED = {
     "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-verify", "exhausted"),
                 ("stack-sync-build", "exhausted"), ("resync-verify", "exhausted")),  # on the cycle `continue-sync` closes
     # `direct`'s `prove-gate` reads no `prove.verdict`, so the grader never answers `resolve` there (issue 2339).
-    "direct": PROVE_ANSWER_ROUTE + (("prove-gate", "resolve"),) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
+    "direct": PROVE_ANSWER_ROUTE + (("prove-gate", "resolve"), ("answer-apply", "exhausted")) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
         ("settled", ("lite", "escalated", "full"))) for route in routes),

@@ -82,13 +82,17 @@ def lags(copy: Path, source: Path, name: str) -> bool:
 def _reentry(run_dir: Path, staged: Path, run: dict, source: str, target: str) -> dict:
     """The `procedure_reentered` event that re-enters the run in the staged copy, or `CoreError` when no step survives.
 
-    The steps tried are the one the run entered last, then each earlier entered step, nearest first; the first the staged
-    procedure has and the ledger replays from (no input of it is missing) is taken."""
-    entered = [e["step"] for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] == "step_entered"]
+    The steps tried are the step the run's last transition led to (the step it was pending at, a `decide` that never got an
+    entry included, so a procedure that gained a step before the run's first one still resumes there), then the one the run
+    entered last, then each earlier entered step, nearest first; the first the staged procedure has and the ledger replays
+    from (no input of it is missing) is taken."""
+    ledger = engine_ledger.replay(run_dir / "events.jsonl")
+    entered = [e["step"] for e in ledger if e["event"] == "step_entered"]
     if not entered:
         raise engine_core.CoreError("the ledger entered no step to re-enter at")
     present = {step["id"] for step in load(staged / f"{run['procedure']}.json")["steps"]}
-    for step in (each for each in dict.fromkeys(reversed(entered)) if each in present):
+    led_to = [e.get("to") for e in ledger if e["event"] == "transition_taken"][-1:]
+    for step in (each for each in dict.fromkeys([*led_to, *reversed(entered)]) if each in present):
         event ={"event": "procedure_reentered", "at": "", "from": source, "to": target, "step": step,
                  "stood": entered[-1]}
         try:

@@ -175,7 +175,7 @@ class ProveResolveRouteTests(Replayed):
         replay = self.walk(reported("prove", "error", CONFLICTED), reported("prove-resolve", "done", RESOLVED),
                            reported("prove", "error", CONFLICTED_AGAIN))
 
-        self.assertEqual(replay.action, Stop("task", "owner-decision", "lanes"))
+        self.assertEqual(replay.action, Stop("task", "owner-decision", "preflight"))
         edges = edges_of(replay)
         self.assertEqual(edges[-3:], [("prove-failed", "resolve"), ("prove-resolve", "exhausted"),
                                       ("prove-refused", "resolve")])
@@ -188,7 +188,7 @@ class ProveResolveRouteTests(Replayed):
             with self.subTest(outcome=outcome):
                 replay = self.walk(reported("prove", "error", CONFLICTED), reported("prove-resolve", outcome))
 
-                self.assertEqual(replay.action, Stop("task", "owner-decision", "lanes"))
+                self.assertEqual(replay.action, Stop("task", "owner-decision", "preflight"))
                 self.assertEqual(edges_of(replay)[-1], ("prove-refused", "resolve"))
                 self.assertEqual(list(replay.transitions[-1].named), CONFLICTED["named"])
 
@@ -197,7 +197,7 @@ class ProveResolveRouteTests(Replayed):
         answered = self.walk(reported("prove", "error", CONFLICTED), stopped="task")
         standing = self.walk(reported("prove", "error", CONFLICTED), answered="task")
 
-        self.assertEqual(plain.action, Stop("task", "owner-decision", "lanes"))
+        self.assertEqual(plain.action, Stop("task", "owner-decision", "preflight"))
         self.assertEqual(edges_of(plain)[-2:], [("prove", "error"), ("prove-failed", "stop")])
         for replay in (answered, standing):
             self.assertIsInstance(replay.action, StartSession)

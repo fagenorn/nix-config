@@ -33,7 +33,7 @@ class DirectFixReentryTest(DirectWalk):
         findings = dict(LITE_CLEAN, verdict="findings", findings=[FINDING])
         parts = (self.built(), self.lite_group(findings), self.marked("lite"), reported("lite-fix", "blocked", BLOCKED))
         replay = self.direct(*parts)
-        self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "implemented"))
+        self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "preflight"))
         events = [event for part in parts for event in part]
         procedure = load(PROCEDURES, "direct")
         inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": []}
@@ -54,7 +54,7 @@ class DirectFixReentryTest(DirectWalk):
         parts = (self.built(), self.lite_group(escalating), reported("escalated", "findings", findings),
                  self.marked("escalated"), reported("escalated-fix", "blocked", BLOCKED))
         replay = self.direct(*parts)
-        self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "implemented"))
+        self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "preflight"))
         events = [event for part in parts for event in part]
         procedure = load(PROCEDURES, "direct")
         inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": []}
@@ -62,7 +62,7 @@ class DirectFixReentryTest(DirectWalk):
         self.assertEqual(engine_core.again(procedure, inputs, events), engine_core.Reentry("escalated-fix", 1, ()))
 
     def test_outline_build_and_direct_direct_fix_declare_the_three_fix_steps_again(self):
-        expected = {"need": "owner-decision", "reenter": "implemented",
+        expected = {"need": "owner-decision", "reenter": "preflight",
                     "again": ["lite-fix", "escalated-fix", "full-fix"]}
 
         self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["direct-fix"], expected)

@@ -25,6 +25,9 @@ FIXTURES = AdoptedFixtures()
 STEPS = StepCoverage(PROCEDURES, ())
 ANSWER = "Fix finding 2 first, then 1.\n"
 BUILD_STEPS = ("prove", "preflight", "lanes", "build-slices", "implement")
+# the session that applies the answer in a build the continue starts anew: it changes nothing and says so
+APPLIED = {"reply": {"status": "done", "start_head": "a" * 40, "commit": "a" * 40, "tests": [], "declines": [],
+                     "notes": "the answer asks for no change of its own"}}
 
 
 def setUpModule() -> None:
@@ -41,7 +44,8 @@ class DirectFixAnswerTest(OutlineScenario):
         """A run whose outline route left its `outline-build` child at `direct-fix`: (run, builds, root event count)."""
         run = self.outlined({"lite-review": lite_findings(),
                              "lite-fix#1": cut({"tests/test_guard.py": "def test_guard():\n    assert True\n"}),
-                             "lite-fix#2": committing("fixture/guard.py", "GUARD = 2\n")}, reads=True)
+                             "lite-fix#2": committing("fixture/guard.py", "GUARD = 2\n"), "answer-apply": APPLIED},
+                            reads=True)
         self.stopped(run, run.deliver(plan=None), "direct-fix", "owner-decision")
         root = run.runs()[0]
         return run, self.named(run, "outline-build"), len(run.events(root))
