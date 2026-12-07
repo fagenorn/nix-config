@@ -1,12 +1,11 @@
 """The pure intake of `engine batch` (#2063): which issues of a batch are final before any child runs.
 
-`intake(issues, facts)` takes the batch's issue numbers in the owner's order and, for each, its `IssueFacts`:
-the tracker state (`open` or `closed`), its native blockers with their states, whether its lane read and, in `needs`
+`intake(issues, facts)` takes the batch's issue numbers in the owner's order and, for each, its `IssueFacts`: the
+tracker state (`open` or `closed`), its native blockers with their states, whether its lane read and, in `needs`
 (#2175), the entries its body lists under `## Needs from a person` (`engine_needs.Entry`s, none by default); the intake
-decides nothing by them.
-A `Blocker` is one `blocked_by` ref; its `number` is the issue number in this project's repository, and None
-for a ref in another repository, so an outside blocker is never taken for a batch member of the same number.
-It does no I/O.
+decides nothing by them. A `Blocker` is one `blocked_by` ref; its `number` is the issue number in this project's
+repository, and None for a ref in another repository, so an outside blocker is never taken for a batch member of the
+same number. It does no I/O.
 
 It returns an `Intake`:
 - `rows`: one `Row(issue, end, need, detail)` for each issue that is already final, in the owner's order, the
@@ -68,8 +67,7 @@ class Intake:
 
 def _open_inside(fact: IssueFacts, members: set[int]) -> list[int]:
     """The batch issues that still block `fact`, sorted."""
-    return sorted({b.number for b in fact.blockers
-                   if b.state == OPEN and b.number is not None and b.number in members})
+    return sorted({b.number for b in fact.blockers if b.state == OPEN and b.number is not None and b.number in members})
 
 
 def _cycles(graph: Mapping[int, list[int]]) -> dict[int, list[int]]:
@@ -122,8 +120,7 @@ def intake(issues: Sequence[int], facts: Mapping[int, IssueFacts]) -> Intake:
     eligible: list[int] = []
     for n in issues:
         fact = facts[n]
-        outside = [b.ref for b in fact.blockers
-                   if b.state == OPEN and (b.number is None or b.number not in members)]
+        outside = [b.ref for b in fact.blockers if b.state == OPEN and (b.number is None or b.number not in members)]
         if fact.state == CLOSED:
             rows.append(Row(n, CLOSED, None, f"issue #{n} is closed"))
         elif outside:
@@ -144,8 +141,7 @@ def _blockers_first(eligible: list[int], blockers: Mapping[int, list[int]]) -> l
     remaining = list(eligible)
     ordered: list[int] = []
     while remaining:
-        ready = next(n for n in remaining
-                     if all(b in ordered for b in blockers[n] if b in blockers))
+        ready = next(n for n in remaining if all(b in ordered for b in blockers[n] if b in blockers))
         ordered.append(ready)
         remaining.remove(ready)
     return ordered

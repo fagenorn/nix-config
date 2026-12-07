@@ -1,22 +1,17 @@
 """`issue-branch`: the branch a delivery of one issue works on (issue 748).
 
-`issue-branch --repo-root <path> --issue <n>` prints one JSON line
-`{adopted, branch, derived, worktree_path}`. It writes no file; git and gh run only
-through `derive`.
+`issue-branch --repo-root <path> --issue <n>` prints one JSON line `{adopted, branch, derived, worktree_path}`. It
+writes no file; git and gh run only through `derive`.
 
-`derived` renders `bindings.vcs.branch_pattern` with the title slug: at most 6 ASCII
-words and 40 characters, cut at a word boundary, `untitled` when empty. After
-`git fetch origin` the command re-adopts an earlier branch of the issue: a local or
-origin branch that fully matches the pattern with the issue number filled in and only
-`<slug>` as a wildcard. A pattern without both placeholders, or with them adjacent,
-re-adopts only the derived name, and the integration and default branches never count.
-The order is the derived branch, else the head of the lowest-numbered open
-same-repository PR, else the newest commit. `worktree_path` is
-`<worktree.root>/<worktree.prefix><branch>` under the project root.
+`derived` renders `bindings.vcs.branch_pattern` with the title slug: at most 6 ASCII words and 40 characters, cut at a
+word boundary, `untitled` when empty. After `git fetch origin` the command re-adopts an earlier branch of the issue: a
+local or origin branch that fully matches the pattern with the issue number filled in and only `<slug>` as a wildcard. A
+pattern without both placeholders, or with them adjacent, re-adopts only the derived name, and the integration and
+default branches never count. The order is the derived branch, else the head of the lowest-numbered open same-repository
+PR, else the newest commit. `worktree_path` is `<worktree.root>/<worktree.prefix><branch>` under the project root.
 
-Exit 2 refuses (`resolver_refused`, `tracker_unsupported`, `derived_is_protected`);
-exit 1 is a `forge_failed` or `git_failed` failure. Both write
-`{"error": {code, detail}}` to stderr.
+Exit 2 refuses (`resolver_refused`, `tracker_unsupported`, `derived_is_protected`); exit 1 is a `forge_failed` or
+`git_failed` failure. Both write `{"error": {code, detail}}` to stderr.
 
 A fetch that fails on the network (issue 999: unreachable, timed out, reset, an
 unresolved host, an early EOF, a hung-up remote) is run once more after
@@ -152,8 +147,7 @@ def fetch_origin(root: str) -> None:
 
 def ref_dates(root: str) -> dict[str, int]:
     """Commit time per branch name over local branches and origin's, the larger time winning."""
-    out = _git(root, "for-each-ref", "--format=%(refname)%00%(committerdate:unix)",
-               "refs/heads", "refs/remotes/origin")
+    out = _git(root, "for-each-ref", "--format=%(refname)%00%(committerdate:unix)", "refs/heads", "refs/remotes/origin")
     dates: dict[str, int] = {}
     for line in out.splitlines():
         ref, _, stamp = line.partition("\0")

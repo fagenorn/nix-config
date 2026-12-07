@@ -56,12 +56,7 @@ def minimum_slots(route: str) -> int:
     return ENGINE_SESSION_SLOTS if route == ENGINE_ROUTE else MINIMUM_SUPPORTED_SLOTS
 
 
-REASON_CODES = (
-    "declared_unsupported",
-    "route_undeclared",
-    "declaration_missing",
-    "declaration_invalid",
-)
+REASON_CODES = ("declared_unsupported", "route_undeclared", "declaration_missing", "declaration_invalid")
 UNSUPPORTED_ALTERNATIVE = "/deliver-standard <issue>"
 
 DEFAULT_VERIFY_SLOTS = 1
