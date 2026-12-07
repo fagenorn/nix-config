@@ -98,9 +98,12 @@ class ReentryTest(unittest.TestCase):
 
                 point = self.reentry(events)
 
-                # a checks stop re-enters `reverified`, which verifies again only when the head moved
-                self.assertEqual((point.step, point.visit),
-                                 ("reverified", None) if stop.startswith("checks") else ("verification", 1))
+                # a checks stop re-enters `reverified`, which verifies again only when the head moved; a refused merge
+                # review's stop re-enters the re-entry sync, which names the refused merge and lands nothing (issue 2389)
+                expected = (("reverified", None) if stop.startswith("checks")
+                            else ("continue-sync", None) if stop in ("sync-review", "sync-fix")
+                            else ("verification", 1))
+                self.assertEqual((point.step, point.visit), expected)
 
     def marked_walk(self) -> tuple[dict, list[dict]]:
         """The shipped `deliver` with the standard lane sent to `direct-lane`, and a marked delivery's ledger prefix."""
