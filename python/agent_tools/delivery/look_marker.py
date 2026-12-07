@@ -153,6 +153,16 @@ file of any look file set at the base and none of `PICTURE_TOOL_FILES`, the inpu
 `own_file_changed` and `picture_input_changed` name the file that makes it refuse, for the reason `look-approval
 carry` gives.
 
+Released approvals. A release pull request promotes the integration branch into the default branch, so
+an issue it settles was approved on its own pull request, not on the release. `judge` given the
+`integration` branch also passes a marked issue when `released_under_look` holds: one of the issue's other
+pull requests (`look_prs`) merged into `integration` under an approval, as `merged_under_look` reads it at the
+merge commit's first parent, and the judged head holds the merge commit (`compare/<merge commit>...<head>`
+is `ahead` or `identical`). It reads through the carry's `reads`, naming what it lacks in `Kept.need`:
+the pull request, then the merge commit with the containment compare, then the carry's compares. A pull
+request merged indirectly (no `merge_commit_sha`), a `fix` answer and the look files rule (which reads the set
+file at the merge commit's parent, a path the guard does not allow) hold nothing.
+
 This module reads no network of its own, runs no subprocess and reads no clock; `settle` and
 `merged_under_look` read only through the `read` callable they are given.
 """
@@ -546,12 +556,23 @@ def compare_path(a: str, b: str) -> str:
     return f"compare/{a}...{b}"
 
 
+def pull_path(number: int) -> str:
+    return f"pulls/{number}"
+
+
+def commit_path(sha: str) -> str:
+    return f"commits/{sha}"
+
+
 COMPARE_PATH = re.compile(r"compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}")
+PULL_PATH = re.compile(r"pulls/[1-9][0-9]*")
+COMMIT_PATH = re.compile(r"commits/[0-9a-f]{40}")
+READ_PATHS = (COMPARE_PATH, PULL_PATH, COMMIT_PATH)
 
 
 def read_path_ok(path: str, base: str) -> bool:
-    """Whether `path` is the set file at `base` or a compare of two full commit shas."""
-    return path == contents_path(base) or COMPARE_PATH.fullmatch(path) is not None
+    """Whether `path` is the set file at `base`, a compare of two full commit shas, a pull request or a commit."""
+    return path == contents_path(base) or any(grammar.fullmatch(path) for grammar in READ_PATHS)
 
 
 def _segment(pattern: str, name: str) -> bool:
@@ -1176,11 +1197,81 @@ def merged_under_look(comments: Iterable[Mapping[str, Any]], issue: int, pr: int
     return settle(found, head, first["sha"], read)
 
 
-def judge(pr: int, head: str | None, issues: Iterable[IssueFacts], carry: Carry | None = None) -> Verdict:
+def _merge_commit_parent(commit: Any) -> str | None:
+    parents = commit.get("parents") if isinstance(commit, dict) else None
+    first = parents[0] if isinstance(parents, list) and parents else None
+    sha = first.get("sha") if isinstance(first, dict) else None
+    return sha if _sha(sha) else None
+
+
+def _released_pull(comments: list[Mapping[str, Any]], issue: int, number: int, integration: str, head: str,
+                   reads: Mapping[str, Any]) -> Kept:
+    """Whether the issue's pull request `number` merged into `integration` under an approval and `head` holds it."""
+    path = pull_path(number)
+    if path not in reads:
+        return Kept(False, (path,))
+    pull = reads[path]
+    merged = merged_head(pull)
+    base = pull.get("base") if merged is not None else None
+    sha = pull.get("merge_commit_sha") if merged is not None else None
+    if not (isinstance(base, dict) and base.get("ref") == integration and _sha(sha)):
+        return Kept(False)
+    marker = look_answer(comments, issue, number, merged)
+    candidate = None
+    if marker is not None:
+        if marker.fields.get("answer") != "approved":
+            return Kept(False)
+    else:
+        candidate = carry_candidate(comments, issue, number, merged)
+        # Only an approval kept by an own-files carry line holds: any other candidate (a fix, the look
+        # files rule) is ineligible, and naming its reads would block an eligible pull request's.
+        if candidate is None or candidate.answer != "approved" or candidate.own_line is None:
+            return Kept(False)
+    contained = compare_path(sha, head)
+    wanted = (contained,) if candidate is None else (contained, commit_path(sha))
+    missing = tuple(p for p in wanted if p not in reads)
+    if missing:
+        return Kept(False, missing)
+    compare = reads[contained]
+    if not isinstance(compare, dict) or compare.get("status") not in ("ahead", "identical"):
+        return Kept(False)
+    if candidate is None:
+        return Kept(True)
+    parent = _merge_commit_parent(reads[commit_path(sha)])
+    return Kept(False) if parent is None else own_files_untouched(candidate.head, merged, Carry(parent, reads))
+
+
+def released_under_look(comments: Iterable[Mapping[str, Any]], issue: int, pr: int, integration: str,
+                        head: str, reads: Mapping[str, Any]) -> Kept:
+    """Whether the release pull request `pr`, whose head `head` promotes `integration`, holds an approval of the issue.
+
+    It does when one of the issue's other pull requests merged into `integration` under an approval
+    (`merged_under_look`: exact, or kept by a carry line at the merge commit's first parent) and `head`
+    holds that merge commit. Nothing is read of its own: `reads` holds what earlier runs were told to read.
+    """
+    comments = list(comments)
+    need: list[str] = []
+    for number in look_prs(comments, issue):
+        if number == pr:
+            continue
+        try:
+            found = _released_pull(comments, issue, number, integration, head, reads)
+        except Unreadable:
+            continue
+        if found.kept:
+            return found
+        need.extend(p for p in found.need if p not in need)
+    return Kept(False, tuple(need))
+
+
+def judge(pr: int, head: str | None, issues: Iterable[IssueFacts], carry: Carry | None = None,
+          integration: str | None = None) -> Verdict:
     """Admit the merge, or name the first marked issue (by number) that lacks an approval.
 
     An admit names the marked issues it admitted in `marked`, ascending. A refusal lists the
     candidates of its failing issues when each has one, and their `need` while each is undecided.
+    `integration` names the branch a release pull request promotes: an issue with no approval of
+    this pull request then also passes by `released_under_look`.
     """
     marked = []
     refusal: tuple[int, tuple[str, ...]] | None = None
@@ -1191,6 +1282,7 @@ def judge(pr: int, head: str | None, issues: Iterable[IssueFacts], carry: Carry 
         if not look.marked:
             continue
         marked.append(facts.number)
+        marker = None
         if head is None:
             found = None
         else:
@@ -1207,12 +1299,24 @@ def judge(pr: int, head: str | None, issues: Iterable[IssueFacts], carry: Carry 
             if decided.kept:
                 continue
             need = decided.need or None
+        # The owner's answer on this very head (changes, fix) stands: no historical approval overrides it.
+        if integration is not None and head is not None and marker is None:
+            released = released_under_look(
+                facts.comments, facts.number, pr, integration, head, carry.reads if carry else {})
+            if released.kept:
+                continue
+            need = tuple(sorted({*(need or ()), *released.need})) or None
         if refusal is None:
             refusal = (facts.number, look.covers)
         candidates.append(found)
         needs.append(need)
     if refusal is None:
         return Verdict(True, marked=tuple(marked))
-    listed = tuple(c for c in candidates if c is not None) if all(c is not None for c in candidates) else ()
-    undecided = tuple(sorted({p for n in needs if n for p in n})) if all(needs) else ()
+    # Each failing issue keeps the route it has and the guard goes on only while every failing issue has one:
+    # the candidates are listed when each issue has a candidate or a read to make, the reads when each issue
+    # has one or a candidate not yet run (a release may mix the two routes in one run).
+    listed = tuple(c for c in candidates if c is not None) \
+        if all(c is not None or n for c, n in zip(candidates, needs)) else ()
+    undecided = tuple(sorted({p for n in needs if n for p in n})) \
+        if all(n or (c is not None and carry is None) for c, n in zip(candidates, needs)) else ()
     return Verdict(False, refusal[0], refusal[1], candidates=listed, need=undecided)

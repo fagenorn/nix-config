@@ -276,7 +276,7 @@ if (
     and argv[0:2] == ["pr", "view"]
     and argv[3] == "--repo"
     and argv[5] == "--json"
-    and argv[6] == "state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup"
+    and argv[6] == "state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup,isCrossRepository"
 ):
     stage, number, slug, branch = "pr", argv[2], argv[4], "main"
 elif (
@@ -329,6 +329,10 @@ elif len(argv) == 2 and argv[0] == "api":
         stage = "branch"
         slug = parts[1] + "/" + parts[2]
         branch = parts[4]
+    elif len(parts) == 5 and parts[0] == "repos" and parts[3] == "commits":
+        stage = "commit"
+        slug = parts[1] + "/" + parts[2]
+        key = parts[4]
     elif (
         len(parts) == 6
         and parts[0] == "repos"
@@ -442,6 +446,13 @@ elif stage == "comments":
     default = json.dumps([issue.get("comments", [])])
 elif stage == "branch":
     default = json.dumps({"name": branch, "commit": {"sha": os.environ.get("FAKE_BASE_SHA", "b" * 40)}})
+elif stage == "commit":
+    table = json.loads(os.environ.get("FAKE_COMMIT_TABLE", "{}"))
+    if key not in table:
+        print('{"message":"Not Found","status":"404"}')
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        raise SystemExit(1)
+    default = json.dumps(table[key])
 elif stage in ("contents", "compare"):
     table = json.loads(os.environ.get("FAKE_LOOK_FILES" if stage == "contents" else "FAKE_COMPARES", "{}"))
     if key not in table:

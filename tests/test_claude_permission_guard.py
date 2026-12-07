@@ -2531,6 +2531,7 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         "headRefOid": HEAD_SHA,
         "mergeStateStatus": "CLEAN",
         "url": "https://github.com/elevenyellow/nodocom/pull/1484",
+        "isCrossRepository": False,
         "statusCheckRollup": [
             {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
             {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SKIPPED"},
