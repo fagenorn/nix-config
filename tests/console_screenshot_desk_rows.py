@@ -305,7 +305,7 @@ _HELD_LOCKS: list[int] = []  # the lock descriptors stay open for the life of th
 
 def write_lane_runs(root: Path, project: str, now_s: float, runs: dict = LANE_RUNS, unit: float = HOUR, *,
                     tracker: str | None = None) -> None:
-    """One run ledger per issue of `runs` under `root` (times in `unit`s before now): its `run.json` (with `tracker` when given), its `events.jsonl` and a lock this process holds."""
+    """One run ledger per issue of `runs` under `root`: `run.json` (with `tracker` if given), events, a held lock."""
     root.mkdir(parents=True, exist_ok=True)
     for issue, events in runs.items():
         first = now_s - events[0][0] * unit
