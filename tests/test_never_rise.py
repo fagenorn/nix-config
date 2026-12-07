@@ -800,8 +800,54 @@ class BlobReadBoundTest(unittest.TestCase):
 
     def test_a_refused_group_signal_still_ends_the_read_and_the_leader(self):
         refused = PermissionError(1, "Operation not permitted")
-        with mock.patch.object(never_rise.os, "killpg", side_effect=refused):
+        real_popen = subprocess.Popen
+        children = []
+
+        def recording_popen(*args, **kwargs):
+            child = real_popen(*args, **kwargs)
+            if "cat-file" in args[0]:
+                children.append(child)
+            return child
+
+        self.addCleanup(lambda: [
+            (c.kill(), c.wait()) for c in children if c.poll() is None])
+        with mock.patch.object(never_rise.os, "killpg", side_effect=refused), \
+                mock.patch.object(never_rise.subprocess, "Popen", recording_popen):
             self.read_with("exec sleep 60", "read_snapshot hung on a refused group signal")
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(
+            children[0].returncode, "the leader was left running after a refused group signal")
+
+    def test_a_leader_that_survives_both_signals_is_left_after_a_bounded_reap(self):
+        refused = PermissionError(1, "Operation not permitted")
+        children = []
+
+        class Unkillable(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                if "cat-file" in self.args:
+                    children.append(self)
+
+            def kill(self):
+                if self in children:
+                    raise refused
+                super().kill()
+
+        def reap():
+            for child in children:
+                if child.poll() is None:
+                    os.kill(child.pid, signal.SIGKILL)
+                    child.wait()
+
+        self.addCleanup(reap)
+        with mock.patch.object(never_rise.os, "killpg", side_effect=refused), \
+                mock.patch.object(never_rise.subprocess, "Popen", Unkillable), \
+                mock.patch.object(never_rise, "REAP_SECONDS", 1):
+            self.read_with(
+                "exec sleep 60",
+                "read_snapshot waited without a bound for a leader that survived both signals")
+        self.assertEqual(len(children), 1)
+        self.assertIsNone(children[0].poll())
 
     def test_an_interrupt_while_reading_ends_and_reaps_the_git_child(self):
         children = self.read_interrupted(KeyboardInterrupt, raises=KeyboardInterrupt)
