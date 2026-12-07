@@ -272,6 +272,34 @@ class OrphanTest(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(groups(), [(key, "verify_run", 710, {710, 712})])
 
+    def test_an_orphan_in_a_root_below_a_live_verify_slot_holder_stays_in_its_verify_run(self):
+        holder = dataclasses.replace(started(710, 1, SCRATCH, 1_000), command=every_class()[710].command)
+        first = table_of(holder, started(711, 710, SCRATCH, 2_000), started(712, 711, W1, 3_000))
+        daemon = daemon_of_roots([40], first, holders={710})
+        sample = lambda: _candidates(LIMITS, daemon.io, OWNERS, daemon.loop, daemon.record, daemon.lines.append)
+
+        def of_worker():
+            return [(w.key, w.cls, w.holder) for w in sample().workloads if 712 in w.pids]
+
+        self.assertEqual(of_worker(), [("agent:" + W1, "verify_run", 710)])
+        # The shell between the holder and a worker whose cwd is in a root dies: the run is still the holder's.
+        daemon.fake.base = table_of(holder, started(712, 1, W1, 3_000))
+        for _ in range(3):
+            self.assertEqual(of_worker(), [("agent:" + W1, "verify_run", 710)])
+
+    def test_an_orphan_that_is_a_launchd_program_by_name_keeps_the_workload_it_was_remembered_in(self):
+        agent = dataclasses.replace(
+            started(20, 10, SCRATCH, 2_000), command="/usr/bin/ssh-agent -l", executable="/usr/bin/ssh-agent"
+        )
+        daemon = daemon_of_roots([40], table_of(started(10, 1, W1, 1_000), agent))
+        sample = lambda: _candidates(LIMITS, daemon.io, OWNERS, daemon.loop, daemon.record, daemon.lines.append)
+        self.assertEqual(members_of(sample()), {"agent:" + W1: {10, 20}})
+        daemon.fake.base = table_of(dataclasses.replace(agent, ppid=1))
+        self.assertEqual(members_of(sample()), {"agent:" + W1: {20}})
+        # A daemon the user's launchd started, never remembered below a parent, stays refused.
+        daemon.fake.base = table_of(dataclasses.replace(agent, ppid=1, started=2_001))
+        self.assertEqual(members_of(sample()), {})
+
     def test_a_process_that_never_lost_a_parent_keeps_no_workload_once_it_leaves_its_match(self):
         common = "/Users/anis/Projects/nix-config/.git"
         rows = (

@@ -7,11 +7,14 @@ a pid the kernel reused; None when the read failed or answered for another pid.
 """
 
 import ctypes
+import glob
 import os
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
-from agent_tools.hosts.omlx_memory_watch import ReadingError, _run, parse_vm_stat, used_bytes
+from agent_tools.hosts.omlx_memory_watch import (
+    CommandFailed, ReadingError, _run, parse_launchctl, parse_vm_stat, used_bytes,
+)
 
 PROC_PIDPATHINFO_MAXSIZE = 4096
 FOOTPRINT_OFFSET = 72
@@ -123,3 +126,29 @@ def memory_readings(vm_stat: str, sysctl: str) -> tuple[Callable[[], int], Calla
         return found
 
     return available, lambda: compressor
+
+
+LAUNCHCTL_NOT_LOADED = 113
+
+
+def read_omlx_pid(launchctl: str, label: str) -> int | None:
+    """The oMLX job's pid; None when it has no process or is not loaded (launchctl exits 113), so kills stay on."""
+    try:
+        return parse_launchctl(_run("launchctl", [launchctl, "print", f"system/{label}"]))["pid"]
+    except CommandFailed as error:
+        if error.code == LAUNCHCTL_NOT_LOADED:
+            return None
+        raise
+    except ValueError as error:
+        raise ReadingError(f"launchctl output not parseable ({error})") from None
+
+
+def read_git_worktrees(patterns: Collection[str]) -> set[str]:
+    """The git directories the patterns match: only a directory is a worktree, never a file or a dangling link."""
+    found: set[str] = set()
+    for pattern in patterns:
+        try:
+            found.update(path for path in glob.glob(pattern) if os.path.isdir(path))
+        except OSError:
+            return set()
+    return found
