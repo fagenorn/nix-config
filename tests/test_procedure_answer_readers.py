@@ -365,28 +365,20 @@ class RouteRuleTest(FixtureCase):
         self.assertEqual(route.exits, frozenset())
 
 
-# The stops whose route is unread today (105 of the 147 that take an answer: `direct-fix` of `direct` and of `outline-build`
+# The stops whose route is unread today (89 of the 131 that take an answer: `direct-fix` of `direct` and of `outline-build`
 # is reached from a mark step before any fix has run, so a continue falls back to `implemented`; issue 2363 cleared the
 # look family: the look procedure's stops are read by its `answer-fix` and the composites' look stops re-enter the look
 # call). It may only shrink (a stop
 # that gains a reader leaves it, a new stop never joins it): `ALLOWED_CEILING` pins its size, so a stop added to it needs
 # the ceiling raised in the same edit, which a reviewer sees; one follow-up issue per route family clears it.
-ALLOWED_CEILING = 105
+ALLOWED_CEILING = 89
 
 ALLOWED: frozenset[tuple[str, str]] = frozenset({
-        ("close-out", "close-out"),
-        ("close-out", "code-unmet"),
-        ("close-out", "hold"),
-        ("close-out", "main-red"),
         ("default", "checks"),
         ("default", "checks-fix"),
         ("default", "checks-fix-review"),
-        ("default", "close-main-red"),
-        ("default", "close-out"),
-        ("default", "code-unmet"),
         ("default", "direct-fix"),
         ("default", "direct-review"),
-        ("default", "hold"),
         ("default", "plan-blocked"),
         ("default", "prove-unresolved"),
         ("default", "restack-land"),
@@ -406,12 +398,8 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("deliver", "checks"),
         ("deliver", "checks-fix"),
         ("deliver", "checks-fix-review"),
-        ("deliver", "close-main-red"),
-        ("deliver", "close-out"),
-        ("deliver", "code-unmet"),
         ("deliver", "direct-fix"),
         ("deliver", "direct-review"),
-        ("deliver", "hold"),
         ("deliver", "plan-blocked"),
         ("deliver", "prove-unresolved"),
         ("deliver", "restack"),
@@ -444,12 +432,8 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("outline", "checks"),
         ("outline", "checks-fix"),
         ("outline", "checks-fix-review"),
-        ("outline", "close-main-red"),
-        ("outline", "close-out"),
-        ("outline", "code-unmet"),
         ("outline", "direct-fix"),
         ("outline", "direct-review"),
-        ("outline", "hold"),
         ("outline", "plan-blocked"),
         ("outline", "prove-unresolved"),
         ("outline", "restack"),
@@ -484,18 +468,20 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
 
 STATE_STOPS = ("setup", "claim-lost", "claimed", "review-blocked", "dirty", "ineligible", "blocker-dropped",
                "out-of-date", "land", "head-moved", "merge", "unreleased-lock", "slice-conflict")
+# The close-out route family's stops, declared not answerable because a plain continue re-reads every fact from the forge (issue 2365).
+CLOSE_OUT_STOPS = ("close-out", "hold", "code-unmet", "main-red", "close-main-red")
 
 
 class AnswerReadersTest(unittest.TestCase):
-    def test_the_state_stops_are_declared_not_answerable_and_no_other_stop_is(self):
+    def test_the_state_and_close_out_stops_are_declared_not_answerable_and_no_other_stop_is(self):
         declared = 0
         for name, document in _load(PROCEDURES).items():
             for stop_name, spec in document["stops"].items():
                 with self.subTest(procedure=name, stop=stop_name):
                     self.assertIs(spec.get("answerable") is False,
-                                  stop_name in STATE_STOPS and spec["need"] == "owner-decision")
+                                  stop_name in STATE_STOPS + CLOSE_OUT_STOPS and spec["need"] == "owner-decision")
                 declared += spec.get("answerable") is False
-        self.assertEqual(declared, 74)
+        self.assertEqual(declared, 90)
 
     def test_an_answer_at_a_verify_stop_is_read_by_the_round(self):
         steps = {each["id"]: each for each in _load(PROCEDURES)["verify"]["steps"]}

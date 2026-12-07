@@ -3,7 +3,7 @@
 The first case is one whole stubbed `engine deliver` on the fixture project (`tests/engine_stubbed_world.py`): `main`'s
 check runs are given per read, green for the landing's own reading of `main` and red for the read of the merge commit's
 push run after the merge, and the delivery ends at stop `close-main-red`, which names the failing check and the merge
-commit and re-enters `closing`, with the close-out stopped before it removed the worktree or released the claim. The other cases walk the shipped
+commit and re-enters `closing`, with the close-out stopped before it removed the worktree or released the claim. A second whole delivery stops there too, is refused an `--answer` at that declared stop (issue 2365) and closes out on a plain continue. The other cases walk the shipped
 `close-out` procedure in this process over prepared outcomes (`tests/engine_route_walk.py`), with the step's answers
 run at step level over a fake forge: a green push run, and one still pending at the bound, continue to `measures`.
 """
@@ -11,6 +11,7 @@ run at step level over a fake forge: a green push run, and one still pending at 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import unittest
 from unittest import mock
@@ -68,6 +69,44 @@ class MainRedAfterMergeTest(CloseOut):
         self.assertIn(merge, sentence)
         self.assertTrue(run.worktree_path.exists())  # the close-out stopped before it removed anything
         self.assertEqual(len(run.claims()), 1)
+
+    def test_an_answer_at_the_close_main_red_stop_is_refused_and_a_plain_continue_closes_out(self):
+        # the landing's own read of main is green, every later read is red (the last list entry stands for them all)
+        run = self.stubbed(main_runs=[MAIN_GREEN, MAIN_RED])
+
+        line = self.finish(run, "close-main-red", "owner-decision")
+
+        root = run.runs()[0]
+        self.assertIs(line.get("answerable"), False)
+        reached = [e for e in run.events(root) if e["event"] == "stop_reached"][-1]
+        self.assertEqual(reached["stop"], "close-main-red")
+        self.assertIs(reached["answerable"], False)
+        before = (root / "events.jsonl").read_bytes()
+        (run.tmp / "answer.txt").write_text("Merge it anyway.\n", encoding="utf-8")
+
+        refused = run.deliver(answer=run.tmp / "answer.txt")
+
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertIn("takes no answer", refused.stderr)
+        self.assertEqual((root / "events.jsonl").read_bytes(), before)
+
+        state = json.loads(run.pulls_state.read_text("utf-8"))
+        state["main_runs"] = [[dict(check) for check in MAIN_GREEN]]  # main is green now, once the stop was reached
+        run.pulls_state.write_text(json.dumps(state), encoding="utf-8")
+
+        self.finish(run, "done")
+
+        events = run.events(root)
+        continued = [e for e in events if e["event"] == "run_continued"]
+        self.assertEqual([e["step"] for e in continued], ["closing"])
+        self.assertFalse(any("answer" in e for e in continued))
+        self.assertFalse(any(e["event"] == "answer_unread" for e in events))
+        self.assertEqual(run.transitions(root)[-1], ("closing", "done"))
+        walk = run.transitions(self.child(run, "close-out", last=True))
+        self.assertEqual(walk[:2], [("read", "merged"), ("main-run", "green")])
+        self.assertEqual(run.forge.issue()["state"], "closed")
+        self.assertEqual(run.claims(), [])
+        self.assertFalse(run.worktree_path.exists())
 
 
 class MainRunStepsTest(CloseOutWalk):
