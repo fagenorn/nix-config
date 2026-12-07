@@ -11,7 +11,7 @@ environment (the caller passes every time in milliseconds), and `sprints` does n
 None, waiting)[0]` is `STARTING` or `ON_TRACK`. It is quota-blind (three arguments) on purpose.
 
 `next_step(state, waiting, session, active_ms, out, now_ms, forced=False, run_ms=None,
-run_wait=False)` returns
+run_wait=False, answered_ms=None)` returns
 `NUDGE`, `GIVE_UP` or `None` (do nothing). `session` is the manager's session (`sessions.SessionState`) or
 None, `active_ms` the latest time, other than the session's own `last_at`, that shows the manager
 active (the last movement of a run of its session, kept after the run ends, or the console's last
@@ -20,7 +20,8 @@ launch, nudge or wake of the sprint) or None, `out` whether the manager's profil
 (ended or unseen runs do not count) or None (#974). `run_wait` is whether an in-progress run of the
 manager's session reads a wait the console reads (CI on its pull request, a committing delivery, a
 release step or the land lock, ADR-console-050, seen within the quiet window)
-(#1381).
+(#1381). `answered_ms` is the manager's latest working moment (a working reading of its session, from
+`activity`) or None (#2399).
 The first rule that matches wins:
 
 1. The sprint has no manager, the manager's state is not `STARTED`, the sprint is stalled or
@@ -38,7 +39,9 @@ The first rule that matches wins:
    run long with no journal row, and a delivery waiting on CI, a commit, a release step or the land
    lock waits however long that takes, so neither a nudge nor the give-up of rule 9 follows.
 8. Unless `forced`: `idle_nudged_at` is set and `NUDGE_EVERY_MS` have not passed since it: `None`.
-9. `idle_nudges >= LIMIT`: `GIVE_UP`.
+9. `idle_nudges >= LIMIT`: `GIVE_UP`, unless `idle_nudged_at` is set and `answered_ms` or `run_ms` comes after it
+   (the manager answered the last nudge, or a delivery of its session moved since): then `NUDGE`, so a manager that
+   answers every nudge never raises the no-progress card (#2399).
 10. `NUDGE`.
 
 `last_moved(events, moved=None)` folds `delivery.seen` rows into a dict of session id to the largest
@@ -70,7 +73,8 @@ def has_work(state: SprintState, waiting: int) -> bool:
 
 def next_step(state: SprintState, waiting: int, session: SessionState | None,
               active_ms: int | None, out: bool, now_ms: int, forced: bool = False,
-              run_ms: int | None = None, run_wait: bool = False) -> str | None:
+              run_ms: int | None = None, run_wait: bool = False,
+              answered_ms: int | None = None) -> str | None:
     manager = state.manager
     if (manager is None or manager.state != sprints.STARTED or state.stalled is not None
             or state.no_progress_at is not None):
@@ -91,7 +95,13 @@ def next_step(state: SprintState, waiting: int, session: SessionState | None,
         if state.idle_nudged_at is not None \
                 and now_ms - sprints._ms(state.idle_nudged_at) < NUDGE_EVERY_MS:
             return None
-    return GIVE_UP if state.idle_nudges >= LIMIT else NUDGE
+    if state.idle_nudges >= LIMIT:
+        nudged = sprints._ms(state.idle_nudged_at) if state.idle_nudged_at is not None else None
+        # a manager that answered the last nudge, or a run that moved since it, is going on: nudge it again
+        if nudged is not None and any(ms is not None and ms > nudged for ms in (answered_ms, run_ms)):
+            return NUDGE
+        return GIVE_UP
+    return NUDGE
 
 
 def last_moved(events: Iterable[Event], moved: Mapping[str, int] | None = None) -> dict[str, int]:
