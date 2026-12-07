@@ -150,8 +150,8 @@ class MainMergeTest(Replayed):
         continue_at(procedure, inputs, events)
         return engine_core.replay(procedure, inputs, events + events_of(steps))
 
-    def run_sync(self, world: SyncWorld) -> dict:
-        values = {"run.holder": world.unstacked, "run.issue": "7", "start.branch": world.BRANCH,
+    def run_sync(self, world: SyncWorld, holder: str | None = None) -> dict:
+        values = {"run.holder": holder or world.unstacked, "run.issue": "7", "start.branch": world.BRANCH,
                   "start.worktree_path": str(world.worktree)}
         return world.run(step_argv(procedure_of("deliver"), "continue-sync", values))[1]
 
@@ -188,8 +188,9 @@ class MainMergeTest(Replayed):
 
         events += events_of([("main-merge", "done", ended("done"))])
         self.assertEqual(engine_core.replay(procedure, inputs, events).action.step, "continue-sync")
-        second = self.run_sync(world)
-        events += events_of([("continue-sync", second["verdict"], second), ("verification", "done", ended("done")),
+        passed = world.delivery((route.results["merge-of"]["head"], "kept"))  # the pass the child recorded, as the run reads it
+        second = self.run_sync(world, passed)
+        events +=events_of([("continue-sync", second["verdict"], second), ("verification", "done", ended("done")),
                              ("land-gate", "free", {"verdict": "free"})])
         landing_call = engine_core.replay(procedure, inputs, events).action
 

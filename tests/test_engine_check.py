@@ -1390,6 +1390,7 @@ CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverifie
                       for outcome in ("stacked", "current", "merged", "behind", "conflict", "error", "refused", "exhausted")),
                     *(("main-merge", outcome)
                       for outcome in ("done", "setup", "claim-lost", "out-of-date", "sync-review", "exhausted")),
+                    *(("main-merge-held", outcome) for outcome in ("held", "none", "error", "refused", "exhausted")),
                     *(("main-merge-gap", outcome)
                       for outcome in ("conflict", "clean", "resolved", "current", "error", "refused", "exhausted")))
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or

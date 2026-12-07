@@ -498,9 +498,9 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         path = directory / "deliver.json"
         document = json.loads(path.read_text(encoding="utf-8"))
         document["steps"] = [item for item in document["steps"]
-                             if item["id"] not in ("continue-sync", "main-merge", "main-merge-gap")]
+                             if item["id"] not in ("continue-sync", "main-merge", "main-merge-held", "main-merge-gap")]
         del document["stops"]["out-of-date"], document["stops"]["main-merge-review"]
-        del document["stops"]["main-merge-unsettled"]
+        del document["stops"]["main-merge-unsettled"], document["stops"]["main-merge-refused"]
         for stop in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review"):
             document["stops"][stop]["reenter"] = "verification"
         path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -531,7 +531,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
         self.assertEqual(result, engine_migrate.Migrated(from_digest, sums_digest(source),
                                                          ("deliver/continue-sync", "deliver/main-merge",
-                                                          "deliver/main-merge-gap")))
+                                                          "deliver/main-merge-gap", "deliver/main-merge-held")))
         self.assertEqual(engine_migrate.digest(run / "procedure"), sums_digest(source))
         self.assertEqual(self.reentry(run).step, "continue-sync")
         migrated = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "procedure_migrated"]
@@ -544,8 +544,10 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         for name in ("deliver", "default", "outline"):
             path = directory / f"{name}.json"
             document = json.loads(path.read_text(encoding="utf-8"))
-            document["steps"] = [item for item in document["steps"] if item["id"] not in ("main-merge", "main-merge-gap")]
+            document["steps"] = [item for item in document["steps"]
+                                 if item["id"] not in ("main-merge", "main-merge-held", "main-merge-gap")]
             del document["stops"]["main-merge-review"], document["stops"]["main-merge-unsettled"]
+            del document["stops"]["main-merge-refused"]
             for item in document["steps"]:
                 if item["id"] == "continue-sync":
                     del item["on"]["conflict"]

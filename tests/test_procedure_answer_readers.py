@@ -517,7 +517,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
 
 STATE_STOPS = ("setup", "claim-lost", "claimed", "review-blocked", "dirty", "ineligible", "blocker-dropped",
                "out-of-date", "land", "head-moved", "merge", "unreleased-lock", "slice-conflict", "main-merge-review",
-               "main-merge-unsettled")
+               "main-merge-unsettled", "main-merge-refused")
 
 
 class AnswerReadersTest(unittest.TestCase):
@@ -529,7 +529,7 @@ class AnswerReadersTest(unittest.TestCase):
                     self.assertIs(spec.get("answerable") is False,
                                   stop_name in STATE_STOPS and spec["need"] == "owner-decision")
                 declared += spec.get("answerable") is False
-        self.assertEqual(declared, 83)
+        self.assertEqual(declared, 86)
 
     def test_an_answer_at_a_verify_stop_is_read_by_the_round(self):
         steps = {each["id"]: each for each in _load(PROCEDURES)["verify"]["steps"]}

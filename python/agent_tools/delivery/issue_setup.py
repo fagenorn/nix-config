@@ -72,7 +72,11 @@ integration branch is fetched by an explicit refspec (a failed fetch is `error`,
 `merged` with `head`, and `behind`, the commits the branch was behind. A conflict is aborted, leaving HEAD, the index and the
 tree as they were, and is `conflict` (issue 2368), with `behind`, the unmerged `files`, the `tip` merged and one `named` entry
 (`finding` the gap, `restates` the reason); a merge in progress is left untouched and an ignored local file at a path main
-adds is never overwritten; each is `behind`, with `files` `[]` and the same one `named` entry.
+adds is never overwritten; each is `behind`, with `files` `[]` and the same one `named` entry. A branch that holds
+`origin/<integration>` (before or after that merge) while HEAD holds a hand-settled merge of it that no review has passed
+(`main_merge.held_resolution`, read as `main-conflict` reads it, from the passes `--holder` records) is `conflict` too, with
+`files` `[]` and one `named` entry for the resolution, never `current` or `merged`: the run reads that merge through
+`main-merge` and cannot land it unreviewed, however often it is continued.
 
 `main-conflict --worktree-path <p> --branch <b> [--tip <t>] [--holder <h>]` (issue 2368) reads, without changing the worktree, the index, HEAD or
 any branch, what merging the integration branch into the branch would conflict in (`main_merge.conflicted`). A worktree not on
@@ -88,10 +92,17 @@ merge took part of the tip and settled a conflict, `main_merge.holds_resolution`
 branch goes on; `files` is `[]`) or `conflict` (`files` the conflicted paths,
 `intent` the pull requests that changed each on main since the merge base, `main_merge.intent`, and `named` one
 `{finding: <file>, restates: "a file that conflicts with origin/<integration> at <tip[:12]>"}` per file; `named` is `[]`
-otherwise).
+otherwise). Whenever `since` starts before a held resolution, `named` also ends with one entry for it
+(`restates` "a resolution of origin/<integration> that no review has passed"), so a stop that reads it names the resolution.
 A merge already in progress, or an ignored local file at a path the tip adds (`fail_proof.ignored_at_added_paths`, which reads
 the disk's spelling where git ignores case), is `error` (`merge_in_progress`, `ignored_file`) before the builder can merge; every
 `error` of this command carries `named`, one entry for what could not be read or one per ignored file.
+
+`main-held --worktree-path <p> --branch <b> [--tip <t>] [--holder <h>]` (issue 2368) reads, as `main-conflict` does and changing
+nothing, only whether HEAD holds a merge of the integration branch that settled a conflict by hand and no review the run `<h>`
+records has passed (`main_merge.held_resolution`): `held` (`since` the commit `landing merge-of --since` reads from, `named` one
+entry, `restates` "a resolution of origin/<integration> that no review has passed") or `none` (`named` `[]`); both carry
+`head`, `tip` and `detail`. A failure is `error` with one `named` entry, as in `main-conflict`.
 
 `merge-sides --worktree-path <p> --integration-branch <i> --merge-commit <m>` reads a merge commit's resolution
 (`main_merge.one_sided`): `one-sided` with `files` and one `named` entry per file, `restates` "a resolution that keeps the
@@ -529,7 +540,8 @@ def integration_sync(args: argparse.Namespace) -> dict:
         raise Failure("git_failed", str(error)) from None
     behind = int(_git(path, "rev-list", "--count", f"HEAD..{target}").stdout.strip())
     if behind == 0:
-        return {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
+        held = _held_conflict(args, Path(path), integration, 0)
+        return held or {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
     gap = f"the branch is {behind} {'commit' if behind == 1 else 'commits'} behind {target}"
     try:
         head = proof.sync_branch(Path(path), args.branch, integration)
@@ -540,9 +552,37 @@ def integration_sync(args: argparse.Namespace) -> dict:
     except proof.ProofError as error:
         reason = str(error)
     else:
-        return {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
+        held = _held_conflict(args, Path(path), integration, behind)
+        return held or {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
     return {"verdict": "behind", "behind": behind, "files": [], "detail": f"{gap}; {reason}",
             "named": [{"finding": gap, "restates": reason}]}
+
+
+def _unreviewed(holder: str, path: Path, head: str, tip: str) -> str | None:
+    """The commit `landing merge-of --since` reads from when HEAD holds a resolved merge of `tip`'s history that no review of
+    the run `holder` names has passed (`main_merge.held_resolution`), else None."""
+    try:  # the heads the run's reviews settled: every merge after the newest one HEAD holds is under review
+        passed = land_tally.passed_merge_heads(holder) if holder else []
+    except land_tally.TallyError as error:
+        raise Failure(error.code, error.detail) from None
+    return _main_merge(main_merge.held_resolution, path, head, tip, passed)
+
+
+def _held_named(integration: str) -> dict:
+    return {"finding": f"a merge of origin/{integration} that settled a conflict by hand",
+            "restates": f"a resolution of origin/{integration} that no review has passed"}
+
+
+def _held_conflict(args: argparse.Namespace, path: Path, integration: str, behind: int) -> dict | None:
+    """The `integration-sync` answer for a branch that holds `origin/<integration>` while its HEAD holds a hand-settled merge
+    of it no review has passed: `conflict` with no `files`, so the run reads the merge through `main-merge` instead of
+    going on to land it as `current` or `merged`; None when no such merge is held."""
+    tip = _git(path, "rev-parse", "--verify", f"origin/{integration}^{{commit}}").stdout.strip()
+    head = _git(path, "rev-parse", "HEAD").stdout.strip()
+    if not _unreviewed(args.holder, path, head, tip):
+        return None
+    return {"verdict": "conflict", "behind": behind, "files": [], "tip": tip, "named": [_held_named(integration)],
+            "detail": f"HEAD holds a merge of origin/{integration} that settled a conflict and no review has passed it"}
 
 
 def _main_merge(read, *args):
@@ -556,8 +596,17 @@ def _main_merge(read, *args):
 def main_conflict(args: argparse.Namespace) -> dict:
     """What merging `origin/<integration>` (or `--tip`) into the worktree's branch would conflict in (see `main-conflict`);
     a failure carries one `named` entry, so the stop it leads to names what could not be read."""
+    return _named_failure(_main_conflict, args)
+
+
+def main_held(args: argparse.Namespace) -> dict:
+    """Whether HEAD holds a hand-settled merge of the integration branch no review has passed (see `main-held`)."""
+    return _named_failure(_main_held, args)
+
+
+def _named_failure(read, args: argparse.Namespace) -> dict:
     try:
-        return _main_conflict(args)
+        return read(args)
     except Failure as failure:
         if failure.named is None:
             failure.named = [{"finding": "the conflict with the integration branch could not be read",
@@ -565,7 +614,21 @@ def main_conflict(args: argparse.Namespace) -> dict:
         raise
 
 
-def _main_conflict(args: argparse.Namespace) -> dict:
+def _main_held(args: argparse.Namespace) -> dict:
+    path, integration, tip, head = _conflict_tip(args)
+    held = _unreviewed(args.holder, path, head, tip)
+    out = {"worktree_path": args.worktree_path, "branch": args.branch, "integration_branch": integration, "head": head,
+           "since": held or head, "tip": tip}
+    if not held:
+        return {**out, "verdict": "none", "named": [],
+                "detail": f"HEAD holds no merge of origin/{integration} that settled a conflict without a passed review"}
+    return {**out, "verdict": "held", "named": [_held_named(integration)],
+            "detail": f"HEAD holds a merge of origin/{integration} that settled a conflict and no review has passed it"}
+
+
+def _conflict_tip(args: argparse.Namespace) -> tuple[Path, str, str, str]:
+    """The worktree, its integration branch, the tip to merge (`--tip`, else the freshly fetched integration branch) and
+    HEAD, once the worktree is checked out on the branch."""
     path = Path(args.worktree_path)
     integration = _resolve(args.worktree_path)["bindings"]["vcs"]["integration_branch"]
     if _git(args.worktree_path, "branch", "--show-current").stdout.strip() != args.branch:
@@ -578,21 +641,22 @@ def _main_conflict(args: argparse.Namespace) -> dict:
         except proof.ProofError as error:
             raise Failure("git_failed", str(error)) from None
         tip = _git(args.worktree_path, "rev-parse", "--verify", f"origin/{integration}^{{commit}}").stdout.strip()
-    head = _git(args.worktree_path, "rev-parse", "HEAD").stdout.strip()
+    return path, integration, tip, _git(args.worktree_path, "rev-parse", "HEAD").stdout.strip()
+
+
+def _main_conflict(args: argparse.Namespace) -> dict:
+    path, integration, tip, head = _conflict_tip(args)
     out = {"worktree_path": args.worktree_path, "branch": args.branch, "integration_branch": integration, "head": head,
            "since": head, "tip": tip, "files": [], "intent": [], "named": []}
-    try:  # the heads the run's reviews settled: every merge after the newest one HEAD holds is under review
-        passed = land_tally.passed_merge_heads(args.holder) if args.holder else []
-    except land_tally.TallyError as error:
-        raise Failure(error.code, error.detail) from None
-    held = _main_merge(main_merge.held_resolution, path, head, tip, passed)  # a resolved merge no review has passed
+    held = _unreviewed(args.holder, path, head, tip)  # a resolved merge no review has passed
+    held_named = [_held_named(integration)] if held else []
     if _git(args.worktree_path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
-        return {**out, "verdict": "current", "since": held or head, "detail": f"HEAD holds {tip[:12]}"}
+        return {**out, "verdict": "current", "since": held or head, "named": held_named, "detail": f"HEAD holds {tip[:12]}"}
     files = _main_merge(main_merge.conflicted, path, head, tip)
     if not files:
         since = held
         if since:
-            return {**out, "verdict": "resolved", "since": since,
+            return {**out, "verdict": "resolved", "since": since, "named": held_named,
                     "detail": f"merging {tip[:12]} conflicts in no file, but HEAD holds a merge of origin/{integration} "
                               "that settled a conflict"}
         return {**out, "verdict": "clean", "detail": f"merging {tip[:12]} conflicts in no file"}
@@ -611,7 +675,7 @@ def _main_conflict(args: argparse.Namespace) -> dict:
     # the builder's merge goes on top of a held resolution, so the review reads from before that resolution too
     return {**out, "verdict": "conflict", "since": held or head, "files": files,
             "intent": _main_merge(main_merge.intent, path, base, tip, files),
-            "named": [{"finding": name, "restates": restates} for name in files],
+            "named": [{"finding": name, "restates": restates} for name in files] + held_named,
             "detail": f"merging origin/{integration} at {tip[:12]} conflicts in {', '.join(files)}"}
 
 
@@ -1594,6 +1658,11 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument(option, required=True)
     sub.add_argument("--tip", default="")
     sub.add_argument("--holder", default="")
+    sub = commands.add_parser("main-held")
+    for option in ("--worktree-path", "--branch"):
+        sub.add_argument(option, required=True)
+    sub.add_argument("--tip", default="")
+    sub.add_argument("--holder", default="")
     sub = commands.add_parser("merge-sides")
     for option in ("--worktree-path", "--integration-branch", "--merge-commit"):
         sub.add_argument(option, required=True)
@@ -1657,7 +1726,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-sync": stack_sync, "stack-landed": stack_landed, "integration-sync": integration_sync,
-            "main-conflict": main_conflict, "merge-sides": merge_sides, "merge-unsettled": merge_unsettled,
+            "main-conflict": main_conflict, "main-held": main_held, "merge-sides": merge_sides, "merge-unsettled": merge_unsettled,
             "worktree": worktree,
             "worktree-check": worktree_check, "note": note, "plan-read": plan_read,
             "plan-note": plan_note, "read": read, "lane": lane, "criteria-form": criteria_form, "outline-read": outline_read,

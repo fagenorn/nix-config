@@ -128,12 +128,56 @@ class MainMergeTest(unittest.TestCase):
 
         code, answer = self.conflict()
 
-        self.assertEqual((code, answer["verdict"], answer["files"], answer["named"], answer["tip"]),
-                         (0, "resolved", [], [], tip), answer)
+        self.assertEqual((code, answer["verdict"], answer["files"], answer["tip"]), (0, "resolved", [], tip), answer)
         self.assertEqual(answer["since"], w.git("rev-parse", f"{merge}^1"))  # merge-of reads the merge from its first parent
         self.assertEqual(answer["head"], before)
         self.assertEqual(w.head(), before)
         self.assertEqual(self.porcelain(), "")
+
+    def test_main_conflict_names_a_held_resolution_no_review_has_passed_when_head_holds_main_or_main_moved_cleanly(self):
+        w = self.w
+        self.conflicting()
+        merge = self.resolve_with("ours")
+        for moved in (False, True):
+            with self.subTest(main_moved_cleanly=moved):
+                if moved:
+                    w.advance_main("other.txt", "x\n")
+                code, answer = self.conflict("--holder", w.unstacked)
+                self.assertEqual((code, answer["verdict"]), (0, "resolved" if moved else "current"), answer)
+                self.assertEqual(answer["since"], w.git(f"rev-parse", f"{merge}^1"))
+                self.assertEqual([each["restates"] for each in answer["named"]],
+                                 ["a resolution of origin/main that no review has passed"])
+        code, answer = self.conflict("--holder", w.delivery((merge, "kept")))
+        self.assertEqual((code, answer["named"]), (0, []), answer)  # a passed resolution is named no more
+
+    def test_integration_sync_does_not_answer_current_or_merged_for_a_held_resolution_no_review_has_passed(self):
+        for moved in (False, True):
+            with self.subTest(main_moved_cleanly=moved):
+                self.w = w = SyncWorld(self)
+                self.conflicting()
+                merge = self.resolve_with("ours")  # a one-sided M1 a review refused: no pass is recorded for it
+                tip = w.advance_main("other.txt", "x\n") if moved else w.git("rev-parse", "origin/main")
+
+                code, answer = w.sync(w.delivery((merge, "one-sided")))
+
+                self.assertEqual((code, answer["verdict"], answer["files"], answer["tip"]), (0, "conflict", [], tip), answer)
+                self.assertEqual(answer["behind"], 1 if moved else 0)
+                self.assertEqual([each["restates"] for each in answer["named"]],
+                                 ["a resolution of origin/main that no review has passed"])
+                self.assertEqual(w.worktree_git("merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode, 0)
+
+    def test_integration_sync_answers_current_or_merged_once_a_review_passed_the_resolution(self):
+        for moved, verdict in ((False, "current"), (True, "merged")):
+            with self.subTest(main_moved_cleanly=moved):
+                self.w = w = SyncWorld(self)
+                self.conflicting()
+                merge = self.resolve_with("ours")
+                if moved:
+                    w.advance_main("other.txt", "x\n")
+
+                code, answer = w.sync(w.delivery((merge, "kept")))
+
+                self.assertEqual((code, answer["verdict"]), (0, verdict), answer)
 
     def test_main_conflict_reads_a_held_resolution_from_its_first_parent_when_main_moves_with_a_conflicting_change(self):
         w = self.w
@@ -473,6 +517,42 @@ class MainMergeTest(unittest.TestCase):
 
         code, answer = w.run(["main-conflict", "--worktree-path", str(w.worktree), "--branch", "other"])
 
+        self.assertEqual(answer["named"], [{"finding": "the conflict with the integration branch could not be read",
+                                            "restates": answer["detail"]}])
+
+    def held(self, *extra: str) -> tuple[int, dict]:
+        w = self.w
+        return w.run(["main-held", "--worktree-path", str(w.worktree), "--branch", w.BRANCH, *extra])
+
+    def test_main_held_names_a_resolution_no_review_has_passed_however_main_moved_and_none_once_one_has(self):
+        w = self.w
+        self.conflicting()
+        merge = self.resolve_with("ours")
+        for moved in (None, "other.txt", "shared.txt"):  # main in HEAD, moved cleanly, moved in conflict with HEAD
+            with self.subTest(main_moved=moved):
+                if moved:
+                    w.advance_main(moved, "x\n")
+                before = w.head()
+
+                code, answer = self.held("--holder", w.unstacked)
+
+                self.assertEqual((code, answer["verdict"]), (0, "held"), answer)
+                self.assertEqual(answer["since"], w.git("rev-parse", f"{merge}^1"))
+                self.assertEqual([each["restates"] for each in answer["named"]],
+                                 ["a resolution of origin/main that no review has passed"])
+                self.assertEqual((w.head(), self.porcelain()), (before, ""))
+        code, answer = self.held("--holder", w.delivery((merge, "kept")))
+        self.assertEqual((code, answer["verdict"], answer["named"]), (0, "none", []), answer)
+
+    def test_main_held_is_none_for_a_branch_with_no_hand_settled_merge_and_names_what_it_could_not_read(self):
+        w = self.w
+        self.conflicting()
+
+        code, answer = self.held("--holder", w.unstacked)
+        self.assertEqual((code, answer["verdict"], answer["named"]), (0, "none", []), answer)
+
+        code, answer = w.run(["main-held", "--worktree-path", str(w.worktree), "--branch", "other"])
+        self.assertEqual((code, answer["verdict"]), (1, "error"), answer)
         self.assertEqual(answer["named"], [{"finding": "the conflict with the integration branch could not be read",
                                             "restates": answer["detail"]}])
 

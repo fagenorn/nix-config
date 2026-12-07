@@ -34,7 +34,8 @@ setUpModule = install_platform_manifest_in_environ
 
 NAMES = ("deliver", "default", "outline")
 STEPS = StepCoverage(PROCEDURES, NAMES, only=tuple(f"{name}.{step}" for name in NAMES
-                                                   for step in ("continue-sync", "main-merge", "main-merge-gap")))
+                                                   for step in ("continue-sync", "main-merge", "main-merge-held",
+                                                                "main-merge-gap")))
 STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command": "issue-setup",
         "subcommand": "integration-sync", "holds": "run", "max_visits": 4,
         "mutates": True, "check": {"command": "issue-setup", "subcommand": "integration-sync"},
@@ -44,9 +45,15 @@ STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command
 MAIN_MERGE = {"id": "main-merge", "stage": "verifying", "kind": "call", "procedure": "main-merge", "holds": "run",
               "max_visits": 2,
               "on": {"done": "continue-sync", "setup": "setup", "claim-lost": "claim-lost", "out-of-date": "main-merge-unsettled",
-                     "sync-review": "main-merge-review", "exhausted": "main-merge-gap"}}
+                     "sync-review": "main-merge-review", "exhausted": "main-merge-held"}}
+MAIN_MERGE_HELD = {"id": "main-merge-held", "stage": "verifying", "kind": "command", "command": "issue-setup",
+                   "subcommand": "main-held", "holds": "run",
+                   "in": ["start.worktree_path", "start.branch", "continue-sync.tip", "run.holder"],
+                   "on": {"held": "main-merge-refused", "none": "main-merge-gap", "error": "main-merge-gap",
+                          "refused": "main-merge-gap", "exhausted": "main-merge-gap"}}
 MAIN_MERGE_GAP = {"id": "main-merge-gap", "stage": "verifying", "kind": "command", "command": "issue-setup",
-                  "subcommand": "main-conflict", "holds": "run", "in": ["start.worktree_path", "start.branch", "continue-sync.tip"],
+                  "subcommand": "main-conflict", "holds": "run",
+                  "in": ["start.worktree_path", "start.branch", "continue-sync.tip", "run.holder"],
                   "on": {"conflict": "out-of-date", "clean": "out-of-date", "resolved": "out-of-date", "current": "out-of-date",
                          "error": "out-of-date", "refused": "out-of-date", "exhausted": "out-of-date"}}
 CONFLICT = {"verdict": "conflict", "behind": 1, "files": ["shared.txt"], "tip": "1" * 40, "detail": "d", "named": []}
@@ -165,7 +172,10 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
                 # the engine renews the claim, enforced, before a pending mutating step of a procedure with a keep-alive
                 self.assertTrue(by_id["continue-sync"]["mutates"] is True and "keep_alive" in document)
                 self.assertEqual(by_id["main-merge"], MAIN_MERGE)
+                self.assertEqual(by_id["main-merge-held"], MAIN_MERGE_HELD)
                 self.assertEqual(by_id["main-merge-gap"], MAIN_MERGE_GAP)
+                self.assertEqual(stops["main-merge-refused"],
+                                 {"need": "owner-decision", "reenter": "main-merge", "answerable": False})
                 self.assertEqual(stops["main-merge-review"],
                                  {"need": "owner-decision", "reenter": "main-merge", "answerable": False})
                 self.assertEqual(stops["main-merge-unsettled"],
@@ -203,7 +213,10 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
 
                 self.assertEqual(edges_of(replay)[-1], ("main-merge", "exhausted"))
                 self.assertEqual(edges_of(replay).count(("main-merge", "done")), 2)
-                self.assertIsInstance(replay.action, RunCommand)  # the third conflict is read again, to name it
+                self.assertIsInstance(replay.action, RunCommand)  # a merge no review passed is looked for, then the conflict read
+                self.assertEqual((replay.action.step, replay.action.subcommand), ("main-merge-held", "main-held"))
+                events += events_of([("main-merge-held", "none", {"verdict": "none", "named": []})])
+                replay = engine_core.replay(procedure, inputs, events)
                 self.assertEqual((replay.action.step, replay.action.subcommand), ("main-merge-gap", "main-conflict"))
                 events += events_of([("main-merge-gap", "conflict", {**CONFLICT, "named": []})])
                 stopped_at = engine_core.replay(procedure, inputs, events)
@@ -223,8 +236,14 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
         third = self.run_sync(world, procedure, engine_core.replay(procedure, inputs, events).action, world.unstacked)[1]
         events += events_of([("continue-sync", "conflict", third)])
         action = engine_core.replay(procedure, inputs, events).action
+        self.assertEqual((action.step, action.subcommand), ("main-merge-held", "main-held"))
+        values = {"start.worktree_path": str(world.worktree), "start.branch": world.BRANCH, "continue-sync.tip": third["tip"],
+                  "run.holder": world.unstacked}
+        looked = world.run(step_argv(procedure, "main-merge-held", values))[1]
+        self.assertEqual((looked["verdict"], looked["named"]), ("none", []))  # no merge of main is on the branch
+        events += events_of([("main-merge-held", looked["verdict"], looked)])
+        action = engine_core.replay(procedure, inputs, events).action
         self.assertEqual((action.step, action.subcommand), ("main-merge-gap", "main-conflict"))
-        values = {"start.worktree_path": str(world.worktree), "start.branch": world.BRANCH, "continue-sync.tip": third["tip"]}
         gap = world.run(step_argv(procedure, "main-merge-gap", values))[1]
         events += events_of([("main-merge-gap", gap["verdict"], gap)])
         replay = engine_core.replay(procedure, inputs, events)
@@ -232,12 +251,76 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
 
         self.assertEqual((third["verdict"], gap["verdict"], gap["files"], gap["tip"]), ("conflict", "conflict", ["shared.txt"], third["tip"]))
         self.assertEqual(replay.action, Stop("out-of-date", "owner-decision", "continue-sync"))
-        self.assertEqual(edges_of(replay)[-2:], [("main-merge", "exhausted"), ("main-merge-gap", "conflict")])
+        self.assertEqual(edges_of(replay)[-3:],
+                         [("main-merge", "exhausted"), ("main-merge-held", "none"), ("main-merge-gap", "conflict")])
         run = self.run_of("deliver")  # the stop's card is read from the ledger: the stored result and the stop transition
         self.visit(run, "main-merge-gap", replay.transitions[-1].visit, gap["verdict"], gap)
         named = engine_rounds.stop_names(run, engine_ledger.replay(run / "events.jsonl"), replay.transitions[-1])
         self.assertEqual(named, gap["named"])
         self.assertIn("shared.txt restates a file that conflicts with origin/main", engine_rounds.named_sentence(named))
+
+    def refused_resolution(self, main_moves_to: str | None) -> tuple[SyncWorld, str, str]:
+        """A branch whose HEAD holds a merge M1 of main that kept the branch's whole file and that a review refused: the
+        world, M1 and the holder of the run that recorded the refusal; main then moves to `main_moves_to` when given."""
+        world = SyncWorld(self)
+        world.commit("shared.txt", "a\nb\n", "base")
+        world.advance_main("shared.txt", "a\nB\n", message="Merge pull request #41 from o/teach-b\n\nTeach b")
+        world.commit("shared.txt", "A\nb\n", "own change")
+        world.worktree_git("fetch", "origin")
+        world.worktree_git("merge", "--no-ff", "origin/main", check=False)
+        world.worktree_git("checkout", "--ours", "shared.txt")  # M1 keeps the branch's whole file: a review refused it
+        world.worktree_git("add", "shared.txt")
+        world.worktree_git("commit", "--no-edit")
+        refused = world.head()
+        if main_moves_to:
+            world.advance_main("shared.txt", main_moves_to, message="Merge pull request #42 from o/more\n\nMore")
+        return world, refused, world.delivery((refused, "one-sided"))
+
+    def third_continue_after_two_refused_merges(self, main_moves_to: str | None) -> None:
+        self.use_home(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        world, refused, holder = self.refused_resolution(main_moves_to)
+        procedure, inputs = procedure_of("deliver"), inputs_of(holder)
+        events = stopped("deliver", world.worktree)
+        continue_at(procedure, inputs, events)
+        for _ in range(2):
+            events += events_of([("continue-sync", "conflict", CONFLICT), ("main-merge", "done", ended("done"))])
+        third = self.run_sync(world, procedure, engine_core.replay(procedure, inputs, events).action, holder)[1]
+        events += events_of([("continue-sync", third["verdict"], third)])
+        action = engine_core.replay(procedure, inputs, events).action
+        self.assertEqual(third["verdict"], "conflict")  # never `current` or `merged`, whether or not main moved
+        self.assertEqual((action.step, action.subcommand), ("main-merge-held", "main-held"))
+        values = {"start.worktree_path": str(world.worktree), "start.branch": world.BRANCH, "continue-sync.tip": third["tip"],
+                  "run.holder": holder}
+        held = world.run(step_argv(procedure, "main-merge-held", values))[1]
+        events += events_of([("main-merge-held", held["verdict"], held)])
+        replay = engine_core.replay(procedure, inputs, events)
+        self.addCleanup(lambda: STEPS.record({("deliver", step) for step, _ in edges_of(replay)}))
+
+        self.assertEqual(held["verdict"], "held")
+        self.assertEqual([each["restates"] for each in held["named"]], ["a resolution of origin/main that no review has passed"])
+        self.assertEqual(replay.action, Stop("main-merge-refused", "owner-decision", "main-merge"))  # never `out-of-date`
+        self.assertNotIn(("main-merge-gap", "conflict"), edges_of(replay))
+        run = self.run_of("deliver")  # the stop's card is read from the ledger: it names the refused merge
+        self.visit(run, "main-merge-held", replay.transitions[-1].visit, held["verdict"], held)
+        named = engine_rounds.stop_names(run, engine_ledger.replay(run / "events.jsonl"), replay.transitions[-1])
+        self.assertEqual(named, held["named"])
+
+        point, _ = continue_at(procedure, inputs, events)  # the owner continues at that stop
+        later = engine_core.replay(procedure, inputs, events)
+        self.assertEqual(point.step, "main-merge")  # the merge is reviewed again: never the sync, never the checks
+        self.assertNotEqual(getattr(later.action, "step", None), "verification")
+        self.assertEqual(edges_of(later).count(("verification", "verify")), 1)  # the checks of the first pass only
+        if not main_moves_to:
+            self.assertEqual(world.head(), refused)
+
+    def test_a_third_continue_after_two_refused_merges_stops_naming_the_refused_merge_with_main_in_head(self):
+        self.third_continue_after_two_refused_merges(None)
+
+    def test_a_third_continue_after_two_refused_merges_stops_naming_the_refused_merge_when_main_moved_cleanly(self):
+        self.third_continue_after_two_refused_merges("a\nB\nc\n")
+
+    def test_a_third_continue_after_two_refused_merges_stops_naming_the_refused_merge_when_main_moved_in_conflict(self):
+        self.third_continue_after_two_refused_merges("X\nB\n")
 
     def test_a_child_stop_maps_to_the_entrys_stop(self):
         # the entry's own sync-review is the landing's: it re-enters the checks; its own out-of-date re-enters the sync, which

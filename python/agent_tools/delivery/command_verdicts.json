@@ -117,6 +117,11 @@
         "current",
         "error"
       ],
+      "main-held": [
+        "held",
+        "none",
+        "error"
+      ],
       "merge-sides": [
         "kept",
         "one-sided",
