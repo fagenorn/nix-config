@@ -19,11 +19,12 @@ The buckets follow the row turn of `turns.sprint_turn` (ADR-console-110), so a l
 - `PAUSE`: a stated pause or wait, and a usage-limit wait to its `until` (or its end, when that comes first).
 - `MERGE_LINE`: a `lock` wait. `WORKING_CHECKS`: a `checks` wait and the verifying and landing stages.
   `WORKING_BUILD`: the setup, planning, building and closing out stages. `WORKING_REVIEW`: plan review and final review.
+- `WORKING_BUILD` also draws the sprint's activity layer (below), the manager session's and the deliveries' working time.
 - `IDLE`: a `host-slot` wait, a `stop_reached` with any need but `nothing` (a retry included), from the stop to the next
   event that moves the run (`RESUMING`), and the time after a dead engine's last event. Each cuts the step stage.
 
 Where layers overlap the lowest `LAYERS` rank wins: owner, lead, step stage, stated hold, usage-limit pause, merge line,
-checks, idle; every open wait and a stop cut the step stage, so they win where they did. The last stage entered (the root's or a child's) is the step stage. A task is placed from its first event
+checks, activity, idle; every open wait and a stop cut the step stage, so they win where they did. The last stage entered (the root's or a child's) is the step stage. A task is placed from its first event
 to the end of its run (a `run_done`, or a `stop_reached` with need `nothing`, as the last decisive event) or to the window's end;
 the minutes before the first event and after the end are unplaced, and so is any minute no layer covers: nothing is guessed.
 A live engine's open waits and stage run to the window's end, a dead engine's end at its last event. A task passed `closed`
@@ -37,6 +38,14 @@ the two sum to the window's minutes. `unknown` is the part of `unplaced` inside 
 event (or the window start) to its end (or the window end) that no layer places. `unplaced` also counts the minutes before the
 first event and after the end, which are no gap in what was seen, so `unknown` never does. `sprint_minutes` sums tasks and `sprint_lane` gives the sprint's per-minute bucket,
 the best-ranked of its tasks (the earlier task on a tie). Nothing is stored: all of it is derived on each view.
+
+The activity layer (`L_ACTIVE`, #2399) belongs to the sprint, not to a task: `sprint_lane(tasks, active)` resolves the given
+`(start, end)` intervals, clipped to the window when one is passed, together with the tasks' segments. The intervals come from
+recorded session and delivery rows (`console/activity.py`), never from sampling. It ranks just above idle and is drawn as working time
+(`WORKING_BUILD`), so a stopped run with no card reads working while its manager session works or a delivery moves, and it also
+fills minutes no task places; it never beats owner, lead, a step stage, a stated hold, the usage-limit pause, the merge line or
+checks. `lane_minutes` gives a lane's minutes per bucket, each minute once: a sprint's idle hours count the lane, not its tasks'
+sum, so two runs idle together are idle once (this replaces ADR-console-110's "a sprint sums its tasks" for the sentences).
 """
 from datetime import datetime
 from typing import Iterable, Mapping, NamedTuple, Sequence
@@ -50,10 +59,10 @@ BUCKETS = (WORKING_BUILD, WORKING_REVIEW, WORKING_CHECKS, MERGE_LINE, OWNER, LEA
 
 PAUSED, REFUSED = "paused", "refused"  # the kinds of a `Hold`
 
-# The layers, best rank first: owner, lead, step stage, stated hold, usage-limit pause, merge line, checks, idle. The step
+# The layers, best rank first: owner, lead, step stage, stated hold, usage-limit pause, merge line, checks, activity, idle. The step
 # stage is cut by every open wait and by a stop, so those still win where they did (#2303, ADR-console-110).
-L_OWNER, L_LEAD, L_STEP, L_STATED, L_USAGE, L_MERGE, L_CHECKS, L_IDLE = range(8)
-LAYERS = ("owner", "lead", "step", "stated", "usage-limit", "merge-line", "checks", "idle")
+L_OWNER, L_LEAD, L_STEP, L_STATED, L_USAGE, L_MERGE, L_CHECKS, L_ACTIVE, L_IDLE = range(9)
+LAYERS = ("owner", "lead", "step", "stated", "usage-limit", "merge-line", "checks", "active", "idle")
 
 STAGE_BUCKET = {"setup": WORKING_BUILD, "planning": WORKING_BUILD, "building": WORKING_BUILD,
                 "closing out": WORKING_BUILD, "plan review": WORKING_REVIEW, "final review": WORKING_REVIEW,
@@ -283,7 +292,24 @@ def sprint_minutes(tasks: Sequence[TaskTime]) -> tuple[dict[str, float], float, 
             sum(task.unplaced for task in tasks), sum(task.unknown for task in tasks))
 
 
-def sprint_lane(tasks: Sequence[TaskTime]) -> list[Stretch]:
-    """The sprint's lane: each minute takes the best-ranked bucket among its tasks (the earlier task on a tie); a minute no
-    task places has no stretch."""
-    return _stretches(_resolve([segment for task in tasks for segment in task.segments]))
+def sprint_lane(tasks: Sequence[TaskTime], active: Iterable[tuple[datetime, datetime]] = (),
+                window: tuple[datetime, datetime] | None = None) -> list[Stretch]:
+    """The sprint's lane: each minute takes the best-ranked bucket among its tasks (the earlier task on a tie) and the `active`
+    `(start, end)` intervals (clipped to `window` when given), which draw `WORKING_BUILD` at the activity rank, above idle only;
+    a minute nothing places has no stretch."""
+    segments = [segment for task in tasks for segment in task.segments]
+    for start, end in active:
+        if window is not None:
+            start, end = max(start, window[0]), min(end, window[1])
+        if start < end:
+            segments.append(Segment(L_ACTIVE, WORKING_BUILD, start, end))
+    return _stretches(_resolve(segments))
+
+
+def lane_minutes(stretches: Iterable[Stretch]) -> dict[str, float]:
+    """A lane's minutes per bucket (every one of `BUCKETS`, zero when empty), each minute counted once: a lane's stretches
+    never overlap, so this is the sprint's time where `sprint_minutes` would sum its tasks' overlapping minutes."""
+    totals = dict.fromkeys(BUCKETS, 0.0)
+    for stretch in stretches:
+        totals[stretch.bucket] += (stretch.end - stretch.start).total_seconds() / 60
+    return totals
