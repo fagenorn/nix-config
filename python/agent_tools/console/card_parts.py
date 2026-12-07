@@ -25,14 +25,16 @@ uses the same written-or-filled rule as `question_parts`, which shares it, so a 
 `service` names a question in its answer to a round (`no_steps`) only when `steps` is among them. The permission card's wait is `manager.PROMPT_HOLD_SECONDS`, never a number restated here.
 
 `fitting(questions)` returns how many leading questions of a round one `sprint ask` request takes (#2343): the longest
-prefix whose JSON, as `sprint ask` sends it, leaves `ASK_FRAME_BYTES` of `MAX_ASK_BYTES` to the request around it, and one
-at least when there is one, so a round adding `steps` to a question never grows past what the console takes.
+prefix whose whole request, as `sprint ask` sends it (a 16-character sprint id and a 43-character secret around the
+round: `ASK_ENVELOPE`), is within `MAX_ASK_BYTES`, and one at least when there is one, so a round adding `steps` to a
+question never grows past what the console takes and a question that fits is never left out.
 
 Imports. This module imports only `console.manager` and `console.sprints`.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Iterable, Mapping
 
@@ -42,8 +44,11 @@ from agent_tools.console.sprints import Question, SprintState, sprint_title
 PARTS = ("what", "why", "steps", "after")
 LABELS = {"what": "What this is: ", "why": "Why you: ", "steps": "Your steps: ", "after": "After you answer: "}
 NO_STEPS = "No steps given: ask the manager"
+LACKING = (("steps", "steps"), ("what", "what"), ("why", "why_you"))  # a part and its name in `lacking`, in order
+LACKS = tuple(["steps", *rest] for n in range(len(LACKING)) for rest in itertools.combinations(
+    [name for _, name in LACKING[1:]], n))  # every `lacking` answer that names `steps`: what `sprint ask` takes
 MAX_ASK_BYTES = 65536  # what `POST /api/ask` takes: `service.MAX_ASK_BYTES`
-ASK_FRAME_BYTES = 512  # the sprint id, the secret and the keys around a round in that request
+ASK_ENVELOPE = {"sprint_id": "0" * 16, "secret": "0" * 43}  # a sprint id (`token_hex(8)`) and a secret (`token_urlsafe(32)`)
 
 BRIEF = {
     "what": "The plan for {title}",
@@ -110,9 +115,9 @@ def start_steps(credential: bool, options: list[str]) -> str:
 
 
 def fitting(questions: list[dict]) -> int:
-    """How many leading `questions` go in one `sprint ask` request: all that fit `MAX_ASK_BYTES` less `ASK_FRAME_BYTES`."""
+    """How many leading `questions` go in one `sprint ask` request: all whose whole request fits `MAX_ASK_BYTES`."""
     count = len(questions)
-    while count > 1 and len(json.dumps(questions[:count]).encode()) > MAX_ASK_BYTES - ASK_FRAME_BYTES:
+    while count > 1 and len(json.dumps({**ASK_ENVELOPE, "round": {"questions": questions[:count]}}).encode()) > MAX_ASK_BYTES:
         count -= 1
     return count
 
@@ -122,8 +127,7 @@ def lacking(row: Mapping) -> tuple[str, ...]:
     texts = _question_texts("look" in row, row.get("action") is not None, bool(row.get("owner_only")),
                             {"what": row.get("what"), "why": row.get("why_you"),
                              "steps": row.get("steps"), "after": row.get("after")})
-    return tuple(name for part, name in (("steps", "steps"), ("what", "what"), ("why", "why_you"))
-                 if part not in texts)
+    return tuple(name for part, name in LACKING if part not in texts)
 
 
 def no_steps(questions: Iterable[Mapping]) -> list[dict]:

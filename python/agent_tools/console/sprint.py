@@ -364,7 +364,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import (manager, own_reads, permit, project_question_hook,
+from agent_tools.console import (card_parts, manager, own_reads, permit, project_question_hook,
                                  prompt_card, service, sprints)
 from agent_tools.console.console import port_number
 
@@ -768,7 +768,6 @@ def warn(texts: Iterable[str]) -> None:
 NO_STEPS_WARNING = ('sprint: warning: question {n} {ask} has no steps; send it again with {lacks} '
                     'and "replaces": {{"round": {round}, "index": {index}}}')
 LINE_BREAKS = {0x85: "\\u0085", 0x2028: "\\u2028", 0x2029: "\\u2029"}
-NO_STEPS_LACKS = (["steps"], ["steps", "what"], ["steps", "why_you"], ["steps", "what", "why_you"])
 
 
 def warn_no_steps(round_id: int, no_steps: object, round_: dict) -> None:
@@ -776,13 +775,13 @@ def warn_no_steps(round_id: int, no_steps: object, round_: dict) -> None:
 
     The ask is printed JSON-quoted, with the line breaks JSON leaves literal (`LINE_BREAKS`) escaped too, so no line
     break in it splits the one line; an entry whose `lacks` is not one
-    of `NO_STEPS_LACKS` (the names `card_parts.lacking` gives, `steps` always first) is a bad member."""
+    of `card_parts.LACKS` (the names `card_parts.lacking` gives, `steps` always first) is a bad member."""
     if not isinstance(no_steps, list):
         return
     asked = round_.get("questions")
     for entry in no_steps:
         if not (isinstance(entry, dict) and type(entry.get("index")) is int
-                and entry.get("lacks") in NO_STEPS_LACKS):
+                and entry.get("lacks") in card_parts.LACKS):
             continue
         index = entry["index"]
         question = asked[index] if isinstance(asked, list) and 0 <= index < len(asked) else None

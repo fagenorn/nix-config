@@ -7,7 +7,7 @@ import io
 import json
 import unittest
 
-from agent_tools.console import sprint
+from agent_tools.console import card_parts, sprint
 
 from . import console_test_support as support
 from . import test_console_sprint_command as commands
@@ -119,6 +119,17 @@ class SprintWarningTest(Case):
             'steps, what and "replaces": {"round": 7, "index": 0}',
             'sprint: warning: question 2 "Which café?" has no steps; send it again with '
             'steps and "replaces": {"round": 7, "index": 1}'])
+
+    def test_every_lacks_the_console_can_answer_for_a_question_without_steps_is_warned(self):
+        for what in ("", "w"):
+            for why in ("", "y"):
+                with self.subTest(what=what, why_you=why):
+                    lacks = list(card_parts.lacking({"what": what, "why_you": why}))
+                    self.assertEqual(lacks[0], "steps")
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        sprint.warn_no_steps(7, [{"index": 0, "lacks": lacks}], {"questions": [{"question": "Q?"}]})
+                    self.assertEqual(len(err.getvalue().splitlines()), 1, lacks)
 
     def test_the_no_steps_warning_stays_one_line_for_every_unicode_line_separator(self):
         ask = "Which disk\u2028or the net\u2029or the cloud\x85or the tape\x0bor the \x1cdrum?"

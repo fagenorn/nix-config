@@ -200,18 +200,48 @@ class EngineNeedsTest(unittest.TestCase):
                 if not entry.credential:
                     self.assertIn(engine_needs.ANSWER, question["steps"])
 
-    def test_a_round_too_large_for_one_request_asks_what_fits_and_names_the_rest_unsent(self) -> None:
-        wide = "\U0001F600" * 400  # four bytes as one character, twelve as the JSON the request sends
-        entries = [engine_needs.Entry(10 + n, wide, False) for n in range(10)]
-        start = engine_needs.start_round(entries)
-        asked = len(start.round["questions"])
-        self.assertTrue(0 < asked < len(entries))
-        self.assertEqual(start.overflow, entries[asked:])
-        request = json.dumps({"sprint_id": "0123456789abcdef", "secret": "s" * 43, "round": start.round})
-        self.assertLessEqual(len(request.encode()), 65536)
-        rows = [{"credential": e.credential, "issue": e.issue, "source": "body", "text": e.text} for e in entries]
-        unsent = engine_batch._start_needs([{"event": "needs", "error": None, "entries": rows}])
-        self.assertEqual(unsent, [{**row, "reason": engine_batch.OVERFLOW} for row in rows[asked:]])
+    @staticmethod
+    def request_bytes(questions: list[dict]) -> int:
+        """The bytes of the request `sprint ask` sends for `questions`, a 16-character id and a 43-character secret."""
+        return len(json.dumps({"sprint_id": "0123456789abcdef", "secret": "s" * 43,
+                               "round": {"questions": questions}}).encode())
+
+    def test_a_round_asks_every_question_that_fits_one_request_and_names_only_the_rest_unsent(self) -> None:
+        # 389 four-byte characters per need, twelve bytes each as JSON: all ten questions fit by 370 bytes, 400 do not.
+        for width, want in ((389, 10), (400, None)):
+            with self.subTest(width=width):
+                entries = [engine_needs.Entry(10 + n, "\U0001F600" * width, False) for n in range(10)]
+                start = engine_needs.start_round(entries)
+                asked = len(start.round["questions"])
+                self.assertEqual(start.overflow, entries[asked:])
+                self.assertLessEqual(self.request_bytes(start.round["questions"]), 65536)
+                if want is not None:
+                    self.assertEqual(asked, want)
+                else:
+                    self.assertLess(asked, 10)
+                    everything = [engine_needs._question(e) for e in entries]
+                    self.assertGreater(self.request_bytes(everything[:asked + 1]), 65536)
+
+    def test_the_unsent_entries_of_a_needs_event_come_from_its_recorded_sent_count_else_the_old_ten(self) -> None:
+        rows = [{"credential": False, "issue": 10 + n, "source": "body", "text": "x"} for n in range(12)]
+        for name, event, first in (("recorded", {"sent": 9}, 9), ("recorded none", {"sent": 0}, 0),
+                                   ("older event", {}, 10)):
+            with self.subTest(name):
+                unsent = engine_batch._start_needs([{"event": "needs", "error": None, "entries": rows, **event}])
+                self.assertEqual(unsent, [{**row, "reason": engine_batch.OVERFLOW} for row in rows[first:]])
+
+    def test_the_needs_event_records_how_many_questions_were_sent(self) -> None:
+        wide = "\U0001F600" * 400
+        entries = [{"credential": False, "issue": 10 + n, "source": "body", "text": wide} for n in range(10)]
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            (directory / "events.jsonl").write_text("")
+            ledger = engine_batch.Ledger(directory)
+            sent = []
+            engine_batch._ask_needs(ledger, entries, lambda round_: (sent.append(round_) or 7, None))
+            (needs,) = [e for e in engine_batch._events(directory) if e["event"] == "needs"]
+        self.assertEqual(needs["sent"], len(sent[0]["questions"]))
+        self.assertLess(needs["sent"], 10)
 
     def test_a_late_entry_is_asked_without_the_start_mark(self) -> None:
         late = engine_needs.Entry(12, "the DNS token", True, late=True)

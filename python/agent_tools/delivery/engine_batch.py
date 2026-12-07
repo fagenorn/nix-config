@@ -16,7 +16,7 @@ The batch is `batches/<batch id>/` under the engine state (`~/.agents/state/engi
 - `batch.json`: `{"attended", "issues", "label"?, "project"}`, the issues in the owner's order, `label` present when the
   batch was named by `--label`;
 - `events.jsonl`, append-only, one compact line each: `intake` (`rows`, `eligible` and `blockers` of the intake),
-  `asking` (#2175: written before the start round is sent), `needs` (`entries`, `round`, `error`, `sprint`),
+  `asking` (#2175: written before the start round is sent), `needs` (`entries`, `round`, `error`, `sent`, `sprint`),
   `admitted` (`issue`, and `stacked` for a stacked admission) and `ended` (`issue`, `end`, `need`, `detail`,
   `run`, `pr`, `exit`) with an `at` instant;
 - `stacks/<issue>.json`: the record `{blocker, run, branch, head}` of a stacked admission (#2176), written once before the
@@ -89,7 +89,7 @@ returns `(round id, None)` or `(None, why no round was sent)`: no `CONSOLE_SPRIN
 such as `question 1 repeats round 3 question 0, which is still open: leave it open, or replace it with replaces only if the new question changes it`. The `needs` event records `entries` (`issue`, `text`, `credential`,
 `source`), the `round` id and the `error`, once; an `ask` that raises is the batch's fault. No issue waits on a need:
 admission is as before. Each entry no card was asked for (the whole list when the ask failed, the entries past the
-round's ten-question cap otherwise) is named with its `reason` as soon as the `needs` event is written, before any
+round's `sent` count of questions otherwise; an event without it keeps the old ten) is named with its `reason` as soon as the `needs` event is written, before any
 child starts: one stderr line, `start_needs: ` and the compact JSON list, for the manager to ask by hand while the batch
 runs; the table carries the same list as `start_needs` (only when there is one). A continued batch reads no forge: when
 its `intake` event holds `needs` and no `needs` event follows (the batch was cut between the two), it asks them first,
@@ -126,6 +126,7 @@ from pathlib import Path
 from typing import IO
 from urllib.parse import quote
 
+from agent_tools.console import sprints
 from agent_tools.delivery import (
     engine_batch_intake, engine_commands, engine_guard, engine_housekeeping, engine_ledger, engine_needs, engine_runs,
     engine_shell, engine_stop, issue_reads, stacked_branch)
@@ -414,8 +415,7 @@ def _start_needs(events: list[dict]) -> list[dict]:
     if found["error"] is not None:
         return [{**entry, "reason": found["error"]} for entry in found["entries"]]
     rows = found["entries"]
-    kept = engine_needs.start_round([Entry(e["issue"], e["text"], e["credential"], e.get("late", False)) for e in rows])
-    return [{**entry, "reason": OVERFLOW} for entry in rows[len(rows) - len(kept.overflow):]]
+    return [{**entry, "reason": OVERFLOW} for entry in rows[found.get("sent", sprints.MAX_ROUND_QUESTIONS):]]
 
 
 def _table(batch_id: str, issues: list[int], rows: dict[int, dict],
@@ -591,7 +591,8 @@ def _ask_needs(ledger: Ledger, entries: list[dict], ask: Callable[[dict], tuple[
         start = engine_needs.start_round(
             [Entry(e["issue"], e["text"], e["credential"], e.get("late", False)) for e in entries])
         round_id, error = ask(start.round) if start.round is not None else (None, None)
-    ledger.append("needs", entries=entries, round=round_id, error=error,
+        sent = len(start.round["questions"]) if start.round is not None else 0
+    ledger.append("needs", entries=entries, round=round_id, error=error, **({} if cut else {"sent": sent}),
                   sprint=os.environ.get("CONSOLE_SPRINT_ID") or None)
     unsent = _start_needs(_events(ledger.path.parent))
     if unsent:
