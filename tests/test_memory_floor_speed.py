@@ -6,6 +6,7 @@ the floor. Run: just agent-workflow-tests
 """
 
 import contextlib
+import dataclasses
 import io as stdio
 import os
 import tempfile
@@ -60,7 +61,7 @@ class GrowingIo(FakeIo):
         grown = self._grown("table")
         table = session_tree(0)
         table[301] = proc(301, 300, 501, SCRATCH, self.start + grown, "python3 probe.py")
-        table = {pid: p for pid, p in table.items() if pid not in self.dead}
+        table = {pid: dataclasses.replace(p, started=pid) for pid, p in table.items() if pid not in self.dead}
         self.last_tree = sum(table[pid].footprint for pid in (300, 301) if pid in table)
         return table
 

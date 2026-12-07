@@ -27,6 +27,7 @@ from pathlib import Path
 from agent_tools.hosts.memory_floor import (
     GIB,
     _owners,
+    build_io,
     build_parser,
     Io,
     Limits,
@@ -41,7 +42,7 @@ from agent_tools.hosts.memory_floor import (
     parse_ps,
     protected_pids,
     read_omlx_pid,
-    UNREAD_UID,
+    runaways,
     read_table,
     selection,
     step,
@@ -49,6 +50,7 @@ from agent_tools.hosts.memory_floor import (
     workloads,
 )
 from agent_tools.hosts.memory_floor_readings import libproc_readers
+from agent_tools.hosts.memory_floor_trees import UNREAD_UID, depths
 from agent_tools.hosts.omlx_memory_watch import ReadingError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -477,9 +479,22 @@ class FakeIo:
         value = self.readings.pop(0) if len(self.readings) > 1 else self.readings[0]
         return int(value * GIB)
 
+    lingering = frozenset()  # pids that stay in the table once ended
+
+    def _rows(self):
+        return {
+            pid: p if p.started is not None else dataclasses.replace(p, started=pid)  # a start the kernel read
+            for pid, p in self.base.items() if pid not in self.dead or pid in self.lingering
+        }
+
     def table(self):
         self._read("table")
-        return {pid: p for pid, p in self.base.items() if pid not in self.dead}
+        return self._rows()
+
+    def identity(self, pid):
+        """The kernel's `(ppid, start, uid)` of a pid now, read of no table: None once the pid is gone."""
+        row = self._rows().get(pid)
+        return None if row is None else (row.ppid, row.started, row.uid)
 
     def services(self):
         self._read("services")
@@ -516,7 +531,7 @@ class FakeIo:
     def io(self):
         return Io(
             self.available, self.table, self.services, self.omlx_pid, self.signal, self.alive,
-            self.sleep, self.clock, self.now, self.priority_get, self.priority_set,
+            self.sleep, self.clock, self.now, self.priority_get, self.priority_set, identity=self.identity,
         )
 
 
@@ -1037,6 +1052,301 @@ class RunBoundTest(unittest.TestCase):
         self.assertIn(" owner=anis workload=agent:session:300 root_pid=300 ", line)
         self.assertIn("reason=run_bound", line)
         self.assertEqual(daemon.record["recent"][0]["workload"], "agent:session:300")
+
+
+class RunawayTest(unittest.TestCase):
+    def test_a_runaway_tree_never_signals_a_protected_launchd_started_runner_or_other_user_process(self):
+        root, service, omlx = 601, 650, 500
+        signallable = [root, *range(1000, 2000)]  # 1001 processes of the agent user: over the 1000 bound
+        excluded = {
+            600: proc(600, 1, 501, SCRATCH, 0.001, "/usr/sbin/cupsd"),  # launchd started: the root's parent
+            service: proc(service, root, 501, SCRATCH, 0.001, "node service"),
+            omlx: proc(omlx, root, 501, SCRATCH, 0.001, "/opt/omlx serve"),
+            501: proc(501, omlx, 501, SCRATCH, 0.001, "omlx worker"),
+            502: proc(502, 501, 501, SCRATCH, 0.001, "omlx helper"),
+            700: proc(700, root, 502, SCRATCH, 0.001, "other user"),  # another user's
+            701: proc(701, root, 534, SCRATCH, 0.001, "runner job"),  # a runner user's
+        }
+        table = table_of(
+            proc(root, 600, 501, SCRATCH, 0.001, "node fork.js"),
+            *(proc(pid, root, 501, SCRATCH, 0.001, "node fork.js") for pid in signallable[1:]),
+            *excluded.values(),
+        )
+        daemon = Daemon([100], table)  # memory is 84 GiB over the floor
+        daemon.io = dataclasses.replace(daemon.io, services=lambda: {service}, omlx_pid=lambda: omlx)
+        daemon.sample()
+        signalled = [pid for _, pid in daemon.fake.signals]
+        self.assertEqual(sorted(signalled), sorted(signallable))
+        self.assertEqual({sig for sig, _ in daemon.fake.signals}, {signal.SIGTERM})
+        self.assertFalse(set(signalled) & set(excluded))
+        (line,) = [line for line in daemon.lines if "reason=runaway" in line]
+        self.assertIn(f" root_pid={root} ", line)
+        self.assertIn(" processes=1001 ", line)
+
+
+    def test_an_agent_tree_over_1000_processes_ends_in_the_first_sample_over_the_floor_and_1000_does_not(self):
+        def chain(depth):
+            """A chain of `depth` agent-user processes in a scratch cwd; the root's parent is no table row."""
+            return table_of(*(
+                proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js")
+                for i in range(depth)
+            ))
+
+        for depth in (1001, 1400):
+            with self.subTest(depth=depth):
+                daemon = Daemon([100], chain(depth))  # memory is 84 GiB over the floor
+                daemon.sample()
+                self.assertEqual(sorted(pid for _, pid in daemon.fake.signals), list(range(2000, 2000 + depth)))
+                (line,) = [line for line in daemon.lines if "memory_kill" in line]
+                for field in (
+                    "reason=runaway", "runaway_by=tree", "bound=1000", f"processes={depth}", "root_pid=2000",
+                ):
+                    self.assertIn(f" {field} ", line)
+                self.assertLess(line.index(" runaway_by="), line.index(" local_processes="))
+                self.assertNotIn(" class=", line)
+                self.assertEqual(daemon.record["runaway_kills"], 1)
+                self.assertEqual(daemon.record["kills"], 1)
+                self.assertEqual(daemon.record["recent"][0]["runaway_by"], "tree")
+                self.assertEqual(daemon.record["recent"][0]["runaway_bound"], 1000)
+        with self.subTest(depth=1000):
+            daemon = Daemon([100], chain(1000))
+            daemon.sample()
+            self.assertEqual(daemon.fake.signals, [])
+            self.assertEqual([line for line in daemon.lines if "memory_kill" in line], [])
+            self.assertEqual(daemon.record.get("runaway_kills", 0), 0)
+
+    def test_1001_agent_processes_sharing_one_command_line_across_small_trees_all_end(self):
+        worktree = "/Users/anis/Projects/jarbird/.worktrees/w1"  # a declared root: its trees are workloads
+
+        def spread(count):
+            """`count` processes of one command line in trees of three, every third tree inside a workload."""
+            return table_of(*(
+                proc(3000 + i, 3000 + i - 1 if i % 3 else 400, 501, worktree if i // 3 % 3 == 0 else SCRATCH, 0.001,
+                     "node fork.js")
+                for i in range(count)
+            ))
+
+        with self.subTest(count=1001):
+            daemon = Daemon([100], spread(1001))  # memory is 84 GiB over the floor
+            daemon.sample()
+            self.assertEqual(sorted(pid for _, pid in daemon.fake.signals), list(range(3000, 4001)))
+            (line,) = [line for line in daemon.lines if "memory_kill" in line]
+            for field in (
+                "reason=runaway", "runaway_by=command", "bound=1000", "processes=1001", "root_pid=3000",
+                'root="node fork.js"',
+            ):
+                self.assertIn(f" {field} ", line)
+            self.assertEqual(daemon.record["runaway_kills"], 1)
+        with self.subTest(count=1000):
+            daemon = Daemon([100], spread(1000))
+            daemon.sample()
+            self.assertEqual(daemon.fake.signals, [])
+            self.assertEqual([line for line in daemon.lines if "memory_kill" in line], [])
+
+    def test_one_command_line_is_grouped_by_its_whole_text_and_never_by_a_missing_one(self):
+        def singles(count, command, start):
+            """`count` agent-user processes, each its own tree rooted at a pid that is no table row."""
+            return [proc(start + i, 400, 501, SCRATCH, 0.001, command) for i in range(count)]
+
+        rows = {
+            "the same program with other arguments": (
+                singles(1000, "node fork.js", 3000) + singles(1, "node other.js", 5000)
+            ),
+            "1001 rows whose command ps could not list": singles(1001, "", 3000),
+        }
+        for name, procs in rows.items():
+            with self.subTest(name):
+                daemon = Daemon([100], table_of(*procs))
+                daemon.sample()
+                self.assertEqual(daemon.fake.signals, [])
+                self.assertEqual([line for line in daemon.lines if "memory_kill" in line], [])
+
+    def test_a_second_runaway_is_decided_on_a_table_read_after_the_first_one_ended(self):
+        def chain(first, command, cwd):
+            return [
+                proc(first + i, first + i - 1 if i else 400, 501, cwd, 0.001, command) for i in range(1001)
+            ]
+
+        table = table_of(*chain(2000, "node a.js", W1), *chain(5000, "node b.js", W1))
+        daemon = Daemon([100], table)
+        real = daemon.fake.signal
+
+        def signal_then_reuse(pid, sig):
+            real(pid, sig)
+            # While the first runaway ended, another user's process took the second runaway's root pid.
+            daemon.fake.base[5000] = proc(5000, 400, 502, SCRATCH, 0.001, "other user")
+
+        daemon.fake.signal = signal_then_reuse
+        daemon.io = daemon.fake.io()
+        daemon.sample()
+        self.assertFalse(any(pid == 5000 for _, pid in daemon.fake.signals))
+        self.assertEqual(len(daemon.record["recent"]), 1)
+
+    def test_a_runaway_counts_only_the_processes_other_runaways_leave_running(self):
+        def chain(first, command):
+            return [proc(first + i, first + i - 1 if i else 400, 501, W1, 0.001, command) for i in range(1001)]
+
+        daemon = Daemon([100], table_of(*chain(2000, "node a.js"), *chain(5000, "node b.js")))
+        daemon.sample()
+        first, second = daemon.record["recent"]
+        self.assertEqual((first["root_pid"], first["local_processes"]), (2000, 1001))
+        self.assertEqual((second["root_pid"], second["local_processes"]), (5000, 0))
+        self.assertEqual(daemon.record["runaway_kills"], 2)
+
+    def test_a_command_runaway_overlapping_a_tree_runaway_ends_only_what_is_left(self):
+        # One chain of 1001 is both a tree and a command runaway: the second is decided on what the first left.
+        daemon = Daemon([100], table_of(*(
+            proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js") for i in range(1001)
+        )))
+        daemon.sample()
+        (entry,) = daemon.record["recent"]
+        self.assertEqual((entry["runaway_by"], entry["processes"], entry["root_pid"]), ("tree", 1001, 2000))
+
+    def test_a_pid_another_process_takes_during_the_grace_gets_no_sigkill(self):
+        reuse = {
+            "another user's process": dataclasses.replace(proc(2500, 400, 502, SCRATCH, 0.001, "other"), started=2),
+            "another process of the agent user": dataclasses.replace(
+                proc(2500, 400, 501, SCRATCH, 0.001, "node new.js"), started=2
+            ),
+        }
+        for name, replacement in reuse.items():
+            with self.subTest(name):
+                daemon = Daemon([100], table_of(*(
+                    dataclasses.replace(
+                        proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js"), started=1
+                    )
+                    for i in range(1001)
+                )), stubborn=[2400])
+                real = daemon.fake.signal
+
+                def signal_then_reuse(pid, sig):
+                    real(pid, sig)
+                    if pid == 2500 and sig == signal.SIGTERM:  # it exits on SIGTERM and its pid is taken at once
+                        daemon.fake.dead.discard(2500)
+                        daemon.fake.base[2500] = replacement
+
+                daemon.fake.signal = signal_then_reuse
+                daemon.io = daemon.fake.io()
+                daemon.sample()
+                self.assertEqual([pid for sig, pid in daemon.fake.signals if sig == signal.SIGKILL], [2400])
+                self.assertEqual([sig for sig, pid in daemon.fake.signals if pid == 2500], [signal.SIGTERM])
+
+    def test_a_pid_another_process_takes_before_the_first_signal_reaches_it_gets_no_sigterm(self):
+        reuse = {
+            "another user's process": dataclasses.replace(proc(2500, 400, 502, SCRATCH, 0.001, "other"), started=2),
+            "another process of the agent user": dataclasses.replace(
+                proc(2500, 400, 501, SCRATCH, 0.001, "node new.js"), started=2
+            ),
+        }
+        for name, replacement in reuse.items():
+            with self.subTest(name):
+                daemon = Daemon([100], table_of(*(
+                    dataclasses.replace(
+                        proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js"), started=1
+                    )
+                    for i in range(1001)
+                )))
+                real = daemon.fake.signal
+
+                def signal_then_reuse(pid, sig):
+                    real(pid, sig)
+                    daemon.fake.base[2500] = replacement  # its pid is taken while the loop is still signalling
+
+                daemon.fake.signal = signal_then_reuse
+                daemon.io = daemon.fake.io()
+                daemon.sample()
+                self.assertEqual([sig for sig, pid in daemon.fake.signals if pid == 2500], [])
+                self.assertEqual(len({pid for sig, pid in daemon.fake.signals}), 1000)
+
+    def test_a_member_whose_start_the_sample_could_not_read_gets_no_signal_even_when_it_reads_the_same_again(self):
+        for name, now_read in (("unread now too", lambda row: None), ("read now", lambda row: (row.ppid, 7, row.uid))):
+            with self.subTest(name):
+                daemon = Daemon([100], table_of(*(
+                    proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js") for i in range(1001)
+                )), stubborn=[2400])
+                table, identity = daemon.fake.table, daemon.fake.identity
+                daemon.fake.table = lambda: {
+                    pid: dataclasses.replace(row, started=None) if pid == 2400 else row for pid, row in table().items()
+                }
+                daemon.fake.identity = lambda pid: now_read(daemon.fake.base[pid]) if pid == 2400 else identity(pid)
+                daemon.io = daemon.fake.io()
+                daemon.sample()
+                self.assertEqual([sig for sig, pid in daemon.fake.signals if pid == 2400], [])
+                self.assertEqual(len({pid for sig, pid in daemon.fake.signals}), 1000)
+
+    def test_depths_are_walked_once_per_row_for_both_rules(self):
+        class Counting(dict):
+            reads = 0
+
+            def __getitem__(self, pid):
+                Counting.reads += 1
+                return super().__getitem__(pid)
+
+        chain = Counting(table_of(*(
+            proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js") for i in range(1401)
+        )))
+        Counting.reads = 0
+        found = runaways(chain, OWNERS, set())
+        self.assertEqual([(r.by, r.count) for r in found], [("tree", 1401), ("command", 1401)])
+        self.assertEqual(found[0].pids[:2], (3400, 3399))  # deepest first
+        self.assertLess(Counting.reads, 20 * len(chain))  # each member's own ancestor walk would read ~1M rows
+
+    def test_the_depths_of_a_table_with_loops_and_missing_parents_are_each_ancestor_count(self):
+        rows = {pid: proc(pid, parent, 501, SCRATCH, 0, "x") for pid, parent in
+                ((1, 9), (2, 1), (3, 4), (4, 5), (5, 3), (6, 4), (7, 7), (8, 6), (9, 0))}
+        expected = {1: 1, 2: 2, 3: 2, 4: 2, 5: 2, 6: 3, 7: 0, 8: 4, 9: 0}  # counted by hand: ancestors, each once
+        known = {}
+        depths(rows, [8, 2, 3, 7, 6, 1, 5, 4, 9], known)
+        self.assertEqual({pid: known[pid] for pid in expected}, expected)
+
+    def test_a_runaway_whose_every_member_left_before_the_signal_is_no_kill(self):
+        """Pins that a runaway whose every member was already gone when signalled records no kill, no kill line and no runaway count.
+
+        Main ends nothing here either, so it passes before and after; it fails if the rule counts a kill that signalled no live process.
+        """
+        daemon = Daemon([100], table_of(*(
+            proc(2000 + i, 2000 + i - 1 if i else 400, 501, SCRATCH, 0.001, "node fork.js") for i in range(1001)
+        )))
+
+        def gone(pid, sig):
+            daemon.fake.signals.append((sig, pid))
+            raise ProcessLookupError(pid)
+
+        daemon.fake.signal = gone
+        daemon.io = daemon.fake.io()
+        daemon.sample()
+        self.assertEqual([line for line in daemon.lines if "memory_kill" in line], [])
+        self.assertEqual(daemon.record.get("runaway_kills", 0), 0)
+        self.assertEqual(daemon.record.get("kills", 0), 0)
+        self.assertEqual(daemon.record.get("recent", []), [])
+
+
+class PsListingTest(unittest.TestCase):
+    def test_the_table_reads_each_command_line_whole_so_long_lines_differing_late_are_distinct(self):
+        prefix = "node " + "x" * 200
+        with tempfile.TemporaryDirectory() as tmp:
+            ps = Path(tmp) / "ps"
+            # A ps that cuts the command at 40 characters unless it is asked for unlimited width (`ww`).
+            ps.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                f'  -axwwo) printf "%s\\n" "1500 1 501 {prefix} a" "1501 1 501 {prefix} b";;\n'
+                '  *) printf "%s\\n" "1500 1 501 node xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" '
+                '"1501 1 501 node xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";;\n'
+                "esac\n"
+            )
+            ps.chmod(0o755)
+            args = types.SimpleNamespace(
+                libproc="unused", vm_stat="unused", sysctl="unused", census_record=None, ps=str(ps)
+            )
+            readers = (lambda pid: 0, lambda pid: None, lambda pid: None, lambda pid: None)
+            with (
+                mock.patch("agent_tools.hosts.memory_floor.libproc_readers", return_value=readers),
+                mock.patch("agent_tools.hosts.memory_floor.memory_readings", return_value=(None, None)),
+                mock.patch("agent_tools.hosts.memory_floor.memorystatus_control", return_value=None),
+            ):
+                table = build_io(args, OWNERS).table()
+        self.assertEqual({pid: p.command for pid, p in table.items()}, {1500: f"{prefix} a", 1501: f"{prefix} b"})
 
 
 class CadenceTest(unittest.TestCase):

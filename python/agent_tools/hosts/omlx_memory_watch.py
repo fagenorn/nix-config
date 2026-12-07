@@ -564,6 +564,8 @@ def _fold_floor(state: dict, found: dict | None, reading: dict, events: list) ->
                     line = _int(found.get("pressure_line_bytes"))
                     why = (f"compressor plus unowned memory {pressure / GIB:.1f} GiB"
                            + (f" over the {line // GIB} GiB pressure line" if line is not None else ""))
+                elif entry["reason"] == "runaway" and _int(entry.get("runaway_bound")) is not None:
+                    why = f"over the {entry['runaway_bound']} process runaway bound"
                 elif entry["reason"] == "run_bound":
                     why = f"over the {found['run_bound_bytes'] // GIB} GiB run bound"
                 else:
@@ -815,7 +817,8 @@ def kill_line(entry: dict) -> str:
         f" workload={urllib.parse.quote(entry['workload'], safe='/:')}" if "workload" in entry else ""
     )
     tail = (
-        (f" unread_processes={entry['unread_processes']}" if entry.get("unread_processes") else "")
+        (f" runaway_by={entry['runaway_by']} bound={entry['runaway_bound']}" if "runaway_by" in entry else "")
+        + (f" unread_processes={entry['unread_processes']}" if entry.get("unread_processes") else "")
         + (f" class={entry['class']}" if "class" in entry else "")
         + (f" local_processes={entry['local_processes']}" if "local_processes" in entry else "")
     )  # the ci-order check reads ` class=<c> local_processes=<n>` at the end of the line
