@@ -1803,6 +1803,12 @@ profile: a `Wait` while that profile reads out. It also keeps the quota mark `_q
 memory, lost on a restart): a started manager with work and an account that is out joins it, a
 sprint without work leaves it. `_moved` is `idle.last_moved` of the log, rebuilt at construction and
 extended by `_fold`, so a run that moved and then ended (`delivery.gone`) still holds the nudge.
+`_worked` (#2399) is `activity.fold` of the log (the working intervals of each session and the delivery-moving intervals of each
+session's runs), kept in memory only and written nowhere: rebuilt from the log at construction beside `_moved`, extended by `_fold`
+on every append, and pruned (`activity.prune`) of intervals that ended more than `HOST_WEEK_DAYS` + 2 days before the clock, the host
+week window plus a day, an open one kept. It is handed to `derive_view` as `activity` in the owner's view and in each guest's view
+(which names the sprints a guest can see, so another project's sessions reach none of them), so a sprint's lane draws its manager's
+working time and its deliveries' moving time as working, and a service rebuilt from the same log draws the same.
 `nudge_idle()`, called by `_poll_loop` after `revive()` in its own try (a failure is `console:
 idle_nudge_failed <Type>: <message>`) and returning at once without a nudger, runs under the lock
 over each open sprint that is in none of `_nudging`, `_launching` and `_stopping`: the manager's
@@ -2008,6 +2014,7 @@ from urllib.parse import parse_qsl
 from agent_tools.console import (
     action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
+from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
@@ -2022,7 +2029,7 @@ from agent_tools.console.event_log import (
     SPRINT_ANSWERED, SPRINT_CONTINUED, SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_CLOSED, SPRINT_READ, SPRINT_REPORTED, SPRINT_STOP_REQUESTED, Event,
     EventLog, utc_now)
 from agent_tools.console.view import (
-    INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
+    HOST_WEEK_DAYS, INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
     inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
     registry_changes, sprint_absent_managers, sprint_nudge_replies, sprint_sessions_of,
     sprint_waiting, tracker_sprint, wait_signals)
@@ -4763,6 +4770,7 @@ class ConsoleService(ActionPermit):
         self._unmatched: set[str] = set()
         self._move_notes: dict[str, capacity.MoveNote] = {}
         self._moved: dict[str, int] = {}
+        self._worked = worked_activity.Fold()
         self._listing = (
             (lambda: sessions.read_session_registry(self._session_dirs()))
             if listing is None else listing)
@@ -4998,6 +5006,7 @@ class ConsoleService(ActionPermit):
             self._deliveries = deliveries.delivery_states(events)
             self._engine_ended = engine_runs.ended_runs(events)
             self._moved = idle.last_moved(events)
+            self._worked = self._pruned_activity(worked_activity.fold(events))
             self._sprints = sprints.sprint_states(events)
             self._withdrawn = sprints.withdrawn_ids(events)
             self._owner_notices = sprints.owner_notices(events)
@@ -5225,6 +5234,10 @@ class ConsoleService(ActionPermit):
                 return
             worker.join()
 
+    def _pruned_activity(self, folded: worked_activity.Fold) -> worked_activity.Fold:
+        """`folded` without the intervals that ended before the host week window (`HOST_WEEK_DAYS` and the day of UTC midnight) plus a day."""
+        return worked_activity.prune(folded, int(self._clock() * 1000) - (HOST_WEEK_DAYS + 2) * 86_400_000)
+
     def _view_inputs(self) -> dict:
         """The `derive_view` inputs of the owner's view as they stand; `_ingest` held, no side effect."""
         adoption, action, apply_items = self._approval_view()
@@ -5336,7 +5349,7 @@ class ConsoleService(ActionPermit):
         apply_items = inputs["apply_items"]
         access = self._access
         name = self._tailnet_name
-        view = encode_view(derive_view(**inputs, engine_events=self._engine_events, engine_roots=self._engine_roots, engine_earlier=self._engine_earlier, host=self._host_name, sharing=guest.sharing_entry(
+        view = encode_view(derive_view(**inputs, engine_events=self._engine_events, engine_roots=self._engine_roots, engine_earlier=self._engine_earlier, activity=self._worked, host=self._host_name, sharing=guest.sharing_entry(
             access, name,
             guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
             self._guest_reading, self.guest_socket,
@@ -5374,7 +5387,7 @@ class ConsoleService(ActionPermit):
                 started = frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
                                     if sprint.started_by == login)
                 derived = guest.mark_steer(
-                    guest.scrub(derive_view(**guest.scoped(inputs, projects, started)), pool, running,
+                    guest.scrub(derive_view(**guest.scoped(inputs, projects, started), activity=self._worked), pool, running,
                                 own_signin=own),
                     login, started,
                     frozenset(slot for slot, started in tracker_starters.items() if started == login))
@@ -10650,6 +10663,7 @@ class ConsoleService(ActionPermit):
         self._deliveries = deliveries.delivery_states(appended, self._deliveries)
         self._engine_ended = engine_runs.ended_runs(appended, self._engine_ended)
         self._moved = idle.last_moved(appended, self._moved)
+        self._worked = self._pruned_activity(worked_activity.fold(appended, self._worked))
         self._sprints = sprints.sprint_states(appended, self._sprints)
         self._withdrawn = sprints.withdrawn_ids(appended, self._withdrawn)
         self._owner_notices = sprints.owner_notices(appended, self._owner_notices)
