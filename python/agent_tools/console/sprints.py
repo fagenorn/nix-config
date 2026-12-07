@@ -332,6 +332,7 @@ when the launch began) is below the seq of the latest seen row: that row was wri
 launcher was still returning, so it names the new manager and is kept.
 
 `message_state(message, now_ms)` is the first that holds of: `REPLIED` when `reply` is set,
+`NOT_ANSWERED` (`NOT_ANSWERED_TEXT`, #2398: a lost turn gave the message back and it has no reply) when `lost_at` is set,
 `PICKED_UP` when `read_at` is set, `NOT_PICKED_UP` when `now_ms` is not None and at least
 `NOT_PICKED_UP_AFTER_MS` have passed since the message's `at`, else `SENT`; `delivered_at` never
 changes the shown state, it only feeds the service's re-nudge, and `relays`, `relayed_at` and
@@ -824,6 +825,11 @@ STALLED_TEXT = "managers keep failing"
 QUOTA = "quota"
 QUOTA_TEXT = MANAGER_WAITING_TEXT
 NO_PROGRESS_TEXT = "the manager has stopped making progress on {title}"
+UNWAKEABLE_TEXT = "the manager of {title} cannot be woken"
+UNWAKEABLE_WHAT = "The manager's turn ended early on an error after it read your message, and waking it again did not help."
+UNWAKEABLE_WHY_YOU = "Only you can try once more or drop the sprint: the console has used all of its tries."
+UNWAKEABLE_STEPS = "Send the message again to try once more, or drop the sprint."
+UNWAKEABLE_AFTER = "A new message gives the manager its tries again; dropping the sprint ends it."
 NOT_STUCK = "this sprint's manager is not waiting for you"
 REPORT_MEMBERS = ("status", "phase", "milestone", "tracker_url", "issues", "inbox", "next")
 REPORT_OPTIONAL = ("wait_until", "wait_reason", "paused")
@@ -914,6 +920,7 @@ NOW_LOOK_RECORDING_TEXT = "recording your approval"
 NOW_STALLED_TEXT = "waiting for you: its managers keep failing"
 NOW_FAILED_START_TEXT = "waiting for you: the manager failed to start"
 NOW_NO_PROGRESS_TEXT = "waiting for you: the manager has stopped making progress"
+NOW_UNWAKEABLE_TEXT = "waiting for you: the manager cannot be woken"
 NOW_QUOTA_TEXT = "waiting for its account's usage to reset"
 NOW_WAIT_TEXT = "waiting until"
 NOW_PAUSED_TEXT = "paused: {reason}"
@@ -1112,6 +1119,7 @@ SENT = "sent"
 PICKED_UP = "picked_up"
 REPLIED = "replied"
 NOT_PICKED_UP = "not_picked_up"
+NOT_ANSWERED = "not_answered"
 NOT_PICKED_UP_AFTER_MS = 300_000
 PICKUP_MINUTE_TEXT = "the manager picks it up within a minute"
 PICKUP_TURN_TEXT = "the manager picks it up at its next turn"
@@ -1121,6 +1129,7 @@ PICKED_UP_TEXT = "picked up"
 SENT_ENDED_TEXT = "sent"
 REPLIED_TEXT = "replied"
 NOT_PICKED_UP_TEXT = "not picked up after 5 min"
+NOT_ANSWERED_TEXT = "not answered: the manager's turn ended early"
 RETRY_ACTION_TEXT = "Press Retry to start a new manager."
 NUDGE_ACTION_TEXT = "Tell the manager again, or drop the sprint."
 TURN_ACTION_TEXT = ("It waits for the manager's next turn; "
@@ -2180,6 +2189,8 @@ def checked_message(text: str) -> str:
 def message_state(message: Message, now_ms: int | None) -> str:
     if message.reply is not None:
         return REPLIED
+    if message.lost_at is not None:
+        return NOT_ANSWERED
     if message.read_at is not None:
         return PICKED_UP
     if now_ms is not None and now_ms - _ms(message.at) >= NOT_PICKED_UP_AFTER_MS:
