@@ -885,8 +885,7 @@ class RunState:
 
 
 def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
-         alive: Callable[[int, str], bool],
-         holder: Mapping[str, object] | None = None) -> RunState:
+         alive: Callable[[int, str], bool], holder: Mapping[str, object] | None = None) -> RunState:
     """Derive a run's state from its events in one pass; no file, clock or process.
 
     `process` is the last one with no stored result, `alive` its probe's answer, whatever the stop or done state;
