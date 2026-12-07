@@ -12,6 +12,7 @@ import json
 import unittest
 from pathlib import Path
 
+from agent_tools.delivery import engine_session
 from tests.engine_look_support import step_argv
 from tests.engine_procedure_copies import PROCEDURES
 
@@ -47,17 +48,37 @@ class MergeOfTest(SharedLandingWorld, unittest.TestCase):
     def head(self, land: LandingWorld, worktree: Path) -> str:
         return land.world.git(worktree, "rev-parse", "HEAD").strip()
 
-    def conflicted_merge(self, land: LandingWorld, worktree: Path) -> tuple[str, str]:
+    def conflicted_merge(self, land: LandingWorld, worktree: Path, resolution: str = "resolved\n") -> tuple[str, str]:
         """A commit of the worktree (the head the landing published), then a conflicting `origin/main` merged and
-        resolved: (the published head, the resolving merge)."""
+        resolved to `resolution`: (the published head, the resolving merge)."""
         commit_text(land, worktree, "fixture/farewell.py", "one\n")
         since = self.head(land, worktree)
         publish(land, "fixture/farewell.py", "two\n")
         land.world.git(worktree, "fetch", "--quiet", "origin")
         with self.assertRaises(Exception):
             land.world.git(worktree, "merge", "--no-edit", "origin/main")
-        commit_text(land, worktree, "fixture/farewell.py", "resolved\n")
+        commit_text(land, worktree, "fixture/farewell.py", resolution)
         return since, self.head(land, worktree)
+
+    def test_the_landing_review_prompts_show_a_file_the_resolution_took_whole_from_the_branch(self):
+        land, worktree = self.shared, self.shared_worktree
+        _, merge = self.conflicted_merge(land, worktree, "one\n")  # the branch's file kept whole, main's change dropped
+        self.assertNotIn("diff --cc", land.world.git(worktree, "show", "--cc", merge))  # the old form hides the file
+        rule = ("A change of either side that the merge drops is a finding: a branch hunk that the first diff reverts, "
+                "or an origin/main hunk that the second diff reverts.")
+        values = [("prepare.worktree_path", str(worktree)), ("prepare.integration_branch", "main"),
+                  ("merge-of.merge_commit", merge), ("merge-of.head", merge), ("merge-review.findings", "[]"),
+                  ("merge-fix.start_head", merge), ("merge-fix.commit", merge), ("merge-fix.notes", "n"),
+                  ("merge-fix.declines", "[]")]
+        for name in ("land-sync-review", "land-sync-rereview", "land-sync-fix"):
+            with self.subTest(name=name):
+                text = engine_session.render_prompt((PROCEDURES / f"{name}.md").read_text("utf-8"), values)
+                self.assertIn(f"git -C <worktree> diff {merge}^1 {merge}", text)
+                self.assertIn(f"git -C <worktree> diff {merge}^2 {merge}", text)
+                self.assertNotIn("show --cc", text)
+                if name == "land-sync-review":
+                    self.assertIn(rule, text)
+        self.assertIn("-two", land.world.git(worktree, "diff", f"{merge}^2", merge).splitlines())
 
     def test_a_clean_merge_of_main_at_head_answers_clean(self):
         land = self.shared
