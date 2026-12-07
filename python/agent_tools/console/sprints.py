@@ -275,7 +275,7 @@ Messages (#889) are what the owner says to a sprint, each one a `Message` kept i
 on `SprintState.messages`. Four rows carry them, the first three kept (`event_log.SPRINT_MESSAGED`,
 `SPRINT_READ`, `SPRINT_ANSWERED`, `SPRINT_NUDGED`; each with the project in its project column):
 
-    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>}
+    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>, "engine_stop"?: <str>}
     sprint.read     {"sprint_id", "through": <int message id>}
     sprint.answered {"sprint_id", "message": <int message id>, "reply": <str>}
     sprint.nudged   {"sprint_id", "through": <int>, "covers"?: [<int message id>], "route": "relay" |
@@ -287,7 +287,9 @@ on `SprintState.messages`. Four rows carry them, the first three kept (`event_lo
 A message's id is the `seq` of the row that made it. A `brief.approved` row that approves the open brief makes a
 `MESSAGE_APPROVED` message (`version` the brief's, no text); a `brief.replied` row that asks the open brief for changes
 makes a `MESSAGE_CHANGES` message (`version`, `text` the reply); a `sprint.messaged` row with a string `text` makes a
-`MESSAGE_TEXT` message (no version), or a `MESSAGE_STEPS` one with that `check` when it carries a string `check`. A stale
+`MESSAGE_TEXT` message (no version), or a `MESSAGE_STEPS` one with that `check` when it carries a string `check`, or a
+`MESSAGE_RUN_STOPPED` one carrying its string `engine_stop` (and no `check`): the console's word to the manager that an
+engine run stopped, which the owner's sprint block never shows. A stale
 or repeated decision, which `_folded_brief` ignores, makes none. `sprint.read` with an int (not bool) `through` sets
 `read_at` (the row's `at`) on every message up to that id still unread and resets `failed_nudges`. `sprint.nudged` with a
 bool `ok` and an int `through` sets `last_nudge_at` and `last_nudge_ok`; `ok` true sets `delivered_at` on every message up
@@ -1085,6 +1087,8 @@ LOOK_FOUND_STATES = ("open", "closed", "merged")
 MESSAGE_ANSWER = "answer"
 MESSAGE_STOP = "stop"
 MESSAGE_LOOK_MOVED = "look-moved"
+MESSAGE_RUN_STOPPED = "run-stopped"
+ENGINE_STOP = "engine_stop"
 LOOK_MOVED_OPEN = ("The owner chose to approve your look card (round {round}, question {index}) for head {head} "
                    "of pull request {pr}, but the pull request is now at {found}. Nothing was recorded and "
                    "the card is open again: replace it with pictures of {found}.")
@@ -1220,6 +1224,7 @@ class Message:
     relayed_at: str | None = None
     woken_at: str | None = None
     check: str | None = None
+    engine_stop: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2912,10 +2917,14 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
     payload = event.payload
     if event.kind == SPRINT_MESSAGED:
         text, check = payload.get("text"), payload.get("check")
+        engine_stop = payload.get(ENGINE_STOP)
         if isinstance(text, str):
             steps = isinstance(check, str)
-            return _with_message(state, Message(event.seq, MESSAGE_STEPS if steps else MESSAGE_TEXT, event.at,
-                                                None, text, by=actor_of(payload), check=check if steps else None))
+            stopped = not steps and isinstance(engine_stop, str)
+            kind = MESSAGE_STEPS if steps else MESSAGE_RUN_STOPPED if stopped else MESSAGE_TEXT
+            return _with_message(state, Message(event.seq, kind, event.at, None, text, by=actor_of(payload),
+                                                check=check if steps else None,
+                                                engine_stop=engine_stop if stopped else None))
     elif event.kind == SPRINT_READ:
         through = payload.get("through")
         if _id(through):

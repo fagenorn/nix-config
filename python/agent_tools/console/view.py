@@ -1034,7 +1034,7 @@ from agent_tools.console.sprints import (
     MAX_OPTION_CHARS,
     MAX_PICTURE_LINE_CHARS,
     MESSAGE_APPROVED,
-    MESSAGE_LOOK_MOVED, MESSAGE_STEPS,
+    MESSAGE_LOOK_MOVED, MESSAGE_RUN_STOPPED, MESSAGE_STEPS,
     NO_PROGRESS_TEXT,
     NUDGE_ACTION_TEXT,
     NONE,
@@ -2021,7 +2021,8 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
         if hold[0] == PAUSED:
             return RULE_PAUSED, NOW_PAUSED_TEXT.format(reason=hold[1])
         return RULE_WAIT_UNTIL, NOW_WAIT_TEXT
-    if any(m.delivered_at is not None and m.kind != MESSAGE_STEPS for m in unread(state)):
+    if any(m.delivered_at is not None and m.kind not in (MESSAGE_STEPS, MESSAGE_RUN_STOPPED)
+           for m in unread(state)):
         return RULE_OTHER, NOW_UNREAD_TEXT
     if wait is not None:
         return RULE_OTHER, wait
@@ -2061,7 +2062,7 @@ def _shown_messages(messages: Sequence[Message], looked: str | None) -> list[Mes
     every approval the manager picked up without a reply is left out: it takes no slot. A held look
     approval (#1260) is left out too: it was never offered to the manager, so it is neither sent nor
     unpicked-up until it is released."""
-    kept = [m for m in messages if not m.held and m.kind not in (MESSAGE_LOOK_MOVED, MESSAGE_STEPS)
+    kept = [m for m in messages if not m.held and m.kind not in (MESSAGE_LOOK_MOVED, MESSAGE_STEPS, MESSAGE_RUN_STOPPED)
             and not (m.kind == MESSAGE_APPROVED and m.read_at is not None and m.reply is None)]
     first = len(kept) - SHOWN_MESSAGES
     return [m for i, m in enumerate(kept) if i >= first or _is_new(m, looked)]
