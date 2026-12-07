@@ -41,11 +41,12 @@ integration branch (with `fetch`), resolves `ref` and `origin/<integration>` and
 the record of or a history it cannot walk is never None but `Standing("unreviewed", "", <reason>)`, with the reasons of
 `Standing`. `standing_named(standing, integration)` is the `named` entry of a stop that refuses the head.
 
-`one_sided(path, merge_commit)` is `(file, side)` for each file the merge of `merge_commit`'s parents, or of any later
-first-parent merge on `HEAD` (a merge made on top of a resolution the review must read too), conflicts in
-(`stages(M^1, M^2)`, so a both-sides edit git merged cleanly is never judged) whose blob at `HEAD` equals the stage-2 blob
-(side `"first"`, the branch's whole version) or the stage-3 blob (side `"second"`, the integration branch's whole version)
-while the two differ. A side with no blob compares as absent; a revision or history git cannot read is a `MergeError`, never an
+`one_sided(path, merge_commit, integration)` is `(file, side)` for each file the merge of `merge_commit`'s parents, or of any
+later first-parent merge on `HEAD` (a merge made on top of a resolution the review must read too), conflicts in
+(`stages(M^1, M^2)`, so a both-sides edit git merged cleanly is never judged) whose blob at `HEAD` equals one parent's blob
+while the two differ: side `"branch"` for the branch's whole version, `"main"` for the integration branch's. Which parent is
+main's is read from `origin/<integration>`: the second for an ordinary merge, the first for a merge made from main's tip
+(`_main_first`), so the side names who kept the file, never the parent order. A side with no blob compares as absent; a revision or history git cannot read is a `MergeError`, never an
 absent file. HEAD is read, not the merge commit, so a fix committed on top
 that restores the other side's change makes the file kept."""
 
@@ -371,17 +372,27 @@ def _later_merges(path: Path, merge_commit: str) -> list[str]:
     return later if merge_commit in later else [merge_commit, *later]
 
 
-def one_sided(path: Path, merge_commit: str) -> list[tuple[str, str]]:
+def _main_first(path: Path, merge: str, tip_line: set[str]) -> bool:
+    """Whether main is `merge`'s first parent: a merge made from main's tip, the branch its second parent (the one
+    `_takes_main` also names). Any other merge has main as its second parent."""
+    parents = _lines(path, "rev-list", "--parents", "-n", "1", merge)[1:]
+    return len(parents) >= 2 and parents[1] not in tip_line and _takes_main(path, parents, tip_line)
+
+
+def one_sided(path: Path, merge_commit: str, integration: str) -> list[tuple[str, str]]:
     for parent in (f"{merge_commit}^1", f"{merge_commit}^2"):
         _git(path, "rev-parse", "--verify", "--quiet", f"{parent}^{{commit}}")
+    tip = _git(path, "rev-parse", "--verify", f"origin/{integration}^{{commit}}").stdout.strip()
+    tip_line = set(_lines(path, "rev-list", "--first-parent", tip))
     sides: dict[str, str] = {}
     for merge in _later_merges(path, merge_commit):  # a merge made on top of a held resolution is read with it
+        reverse = _main_first(path, merge, tip_line)  # then stage 2 (M^1) is main's version and stage 3 the branch's
         for name, (ours, theirs) in stages(path, f"{merge}^1", f"{merge}^2").items():
             kept = _blob(path, "HEAD", name)
             if ours == theirs or name in sides:
                 continue
             if kept == ours:
-                sides[name] = "first"
+                sides[name] = "main" if reverse else "branch"
             elif kept == theirs:
-                sides[name] = "second"
+                sides[name] = "branch" if reverse else "main"
     return list(sides.items())

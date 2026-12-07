@@ -717,11 +717,11 @@ def _main_conflict(args: argparse.Namespace) -> dict:
 
 def merge_sides(args: argparse.Namespace) -> dict:
     """The conflicted files of a merge commit whose resolution keeps one side whole (see `merge-sides`)."""
-    sides = _main_merge(main_merge.one_sided, Path(args.worktree_path), args.merge_commit)
+    sides = _main_merge(main_merge.one_sided, Path(args.worktree_path), args.merge_commit, args.integration_branch)
     if not sides:
         return {"verdict": "kept", "files": [], "named": [], "detail": "every conflicted file keeps both sides' changes"}
-    whole = {"first": "a resolution that keeps the branch's whole version of the file",
-             "second": f"a resolution that keeps origin/{args.integration_branch}'s whole version of the file"}
+    whole = {"branch": "a resolution that keeps the branch's whole version of the file",
+             "main": f"a resolution that keeps origin/{args.integration_branch}'s whole version of the file"}
     return {"verdict": "one-sided", "files": [name for name, _ in sides],
             "named": [{"finding": name, "restates": whole[side]} for name, side in sides],
             "detail": f"{', '.join(name for name, _ in sides)} keeps one side's whole version"}

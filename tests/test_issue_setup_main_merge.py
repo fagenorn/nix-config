@@ -403,6 +403,32 @@ class MainMergeTest(unittest.TestCase):
         self.assertEqual(answer["named"], [{"finding": "shared.txt",
                                             "restates": "a resolution that keeps origin/main's whole version of the file"}])
 
+    def reverse_merge(self, side: str) -> str:
+        """A merge made from main's tip (the branch its second parent), conflicted file settled to `side` (`ours` is the
+        first parent, main's version); the merge commit, left as HEAD."""
+        w = self.w
+        w.worktree_git("fetch", "origin")
+        branch = w.head()
+        w.worktree_git("switch", "-C", "reverse-tmp", "origin/main")
+        w.worktree_git("merge", "--no-ff", "--no-edit", branch, check=False)
+        w.worktree_git("checkout", f"--{side}", "shared.txt")
+        w.worktree_git("add", "shared.txt")
+        w.worktree_git("commit", "--no-edit")
+        return w.head()
+
+    def test_merge_sides_names_the_side_a_reverse_merge_keeps_by_who_it_is_not_by_parent_order(self):
+        for side, whole in (("ours", "origin/main's whole version of the file"),
+                            ("theirs", "the branch's whole version of the file")):
+            with self.subTest(side=side):
+                self.w = SyncWorld(self)
+                self.conflicting()
+                merge = self.reverse_merge(side)
+
+                code, answer = self.sides(merge)
+
+                self.assertEqual((code, answer["verdict"], answer["files"]), (0, "one-sided", ["shared.txt"]), answer)
+                self.assertEqual(answer["named"], [{"finding": "shared.txt", "restates": f"a resolution that keeps {whole}"}])
+
     def test_merge_sides_keeps_a_resolution_with_both_changes_and_a_fix_on_top(self):
         w = self.w
         self.conflicting()
