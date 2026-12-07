@@ -85,7 +85,7 @@ class IssueStatesServiceTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def serve(self, reader, *, slug="fork/app", name="project"):
+    def serve(self, reader, *, slug="fork/app"):
         """A service over one registered project whose checkout's origin is `slug`, reading states through `reader`."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

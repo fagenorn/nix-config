@@ -873,7 +873,8 @@ class RunState:
     delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
     tests_measured: bool | None = None  # the console's reading of the run's latest `prove` result (issue 2139); not in `as_json`
     tests_reason: str | None = None  # why it measured nothing, when `tests_measured` is false; not in `as_json`
-    tracker: str | None = None  # the tracker identity `run.json` records for the run's issue, read by the console; not in `as_json`
+    # the tracker identity of the run's issue (`run_tracker`), read by the console; not in `as_json`
+    tracker: str | None = None
 
     def as_json(self) -> dict:
         return {"run": self.run, "project": self.project, "issue": self.issue,
@@ -997,7 +998,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
 
 def run_tracker(run: Mapping[str, object]) -> str | None:
     """The tracker identity the run's `run.json` records; a run from before that member (a legacy one) names its
-    repository only in `inputs.repo`, which reads as the identity of that repository on github.com. None when it records neither."""
+    repository only in `inputs.repo`, which reads as the identity of that repository on github.com. None when it
+    records neither."""
     recorded = run.get("tracker")
     if isinstance(recorded, str) and recorded:
         return recorded
