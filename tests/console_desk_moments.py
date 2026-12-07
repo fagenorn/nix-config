@@ -63,6 +63,17 @@ def moment_5(until=STATED_UNTIL, reason=WAIT_REASON, now=R + 5 * MIN, **extra) -
     return derive_view([state("p00", 1)], sprints={A: stated}, now_ms=now, issue_titles=TITLES, records=records, **extra)
 
 
+def moment_6(opened=R + MIN, finished=R + 2 * MIN, at=R + 2 * MIN, **extra) -> dict:
+    """One owner card opened at `opened`, then a report at `at` listing issue 4 as finished at `finished` (None: no finished
+    issue), nothing moving and no stated wait; `now` is inside the quiet window."""
+    base = reported(with_manager(started(A)), at)
+    landed = dataclasses.replace(base, report=dataclasses.replace(
+        base.report, finished=() if finished is None else (4,), finished_at=None if finished is None else iso(finished)))
+    card = open_item("p00", "k1", 4)
+    records = {("p00", "k1"): dataclasses.replace(card, waiting_since=iso(opened))}
+    return derive_view([state("p00", 1)], sprints={A: landed}, now_ms=R + 5 * MIN, issue_titles=TITLES, records=records, **extra)
+
+
 def deaf_only(**extra) -> dict:
     """Nothing is open but a sprint whose manager cannot hear the console."""
     held = moving(sessions=(SessionMovement("s1", A, None, None, None, R + MIN, True),))

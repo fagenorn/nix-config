@@ -7,7 +7,7 @@ from agent_tools.console.deliveries import DeliveryState, IssueStage
 from agent_tools.console.sprints import NOW_DECISION_TEXT
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .console_desk_moments import STATED_UNTIL, WAIT_REASON, deaf_only, moment_1, moment_2, moment_3, moment_4, moment_5
+from .console_desk_moments import STATED_UNTIL, WAIT_REASON, deaf_only, moment_1, moment_2, moment_3, moment_4, moment_5, moment_6
 from .test_console_engine_runs import LIVE
 from .test_console_sprint_engine import engine_state
 from .test_console_view import A, MIN, R, entry, iso, line, open_item, out, reported, session, started, with_manager
@@ -51,6 +51,19 @@ class DeskMomentsTest(unittest.TestCase):
                            ("a wait with no reason", moment_5(reason=None))):
             with self.subTest(name):
                 self.assertEqual(read(view), ("waits on you", NOW_DECISION_TEXT, None, None))
+
+    def test_a_sprint_that_finished_work_since_its_card_opened_reads_what_just_finished_beside_the_card(self):
+        def read(view):
+            got = entry(view)
+            return got["turn_text"], got["now_text"]
+
+        self.assertEqual(read(moment_6()), ("waits on you", "Just finished: \u201cResume the import\u201d"))
+        card = ("waits on you", NOW_DECISION_TEXT)
+        for name, view in (("finished before the card opened", moment_6(opened=R + 3 * MIN, at=R + 3 * MIN, finished=R + 2 * MIN)),
+                           ("carried forward by a later report", moment_6(opened=R + 3 * MIN, at=R + 4 * MIN, finished=R + 2 * MIN)),
+                           ("nothing finished", moment_6(finished=None))):
+            with self.subTest(name):
+                self.assertEqual(read(view), card)
 
     def test_a_delivery_session_working_on_the_sprints_issue_keeps_nothing_is_running_off_the_row(self):
         held = HeldSprintViewTest.held
