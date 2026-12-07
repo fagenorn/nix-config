@@ -328,7 +328,8 @@ it any more, so a ship-stage spelling is not checked against it), and the guard 
 value per guard placeholder, from which the guard suite fills and runs every form a refusal prints.
 
 The mergeability check (issue 476) reads two more facts from the same PR lookup, whose `--json` field list is
-`state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup`. Each merge arm runs it after its
+`state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup,isCrossRepository`
+(the last is read only by the look gate's release rule, step 6 of the look gate). Each merge arm runs it after its
 own shape judgment (the feature arm's permanent-head refusal, the release arm's integration-into-default check) and
 before its first gate (the feature arm's integration-base exemption and protection lookup, the release arm's rollup
 predicate), so a PR merged onto a declared integration base meets it before the exemption. A `mergeStateStatus` of
@@ -380,7 +381,8 @@ parameter).
    check up to `LOOK_CARRY_RUNS` (3) more times with run one's payload plus `"carry": {"base": B, "reads": {<path>:
    <JSON>}}`, `reads` empty at first. An admit passes under step 4's pinning rule. An exit 1 `refuse` whose `need` is a
    non-empty list of paths proceeds when this is not the last run, no path was read already, every path is
-   `compare/<sha>...<sha>` (full lowercase shas, matched in full) or exactly `contents/.github/look-files.json?ref=<B>`,
+   `compare/<sha>...<sha>` (full lowercase shas, matched in full), `pulls/<n>` (a positive decimal without a leading
+   zero), `commits/<sha>` (a full lowercase sha) or exactly `contents/.github/look-files.json?ref=<B>`,
    and the reads so far plus `need` stay within `LOOK_READ_LIMIT` (48); the guard reads each as `gh api
    repos/<slug>/<path>`, in order, and the next run gets the answers. A path outside that grammar, a repeated path, a
    failed, timed-out or unreadable read (a `404` included), any other refusal and a run left asking after the last run
@@ -394,6 +396,17 @@ parameter).
    `rule=look-files` when the pull request's change to the look files is unchanged (issue 1597); that rule reads the set
    file, the three compares and, when more than one merge came in, each merge's compare with its first parent, and
    refuses when any of them lists a look file.
+6. A release honours the approval its issue's own pull request merged under. When the PR merges the declared
+   integration branch into the default branch from this repository (`isCrossRepository` is `false`; a fork's branch of
+   the same name inherits nothing), the payload also carries `"integration": <branch>`, and a marked issue
+   with no approval of this PR passes when one of its other pull requests, named by an approval of the issue, merged
+   into that branch under an approval (exact, or kept by a carry line from the merge commit's first parent, the rule of
+   step 5) and the release head holds that merge commit (`compare/<merge commit>...<head>` is `ahead` or `identical`).
+   A run one refusal that names `need` paths and no candidate leads to the carry runs too: the guard reads the base tip,
+   then those paths (`pulls/<n>`), before the first carry run, which reads the merge commit and the containment compare;
+   the next reads the carry's compares and the last decides. A failed read, a path outside the grammar or a run left
+   asking refuses as step 4 does. The look files rule reads the set file at a ref the grammar does not allow, so a
+   release is not admitted by it.
 Every lookup runs with the token variables scrubbed and the child timeout; a timed-out lookup is `PR body lookup timed
 out`, `PR commit lookup timed out`, `issue <n> lookup timed out` or `issue <n> comment lookup timed out`, a non-zero one
 `PR body lookup failed`, `PR commit lookup failed`, `issue <n> lookup failed` or `issue <n> comment lookup failed` with
@@ -640,11 +653,10 @@ One spelling of that rerun is not a production change, though the project declar
 rerun <id> --failed --repo <owner>/<repo>`, single-spaced, after at most one credential-scrub prefix, which is the
 form the console permit grants. The guard then reads the forge, and the narrowed hits of the named project are dropped
 only when every read shows a failed pull request check run of that project's own open pull request at its head: the
-run (an Actions run the pull request triggered, of the project's repository), its jobs (complete, with a failed job
-that is a required check), every pull request the run lists (each readable and a pull request document, one of them
+run (an Actions run the pull request triggered, of the project's repository), its jobs (complete, with a failed job,
+whether or not that job is a required check), every pull request the run lists (each readable and a pull request document, one of them
 open, from the project's repository into the row's integration branch, from a branch that is neither long-lived
-branch, at the run's head and branch) and the required checks. The required set is the forge's protection of the
-integration branch, read as the console permit reads it, not the checks the contract declares. The reads inherit the
+branch, at the run's head and branch). The required checks are not read, as the console permit does not read them. The reads inherit the
 session's environment minus the token variables, with `GH_HOST` pinned to github.com (where a host-less `--repo`
 rerun goes), and the jobs are read page by page. The rerun runs in the session's shell, so the guard asks that shell
 (the user's `$SHELL`, as a login, interactive shell) for `$GH_HOST`, `$GH_CONFIG_DIR` and `$XDG_CONFIG_HOME` once per
@@ -1142,9 +1154,10 @@ LOOK_COMMIT_LIMIT = 250
 LOOK_FILES_PATH = ".github/look-files.json"
 LOOK_CARRY_RUNS = 3
 LOOK_READ_LIMIT = 48
-# The one shape of read besides the set file at the pinned base: a compare of two
-# full commit shas.
-LOOK_READ_PATH = re.compile(r"compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}")
+# The shapes of read besides the set file at the pinned base: a compare of two full
+# commit shas, a pull request by number and a commit by full sha (a release's merged pull request).
+LOOK_READ_PATH = re.compile(
+    r"compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}|pulls/[1-9][0-9]*|commits/[0-9a-f]{40}")
 # A linked issue's URL as `closingIssuesReferences` gives it: `(slug, number)`.
 LOOK_ISSUE_URL = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)")
@@ -4048,10 +4061,8 @@ def gh_named_repository(run, cut):
 
 PULL_REQUEST_RERUN = re.compile(
     r"gh run rerun ([1-9][0-9]{0,17}) --failed --repo ([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)")
-# The permit's FAILED_CONCLUSIONS, ANY_APP and ACTIONS_APP, copied: the guard imports nothing
-# from `agent_tools`. A check bound to no app (None) counts as the permit counts it.
+# The permit's FAILED_CONCLUSIONS, copied: the guard imports nothing from `agent_tools`.
 JOB_FAILED_CONCLUSIONS = ("failure", "cancelled", "timed_out", "startup_failure")
-REQUIRED_CHECK_APPS = (None, -1, 15368)
 
 
 def pull_request_rerun_form(command):
@@ -4083,28 +4094,6 @@ def forge_read(gh_bin, path, deadline, child_timeout, paged=False):
 
 def is_count(value):
     return isinstance(value, int) and not isinstance(value, bool)
-
-
-def required_check_names(document):
-    """The names of the checks a branch's protection requires, as the console permit reads them, else None."""
-    if not isinstance(document, dict):
-        return None
-    checks, contexts = document.get("checks"), document.get("contexts")
-    if not isinstance(checks, list) or not isinstance(contexts, list):
-        return None
-    required, bound = set(), set()
-    for check in checks:
-        if not isinstance(check, dict) or not isinstance(check.get("context"), str):
-            return None
-        app = check.get("app_id")
-        if app is not None and not is_count(app):
-            return None
-        bound.add(check["context"])
-        if app in REQUIRED_CHECK_APPS:
-            required.add(check["context"])
-    if not all(isinstance(context, str) for context in contexts):
-        return None
-    return required | {context for context in contexts if context not in bound}
 
 
 def run_document_facts(document, slug):
@@ -4202,10 +4191,10 @@ def is_pull_request_document(document):
 
 def pull_request_check_run(gh_bin, slug, run_id, row, deadline, child_timeout, memo):
     """Whether run `run_id` of `slug` is a pull request check run of its own open issue pull
-    request at that pull request's head whose failed job is a check the forge requires of the
-    row's integration branch. Any read that fails, or any other shape, is False. The row's
-    declared `required_checks` are never consulted. `memo`, a dict shared by the calls of one
-    command, holds each read once."""
+    request at that pull request's head with a failed job, required or not, as the console permit
+    judges it. Any read that fails, or any other shape, is False. Neither the row's declared
+    `required_checks` nor the forge's protection of the integration branch is read. `memo`, a dict
+    shared by the calls of one command, holds each read once."""
     hook_host = os.environ.get("GH_HOST", "").strip().lower()
     if hook_host not in ("", "github.com"):
         return False
@@ -4230,11 +4219,7 @@ def pull_request_check_run(gh_bin, slug, run_id, row, deadline, child_timeout, m
     pulls = [read(f"pulls/{number}") for number in numbers]
     if not all(is_pull_request_document(pull) for pull in pulls):
         return False
-    if any(is_own_open_pull_request(pull, slug, head, branch, row) for pull in pulls):
-        required = required_check_names(
-            read(f"branches/{row['integration_branch']}/protection/required_status_checks"))
-        return bool(required and failed & required)
-    return False
+    return any(is_own_open_pull_request(pull, slug, head, branch, row) for pull in pulls)
 
 
 def add_production_hit(hits, hit, named, by_checkout):
@@ -6070,7 +6055,8 @@ def validate_merge(text, context, compiled):
             [
                 context.gh_bin, "pr", "view", number, "--repo", repository,
                 "--json",
-                "state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup",
+                "state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup,"
+                "isCrossRepository",
             ],
             capture_output=True,
             text=True,
@@ -6409,6 +6395,14 @@ def look_problem(context, number, pr_facts, head_commit, subject=None):
     if context.look_bin is None:
         return block("look check failed: no --look-bin was given")
     payload = {"pr": int(number), "head": head, "issues": issues}
+    integration = declared_integration(context)
+    if (
+        integration is not None
+        and head_ref == integration
+        and pr_facts.get("baseRefName") == context.base_branch
+        and pr_facts.get("isCrossRepository") is False
+    ):
+        payload["integration"] = integration
     child, verdict = look_child(context, payload)
     if child is None:
         return block("look check timed out")
@@ -6428,8 +6422,12 @@ def look_problem(context, number, pr_facts, head_commit, subject=None):
             problem = (
                 f"issue {issue} needs the owner's look before merge, and head {head[:7]} "
                 "has no recorded approval; ask the owner and record the answer")
-            if look_candidates(verdict):
-                return look_carry(context, payload, pr_facts, head, head_commit, problem)
+            first_need = verdict.get("need") if "integration" in payload else None
+            if not isinstance(first_need, list):
+                first_need = []
+            if look_candidates(verdict) or first_need:
+                return look_carry(
+                    context, payload, pr_facts, head, head_commit, problem, first_need)
             return refuse("merge", problem)
     return block_child_failure("look check failed", child)
 
@@ -6525,14 +6523,37 @@ def look_base(context, base_ref):
     return None
 
 
-def look_carry(context, payload, pr_facts, head, head_commit, problem):
-    """The look gate's status once the look check has named a kept approval's candidates
-    (issue 1211): None when a carry run admits, else the step 4 refusal `problem`, or the look
-    check's own failure.
+def look_fetch(context, need, reads, allowed):
+    """Whether every path of `need` is inside the read grammar and the read limit and was read
+    into `reads` (the parsed answers by path); False leaves the gate to refuse."""
+    if (
+        not isinstance(need, list)
+        or not need
+        or len(reads) + len(need) > LOOK_READ_LIMIT
+        or not all(
+            isinstance(path, str)
+            and path not in reads
+            and (path == allowed or LOOK_READ_PATH.fullmatch(path) is not None)
+            for path in need)
+    ):
+        return False
+    for path in need:
+        answer = look_read(context, f"repos/{context.repository}/{path}")
+        if answer is None:
+            return False
+        reads[path] = answer
+    return True
 
-    The guard reads the base branch's tip once, then each path a run names (the set file
-    at that sha or a compare of two full shas), at most `LOOK_READ_LIMIT` reads over at
-    most `LOOK_CARRY_RUNS` runs; any other path, a failed read or a run left asking
+
+def look_carry(context, payload, pr_facts, head, head_commit, problem, first_need=()):
+    """The look gate's status once the look check has named a kept approval's candidates
+    (issue 1211) or, for a release, the pull requests it needs to read: None when a carry run
+    admits, else the step 4 refusal `problem`, or the look check's own failure.
+
+    The guard reads the base branch's tip once, then each path the check named (the set file
+    at that sha, a compare of two full shas, a pull request or a commit), `first_need` before
+    the first carry run and each run's `need` after it, at most `LOOK_READ_LIMIT` reads over
+    at most `LOOK_CARRY_RUNS` runs; any other path, a failed read or a run left asking
     refuses with `problem`.
     """
     base_ref = pr_facts.get("baseRefName")
@@ -6543,6 +6564,8 @@ def look_carry(context, payload, pr_facts, head, head_commit, problem):
         return refuse("merge", problem)
     allowed = f"contents/{LOOK_FILES_PATH}?ref={base}"
     reads = {}
+    if first_need and not look_fetch(context, first_need, reads, allowed):
+        return refuse("merge", problem)
     for run in range(1, LOOK_CARRY_RUNS + 1):
         child, verdict = look_child(
             context, {**payload, "carry": {"base": base, "reads": reads}})
@@ -6562,23 +6585,8 @@ def look_carry(context, payload, pr_facts, head, head_commit, problem):
             and not isinstance(issue, bool)
         ):
             return block_child_failure("look check failed", child)
-        if (
-            not isinstance(need, list)
-            or not need
-            or run == LOOK_CARRY_RUNS
-            or len(reads) + len(need) > LOOK_READ_LIMIT
-            or not all(
-                isinstance(path, str)
-                and path not in reads
-                and (path == allowed or LOOK_READ_PATH.fullmatch(path) is not None)
-                for path in need)
-        ):
+        if run == LOOK_CARRY_RUNS or not look_fetch(context, need, reads, allowed):
             return refuse("merge", problem)
-        for path in need:
-            answer = look_read(context, f"repos/{context.repository}/{path}")
-            if answer is None:
-                return refuse("merge", problem)
-            reads[path] = answer
     return refuse("merge", problem)
 
 

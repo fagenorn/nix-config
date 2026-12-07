@@ -1,23 +1,19 @@
 """The lane rule: which lane an issue takes to merge, from its body alone.
 
-`choose(body, marked=, lane_paths=, given=)` returns `Lane(lane, reason)`; the first row that
-matches wins: (1) a lane the caller `given`; (2) `marked` (a look marker) is standard; (3) no
-lane paths (not a non-empty mapping of lists of str) is standard; (4) a named path under a lane
-path set is standard, paths in body order, sets in sorted name order; (5) no acceptance
-criteria, or over 3, is standard; (6) over 3 named files is standard; (7) else direct. The
-caller reads the look marker, keeping this module out of `look_marker`'s import graph under the
-engine size cap. A `body` that is not a str reads as "".
+`choose(body, marked=, lane_paths=, given=)` returns `Lane(lane, reason)`; the first row that matches wins: (1) a lane
+the caller `given`; (2) `marked` (a look marker) is standard; (3) no lane paths (not a non-empty mapping of lists of
+str) is standard; (4) a named path under a lane path set is standard, paths in body order, sets in sorted name order;
+(5) no acceptance criteria, or over 3, is standard; (6) over 3 named files is standard; (7) else direct. The caller
+reads the look marker, keeping this module out of `look_marker`'s import graph under the engine size cap. A `body` that
+is not a str reads as "".
 
-Named paths, line by line: a code span (one line) is a path when its stripped content is
-`[A-Za-z0-9_.@+-]` segments joined by `/`, no leading `-`, no `.` or `..` segment, and holds a
-`/` or ends in an extension. A bare token (the line without its spans, split on whitespace,
-brackets, quotes and `,;*`, trailing `.:!?` stripped) needs a `/`, that shape (so no URL) and an
-extension. Spans come first per line, then bare tokens; a repeat is skipped; a leading `./` and
-a trailing `/` are removed. A file is a path written without a trailing `/` and ending in an
-extension. Under a directory entry (ending in `/`): the directory or what starts with it; under
-a file entry: it, or a bare name equal to its last segment. Acceptance criteria are the
-checkbox items of every `Acceptance criteria` section, up to the next heading.
-"""
+Named paths, line by line: a code span (one line) is a path when its stripped content is `[A-Za-z0-9_.@+-]` segments
+joined by `/`, no leading `-`, no `.` or `..` segment, and holds a `/` or ends in an extension. A bare token (the line
+without its spans, split on whitespace, brackets, quotes and `,;*`, trailing `.:!?` stripped) needs a `/`, that shape
+(so no URL) and an extension. Spans come first per line, then bare tokens; a repeat is skipped; a leading `./` and a
+trailing `/` are removed. A file is a path written without a trailing `/` and ending in an extension. Under a directory
+entry (ending in `/`): the directory or what starts with it; under a file entry: it, or a bare name equal to its last
+segment. Acceptance criteria are the checkbox items of every `Acceptance criteria` section, up to the next heading."""
 
 from __future__ import annotations
 

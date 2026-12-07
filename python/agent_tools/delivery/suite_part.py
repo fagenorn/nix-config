@@ -7,6 +7,7 @@ part. The module has no command-table row, after `agent_tools.delivery.suite_run
 
     python -m agent_tools.delivery.suite_part <member> --only CLASS [--only CLASS]...
     python -m agent_tools.delivery.suite_part <member> --except CLASS [--except CLASS]...
+    python -m agent_tools.delivery.suite_part <member> --test CLASS.METHOD [--test CLASS.METHOD]...
     python -m agent_tools.delivery.suite_part <member> --list
 
 `<member>` is a `.py` path relative to the working directory. Exactly one kind of option
@@ -18,7 +19,9 @@ so two same-named classes of different modules stay two classes.
 
 Selection (`selected`). `--only` keeps a test whose class name is named,
 `--except` keeps every test whose class is not named: a class that only inherits its tests
-and a class no option names are kept. A loader failure (an import or load error, a test
+and a class no option names are kept. `--test` keeps the tests whose id, `<class name>.<method>`
+with the class named as above, is named: the one test of a method, which the suite runner's
+`<member>::Class.method` case runs. A loader failure (an import or load error, a test
 whose class lives in `unittest.loader`) is kept in every part, so the error prints and
 fails each part instead of ending with exit 5 and no message.
 
@@ -30,7 +33,7 @@ while the member is imported, file descriptor 1 is the process's stderr, so what
 prints cannot pass for a row. A loader failure prints its error on stderr.
 
 A suite that is an instance of a `TestSuite` subclass cannot be split: its own `run` may run
-tests that flattening would drop. `--list`, `--only` and `--except` then print
+tests that flattening would drop. `--list`, `--only`, `--except` and `--test` then print
 `suite-part: ...` on stderr and exit 1, so the runner runs the member whole.
 
 Failure line. A part whose result is not successful ends its stderr with
@@ -48,7 +51,9 @@ A `load_tests` hook may call the loader itself: only the outermost call filters,
 every test and the filter runs once on the suite the hook returns.
 
 Exits. Those of `python -m unittest`: 1 when the result is not successful, else 5 when no
-test ran and none was skipped, else 0. A usage error exits 2 before any test runs;
+test ran and none was skipped, else 0. With `SUITE_PART_MEASURED=1` (the suite runner sets it for a run that writes a
+results file, issue 2262) 5 means no test ran its body: a class whose fixture skips it, a class or test skipped by a
+decorator and a test that calls `skipTest` run no test and exit 5, so the results file can say it was not measured. A usage error exits 2 before any test runs;
 `--list` exits 0, or 1 when the suite held a loader failure or a `TestSuite` subclass.
 """
 
@@ -63,6 +68,7 @@ from typing import TextIO
 from unittest.util import strclass
 
 FAILED_CLASSES = "suite-part: failed classes "
+MEASURED_ENV = "SUITE_PART_MEASURED"
 
 LOADER_MODULE = "unittest.loader"
 FIXTURE = re.compile(r"^(?P<method>\w+) \((?P<parent>.+)\)$")
@@ -101,14 +107,24 @@ def class_name(cls: type, module: str | None) -> str:
 
 
 def selected(tests: Iterable[unittest.TestCase], *, only: Collection[str] = (),
-             excluded: Collection[str] = (), module: str | None = None) -> list[unittest.TestCase]:
-    """The tests a part runs: those of `only`, or all but those of `excluded`; loader failures always."""
-    if bool(only) == bool(excluded):
-        raise ValueError("give exactly one of only and excluded")
+             excluded: Collection[str] = (), named: Collection[str] = (),
+             module: str | None = None) -> list[unittest.TestCase]:
+    """The tests a part runs: those of `only`, or all but those of `excluded`, or the ones whose
+    `<class name>.<method>` is in `named`; loader failures always."""
+    if sum(map(bool, (only, excluded, named))) != 1:
+        raise ValueError("give exactly one of only, excluded and named")
     kept = []
     for test in tests:
         name = class_name(type(test), module)
-        if is_loader_failure(test) or (name in only if only else name not in excluded):
+        if is_loader_failure(test):
+            keep = True
+        elif only:
+            keep = name in only
+        elif named:
+            keep = f"{name}.{getattr(test, '_testMethodName', '')}" in named
+        else:
+            keep = name not in excluded
+        if keep:
             kept.append(test)
     return kept
 
@@ -121,10 +137,11 @@ class ClassFilterLoader(unittest.TestLoader):
     what the hook returns."""
 
     def __init__(self, *, only: Collection[str] = (), excluded: Collection[str] = (),
-                 module: str | None = None):
+                 named: Collection[str] = (), module: str | None = None):
         super().__init__()
         self.only = tuple(only)
         self.excluded = tuple(excluded)
+        self.named = tuple(named)
         self.module = module
         self.names: dict[str, str] = {}
         self._nesting = 0
@@ -137,7 +154,8 @@ class ClassFilterLoader(unittest.TestLoader):
             self._nesting -= 1
         if self._nesting:
             return loaded
-        kept = selected(flattened(loaded), only=self.only, excluded=self.excluded, module=self.module)
+        kept = selected(flattened(loaded), only=self.only, excluded=self.excluded,
+                        named=self.named, module=self.module)
         self.names.update({strclass(type(test)): class_name(type(test), self.module) for test in kept})
         return self.suiteClass(kept)
 
@@ -188,9 +206,19 @@ def failed_classes(result: unittest.TestResult, names: Mapping[str, str],
     return sorted({failed_class(test, names, module) for test in tests})
 
 
-def exit_code(result: unittest.TestResult) -> int:
+def tests_executed(result: unittest.TestResult) -> int:
+    """The tests that ran their body: `testsRun` less each test skipped whole, by a decorator or by `skipTest` in its
+    body (unittest counts those in `testsRun`). A skip inside a `subTest` or by a class fixture is not such a test."""
+    skipped = {id(test) for test, _ in result.skipped
+               if isinstance(test, unittest.TestCase) and not isinstance(test, unittest.case._SubTest)}
+    return result.testsRun - len(skipped)
+
+
+def exit_code(result: unittest.TestResult, measured: bool = False) -> int:
     if not result.wasSuccessful():
         return 1
+    if measured and tests_executed(result) <= 0:
+        return 5
     if result.testsRun == 0 and len(result.skipped) == 0:
         return 5
     return 0
@@ -201,13 +229,14 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("member", help="a .py test module path relative to the working directory")
     parser.add_argument("--only", action="append", dest="only", default=[], metavar="CLASS")
     parser.add_argument("--except", action="append", dest="excluded", default=[], metavar="CLASS")
+    parser.add_argument("--test", action="append", dest="named", default=[], metavar="CLASS.METHOD")
     parser.add_argument("--list", action="store_true", dest="listing")
     args = parser.parse_args(argv)
     if not args.member.endswith(".py"):
         parser.error("the member must be a .py path")
-    kinds = [bool(args.only), bool(args.excluded), args.listing]
+    kinds = [bool(args.only), bool(args.excluded), bool(args.named), args.listing]
     if sum(kinds) != 1:
-        parser.error("give exactly one of --only, --except and --list")
+        parser.error("give exactly one of --only, --except, --test and --list")
     return args
 
 
@@ -228,7 +257,8 @@ def list_classes(member: str, module: str | None) -> int:
 
 
 def run_part(args: argparse.Namespace, module: str | None) -> int:
-    loader = ClassFilterLoader(only=args.only, excluded=args.excluded, module=module)
+    loader = ClassFilterLoader(only=args.only, excluded=args.excluded, named=args.named,
+                               module=module)
     program = unittest.main(module=None, argv=["python -m unittest", "-v", args.member],
                             testLoader=loader, exit=False)
     result = program.result
@@ -236,7 +266,7 @@ def run_part(args: argparse.Namespace, module: str | None) -> int:
     if not result.wasSuccessful() or ending:
         print(FAILED_CLASSES + ",".join(sorted({*failed_classes(result, loader.names, module), *ending})),
               file=sys.stderr)
-    return 1 if ending else exit_code(result)
+    return 1 if ending else exit_code(result, os.environ.get(MEASURED_ENV) == "1")
 
 
 def part_finished(module: str | None) -> list[str]:

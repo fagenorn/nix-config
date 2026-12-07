@@ -339,7 +339,7 @@ OWNER_LABELS: tuple[tuple[str | None, str], ...] = (
         LANDING,
         r"pr|hold|hold-draft|merge|close-out|live-green|land-unlock|fix-ci|fix-ci-review|land-take|land-lock-\d+|land-relock-\d+|land-push-\d+"
         r"|green-checks-\d+|checks-\d+"
-        r"|look-pr|look-push|look-checks-\d+|look-head|look-post|look-read|look-stale|look-status|look-carry-verify|look-carry|look-carry-own"
+        r"|look-pr|look-push|look-checks-\d+|look-head|look-post|look-read|look-stale|look-status|look-latest|look-carry-verify|look-carry|look-carry-own"
         r"|sync-\d+|sync-resolve-\d+|sync-review-\d+|fix-sync-\d+|fix-sync-review-\d+",
     ),
 )
@@ -757,11 +757,18 @@ NOW_FINISHED_TEXT = "Just finished: {done}"
 NOW_NEXT_TEXT = "Next: {next}"
 WORK_LINE_BREAK = "\n"
 TITLE_QUOTE = "\u201c{title}\u201d"
+NOW_BUILDING_TEXT = "Building {n} issue{s}: {names}"
+NOW_BUILDING_COUNT_TEXT = "Building {n} issue{s}"
 NOW_IDLE_WORK_TEXT = "Nothing is being worked on right now."
 
 WORK_GROUPS = ("landed", "delivery", "queued", "held")
 LEGEND_TEXT = {"landed": "{n} done", "delivery": "{n} in work", "queued": "{n} waiting to start",
                "held": "{n} waiting for a check"}
+DONE_TEXT = "{landed} of {total} tasks done"
+DONE_ONE_TEXT = "{landed} of 1 task done"
+REPORT_GROUPS = ("delivery", "queued", "landed", "held")
+REPORT_GROUP_TEXT = {"delivery": "Working now", "queued": "Next", "landed": "Done",
+                     "held": "Waiting for proof it works"}
 _COUNT_KEY = {"landed": "landed", "delivery": "in_delivery", "queued": "queued", "held": "held"}
 _NAMED_AT_MOST = 2
 
@@ -802,23 +809,54 @@ def _names(issues: Sequence[int], titles: Mapping[int, str], sprint_title: str) 
     return NOW_MORE_TEXT.format(names=text, n=more) if more else text
 
 
+def work_parts(groups: Sequence[tuple[int, str]], finished: Collection[int],
+               titles: Mapping[int, str], sprint_title: str) -> tuple[str | None, str | None, str | None]:
+    """The working, just-finished and next clauses by quoted shown title, each None when it has nothing to say.
+
+    `groups` is `(issue, group)`."""
+    working_clause = None
+    working = [issue for issue, group in sorted(groups) if group == "delivery"]
+    if working:
+        names = _names(working, titles, sprint_title)
+        working_clause = (NOW_WORKING_TEXT.format(names=names) if names is not None
+                          else NOW_WORKING_ONE_TEXT if len(working) == 1
+                          else NOW_WORKING_COUNT_TEXT.format(n=len(working)))
+    done = _names(sorted(finished), titles, sprint_title)
+    queued = [issue for issue, group in sorted(groups) if group == "queued"]
+    following = shown_title(titles.get(queued[0]), sprint_title) if queued else None
+    return (working_clause,
+            NOW_FINISHED_TEXT.format(done=done) if done else None,
+            NOW_NEXT_TEXT.format(next=TITLE_QUOTE.format(title=following)) if following else None)
+
+
 def work_sentence(groups: Sequence[tuple[int, str]], finished: Collection[int],
                   titles: Mapping[int, str], sprint_title: str) -> str:
     """The work lines (in work, just finished, next) by quoted shown title, joined by `WORK_LINE_BREAK`.
 
     `groups` is `(issue, group)`."""
-    clauses = []
-    working = [issue for issue, group in sorted(groups) if group == "delivery"]
-    if working:
-        names = _names(working, titles, sprint_title)
-        clauses.append(NOW_WORKING_TEXT.format(names=names) if names is not None
-                       else NOW_WORKING_ONE_TEXT if len(working) == 1
-                       else NOW_WORKING_COUNT_TEXT.format(n=len(working)))
-    done = _names(sorted(finished), titles, sprint_title)
-    queued = [issue for issue, group in sorted(groups) if group == "queued"]
-    following = shown_title(titles.get(queued[0]), sprint_title) if queued else None
-    if done:
-        clauses.append(NOW_FINISHED_TEXT.format(done=done))
-    if following:
-        clauses.append(NOW_NEXT_TEXT.format(next=TITLE_QUOTE.format(title=following)))
+    clauses = [clause for clause in work_parts(groups, finished, titles, sprint_title) if clause]
     return WORK_LINE_BREAK.join(clauses) or NOW_IDLE_WORK_TEXT
+
+
+def moving_sentence(issues: Sequence[int], titles: Mapping[int, str], sprint_title: str) -> str:
+    """What the moving runs build: the count and at most two quoted shown titles (`Building 3 issues: \u201cA\u201d,
+    \u201cB\u201d and 1 more`), the count alone when no title can be shown."""
+    names = _names(sorted(issues), titles, sprint_title)
+    fields = {"n": len(issues), "s": "" if len(issues) == 1 else "s"}
+    return (NOW_BUILDING_COUNT_TEXT if names is None else NOW_BUILDING_TEXT).format(**fields, names=names)
+
+
+def done_text(landed: int, total: int) -> str:
+    """`<landed> of <total> tasks done`, `task` when the total is 1."""
+    return (DONE_ONE_TEXT if total == 1 else DONE_TEXT).format(landed=landed, total=total)
+
+
+def report_groups(groups: Sequence[tuple[int, str]], titles: Mapping[int, str], sprint_title: str,
+                  link: Callable[[int], str | None]) -> list[dict]:
+    """The tasks of `groups` (`(issue, group)`) in `REPORT_GROUPS` order, each `{group, text, issues}`.
+
+    A group with no task is left out. A task is `{issue, title, url}`, its title `shown_title` or None."""
+    return [{"group": group, "text": REPORT_GROUP_TEXT[group],
+             "issues": [{"issue": issue, "title": shown_title(titles.get(issue), sprint_title), "url": link(issue)}
+                        for issue, member in sorted(groups) if member == group]}
+            for group in REPORT_GROUPS if any(member == group for _, member in groups)]

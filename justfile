@@ -97,6 +97,22 @@ evals skill id:
 agent_tools_path := justfile_directory() / "python"
 system_result := justfile_directory() / "result"
 
+# The command that prints the saved ./result build's `agent-tools` executable (`agent-tools-dotnet-path`), quoted for a shell.
+dotnet_lookup := quote(just_executable()) + ' --justfile ' + quote(justfile()) + ' agent-tools-dotnet-path'
+
+# The command that builds this tree's agent-tools-dotnet package (a cached store path when unchanged) and prints its `agent-tools` executable (`agent-tools-dotnet-build`), quoted for a shell.
+dotnet_build := quote(just_executable()) + ' --justfile ' + quote(justfile()) + ' agent-tools-dotnet-build'
+
+# Shell text that gives the suite runner AGENT_TOOLS_DOTNET: a value already set is kept, else the saved ./result build's
+# (`dotnet_lookup`), and with no saved build the variable stays unset (a CI shard has none). A failed lookup stops the recipe.
+# `test-touched` does not use it: it gives the on-dotnet members a fresh build's executable (`dotnet_build` through `--member-env`).
+dotnet_env := 'if [ -z "${AGENT_TOOLS_DOTNET:-}" ]; then AGENT_TOOLS_DOTNET="$(' + dotnet_lookup + ')" || exit 1; fi; if [ -n "$AGENT_TOOLS_DOTNET" ]; then export AGENT_TOOLS_DOTNET; else unset AGENT_TOOLS_DOTNET; fi'
+
+# The `SUITE_RUNNER_MEMBER_ENV` value of `test-files` up to its command: the runner gives the members it finally
+# selects that match `tests/test_*_on_dotnet.py`, and no other, the `agent-tools` the command prints, when
+# `dotnet_env` found none. A command that fails skips those members (`suite_member_env`).
+dotnet_member_env := 'tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET='
+
 # Run the lints (verification command `lint`): every member runs and each failing one is named.
 lint:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.verification_command lint
@@ -105,9 +121,19 @@ lint:
 test:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.verification_command test
 
-# Run the suite members this branch touches, or the whole suite when a build input changes (the `test-touched` command).
+# Run the named test files, classes (`file.py::Class`) and methods (`file.py::Class.method`) in parallel through the suite runner and name each failed file (the `test-files` command); `--changed-since REF` first adds the test cases the working tree changed since REF (a method, a class, or a whole file with its reason printed on a `suite-runner: whole` line); the runner's own default sets the parallelism. It runs inside one of the host's verify slots and waits at most 600 s for one (ADR-delivery-014 D9): when none comes free it exits 75 with verify-slot's no-slot line and nothing ran, and the caller runs the identical call again (same files, same order, same directory), which takes back its reserved queue place (ADR-delivery-022). The recipe does not retry.
+[positional-arguments]
+test-files +files:
+  {{dotnet_env}}; tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" || exit 1; member_cmd={{quote(dotnet_build)}}; platform="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform')"; if [ -z "$platform" ]; then if {{dotnet_build}} >/dev/null; then exit 1; fi; echo "test-files: the .NET build failed, so the platform package did not build: the verify slot comes from the source tree" >&2; member_cmd=false; fi; slot() { if [ -n "$platform" ]; then "$platform/bin/verify-slot" "$@"; else python3 -m agent_tools.delivery.verify_slot "$@"; fi; }; export AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" SUITE_RUNNER_MEMBER_ENV="{{dotnet_member_env}}$member_cmd"; slot run --wait-limit 600 -- python3 -m agent_tools.delivery.suite_runner "$@"
+
+# The nix-config adapter of the fail proof (`fail-proof prove`, issue 2139): run each test case of the test files named after BASE, the base sha the engine passes, that changed since BASE (every case of a new file) as a member of its own, and write each case's name, verdict and seconds to `.test-proof/results.json` (gitignored; each run replaces it) in the common results form. The row of each case the change neither adds nor edits carries "untouched": true, so only an added or edited case that passes without the change stops the run (ADR-delivery-039). The engine runs it in its throwaway checkout, first with the change and then with the change's non-test part removed on a second, clean checkout, and names the same test paths both times: only those paths are read (`--proof-base`), so no other changed path and no suite judge adds a member and both runs select the same cases. A file that gains only module-level names (an import alias, a constant, a helper class) is measured as its added or edited cases plus the tests that reach an added name, not whole (ADR-delivery-039); any other module-level change keeps the whole file. It calls the suite runner straight from this tree's python, builds nothing from the checkout's flake, and takes no verify slot (a slot comes from a platform build of that flake). `AGENT_PLATFORM_TOOLS`, when the engine's environment has it, reaches the tests through the contract's `env` entry.
+[positional-arguments]
+test-proof base +files:
+  base="$1"; shift; WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner --proof-base "$base" --results .test-proof/results.json -- "$@"
+
+# Run the members this branch touches (all on a build input) but the ones `python/agent_tools/delivery/online_only.json` lists (the `test-touched` command).
 test-touched:
-  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.touched_tests --base origin/main --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover 'python/agent_tools/delivery/engine*.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/host_admission.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedure_check.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedure_terms.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/size_caps.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/lane_rule.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/rule_reader.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_engine_*.py' --cover 'tests/engine_*.py=tests/test_engine_*.py' --cover 'tests/fixtures/engine-*=tests/test_engine_*.py' --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --dotnet-tests
+  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.touched_tests --base origin/main --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover-table python/agent_tools/delivery/step_covers.json --new-test-judges python/agent_tools/delivery/new_test_judges.json --cover 'python/agent_tools/delivery/step_covers.json=tests/test_touched_tests.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'tests/dotnet_solution_copy.py=tests/test_dotnet_solution_copy.py' --results .test-proof/results.json --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --online-only-file python/agent_tools/delivery/online_only.json --member-env "tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET={{dotnet_build}}" --dotnet-tests --dotnet-input 'tests/fixtures/forge-issue-dependencies.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/forge-markers-grammar.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/claims-parity/forge-claim.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/fleet-registry-cases.json=dotnet/ProjectContract.Tests/ProjectContract.Tests.csproj'
 
 # Run Conformance over every rule as the required CI check does (the conformance command).
 conformance:
@@ -130,412 +156,46 @@ claude-guard-test-env:
     fi; \
     printf 'CLAUDE_SETTINGS_PATH=%s\nCLAUDE_GUARD_BASE_POLICY_PATH=%s\n' "$settings" "$1"
 
-# Verify durable workflow lifecycle and skill contracts, min(8, CPUs - 2) test files at a time, longest first (SUITE_RUNNER_JOBS or --jobs N sets the cap; --jobs 1 runs them serially with live output). The suite gets the platform package's pinned tools.
+# The suite's members are found by pattern from the tree: every tests/test_*.py and home/common/agent-skills/tests/test_*.py, plus the one shell member, so a new test file needs no line here.
+# A `!` entry is a real exception, one place for all of them: the files that need a built system (agent-installed-skill-tests runs most of them, test-touched runs the guard's test with the built settings, lib/omlx-check.nix runs the oMLX one) and the nightly one (engine-cut-sweep).
+# Verify durable workflow lifecycle and skill contracts, the host declaration's suite_jobs, else min(8, CPUs - 2), test files at a time, longest first (SUITE_RUNNER_JOBS or --jobs N sets the cap; --jobs 1 runs them serially with live output). The suite gets the platform package's pinned tools.
 agent-workflow-tests *args:
-  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \
-    home/common/agent-skills/tests/test_host_admission.py \
-    home/common/agent-skills/tests/test_inprocess_cli.py \
-    home/common/agent-skills/tests/test_workflow_skill_contracts.py \
-    home/common/agent-skills/tests/test_codex_review_effort.py \
-    home/common/agent-skills/tests/test_dispatch_contracts.py \
-    home/common/agent-skills/tests/test_shell_example_contracts.py \
-    home/common/agent-skills/tests/test_ship_release_contracts.py \
-    home/common/agent-skills/tests/test_eval_cases.py \
-    home/common/agent-skills/tests/test_eval_sandboxes.py \
-    home/common/agent-skills/tests/test_agent_model_matrix.py \
-    home/common/agent-skills/tests/test_instruction_load.py \
-    home/common/agent-skills/tests/test_instruction_surface_lint.py \
-    home/common/agent-skills/tests/test_skill_lint.py \
-    home/common/agent-skills/tests/test_agnostic_lint.py \
-    home/common/agent-skills/tests/test_diff_scope.py \
-    home/common/agent-skills/tests/test_resolve_project.py \
-    home/common/agent-skills/tests/test_resolve_platform.py \
-    home/common/agent-skills/tests/test_resolve_schema_three.py \
-    home/common/agent-skills/tests/test_verification_before_pull_request.py \
-    home/common/agent-skills/tests/test_pre_pull_request_conformance.py \
-    home/common/agent-skills/tests/test_resolve_unknown_bindings.py \
-    home/common/agent-skills/tests/test_resolve_core.py \
-    home/common/agent-skills/tests/test_resolve_conformance_workflow.py \
-    home/common/agent-skills/tests/test_schema_three_derivation.py \
-    home/common/agent-skills/tests/test_attempt_history.py \
-    home/common/agent-skills/tests/test_attempt_budget.py \
-    home/common/agent-skills/tests/test_resolve_platform_status.py \
-    home/common/agent-skills/tests/test_fleet_preflight.py \
-    home/common/agent-skills/tests/test_host_readiness.py \
-    home/common/agent-skills/tests/test_conformance.py \
-    home/common/agent-skills/tests/test_conformance_checks.py \
-    home/common/agent-skills/tests/test_conformance_records.py \
-    home/common/agent-skills/tests/test_conformance_suppressions.py \
-    home/common/agent-skills/tests/test_node_lint.py \
-    home/common/agent-skills/tests/test_conformance_registry.py \
-    home/common/agent-skills/tests/test_conformance_ruff.py \
-    home/common/agent-skills/tests/test_conformance_lint_times.py \
-    home/common/agent-skills/tests/test_conformance_procedures.py \
-    home/common/agent-skills/tests/test_adopt_project.py \
-    home/common/agent-skills/tests/test_adopt_migrate.py \
-    home/common/agent-skills/tests/test_adopt_project_boundaries.py \
-    home/common/agent-skills/tests/test_adopt_apply.py \
-    home/common/agent-skills/tests/test_adopt_hook_install.py \
-    home/common/agent-skills/tests/test_adopt_draft_hook_install.py \
-    home/common/agent-skills/tests/test_adopt_signing_pointer.py \
-    home/common/agent-skills/tests/test_adopt_apply_formatting.py \
-    home/common/agent-skills/tests/test_adopt_entries.py \
-    home/common/agent-skills/tests/test_adopt_conformance.py \
-    home/common/agent-skills/tests/test_adopt_schema_three_draft.py \
-    home/common/agent-skills/tests/test_adopt_conformance_apply.py \
-    home/common/agent-skills/tests/test_adopt_verify.py \
-    home/common/agent-skills/tests/test_adopt_links.py \
-    home/common/agent-skills/tests/test_adopt_references.py \
-    home/common/agent-skills/tests/test_artifact_budget.py \
-    tests/test_agent_tools_canonical.py \
-    tests/test_agent_tools_siblings.py \
-    tests/test_agent_tools_layout.py \
-    tests/test_agent_tools_semver.py \
-    tests/test_engine_check.py \
-    tests/test_engine_check_process.py \
-    tests/test_engine_direct_procedures.py \
-    tests/test_engine_graders.py \
-    tests/test_engine_findings.py \
-    tests/test_engine_ledger.py \
-    tests/test_engine_core.py \
-    tests/test_engine_commands.py \
-    tests/test_engine_guard.py \
-    tests/test_engine_deliver.py \
-    tests/test_engine_start_check.py \
-    tests/test_engine_session.py \
-    tests/test_engine_session_limits.py \
-    tests/test_engine_tool_denied.py \
-    tests/test_engine_whole_shell.py \
-    tests/test_engine_reaping.py \
-    tests/test_engine_keep_alive.py \
-    tests/test_engine_continue.py \
-    tests/test_engine_cut_continue.py \
-    tests/test_engine_resume.py \
-    tests/test_engine_housekeeping.py \
-    tests/test_engine_history_steps.py \
-    tests/test_engine_stop.py \
-    tests/test_engine_caps.py \
-    tests/test_engine_fanout.py \
-    tests/test_engine_slots.py \
-    tests/test_engine_fixture.py \
-    tests/test_engine_stubbed_run.py \
-    tests/test_engine_stubbed_world.py \
-    tests/test_proof_run.py \
-    tests/test_bound_issues.py \
-    tests/test_engine_step_coverage.py \
-    tests/test_independent_review.py \
-    tests/test_issue_setup.py \
-    tests/test_closing.py \
-    tests/test_holding.py \
-    tests/test_landing.py \
-    tests/test_land_tally.py \
-    tests/test_verify_rounds.py \
-    tests/test_engine_land_recovery.py \
-    tests/test_engine_verify_rounds.py \
-    tests/test_plan_amend.py \
-    tests/test_verify_block.py \
-    tests/test_verify_pending.py \
-    tests/test_verify_pending_owner.py \
-    tests/test_verify_answer.py \
-    tests/test_verify_pending_pass.py \
-    tests/test_verify_pending_units.py \
-    tests/test_verify_pending_interrupted.py \
-    tests/test_host_readings.py \
-    tests/test_platform_package_hosts.py \
-    tests/test_fleet_preflight_recipes.py \
-    tests/test_darwin_user_agent_reload.py \
-    tests/test_omlx_restart.py \
-    tests/test_omlx_declaration.py \
-    tests/test_omlx_activation_hold.py \
-    tests/test_darwin_path_order.py \
-    tests/test_pinned_file.py \
-    tests/test_github_runners.py \
-    tests/test_host_sudo.py \
-    tests/test_runner_home.py \
-    tests/test_host_alerts.py \
-    tests/test_omlx_memory_watch.py \
-    tests/test_omlx_memory_fseventsd.py \
-    tests/test_memory_budget.py \
-    tests/test_omlx_memory_day.py \
-    tests/test_omlx_memory_census.py \
-    tests/test_omlx_memory_records.py \
-    tests/test_omlx_reactive_restart.py \
-    tests/test_omlx_memory_events.py \
-    tests/test_omlx_memory_census_day.py \
-    tests/test_omlx_memory_verify_trees.py \
-    tests/test_omlx_memory_verify_day.py \
-    tests/test_omlx_reactive_restart_day.py \
-    tests/test_memory_floor.py \
-    tests/test_memory_floor_priority.py \
-    tests/test_memory_floor_gate.py \
-    tests/test_memory_floor_check.py \
-    tests/test_memory_floor_speed.py \
-    tests/test_interrupted_reruns_check.py \
-    tests/test_verify_checks.py \
-    tests/test_loopback_server.py \
-    tests/test_cleanup_fix_check.py \
-    tests/test_console_approved_action_check.py \
-    tests/test_console_takeover_merge_check.py \
-    tests/test_console_release_rerun_check.py \
-    tests/test_console_production_rerun_check.py \
-    tests/test_issue_branch.py \
-    tests/test_program_copies.py \
-    tests/test_keepalive_end_turn_cap.py \
-    tests/test_forge_markers.py \
-    tests/test_look_marker.py \
-    tests/test_look_approval.py \
-    tests/test_look_lint.py \
-    tests/test_program_bridge.py \
-    tests/test_look_gate_end_to_end.py \
-    tests/test_forge_claim.py \
-    tests/test_forge_issue.py \
-    tests/test_forge_owner_action.py \
-    tests/test_owner_actions.py \
-    tests/test_forge_land_lock.py \
-    tests/test_forge_land_lease.py \
-    tests/test_forge_land_deadline.py \
-    tests/test_landing_reading.py \
-    tests/test_verified_tree.py \
-    tests/test_transaction_core.py \
-    tests/test_transaction_custody.py \
-    tests/test_transaction_invocation.py \
-    tests/test_transaction_plan.py \
-    tests/test_transaction_proof.py \
-    tests/test_transaction_recovery_plan.py \
-    tests/test_transaction_recovery.py \
-    tests/test_transaction_recovery_settle.py \
-    tests/test_transaction_receipt.py \
-    tests/test_transaction_disposition.py \
-    tests/test_transaction_core_sweep.py \
-    tests/test_release_grammar.py \
-    tests/test_release_profile.py \
-    tests/test_release_command.py \
-    tests/test_fallback_audit.py \
-    tests/test_release_driver.py \
-    tests/test_release_dispose.py \
-    tests/test_release_crash_matrix.py \
-    tests/test_release_cutover.py \
-    tests/test_release_evidence.py \
-    tests/test_release_verification.py \
-    tests/test_forge_adapter.py \
-    tests/test_actions_health_adapter.py \
-    tests/test_railway_deploy_adapter.py \
-    tests/test_release_merge.py \
-    tests/test_release_sync.py \
-    tests/test_release_lock.py \
-    tests/test_guard_policy.py \
-    tests/test_git_pre_push_hook.py \
-    tests/test_guard_sandbox_git.py \
-    tests/test_release_adapter_core.py \
-    tests/test_codesigned_artifact_adapter.py \
-    tests/test_launchd_agent_adapter.py \
-    tests/test_run_profile.py \
-    tests/test_agent_gate_bundle.py \
-    tests/test_retired_surfaces.py \
-    tests/test_promotion_documents.py \
-    tests/test_promotion_lifecycle.py \
-    tests/test_promotion_deployment.py \
-    tests/test_promotion_demo.py \
-    tests/test_context_map_lint.py \
-    tests/test_adr_number.py \
-    tests/test_docs_tree.py \
-    tests/test_standard_ids.py \
-    tests/test_standards_lint.py \
-    tests/test_router.py \
-    tests/test_citation_lint.py \
-    tests/test_never_rise.py \
-    tests/test_comment_lint.py \
-    tests/test_cleanup_issue.py \
-    tests/test_lint_time.py \
-    tests/test_ruff_lint.py \
-    tests/test_suite_source.py \
-    tests/test_skipped_test_lint.py \
-    tests/test_copied_test_lint.py \
-    tests/test_dotnet_format_lint.py \
-    tests/test_suppressions.py \
-    tests/test_decision_record_wording.py \
-    tests/test_module_docstring_wording.py \
-    tests/test_cache_proxy.py \
-    tests/test_cache_keepalive.py \
-    tests/test_claude_account_routing.py \
-    tests/test_branch_protection.py \
-    tests/test_devenv_cache_ignored.py \
-    tests/test_suite_part.py \
-    tests/test_suite_runner.py \
-    tests/test_suite_runner_split.py \
-    tests/test_suite_tiers.py \
-    tests/test_suite_timing.py \
-    tests/test_verify_slot.py \
-    tests/test_verify_slot_short_lane.py \
-    tests/test_verify_slot_timeouts.py \
-    tests/test_verify_queue.py \
-    tests/test_verify_tree.py \
-    tests/test_verification_command.py \
-    tests/test_touched_tests.py \
-    tests/test_console_event_log.py \
-    tests/test_console_release_card.py \
-    tests/test_console_release_card_service.py \
-    tests/test_console_prompt_card.py \
-    tests/test_console_prompt_card_service.py \
-    tests/test_console_view.py \
-    tests/test_console_view_action.py \
-    tests/test_console_view_lock_place.py \
-    tests/test_console_work_sentence.py \
-    tests/test_console_done_for_now.py \
-    tests/test_console_view_held_sprint.py \
-    tests/test_console_draft_facts.py \
-    tests/test_console_failed_start.py \
-    tests/test_console_activation.py \
-    tests/test_console_activation_check.py \
-    tests/test_console_activation_contract.py \
-    tests/test_console_capacity.py \
-    tests/test_console_capacity_check.py \
-    tests/test_console_probe.py \
-    tests/test_console_signin.py \
-    tests/test_console_signin_run.py \
-    tests/test_console_signin_service.py \
-    tests/test_console_account_add.py \
-    tests/test_console_account_remove.py \
-    tests/test_console_account_service.py \
-    tests/test_console_account_remove_service.py \
-    tests/test_console_folder_trust.py \
-    tests/test_console_trust_start.py \
-    tests/test_console_plan_questions.py \
-    tests/test_console_project_question.py \
-    tests/test_console_credential_timing.py \
-    tests/test_console_question_records.py \
-    tests/test_console_question_check.py \
-    tests/test_console_contract_draft.py \
-    tests/test_console_hooks_missing.py \
-    tests/test_console_checkout_remote.py \
-    tests/test_console_register.py \
-    tests/test_console_register_service.py \
-    tests/test_console_register_draft_service.py \
-    tests/test_console_register_check.py \
-    tests/test_console_draft_register_check.py \
-    tests/test_console_approve.py \
-    tests/test_console_approve_service.py \
-    tests/test_console_approve_waits.py \
-    tests/test_console_commit_failure.py \
-    tests/test_console_accounts_sandbox.py \
-    tests/test_console_manager_check.py \
-    tests/test_console_page_account_check.py \
-    tests/test_console_launch_profile_check.py \
-    tests/test_console_permission_check.py \
-    tests/test_console_bypass_proof_checks.py \
-    tests/test_console_bypass_proof_github.py \
-    tests/test_console_bypass_proof.py \
-    tests/test_console_bypass_proof_mcp.py \
-    tests/test_console_bypass_proof_wakes.py \
-    tests/test_console_message_check.py \
-    tests/test_console_revive_check.py \
-    tests/test_console_cleanup_check.py \
-    tests/test_adopt_hook_check.py \
-    tests/test_console_lock_wait_check.py \
-    tests/test_console_serve_probe_check.py \
-    tests/test_console_run_line_check.py \
-    tests/test_verify_engine_past_implement.py \
-    tests/test_console_look_check.py \
-    tests/test_console_look_kept_check.py \
-    tests/test_console_live_fault_check.py \
-    tests/test_pr_green.py \
-    tests/test_console_page.py \
-    tests/test_console_page_action.py \
-    tests/test_console_page_move.py \
-    tests/test_console_page_work.py \
-    tests/test_console_page_done_for_now.py \
-    tests/test_console_page_held_sprint.py \
-    tests/test_console_long_permission_card.py \
-    tests/test_console_controls.py \
-    tests/test_console_goal_box.py \
-    tests/test_console_service.py \
-    tests/test_console_publish_hold.py \
-    tests/test_console_close.py \
-    tests/test_console_stream.py \
-    tests/test_console_sessions.py \
-    tests/test_console_session_start.py \
-    tests/test_console_hook_cost.py \
-    tests/test_console_inbox.py \
-    tests/test_console_tracker.py \
-    tests/test_console_digest.py \
-    tests/test_console_delivery_ended.py \
-    tests/test_console_writes.py \
-    tests/test_console_answer.py \
-    tests/test_console_sprints.py \
-    tests/test_console_manager_identity.py \
-    tests/test_console_contract_plain_words.py \
-    tests/test_console_owner_words.py \
-    tests/test_console_action_card.py \
-    tests/test_console_revive.py \
-    tests/test_console_idle.py \
-    tests/test_console_briefs.py \
-    tests/test_console_messages.py \
-    tests/test_console_questions.py \
-    tests/test_console_look_answer.py \
-    tests/test_console_notices.py \
-    tests/test_console_reports.py \
-    tests/test_console_screenshots.py \
-    tests/test_console_screenshot_widths.py \
-    tests/test_console_permission_shots.py \
-    tests/test_console_control_shots.py \
-    tests/test_console_sprint_end_fold.py \
-    tests/test_console_screenshot_clock.py \
-    tests/test_console_sprint_command.py \
-    tests/test_console_manager_contract_held.py \
-    tests/test_console_sprint_action.py \
-    tests/test_console_sprint_warnings.py \
-    tests/test_console_pictures.py \
-    tests/test_console_manager.py \
-    tests/test_console_launch_short_id.py \
-    tests/test_console_permission.py \
-    tests/test_console_manager_service.py \
-    tests/test_console_permit.py \
-    tests/test_console_own_reads.py \
-    tests/test_console_own_reads_wiring.py \
-    tests/test_console_permit_wire.py \
-    tests/test_console_permit_rerun_service.py \
-    tests/test_console_approved_action.py \
-    tests/test_console_stops.py \
-    tests/test_console_revive_service.py \
-    tests/test_console_idle_service.py \
-    tests/test_console_quota_move.py \
-    tests/test_console_nudge.py \
-    tests/test_console_deliveries.py \
-    tests/test_console_engine_runs.py \
-    tests/test_console_sprint_engine.py \
-    tests/test_console_movement.py \
-    tests/test_console_movement_check.py \
-    tests/test_console_issue_titles.py \
-    tests/test_console_spend.py \
-    tests/test_console_engine_spend.py \
-    tests/test_console_transcript_digest.py \
-    tests/test_console_spend_page.py \
-    tests/test_console_guest.py \
-    tests/test_console_peer.py \
-    tests/test_console_peer_service.py \
-    tests/test_console_owner_port_check.py \
-    tests/test_console_guest_socket_check.py \
-    tests/test_console_guest_service.py \
-    tests/test_console_guest_page.py \
-    tests/test_console_guest_actions.py \
-    tests/test_console_guest_account.py \
-    tests/test_console_units.py \
-    tests/test_owner_services_units.py \
-    tests/test_proof_run_units.py \
-    tests/test_system_packages.py \
-    home/common/agent-skills/tests/test_program_harness.py \
-    home/common/agent-skills/tests/test_deliver_standard_program.py \
-    home/common/agent-skills/tests/test_deliver_standard_landing.py \
-    home/common/agent-skills/tests/test_deliver_standard_resume_ahead.py \
-    home/common/agent-skills/tests/test_deliver_standard_before_pull_request.py \
-    home/common/agent-skills/tests/test_deliver_standard_lane_rule.py \
-    home/common/agent-skills/tests/test_deliver_standard_work_rules.py \
-    home/common/agent-skills/tests/test_deliver_batch_program.py \
-    home/common/agent-skills/tests/test_deliver_batch_landing.py \
-    home/common/agent-skills/tests/test_deliver_batch_before_pull_request.py \
-    home/common/agent-skills/tests/test_deliver_batch_lane_rule.py \
-    home/common/agent-skills/tests/test_deliver_batch_work_rules.py \
-    home/common/agent-skills/evals/tests/test-run-eval-tree.sh
+  {{dotnet_env}}; tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \
+    'tests/test_*.py' \
+    'home/common/agent-skills/tests/test_*.py' \
+    home/common/agent-skills/evals/tests/test-run-eval-tree.sh \
+    '!tests/test_agent_tools_launchers.py' \
+    '!tests/test_claude_code_installed.py' \
+    '!tests/test_claude_permission_guard.py' \
+    '!tests/test_claude_permission_guard_own_files.py' \
+    '!tests/test_impeccable_installed.py' \
+    '!tests/test_promotion_installed.py' \
+    '!tests/test_omlx_configure.py' \
+    '!tests/test_engine_cut_sweep_daily.py'
+
+# The suite's .NET-driven members, `tests/test_*_on_dotnet.py`: they are members of `agent-workflow-tests` by name, and CI's .NET check runs them here with the built executable in AGENT_TOOLS_DOTNET (a value already set is kept, else the saved build's). With no such file it prints one line and exits 0.
+agent-workflow-tests-on-dotnet *args:
+  set -- tests/test_*_on_dotnet.py; \
+    if [ ! -e "$1" ]; then echo "no tests/test_*_on_dotnet.py member yet; nothing to run"; exit 0; fi; \
+    {{dotnet_env}}; \
+    if [ -z "${AGENT_TOOLS_DOTNET:-}" ]; then echo "AGENT_TOOLS_DOTNET is not set and there is no saved ./result build to take it from (run just build)" >&2; exit 1; fi; \
+    tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} 'tests/test_*_on_dotnet.py'
+
+# Print the `agent-tools` executable of the agent-tools-dotnet package in the saved ./result build (`just build` saves it; each build replaces it); nothing when there is no ./result. A failed query stops it.
+agent-tools-dotnet-path:
+  @if [ -e ./result ]; then \
+    requisites="$(nix-store --query --requisites ./result)" || exit 1; \
+    set -- $(printf '%s\n' "$requisites" | grep -E -- '-agent-tools-dotnet(-[0-9][^/]*)?$' || true); \
+    if [ "$#" -ne 1 ]; then \
+      echo "expected exactly one agent-tools-dotnet path in ./result; found $#" >&2; \
+      exit 1; \
+    fi; \
+    printf '%s/bin/agent-tools\n' "$1"; \
+  fi
+
+# Build this tree's agent-tools-dotnet package and print its `agent-tools` executable. A failed build shows nix's error and exits non-zero.
+agent-tools-dotnet-build:
+  @out="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-tools-dotnet')" && test -n "$out" && printf '%s/bin/agent-tools\n' "$out"
 
 # Validate every explicit pipeline dispatch and print the representative trace.
 agent-model-matrix:
@@ -550,7 +210,7 @@ agent-instruction-load *args:
 verify host *args:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.verification.verify_pending run --host {{host}} {{args}}
 
-# Shoot the console's sprint states against a fixture console, 120 PNGs into out (default ~/tmp/clarity-screenshots) (#1086).
+# Shoot the console's sprint states against a fixture console, 144 PNGs into out (default ~/tmp/clarity-screenshots), then the four desk moments at 1440 and 390 px (#1086, #2303), then the desk rows, the opened row and the stopped runs at 390 px (#2270, #2357), then the desk lanes at 1440 and 390 px (#2310), then the desk rows' fit and the desk lanes' colours with a Chromium required.
 console-screenshots out="":
   #!/usr/bin/env bash
   set -euo pipefail
@@ -558,7 +218,22 @@ console-screenshots out="":
   py=$(nix build --no-link --print-out-paths --impure --expr "($pkgs).python3.withPackages (ps: [ ps.playwright ])")
   browsers=$(nix build --no-link --print-out-paths --impure --expr "($pkgs).playwright-driver.browsers")
   dir="{{out}}"
-  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "${dir:-$HOME/tmp/clarity-screenshots}"
+  dir="${dir:-$HOME/tmp/clarity-screenshots}"
+  code=0
+  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" || code=$?
+  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshot_desk_moments --out "$dir" || code=$?
+  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" --states desk-rows,desk-row-open,stopped-runs --widths 390 || code=$?
+  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" --states desk-lanes --widths 1440,390 || code=$?
+  CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes || code=$?
+  exit "$code"
+
+# Cut the stubbed delivery after each event and result file of its ledger and continue it (nightly, daily in CI).
+engine-cut-sweep:
+  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m unittest -v tests/test_engine_cut_sweep_daily.py
+
+# Rewrite the committed records of the uninterrupted stubbed deliveries (the direct one and the outline one) that the cut sweeps compare against.
+engine-cut-reference:
+  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" ENGINE_CUT_RECORD=write PYTHONPATH="{{agent_tools_path}}" python3 -m unittest -v tests/test_engine_cut_sweep_daily.py -k test_the_uninterrupted_run_matches_the_committed_record
 
 # Check the skill contracts, agent-tool launchers, generated Claude settings and Claude launchers against what the Nix build installs.
 agent-installed-skill-tests: build

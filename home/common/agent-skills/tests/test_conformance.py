@@ -1,9 +1,14 @@
 """Contract tests for the conformance report schema, the resolver ladder,
 the host domain and the engine's boundary.
 
-Runs the engine as a subprocess against temporary repository roots and parses
-its stdout, the seam test_resolve_project.py established (D16). The modules are
-imported only for the seams no subprocess run can reach.
+Two seams run the engine against temporary repository roots and parse its
+stdout. `run` starts the engine as a subprocess, the seam test_resolve_project.py
+established (D16): the cases about the process use it (the CI exit code, usage
+errors, stdout-only output and the read-only checks). `run_in_process` calls
+`conformance.main` in this process under the same hermetic environment and the
+requested working directory: the cases whose subject is the report use it,
+through `doctor`. The modules are imported otherwise only for the seams no run
+can reach.
 
 This suite covers what `workflow_entry` and `local` judge — the ladder and the
 host domain — plus the schema every consumer validates a report against and
@@ -16,15 +21,16 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
 from .conformance_test_support import (
-    REPO_ROOT, HERMETIC_ENV, PlatformHome, ReportAssertions,
-    Rebinding, doctor, fixture, load_module, make_root, make_stub_bin,
-    mutated_manifest, platform_env, run,
+    INTEGRATION_REF, REPO_ROOT, HERMETIC_ENV, PlatformHome, ReportAssertions,
+    Rebinding, commit_all, doctor, fixture, git, load_module, make_root,
+    make_stub_bin, mutated_manifest, platform_env, run, run_in_process,
 )
 from .test_resolve_project import make_project_root, source_contract
 from .test_resolve_schema_three import (
@@ -111,7 +117,7 @@ def _unreferenced_repair(report: dict) -> None:
 
 
 def _oversized_facts(report: dict) -> None:
-    report["checks"][0]["facts"] = {f"k{index}": index for index in range(9)}
+    report["checks"][0]["facts"] = {f"k{index}": index for index in range(13)}
 
 
 def _overlong_fact_string(report: dict) -> None:
@@ -286,6 +292,40 @@ class ValidateReportTest(unittest.TestCase):
         self.assertIn("usage:", err)
 
 
+class InProcessRunTest(unittest.TestCase):
+    """The in-process runner answers what the engine process answers and leaves this process as it found it."""
+
+    def test_an_in_process_doctor_run_reports_what_the_engine_process_reports(self):
+        def drifted(root: Path) -> None:
+            (root / "AGENTS.md").write_text("drifted\n", encoding="utf-8")
+
+        for name, mutate, purpose in (("clean", None, "doctor"), ("refused", drifted, "doctor"),
+                                      ("refused entry", drifted, "workflow_entry")):
+            with self.subTest(name, purpose=purpose), fixture() as tmp:
+                root = make_root(tmp)
+                if mutate is not None:
+                    mutate(root)
+                args = ("run", "--purpose", purpose, "--repo-root", str(root))
+                environ, cwd = dict(os.environ), os.getcwd()
+                inside = run_in_process(*args, cwd=tmp)
+                self.assertEqual((dict(os.environ), os.getcwd()), (environ, cwd))
+                child = run(*args, cwd=tmp)
+                self.assertEqual(inside[0], child[0])
+                self.assertEqual(json.loads(inside[1]), json.loads(child[1]))
+                self.assertEqual(inside[2], child[2])
+                if name == "refused":
+                    self.assertEqual(json.loads(inside[1])["outcome"]["status"], "failed")
+                if purpose == "workflow_entry":
+                    self.assertEqual(inside[0], 2)
+
+    def test_a_usage_error_maps_to_its_exit_code_and_the_environment_is_restored(self):
+        environ = dict(os.environ)
+        code, out, err = run_in_process("frobnicate")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("usage:", err)
+        self.assertEqual(dict(os.environ), environ)
+
+
 class CiExitTest(ReportAssertions, unittest.TestCase):
     """A red `ci` run exits 1 after printing its report; no other purpose
     turns a failed outcome into a non-zero exit."""
@@ -325,8 +365,8 @@ class RunReportShapeTest(ReportAssertions, unittest.TestCase):
         with fixture() as tmp:
             root = make_root(tmp)
             (root / "AGENTS.md").write_text("drifted\n", encoding="utf-8")
-            code, out, err = run("run", "--purpose", "workflow_entry",
-                                 "--repo-root", str(root))
+            code, out, err = run_in_process("run", "--purpose", "workflow_entry",
+                                            "--repo-root", str(root))
             self.assertEqual(code, 2, err)
             report = json.loads(out)
             self.assertEqual([len(report["checks"]), len(report["repairs"])], [1, 1])
@@ -368,8 +408,8 @@ class ContractParseFailureTest(ReportAssertions, unittest.TestCase):
 
     def test_workflow_entry_walks_past_the_suppressed_stage_to_the_root_cause(self):
         with fixture() as tmp:
-            code, out, err = run("run", "--purpose", "workflow_entry",
-                                 "--repo-root", str(self.broken(tmp)))
+            code, out, err = run_in_process("run", "--purpose", "workflow_entry",
+                                            "--repo-root", str(self.broken(tmp)))
             self.assertEqual(code, 2, err)
             report = json.loads(out)
             self.assertEqual(len(report["checks"]), 1)
@@ -401,8 +441,8 @@ class PlatformLadderTest(ReportAssertions, unittest.TestCase):
 
     def entry_ids(self, root: Path, env: dict) -> list[str]:
         """The one root cause `workflow_entry` stops at, as check ids."""
-        code, out, err = run("run", "--purpose", "workflow_entry",
-                             "--repo-root", str(root), env=env)
+        code, out, err = run_in_process("run", "--purpose", "workflow_entry",
+                                        "--repo-root", str(root), env=env)
         self.assertEqual(code, 2, err)
         report = json.loads(out)
         self.assert_validates(report)
@@ -549,8 +589,8 @@ class NotOnboardedTest(unittest.TestCase):
 
     def test_missing_contract_reports_not_onboarded_with_null_identity(self):
         with fixture() as tmp:
-            code, out, _ = run("run", "--purpose", "workflow_entry",
-                               "--repo-root", str(tmp))
+            code, out, _ = run_in_process("run", "--purpose", "workflow_entry",
+                                          "--repo-root", str(tmp))
             self.assertEqual(code, 2)
             report = json.loads(out)
             self.assertEqual(report["checks"][0]["reason_code"], "not_onboarded")
@@ -573,8 +613,8 @@ class NotOnboardedTest(unittest.TestCase):
         """D28: no --repo-root means the resolver's ancestor walk, not the cwd."""
         with fixture() as tmp:
             root = make_root(tmp)
-            code, out, err = run("run", "--purpose", "doctor",
-                                 cwd=root / ".agents/instructions")
+            code, out, err = run_in_process("run", "--purpose", "doctor",
+                                            cwd=root / ".agents/instructions")
             self.assertEqual(code, 0, err)
             report = json.loads(out)
             self.assertEqual(
@@ -642,9 +682,9 @@ class RequiredCapabilityTest(ReportAssertions, unittest.TestCase):
 
     def test_an_unavailable_capability_blocks_workflow_entry(self):
         with fixture() as tmp:
-            code, out, err = run("run", "--purpose", "workflow_entry",
-                                 "--repo-root", str(make_root(tmp)),
-                                 "--require", "knowledge.hints")
+            code, out, err = run_in_process("run", "--purpose", "workflow_entry",
+                                            "--repo-root", str(make_root(tmp)),
+                                            "--require", "knowledge.hints")
             self.assertEqual(code, 2, err)
             report = json.loads(out)
             self.assertEqual(len(report["checks"]), 1)
@@ -1032,10 +1072,10 @@ class OfflineRuleTest(ReportAssertions, unittest.TestCase):
         """Asserted, not assumed: --offline cannot change the entry outcome."""
         with fixture() as tmp:
             root, env = make_root(tmp), gh_env(tmp, 1)
-            plain = run("run", "--purpose", "workflow_entry", "--repo-root",
-                        str(root), env=env)
-            offline = run("run", "--purpose", "workflow_entry", "--repo-root",
-                          str(root), "--offline", env=env)
+            plain = run_in_process("run", "--purpose", "workflow_entry", "--repo-root",
+                                   str(root), env=env)
+            offline = run_in_process("run", "--purpose", "workflow_entry", "--repo-root",
+                                     str(root), "--offline", env=env)
             self.assertEqual(plain[0], 0, plain[2])
             self.assertEqual(offline[0], 0, offline[2])
             self.assertEqual(json.loads(plain[1])["outcome"],
@@ -1128,8 +1168,8 @@ class TrackerCredentialTest(ReportAssertions, unittest.TestCase):
         """The spec's "CI owns its own auth": `ci` selects repository,
         compatibility and verification, never host."""
         with fixture() as tmp:
-            code, out, err = run("run", "--purpose", "ci", "--repo-root",
-                                 str(make_root(tmp)), env=gh_env(tmp, 1))
+            code, out, err = run_in_process("run", "--purpose", "ci", "--repo-root",
+                                            str(make_root(tmp)), env=gh_env(tmp, 1))
             self.assertEqual(code, 0, err)
             self.assertNotIn(self.CHECK_ID,
                              [c["id"] for c in json.loads(out)["checks"]])
@@ -1175,3 +1215,79 @@ class AdmissionDeclarationCheckTest(ReportAssertions, unittest.TestCase):
         module = load_module()
         self.assertIn(self.CHECK_ID, [c.id for c in module.select("local")])
         self.assertNotIn(self.CHECK_ID, [c.id for c in module.select("workflow_entry")])
+
+
+class SizeFindingAnnotationTest(PlatformHome, Rebinding, ReportAssertions, unittest.TestCase):
+    """A `ci` run annotates every size finding on stderr, beyond the bounded facts."""
+
+    SOURCE = REPO_ROOT / "python/agent_tools/delivery/procedures"
+
+    def test_a_ci_run_annotates_every_size_finding(self):
+        names = [f"src/big{n}.py" for n in range(9)] + ["src/we,ird:name.py"]
+        with fixture() as tmp:
+            root = make_root(tmp)
+            git(root, "update-ref", INTEGRATION_REF, "HEAD")
+            for name in names:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x = 1\n" * 1600, encoding="utf-8")
+            commit_all(root, "ten files over the line")
+            procedures = shutil.copytree(self.SOURCE, tmp / "procedures")
+            (procedures / "oversize.md").write_bytes(b"x" * 8193)
+            module = load_module()
+            self.rebind(module.CHECKS_MODULE, "SHIPPED_PROCEDURES", procedures)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = module.main(["run", "--purpose", "ci", "--offline", "--repo-root", str(root)])
+        self.assertEqual(code, 0, err.getvalue())
+        checks = {c["id"]: c for c in json.loads(out.getvalue())["checks"]}
+        self.assertEqual(checks["verification.violations.never_rise"]["facts"]["finding_count"], 10)
+        self.assertGreater(10, module.MAX_FACT_LIST)
+        warnings = [line for line in err.getvalue().splitlines() if line.startswith("::warning")]
+        expected = [
+            f"::warning file={name.replace(',', '%2C').replace(':', '%3A')},line=1600,"
+            f"title=B17 size finding::B17 {name}:1600 0->1600" for name in sorted(names)]
+        expected.append("::warning title=engine size finding::prompt oversize.md 8193 of 8192 bytes")
+        self.assertEqual(sorted(warnings), sorted(expected))
+        self.assertEqual(len(warnings), 11)
+
+    def engine_tree(self, root: Path) -> Path:
+        """Copy the engine package into `root` and return its procedures directory."""
+        package = shutil.copytree(REPO_ROOT / "python/agent_tools", root / "python/agent_tools",
+                                  ignore=shutil.ignore_patterns("__pycache__"))
+        return package / "delivery/procedures"
+
+    def test_a_breach_the_merge_base_carries_is_kept_in_the_check_but_no_finding_of_the_change(self):
+        with fixture() as tmp:
+            root = make_root(tmp)
+            procedures = self.engine_tree(root)
+            (procedures / "inherited.md").write_bytes(b"x" * 9000)
+            (procedures / "grown.md").write_bytes(b"x" * 9000)
+            commit_all(root, "main already holds a prompt over its cap")
+            git(root, "update-ref", INTEGRATION_REF, "HEAD")
+            (procedures / "grown.md").write_bytes(b"x" * 9100)
+            (procedures / "fresh.md").write_bytes(b"x" * 8193)
+            commit_all(root, "the change grows one and adds one")
+            module = load_module()
+            self.rebind(module.CHECKS_MODULE, "SHIPPED_PROCEDURES", procedures)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = module.main(["run", "--purpose", "ci", "--offline", "--repo-root", str(root)])
+        self.assertEqual(code, 0, err.getvalue())
+        checks = {c["id"]: c for c in json.loads(out.getvalue())["checks"]}
+        self.assertEqual(checks["verification.procedures.engine_check"]["facts"]["finding_count"], 3)
+        warnings = sorted(line for line in err.getvalue().splitlines() if line.startswith("::warning"))
+        self.assertEqual(warnings, [
+            "::warning title=engine size finding::prompt fresh.md 8193 of 8192 bytes",
+            "::warning title=engine size finding::prompt grown.md 9100 of 8192 bytes"])
+
+    def test_the_trees_own_engine_check_measures_the_tree_and_not_the_running_installation(self):
+        sizes = load_module().size_findings
+        with fixture() as tmp:
+            root = make_root(tmp)
+            self.assertIsNone(sizes.tree_breaches(root, (), 120))
+            procedures = self.engine_tree(root)
+            self.assertNotIn("prompt oversize.md", [b.thing for b in sizes.tree_breaches(root, (), 120)])
+            (procedures / "oversize.md").write_bytes(b"x" * 8193)
+            self.assertIn(("prompt oversize.md", 8193, 8192, "bytes"),
+                          [(b.thing, b.size, b.cap, b.unit) for b in sizes.tree_breaches(root, (), 120)])

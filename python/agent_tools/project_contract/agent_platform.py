@@ -813,7 +813,10 @@ def read_registry() -> list[dict]:
         raise unreadable from None
     try:
         source = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
+        # ValueError is a malformed document, bytes that do not decode and an
+        # integer past the interpreter's digit limit; RecursionError is nesting
+        # past its recursion limit. Each is a registry that does not parse.
         raise _refuse([_registry_violation(
             "", "the fleet registry is not valid JSON", "parse")]) from None
     violations = validate_registry(source)

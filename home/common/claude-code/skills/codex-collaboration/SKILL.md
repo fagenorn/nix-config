@@ -14,8 +14,7 @@ Run `resolve-project resolve --repo-root <checkout>`. Resolve once at phase entr
 the returned `ResolvedProject` in memory, and treat every resolver error as fatal
 before mutation or external effects. On refusal, preserve and report the
 resolver's `error.code`, `repair_id`, and ordered `violations` exactly; never
-translate it into a partial snapshot or fallback. The operation documents never read raw policy, infer Git policy or resolve again.
-
+translate it into a partial snapshot or fallback.
 `plan-review` selects `bindings.workflow.review.plan` and `capabilities.review.plan`; `diff-review` selects `bindings.workflow.review.code` and `capabilities.review.code`. Route the capability before dereferencing any command: `blocked` stops with its reason and repair ID; `unsupported` makes no Codex call and returns to the caller with no result; only `available` keeps the selected `review_id` and dereferences `bindings.commands[review_id]`. No default, plugin bridge or second resolver. `bindings.paths.hints` is the only project-hint input, passed by path when available.
 
 ## Read-only packet rules
@@ -43,8 +42,12 @@ bindings.commands[review_id].argv \
 
 **Validation.** Require exit 0 and stdout that parses as exactly one JSON object with `status` `0`, empty `touchedFiles`, `runtime.model` `gpt-6.2-astra`, `runtime.reasoningEffort` `high` and a non-empty `rawOutput` string; then validate the operation's headings. Only that success establishes reviewer identity `Codex`.
 
-On the `available` route a daemon, slot or capacity rejection, a failed run, a malformed or mismatched payload, or an operation-schema failure gets one fresh retry of the same packet, never another reviewer. A second failure returns `available: false` with the failure class and verbatim message (a failed run's payload `error`, else stderr), naming a usage or quota limit with its reset time. A Codex call under `unsupported` is a routing error.
+On the `available` route a daemon, slot or capacity rejection, a failed run, a malformed or mismatched payload, or an operation-schema failure gets one fresh retry of the same packet. A second failure returns `available: false` with the failure class and verbatim message (a failed run's payload `error`, else stderr), unless `## Fallback reviewer` applies. A Codex call under `unsupported` is a routing error.
+
+## Fallback reviewer
+
+After a second failure naming a usage or quota limit, a missing sign-in or a missing install, a fresh Claude reviewer that built and reviewed nothing in the change (a subagent, else yourself if you qualify, else `available: false`) reviews the same packet, unsliced, returning its mapped result with `available: true` and a `raw_summary` opening `fallback: Claude reviewer; Codex unavailable: <class>: <message>`.
 
 ## Disposition
 
-Both operations return the validated result to the calling controller as one object with the keys `available`, `verdict`, `findings` and `raw_summary`; a sliced `diff-review` is folded into it by DIFF-REVIEW.md `## Disposition`. The controller verifies, dispositions and revises; this skill edits nothing.
+Both operations return the validated result to the calling controller as one object with the keys `available`, `verdict`, `findings` and `raw_summary`; a sliced `diff-review` is folded into it by DIFF-REVIEW.md `## Disposition`. The controller verifies, dispositions and revises; this skill edits nothing. The raw transcript stays out of the repository, plan, issue, PR and commits.

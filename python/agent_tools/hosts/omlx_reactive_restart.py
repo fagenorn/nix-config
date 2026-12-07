@@ -24,6 +24,15 @@ line. The outcome, the episode and its record and alert are saved in one
 replace (the outbox); the record goes to `DIR/omlx-restarts.jsonl` (one line per attempt, skipped when
 the file already ends with it), then the alert is delivered and the entry dropped. An alert that is not sent
 stays in the outbox and is retried on the next sample.
+
+The state also records when deferring began (`deferring_since_at`, the first deferred outcome of a run of
+deferrals) and the deferral reasons with their counts. A restarted or interrupted outcome, or an episode
+that ends (the figure back at or under the trigger), clears them, `card_raised` and any `card` entry still
+in the outbox (a card the forge has not taken is not raised once its episode is over). A deferred outcome
+that finds the clock `CARD_AFTER` (24 hours) or more old while `card_raised` is false queues one `card`
+outbox entry naming the span, the reasons with their counts and the last figures, and sets `card_raised`.
+`step`'s `raise_card(text)` sends it, returning whether the card was raised; an entry not raised stays in
+the outbox and is retried on the next sample. Without a `raise_card` the entry is dropped with one stderr line.
 """
 
 import fcntl
@@ -46,6 +55,9 @@ LOCK_NAME = "omlx-restart.lock"
 GATE_TIMEOUT_SECONDS = 120
 REAP_SECONDS = 5
 STALE_AFTER = timedelta(minutes=15)
+CARD_AFTER = timedelta(hours=24)
+CARD_KIND = "card"
+MAX_REASONS = 20
 DEFERRED_PREFIX = "oMLX: restart deferred ("
 ALERT_KIND = "omlx_restarted"
 SEE = "See hosts/darwin/eleven-m5/README.md, Reactive restart."
@@ -96,7 +108,7 @@ def run_gate(argv: list[str], timeout: float) -> Gate:
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):  # gone, or only zombies left (macOS)
             pass
         try:
             proc.communicate(timeout=REAP_SECONDS)
@@ -127,6 +139,7 @@ def _defaults(now: datetime) -> dict:
     return {
         "since_at": now.isoformat(), "hold_since_at": now.isoformat(), "limits": None, "streak": 0, "streak_at": None, "episode_done": False,
         "last_restart_at": None, "attempt": None, "outbox": [],
+        "deferring_since_at": None, "card_raised": False, "deferral_reasons": {},
     }
 
 
@@ -141,6 +154,7 @@ def _load(path: Path, now: datetime) -> dict:
     document = {**_defaults(now), **found}
     if not (isinstance(document["streak"], int) and isinstance(document["episode_done"], bool)
             and isinstance(document["outbox"], list) and isinstance(document["since_at"], str)
+            and isinstance(document["card_raised"], bool) and isinstance(document["deferral_reasons"], dict)
             and (document["attempt"] is None or isinstance(document["attempt"], dict))):
         raise ValueError("the restart state has a wrong field")
     if document["last_restart_at"] is not None:
@@ -148,8 +162,15 @@ def _load(path: Path, now: datetime) -> dict:
     if document["streak_at"] is not None:
         datetime.fromisoformat(document["streak_at"])
     datetime.fromisoformat(document["hold_since_at"])
+    if document["deferring_since_at"] is not None:
+        datetime.fromisoformat(document["deferring_since_at"])
     for entry in document["outbox"]:
-        entry["record"]["id"], entry["alert"], entry["recorded"], entry["logged"]
+        if not isinstance(entry, dict):
+            raise ValueError("the restart state has an outbox entry that is not an object")
+        if entry.get("kind") == CARD_KIND:
+            entry["text"]
+        else:
+            entry["record"]["id"], entry["alert"], entry["recorded"], entry["logged"]
     if document["attempt"] is not None:
         document["attempt"]["id"], document["attempt"]["at"], document["attempt"]["started_at"]
     return document
@@ -187,10 +208,50 @@ def _queue(document: dict, facts: dict, outcome: str, reason: str, host: str, li
         {"record": record, "alert": _alert(host, outcome, facts, limits), "recorded": False, "logged": False})
 
 
+def _clear_deferring(document: dict) -> None:
+    """End the deferral run: its clock, reasons and any card the forge has not taken, which no longer applies."""
+    document["outbox"] = [entry for entry in document["outbox"] if entry.get("kind") != CARD_KIND]
+    document["deferring_since_at"] = None
+    document["card_raised"] = False
+    document["deferral_reasons"] = {}
+
+
+def _span_text(span: timedelta) -> str:
+    return f"{span.total_seconds() / 3600:.1f} hours"
+
+
+def _card_text(document: dict, facts: dict, host: str, limits: Limits, span: timedelta) -> str:
+    reasons = ", ".join(f"{reason} x{count}" for reason, count in document["deferral_reasons"].items())
+    return (
+        f"{host}: the reactive oMLX restart has been deferred since {document['deferring_since_at']} "
+        f"({_span_text(span)}). Reasons: {reasons}. Last figures: {_figures_text(facts, limits)}")
+
+
+def _track_deferral(document: dict, facts: dict, reason: str, host: str, limits: Limits, now: datetime) -> None:
+    """Count one deferred outcome; queue the one card once the deferrals reach `CARD_AFTER`."""
+    since = document["deferring_since_at"]
+    try:
+        span = now - datetime.fromisoformat(since) if since is not None else None
+    except TypeError:
+        span = None
+    if span is None:
+        # The first deferral of a run, or a clock whose time cannot be compared with this sample's.
+        document["deferring_since_at"] = now.isoformat()
+        document["deferral_reasons"] = {}
+        span = timedelta(0)
+    reasons = document["deferral_reasons"]
+    key = reason if reason in reasons or len(reasons) < MAX_REASONS else "other reasons"
+    reasons[key] = reasons.get(key, 0) + 1
+    if span >= CARD_AFTER and not document["card_raised"]:
+        document["card_raised"] = True
+        document["outbox"].append({"kind": CARD_KIND, "text": _card_text(document, facts, host, limits, span)})
+
+
 def _interrupt(document: dict, host: str, limits: Limits, now: datetime) -> None:
     attempt = document["attempt"]
     facts = {key: attempt[key] for key in _FACT_KEYS}
     _queue(document, facts, "interrupted", "the watcher stopped during the restart attempt", host, limits)
+    _clear_deferring(document)
     document["episode_done"] = True
     # The signal came after the gate began and, from a gate that stopped with the watcher, before its own
     # timeout; this sample began after the stop. The later of the two bounds the signal from above.
@@ -231,10 +292,22 @@ def _log_line(record: dict) -> str:
         f"reason={json.dumps(record['reason'])}")
 
 
-def _flush(directory: Path, document: dict, deliver: Callable[[str, str, bool], str]) -> bool:
+def _flush(
+    directory: Path, document: dict, deliver: Callable[[str, str, bool], str],
+    raise_card: Callable[[str], bool] | None = None,
+) -> bool:
     path = directory / RESTART_STATE_NAME
     failed = False
     for entry in list(document["outbox"]):
+        if entry.get("kind") == CARD_KIND:
+            if raise_card is None:
+                print(f"{PROG}: no card is raised for a day of deferred restarts (no card repository)", file=sys.stderr)
+            elif not raise_card(entry["text"]):
+                failed = True  # the card stays queued and is tried again, but this sample did not deliver it
+                continue
+            document["outbox"].remove(entry)
+            _save(path, document)
+            continue
         if not entry["recorded"]:
             if _append_record(directory / RESTARTS_NAME, entry["record"]):
                 print(_log_line(entry["record"]), flush=True)
@@ -268,6 +341,7 @@ def _fold(document: dict, value: int | None, now: datetime, limits: Limits) -> N
     if value <= limits.trigger_bytes:
         document["streak"] = 0
         document["episode_done"] = False
+        _clear_deferring(document)
     else:
         document["streak"] += 1
         document["streak_at"] = now.isoformat()
@@ -298,6 +372,7 @@ def _attempt(directory, document, facts, reading, now, limits, elapsed, gate, pe
     reason = _deferral_reason(document, reading, now, limits, elapsed)
     if reason is not None:
         _queue(document, facts, "deferred", reason, host, limits)
+        _track_deferral(document, facts, reason, host, limits, now)
         return
     document["attempt"] = {**facts, "started_at": (now + elapsed()).isoformat()}
     _save(path, document)
@@ -307,7 +382,10 @@ def _attempt(directory, document, facts, reading, now, limits, elapsed, gate, pe
     if found.outcome == "restarted":
         document["episode_done"] = True
         document["last_restart_at"] = (now + elapsed()).isoformat()
+        _clear_deferring(document)
     _queue(document, facts, found.outcome, found.reason, host, limits)
+    if found.outcome == "deferred":
+        _track_deferral(document, facts, found.reason, host, limits, now)
 
 
 def step(
@@ -321,6 +399,7 @@ def step(
     gate: Callable[[list[str]], Gate],
     deliver: Callable[[str, str, bool], str],
     persist: Callable[[], None],
+    raise_card: Callable[[str], bool] | None = None,
 ) -> bool:
     """Fold one sample into the restart state, attempt a due restart and send its alert; True when one was not sent.
 
@@ -331,12 +410,12 @@ def step(
     descriptor = os.open(directory / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        return _step(directory, census, reading, now, limits, elapsed, gate, deliver, persist)
+        return _step(directory, census, reading, now, limits, elapsed, gate, deliver, persist, raise_card)
     finally:
         os.close(descriptor)
 
 
-def _step(directory, census, reading, now, limits, elapsed, gate, deliver, persist) -> bool:
+def _step(directory, census, reading, now, limits, elapsed, gate, deliver, persist, raise_card=None) -> bool:
     path = directory / RESTART_STATE_NAME
     try:
         document = _load(path, now)
@@ -366,4 +445,4 @@ def _step(directory, census, reading, now, limits, elapsed, gate, deliver, persi
         _attempt(directory, document, facts, reading, now, limits, elapsed, gate, persist_once)
     _save(path, document)
     persist_once()
-    return _flush(directory, document, deliver)
+    return _flush(directory, document, deliver, raise_card)

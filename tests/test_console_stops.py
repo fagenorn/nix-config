@@ -21,7 +21,7 @@ from agent_tools.console.event_log import EventLog
 from . import console_test_support as support
 from .test_console_answer import view_of
 from .test_console_briefs import GOAL_TEXT, JSON, PARTS
-from .test_console_manager_service import ManagerServiceTest
+from . import test_console_manager_service as manager_service
 from .test_console_reports import REPORT
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -772,7 +772,7 @@ class ColleagueAccountMoveTest(StopServiceTest):
                 account_add.added("colleague-1", self.COLLEAGUE, identity=identity),
                 signin.entry("colleague-1", signin.Status("signed_in", None, "c1@corp-zq.invalid")),
                 (capacity.READING, None, {"profile": "colleague-1",
-                                          **ManagerServiceTest.weekly(0.1)}),
+                                          **manager_service.ManagerServiceCase.weekly(0.1)}),
                 *(signin.entry(name, signin.Status("signed_out", None))
                   for name in ("work", "zeta"))])
         finally:
@@ -796,8 +796,8 @@ class ColleagueAccountMoveTest(StopServiceTest):
             svc._apply(svc.log.append([
                 signin.entry("work", signin.Status("signed_in", None, "w@corp-zq.invalid")),
                 signin.entry("zeta", signin.Status("signed_in", None, "z@corp-zq.invalid")),
-                (capacity.READING, None, {"profile": "work", **ManagerServiceTest.weekly(0.5)}),
-                (capacity.READING, None, {"profile": "zeta", **ManagerServiceTest.weekly(0.3)})]))
+                (capacity.READING, None, {"profile": "work", **manager_service.ManagerServiceCase.weekly(0.5)}),
+                (capacity.READING, None, {"profile": "zeta", **manager_service.ManagerServiceCase.weekly(0.3)})]))
         return svc
 
     def launched(self):

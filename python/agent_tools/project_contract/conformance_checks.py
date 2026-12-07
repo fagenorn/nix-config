@@ -26,7 +26,7 @@ from agent_tools.delivery import (
     host_admission, instruction_surface_lint, never_rise, node_lint, procedure_check,
     record_lint, ruff_lint, size_lint, skipped_test_lint, standards_lint,
 )
-from agent_tools.project_contract import agent_platform
+from agent_tools.project_contract import agent_platform, size_findings
 from agent_tools.release import release_adapter, release_profile
 from agent_tools.project_contract.conformance_registry import (
     CHILD_TIMEOUT_SECONDS, CODE_STAGES, Context, LIVE_OWNER, MAX_FACT_LIST,
@@ -629,6 +629,37 @@ def check_commands_no_shell_indirection(context: "Context") -> "Outcome":
                    {"commands": bound_facts(offending), "count": len(offending)})
 
 
+def check_screenshot_output_untracked(context: "Context") -> "Outcome":
+    """Contract: passed with `{"declared": False}` when no `workflow.screenshot`
+    is declared; failed with `screenshot_output_tracked` when `git ls-files`
+    lists a file under its `output` at the project root; failed with
+    `screenshot_output_unreadable` when git cannot list the index (a timeout, a
+    launch failure or a non-zero exit); passed otherwise.
+
+    Issue 2169: the resolver starts no child, so the check that needs git is
+    here. The authored contract is read, so `output` is the text the author
+    wrote; `--literal-pathspecs` keeps a glob character in it a name. The shoot
+    checks again at each commit it shoots.
+    """
+    screenshot = context.contract["bindings"]["workflow"].get("screenshot")
+    if screenshot is None:
+        return Outcome("passed", facts={"declared": False})
+    env = {key: value for key, value in os.environ.items()
+           if key not in never_rise.SELECTION_VARIABLES}
+    done = bounded_run(["git", "--literal-pathspecs", "-C", str(context.root),
+                        "ls-files", "-z", "--", screenshot["output"]],
+                       context.root, env)
+    if done is None or done.returncode != 0:
+        return Outcome("failed", "screenshot_output_unreadable", "contract.workflow.screenshot_output",
+                       {"output": bound_fact(screenshot["output"])})
+    tracked = sorted(entry for entry in done.stdout.split("\0") if entry)
+    if not tracked:
+        return Outcome("passed", facts={"declared": True})
+    return Outcome("failed", "screenshot_output_tracked", "contract.workflow.screenshot_output",
+                   {"output": bound_fact(screenshot["output"]), "count": len(tracked),
+                    "paths": bound_facts(tracked)})
+
+
 def check_conformance_workflow_fresh(context: "Context") -> "Outcome":
     """Contract: failed when the committed conformance workflow differs from
     the renderer's bytes for the contract's integration branch, schema version
@@ -755,7 +786,8 @@ def check_standards_lint(context: "Context") -> "Outcome":
     The platform directory is the installation's, so its absence is its own
     finding; an unreadable shard, or a repository git cannot list, names the
     authored standards paths, never the shard or the text that failed to decode.
-    A suppression naming a rule id in no layer is a finding of the lint.
+    A suppression naming a rule id in no layer is a finding of the lint. The shard, index,
+    hint and heading sizes are not the lint's: they report under B26 in the never-rise check.
     """
     platform = agent_platform.standards_dir()
     if not (platform / PLATFORM_STANDARDS_ANCHOR).is_file():
@@ -802,7 +834,11 @@ def check_never_rise(context: "Context") -> "Outcome":
     branch adds, for the reviewer to judge against the gate: at most
     `MAX_FACT_LIST` paths, with the true count beside them, and
     `context.added_records` holds every one whole, for the engine's stderr
-    listing (`conformance.ADDED_RECORD_PREFIX`). The membership is
+    listing (`conformance.ADDED_RECORD_PREFIX`). A reporting enforcer's rise
+    (`never_rise.Finding`) never fails the check: the facts list each finding as
+    `<rule> <path>:<line> <base>-><branch>`, at most `MAX_FACT_LIST`, with the true
+    `finding_count` beside them, and `context.findings` holds every one for the
+    engine's stderr listing (`never_rise.Finding.log_line`), while every other rule still gates. The membership is
     `record_lint.added_records`'s: each path `git diff-tree -r -M
     --diff-filter=AR --name-status <merge_base> HEAD` names as added or as a
     rename target that `record_lint.is_record_path` accepts, less each
@@ -828,6 +864,11 @@ def check_never_rise(context: "Context") -> "Outcome":
     context.added_records = added
     listed = ({"added_records": bound_facts(added), "added_record_count": len(added)}
               if added else {})
+    context.findings = verdict.findings
+    if verdict.findings:
+        listed = {**listed,
+                  "findings": bound_facts([f.text() for f in verdict.findings]),
+                  "finding_count": len(verdict.findings)}
     suppressed = verdict.suppressions
     extra = ({"suppressions": bound_facts([s.text(MAX_FACT_STRING) for s in suppressed]),
               "suppression_count": len(suppressed)} if suppressed else {})
@@ -849,7 +890,8 @@ def check_never_rise(context: "Context") -> "Outcome":
 def check_shipped_procedures(context: "Context") -> "Outcome":
     """Contract: every shipped procedure file passes `engine check`'s verdict against the project's commands.
 
-    The set is found by listing, so a new file needs no list edit; it starts no process and opens no socket.
+    Found by listing, it starts no process. A size-cap breach passes as a `findings` fact with `finding_count`; a
+    refusal fails with the breaches beside it.
     """
     repair = "procedures.engine_check.repair"
     try:
@@ -860,18 +902,17 @@ def check_shipped_procedures(context: "Context") -> "Outcome":
     except (procedure_check.DeclarationError, ValueError, OSError) as error:
         return Outcome("failed", "procedure_check_unusable", repair,
                        {"reason": bound_fact(" ".join(str(error).split()))})
-    found = {"breaches": bound_facts([f"{b.thing} {b.size} of {b.cap} {b.unit}"
-                                      for b in breaches]),
-             "breach_count": len(breaches)} if breaches else {}
+    texts = [size_findings.breach_text(b) for b in breaches]
+    context.engine_findings = tuple(breaches)
+    found = {"findings": bound_facts(texts), "finding_count": len(texts)} if texts else {}
     if result.refusals:
         lines = [" ".join(f"{r.defect} {r.procedure} {r.step if r.step is not None else '-'}: "
                           f"{r.detail}".split()) for r in result.refusals]
         return Outcome("failed", "procedure_refused", repair, {
             "procedures": bound_facts({r.procedure for r in result.refusals}),
-            "refusals": bound_facts(lines), "count": len(result.refusals), **found})
-    if breaches:
-        return Outcome("failed", "procedure_cap_exceeded", repair, found)
-    return Outcome("passed", facts={"procedure_count": len(result.procedures)})
+            "refusals": bound_facts(lines), "count": len(result.refusals),
+            **({"breaches": found["findings"], "breach_count": len(texts)} if texts else {})})
+    return Outcome("passed", facts={"procedure_count": len(result.procedures), **found})
 
 
 # --------------------------------------------------------------------------

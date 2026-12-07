@@ -8,6 +8,7 @@ import re
 import stat
 import tempfile
 import unittest
+from unittest import mock
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -31,10 +32,17 @@ class ParseTest(unittest.TestCase):
     def test_a_goal_body_is_a_project_and_a_text(self):
         self.assertEqual(
             sprints.parse_goal(b'{"project_id": "owner/p00", "goal": "make the importer resumable"}'),
-            ("owner/p00", "make the importer resumable"))
+            ("owner/p00", "make the importer resumable", ()))
         self.assertEqual(sprints.parse_goal(b'{"project_id": "owner/p00", "goal": ""}'),
-                         ("owner/p00", ""))
+                         ("owner/p00", "", ()))
+        self.assertEqual(
+            sprints.parse_goal(b'{"project_id": "owner/p00", "goal": "g", "pictures": ["AAEC", "/w=="]}'),
+            ("owner/p00", "g", (b"\x00\x01\x02", b"\xff")))
         for body in (b"not json", b"[1]", b'{"project_id": "owner/p00"}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": "AAEC"}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": [1]}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": ["AA EC"]}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": ["AAE"]}',
                      b'{"project_id": "owner/p00", "goal": "g", "x": 1}',
                      b'{"project_id": "", "goal": "g"}',
                      b'{"project_id": 1, "goal": "g"}',
@@ -45,6 +53,16 @@ class ParseTest(unittest.TestCase):
             with self.subTest(body=body[:40]):
                 with self.assertRaises(ValueError):
                     sprints.parse_goal(body)
+
+    def test_a_goal_body_is_parsed_once_and_decodes_no_picture_beyond_the_limit_plus_one(self):
+        body = json.dumps({"project_id": "owner/p00", "goal": "g",
+                           "pictures": ["AAEC"] * (sprints.MAX_PICTURES + 4)}).encode()
+        with mock.patch.object(sprints, "_decoded", wraps=sprints._decoded) as parsed, \
+                mock.patch.object(sprints.base64, "b64decode", wraps=sprints.base64.b64decode) as decoded:
+            _, _, pictures = sprints.parse_goal(body)
+        self.assertEqual(parsed.call_count, 1)
+        self.assertEqual(decoded.call_count, sprints.MAX_PICTURES + 1)
+        self.assertEqual(len(pictures), sprints.MAX_PICTURES + 1)
 
     def test_a_withdraw_body_names_one_sprint_id(self):
         self.assertEqual(
@@ -2230,12 +2248,23 @@ class RoundParseTest(unittest.TestCase):
             return json.dumps({"sprint_id": SID, "secret": "s3cret", "round": ROUND,
                                **changes}).encode()
 
-        self.assertEqual(sprints.parse_ask_request(ask()), (SID, "s3cret", ROUND, False))
+        self.assertEqual(sprints.parse_ask_request(ask()),
+                         (SID, "s3cret", ROUND, False, None))
         self.assertEqual(sprints.parse_ask_request(ask(dry_run=True)),
-                         (SID, "s3cret", ROUND, True))
+                         (SID, "s3cret", ROUND, True, None))
+        ids = ["a" * 64, "b" * 64]
+        self.assertEqual(sprints.parse_ask_request(ask(dry_run=True, uploading=ids)),
+                         (SID, "s3cret", ROUND, True, frozenset(ids)))
+        self.assertEqual(sprints.parse_ask_request(ask(dry_run=True, uploading=[])),
+                         (SID, "s3cret", ROUND, True, frozenset()))
         withheld = json.dumps({"sprint_id": SID, "secret": "s3cret"}).encode()
         for body in (withheld, ask(round=[]), ask(round={**ROUND, "why": 1}), ask(sprint_id="ABC"),
                      ask(secret=5), ask(extra=1),
+                     ask(uploading=ids), ask(dry_run=True, uploading="a" * 64),
+                     ask(dry_run=True, uploading={"a" * 64: 1}), ask(dry_run=True, uploading=[5]),
+                     ask(dry_run=True, uploading=["A" * 64]), ask(dry_run=True, uploading=["a" * 63]),
+                     ask(dry_run=True, uploading=[ids[0], ids[0]]),
+                     ask(dry_run=True, uploading=[[ids[0]]]), ask(dry_run=True, uploading=[{"a": 1}]),
                      ask(dry_run=False), ask(dry_run=1), ask(dry_run="true"), ask(dry_run=None),
                      b'{"sprint_id": "' + SID.encode() + b'", "secret": "a", "secret": "b", '
                      b'"round": {}}'):
@@ -3350,13 +3379,13 @@ class NoticeParseTest(unittest.TestCase):
                     sprints.parse_withdraw_notice_request(bad)
 
 
-LOOK = {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this head"}
+LOOK = {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this version"}
 PAIR = [{"picture": "1" * 64, "line": "before", "pair": "before"},
         {"picture": "2" * 64, "line": "after", "pair": "after"}]
 LOOK_QUESTION = {"question": "Does the settings page look right?",
                  "blocks": "the settings slice",
-                 "options": ["Approve this head", "Ask for changes"],
-                 "recommended": "Approve this head", "look": LOOK, "pictures": PAIR}
+                 "options": ["Approve this version", "Ask for changes"],
+                 "recommended": "Approve this version", "look": LOOK, "pictures": PAIR}
 LOOKED = {"issue": 7, "pr": 12, "head": "a" * 40, "repo": "owner/p00"}
 
 
@@ -3367,8 +3396,8 @@ def row(seq, kind, payload):
 
 def look_answer(seq, **changes):
     payload = {"goal": "one", "round": 5, "index": 0, "question": LOOK_QUESTION["question"],
-               "answer": "Approve this head", "chosen": "Approve this head",
-               "recommended": "Approve this head", "differs": False, "look": LOOKED}
+               "answer": "Approve this version", "chosen": "Approve this version",
+               "recommended": "Approve this version", "differs": False, "look": LOOKED}
     payload.update(changes)
     return row(seq, event_log.QUESTION_ANSWERED,
                {key: value for key, value in payload.items() if value is not ...})
@@ -3396,7 +3425,7 @@ class LookCardTest(unittest.TestCase):
         return question
 
     def test_a_look_member_is_checked_and_kept(self):
-        padded = dict(LOOK_QUESTION, look=dict(LOOK, approve=" Approve this head "))
+        padded = dict(LOOK_QUESTION, look=dict(LOOK, approve=" Approve this version "))
         for limits in (True, False):
             with self.subTest(limits=limits):
                 result = sprints.checked_round({"questions": [padded]}, limits=limits)
@@ -3416,7 +3445,7 @@ class LookCardTest(unittest.TestCase):
         self.assertEqual(str(caught.exception), sprints.LOOK_APPROVE.format(n=1))
 
     def test_a_look_card_whose_approving_option_needs_words_is_refused(self):
-        for needs in (["Approve this head"], [" Approve this head ", "Ask for changes"]):
+        for needs in (["Approve this version"], [" Approve this version ", "Ask for changes"]):
             with self.subTest(needs=needs), self.assertRaises(sprints.Refused) as caught:
                 sprints.checked_round({"questions": [dict(LOOK_QUESTION, needs_words=needs)]})
             self.assertEqual(str(caught.exception), sprints.LOOK_APPROVE_WORDS.format(n=1))
@@ -3487,7 +3516,7 @@ class LookCardTest(unittest.TestCase):
 
     def test_a_folded_question_keeps_its_look(self):
         self.assertEqual(self.look_question(self.state()).look,
-                         sprints.QuestionLook(7, 12, "a" * 40, "Approve this head"))
+                         sprints.QuestionLook(7, 12, "a" * 40, "Approve this version"))
 
     def test_an_approving_answer_is_held_until_the_look_is_posted(self):
         state = self.state(look_answer(6))

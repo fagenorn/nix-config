@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_markers as fm
+from agent_tools.delivery.suite_runner import suite_members
 from agent_tools.verification import verify_exec as vx
 from agent_tools.verification import verify_facts as vf
 from agent_tools.verification import verify_issues as vi
@@ -35,6 +36,10 @@ from .forge_world import ForgeWorld, host_clock
 SLUG, ISSUE = "octo/widgets", 7
 MERGE, REV, TIP = "a" * 40, "b" * 40, "c" * 40
 T0 = "2026-11-06T10:00:00Z"
+QUERY_PARAMETERS = [
+    {"name": "query", "kind": "choice", "values": ["relay-outcomes", "balance-capture"]},
+    {"name": "hours", "kind": "integer", "min": 1, "max": 168},
+]
 
 
 def gnode(cid, body, association="OWNER", at=T0):
@@ -866,6 +871,23 @@ class ExecuteTest(unittest.TestCase):
             result = vx.execute(argv, self.dir)
         self.assertEqual((result.exit, result.stdout.strip(), result.timed_out), (75, "None None", False))
 
+    def test_an_anchor_reaches_the_child_without_the_tokens(self):
+        argv = [self.script("a.py", "import os\nprint(os.environ.get('VERIFY_PENDING_ANCHOR'), "
+                                    "os.environ.get('GITHUB_TOKEN'), os.environ.get('GH_TOKEN'))")]
+        env = {"GITHUB_TOKEN": "t", "GH_TOKEN": "t", "VERIFY_PENDING_ANCHOR": "stale"}
+        with mock.patch.dict(os.environ, env):
+            anchored = vx.execute(argv, self.dir, anchor="2026-12-06T07:36:00+00:00")
+            plain = vx.execute(argv, self.dir)
+        self.assertEqual(anchored.stdout.strip(), "2026-12-06T07:36:00+00:00 None None")
+        self.assertEqual(plain.stdout.strip(), "None None None")
+
+    def test_period_end_reads_only_a_until_with_an_offset(self):
+        for text, expected in (('{"verdict": "not_yet", "until": "2026-12-13T07:55:00+00:00"}', "2026-12-13T07:55:00+00:00"),
+                               ('{"verdict": "not_yet"}', None), ('{"until": "2026-12-13T07:55:00"}', None),
+                               ('[1]', None), ('not json', None)):
+            with self.subTest(text=text):
+                self.assertEqual(vx.period_end(text), expected)
+
     def test_timeout_kills_the_process_group(self):
         pidfile = self.dir / "pid"
         argv = [self.script("slow.py", "import subprocess, sys, time\n"
@@ -908,6 +930,20 @@ class ExecuteTest(unittest.TestCase):
         self.assertEqual(vx.run_argv({"command": "nix-build"}, bindings, export, wt), (["just", "build"], wt / "sub"))
         self.assertEqual(vx.run_argv({"script": "s/c.sh", "args": ["x"]}, bindings, export, wt),
                          ([str(wt / "s/c.sh"), "x"], wt))
+
+    def test_run_argv_appends_a_command_runs_arguments_as_their_own_members(self):
+        export, wt = Path("/tmp/export-1"), Path("/tmp/wt")
+        bindings = {"commands": {"q": {"argv": ["just", "query"], "cwd": "/tmp/export-1/sub", "env": []}}}
+        self.assertEqual(vx.run_argv({"command": "q", "args": ["a b", "24"]}, bindings, export, wt),
+                         (["just", "query", "a b", "24"], wt / "sub"))
+        self.assertEqual(vx.command_argv({"command": "q"}, bindings["commands"]["q"]), ["just", "query"])
+
+    def test_unattended_commands_add_only_the_commands_declaring_parameters(self):
+        bindings = {"workflow": {"verification": ["lint", "test"]},
+                    "commands": {"lint": {"argv": ["l"]}, "test": {"argv": ["t"]}, "smoke": {"argv": ["s"]},
+                                 "zq": {"argv": ["z"], "parameters": QUERY_PARAMETERS},
+                                 "aq": {"argv": ["a"], "parameters": QUERY_PARAMETERS}}}
+        self.assertEqual(vx.unattended_commands(bindings), ["lint", "test", "aq", "zq"])
 
 
 @contextlib.contextmanager
@@ -1085,6 +1121,9 @@ class Refs:
     def command(self, command_id):
         return "present"
 
+    def parameters(self, command_id):
+        return None
+
     def script(self, path, sha):
         return "present", "present"
 
@@ -1195,6 +1234,11 @@ class PassBase(unittest.TestCase):
         found = [fm.parse(c) for c in self.world.stored()]
         return [m for m in found if m and m.kind == kind]
 
+    def earlier_fails(self, **kwargs):
+        """Two passes of a failing check that note it but record no result, so the next one is the third and counts."""
+        for _ in range(2):
+            self.run_pass(**kwargs)
+
     def second_pass_is_silent(self):
         mark = len(self.world.argvs("gh"))
         self.run_pass()
@@ -1241,27 +1285,32 @@ class PassTransitionsTest(PassBase):
 
     def test_fail_labels_before_recording_and_a_rerun_posts_nothing(self):
         self.hold(check(run={"command": "check-bad"}))
+        self.earlier_fails()
+        mark = len(self.world.argvs("gh"))
         self.run_pass()
         self.assertEqual([m.fields["state"] for m in self.markers("verify-result")], ["fail"])
         self.assertIn("verification-failed", self.world.issue()["labels"])
         self.assertEqual(self.world.issue()["state"], "open")
-        posts = [a[3] for a in self.mutations() if a[2] == "POST"]
+        posts = [a[3] for a in self.mutations(mark) if a[2] == "POST"]
         self.assertLess(posts.index(f"repos/{SLUG}/issues/{ISSUE}/labels"),
                         posts.index(f"repos/{SLUG}/issues/{ISSUE}/comments"))
         self.second_pass_is_silent()
-        self.assertEqual(self.spawned("verify-bad"), 2)
+        self.assertEqual(self.spawned("verify-bad"), 4)
 
     def test_on_fail_ask_records_the_fail_without_a_label(self):
         self.hold(check(run={"command": "check-bad"}, on_fail="ask"))
+        self.earlier_fails()
         self.assertEqual(self.run_pass(), [line(0, "AC1", "fail", "fail_ask")])
         self.assertEqual([m.fields["state"] for m in self.markers("verify-result")], ["fail"])
         self.assertNotIn("verification-failed", self.world.issue()["labels"])
         self.assertEqual([a for a in self.mutations() if "verification-failed" in " ".join(a)], [])
-        self.assertEqual(len([m for m in self.markers("owner-action") if m.fields["reason"] == "verify-decision"]), 1)
+        reasons = [m.fields["reason"] for m in self.markers("owner-action")]
+        self.assertEqual((reasons.count("verify-failure"), reasons.count("verify-decision")), (1, 0))
         self.second_pass_is_silent()
 
     def test_fail_then_pass_changes_state_and_clears_the_label(self):
         self.hold(check(run={"command": "check-bad"}))
+        self.earlier_fails()
         self.run_pass()
         self.world.respond("verify-bad", [], exit=0)
         self.run_pass()
@@ -1293,7 +1342,7 @@ class PassTransitionsTest(PassBase):
         self.assertEqual(self.markers("verify-result")[0].fields["state"], "hit")
         self.assertEqual(self.markers("verify-closed")[0].body.split("\n")[1], "Verified: AC1.")
 
-    def test_expiry_closes_as_not_verified(self):
+    def test_an_expiry_records_expired_and_keeps_the_issue_open(self):
         due = marker("verify-due", {"block": bkey(check(run={"command": "check-later"})), "check": "0",
                                     "host": "mbp"})
         self.hold(check(run={"command": "check-later"}),
@@ -1302,9 +1351,10 @@ class PassTransitionsTest(PassBase):
             self.run_pass()
         self.assertEqual(self.spawned("verify-later"), 0)
         self.assertEqual(self.markers("verify-result")[0].fields["state"], "expired")
-        self.assertEqual(self.markers("verify-closed")[0].body.split("\n")[1], "Not verified: AC1 expired.")
-        self.assertEqual(self.world.issue()["state_reason"], "not_planned")
+        self.assertEqual(self.markers("verify-closed"), [])
+        self.assertEqual(self.world.issue()["state"], "open")
         self.assertIn("needs-verification", self.world.issue()["labels"])
+        self.assertEqual(len([m for m in self.markers("owner-action") if m.fields["reason"] == "verify-failure"]), 1)
         self.second_pass_is_silent()
 
     def test_not_yet_posts_one_due_marker(self):
@@ -1387,7 +1437,7 @@ class PassTransitionsTest(PassBase):
         self.hold(check(run={"command": "check-later"}),
                   extra=[stored_comment(11, result(bkey(check(run={"command": "check-later"})), 0, "pass")),
                          stored_comment(12, fm.end_body(11, "withdrawn"))])
-        self.assertEqual(self.run_pass()[0]["state"], "pending")
+        self.assertEqual(self.run_pass()[0]["state"], "could_not_run")
         self.assertEqual((self.world.issue()["state"], self.spawned("verify-later")), ("open", 1))
 
     def test_report_is_read_only(self):
@@ -1427,6 +1477,7 @@ class RecoveryTest(PassBase):
 
     def test_a_failed_label_is_added_by_the_next_pass(self):
         self.hold(check(run={"command": "check-bad"}), fail_once=["add_label"])
+        self.earlier_fails()
         self.assertEqual(self.run_pass()[-1]["reason"], "forge_error")
         self.assertEqual(self.markers("verify-result"), [])
         self.run_pass()
@@ -1548,7 +1599,7 @@ class NeverRunTest(PassBase):
                                                    run={"act": "Plug it in", "then": {"command": "check-ok"}}))
 
     def test_a_block_naming_nix_activate_is_not_run(self):
-        self.assert_never_run("command_not_verification", check(run={"command": "nix-activate"}))
+        self.assert_never_run("owner_asked", check(run={"command": "nix-activate"}))
 
     def test_another_hosts_check(self):
         self.assert_never_run("not_this_host", ok_check(host="eleven-m5"))
@@ -1606,7 +1657,6 @@ class RetiredHostTest(PassBase):
 
     def test_a_check_the_successor_cannot_run_is_one_host_retired_line(self):
         for held in (ok_check(host="old-box", effects="live"), ok_check(host="old-box", effects="paid"),
-                     check(host="old-box", run={"command": "nix-activate"}),
                      check(host="old-box", kind="human", reason="senses", run={"ask": "Is it bright?"}),
                      check(host="old-box", kind="human", reason="hands",
                            run={"act": "Plug it in", "then": {"command": "check-ok"}})):
@@ -1674,6 +1724,7 @@ class ForgedMarkerTest(PassBase):
     def test_a_forged_result_never_counts(self):
         self.hold(check(run={"command": "check-bad"}),
                   extra=[stored_comment(11, result(bkey(check(run={"command": "check-bad"})), 0, "pass"), "NONE")])
+        self.earlier_fails()
         self.run_pass()
         self.assertEqual(self.world.issue()["state"], "open")
         self.assertIn("verification-failed", self.world.issue()["labels"])
@@ -1686,8 +1737,9 @@ class StaleVersionTest(PassBase):
         earlier = bkey(ok_check())
         edited = check(run={"command": "check-bad"})  # same comment, same index, a different check
         self.hold(edited, extra=[stored_comment(11, result(earlier, 0, "pass"))])
+        self.earlier_fails()
         self.assertEqual(self.run_pass()[0], line(0, "AC1", "fail", "changed"))
-        self.assertEqual(self.spawned("verify-bad"), 1)
+        self.assertEqual(self.spawned("verify-bad"), 3)
         self.assertEqual((self.world.issue()["state"], self.markers("verify-closed")), ("open", []))
         self.assertIn("verification-failed", self.world.issue()["labels"])
 
@@ -1829,7 +1881,9 @@ class PinnedReferencesTest(GitRepos):
         (self.root / "scripts" / "link.sh").symlink_to("check.sh")
         self.merge = self.commit("add the check")
         self.lag(self.base)
-        self.refs = verify_pending.PinnedReferences(self.root, {"check-ok"})
+        self.refs = verify_pending.PinnedReferences(self.root, {"check-ok": {
+            "argv": ["verify-ok"], "cwd": str(self.root), "env": [],
+            "parameters": [{"name": "h", "kind": "integer", "min": 1, "max": 2}]}})
 
     def test_a_merge_the_checkout_lacks_is_fetched_before_the_lookup(self):
         self.assertEqual(self.refs.script("scripts/check.sh", self.merge), ("present", "present"))
@@ -1844,6 +1898,9 @@ class PinnedReferencesTest(GitRepos):
 
     def test_commands_come_from_the_snapshot(self):
         self.assertEqual((self.refs.command("check-ok"), self.refs.command("nix-activate")), ("present", "absent"))
+
+    def test_parameters_come_from_the_snapshot(self):
+        self.assertEqual(self.refs.parameters("check-ok"), ({"name": "h", "kind": "integer", "min": 1, "max": 2},))
 
     def test_an_unknown_commit_is_absent(self):
         self.assertEqual(self.refs.script("scripts/check.sh", "f" * 40)[0], "absent")
@@ -1970,6 +2027,36 @@ class CommandTest(PassBase):
         self.assertEqual((code, lines), (1, [{"repo": SLUG, "issue": None, "check": None, "ac": None,
                                               "state": "skipped", "reason": "forge_error"}]))
 
+    def add_query_command(self):
+        contract_path = self.root / ".agents" / "project.json"
+        contract = json.loads(contract_path.read_text("utf-8"))
+        contract["bindings"]["commands"]["readonly-query"] = {
+            "argv": ["verify-ok"], "cwd": ".", "env": [], "parameters": QUERY_PARAMETERS}
+        contract_path.write_text(json.dumps(contract, indent=2), encoding="utf-8")
+
+    def assert_block_invalid(self, run):
+        self.add_query_command()
+        self.hold(check(run=run))
+        code, lines, _ = self.cli("run", "--host", "mbp")
+        self.assertTrue([entry for entry in lines
+                         if entry["state"] == "skipped" and entry["reason"] == "block_invalid"], lines)
+        self.assertEqual(self.spawned("verify-ok"), 0)
+
+    def test_a_held_check_naming_a_parameterized_command_without_arguments_runs_nothing(self):
+        self.assert_block_invalid({"command": "readonly-query"})
+
+    def test_a_held_block_whose_arguments_the_pinned_contract_refuses_runs_nothing(self):
+        self.assert_block_invalid({"command": "readonly-query", "args": ["relay-outcomes", "999"]})
+
+    def test_a_held_command_check_with_arguments_runs_the_command_with_exactly_those_argv_members(self):
+        self.add_query_command()
+        self.world.respond("verify-ok", ["relay-outcomes", "24"], exit=0, stdout="verify-ok ran\n")
+        self.hold(check(run={"command": "readonly-query", "args": ["relay-outcomes", "24"]}))
+        code, lines, _ = self.cli("run", "--host", "mbp")
+        self.assertEqual(code, 0, lines)
+        self.assertIn(line(None, None, "closed", "verified"), lines)
+        self.assertEqual(self.world.argvs("verify-ok"), [["relay-outcomes", "24"]])
+
     def test_an_unresolvable_project_is_reported(self):
         empty = self.root.parent / "empty"
         empty.mkdir()
@@ -1985,4 +2072,4 @@ class RecipeTest(unittest.TestCase):
         start = lines.index("verify host *args:")
         self.assertEqual(lines[start + 1],
                          '  PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.verification.verify_pending run --host {{host}} {{args}}')
-        self.assertIn("    tests/test_verify_pending.py \\", lines)
+        self.assertIn("tests/test_verify_pending.py", suite_members("\n".join(lines), REPO_ROOT))

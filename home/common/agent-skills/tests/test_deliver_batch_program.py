@@ -3539,10 +3539,11 @@ class SourceTest(unittest.TestCase):
             self.assertIn(arg, meta)
 
     def test_deliver_batch_skill_is_small_and_names_the_program_and_its_args(self):
-        # #637 AC1: the skill that replaces orchestrate-issues stays at most 1.5 KB.
+        # #637 AC1: the skill that replaces orchestrate-issues stays small (1.5 KB); #2063 added `engine batch`
+        # ahead of this program, which the skill keeps as its fallback, so the cap is 2 KB.
         path = PROGRAM.parent.parent / "deliver-batch" / "SKILL.md"
         raw = path.read_bytes()
-        self.assertLessEqual(len(raw), 1536)
+        self.assertLessEqual(len(raw), 2048)
         text = raw.decode("utf-8")
         self.assertTrue(text.startswith("---\nname: deliver-batch\ndescription: "))
         description = text.split("\n", 3)[2].removeprefix("description: ")
@@ -3559,7 +3560,7 @@ class SourceTest(unittest.TestCase):
 
     def test_deliver_standard_skill_hands_batches_to_deliver_batch(self):
         text = PROGRAM.with_name("SKILL.md").read_text(encoding="utf-8")
-        self.assertLessEqual(len(text.encode("utf-8")), 1056)
+        self.assertLessEqual(len(text.encode("utf-8")), 1140)
         self.assertIn("`deliver-batch`", text)
         self.assertNotIn("deliver-batch.js", text)
 

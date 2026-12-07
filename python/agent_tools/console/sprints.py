@@ -44,13 +44,21 @@ propagates. The secret appears in no row, view, stream frame, answer or stderr l
 
 The goal is the sent text with `str.strip()` applied (`checked_goal`). The refusals, in the order the
 service applies them: `UNREGISTERED` (the service's check, not made here), `EMPTY` after stripping,
-`TOO_LONG` over `MAX_GOAL_CHARS` code points after stripping. The stored goal is the stripped text.
-`Refused` carries the one-line reason as `str(error)`.
+`TOO_LONG` over `MAX_GOAL_CHARS` code points after stripping, then `GOAL_HOLDS_PICTURES_HEADER` for a goal
+holding the manager's pictures header line (`manager.holds_pictures_header`). The stored goal is the stripped text.
+`Refused` carries the one-line reason as `str(error)`. The service refuses a goal's pictures after these, in the
+order its `state_goal` docstring gives.
 
-`parse_goal(body)` reads the body of the goal write and returns `(project_id, goal)`; the goal may
-be empty so the service can give the plain reason:
+`parse_goal(body)` reads the body of the goal write and returns `(project_id, goal, pictures)`; the goal may
+be empty so the service can give the plain reason. The keys are `project_id` and `goal`, and
+optionally `pictures`: a list of strings, each decoded with strict base64 (`validate=True`) into the
+bytes returned, in order, as a tuple (empty without the key; at most `MAX_PICTURES + 1` are decoded, the extra one
+being how the service sees a list over the limit); anything else is a `ValueError`:
 
-    {"project_id": "<project id>", "goal": "<text>"}
+    {"project_id": "<project id>", "goal": "<text>", "pictures"?: ["<base64>", ...]}
+
+A goal's pictures are kept as `goal.stated`'s `pictures` list of ids; the fold reads its members that fully
+match `PICTURE_ID`, in order, into `SprintState.goal_pictures`, and adds them to `SprintState.pictures`.
 
 `parse_withdraw(body)` reads the body of the withdraw write and returns `(project_id, sprint_id)`:
 
@@ -196,16 +204,14 @@ reads the manager's body and returns `(sprint_id, secret, report, dry_run)`:
                 "tracker_url": "https://<host>/<path>",
                 "issues": [{"issue": 12, "stage": "building"}, {"issue": 13, "stage": "landed"}],
                 "inbox": [12], "next": "<one line>", "pictures": [...],
-                "wait_until": "<ISO 8601 UTC time>", "paused": "<one line>"}}
+                "wait_until": "<ISO 8601 UTC time>", "wait_reason": "<one line>", "paused": "<one line>"}}
 
 It accepts only a UTF-8 JSON object of exactly `sprint_id`, `secret` and `report` (plus an optional
 `"dry_run": true`, as a brief's), a valid sprint id, a string secret and a `report` object whose
 keys are a subset of `REPORT_MEMBERS`, `REPORT_OPTIONAL` and `pictures`; anything
 else, a repeated key, a NaN literal or nesting too deep is `ValueError`. A missing member is not (the
-service answers it with the member). `checked_report(report)` checks the members in `REPORT_MEMBERS`
-order and refuses with `Refused("the report has no valid <member>")` the first that is missing or
-invalid; right after a valid `status` it refuses `STATUS_NUMBER` when the stripped status matches
-`#` and a digit. `checked_report(report, now_ms=None)` takes the clock in milliseconds of the service
+service answers it with the member). `checked_report(report)` checks the members in `REPORT_MEMBERS` order and refuses with `Refused("the report has no valid <member>")` the first that is missing or
+invalid; right after a valid `status` it refuses `STATUS_NUMBER` when the stripped status matches `#` and a digit. `checked_report(report, now_ms=None)` takes the clock in milliseconds of the service
 that judges the report; the fold calls it without one. `status`, `milestone` and `next` are a one-line text (a string, non-empty after stripping,
 no line break, at most `MAX_LINE_CHARS` code points after stripping); `phase` is one of
 `REPORT_PHASES`; `tracker_url` is a string of at most `MAX_LINE_CHARS` code points starting with
@@ -218,26 +224,23 @@ given, plus `"pictures"` on the same rule as a brief's: after the seven members 
 `checked_pictures("report", report["pictures"])` checks a `pictures` list, and the checked members
 are returned only when it is non-empty. `pictures` is not one of `REPORT_MEMBERS`.
 
-A report may state a wait or a pause (#1380), the two `REPORT_OPTIONAL` members, checked after the
-seven members and `STATUS_NUMBER` and before `pictures`, in this order. `wait_until` is a string
-`WAIT_TIME` matches: `YYYY-MM-DDTHH:MM`, optional `:SS` with any number of fractional digits, and a
-UTC zone (`Z`, `+00:00`, `+0000` or `+00`); naive, any other offset (a fractional one included), a
-number, `null` or a word is `REPORT_MEMBER`. Only when `now_ms` is given (an int or a `Fraction`, so
-the service passes its clock without truncating it): a time at or before the clock is `WAIT_PAST` and
-one more than `MAX_WAIT_HOURS` hours (24) ahead is `WAIT_TOO_FAR`, both compared exactly (`_wait_us`,
-a `Fraction` of microseconds: no float, never `_ms`, which truncates to the millisecond). `paused` is a one-line text as `status` is (else `REPORT_MEMBER`),
-stripped, and `PAUSED_NUMBER` when it matches `#` and a digit. A report that states both is
-`WAIT_AND_PAUSE`. The returned dict carries `"wait_until"` (as `isoformat()` of the UTC time rounded up to the
-microsecond, so `Z` reads `+00:00` and a fractional part is kept to the microsecond) and `"paused"` (stripped) only when given, so a report
-without either is exactly the dict above.
+A report may state a wait or a pause (#1380), the `REPORT_OPTIONAL` members, checked after the seven members and `STATUS_NUMBER` and before `pictures`. `wait_until` is a string
+`WAIT_TIME` matches: `YYYY-MM-DDTHH:MM`, optional `:SS` with any number of fractional digits, and a UTC zone (`Z`, `+00:00`, `+0000` or `+00`); naive, any other offset (a fractional one included), a
+number, `null` or a word is `REPORT_MEMBER`. Only when `now_ms` is given (an int or a `Fraction`, so the service passes its clock without truncating it): a time at or before the clock is `WAIT_PAST` and
+one more than `MAX_WAIT_HOURS` hours (24) ahead is `WAIT_TOO_FAR`, both compared exactly (`_wait_us`, a `Fraction` of microseconds: no float, never `_ms`, which truncates to the millisecond).
+`paused` and `wait_reason` (what the sprint waits for) are each a one-line text as `status` is (else `REPORT_MEMBER`), stripped, and `PAUSED_NUMBER` or `WAIT_REASON_NUMBER` when it matches `#` and a digit.
+After those checks, in this order: a report stating both `wait_until` and `paused` is `WAIT_AND_PAUSE`; a `wait_reason` with no `wait_until` is `WAIT_REASON_ALONE`, clock or not; a `wait_until` with no `wait_reason` is `WAIT_NO_REASON` only when `now_ms` is given, so the fold keeps a stored wait without one. The returned dict carries `"wait_until"` (as `isoformat()` of the UTC time rounded up to the
+microsecond, so `Z` reads `+00:00`), `"paused"` and `"wait_reason"` (stripped) only when given, so a report without any is exactly the dict above.
 
-The fold keeps each open sprint's `Report(at, status, phase, milestone, tracker_url, issues, inbox,
-next_step, pictures, wait_until, paused, finished)`. `sprint.reported` changes an open sprint only when its brief is approved
-(`STARTING`) and `checked_report` accepts the dict `report` without its `pictures` key; the report
-is then replaced (`at` is the event's `at`, `issues` a tuple of `(issue, stage)`, `inbox` a tuple,
-`next_step` the `next` member, `pictures` the read-back below, `wait_until` and `paused` the checked
+The fold keeps each open sprint's `Report(at, status, phase, milestone, tracker_url, issues, inbox, next_step, pictures, wait_until, paused, finished, wait_reason)`.
+`sprint.reported` changes an open sprint only when its brief is approved (`STARTING`) and `checked_report` accepts the dict `report` without its `pictures` key; the report
+is then replaced (`at` is the event's `at`, `issues` a tuple of `(issue, stage)`, `inbox` a tuple, `next_step` the `next` member, `pictures` the read-back below, `wait_until`, `paused` and `wait_reason` the checked
 members or None; the fold checks without a clock, so a stored wait whose time has passed folds; `finished` is the issues the new report lists as `landed` that the previous report listed with another stage, in issue order, else the previous `finished` issues the new report still lists as landed: a first report or an issue first listed already landed adds none, and a run movement never changes it) and the sprint's observations are
 cleared; its movement (`moved_ms`) is kept (#1109). Every other report row changes nothing.
+
+An accepted report also keeps the sprint's hold history in `holds` (#1795), a tuple of `sprint_time.Hold(kind, at, until)`: a stated `paused` (`PAUSED`, `until` None while it shows), a stated `wait_until` (`PAUSED`, `until` its time) and a shown merge refusal
+(`REFUSED`, `until` None while it shows) each start at the report that first stated them, one a later report no longer states ends at that report's time (a timed one at its time when that comes first), and one it states again keeps its start. A closing ends an open refusal at its time, and a
+new brief that supersedes a `done` report ends every open hold at its time. The lanes read the history, never the latest report alone.
 
 Movement and observations (#1109): a `delivery.seen` row carries no sprint id and is read as the
 delivery fold reads it (`deliveries.delivery_states` on that one row; a row that parses to nothing
@@ -260,7 +263,8 @@ plus that. The legend under a sprint's grid is `deliveries.progress_text`. The v
 `DONE` and their `_TEXT`; `CLOSED_OUT` is the view's stage for a run's `done` (not a report stage).
 A running sprint's ball (#1086) is `BALL_MANAGER`, `BALL_OWNER`, `BALL_NOBODY`, or, while its report
 states a wait or a pause that holds (#1380), `BALL_WAITING` or `BALL_PAUSED`, worded by
-`BALL_TEXT`, and its now-sentence is one of the `NOW_*_TEXT` constants (among them the wait sentences
+`BALL_TEXT` (the manager's ball by `ball_words`, #1799: "manager working" only while a manager session works,
+else the wait sentence or `BALL_MOVING_TEXT`), and its now-sentence is one of the `NOW_*_TEXT` constants (among them the wait sentences
 `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` (#1110) and `NOW_LOCK_TEXT` (#1184), which reads `NOW_LOCK_POSITION_TEXT` when the sprint's place in the queue is known, #1679)) or
 the work sentence (`deliveries.work_sentence`, prefixed by `NOW_QUIET_TEXT` when nobody has the ball), never the report's status
 line and never shortened. A sprint's check line (#1111) reads `CHECK_LINE_TEXT`. The now-sentence of a report whose status marks a refused merge
@@ -271,7 +275,7 @@ Messages (#889) are what the owner says to a sprint, each one a `Message` kept i
 on `SprintState.messages`. Four rows carry them, the first three kept (`event_log.SPRINT_MESSAGED`,
 `SPRINT_READ`, `SPRINT_ANSWERED`, `SPRINT_NUDGED`; each with the project in its project column):
 
-    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>}
+    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>, "engine_stop"?: <str>}
     sprint.read     {"sprint_id", "through": <int message id>}
     sprint.answered {"sprint_id", "message": <int message id>, "reply": <str>}
     sprint.nudged   {"sprint_id", "through": <int>, "covers"?: [<int message id>], "route": "relay" |
@@ -280,23 +284,23 @@ on `SprintState.messages`. Four rows carry them, the first three kept (`event_lo
                      "wake" | null, "ok": false, "reason": <str>, "listing_failed"?: <str>,
                      "permission"?: {"mode", "reason"}}
 
-A message's id is the `seq` of the row that made it. A `brief.approved` row that approves the open
-brief makes a `MESSAGE_APPROVED` message (`version` the brief's, no text); a `brief.replied` row
-that asks the open brief for changes makes a `MESSAGE_CHANGES` message (`version`, `text` the reply);
-a `sprint.messaged` row with a string `text` makes a `MESSAGE_TEXT` message (no version). A stale or
-repeated decision, which `_folded_brief` ignores, makes none. `sprint.read` with an int (not bool)
-`through` sets `read_at` (the row's `at`) on every message up to that id still unread and resets
-`failed_nudges`. `sprint.nudged` with a bool `ok` and an int `through` sets `last_nudge_at` and
-`last_nudge_ok`; `ok` true sets `delivered_at` on every message up to `through` without one and
-resets `failed_nudges` (when the row carries `covers`, a list of ids, on exactly the listed messages
-instead: a message released after the nudge began, a look approval the console had held, was not told
-of), `ok` false adds one to it. An `ok` row whose `route` is `"relay"` also adds one to `relays`
-and sets `relayed_at` (the row's `at`) on the same messages (a message already relayed twice keeps
-both, so later traffic never moves its wake), and one whose `route` is `"wake"` sets
-`woken_at` on them (the latest row wins); a failed row, a null route or any other route changes
-none of the three. `sprint.answered` with an int `message` naming one
-of the sprint's messages and a string `reply` sets that message's `reply` and `reply_at` (the latest
-row wins). Every other such row changes nothing, and a withdrawn sprint keeps nothing.
+A message's id is the `seq` of the row that made it. A `brief.approved` row that approves the open brief makes a
+`MESSAGE_APPROVED` message (`version` the brief's, no text); a `brief.replied` row that asks the open brief for changes
+makes a `MESSAGE_CHANGES` message (`version`, `text` the reply); a `sprint.messaged` row with a string `text` makes a
+`MESSAGE_TEXT` message (no version), or a `MESSAGE_STEPS` one with that `check` when it carries a string `check`, or a
+`MESSAGE_RUN_STOPPED` one carrying its string `engine_stop` (and no `check`): the console's word to the manager that an
+engine run stopped, which the owner's sprint block never shows. A stale
+or repeated decision, which `_folded_brief` ignores, makes none. `sprint.read` with an int (not bool) `through` sets
+`read_at` (the row's `at`) on every message up to that id still unread and resets `failed_nudges`. `sprint.nudged` with a
+bool `ok` and an int `through` sets `last_nudge_at` and `last_nudge_ok`; `ok` true sets `delivered_at` on every message up
+to `through` without one and resets `failed_nudges` (when the row carries `covers`, a list of ids, on exactly the listed
+messages instead: a message released after the nudge began, a look approval the console had held, was not told of), `ok`
+false adds one to it. An `ok` row whose `route` is `"relay"` also adds one to `relays` and sets `relayed_at` (the row's
+`at`) on the same messages (a message already relayed twice keeps both, so later traffic never moves its wake), and one
+whose `route` is `"wake"` sets `woken_at` on them (the latest row wins); a failed row, a null route or any other route
+changes none of the three. `sprint.answered` with an int `message` naming one of the sprint's messages and a string `reply`
+sets that message's `reply` and `reply_at` (the latest row wins). Every other such row changes nothing, and a withdrawn
+sprint keeps nothing.
 
 A `session.seen` row carries no sprint id: when its string `name` fully matches
 `<project> sprint <16 lowercase hex>` (`manager.session_name`), the sprint is open, the name's
@@ -340,7 +344,8 @@ console did about a look card's approval:
 
     questions.asked   {"sprint_id", "goal": <str>, "blocker": <bool>, "pictures"?: [<id>],
                        "look_repo"?: <str> (the project's repository when a question has a look),
-                       "questions": [{"question", "context"?, "blocks", "options": [<str>],
+                       "questions": [{"question", "context"?, "what"?, "why_you"?, "steps"?, "after"?,
+                                      "blocks", "options": [<str>],
                                       "recommended", "needs_words"?: [<option text>],
                                       "owner_only"?: true, "consequential"?: true,
                                       "action"?: {"command": <str>, "approve": <str>},
@@ -348,7 +353,8 @@ console did about a look card's approval:
                                       "line": <str>, "pair"?: "before" | "after"}],
                                       "look"?: {"issue": <int>, "pr": <int>, "head": <40 hex>,
                                                 "approve": <str>},
-                                      "replaces"?: {"round": <int>, "index": <int>}}]}
+                                      "replaces"?: {"round": <int>, "index": <int>},
+                                      "need"?: {"issue": <int>, "credential"?: true, "start"?: true}}]}
     question.withdrawn {"sprint_id", "goal": <str>, "round": <int>, "index": <int>,
                         "question": <str>}
     question.answered {"sprint_id", "goal": <str>, "round": <int>, "index": <int>,
@@ -363,6 +369,8 @@ console did about a look card's approval:
 The round the manager sends (inside the ask request) and the owner's answer (the page's write) are
 
     {"questions": [{"question": "<the ask>", "context": "<why, optional>",
+                    "what": "<one line>", "why_you": "<one line>", "steps": "<may span lines>",
+                    "after": "<one line>",             (the four card parts, each optional)
                     "blocks": "<one line>", "options": ["<one line>", ...],
                     "recommended": "<exact text of one option>",
                     "look": {"issue": <int >= 1>, "pr": <int >= 1>, "head": "<40 lowercase hex>",
@@ -370,7 +378,8 @@ The round the manager sends (inside the ask request) and the owner's answer (the
                     "needs_words": ["<exact text of an option>", ...],
                     "pictures": [{"picture": "<id>", "line": "<one line>",
                                   "pair": "before" | "after"}, ...],
-                    "replaces": {"round": <int >= 1>, "index": <int >= 0>}}, ...],
+                    "replaces": {"round": <int >= 1>, "index": <int >= 0>},
+                    "need": {"issue": <int >= 1>, "credential"?: true, "start"?: true}}, ...],
      "blocker": true | false}                   (blocker optional, default false)
     {"project_id", "sprint_id", "round": <int >= 1>, "question": <int >= 0>, "choice": <int >= 0>}
     {"project_id", "sprint_id", "round": <int >= 1>, "question": <int >= 0>, "text": "<words>"}
@@ -379,13 +388,20 @@ The round the manager sends (inside the ask request) and the owner's answer (the
 
 A round has one to `MAX_ROUND_QUESTIONS` questions, each with `MIN_OPTIONS` to `MAX_OPTIONS` options. A question's
 `question` is its ask, at most `MAX_ASK_CHARS`; its optional `context`, at most `MAX_CONTEXT_CHARS` and free to span
-lines, is the why; each option is at most `MAX_OPTION_CHARS`. `checked_round(round, limits=True)` refuses with
+lines, is the why; its four optional card parts (#1798) are `what`, one line of at most `MAX_WHAT_CHARS`, `why_you`,
+one line of at most `MAX_WHY_YOU_CHARS`, `steps`, at most `MAX_STEPS_CHARS` and free to span lines, and `after`, one
+line of at most `MAX_AFTER_CHARS`; each option is at most `MAX_OPTION_CHARS`. `checked_round(round, limits=True)` refuses with
 `Refused` the first failure, in this order: `NO_QUESTIONS` (`questions` not a list, or empty), `TOO_MANY_QUESTIONS`,
 `BAD_BLOCKER` (`blocker` present and not a bool); then, per question (`n` counts from 1): `QUESTION_SHAPE` (not an
-object, or a key outside `question, context, blocks, options, recommended, needs_words, owner_only, consequential,
-pictures, look, replaces, action`), `QUESTION_MEMBER` for `question` (not a string non-empty after stripping),
+object, or a key outside `question, context, what, why_you, steps, after, blocks, options, recommended, needs_words,
+owner_only, consequential, pictures, look, replaces, action, need`), `QUESTION_MEMBER` for `question` (not a string non-empty after stripping),
 `ASK_TOO_LONG`, `QUESTION_MEMBER` for `context` (present and not a string non-empty after stripping),
-`CONTEXT_TOO_LONG`, `QUESTION_MEMBER` for `blocks` (one line), `OPTION_COUNT`, `QUESTION_MEMBER` for `options` (an
+`CONTEXT_TOO_LONG`, `QUESTION_MEMBER` for `blocks` (one line), then (#1798) for each of `what`, `why_you`, `steps` and
+`after` in that order `QUESTION_MEMBER` (present and not a string non-empty after stripping, or, for all but `steps`,
+holding a line break) and `WHAT_TOO_LONG`, `WHY_TOO_LONG`, `STEPS_TOO_LONG` or `AFTER_TOO_LONG` (over its limit), (#2175) `NEED_SHAPE` (`need` present and not an object of `issue`, an int that is not a bool
+and at least 1, and optionally `credential` and `start`, each `true`) and `CREDENTIAL_WORDS` (a `need` with
+`credential` on a question that has `needs_words`), `OPTION_COUNT` (two to four options, exactly one when the need is a
+credential), `QUESTION_MEMBER` for `options` (an
 option not a string non-empty after stripping), `OPTION_TOO_LONG`, `QUESTION_MEMBER` for `options` again (an option
 with a line break or over `MAX_LINE_CHARS`), `OPTION_TWICE` (two options equal after stripping) and
 `NO_RECOMMENDATION` (`recommended` not a string whose strip equals one stripped option), then (#1260) `LOOK_SHAPE`
@@ -411,26 +427,32 @@ in any case, also written "screen shot", a `.png` file or a folder with a `scree
 question's number and ask; a round read back from the log (`limits=False`) and a check with `files_withheld=True`
 (the service's dry run, whose round has its `file` members left out) skip it. After the questions `REPLACES_TWICE`
 names the first question whose `replaces` equals an earlier question's (also with `limits=False`).
-`REPLACES_REFUSED` is the service's refusal of a mark that names no open question of the sprint. `PICTURE_UNKNOWN`
+`REPLACES_REFUSED` is the service's refusal of a mark that names no open question of the sprint, and
+`REPLACES_UNCHANGED` (#2332) its refusal, after `REPEATS_OPEN`, of a replacing question for which
+`unchanged(asked, old, blocker)` holds: the checked question and its round's `blocker` equal the open `Question` it names in its question,
+context, blocks, options, recommended, `needs_words`, `need`, `what`, `why_you`, `steps`, `after`, the look's issue, pr, head and approve, and
+its pictures' picture, line and pair in order; every other member is left out of the comparison. `PICTURE_UNKNOWN`
 and `PICTURE_FOREIGN` name the service's refusals of a picture it does not hold or another sprint sent. A brief and
 a report check their picture list with the same loop (#1091): `checked_pictures(owner, pictures, *, limits=True)`
 with `owner` `"brief"` or `"report"` takes the same steps in the same order and refuses under `PART_PICTURES_SHAPE`,
 `PART_TOO_MANY_PICTURES`, `PART_PICTURE_SHAPE`, `PART_PICTURE_MEMBER`, `PART_LINE_TOO_LONG` and `PART_PAIR_TWICE`
 (each formatted with `owner`, and `m` or `pair` as above), and `PART_PICTURE_UNKNOWN` and `PART_PICTURE_FOREIGN`
 name the service's refusals. `picture_ids(members)` is the unique `picture` values of checked members in first-seen
-order. With `limits=False` the three limit steps are replaced by today's caps: a `QUESTION_MEMBER` for a `question`
-or `context` over `MAX_QUESTION_CHARS` (an option's cap is `MAX_LINE_CHARS`), and a picture's line over
+order. With `limits=False` the three limit steps are replaced by today's caps: a `QUESTION_MEMBER` for a `question`,
+`context` or one of the four card parts over `MAX_QUESTION_CHARS` (an option's cap is `MAX_LINE_CHARS`), and a picture's line over
 `MAX_LINE_CHARS`; the picture count cap stays. It returns a new `{"blocker": <bool>, "questions": [{"question",
-"blocks", "options", "recommended"}]}` with every text stripped, a question carrying `"context"` only when the round
+"blocks", "options", "recommended"}]}` with every text stripped, a question carrying `"context"` (and likewise `"what"`, `"why_you"`, `"steps"` and `"after"`, stripped) only when the round
 gave one, `"needs_words"` (the stripped option texts, in the given order) only when it gave one, `"owner_only"`
 (`true`) only when it gave it, `"consequential"` (`true`) only when it gave it, `"action"` (`action_card`) only when
 it gave one, `"look"` (`{"issue", "pr", "head", "approve"}`, `approve` stripped) only when it gave one, and
 `"pictures"` (`{"picture", "line"}` plus `"pair"` when given) only when it gave a non-empty list, and `"replaces"`
-(`{"round", "index"}`) only when it gave one. `replaced(checked)` is the `(round, index)` each question's `replaces`
+(`{"round", "index"}`) only when it gave one and `"need"` (`{"issue"}` plus `credential` and `start` as given) only when it gave one. `replaced(checked)` is the `(round, index)` each question's `replaces`
 names in a checked round, in question order. `round_pictures(checked)` is the unique picture ids of a checked round,
 in question then picture order. `parse_ask_request(body)` reads the manager's `{"sprint_id", "secret", "round"}`
-(exactly those keys, plus an optional `"dry_run"` that must be `true`) and returns `(sprint_id, secret, round,
-dry_run)`, `round` an object whose keys are a subset of `questions, blocker`; `parse_round_answer(body)` reads the
+(exactly those keys, plus an optional `"dry_run"` that must be `true` and, only beside it, an optional
+`"uploading"`, a list of unique strings that fully match `PICTURE_ID`) and returns `(sprint_id, secret, round,
+dry_run, uploading)`, `uploading` a frozenset, None unless given (an empty list is given: it says the round is whole), `round` an object whose keys are a subset of
+`questions, blocker`; `parse_round_answer(body)` reads the
 page's body, one or both of `choice` and `text`, and returns `(project_id, sprint_id, round_id, index, choice,
 text)` with an absent one None; `parse_look_retry(body)` reads the page's retry of a look card's approval, exactly
 `{"project_id", "sprint_id", "round": <int >= 1>, "question": <int >= 0>}`, and returns `(project_id, sprint_id,
@@ -441,10 +463,11 @@ The fold keeps each open sprint's `Question`s on `SprintState.questions`, ordere
 `checked_round(..., limits=False)` accepts the row's `questions` and `blocker` (absent: false), so a logged round
 over a limit folds whole and renders cut; each checked question is then added with `round_id` the row's `seq`, its
 `index` and `at`, and its `look` kept as a `QuestionLook`, its `needs_words` (`Question.needs_words`, `()` when the
-round gave none) and `owner_only` (`Question.owner_only`, false unless the round marked it: a question only the
-console's owner answers, #1263) and `consequential` (`Question.consequential`, false unless the round marked it: the
+round gave none) and `owner_only` (`Question.owner_only`, false unless the round marked it: a go-ahead only the
+console's owner or the colleague who started the sprint answers, #1263) and `consequential`
+(`Question.consequential`, false unless the round marked it: the
 page opens its card with nothing picked, #1265) and `action` (`Question.action`, None when the round gave none) and
-`action_used_at` (`action_card.folded_use`). Each checked question's pictures become `Question.pictures`,
+`action_used_at` (`action_card.folded_use`) and `need` (`Question.need`, the checked mark, None when the round gave none, #2175). Each checked question's pictures become `Question.pictures`,
 `QuestionPicture`s in order. A `picture.stored` row adds its `picture` to `SprintState.pictures` when its
 `sprint_id` is folded and `picture` fully matches `PICTURE_ID`; any other such row changes nothing. A
 `questions.asked`, `brief.sent` or `sprint.reported` row of a folded sprint adds the members of its top-level
@@ -453,7 +476,7 @@ picture its kept row names after retention has removed the `picture.stored` row.
 row that applies also reads its pictures back: `Brief.pictures` and `Report.pictures` are the `QuestionPicture`s of
 `checked_pictures(owner, <the logged pictures>, limits=False)`, so a logged line over `MAX_PICTURE_LINE_CHARS` folds
 whole and renders cut, and are `()` when the key is absent or that check refuses; a refusal there never drops the
-brief or the report. The fold does not enforce one open round; the service does. A `question.answered` row applies
+brief or the report. The fold takes every round. A `question.answered` row applies
 only when its `round` and `index` (ints, not bools) name an unanswered question of the sprint, its `answer` is a
 string and its `chosen` is null or one of the question's options: the question then keeps `answer`, `chosen`,
 `answered_at` (the row's `at`) and `differs`, computed as `chosen != recommended` (the row's own `differs` is not
@@ -490,7 +513,10 @@ row, changes nothing, and so does an answer naming a withdrawn question: no answ
 `index` (ints, not bools) name an unanswered, unwithdrawn question of the sprint: that question's `withdrawn_at`
 becomes the row's `at`. A `questions.asked` row the fold accepts first withdraws each own open question its
 `replaces` marks name (`withdrawn_at` the row's `at`, `replaced_by` the row's `seq`), then adds its questions; a
-mark naming anything else is ignored and the round still folds. `withdrawable(state, round_id, index, others=())`
+mark naming anything else is ignored and the round still folds. An added question whose `replaces` names a
+question that row withdraws gets `first_asked` (#2332), that question's `first_asked` or else its `at`, so the
+time follows a chain of replacements back to the first question; every other question has `first_asked` None
+(read `first_asked or at` for the time a question has been waiting). `withdrawable(state, round_id, index, others=())`
 returns the open question of `state` or raises `Refused`, in this order: `QUESTION_FOREIGN` when the pair is no
 question of `state` but one of a sprint in `others`, else `UNKNOWN_QUESTION`; `ANSWERED_ALREADY`;
 `WITHDRAWN_ALREADY`. (`TAKEN_BACK` is the answer's refusal for a withdrawn question.)
@@ -711,6 +737,8 @@ yet proven` and `, <dropped> dropped` for each non-zero count. The new texts are
 The module reads no clock and no environment; only the secret helpers touch the filesystem.
 """
 
+import base64
+import binascii
 import fnmatch
 import json
 import math
@@ -725,7 +753,7 @@ from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from pathlib import Path
 
-from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
+from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console import action_card, deliveries
 from agent_tools.console.action_card import ActionPermitRequest, QuestionAction
 from agent_tools.console.deliveries import DELIVERY_SEEN
@@ -746,6 +774,7 @@ from agent_tools.console.manager import FAILED_TEXT, MISSING_TEXT, UNAVAILABLE_T
 from agent_tools.console.manager import WAITING_TEXT as MANAGER_WAITING_TEXT, is_manager_session, launched_short_id
 from agent_tools.console.permission import Permission, from_payload
 from agent_tools.console.pictures import PICTURE_ID
+from agent_tools.console.sprint_time import PAUSED, REFUSED, Hold
 from agent_tools.console.sessions import SEEN
 
 MAX_GOAL_CHARS = 2000
@@ -776,7 +805,7 @@ QUOTA_TEXT = MANAGER_WAITING_TEXT
 NO_PROGRESS_TEXT = "the manager has stopped making progress on {title}"
 NOT_STUCK = "this sprint's manager is not waiting for you"
 REPORT_MEMBERS = ("status", "phase", "milestone", "tracker_url", "issues", "inbox", "next")
-REPORT_OPTIONAL = ("wait_until", "paused")
+REPORT_OPTIONAL = ("wait_until", "wait_reason", "paused")
 MAX_WAIT_HOURS = 24
 REPORT_PHASES = ("running", "closing", "done")
 LANDED = "landed"
@@ -801,6 +830,10 @@ MAX_QUESTION_CHARS = 1000
 MAX_TITLE_CHARS = 60
 MAX_ASK_CHARS = 140
 MAX_CONTEXT_CHARS = 400
+MAX_WHAT_CHARS = 140
+MAX_WHY_YOU_CHARS = 200
+MAX_STEPS_CHARS = 400
+MAX_AFTER_CHARS = 200
 MAX_OPTION_CHARS = 80
 MAX_PICTURES = 8
 MAX_PICTURE_LINE_CHARS = 140
@@ -835,6 +868,19 @@ BALL_PAUSED = "paused"
 BALL_TEXT = {BALL_MANAGER: "manager working", BALL_OWNER: "waiting on you",
              BALL_NOBODY: "nothing running, may be stuck",
              BALL_WAITING: "waiting", BALL_PAUSED: "paused"}
+BALL_MOVING_TEXT = "moving on its own"
+
+
+def ball_words(ball: str, manager_working: bool, wait: str | None) -> str:
+    """The words of a sprint's ball (#1799). `BALL_TEXT[ball]` for every ball but the manager's. The manager's reads
+    "manager working" only when `manager_working` (one of the sprint's own manager sessions is listed working), else
+    the wait sentence when one is given, else `BALL_MOVING_TEXT`: a sprint moved by a release step or CI is not
+    a manager at work."""
+    if ball != BALL_MANAGER or manager_working:
+        return BALL_TEXT[ball]
+    return wait if wait else BALL_MOVING_TEXT
+
+
 NOW_STOPPING_TEXT = "finishing what is mid-merge, then stopping"
 NOW_PERMISSION_TEXT = "waiting for you to allow or refuse a command on its card"
 NOW_DEAF_TEXT = "the manager cannot hear the console: bring it back or drop the sprint"
@@ -853,6 +899,7 @@ NOW_PAUSED_TEXT = "paused: {reason}"
 NOW_UNREAD_TEXT = "waiting for the manager to read your message"
 NOW_STARTING_TEXT = "starting the work"
 NOW_QUIET_TEXT = "last seen {phrase}"
+NOW_IDLE_TEXT = "nothing is running"
 CHECK_LINE_TEXT = "Your check: {question}"
 NOW_CI_TEXT = "waiting for GitHub's automatic checks on the proposed change"
 NOW_COMMITTING_TEXT = "a delivery is saving its changes"
@@ -867,6 +914,10 @@ SPRINT_ID = re.compile(r"[0-9a-f]{16}")
 UNREGISTERED = "this project is not registered"
 EMPTY = "write the goal first"
 TOO_LONG = "a goal is at most 2000 characters"
+GOAL_HOLDS_PICTURES_HEADER = "a goal cannot hold the line that marks its pictures"
+GOAL_TOO_MANY_PICTURES = f"a goal has at most {MAX_PICTURES} pictures"
+GOAL_PICTURE_BIG = "picture {m} is over 2 MiB"
+GOAL_PICTURE_BAD = "picture {m}: {reason}"
 NOT_OPEN = "this sprint is not open"
 SECRET_REFUSED = "secret refused"
 MISSING_PART = "the brief has no {part}"
@@ -874,10 +925,12 @@ REPORT_MEMBER = "the report has no valid {member}"
 STATUS_NUMBER = "the status line names an issue number"
 WAIT_PAST = "the report's wait_until is not in the future"
 WAIT_TOO_FAR = f"the report's wait_until is more than {MAX_WAIT_HOURS} hours ahead"
-PAUSED = "paused"
 WAIT_UNTIL = "wait_until"
 PAUSED_NUMBER = "the pause reason names an issue number"
 WAIT_AND_PAUSE = "a report states a wait_until or a paused reason, not both"
+WAIT_NO_REASON = "the report's wait_until needs a wait_reason: one line saying what the sprint waits for"
+WAIT_REASON_ALONE = "the report's wait_reason needs a wait_until"
+WAIT_REASON_NUMBER = "the wait reason names an issue number"
 CLOSING_MEMBER = "the closing report has no valid {member}"
 SUMMARY_NUMBER = "the summary's first line names an issue number"
 NOT_ENDED = "an issue of this sprint is neither landed nor dropped"
@@ -936,16 +989,26 @@ TITLE_TOO_LONG = f"the brief's title is at most {MAX_TITLE_CHARS} characters"
 ASK_TOO_LONG = (f"question {{n}}'s ask is over {MAX_ASK_CHARS} characters: keep it to the question "
                 "the owner answers and move the rest into context")
 CONTEXT_TOO_LONG = f"question {{n}}'s context is over {MAX_CONTEXT_CHARS} characters"
+WHAT_TOO_LONG = f"question {{n}}'s what is over {MAX_WHAT_CHARS} characters"
+WHY_TOO_LONG = f"question {{n}}'s why you is over {MAX_WHY_YOU_CHARS} characters"
+STEPS_TOO_LONG = f"question {{n}}'s steps is over {MAX_STEPS_CHARS} characters"
+AFTER_TOO_LONG = f"question {{n}}'s after is over {MAX_AFTER_CHARS} characters"
 OPTION_TOO_LONG = f"question {{n}} has an option over {MAX_OPTION_CHARS} characters"
 QUESTION_MEMBER = "question {n} has no valid {member}"
 OPTION_COUNT = "question {n} needs two to four options"
 OPTION_TWICE = "question {n} offers one option twice"
 NO_RECOMMENDATION = "question {n} recommends none of its options"
 NEEDS_WORDS_SHAPE = "question {n}'s needs_words must list some of its options, each once"
+NEED_SHAPE = ("question {n}'s need is not an object of issue (a whole number of at least 1), "
+              "and credential and start, each true when given")
+CREDENTIAL_WORDS = "question {n} is a credential need and takes no needs_words: its one option is the answer"
+CREDENTIAL_ANSWER = "this card only asks whether the key is in place: pick its option and type nothing"
 OWNER_ONLY_SHAPE = "question {n}'s owner_only must be true when given"
 CONSEQUENTIAL_SHAPE = "question {n}'s consequential must be true when given"
 WORDS_NEEDED = "say what to change"
-ROUND_OPEN = "a round of questions is already open"
+REPEATS_OPEN = "question {n} repeats round {round} question {index}, which is still open: leave it open, or replace it with replaces only if the new question changes it"
+REPLACES_UNCHANGED = ("question {n} replaces round {round} question {index} and changes nothing: "
+                      "leave that question open as it is and send only the new questions")
 UNKNOWN_QUESTION = "this question is not known"
 ANSWERED_ALREADY = "this question is already answered"
 QUESTION_FOREIGN = "this question belongs to another sprint"
@@ -1009,12 +1072,14 @@ RELAY_AGAIN, WAKE_UNREAD = "relay_again", "wake_unread"
 STILL_RUNNING_TEXT = "the manager's session did not stop for the wake"
 MESSAGE_APPROVED = "approved"
 MESSAGE_CHANGES = "changes"
-MESSAGE_TEXT = "text"
+MESSAGE_TEXT, MESSAGE_STEPS = "text", "steps"
 LOOK_MOVED, LOOK_POSTING, LOOK_POSTED, LOOK_FAILED = "moved", "posting", "posted", "failed"
 LOOK_FOUND_STATES = ("open", "closed", "merged")
 MESSAGE_ANSWER = "answer"
 MESSAGE_STOP = "stop"
 MESSAGE_LOOK_MOVED = "look-moved"
+MESSAGE_RUN_STOPPED = "run-stopped"
+ENGINE_STOP = "engine_stop"
 LOOK_MOVED_OPEN = ("The owner chose to approve your look card (round {round}, question {index}) for head {head} "
                    "of pull request {pr}, but the pull request is now at {found}. Nothing was recorded and "
                    "the card is open again: replace it with pictures of {found}.")
@@ -1078,6 +1143,7 @@ class Report:
     wait_until: str | None = None
     paused: str | None = None
     finished: tuple[int, ...] = ()
+    wait_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1148,6 +1214,8 @@ class Message:
     relays: int = 0
     relayed_at: str | None = None
     woken_at: str | None = None
+    check: str | None = None
+    engine_stop: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1199,6 +1267,12 @@ class Question:
     consequential: bool = False
     action: QuestionAction | None = None
     action_used_at: str | None = None
+    need: dict | None = None
+    first_asked: str | None = None
+    what: str | None = None
+    why_you: str | None = None
+    steps: str | None = None
+    after: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1259,12 +1333,14 @@ class SprintState:
     idle_nudged_at: str | None = None
     no_progress_at: str | None = None
     pictures: frozenset[str] = frozenset()
+    goal_pictures: tuple[str, ...] = ()
     notices: tuple[Notice, ...] = ()
     permission: Permission | None = None
     started_by: str | None = None
     delivered: frozenset[int] = frozenset()
     faults: tuple[LiveFault, ...] = ()
     manager_short_id: str | None = None
+    holds: tuple[Hold, ...] = ()
 
     @property
     def state(self) -> str:
@@ -1282,7 +1358,10 @@ def _decoded(body: bytes) -> object:
 
 
 def _object(body: bytes, keys: set[str], project: bool = True) -> dict:
-    value = _decoded(body)
+    return _shaped(_decoded(body), keys, project)
+
+
+def _shaped(value: object, keys: set[str], project: bool = True) -> dict:
     if not isinstance(value, dict) or set(value) != keys:
         raise ValueError(f"the body must be an object of {', '.join(sorted(keys))}")
     if project:
@@ -1304,11 +1383,25 @@ def _version(value: object) -> int:
     return value
 
 
-def parse_goal(body: bytes) -> tuple[str, str]:
-    value = _object(body, {"project_id", "goal"})
+def parse_goal(body: bytes) -> tuple[str, str, tuple[bytes, ...]]:
+    decoded = _decoded(body)
+    with_pictures = isinstance(decoded, dict) and "pictures" in decoded
+    value = _shaped(decoded, {"project_id", "goal"} | ({"pictures"} if with_pictures else set()))
     if not isinstance(value["goal"], str):
         raise ValueError("goal must be a string")
-    return value["project_id"], value["goal"]
+    pictures: list[bytes] = []
+    if with_pictures:
+        if not isinstance(value["pictures"], list):
+            raise ValueError("pictures must be a list")
+        if not all(isinstance(item, str) for item in value["pictures"]):
+            raise ValueError("each picture must be a base64 string")
+        # Only one picture past the limit is decoded: it is how the service sees the excess and refuses it.
+        for item in value["pictures"][:MAX_PICTURES + 1]:
+            try:
+                pictures.append(base64.b64decode(item, validate=True))
+            except (binascii.Error, ValueError) as error:
+                raise ValueError("each picture must be base64") from error
+    return value["project_id"], value["goal"], tuple(pictures)
 
 
 def parse_withdraw(body: bytes) -> tuple[str, str]:
@@ -1354,12 +1447,13 @@ def parse_report_request(body: bytes) -> tuple[str, str, dict, bool]:
 ROUND_KEYS = ("questions", "blocker")
 
 
-def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool]:
+def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool, frozenset[str] | None]:
     value = _decoded(body)
     dry_run = isinstance(value, dict) and "dry_run" in value
     if dry_run and value["dry_run"] is not True:
         raise ValueError("dry_run must be true when given")
-    value = _object(body, {"sprint_id", "secret", "round"} | ({"dry_run"} if dry_run else set()),
+    value = _object(body, {"sprint_id", "secret", "round"}
+                    | ({"dry_run"} | ({"uploading"} & set(value)) if dry_run else set()),
                     project=False)
     sprint_id = _sprint_id(value["sprint_id"])
     if not isinstance(value["secret"], str):
@@ -1367,7 +1461,14 @@ def parse_ask_request(body: bytes) -> tuple[str, str, dict, bool]:
     round_ = value["round"]
     if not isinstance(round_, dict) or not set(round_) <= set(ROUND_KEYS):
         raise ValueError(f"round must be an object of {', '.join(ROUND_KEYS)}")
-    return sprint_id, value["secret"], round_, dry_run
+    uploading = value.get("uploading")
+    if uploading is None and "uploading" not in value:
+        return sprint_id, value["secret"], round_, dry_run, None
+    if (not isinstance(uploading, list)
+            or not all(isinstance(one, str) and PICTURE_ID.fullmatch(one) for one in uploading)
+            or len(set(uploading)) != len(uploading)):
+        raise ValueError("uploading must be a list of unique picture ids")
+    return sprint_id, value["secret"], round_, dry_run, frozenset(uploading)
 
 
 def _count(value: object, least: int) -> int:
@@ -1696,15 +1797,20 @@ def checked_report(report: dict, now_ms: int | Fraction | None = None) -> dict:
                 raise Refused(WAIT_PAST)
             if wait > (now_ms + MAX_WAIT_HOURS * 3_600_000) * 1000:
                 raise Refused(WAIT_TOO_FAR)
-    paused = None
-    if "paused" in report:
-        if not _line(report["paused"]):
-            raise Refused(REPORT_MEMBER.format(member="paused"))
-        paused = report["paused"].strip()
-        if re.search(r"#\d", paused):
-            raise Refused(PAUSED_NUMBER)
-    if wait is not None and paused is not None:
+    texts = {}
+    for member, number in (("paused", PAUSED_NUMBER), ("wait_reason", WAIT_REASON_NUMBER)):
+        if member in report:
+            if not _line(report[member]):
+                raise Refused(REPORT_MEMBER.format(member=member))
+            texts[member] = report[member].strip()
+            if re.search(r"#\d", texts[member]):
+                raise Refused(number)
+    if wait is not None and "paused" in texts:
         raise Refused(WAIT_AND_PAUSE)
+    if wait is None and "wait_reason" in texts:
+        raise Refused(WAIT_REASON_ALONE)
+    if wait is not None and now_ms is not None and "wait_reason" not in texts:
+        raise Refused(WAIT_NO_REASON)
     pictures = checked_pictures("report", report["pictures"]) if "pictures" in report else []
     checked = {"status": report["status"].strip(), "phase": report["phase"],
                "milestone": report["milestone"].strip(), "tracker_url": report["tracker_url"],
@@ -1713,8 +1819,7 @@ def checked_report(report: dict, now_ms: int | Fraction | None = None) -> dict:
                "inbox": sorted(set(report["inbox"])), "next": report["next"].strip()}
     if wait is not None:
         checked["wait_until"] = _wait_text(wait)
-    if paused is not None:
-        checked["paused"] = paused
+    checked.update(texts)
     if pictures:
         checked["pictures"] = pictures
     return checked
@@ -1726,12 +1831,20 @@ LOOK_WORDS = re.compile(r"\bscreen ?shots?\b|\.png\b|(?:^|[/\\])screenshots(?:[/
                         re.IGNORECASE)
 
 
+# A question's four optional card parts (#1798), each `(one line, limit, refusal)`, in the order they are checked.
+CARD_PARTS = {"what": (True, MAX_WHAT_CHARS, WHAT_TOO_LONG),
+              "why_you": (True, MAX_WHY_YOU_CHARS, WHY_TOO_LONG),
+              "steps": (False, MAX_STEPS_CHARS, STEPS_TOO_LONG),
+              "after": (True, MAX_AFTER_CHARS, AFTER_TOO_LONG)}
+
+
 def _checked_question(n: int, question: object, limits: bool, files_withheld: bool) -> dict:
     if not isinstance(question, dict) or not set(question) <= {"question", "context", "blocks",
                                                                 "options", "recommended",
                                                                 "needs_words", "owner_only",
                                                                 "consequential", "pictures",
-                                                                "look", "replaces", "action"}:
+                                                                "look", "replaces", "action",
+                                                                "need", *CARD_PARTS}:
         raise Refused(QUESTION_SHAPE.format(n=n))
     text, blocks = question.get("question"), question.get("blocks")
     if not _text(text):
@@ -1750,8 +1863,25 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
             raise Refused(QUESTION_MEMBER.format(n=n, member="context"))
     if not _line(blocks):
         raise Refused(QUESTION_MEMBER.format(n=n, member="blocks"))
+    for member, (one_line, limit, too_long) in CARD_PARTS.items():
+        if member not in question:
+            continue
+        part = question[member]
+        if not _text(part) or (one_line and ("\n" in part or "\r" in part)):
+            raise Refused(QUESTION_MEMBER.format(n=n, member=member))
+        if limits and len(part.strip()) > limit:
+            raise Refused(too_long.format(n=n))
+        if not limits and len(part.strip()) > MAX_QUESTION_CHARS:
+            raise Refused(QUESTION_MEMBER.format(n=n, member=member))
+    need = question.get("need")
+    if "need" in question and not _need_mark(need):
+        raise Refused(NEED_SHAPE.format(n=n))
+    credential = "need" in question and need.get("credential") is True
+    if credential and "needs_words" in question:
+        raise Refused(CREDENTIAL_WORDS.format(n=n))
     options = question.get("options")
-    if not isinstance(options, list) or not MIN_OPTIONS <= len(options) <= MAX_OPTIONS:
+    if (not isinstance(options, list)
+            or (len(options) != 1 if credential else not MIN_OPTIONS <= len(options) <= MAX_OPTIONS)):
         raise Refused(OPTION_COUNT.format(n=n))
     if not all(_text(option) for option in options):
         raise Refused(QUESTION_MEMBER.format(n=n, member="options"))
@@ -1801,6 +1931,9 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
                "recommended": recommended.strip()}
     if "context" in question:
         checked["context"] = context.strip()
+    for member in CARD_PARTS:
+        if member in question:
+            checked[member] = question[member].strip()
     if "needs_words" in question:
         checked["needs_words"] = kept
     if "owner_only" in question:
@@ -1817,10 +1950,18 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
                              "approve": question["action"]["approve"].strip()}
     if "replaces" in question:
         checked["replaces"] = {"round": replaces["round"], "index": replaces["index"]}
+    if "need" in question:
+        checked["need"] = dict(need)
     return checked
 
 
 HEAD = re.compile(r"[0-9a-f]{40}")
+
+
+def _need_mark(need: object) -> bool:
+    return (isinstance(need, dict) and "issue" in need and set(need) <= {"issue", "credential", "start"}
+            and _id(need["issue"]) and need["issue"] >= 1
+            and all(need[key] is True for key in ("credential", "start") if key in need))
 
 
 def _look_mark(look: object) -> bool:
@@ -1922,6 +2063,39 @@ def checked_round(round_: dict, *, limits: bool = True, files_withheld: bool = F
         if mark is not None and mark in marks[:n - 1]:
             raise Refused(REPLACES_TWICE.format(n=n))
     return {"blocker": blocker, "questions": checked}
+
+
+def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
+    """Whether a checked question says what the open question `old` it replaces already says.
+
+    `blocker` is the checked round's flag, which the card shows as "stops all work". It compares only
+    the members a manager can change on a card: the round's `blocker`, the ask, context, blocks, options,
+    recommendation, `needs_words` (as a set: the card only asks whether an option is in it), `need`,
+    the four card parts `what`, `why_you`, `steps` and `after`,
+    `owner_only`, whether the card is consequential (the mark, or a look, an action or a before/after
+    pair: the card shows the same either way), the `action`, the look's issue, pr, head and approve, and the
+    pictures' picture, line and pair in order."""
+    look = asked.get("look")
+    return (blocker == old.blocker
+            and asked["question"] == old.question and asked.get("context") == old.context
+            and asked["blocks"] == old.blocks and asked["options"] == list(old.options)
+            and asked["recommended"] == old.recommended
+            and set(asked.get("needs_words", ())) == set(old.needs_words)
+            and asked.get("need") == old.need
+            and all(asked.get(part) == getattr(old, part) for part in CARD_PARTS)
+            and asked.get("owner_only", False) == old.owner_only
+            and (asked.get("consequential", False) or look is not None or asked.get("action") is not None
+                 or is_look(p.get("pair") for p in asked.get("pictures", ())))
+            == (old.consequential or old.look is not None or old.action is not None
+                or is_look(p.pair for p in old.pictures))
+            and asked.get("action") == (None if old.action is None else
+                                        {"command": old.action.command,
+                                         "approve": old.action.approve})
+            and (look is None) == (old.look is None)
+            and (look is None or look == {"issue": old.look.issue, "pr": old.look.pr,
+                                          "head": old.look.head, "approve": old.look.approve})
+            and [(p["picture"], p["line"], p.get("pair")) for p in asked.get("pictures", ())]
+            == [(p.picture, p.line, p.pair) for p in old.pictures])
 
 
 def replaced(checked: dict) -> list[tuple[int, int]]:
@@ -2526,8 +2700,7 @@ def notice_block(entries: Iterable[Mapping], sprint_id: str, now_ms: int) -> str
 def inbox_entry(message: Message) -> dict:
     entry = {"id": message.message_id, "kind": message.kind, "version": message.version,
              "text": message.text, "at": message.at}
-    if message.by is not None:
-        entry["by"] = message.by
+    entry.update({k: v for k, v in (("by", message.by), ("check", message.check)) if v is not None})
     if message.kind == MESSAGE_ANSWER:
         words = (message.words if message.words is not None
                  else message.text if message.chosen is None else None)
@@ -2566,7 +2739,8 @@ def _folded_brief(state: SprintState, event: Event) -> SprintState:
             return replace(state,
                            brief=Brief(version, parts, event.at, NONE, None, None,
                                        _read_back_pictures("brief", logged)),
-                           report=None if superseded else state.report)
+                           report=None if superseded else state.report,
+                           holds=_closed_holds(state.holds, event.at) if superseded else state.holds)
         return state
     if brief is None or version != brief.version or brief.decision != NONE:
         return state
@@ -2713,10 +2887,15 @@ def _nudged_message(message: Message, at: str, route: object) -> Message:
 def _folded_message(state: SprintState, event: Event) -> SprintState:
     payload = event.payload
     if event.kind == SPRINT_MESSAGED:
-        text = payload.get("text")
+        text, check = payload.get("text"), payload.get("check")
+        engine_stop = payload.get(ENGINE_STOP)
         if isinstance(text, str):
-            return _with_message(state, Message(event.seq, MESSAGE_TEXT, event.at, None, text,
-                                                by=actor_of(payload)))
+            steps = isinstance(check, str)
+            stopped = not steps and isinstance(engine_stop, str)
+            kind = MESSAGE_STEPS if steps else MESSAGE_RUN_STOPPED if stopped else MESSAGE_TEXT
+            return _with_message(state, Message(event.seq, kind, event.at, None, text, by=actor_of(payload),
+                                                check=check if steps else None,
+                                                engine_stop=engine_stop if stopped else None))
     elif event.kind == SPRINT_READ:
         through = payload.get("through")
         if _id(through):
@@ -2750,6 +2929,12 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
     return state
 
 
+def _first_asked(gone: dict, mark: dict | None) -> str | None:
+    """The time the question a replacing one withdraws was first asked, through its own replacements."""
+    old = None if mark is None else gone.get((mark["round"], mark["index"]))
+    return None if old is None else old.first_asked or old.at
+
+
 def _folded_question(state: SprintState, event: Event) -> SprintState:
     payload = event.payload
     if not takes_questions(state):
@@ -2763,6 +2948,8 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
         except Refused:
             return state
         marks = set(replaced(checked))
+        gone = {(q.round_id, q.index): q for q in state.questions
+                if (q.round_id, q.index) in marks and q.answer is None and q.withdrawn_at is None}
         withdrawn = tuple(
             replace(question, withdrawn_at=event.at, replaced_by=event.seq)
             if (question.round_id, question.index) in marks and question.answer is None
@@ -2777,6 +2964,10 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
                                owner_only=row.get("owner_only", False) is True,
                                consequential=row.get("consequential", False) is True,
                                action=QuestionAction(**row["action"]) if "action" in row else None,
+                               need=row.get("need"),
+                               what=row.get("what"), why_you=row.get("why_you"),
+                               steps=row.get("steps"), after=row.get("after"),
+                               first_asked=_first_asked(gone, row.get("replaces")),
                                pictures=tuple(QuestionPicture(p["picture"], p["line"],
                                                               p.get("pair"))
                                               for p in row.get("pictures", ())))
@@ -2981,6 +3172,28 @@ def _folded_idle(state: SprintState, event: Event) -> SprintState:
     return state
 
 
+def _closed_holds(holds: tuple[Hold, ...], at: str, kind: str | None = None, keep: frozenset = frozenset()) -> tuple[Hold, ...]:
+    """`holds` with each one that still runs at `at` ended there, of `kind` only when given, except the ones whose (kind, until)
+    is in `keep`: an untimed hold has no `until`, a timed one runs while its `until` has not passed."""
+    now = parse_rfc3339_utc(at)
+    return tuple(h if (kind is not None and h.kind != kind) or (h.kind, h.until) in keep
+                 or (h.until is not None and parse_rfc3339_utc(h.until) <= now) else h._replace(until=at) for h in holds)
+
+
+def _stated_holds(state: SprintState, report: "Report", at: str) -> tuple[Hold, ...]:
+    """The sprint's hold history after `report` (#1795): the holds the report states (a pause, a timed wait, a merge refusal)
+    run from the report that first stated them, one the report no longer states ends at its time, and one it states again
+    keeps its start, so a repeated report never moves it."""
+    stated = [*([(PAUSED, None)] if report.paused is not None else []),
+              *([(PAUSED, report.wait_until)] if report.wait_until is not None else []),
+              *([(REFUSED, None)] if refused_reason(report.status) is not None else [])]
+    kept = _closed_holds(state.holds, at, keep=frozenset(stated))
+    running = {(h.kind, h.until) for h in kept if h.until is None
+               or parse_rfc3339_utc(h.until) > parse_rfc3339_utc(at)}
+    return (*kept, *(Hold(kind, at, until) for kind, until in stated if (kind, until) not in running
+                     and (until is None or parse_rfc3339_utc(until) > parse_rfc3339_utc(at))))
+
+
 def _folded_report(state: SprintState, event: Event) -> SprintState:
     report = event.payload.get("report")
     if state.state != STARTING or not isinstance(report, dict):
@@ -2996,12 +3209,14 @@ def _folded_report(state: SprintState, event: Event) -> SprintState:
     finished = tuple(sorted(issue for issue in landed if issue in before and before[issue] != LANDED))
     if not finished and state.report is not None:
         finished = tuple(issue for issue in state.report.finished if issue in landed)
-    return replace(state, observed=(), idle_nudges=0, no_progress_at=None,
-                   report=Report(event.at, checked["status"], checked["phase"],
-                                 checked["milestone"], checked["tracker_url"], rows,
-                                 tuple(checked["inbox"]), checked["next"],
-                                 _read_back_pictures("report", report),
-                                 checked.get("wait_until"), checked.get("paused"), finished))
+    folded = Report(event.at, checked["status"], checked["phase"],
+                    checked["milestone"], checked["tracker_url"], rows,
+                    tuple(checked["inbox"]), checked["next"],
+                    _read_back_pictures("report", report),
+                    checked.get("wait_until"), checked.get("paused"), finished,
+                    checked.get("wait_reason"))
+    return replace(state, observed=(), idle_nudges=0, no_progress_at=None, report=folded,
+                   holds=_stated_holds(state, folded, event.at))
 
 
 def _folded_stop_request(state: SprintState, event: Event) -> SprintState:
@@ -3024,7 +3239,8 @@ def _folded_closing(state: SprintState, event: Event) -> SprintState:
         return state
     return replace(state, closing=Closing(
         event.at, checked["summary"], first_line(checked["summary"]),
-        tuple((row["issue"], row["stage"]) for row in checked["issues"]), checked["differently"]))
+        tuple((row["issue"], row["stage"]) for row in checked["issues"]), checked["differently"]),
+        holds=_closed_holds(state.holds, event.at, REFUSED))
 
 
 def _folded_stop(state: SprintState, event: Event) -> SprintState:
@@ -3091,8 +3307,12 @@ def sprint_states(events: Iterable[Event],
         if event.kind == GOAL_STATED:
             goal = event.payload.get("goal")
             if event.project is not None and isinstance(goal, str):
+                listed = event.payload.get("pictures")
+                ids = tuple(p for p in listed if isinstance(p, str) and PICTURE_ID.fullmatch(p)) \
+                    if isinstance(listed, list) else ()
                 folded[sprint_id] = SprintState(sprint_id, event.project, goal, event.seq,
-                                                event.at, started_by=actor_of(event.payload))
+                                                event.at, started_by=actor_of(event.payload),
+                                                pictures=frozenset(ids), goal_pictures=ids)
         elif event.kind == GOAL_WITHDRAWN:
             folded.pop(sprint_id, None)
         elif event.kind in (BRIEF_SENT, BRIEF_APPROVED, BRIEF_REPLIED) and sprint_id in folded:

@@ -843,7 +843,7 @@ class SessionSignalReadingTest(unittest.TestCase):
             self.assertEqual((shown["state"], shown["state_text"]),
                              ("quiet", "quiet for 16 min \u2014 may be stuck"))
             self.assertEqual(shown["ball"], "nobody")
-            self.assertEqual(shown["now_text"], "last seen working on 2 issues.")
+            self.assertEqual(shown["now_text"], "nothing is running")
 
     def test_with_no_process_table_the_reading_equals_todays(self):
         t0 = self.t0

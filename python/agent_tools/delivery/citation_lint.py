@@ -75,7 +75,7 @@ PACKAGE_SOURCE = "python"
 
 def enforcers(root: Path) -> list[str]:
     """The registered enforcers: the suite's members and the `lint` command's module sources."""
-    paths = set(suite_members((root / "justfile").read_text("utf-8")))
+    paths = set(suite_members((root / "justfile").read_text("utf-8"), root))
     for member in members("lint", root):
         if "-m" not in member.argv:
             raise ValueError(f"lint member {member.id} runs no module")

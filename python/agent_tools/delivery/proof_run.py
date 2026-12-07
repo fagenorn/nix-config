@@ -14,7 +14,11 @@ check or the reset at another checkout.
 One operation at a time: `prove` holds an exclusive non-blocking `flock` on `proof-run.lock` from
 before it reads the branch tip and the proven record until after its last line; a held lock is `busy`
 at once, with no tip read and no forge, git or engine call, so the revision proven is the tip as it
-stood when the operation held the lock. The records live in the engine's state directory
+stood when the operation held the lock. A gate, `proof-run.lock.gate` beside the lock, is taken
+(blocking) before the run lock is tried and released as soon as the try is over: the console's
+upkeep (`agent_tools.delivery.proof_watch`) holds the gate for the whole of its local appends, so a
+run waits on it only while the upkeep closes lines, a second run is still `busy`, and the scheduled
+run is never `busy` because of the watch. The records live in the engine's state directory
 (`~/.agents/state/engine`): `proof-runs.jsonl` (attempts) and `proven.jsonl` (proven revisions).
 
 The fixed issue. A run delivers one issue, filed fresh by the run: `TITLE` and `BODY`, whose marker
@@ -30,9 +34,15 @@ pruned, each of which must exit 0.
 The attempt record. Once the lock is held and the branch tip is read, and before the registered
 checkout is resolved or the fixture is touched, one line
 `{"format": 1, "attempt": <uuid4 hex>, "event": "started", "mode", "project", "revision", "at"}`
-(none when the daily revision is `unmoved`); after the engine exits, one line `{"format": 1,
-"attempt", "event": "ended", "code", "end", "run", "issue", "at"}`. `end` and `run` come from the
-engine's one result line on stdout and are `null` when stdout is not exactly one JSON object line. A
+(when the daily revision is `unmoved` the one line is `{"format": 1, "attempt", "event": "unmoved",
+"mode", "project", "revision", "at"}` and nothing else is written); after the engine exits, one line
+`{"format": 1, "attempt", "event": "ended", "code", "end", "run", "issue", "at"}`. `end` and `run`
+come from the engine's one result line on stdout and are `null` when stdout is not exactly one JSON
+object line. A `started` line no `ended` line names is closed by the next run, under the run lock
+and before it reads the tip, as `{"format": 1, "attempt", "event": "ended", "code": null, "end":
+"interrupted", "run": null, "issue": null, "at"}` (`close_interrupted`; the watch in
+`agent_tools.delivery.proof_watch` closes them too, under `upkeep_lock`). Only newline-terminated
+lines are durable: `records` never reads the torn tail `append_history` cuts. A
 step that raises before the engine starts (the tip read, which records `started` with `revision`
 `null` first; the registered checkout; the checkout check, a forge or git call of the reset, the
 issue's creation) still ends the attempt, with `code` 2 and `end`, `run` and `issue` `null`, before
@@ -41,8 +51,9 @@ the error goes on, so a failed first scheduled attempt is never replaced by a la
 The proven record. A line `{"format": 1, "issue", "project", "proven", "revision", "run"}` is
 appended only when the engine exits 0 and its result line has `end == "done"`. Any other exit (3 a
 stop, 1 a fault, 2, 4, or an unreadable result line) appends none and is `unproven`.
-`latest_proven` is the revision of the last line that is an object of format 1 with a 40-character
-lowercase hex revision; a torn or foreign line is skipped.
+`latest_proven` is the revision of the last line (read through `records`, so never the torn tail) that is
+an object of format 1 (`format_one`: the int 1, never `true` or `1.0`, here and in the attempt record)
+with a 40-character lowercase hex revision; a torn or foreign line is skipped.
 
 The filing pass. After `prove` has released its lock, every `daily` and `now` run that is not `busy`
 (`unmoved` included) runs `bound_issues.file_pass` against `cleanup_issue.GitHubTracker(<platform
@@ -71,6 +82,7 @@ attempt's issue, or no merged pull request of the fixture closes the issue), 0 f
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -78,7 +90,7 @@ import re
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple, Protocol
@@ -91,6 +103,8 @@ from agent_tools.system import forge_api
 
 COMMAND = "proof-run"
 FORMAT = 1
+INTERRUPTED = "interrupted"
+UNMOVED = "unmoved"
 TITLE = "Log one more proof run"
 MARKER = "<!-- agent:proof-run v1 -->"
 BODY = (
@@ -247,20 +261,17 @@ def lock_path() -> Path:
     return engine_housekeeping.engine_root() / "proof-run.lock"
 
 
+def format_one(line: Mapping) -> bool:
+    """Whether `line`'s `format` is the int 1: neither `true` nor `1.0` is."""
+    value = line.get("format")
+    return isinstance(value, int) and not isinstance(value, bool) and value == FORMAT
+
+
 def latest_proven(path: Path) -> str | None:
-    try:
-        data = Path(path).read_bytes()
-    except FileNotFoundError:
-        return None
     found = None
-    for raw in data.split(b"\n"):
-        try:
-            line = json.loads(raw.decode("utf-8"))
-        except (ValueError, RecursionError):
-            continue
-        revision = line.get("revision") if isinstance(line, dict) else None
-        if (isinstance(line, dict) and line.get("format") == FORMAT and isinstance(revision, str)
-                and REVISION.fullmatch(revision)):
+    for line in records(path):
+        revision = line.get("revision")
+        if format_one(line) and isinstance(revision, str) and REVISION.fullmatch(revision):
             found = revision
     return found
 
@@ -347,12 +358,94 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def gate_path(lock: Path) -> Path:
+    return lock.with_name(lock.name + ".gate")
+
+
+def _open_private(path: Path) -> int:
+    return os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+
+
+@contextlib.contextmanager
+def run_lock(lock: Path) -> Iterator[bool]:
+    """The run's lock: wait for the gate, try the run lock without blocking, release the gate.
+
+    Yields True when the run lock is held and False when another holder has it.
+    """
+    engine_ledger.make_root(Path(lock).parent)
+    gate = _open_private(gate_path(lock))
+    try:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        descriptor = _open_private(lock)
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+            except BlockingIOError:
+                held = False
+        except BaseException:
+            os.close(descriptor)
+            raise
+    finally:
+        os.close(gate)
+    try:
+        yield held
+    finally:
+        os.close(descriptor)
+
+
+@contextlib.contextmanager
+def upkeep_lock(lock: Path) -> Iterator[bool]:
+    """The watch's lock: hold the gate for the whole block and try the run lock without blocking.
+
+    Yields True when the run lock is held (so no run is in flight) and False when a run holds it.
+    """
+    engine_ledger.make_root(Path(lock).parent)
+    gate = _open_private(gate_path(lock))
+    try:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        descriptor = _open_private(lock)
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+            except BlockingIOError:
+                held = False
+            yield held
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(gate)
+
+
+def close_interrupted(attempts: Path, now: datetime) -> list[str]:
+    """End every `started` attempt no durable `ended` line names, as `interrupted`; the attempts closed.
+
+    Precondition: the caller holds the run lock (through `run_lock` or `upkeep_lock`).
+    """
+    found = [line for line in records(attempts) if format_one(line)]
+    ended = {name for line in found if line.get("event") == "ended"
+             and isinstance(name := line.get("attempt"), str)}
+    closed = []
+    for line in found:
+        attempt = line.get("attempt")
+        if line.get("event") != "started" or not isinstance(attempt, str) or attempt in ended:
+            continue
+        engine_housekeeping.append_history(
+            {"format": FORMAT, "attempt": attempt, "event": "ended", "code": None,
+             "end": INTERRUPTED, "run": None, "issue": None, "at": _stamp(now)}, attempts)
+        ended.add(attempt)
+        closed.append(attempt)
+    return closed
+
+
 def prove(tip: Callable[[], str], *, mode: str, root: Callable[[], Path], slug: str, branch: str,
           tracker: FixtureTracker, engine: Callable[[str], Sequence[str]], proven: Path,
           attempts: Path, lock: Path, env: Mapping[str, str] | None = None,
           now: Callable[[], datetime] = _utc_now) -> Outcome:
     """One attempt on the tip `tip()` names, read under the lock; then unmoved check, reset, engine.
-    An unreadable tip records a started and an ended (code 2) attempt; an unmoved revision records none.
+    Under the lock, an attempt no `ended` line names is closed first. An unreadable tip records a
+    started and an ended (code 2) attempt; an unmoved revision records one `unmoved` line.
     """
     def note(attempt: str, event: str, **fields: object) -> None:
         engine_housekeeping.append_history(
@@ -362,13 +455,10 @@ def prove(tip: Callable[[], str], *, mode: str, root: Callable[[], Path], slug: 
     def failed(attempt: str) -> None:
         note(attempt, "ended", code=EXIT_USAGE, end=None, run=None, issue=None)
 
-    engine_ledger.make_root(Path(lock).parent)
-    descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with run_lock(lock) as held:
+        if not held:
             return Outcome("busy", None, None, None, None, None)
+        close_interrupted(attempts, now())
         attempt = uuid.uuid4().hex
         try:
             revision = tip()
@@ -377,6 +467,7 @@ def prove(tip: Callable[[], str], *, mode: str, root: Callable[[], Path], slug: 
             failed(attempt)
             raise
         if mode == "daily" and latest_proven(proven) == revision:
+            note(attempt, UNMOVED, mode=mode, project=slug, revision=revision)
             return Outcome("unmoved", revision, None, None, None, None)
         note(attempt, "started", mode=mode, project=slug, revision=revision)
         try:
@@ -402,8 +493,6 @@ def prove(tip: Callable[[], str], *, mode: str, root: Callable[[], Path], slug: 
                  "revision": revision, "run": run}, proven)
             return Outcome("proven", revision, issue, run, end, code)
         return Outcome("unproven", revision, issue, run, end, code)
-    finally:
-        os.close(descriptor)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -419,13 +508,14 @@ def parser() -> argparse.ArgumentParser:
     return built
 
 
-def _json_lines(path: Path) -> list[dict]:
+def records(path: Path) -> list[dict]:
+    """The JSON object lines of `path` that end in a newline; the torn tail after the last one is never read."""
     try:
         data = Path(path).read_bytes()
     except FileNotFoundError:
         return []
     found = []
-    for raw in data.split(b"\n"):
+    for raw in data.split(b"\n")[:-1]:
         try:
             line = json.loads(raw.decode("utf-8"))
         except (ValueError, RecursionError):
@@ -455,16 +545,16 @@ def observe(fixture: str, *, activated: str, attempts: Path, history: Path,
     `activated` is the RFC 3339 UTC time the daemon was activated; the attempt is the first one that
     started at or after it, and it must end within `OBSERVE_SECONDS` of it.
     """
-    first = next((line for line in _json_lines(attempts)
-                  if line.get("format") == FORMAT and line.get("event") == "started"
+    first = next((line for line in records(attempts)
+                  if format_one(line) and line.get("event") == "started"
                   and line.get("mode") == "daily" and line.get("project") == fixture
                   and _after(activated, line.get("at"))), None)
     if first is None:
         return EXIT_NOT_YET, {"attempt": None, "end": None, "issue": None, "run": None,
                               "state": "not_yet"}
     attempt = first.get("attempt")
-    ended = next((line for line in _json_lines(attempts)
-                  if line.get("format") == FORMAT and line.get("event") == "ended"
+    ended = next((line for line in records(attempts)
+                  if format_one(line) and line.get("event") == "ended"
                   and line.get("attempt") == attempt), None)
     if ended is None:
         return EXIT_NOT_YET, {"attempt": attempt, "end": None, "issue": None, "run": None,
@@ -477,7 +567,7 @@ def observe(fixture: str, *, activated: str, attempts: Path, history: Path,
            and isinstance(run, str) and isinstance(issue, int) and not isinstance(issue, bool)
            and any(entry.get("run") == run and entry.get("project") == fixture
                    and entry.get("end") == "done" and entry.get("issue") == issue
-                   for entry in _json_lines(history))
+                   for entry in records(history))
            and tracker.closed_by_merged_pull(issue))
     return (0, {**line, "state": "met"}) if met else (1, {**line, "state": "not_met"})
 

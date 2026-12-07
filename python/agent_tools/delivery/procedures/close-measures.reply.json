@@ -1,0 +1,1 @@
+{"type": "object", "properties": {"verdict": {"enum": ["cited"]}, "citations": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "url": {"type": "string"}}, "required": ["id", "url"], "additionalProperties": false}}}, "required": ["verdict", "citations"], "additionalProperties": false}

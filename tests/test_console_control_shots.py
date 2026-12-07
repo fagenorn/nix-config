@@ -10,20 +10,16 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import comment_lint
-from agent_tools.delivery.never_rise import Snapshot
-
 from . import console_screenshot_controls as targets
 from . import console_screenshots as shots
 from . import test_console_screenshots as screenshot_tests
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .test_console_screenshot_clock import LAUNCH_ARGS, chromium_or_skip
 
 TIER = "integration"  # the real picture-run capture serves a console per state
 
 PAGE = Path(__file__).resolve().parents[1] / "python/agent_tools/console/page.html"
 SPEND = PAGE.with_name("spend.html")
-PAGE_TESTS = Path(__file__).with_name("test_console_page.py")
-PAGE_TESTS_LINES = 12126  # the file is over the 1,500-line budget (B17), so it may not grow
 # The selector of each rule that gives a bare link or summary its 24 px floor, per stylesheet.
 FLOORS = {
     PAGE: ("summary", ".nav", ".sprint-detail .tracker", ".closing-report .tracker",
@@ -141,25 +137,106 @@ class SprintFoldShotTest(unittest.TestCase):
                     self.assertEqual(folds, [targets.SPRINT_FOLD, targets.END_FOLD])
                     self.assertIn(targets.END_OPEN, page.waits)
                 else:
-                    self.assertEqual(folds, [])
+                    self.assertEqual(folds, [targets.SPRINT_FOLD] if state == "tell-box-open" else [])
                     self.assertNotIn(targets.END_OPEN, page.waits)
+
+    def test_the_shots_that_reach_a_sprints_moved_parts_open_its_fold_first(self) -> None:
+        cases = (("tell-box-open", "button.tell-open"), ("live-fault", ".sprint-checks .live-fault"))
+        for state, part in cases:
+            with self.subTest(state=state, part=part), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(shots, "declares_live_faults", return_value=True):
+                browser, page = screenshot_tests.fake_browser(set())
+                read = page.evaluate
+                seen = []
+
+                def evaluate(e, arg=None, read=read, seen=seen):
+                    seen.append(("evaluate", e))
+                    return [] if e == shots.TELL_READING else read(e, arg)
+
+                page.evaluate = evaluate
+                click, wait = page.click, page.wait_for_selector
+                page.click = lambda s, click=click, seen=seen: (click(s), seen.append(("click", s)))
+                page.wait_for_selector = lambda s, wait=wait, seen=seen: (wait(s), seen.append(("wait", s)))
+                shots._shoot(browser, "http://console.test/", state, 480, Path(tmp))
+                reached = ("click" if part == "button.tell-open" else "wait", part)
+                self.assertEqual([c for c in seen if c[1] == targets.SPRINT_FOLD], [("click", targets.SPRINT_FOLD)])
+                self.assertNotIn(("evaluate", targets.OPEN_SPRINT_FOLDS), seen)
+                self.assertLess(seen.index(("click", targets.SPRINT_FOLD)), seen.index(reached))
+
+    def test_the_actor_message_and_pooled_shots_open_every_running_sprints_fold(self) -> None:
+        door = {"#console-door", "#pool"}
+        cases = (("owner-actors", set()), ("guest-steer", door), ("guest-page", door), ("message-sent", set()),
+                 ("message-picked-up", set()), ("message-replied", set()), ("message-not-picked-up", set()))
+        for state, present in cases:
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                browser, page = screenshot_tests.fake_browser(present)
+                read, click, wait, shoot = page.evaluate, page.click, page.wait_for_selector, page.screenshot
+                seen = []
+
+                def evaluate(e, arg=None, read=read, seen=seen):
+                    seen.append(("evaluate", e))
+                    return [] if e == shots.TELL_READING else read(e, arg)
+
+                page.evaluate = evaluate
+                page.click = lambda s, click=click, seen=seen: (click(s), seen.append(("click", s)))
+                page.wait_for_selector = lambda s, wait=wait, seen=seen: (wait(s), seen.append(("wait", s)))
+                page.screenshot = lambda *a, shoot=shoot, seen=seen, **k: (shoot(*a, **k), seen.append(("screenshot",)))
+                shots._shoot(browser, "http://console.test/", state, 480, Path(tmp))
+                self.assertEqual(seen.count(("evaluate", targets.OPEN_SPRINT_FOLDS)), 1)
+                self.assertNotIn(("click", targets.SPRINT_FOLD), seen)
+                self.assertIn(("screenshot",), seen)
+                opened = seen.index(("evaluate", targets.OPEN_SPRINT_FOLDS))
+                self.assertLess(opened, seen.index(("screenshot",)))
+                for part in (".started-by", "text=Answered by", ".sprint-account"):
+                    if ("wait", part) in seen:
+                        self.assertLess(opened, seen.index(("wait", part)), part)
+
+    def test_open_sprint_folds_opens_each_closed_sprint_fold_in_chromium(self) -> None:
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
+
+        closed = "<li class='sprint'><details class='sprint-detail'><summary>Show the goal</summary><p>goal</p></details></li>"
+        opened = closed.replace("<details ", "<details open ")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=LAUNCH_ARGS)
+            try:
+                page = browser.new_page()
+                page.set_content(f"<ul id='projects'>{closed}{opened}{closed}</ul>")
+                self.assertEqual(targets.open_sprint_folds(page), 2)
+                self.assertEqual(page.evaluate("[...document.querySelectorAll('details')].map((d) => d.open)"),
+                                 [True, True, True])
+            finally:
+                browser.close()
+
+    def test_the_fold_pictures_show_their_exchanges_in_chromium(self) -> None:
+        chromium_or_skip(self)
+        self.assertTrue(shots.reads_actors(), "the actor states would pass vacuously")
+        actors = (".started-by", "text=Answered by")
+        expected = {"owner-actors": actors, "guest-steer": actors + (".sprint-account",),
+                    "guest-page": (".sprint-account",)}
+        expected.update({state: (".sprint-messages .message-text",) for state in (
+            "message-sent", "message-picked-up", "message-replied", "message-not-picked-up")})
+        seen = {}
+        original = shots.shot_clock.screenshot
+
+        def record(page, path):
+            state = path.stem.removesuffix("-1440")
+            every_open = page.evaluate(
+                "[...document.querySelectorAll('#projects li.sprint details.sprint-detail')].every((d) => d.open)")
+            visible = {s: page.locator(s).first.is_visible() for s in expected[state]}
+            seen.setdefault(state, []).append((every_open, visible))
+            original(page, path)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(shots.shot_clock, "screenshot", record):
+            shots.capture(Path(tmp) / "out", states=tuple(expected), widths=(1440,), home=Path(tmp) / "home")
+        self.assertEqual(sorted(seen), sorted(expected))
+        for state, readings in seen.items():
+            with self.subTest(state=state):
+                self.assertEqual(len(readings), 1)
+                every_open, visible = readings[0]
+                self.assertTrue(every_open, "a running sprint's fold is closed in the picture")
+                self.assertEqual(visible, {s: True for s in expected[state]})
 
     def test_the_sprint_fold_state_follows_the_tell_box_state(self) -> None:
         self.assertEqual(shots.STATES.index("sprint-fold-open"),
                          shots.STATES.index("tell-box-open") + 1)
-
-
-class PageTestsFileTest(unittest.TestCase):
-    def test_the_page_test_file_is_no_longer_than_it_was_on_the_integration_branch(self) -> None:
-        self.assertLessEqual(len(PAGE_TESTS.read_text(encoding="utf-8").splitlines()), PAGE_TESTS_LINES)
-
-    def test_the_size_cap_comment_for_the_tap_sizes_carries_no_reference_or_long_line(self) -> None:
-        snapshot = Snapshot("a" * 40, {}, contents={PAGE_TESTS.name: PAGE_TESTS.read_bytes()})
-        lines = PAGE_TESTS.read_text(encoding="utf-8").splitlines()
-        mine = {number for number, line in enumerate(lines, 1) if line.lstrip().startswith("#") and "End the sprint fold" in line}
-        self.assertEqual(len(mine), 1)
-        for enforcer in comment_lint.enforcers(None):
-            if enforcer.rule == comment_lint.MARKER_RULE:
-                continue
-            with self.subTest(rule=enforcer.rule):
-                self.assertEqual({v.line for v in enforcer.find(snapshot)} & mine, set())

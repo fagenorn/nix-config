@@ -30,4 +30,4 @@ Include these rules in substance, beside SKILL.md's read-only rules:
 
 ## Disposition
 
-Return the validated result unmodified to the caller with reviewer identity `Codex`: `Blocking` findings reported as `critical`, `Should fix` as `important` and `Discussion` as `minor`; verdict `pass` when `Blocking` and `Should fix` are both `None.`, otherwise `findings`. Keep the raw transcript out of the repository, plan, issue, PR and commits.
+Return the validated result unmodified to the caller with reviewer identity `Codex`: `Blocking` findings reported as `critical`, `Should fix` as `important` and `Discussion` as `minor`; verdict `pass` when `Blocking` and `Should fix` are both `None.`, otherwise `findings`.

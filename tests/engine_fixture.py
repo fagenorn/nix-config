@@ -16,10 +16,11 @@ verification command, so a failing file cannot be in the adopted tree), so it is
 a ready plan and a commit, the build fails with the command's own output.
 
 `AdoptedFixtures` adopts each distinct set of those options once and hands every later request a copy
-(`FixtureProject.copied`): the checkout is copied, re-published to its own bare `origin` in the
-requesting world and registered there again. The cache keeps a snapshot of the first fixture's
-metadata (`FixtureProject.snapshot`), never the fixture a test holds, and each copy gets its own
-`adoption` and `conditions`. A copy that fails part-way leaves nothing behind. `close` removes the cache
+(`FixtureProject.copied`): the checkout is copied, its own bare `origin` is a copy of the one the first fixture
+was published to (taken when it was adopted) and it is registered there again. Variants can be adopted from
+several threads at once: each adopts apart and the cache directory is created once. The cache keeps a snapshot
+of the first fixture's metadata (`FixtureProject.snapshot`), never the fixture a test holds, and each copy gets
+its own `adoption` and `conditions`. A copy that fails part-way leaves nothing behind. `close` removes the cache
 directory: a deletion that fails is raised and keeps the directory, so the next `close` retries it.
 """
 
@@ -32,6 +33,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import types
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
@@ -47,6 +50,62 @@ IDENTITY = {"GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.i
             "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
 
 
+# Source of `png(note)`: a readable 1x1 PNG (IHDR, a tEXt chunk holding `note`, IDAT, IEND) for a stub command to write.
+PNG_SOURCE = (
+    "import struct, zlib\n"
+    "def chunk(kind, data):\n"
+    "    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))\n"
+    "def png(note):\n"
+    "    return (b'\\x89PNG\\r\\n\\x1a\\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 0, 0, 0, 0))\n"
+    "            + chunk(b'tEXt', b'note\\0' + note) + chunk(b'IDAT', zlib.compress(b'\\0\\0')) + chunk(b'IEND', b''))\n")
+_WRITE = (PNG_SOURCE + "from pathlib import Path\nout = Path('shots')\nout.mkdir(exist_ok=True)\n"
+          "for name in {names}:\n    (out / name).write_bytes(png(name.encode()))\n")
+# The stub screenshot commands a fixture may declare (`screenshot=`): each runs as `python -c <source>` in a checkout
+# of the commit it shoots and writes into `shots`, the declared `output`.
+SCREENSHOTS = {
+    "two": _WRITE.format(names="('a.png', 'b.png')"),
+    "one": _WRITE.format(names="('new.png',)"),
+    "fail": "import sys\nsys.stderr.write('browser missing\\n')\nsys.exit(3)\n",
+}
+SCREENSHOT_OUTPUT = "shots"
+# The stub test-proof commands a fixture may declare (`tests=`): run as `python -c <source> <base> <test paths...>`, each
+# writes `out/results.json` in the common form: `declared` passes every test it is given, `dependent` passes them only
+# while `fixture/farewell.py` (the stub implementer's change) exists, `untouched` passes two cases of each path it is
+# given, both marked `"untouched": true` (tests the change neither adds nor edits), `repaired` passes them only while
+# `fixture/repaired.txt` exists (a repair committed after the proof erred).
+TESTS = {
+    "declared": ("import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
+                 "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
+                 "[{'name': name, 'passed': True, 'seconds': 0.1} for name in sys.argv[2:]]}))\n"),
+}
+TESTS["untouched"] = (
+    "import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
+    "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
+    "[{'name': f'{name}::{case}', 'passed': True, 'seconds': 0.1, 'untouched': True} "
+    "for name in sys.argv[2:] for case in ('check_guard_one', 'check_guard_two')]}))\n")
+TESTS["dependent"] = (
+    "import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
+    "alive = pathlib.Path('fixture/farewell.py').exists()  # the change's non-test file\n"
+    "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
+    "[{'name': name, 'passed': alive, 'seconds': 0.1} for name in sys.argv[2:]]}))\n")
+TESTS["repaired"] = (
+    "import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
+    "alive = pathlib.Path('fixture/repaired.txt').exists()  # the repair a prove-fix session commits\n"
+    "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
+    "[{'name': name, 'passed': alive, 'seconds': 0.1} for name in sys.argv[2:]]}))\n")
+TESTS_PATHS = ["checks/check_*.py"]
+
+
+def narrowed_subprocess(popen) -> types.ModuleType:
+    """A module named `subprocess` that is a copy of the real one with `Popen` replaced by `popen`.
+
+    A test patches it onto one launcher (`mock.patch.object(<launcher>, "subprocess", narrowed_subprocess(popen))`), so
+    only that launcher's spawn is faked and `engine_stop`'s process-table walk keeps the real `subprocess`."""
+    narrowed = types.ModuleType("subprocess")
+    narrowed.__dict__.update({**vars(subprocess), "Popen": popen})
+    return narrowed
+
+
 class FixtureProject:
     VERIFICATION = ["lint", "test"]
     BEFORE_PULL_REQUEST = ["lint", "test-touched"]
@@ -55,11 +114,14 @@ class FixtureProject:
     def __init__(self, test_case: unittest.TestCase, world: GuardPolicyWorld, *,
                  slug: str = "example/fixture", review_code: bool = False,
                  conditions: dict | None = None, required_checks=REQUIRED_CHECKS,
-                 before_pull_request: bool = False, extra_files: Mapping[str, str] | None = None) -> None:
+                 before_pull_request: bool = False, extra_files: Mapping[str, str] | None = None,
+                 screenshot: str | None = None, tests: str | None = None) -> None:
         self.world = world
         self.extra_files = dict(extra_files or {})
         self.required_checks = list(required_checks)
         self.before_pull_request = before_pull_request
+        self.screenshot = screenshot
+        self.tests = tests
         self.slug = slug
         self.review_code = review_code
         self.conditions = conditions
@@ -85,14 +147,22 @@ class FixtureProject:
         self.worktree_prefix: str = vcs["worktree"]["prefix"]
 
     @classmethod
-    def copied(cls, world: GuardPolicyWorld, source: Path, template: FixtureProject) -> FixtureProject:
-        """A fixture of `template`'s variant: `source` copied into `world` and published there again."""
+    def copied(cls, world: GuardPolicyWorld, source: Path, template: FixtureProject,
+               origin: Path | None = None) -> FixtureProject:
+        """A fixture of `template`'s variant: `source` copied into `world` and published there again. With
+        `origin`, the bare repository the template was published to, that copy is the new `origin` (one
+        `git remote set-url`); without it, `main` is pushed to a new bare repository."""
         fixture = cls.__new__(cls)
         fixture.world = world
         fixture.root = world.tmp / "fixture"
         shutil.copytree(source, fixture.root, symlinks=True)
         world.git(fixture.root, "update-index", "-q", "--refresh")
-        world.publish(fixture.root, ["main"])
+        if origin is None:
+            world.publish(fixture.root, ["main"])
+        else:
+            bare = Path(tempfile.mkdtemp(dir=world.tmp)) / "origin.git"
+            shutil.copytree(origin, bare, symlinks=True)
+            world.git(fixture.root, "remote", "set-url", "origin", str(bare))
         world.identity(fixture.root, f"git@github.com:{template.slug}.git")
         world.provider(template.slug)
         fixture.slug = template.slug
@@ -100,6 +170,8 @@ class FixtureProject:
         fixture.conditions = copy.deepcopy(template.conditions)
         fixture.required_checks = list(template.required_checks)
         fixture.before_pull_request = template.before_pull_request
+        fixture.screenshot = template.screenshot
+        fixture.tests = template.tests
         fixture.extra_files = dict(template.extra_files)
         fixture.adoption = copy.deepcopy(template.adoption)
         fixture.branch_pattern = template.branch_pattern
@@ -137,6 +209,14 @@ class FixtureProject:
                          "--suite-file", "suite.just", "--cover", "fixture/greet.py=checks/check_greet.py"],
                 "cwd": ".", "env": []}
             draft["bindings"]["workflow"]["verification_before_pull_request"] = list(self.BEFORE_PULL_REQUEST)
+        if self.screenshot is not None:
+            commands["screenshot"] = {"argv": [sys.executable, "-c", SCREENSHOTS[self.screenshot]],
+                                      "cwd": ".", "env": []}
+            draft["bindings"]["workflow"]["screenshot"] = {"command": "screenshot", "output": SCREENSHOT_OUTPUT}
+        if self.tests is not None:
+            commands["test-proof"] = {"argv": [sys.executable, "-c", TESTS[self.tests]], "cwd": ".", "env": []}
+            draft["bindings"]["workflow"]["tests"] = {"paths": list(TESTS_PATHS), "run": "test-proof",
+                                                      "results": {"file": "out/results.json"}}
         # The fixture has no devenv and signs nothing: the adoption commit runs plain and unsigned.
         commands.pop("commit-environment")
         draft["bindings"]["vcs"]["commit"].update(signed=False)
@@ -228,24 +308,32 @@ class AdoptedFixtures:
 
     def __init__(self) -> None:
         self.directory: Path | None = None
-        self._templates: dict[str, tuple[Path, FixtureProject]] = {}
+        self._templates: dict[str, tuple[Path, FixtureProject, Path | None]] = {}
+        self._directory_lock = threading.Lock()  # variants adopted at once (threads) create the directory once
 
     def project(self, test_case: unittest.TestCase, world: GuardPolicyWorld, **options) -> FixtureProject:
         key = json.dumps(options, sort_keys=True)
         if key in self._templates:
-            source, template = self._templates[key]
-            return FixtureProject.copied(world, source, template)
-        if self.directory is None:
-            self.directory = Path(tempfile.mkdtemp(prefix="adopted-fixtures-"))
+            source, template, origin = self._templates[key]
+            return FixtureProject.copied(world, source, template, origin)
+        with self._directory_lock:
+            if self.directory is None:
+                self.directory = Path(tempfile.mkdtemp(prefix="adopted-fixtures-"))
         fixture = FixtureProject(test_case, world, **options)
         holder = Path(tempfile.mkdtemp(dir=self.directory))
         source = holder / "fixture"
+        origin = None
         try:
             shutil.copytree(fixture.root, source, symlinks=True)
+            published = getattr(fixture, "world", None)
+            if published is not None:  # the bare repository the fixture was published to, copied with it
+                origin = holder / "origin.git"
+                shutil.copytree(published.git(fixture.root, "remote", "get-url", "origin").strip(), origin,
+                                symlinks=True)
         except BaseException:
             shutil.rmtree(holder, ignore_errors=True)  # an incomplete copy is no template: free its space
             raise
-        self._templates[key] = (source, fixture.snapshot())
+        self._templates[key] = (source, fixture.snapshot(), origin)
         return fixture
 
     def close(self) -> None:

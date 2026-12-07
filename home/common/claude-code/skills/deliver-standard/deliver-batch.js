@@ -71,10 +71,10 @@ export const meta = {
 // A not-converging row (the child stopped at fix-wave-review marked diverging) is final and reported in owner_actions
 // with the file, the waves, the worktree, the branch, the PR when one exists, the findings left open, the claim holder
 // and the child's cont. The worktree, the branch and the claim stay: a released claim would leave nothing on the
-// tracker, and a later batch would plan the issue afresh with its wave count at zero. A claim never lapses on its own:
+// tracker, and a later batch would plan the issue afresh with its wave count at zero. A claim lapses only when idle:
 
-// after 24h idle the status command posts a stale-claim owner action, and the owner or the finisher releases it with
-// the holder the entry names.
+// the status command posts no owner action for a stale one (24h idle); after 72h idle the next status or acquire
+// releases it, or the finisher releases it sooner with the holder the entry names.
 
 // A questions row is {issue, outcome: 'questions', lane?, questions, marker}: marker is the box prompt's comment id
 // when an unattended run posted it, else null (a session-launched run returns the questions to its session, and its
@@ -297,7 +297,7 @@ const FACTS_SCHEMA = {
   type: 'object',
   properties: {
     state: { type: 'string' }, labels: STRS, title: { type: 'string' }, branch: { type: 'string' }, branch_error: { type: 'string' },
-    claim: { type: 'object', properties: { verdict: { type: 'string', enum: ['free', 'held_by', 'stale', 'error'] }, by: { type: ['string', 'null'] } }, required: ['verdict'] },
+    claim: { type: 'object', properties: { verdict: { type: 'string', enum: ['free', 'held_by', 'stale', 'takeover-eligible', 'error'] }, by: { type: ['string', 'null'] } }, required: ['verdict'] },
     merged_refs: { type: 'array', items: { type: 'object', properties: { number: { type: 'integer' }, closes: { type: 'boolean' } }, required: ['number', 'closes'] } },
     landed: { type: 'array', items: { type: 'object', properties: { number: { type: 'integer' }, commits: STRS }, required: ['number', 'commits'] } },
     already_fixed: { anyOf: [{ type: 'object', properties: { commit: { type: 'string' }, evidence: { type: 'string' } }, required: ['commit', 'evidence'] }, { type: 'null' }] },
@@ -351,7 +351,7 @@ const landedRead = n => {
 const factsPrompt = n => `You read the facts of issue #${n} of ${SLUG} (the git repository at ${REPO}) for a batch delivery with claim holder ${HOLDER}. Change nothing (a git fetch is fine), apart from what forge-claim status itself posts. ${FORGE_TIMEOUT}
 1. gh issue view ${n} --repo ${SLUG} --json state,labels,title,body,createdAt,comments: return state, the label names as labels, and title; keep createdAt for step 7 and the comments for step 8 (they are not returned).
 2. branch: run alone and exactly issue-branch --repo-root ${REPO} --issue ${n} and return the branch member of the one JSON line it prints; on a non-zero exit omit branch and return branch_error: the exit code and the code and message of the JSON error it printed.
-3. claim: run alone and exactly forge-claim status --repo ${SLUG} --issue ${n} --holder ${HOLDER} and return its verdict (free, held_by or stale) and by; on exit 1 or 2 return verdict error.
+3. claim: run alone and exactly forge-claim status --repo ${SLUG} --issue ${n} --holder ${HOLDER} and return its verdict (free, held_by, stale or takeover-eligible) and by; on exit 1 or 2 return verdict error.
 4. merged_refs: one {number, closes} per merged PR referencing the issue (gh pr list --repo ${SLUG} --state merged --search ${n} --json number,closingIssuesReferences), closes true only when its closingIssuesReferences lists issue ${n}, [] when none.${landedRead(n)} open_pr: {number, head_branch} of an open PR referencing the issue, else null.
 5. native: run alone and exactly forge-issue read --repo ${SLUG} --issue ${n} and return the verdict, blocked_by, blocked_by_states and error of the one JSON line it prints, unchanged. blockers: one {issue, state} per issue #<n> of the body's "Blocked by" list whose ${SLUG}#<n> is not in blocked_by, with the state from gh issue view, [] when none.
 6. decision: run alone and exactly forge-claim owner-action status --repo ${SLUG} --issue ${n} --reason decision and return its verdict, comment_id and questions.
@@ -1579,7 +1579,7 @@ ${RULES}`, `land-merge-${n}`, { ...lifecycleClerk, schema: withRenew(LAND_MERGE_
 // Any surprise before the merge step sweeps and falls back to land(), as does a merge refused as behind once a read
 // shows the car still open; any other surprise in the merge step stops its members, because the car may be merged.
 const TRAIN_MAX = 3
-// forge_land_lock.py lets another host take over a lock it watched unchanged for IDLE_AFTER, 45 minutes, and a train's
+// The land lock (dotnet/Claims, ForgeLand) lets another host take over a lock it watched unchanged for IDLE_AFTER, 45 minutes, and a train's
 // lock never changes: an acquire at the same sha answers already_held and restarts no waiter's watch. The one long wait
 // of a train is its car checks: TRAIN_CHECKS_WAIT_MIN, plus TRAIN_CHECKS_MORE_MIN once per train when a car is still
 // pending with no failed check. The two waits, 46 minutes, are longer than the idle bound, so every checks step
@@ -2446,4 +2446,3 @@ return {
   relaunch: open.length ? relaunchArgs() : null,
   ...(breaker ? { breaker } : {}),
 }
-// suppress-standard:B17 the batch's phases share module state (setup, the landing loop), so it stays one file

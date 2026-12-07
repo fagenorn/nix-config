@@ -45,7 +45,8 @@ reaches it, and one that matches no entry at or past the cursor runs unscheduled
 reads the comments now and `wait_cursor(n)` blocks until `n` entries have run. Given `labels`
 (issue 630) the store also holds the issue's state, labels and created issues, posted comments
 carry `author_association` `OWNER`, and the fake serves the GraphQL listing, label add and
-remove, close, issue creation, the labelled issue listing and the closed issue listing (`issues?state=closed&per_page=100`), and the comment list and POST of a created issue
+remove, close, issue creation (labels, then optionally one final `-F milestone=<digits>`, stored as the created
+entry's `milestone`, an int or None), the labelled issue listing and the closed issue listing (`issues?state=closed&per_page=100`), and the comment list and POST of a created issue
 number (its `comments`, ids from the store's one counter, kept in that created entry; a seeded entry without a
 `comments` member is left to the registered responses), and the GraphQL listing also returns each open created issue
 labelled `needs-verification` with its comments; `fail_once` names operations
@@ -67,6 +68,8 @@ only from the observed oid. `cas_lies=n` makes the next n applied swaps answer f
 spike's observed lie. `refuse_to=[oid, ...]` makes every swap that would move a ref to one of
 those oids answer failure with a reason (`REFUSED`), changing nothing, and `refuse_create=True` does so for every ref create; `refusal` replaces the reason (issue 1132). Schedule entries are the bare op names `get`, `create` and `cas`, with
 the comment store's semantics. `refs()` reads the store, `set_ref(ref, sha)` moves a ref.
+`changes=[{"ref": r, "after": n, "value": sha_or_None}]` scripts the store by read count: after the
+n-th single-ref read of `r` it takes `sha`, and None deletes it, so a waiter sees a lock freed on a chosen poll.
 `prefix=...` leaves the read of a ref outside that prefix to the registered responses, which is
 how `land_lock_ready` serves the land lock beside a release's own branch and tag reads (issue 875).
 
@@ -98,7 +101,7 @@ import tempfile
 import time
 import types
 import unittest
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -208,14 +211,23 @@ if tool == "gh" and (state / "refs.json").exists():
                                                  for name in sorted(refs) if name.startswith(arg)]))
                     sys.exit(0)
                 if kind == "get":
+                    seen = refs.get(arg)
+                    reads = store.setdefault("reads", {})
+                    reads[arg] = reads.get(arg, 0) + 1
+                    for change in store.get("changes", []):  # after this read, the ref takes the value
+                        if change["ref"] == arg and change["after"] == reads[arg]:
+                            if change["value"] is None:
+                                refs.pop(arg, None)
+                            else:
+                                refs[arg] = change["value"]
                     if lose:
                         lost_reply()
                     save_refs(store)
-                    if arg not in refs:
+                    if seen is None:
                         sys.stderr.write("gh: Not Found (HTTP 404)\\n")
                         sys.exit(1)
                     sys.stdout.write(json.dumps({"ref": arg, "node_id": "REF_x",
-                                                 "object": {"sha": refs[arg], "type": "commit"}}))
+                                                 "object": {"sha": seen, "type": "commit"}}))
                     sys.exit(0)
                 if kind == "create":
                     name, sha = arg
@@ -304,11 +316,16 @@ if tool == "gh" and (state / "store.json").exists():
                     and argv[3][len(prefix):].isdigit() and argv[4] == "-f"
                     and argv[5] == "state=closed" and argv[6] == "-f" and argv[7].startswith("state_reason=")):
                 return "close", (int(argv[3][len(prefix):]), argv[7][len("state_reason="):]), None
-            if (len(argv) >= 8 and len(argv) % 2 == 0 and argv[:4] == ["api", "-X", "POST", "repos/" + slug + "/issues"]
+            tail = argv[8:]
+            milestone = None
+            if len(tail) >= 2 and tail[-2] == "-F" and tail[-1].startswith("milestone=") and tail[-1][10:].isdigit():
+                milestone, tail = int(tail[-1][len("milestone="):]), tail[:-2]
+            if (len(argv) >= 8 and len(tail) % 2 == 0 and argv[:4] == ["api", "-X", "POST", "repos/" + slug + "/issues"]
                     and argv[4] == "-f" and argv[5].startswith("title=") and argv[6] == "-f"
                     and argv[7].startswith("body=")
-                    and all(a == "-f" for a in argv[8::2]) and all(a.startswith("labels[]=") for a in argv[9::2])):
-                return "create_issue", (argv[5][6:], argv[7][5:], [a[len("labels[]="):] for a in argv[9::2]]), None
+                    and all(a == "-f" for a in tail[0::2]) and all(a.startswith("labels[]=") for a in tail[1::2])):
+                return "create_issue", (argv[5][6:], argv[7][5:], [a[len("labels[]="):] for a in tail[1::2]],
+                                        milestone), None
             if argv == ["api", "--paginate", "--slurp", "repos/" + slug + "/issues?state=closed&per_page=100"]:
                 return "list_closed", None, None
             if (len(argv) == 4 and argv[:3] == ["api", "--paginate", "--slurp"]
@@ -395,10 +412,11 @@ if tool == "gh" and (state / "store.json").exists():
                 made[0]["state"], made[0]["state_reason"] = "closed", reason
             out = {"state": "closed"}
         elif kind == "create_issue":
-            title, issue_body, labels = target
+            title, issue_body, labels, milestone = target
             number = st["next_issue"]
             st["next_issue"] += 1
             st["created"].append({"number": number, "title": title, "body": issue_body, "labels": labels,
+                                  "milestone": milestone,
                                   "author_association": "OWNER", "updated_at": store["clock"],
                                   "state": "open", "state_reason": None, "comments": []})
             out = {"number": number}
@@ -457,7 +475,10 @@ if tool == "gh" and (state / "store.json").exists():
                 comments = store["comments"]
                 found = [c for c in comments if c["id"] == target]
                 if kind == "list":
-                    out = sorted(comments, key=lambda c: c["id"])
+                    # With the store's `default_association` (see `comment_store`) a comment that names none has it.
+                    default = store.get("default_association")
+                    out = [{**({} if default is None else {"author_association": default}), **c}
+                           for c in sorted(comments, key=lambda c: c["id"])]
                 elif kind == "post":
                     out = {"id": store["next_id"], "body": body, "created_at": store["clock"],
                            "updated_at": store["clock"]}
@@ -564,15 +585,16 @@ def _find_tool(name: str, env: Mapping[str, str] | None) -> str:
 class _InProcessSubprocess:
     """Stands in for a module's `subprocess`: this world's tools answer in process, all else is real."""
 
-    def __init__(self, world: "ForgeWorld") -> None:
+    def __init__(self, world: "ForgeWorld", also: tuple[Path, ...] = ()) -> None:
         self.world = world
+        self.also = also
 
     def run(self, command, **kwargs):
         env = kwargs.get("env")
         found = _find_tool(command[0], env)
-        if Path(found).parent != self.world.bin:
+        if Path(found).parent not in (self.world.bin, *self.also):
             return subprocess.run(command, **kwargs)
-        done = self.world.answer(command, env=env, input=kwargs.get("input"))
+        done = self.world.answer(command, env=env, input=kwargs.get("input"), also=self.also)
         if kwargs.get("check") and done.returncode:
             raise subprocess.CalledProcessError(done.returncode, command, done.stdout, done.stderr)
         return done
@@ -636,13 +658,17 @@ class ForgeWorld:
 
     def comment_store(self, slug: str, issue: int, comments=(), *, next_id: int = 100,
                       clock: str = "2026-11-06T10:00:00Z", schedule=(), labels=None,
-                      next_issue: int = 500, fail_once=(), created=(), lose_reply=()) -> None:
+                      next_issue: int = 500, fail_once=(), created=(), lose_reply=(),
+                      default_association: str | None = None) -> None:
         """Serve one issue's comments from shared state (see STORE_HANDLER); `labels` (a list)
         also gives the issue its state, labels and issue creation and listing, and `created`
-        seeds the issues it already holds (dicts shaped like the ones the fake creates)."""
+        seeds the issues it already holds (dicts shaped like the ones the fake creates). With
+        `default_association` the listing gives each comment that names no `author_association`
+        that one, the posted ones included, so a trusted listing reads them; a comment that names
+        its own keeps it."""
         store = {"slug": slug, "issue": issue, "comments": list(comments), "next_id": next_id,
                  "clock": clock, "schedule": list(schedule), "cursor": 0, "fail_once": list(fail_once),
-                 "lose_reply": list(lose_reply)}
+                 "lose_reply": list(lose_reply), "default_association": default_association}
         if labels is not None:
             store["issue_state"] = {"state": "open", "state_reason": None, "labels": list(labels),
                                     "created": [dict(c) for c in created], "next_issue": next_issue}
@@ -662,14 +688,17 @@ class ForgeWorld:
 
     def ref_store(self, slug: str, refs: dict[str, str] | None = None, *, node_id: str = "R_kgDOtest",
                   schedule=(), cas_lies: int = 0, lose_reply=(), prefix: str = "", refuse_to=(),
-                  refuse_create: bool = False, refusal: str = "") -> None:
+                  refuse_create: bool = False, refusal: str = "", changes=()) -> None:
         """Serve one repository's git refs from shared state (see REF_HANDLER); with `prefix`,
-        a read of a ref outside it is left to the registered responses."""
+        a read of a ref outside it is left to the registered responses. `changes` (dicts `ref`,
+        `after`, `value`) script the store: after the `after`-th read of `ref` it takes `value`,
+        and None deletes it."""
         (self.state / "refs.json").write_text(json.dumps({
             "slug": slug, "refs": dict(refs or {}), "node_id": node_id, "prefix": prefix,
             "schedule": list(schedule), "cursor": 0, "cas_lies": cas_lies,
             "refuse_to": list(refuse_to), "refuse_create": refuse_create, "refusal": refusal,
-            "lose_reply": list(lose_reply)}), encoding="utf-8")
+            "lose_reply": list(lose_reply), "changes": [dict(c) for c in changes], "reads": {}}),
+            encoding="utf-8")
 
     def refs(self) -> dict[str, str]:
         """The ref store's refs now: full name to sha."""
@@ -719,10 +748,11 @@ class ForgeWorld:
         return [call["argv"] for call in self.calls() if call["tool"] == tool]
 
     def answer(self, command: list[str], *, env: Mapping[str, str] | None = None,
-               input: str | None = None) -> subprocess.CompletedProcess:
-        """Answer one call of a fake tool in this process, as `bin/<tool>` would as a child."""
+               input: str | None = None, also: Sequence[Path] = ()) -> subprocess.CompletedProcess:
+        """Answer one call of a fake tool in this process, as `bin/<tool>` would as a child. `also` names
+        further directories holding a copy of a tool (the caller's `gh` only directory) answered the same."""
         found = _find_tool(command[0], env)
-        if Path(found).parent != self.bin:
+        if Path(found).parent not in (self.bin, *also):
             raise ValueError(f"{found} is not a tool of this world")
         out, err = io.StringIO(), io.StringIO()
 
@@ -742,10 +772,13 @@ class ForgeWorld:
         return subprocess.CompletedProcess(command, code, _universal_newlines(out.getvalue()),
                                            _universal_newlines(err.getvalue()))
 
-    def answer_in_process(self, *modules: types.ModuleType) -> None:
-        """Make each module's `subprocess.run` answer this world's tools in process until cleanup."""
+    def answer_in_process(self, *modules: types.ModuleType, also: Sequence[Path] = ()) -> None:
+        """Make each module's `subprocess.run` answer this world's tools in process until cleanup.
+        A tool found in a directory of `also` (a copy of a fake tool, as `gh_only` makes) is answered the
+        same way as one found in `bin`."""
         for module in modules:
-            patch = mock.patch.object(module, "subprocess", _InProcessSubprocess(self))
+            standin = _InProcessSubprocess(self, tuple(Path(d) for d in also))
+            patch = mock.patch.object(module, "subprocess", standin)
             patch.start()
             self._test_case.addCleanup(patch.stop)
 
@@ -963,6 +996,17 @@ def sync_pull(**overrides) -> dict:
     """One entry of the sync pull request listing: open, from the sync branch at the merge commit."""
     return {"number": SYNC["pr"], "state": "open", "merged_at": None, "html_url": SYNC_URL,
             "head": {"ref": SYNC["branch"], "sha": CANONICAL["merge_commit"]}, **overrides}
+
+
+def checkout(root: Path, slug: str | None, *, remote: str = "origin", url: str | None = None) -> Path:
+    """A plain checkout at `root`: a `.git/config` whose `remote` names `slug` on github.com."""
+    (root / ".git").mkdir(parents=True)
+    lines = ["[core]", "\tbare = false"]
+    if slug is not None or url is not None:
+        lines += [f'[remote "{remote}"]', f"\turl = {url or f'git@github.com:{slug}.git'}",
+                  "\tfetch = +refs/heads/*:refs/remotes/origin/*"]
+    (root / ".git" / "config").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return root
 
 
 @contextlib.contextmanager

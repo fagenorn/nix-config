@@ -143,16 +143,28 @@ class ShippedProceduresCheckTest(PlatformHome, Rebinding, ReportAssertions, unit
             "refusals": ["unknown_command probe probe: 'procedure-probe' is not a command-table id."],
             "count": 1})
 
-    def test_a_cap_breach_alone_fails_with_its_own_reason(self):
+    def test_procedure_over_step_cap_passes_with_finding(self):
         with fixture() as tmp:
             root = make_root(tmp)
             procedures = self.copy(tmp)
+            self.write(procedures, "chain.json", self.chain(61))
             (procedures / "oversize.md").write_bytes(b"x" * 8193)
-            _, report = self.ci(root, procedures)
+            code, report = self.ci(root, procedures)
         check = self.check(report)
+        self.assertEqual(code, 0)
         self.assertEqual([check["status"], check["reason_code"], check["repair_id"]],
-                         ["failed", "procedure_cap_exceeded", self.REPAIR_ID])
-        self.assertEqual(check["facts"], {"breaches": [OVERSIZE], "breach_count": 1})
+                         ["passed", None, None])
+        self.assertEqual(check["facts"], {
+            "procedure_count": self.shipped_count() + 1,
+            "findings": ["procedure chain 61 of 60 steps", OVERSIZE], "finding_count": 2})
+        self.assert_validates(report)
+
+    def chain(self, length: int) -> dict:
+        steps = [{"id": f"s{n}", "stage": "setup", "kind": "command", "holds": "run",
+                  "command": "lint", "on": {"ok": f"s{n + 1}" if n + 1 < length else "done",
+                                            "failed": "done", "refused": "done"}}
+                 for n in range(length)]
+        return {"format": 1, "inputs": [], "stops": {}, "steps": steps}
 
     def test_a_refusal_and_a_breach_report_both_under_the_refusal(self):
         with fixture() as tmp:

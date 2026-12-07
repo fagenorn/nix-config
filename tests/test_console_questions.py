@@ -31,6 +31,7 @@ QW = {"question": "Does the new line read right?", "blocks": "the copy slice",
       "options": ["Approve", "Ask for changes"], "recommended": "Approve",
       "needs_words": ["Ask for changes"]}
 ROUND = {"questions": [Q0, Q1]}
+NO_STEPS_ONE = b'{"no_steps":[{"index":0,"lacks":["steps","what","why_you"]}],"questions":1}'
 OWN_WORDS = "use the reader\nnot the writer"
 
 
@@ -80,15 +81,48 @@ class QuestionRoutes(Case):
 
 
 class QuestionRouteTest(QuestionRoutes):
+    def test_the_answer_names_each_question_without_steps_and_a_round_with_steps_passes_silently(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        secret = self.secret(sid)
+        before, after = (svc.store_picture(sid, secret, shot) for shot in (support.PIXEL, support.WIDE))
+        look = {**Q1, "question": "Does the card look right?",
+                "options": ["Approve this version", "Ask for changes"], "recommended": "Approve this version",
+                "look": {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this version"},
+                "pictures": [{"picture": before, "line": "before", "pair": "before"},
+                             {"picture": after, "line": "after", "pair": "after"}]}
+        stepped = {**Q0, "question": "Which store keeps the logs?", "steps": "1. Read both options\n2. Pick one"}
+
+        def dry(round_):
+            body = json.dumps({"sprint_id": sid, "secret": secret, "round": round_, "dry_run": True,
+                               "uploading": []}).encode()
+            return support.post_page(svc.address, ASK, JSON, body)
+        # Only the step-less question is named, with the card parts it lacks: a look card's steps are filled.
+        mixed = {"questions": [look, Q0, stepped]}
+        named = [{"index": 1, "lacks": ["steps", "what", "why_you"]}]
+        status, _, answer = dry(mixed)
+        self.assertEqual((status, json.loads(answer)), (200, {"questions": 3, "no_steps": named}))
+        status, _, answer = self.ask(svc, sid, secret, mixed)
+        (stored,) = self.rows("questions.asked")
+        self.assertEqual((status, json.loads(answer)), (
+            200, {"questions": 3, "round": stored["seq"], "no_steps": named}))
+        # A round whose questions all have steps gets exactly the answer it gets today.
+        whole = {"questions": [{**stepped, "question": "Which disk?"},
+                               {**look, "question": "Does the page look right?"}]}
+        self.assertEqual(dry(whole)[::2], (200, b'{"questions":2}'))
+        status, _, answer = self.ask(svc, sid, secret, whole)
+        self.assertEqual((status, sorted(json.loads(answer))), (200, ["questions", "round"]))
+
     def test_a_round_with_the_secret_is_one_open_item_per_question(self):
         svc = self.open()
         sid = self.approved(svc)
         status, headers, body = self.ask(svc, sid, self.secret(sid))
         self.assertEqual((status, headers["Content-Type"]), (200, "application/json"))
         (row,) = self.rows("questions.asked")
-        self.assertEqual(json.loads(body), {"questions": 2, "round": row["seq"]})
-        self.assertEqual(body, json.dumps({"questions": 2, "round": row["seq"]},
-                                          sort_keys=True, separators=(",", ":")).encode())
+        answer = {"questions": 2, "round": row["seq"],
+                  "no_steps": [{"index": n, "lacks": ["steps", "what", "why_you"]} for n in (0, 1)]}
+        self.assertEqual(json.loads(body), answer)
+        self.assertEqual(body, json.dumps(answer, sort_keys=True, separators=(",", ":")).encode())
         self.assertEqual({k: v for k, v in row.items() if k != "seq"}, {
             "sprint_id": sid, "goal": GOAL_TEXT, "blocker": False, "questions": [Q0, Q1]})
         view = view_of(svc)
@@ -163,6 +197,23 @@ class QuestionRouteTest(QuestionRoutes):
                 self.assertIn(number.encode(), body)
         self.assertEqual(self.rows("questions.asked"), [])
 
+    def test_a_twin_may_gain_steps_but_not_become_an_exact_copy_of_the_other_twin(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        secret = self.secret(sid)
+        twins = [{**Q0, "context": "The resume job reads it first"},
+                 {**Q0, "context": "The report job reads it later"}]
+        status, _, body = self.ask(svc, sid, secret, {"questions": twins})
+        self.assertEqual(status, 200, body)
+        first = json.loads(body)["round"]
+        copy = {**twins[1], "replaces": {"round": first, "index": 0}}
+        got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, secret, {"questions": [copy]}))
+        self.assertEqual((got[0], got[2]), (
+            409, sprints.REPEATS_OPEN.format(n=1, round=first, index=1).encode() + b"\n"))
+        steps = {**twins[0], "steps": "1. Pick one", "replaces": {"round": first, "index": 0}}
+        status, _, body = self.ask(svc, sid, secret, {"questions": [steps]})
+        self.assertEqual(status, 200, body)
+
     def test_a_round_with_a_context_logs_it_and_the_view_question_keeps_it(self):
         svc = self.open()
         sid = self.approved(svc)
@@ -172,17 +223,24 @@ class QuestionRouteTest(QuestionRoutes):
         (row,) = self.rows("questions.asked")
         self.assertEqual(row["questions"], [question])
 
-    def test_a_second_round_is_refused_while_one_is_open_unless_a_blocker(self):
+    def test_a_new_round_is_taken_while_one_is_open_and_a_repeat_is_refused(self):
         svc = self.open()
         sid, first = self.asked(svc)
         secret = self.secret(sid)
         got = self.assert_unchanged(svc, lambda: self.ask(svc, sid, secret, {"questions": [Q0]}))
-        self.assertEqual((got[0], got[2]), (409, sprints.ROUND_OPEN.encode() + b"\n"))
-        status, _, body = self.ask(svc, sid, secret, {"questions": [Q0], "blocker": True})
+        self.assertEqual((got[0], got[2]), (
+            409, sprints.REPEATS_OPEN.format(n=1, round=first, index=0).encode() + b"\n"))
+        self.assertIn(b"only if the new question changes it", got[2])
+        status, _, body = self.ask(svc, sid, secret, {"questions": [QW]})
         self.assertEqual(status, 200, body)
-        self.assertEqual([row["blocker"] for row in self.rows("questions.asked")], [False, True])
+        plain = json.loads(body)["round"]
+        status, _, body = self.ask(svc, sid, secret, {
+            "questions": [{**QW, "question": "Is the blocker line right?"}], "blocker": True})
+        self.assertEqual(status, 200, body)
+        self.assertEqual([row["blocker"] for row in self.rows("questions.asked")],
+                         [False, False, True])
         blocker = json.loads(body)["round"]
-        for round_id, index in ((first, 0), (first, 1), (blocker, 0)):
+        for round_id, index in ((first, 0), (first, 1), (plain, 0), (blocker, 0)):
             status, _, body = self.reply(svc, self.answer_body(sid, round_id, index, choice=0))
             self.assertEqual(status, 204, body)
         self.assertEqual(self.ask(svc, sid, secret, {"questions": [Q0]})[0], 200)
@@ -445,10 +503,40 @@ class QuestionWithdrawTest(QuestionRouteTest):
         sid, r = self.asked(svc)
         secret = self.secret(sid)
         mark = {"round": r, "index": 0}
-        got = self.assert_unchanged(svc, lambda: self.ask(
-            svc, sid, secret, {"questions": [{**Q0, "replaces": mark}]}))
-        self.assertEqual((got[0], got[2]), (409, sprints.ROUND_OPEN.encode() + b"\n"))
-        self.assertEqual(self.reply(svc, self.answer_body(sid, r, 1, choice=0))[0], 204)
+        card = lambda: [(i["key"], i["waiting_since"])  # noqa: E731
+                        for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"]
+        waiting = card()
+        unchanged = sprints.REPLACES_UNCHANGED.format(n=1, round=r, index=0).encode() + b"\n"
+
+        def post(round_, **extra):
+            body = json.dumps({"sprint_id": sid, "secret": secret, "round": round_, **extra})
+            return support.post_page(svc.address, ASK, JSON, body.encode())
+
+        # A dry run that leaves out its file members (no `uploading`) is not the whole question, so
+        # it cannot say nothing changed: the picture may still be coming.
+        got = self.assert_unchanged(svc, lambda: post(
+            {"questions": [{**Q0, "replaces": mark}]}, dry_run=True))
+        self.assertEqual((got[0], got[2]), (200, NO_STEPS_ONE))
+        for extra in ({}, {"dry_run": True, "uploading": []}):
+            with self.subTest(unchanged=extra):
+                got = self.assert_unchanged(
+                    svc, lambda: post({"questions": [{**Q0, "replaces": mark}]}, **extra))
+                self.assertEqual((got[0], got[2]), (409, unchanged))
+                self.assertIn(b"leave that question open as it is", got[2])
+        self.assertEqual(card(), waiting)
+        picture = "a" * 64
+        added = {"questions": [{**Q0, "replaces": mark,
+                                "pictures": [{"picture": picture, "line": "the card"}]}]}
+        for name, round_, extra, want in (
+                ("a changed option", {"questions": [{**Q0, "options": ["sqlite", "files", "both"],
+                                                     "replaces": mark}]}, {}, (200, NO_STEPS_ONE)),
+                ("a picture being uploaded", added, {"uploading": [picture]},
+                 (200, NO_STEPS_ONE)),
+                ("a picture nobody stored", added, {},
+                 (409, sprints.PICTURE_UNKNOWN.format(n=1, m=1).encode() + b"\n"))):
+            with self.subTest(dry_run=name):
+                got = self.assert_unchanged(svc, lambda: post(round_, dry_run=True, **extra))
+                self.assertEqual((got[0], got[2]), want)
         rows_before = len(support.log_rows(self.store))
         status, _, body = self.ask(svc, sid, secret, {"questions": [
             {**Q0, "context": "now with the pictures", "replaces": mark}]})
@@ -458,7 +546,91 @@ class QuestionWithdrawTest(QuestionRouteTest):
         self.assertEqual(self.rows("questions.asked")[-1]["questions"][0]["replaces"], mark)
         r2 = json.loads(body)["round"]
         self.assertEqual([item["key"] for item in view_of(svc)["inbox"]["open"]],
-                         [f"question/{sid}/{r2}/0"])
+                         [f"question/{sid}/{r}/1", f"question/{sid}/{r2}/0"])
+
+    def test_a_replacement_is_unchanged_only_when_the_card_and_what_it_authorises_match(self):
+        svc = self.open()
+        gate = {"question": "Set the API key?", "blocks": "the deploy", "options": ["yes", "no", "later"],
+                "recommended": "yes", "needs_words": ["no", "later"], "owner_only": True,
+                "action": {"command": "gh secret set API_KEY --repo o/a", "approve": "yes"}}
+        sid, r = self.asked(svc, {"questions": [gate]})
+        secret = self.secret(sid)
+        mark = {"round": r, "index": 0}
+
+        def dry(blocker=None, **changes):
+            question = {k: v for k, v in {**gate, "replaces": mark, **changes}.items()
+                        if v is not None}
+            round_ = {"questions": [question], **({} if blocker is None else {"blocker": blocker})}
+            body = json.dumps({"sprint_id": sid, "secret": secret, "dry_run": True,
+                               "uploading": [], "round": round_})
+            return support.post_page(svc.address, ASK, JSON, body.encode())[0]
+
+        for name, changes in (
+                ("the same words in another order", {"needs_words": ["later", "no"]}),
+                ("a consequential mark the action card already has", {"consequential": True}),
+                ("nothing", {})):
+            with self.subTest(refused=name):
+                self.assertEqual(dry(**changes), 409)
+        for name, changes in (
+                ("the command it authorises", {"action": {
+                    "command": "gh secret set API_KEY --repo o/b", "approve": "yes"}}),
+                ("the round now stops all work", {"blocker": True}),
+                ("one word-taking option", {"needs_words": ["no"]})):
+            with self.subTest(taken=name):
+                self.assertEqual(dry(**changes), 200)
+
+    def test_a_replacement_that_only_marks_a_plain_question_consequential_is_taken(self):
+        svc = self.open()
+        sid, r = self.asked(svc)
+        secret = self.secret(sid)
+
+        def dry(**card):
+            body = json.dumps({"sprint_id": sid, "secret": secret, "dry_run": True,
+                               "uploading": [], "round": {"questions": [
+                                   {**Q0, "replaces": {"round": r, "index": 0}, **card}]}})
+            return support.post_page(svc.address, ASK, JSON, body.encode())[0]
+
+        self.assertEqual(dry(), 409)
+        self.assertEqual(dry(consequential=True), 200)
+
+    def test_a_replacement_that_only_drops_the_owner_only_mark_is_taken(self):
+        svc = self.open()
+        sid, r = self.asked(svc, {"questions": [{**Q0, "owner_only": True}]})
+        secret = self.secret(sid)
+
+        def dry(**card):
+            body = json.dumps({"sprint_id": sid, "secret": secret, "dry_run": True,
+                               "uploading": [], "round": {"questions": [
+                                   {**Q0, "replaces": {"round": r, "index": 0}, **card}]}})
+            return support.post_page(svc.address, ASK, JSON, body.encode())[0]
+
+        self.assertEqual(dry(owner_only=True), 409)
+        self.assertEqual(dry(), 200)
+
+    def test_a_dry_run_naming_uploads_applies_the_look_card_picture_rules_to_the_whole_round(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        secret = self.secret(sid)
+        look = {**Q0, "options": ["Approve this version", "Ask for changes"],
+                "recommended": "Approve this version",
+                "look": {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this version"}}
+        lone = [{"picture": "1" * 64, "line": "after", "pair": "after"}]
+        pair = [{"picture": "1" * 64, "line": "before", "pair": "before"},
+                {"picture": "2" * 64, "line": "after", "pair": "after"}]
+
+        def dry(pictures, uploading):
+            card = {**look, **({"pictures": pictures} if pictures else {})}
+            body = json.dumps({"sprint_id": sid, "secret": secret, "dry_run": True,
+                               "round": {"questions": [card]},
+                               **({"uploading": uploading} if uploading is not None else {})})
+            return support.post_page(svc.address, ASK, JSON, body.encode())[::2]
+
+        refused = (409, sprints.LOOK_PAIR.format(n=1).encode() + b"\n")
+        self.assertEqual(dry(None, None), (200, b'{"questions":1}'))
+        # A supplied list, even an empty one, says the round is whole: a look card without its pair is refused.
+        self.assertEqual(dry(None, []), refused)
+        self.assertEqual(dry(lone, ["1" * 64]), refused)
+        self.assertEqual(dry(pair, ["1" * 64, "2" * 64]), (200, b'{"questions":1}'))
 
     def test_a_replaces_mark_naming_a_question_that_cannot_be_withdrawn_is_refused(self):
         svc = self.open()
@@ -502,7 +674,7 @@ class QuestionWithdrawTest(QuestionRouteTest):
         sid, r = self.asked(svc)
         self.assertEqual(self.reply(svc, self.answer_body(sid, r, 1, choice=0))[0], 204)
         status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [
-            {**Q0, "replaces": {"round": r, "index": 0}}]})
+            {**Q0, "context": "now with a reason", "replaces": {"round": r, "index": 0}}]})
         self.assertEqual(status, 200, body)
         got = self.assert_unchanged(
             svc, lambda: self.reply(svc, self.answer_body(sid, r, 0, choice=0)))
@@ -592,7 +764,7 @@ class QuestionNudgeTest(Case):
         svc.approve_brief("owner/p01", sid, 1)
         self.queued.run_next()
         settled = (len(self.nudges), len(self.nudged()))
-        round_id, count = svc.ask_questions(sid, secret, ROUND)
+        round_id, count, _ = svc.ask_questions(sid, secret, ROUND)
         self.assertEqual((count, self.queued.jobs), (2, []))
         self.assertEqual((len(self.nudges), len(self.nudged())), settled)
         seq = svc.answer_question("owner/p01", sid, round_id, 0, 0, None)

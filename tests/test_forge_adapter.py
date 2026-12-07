@@ -538,9 +538,12 @@ class PrMergeInvokeTest(InvokeCase):
         super().setUp()
         self.world.invoke_ready()
 
-    def merge(self, candidate=MERGE_CANDIDATE):
+    def merge(self, candidate=MERGE_CANDIDATE, config=None):
+        parameters = {"target": TARGET, "candidate": candidate}
+        if config is not None:
+            parameters["config"] = config
         result = forge_adapter.invoke({"kind": "effect", "operation": "pr_merge",
-                                       "parameters": {"target": TARGET, "candidate": candidate}})
+                                       "parameters": parameters})
         self.assertEqual(release_adapter.invoke_result_problems(result), [])
         return result
 
@@ -584,6 +587,28 @@ class PrMergeInvokeTest(InvokeCase):
                 self.world.reset()
                 self.world.invoke_ready()
                 self.refused(f"protection_floor_unmet: {member}", protection=protection)
+
+    def test_a_non_strict_target_passes_the_floor_only_when_the_profile_does_not_require_strictness(self):
+        """Issue 1999: `strict_required` false is the one way past the `strict` member."""
+        self.assertEqual(forge_adapter.describe()["operations"]["pr_merge"]["config_schema"],
+                         {"members": {"strict_required": "boolean"}, "required": []})
+        floor = forge_world.FLOOR_PROTECTION
+        non_strict = {**floor, "required_status_checks": {**floor["required_status_checks"],
+                                                          "strict": False}}
+        for config, result, reference in (
+                ({"strict_required": False}, "accepted",
+                 f"https://github.com/{C['slug']}/pull/{C['pr']}"),
+                (None, "rejected", "protection_floor_unmet: strict"),
+                ({}, "rejected", "protection_floor_unmet: strict"),
+                ({"strict_required": True}, "rejected", "protection_floor_unmet: strict")):
+            with self.subTest(config=config):
+                self.world.reset()
+                self.world.invoke_ready()
+                self.world.merge_ready(protection=non_strict)
+                answer = self.merge(config=config)
+                self.assertEqual((answer["result"], answer["reference"]), (result, reference))
+                self.assertEqual((len(self.guards()), len(self.merges())),
+                                 (1, 1) if result == "accepted" else (0, 0))
 
     def test_a_failed_protection_read_refuses_with_no_mutation(self):
         """Issue 554 row 2."""

@@ -9,15 +9,32 @@ import threading
 import unittest
 from unittest import mock
 
-from agent_tools.delivery import host_admission
+from agent_tools.delivery import host_admission, suite_runner
 
 REPO = Path(__file__).resolve().parents[4]
 COMMITTED_DECLARATION = REPO / "home/common/agent-skills/host-declaration.json"
 HOST_DECLARATIONS = REPO / "home/common/agent-skills/host-declarations"
 
 
+# Core count of each host that has a declaration in HOST_DECLARATIONS, keyed by file stem.
+HOST_CORES = {"eleven-m5": 36}
+
+
 def declaration(**routes):
     return {"schema_version": 1, "routes": routes}
+
+
+def effective_jobs(value, cores):
+    """The jobs one suite starts on a `cores`-core host declared by `value`: the declared
+    `suite_jobs`, else the runner's own fallback."""
+    value = host_admission.validate_declaration(value)
+    return suite_runner.default_jobs(
+        cores, {}, declared=lambda: host_admission.suite_jobs(value))
+
+
+def oversubscribed(value, cores):
+    """True when `value` lets its verify slots start more suite workers than `cores`."""
+    return host_admission.verify_slots(value) * effective_jobs(value, cores) > cores
 
 
 class HostAdmissionTest(unittest.TestCase):
@@ -34,22 +51,86 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertEqual(host_admission.verify_slots(committed), 1)
         self.assertIsNone(host_admission.verify_budget_seconds(committed))
         self.assertNotIn("verify_repository_slots", committed)
+        self.assertIsNone(host_admission.suite_jobs(committed))
         self.assertEqual(host_admission.route_slots(committed, host_admission.ENGINE_ROUTE), 8)
 
-    def test_the_eleven_m5_declaration_lets_nix_config_hold_two_verify_slots_and_jarbird_one(self):
+    def test_the_eleven_m5_declaration_has_four_verify_slots_and_lets_nix_config_hold_four_and_jarbird_two(self):
         eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text(encoding="utf-8"))
         shared = json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))
         self.assertEqual(host_admission.validate_declaration(eleven), eleven)
-        self.assertEqual(host_admission.verify_slots(eleven), 2)
+        self.assertEqual(host_admission.verify_slots(eleven), 4)
         self.assertEqual(host_admission.verify_budget_seconds(eleven), 600)
+        self.assertEqual(host_admission.suite_jobs(eleven), 9)
         self.assertEqual(eleven["verify_repository_slots"],
-                         {"fagenorn/nix-config": 2, "elevenyellow/jarbird": 1})
-        self.assertEqual(host_admission.repository_verify_slots(eleven, "fagenorn/nix-config"), 2)
-        self.assertEqual(host_admission.repository_verify_slots(eleven, "elevenyellow/jarbird"), 1)
+                         {"fagenorn/nix-config": 4, "elevenyellow/jarbird": 2})
+        self.assertEqual(host_admission.repository_verify_slots(eleven, "fagenorn/nix-config"), 4)
+        self.assertEqual(host_admission.repository_verify_slots(eleven, "elevenyellow/jarbird"), 2)
         self.assertEqual(host_admission.repository_verify_slots(eleven, "example/other"), 1)
         self.assertEqual({k: v for k, v in eleven.items()
                           if k not in ("verify_slots", "verify_budget_seconds",
-                                       "verify_repository_slots", "verify_short_lane")}, shared)
+                                       "verify_repository_slots", "verify_short_lane",
+                                       "verify_memory", "suite_jobs")}, shared)
+        self.assertEqual(host_admission.verify_memory(eleven, "elevenyellow/nodocom"),
+                         (Path("/var/db/memory-watch/floor.json"), 9))
+        self.assertEqual(host_admission.verify_memory(eleven, "fagenorn/nix-config")[1], 3)
+
+    def test_every_host_declaration_keeps_its_verify_slots_times_suite_jobs_within_its_cores(self):
+        declarations = sorted(HOST_DECLARATIONS.glob("*.json"))
+        self.assertTrue(declarations)
+        for path in declarations:
+            with self.subTest(path.stem):
+                self.assertIn(path.stem, HOST_CORES, "record the host's core count in HOST_CORES")
+                value = json.loads(path.read_text(encoding="utf-8"))
+                self.assertFalse(oversubscribed(value, HOST_CORES[path.stem]),
+                                 f"{host_admission.verify_slots(value)} slots of "
+                                 f"{effective_jobs(value, HOST_CORES[path.stem])} jobs exceed "
+                                 f"{HOST_CORES[path.stem]} cores")
+        eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text(encoding="utf-8"))
+        self.assertEqual(HOST_CORES["eleven-m5"], 36)
+        planted = {**eleven, "verify_slots": 4, "suite_jobs": 16}
+        self.assertTrue(oversubscribed(planted, HOST_CORES["eleven-m5"]))
+        omitted = {"schema_version": 1, "verify_slots": 2, "routes": eleven["routes"]}
+        self.assertEqual(effective_jobs(omitted, 8), 6)
+        self.assertTrue(oversubscribed(omitted, 8))
+
+    def test_suite_jobs_is_an_optional_plain_int_of_at_least_one(self):
+        base = declaration(**{"claude-code": {"support": "supported", "agent_slots": 7}})
+        for n in (1, 16):
+            valid = host_admission.validate_declaration({**base, "suite_jobs": n})
+            self.assertEqual(host_admission.suite_jobs(valid), n)
+        self.assertIsNone(host_admission.suite_jobs(base))
+        for bad in (0, -1, True, 1.5, "16", None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(host_admission.DeclarationError) as raised:
+                    host_admission.validate_declaration({**base, "suite_jobs": bad})
+                self.assertEqual(raised.exception.reason_code, "declaration_invalid")
+                self.assertEqual(str(raised.exception), "suite_jobs")
+
+    def test_verify_memory_is_validated_exactly(self):
+        supported = {"claude-code": {"support": "supported", "agent_slots": 7}}
+        good = {"floor_record": "/var/db/floor.json", "default_run_gib": 4,
+                "repository_run_gib": {"example/big": 9}}
+        rows = {
+            "missing key": {k: v for k, v in good.items() if k != "repository_run_gib"},
+            "extra key": {**good, "extra": 1},
+            "relative floor_record": {**good, "floor_record": "floor.json"},
+            "zero default": {**good, "default_run_gib": 0},
+            "bool default": {**good, "default_run_gib": True},
+            "fractional bound": {**good, "repository_run_gib": {"example/big": 1.5}},
+            "uppercase key": {**good, "repository_run_gib": {"Example/Big": 9}},
+        }
+        for name, member in rows.items():
+            with self.subTest(name):
+                with self.assertRaises(host_admission.DeclarationError) as raised:
+                    host_admission.validate_declaration(
+                        {**declaration(**supported), "verify_memory": member})
+                self.assertEqual(raised.exception.reason_code, "declaration_invalid")
+        valid = host_admission.validate_declaration({**declaration(**supported), "verify_memory": good})
+        self.assertEqual(host_admission.verify_memory(valid, "example/big"),
+                         (Path("/var/db/floor.json"), 9))
+        self.assertEqual(host_admission.verify_memory(valid, None)[1], 4)
+        shared = json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))
+        self.assertIsNone(host_admission.verify_memory(shared, "x/y"))
 
     def test_the_eleven_m5_declaration_makes_nix_config_lint_short_at_30_seconds_and_conformance_at_90(self):
         eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text(encoding="utf-8"))
@@ -280,6 +361,20 @@ class HostAdmissionTest(unittest.TestCase):
             committed = json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))
             target.write_text(COMMITTED_DECLARATION.read_text(encoding="utf-8"), encoding="utf-8")
             self.assertEqual(host_admission.load_declaration(), committed)
+
+    def test_load_optional_is_none_when_missing_and_raises_when_invalid(self):
+        with tempfile.TemporaryDirectory() as raw, \
+                mock.patch.dict(os.environ, {"HOME": raw}):
+            target = Path(raw) / ".agents/share/host-declaration.json"
+            self.assertIsNone(host_admission.load_optional_declaration())
+            target.parent.mkdir(parents=True)
+            target.write_text("{", encoding="utf-8")
+            with self.assertRaises(host_admission.DeclarationError) as invalid:
+                host_admission.load_optional_declaration()
+            self.assertEqual(invalid.exception.reason_code, "declaration_invalid")
+            committed = json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))
+            target.write_text(COMMITTED_DECLARATION.read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertEqual(host_admission.load_optional_declaration(), committed)
 
     def test_load_names_a_declaration_it_cannot_inspect_invalid_not_missing(self):
         with tempfile.TemporaryDirectory() as raw, \

@@ -93,10 +93,11 @@ number changed in one place cannot drift from the rest.
 
 The budget is `totalGiB` - `omlxCeilingGiB` - `omlxOverCeilingGiB` - `floorGiB`
 = 256 - 192 - 2 - 10 = 52 GiB for everything but the model. The allowances add
-up to 8 + 1 + 2 x 4 + 4 x 3 + 12 + 5 = 46 GiB, so 6 GiB are unallocated (the 6 GiB the
-floor gave up, see "Why the floor is 10 GiB"). The
-5 GiB for the agent's Claude sessions had to come from somewhere, and
-`verifyRunGiB` went from 6 to 4 to pay for it. The 52 GiB others budget is the
+up to 8 + 1 + 4 x 3 + 4 x 3 + 12 + 5 = 50 GiB, so 2 GiB are unallocated. The
+5 GiB for the agent's Claude sessions came from `verifyRunGiB` going from 6 to 4,
+and on 26 Nov the owner moved it from 4 to 3 and `verify_slots` from 2 to 4,
+because on 25 Nov 92 of 306 slot requests gave up after their 600 s wait; no
+verify tree in the manager's sampler or the floor log passed 1.7 GiB. The 52 GiB others budget is the
 owner's capacity number: whether it holds is a question for the lead.
 
 | Name | Value | What it bounds | Source |
@@ -106,8 +107,8 @@ owner's capacity number: whether it holds is a question for the lead.
 | `omlxOverCeilingGiB` | 2 | How far the server's footprint may pass its ceiling before the budget stops holding. | Estimate of the overshoot the guard allows; the server's footprint read 187360249992 B (174.5 GiB), under its ceiling. |
 | `colimaGiB` | 8 | The Colima VM's memory, passed as `--memory`. | `~/.colima/default/colima.yaml` shows `memory: 8`. |
 | `colimaOverheadGiB` | 1 | What the VM's host-side processes take beyond its memory. | Estimate, checked against the day line. |
-| `verifySlots` | 2 | Verification runs that may hold a slot at once. | Read from `verify_slots` in `home/common/agent-skills/host-declarations/eleven-m5.json`. |
-| `verifyRunGiB` | 4 | One verification run's memory (provisional). | Estimate; `peak_others_gib` in the day line tests it. |
+| `verifySlots` | 4 | Verification runs that may hold a slot at once. | Read from `verify_slots` in `home/common/agent-skills/host-declarations/eleven-m5.json`. |
+| `verifyRunGiB` | 3 | One verification run's memory (provisional). | Owner's decision of 26 Nov; no verify tree passed 1.7 GiB in the manager's sampler or the floor log; those tree samples are the evidence for the per-run estimate. `peak_others_gib` in the day line combines all non-model memory, so it tests only the aggregate others budget, not this estimate. |
 | `agentSessionsGiB` | 5 | What the agent's Claude sessions take together. | 4.5 GiB of Claude sessions at the 24 Nov panic. |
 | `ciRunners` | 4 | CI jobs that may run at once, one per runner. | Counted in `default.nix` from `config.services.github-runners`, not declared in `memory-budget.nix`. |
 | `ciJobGiB` | 3 | One CI job's memory (provisional). | Estimate; `peak_others_gib` in the day line tests it. |
@@ -118,6 +119,8 @@ owner's capacity number: whether it holds is a question for the lead.
 | `floorGraceSeconds` | 5 | How long a workload has to exit on SIGTERM before SIGKILL. | The owner's choice. |
 | `floorMarginGiB` | 16 | How far above `floorGiB` `memory-floor` samples at the fast interval. | The owner's choice. |
 | `floorFallGiB` | 2 | A fall in available memory between two samples that also earns the fast interval. | The owner's choice. |
+| `floorPressureGiB` | 115 | Compressor plus unowned memory over which `memory-floor` ends one agent workload whatever memory is free. | The three recorded kernel kills of oMLX read 117.9 to 176.7 GiB, and 2 Dec's stretch before its kill sat at 117.9 to 119.6 GiB; available memory read 20 to 41 GiB throughout. |
+| `floorPressureGapMinutes` | 30 | The shortest time between two pressure kills. | The lead's choice of 5 Dec: the same as `omlxRestartMinMinutes`. |
 | `floorMinTreeGiB` | 1 | The smallest workload `memory-floor` ends under the floor; a smaller tree frees too little to matter. | The owner's choice; on 25 Nov the floor ended 47 trees of 0.0 to 0.1 GiB that freed nothing. |
 | `fastSampleSeconds` | 2 | `memory-floor`'s sampling interval near the floor or while memory falls, and the relaunch gate's polling interval. | The owner's choice. |
 | `slowSampleSeconds` | 10 | `memory-floor`'s sampling interval otherwise. | The owner's choice. |
@@ -132,8 +135,21 @@ owner's capacity number: whether it holds is a question for the lead.
 | `omlxRestartRoomGiB` | 16 | Available memory the watcher needs before it asks for a restart (provisional). | Estimate: on 26 Nov 138 of 160 samples over the trigger had at least 16 GiB free. |
 | `omlxRestartMinMinutes` | 30 | The shortest time between the end of one reactive restart and the next attempt. | The lead's choice. |
 
-`verifyRunGiB`, `ciJobGiB` and `macosGiB` are provisional: nobody has measured
-them. The day line shows whether they hold.
+`verifyRunGiB`, `ciJobGiB` and `macosGiB` are provisional. The day line's
+`peak_others_gib` shows whether their sum holds inside the others budget; it
+cannot show that one verification run stayed within `verifyRunGiB`, because a
+single run can pass its allowance while the total stays under 52 GiB. The
+per-tree samples in the manager's sampler and the floor log are the evidence
+for one run.
+
+The `verify_memory` member of `eleven-m5.json` makes the budget bind at admission: a
+verify slot admits a long-lane run only on a floor-record reading no older than 60 s,
+judged by the record's `available_at` (the time the last successful read of memory
+started; `at` moves on a failed read too), with available memory at least `floor_bytes` plus the repository's
+bound, `repository_run_gib` (9 GiB for `elevenyellow/nodocom`) else `default_run_gib`
+(equal to `verifyRunGiB`). Otherwise the run waits, printing one line that says memory
+is under the floor plus the bound or one that says the reading is unread (missing,
+unreadable, malformed, stamped after the current time or stale), and `--wait-limit` applies as for any wait.
 
 ### Why the floor is 10 GiB
 
@@ -242,39 +258,83 @@ rooted workload). The CI runner accounts count too: a `Runner.Worker` starts a j
 workload. A process of any other user is never ended.
 
 Protected, whatever its owner: pids 0 and 1, the oMLX server and everything it
-started, and each service process the host runs for the system.
+started, each service process the host runs for the system, and any process
+launchd started (its parent is pid 1 and its program is under `/System/`,
+`/usr/libexec/`, `/usr/sbin/` or `/sbin/`, or is `/usr/bin/ssh-agent`), such as a
+per-user `lsd`. A tree
+below such a process is never a workload and never ended: an agent-user process
+under it with its own working directory in a declared root is the root of its
+own tree. The floor logs one `refused_root` line per such root, whatever its
+size, the first time it sees it and again when it returns after leaving:
+`refused_root reason=launchd_service owner= root_pid= root= processes=
+tree_gib=`. A refused tree never holds a class back.
 
 It samples available memory every `fastSampleSeconds` when it is under
 `floorGiB` + `floorMarginGiB`, or fell by `floorFallGiB` since the last sample,
 or is under the floor; otherwise every `slowSampleSeconds`. After
-`floorSamples` samples in a row under the floor it ends the largest workload, but
-only one that can help: a workload under `floorMinTreeGiB`, or one whose
-footprint added to available memory still leaves memory under the floor, is
-never ended.
+`floorSamples` samples in a row under the floor it ends workloads in a declared
+class order: `agent_run` (unslotted agent runs), `verify_run` (runs holding a
+verify slot, one tree per holder), `agent_session` (the declared session
+programs, and a program a session starts itself rather than through its shell,
+such as `caffeinate` or a tool server, with the tree below it) and `ci_job` (CI runner jobs), a larger tree first within a class. It
+only ends trees that can help: trees under `floorMinTreeGiB` are passed over,
+and while the trees of at least that size, added together and to available
+memory, still leave memory under the floor, nothing is ended. A tree of a later
+class waits while a tree of an earlier class is still present, for instance one
+it signalled that has not left the process table yet; the next sample signals
+that one again first. The wait holds whatever the earlier tree's size: a tree
+under `floorMinTreeGiB` is never signalled, but it keeps every later class
+waiting, so a CI job is not ended while a small agent session is still running
+(the episode then logs `floor_unmet`). A tree that sits above another one (the shell
+and `just` a session starts above a verify run) never holds that tree back. A
+verify-slot holder started from a checkout outside every declared root, by a shell
+that is no session, is still a `verify_run` tree (`agent:holder:<pid>`).
 It signals the workload's processes with SIGTERM, deepest in the process tree
 first (leaves first), waits `floorGraceSeconds`, and sends SIGKILL to what is
 left, then reads memory again. If memory is still under the floor, it ends the
-next largest. A workload over
-`runBoundGiB` is ended at once, whatever memory is free. When no workload
+next in the order. A workload over
+`runBoundGiB` is ended at once while memory is at or over the floor; under the
+floor it waits like any later-class tree while an earlier-class tree exists.
+When no workload
 it may end would bring memory over the floor, it ends nothing and logs one
 `floor_unmet available_gib=<n> largest_gib=<n>` line per episode (`largest_gib` is the largest
 candidate, 0.0 with none), keeps it in its record, and the sampler sends one `floor_unmet`
 alert. It logs again only when memory has been over the floor and a new episode starts.
 
+The floor has a second trigger, pressure: the kernel ended oMLX three times while available memory
+read 20 to 41 GiB, because the compressor had swollen. Each sample reads the compressor from the same
+`vm_stat` output as available memory and the `unowned_bytes` of the census record (`--census-record`,
+`/var/db/memory-watch/census.json`) when it is at most 150 s old; without a fresh census the compressor
+counts alone. When that sum is over `floorPressureGiB` and the last pressure kill is at least
+`floorPressureGapMinutes` old, the floor ends the first workload in the class order above (a larger tree
+first within a class), under the same minimum-tree and earlier-class rules but without the sum that must
+reach the floor. It ends at most one tree per sample, never oMLX or a process below it. The record's kill
+entry carries `reason` `pressure` and `pressure_bytes`; the time of the last pressure kill is kept
+in the record (`pressure_last_kill_at`), so a daemon restart keeps the gap.
+
 A reading slower than `fastSampleSeconds` (available memory, the service list,
-oMLX's pid or the process table) logs one
-`slow_reading reading=<available|services|omlx_pid|table> seconds=<n>` line and is
+oMLX's pid, the process table or the verify-slot holder records) logs one
+`slow_reading reading=<available|services|omlx_pid|table|holders> seconds=<n>` line and is
 kept in the record (`slow_readings`, the count, and `slow_reading_recent`, the last
 entries); it changes no decision.
 
 Each kill is one line:
 
 ```
-<time> memory_kill reason=<floor|run_bound> owner=<user> workload=<agent:dir|agent:session:pid|ci:user:pid|ci:user:orphans> root_pid=<pid> root="<command>" processes=<n> tree_gib=<size> available_before_gib=<n> available_after_gib=<n> signals=<term|term+kill>
+<time> memory_kill reason=<floor|run_bound|runaway> owner=<user> workload=<agent:dir|agent:session:pid|ci:user:pid|ci:user:orphans|runaway:tree:pid|runaway:command> root_pid=<pid> root="<command>" processes=<n> tree_gib=<size> available_before_gib=<n> available_after_gib=<n> signals=<term|term+kill> [runaway_by=<tree|command> bound=<n>] [class=<agent_run|verify_run|agent_session|ci_job>] local_processes=<n>
 ```
 
 The workload key is percent-encoded (`/` and `:` kept), so a directory name with a
-space or a newline stays on one line.
+space or a newline stays on one line. `class` is the ended workload's class. A `reason=runaway` kill (more than 1000 signallable agent-user processes in one tree or on one command line, ended whatever memory reads) has `runaway_by=<tree|command> bound=1000` in place of `class` (`tree` for one tree, rooted at its topmost ancestor, and `command` for processes sharing one exact command line, rooted at the lowest pid), because it spans workloads; the record's `runaway_kills` counts such kills beside `kills`.
+`local_processes` is the number of agent-user processes with a cwd in a declared
+root that the kill leaves running, counted on a table read for that kill and
+without the ended tree, protected pids, other users and cwds outside every root;
+it counts a launchd-started process in a root, which the floor refuses to root a
+tree at, and each verify-slot holder process wherever its working directory is. A daemon logs one `floor_start classes=agent_run,verify_run,agent_session,ci_job`
+line when it starts, before anything else. The `memory-floor ci-order` verify
+check anchors on the first `floor_start` line and is met when no
+`reason=floor` `class=ci_job` kill in the following seven days has
+`local_processes` above 0.
 
 It lands at once in the root daemon's `/var/log/memory-floor.log`, and within a
 minute in `~/.omlx/logs/memory-watch.log`, where the owner's sampler writes it:
@@ -314,13 +374,17 @@ value before it, the declared one and the value read back right after it
 [the order jetsam ends them in](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_memorystatus.c#L6497-L6551)
 and [the set validation](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_memorystatus.c#L3080-L3101).
 
-The record keeps the priority it read at the start of each sample, before any
-set, and counts how often it found the value below the declared one again after
-a successful set (`omlx_priority_resets`). The read-back in the log line shows
-the set took; the record's value is what the kernel held between samples. The
-sampler puts the record's value in `omlx_jetsam_priority`, so the day line shows
-whether the kernel kept it, and queues `jetsam_priority_unset` when the call
-failed or the resets are above zero.
+The record keeps the priority the kernel holds after the sample's set (the value read back
+right after it, or the value read at the start of the sample when nothing was set), and counts how
+often it found the value below the declared one again after a successful set
+(`omlx_priority_resets`). The read-back in the log line shows the set took; a record value under the
+declared one means the kernel did not keep the raise. The sampler puts the record's value in
+`omlx_jetsam_priority`, so the day line shows whether the kernel kept it, and queues
+`jetsam_priority_unset` when the call failed or the resets are above zero, and
+`jetsam_priority_mismatch` when the value differs from the declared one, whatever the resets count.
+That record is the only source: the sampler never reads launchctl's `jetsam priority` field (it showed
+40 while the kernel held 190), so a missing record, or one naming another pid, leaves the day line's
+`omlx_jetsam_priority` null, which `omlx-memory-day` does not judge.
 
 ### Unowned memory
 
@@ -332,8 +396,17 @@ The `memory-census` daemon runs as root every minute and runs `footprint -a --sy
 Unowned memory is the `sys_footprint` of that report minus footprint's own `total footprint`, and may
 be negative. The watcher never adds up the processes' footprints itself, because that double-counts
 shared memory such as Postgres shared buffers. Each record carries `census_seconds`, the time
-`footprint -a` took. A report with a non-empty `errors` list is an incomplete census: it records an
-`error` and no figure, and so does a timeout, a failed run or output that is not parseable.
+`footprint -a` took. A report with a non-empty `errors` list (processes whose read failed) is kept when it
+has both totals and at least one process: the record carries `skipped_reads`, the number of errors, and
+the sample line `census_skipped_reads`. The unowned figure then includes the skipped processes' footprint,
+so it reads higher. A report with no totals or no process is an incomplete census: it records an `error`
+and no figure, and so does a timeout, a failed run or output that is not parseable.
+
+A census record with an `error` is an unread census: the unowned and top-owner figures stay null, never 0. After
+two samples in a row found one (each census record counted once, by its `at`, and only within 150 s of the sample), the watcher queues one `census_unread` alert for the episode, naming the census's
+error, the live process count per user (every user) and the five command lines held by the most processes (values of credential arguments and `NAME=value` words redacted), all from one
+`ps -axwwo user=,pid=,args=` listing (a failed listing is said in the alert; `footprint` is never run for it). The
+episode ends at the next census that reads, and a later run of two alerts again.
 
 Each sample line also ends with `events`, what changed since the previous sample. `ram_disk_attached` and
 `ram_disk_detached` come from `hdiutil info -plist` (the `ram://` images, named by their whole disk and
@@ -368,9 +441,11 @@ growth is real and the server is idle.
 - Gate: the watcher runs `omlx-restart --reactive`. It reads the API key like the server does, asks
   the authenticated `/api/status` for `active_requests` and `waiting_requests`, and restarts only
   when both are zero and no model but the pinned one is loaded or loading. It sends the key only
-  after `lsof` shows that this account's `omlx-server` is the listener on port 8000, because another
-  account could answer `/health` there while oMLX is down. A server that is gone
-  before the signal is a deferral, not a restart. Every state it cannot read defers. It never
+  after `lsof` gives the pid and uid of each listener on port 8000 and
+  `ps -o uid=,comm= -p <pid>` shows every one is this account's `omlx-server`, the name `pkill -x`
+  matches (lsof's own name for the server is the kernel's `Python`, so it does not decide), because another
+  account could answer `/health` there while oMLX is down. A ps that fails or a pid that has left defers.
+  A server that is gone before the signal is a deferral, not a restart. Every state it cannot read defers. It never
   uses `--now`, never reloads a held plist, and leaves the `.restart-needed` marker untouched.
 - Outcomes: a restarted or interrupted outcome ends the episode and sends `omlx_restarted` once. A
   deferred or failed one is only recorded, and the next due sample tries again.
@@ -380,13 +455,22 @@ growth is real and the server is idle.
   the gate's start plus its 120-second timeout. A lock file beside it makes overlapping samples
   take turns.
 - Records: `~/.omlx/memory/omlx-restarts.jsonl` holds one line per attempt.
+- Card: a restart that keeps deferring for 24 hours queues one card in the state's outbox (the span,
+  the reasons with their counts and the last figures). With `--card-repo fagenorn/nix-config` the watcher
+  raises it through `gh`: it files one issue marked `<!-- agent:omlx-restart-deferred v1 -->`, or reuses
+  the open one, and posts one `decision` owner-action on it, which the console inbox shows. Nothing acts
+  on the answer; closing the issue or answering it lets the next day of deferral raise a new card. The
+  daemon has the same `PATH` (gh and git first, from `owner-job-path.nix`) and `HOME` as `suite-upkeep`
+  and no token or sops secret: `gh` reads its own login. A card `gh` cannot raise stays in the outbox
+  and is retried every minute, with one stderr line in the watch log.
 - Log: every attempt adds one `omlx_restart outcome=<outcome> available_gib=... unowned_gib=...
   compressor_gib=... reason=...` line to `~/.omlx/logs/memory-watch.log`.
 
 ### Alerts
 
-Alerts go to the owner's Telegram bot. The owner sets it up on the console page,
-which writes `~/.config/host-alerts/telegram.json` (mode `0600`, owned by the
+Alerts go to the owner's Telegram bot. The owner sets it up on the console page:
+the panel opens from the Alerts button at the top of the page and offers Find
+chats, Send test and the on/off switch. It writes `~/.config/host-alerts/telegram.json` (mode `0600`, owned by the
 owner) with `enabled`, `bot_token` and `chat_id`.
 
 When the file is unreadable, too open or incomplete, or when Telegram does not
@@ -419,6 +503,8 @@ The kinds:
   workload it may end that would bring it over (once per episode).
 - `jetsam_priority_unset`: `memory-floor` could not set oMLX's kernel jetsam
   priority, or the value did not hold after a set (once per episode).
+- `jetsam_priority_mismatch`: the kernel priority the floor record read for oMLX differs from
+  `omlxJetsamPriority`; the text names both values (once per episode, closed by a matching reading).
 - `unowned_memory`: unowned memory passed `unownedAlertGiB` (once per episode).
 - `verify_tree`: a verify run's whole process tree passed `verifyAlertGiB`; one
   alert per run, sent once its history line is read, naming its command
@@ -473,6 +559,14 @@ Nothing starts it at load or activation, so a switch spends no run. Its output g
 To start a run at once, from a reset fixture, whatever `main` did:
 
     proof-run now --platform-repo fagenorn/nix-config --branch main --fixture fagenorn/engine-fixture --fixture-branch main
+
+## Lock bumps
+
+The console runs a lock bump pass for the fixture project every ten minutes. It reads the proven
+revisions in `~/.agents/state/engine/proven.jsonl` and offers each to `fagenorn/engine-fixture` as one
+pull request that it merges once the required checks are green. Its record is
+`~/.agents/state/console/lock-bumps.json` and its `console: lock_bump ...` lines are in
+`~/Library/Logs/agent-console.log`. Which projects get bumps is a separate decision of the owner.
 
 ## Retiring a model
 

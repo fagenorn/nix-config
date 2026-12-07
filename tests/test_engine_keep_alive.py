@@ -8,13 +8,14 @@ The keep-alive and every step run the stand-in project command
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 import unittest
 from unittest import mock
 
 from agent_tools.delivery import engine_shell
 from tests.engine_guards import standin_guard
-from tests.test_engine_deliver import ANY_SENTENCE, EngineProject, step
+from tests.test_engine_deliver_on_dotnet import ANY_SENTENCE, EngineProject, step
 from tests.test_engine_fanout import GROUP, stamps
 from tests.test_engine_session import DRAFT_REPLY, RESULT_NORMAL, agent_step, copy_roles, install_stub
 
@@ -76,13 +77,16 @@ class KeepAliveTest(unittest.TestCase):
                        RENEWED)
         procedures = project.procedures([
             step("a", "standin-record", "b", mutates=True),
-            step("b", "standin-record", "done", mutates=True)], keep_alive=KEEP_ALIVE)
+            step("b", "standin-record", "done", mutates=True)], keep_alive=KEEP_ALIVE,
+            stops={"needs-owner": {"need": "owner-decision", "reenter": "a"},
+                   "claim-lost": {"need": "owner-decision", "reenter": "a", "answerable": False}})
         done = project.deliver(procedures)
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
         run = project.runs()[0]
         line = json.loads(done.stdout)
         detail = line.pop("detail")
-        self.assertEqual(line, {"end": "claim-lost", "need": "owner-decision", "run": run.name})
+        self.assertEqual(line, {"end": "claim-lost", "need": "owner-decision", "answerable": False,
+                                "run": run.name})
         ANY_SENTENCE(self, detail)
         for word in ("not_held", "other/holder", "b"):
             self.assertIn(word, detail)
@@ -94,9 +98,20 @@ class KeepAliveTest(unittest.TestCase):
         last = events[-1]
         self.assertEqual((last["event"], last["step"], last["stop"], last["need"]),
                          ("stop_reached", "b", "claim-lost", "owner-decision"))
+        self.assertIs(last["answerable"], False)
         self.assertEqual(len(project.record.read_text(encoding="utf-8").splitlines()), 1)
         state = json.loads(project.status(1512).stdout)
-        self.assertEqual(state["stop"], {"name": "claim-lost", "need": "owner-decision"})
+        self.assertEqual(state["stop"], {"name": "claim-lost", "need": "owner-decision", "answerable": False})
+        before = (run / "events.jsonl").read_bytes()
+        (project.tmp / "answer.txt").write_text("Keep going.\n", encoding="utf-8")
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        "--answer", str(project.tmp / "answer.txt"))
+
+        refused = subprocess.run(argv, capture_output=True, timeout=120, **options)
+
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertIn("takes no answer", refused.stderr)
+        self.assertEqual((run / "events.jsonl").read_bytes(), before)
 
     def test_each_failure_of_the_keep_alive_ends_in_claim_lost_before_the_step_starts(self):
         cases = {

@@ -398,6 +398,19 @@ class CallTest(unittest.TestCase):
         stopped = D + G + MEMBERS_PASS + pair("fan", "child-stop", {"items": entries("done", "child-stop", "done")})
         self.assertEqual(next_action(fan(), INPUTS, stopped), Stop("needs-owner", "owner-decision", "draft"))
 
+    def test_a_sequential_call_reports_no_item_after_one_that_did_not_end_done(self) -> None:
+        procedure = fan()
+        call = step(procedure, "fan")
+        del call["parallel"]
+        call["sequential"] = True
+        before = D + G + MEMBERS_PASS
+        halted = before + pair("fan", "child-stop", {"items": entries("done", "child-stop")})
+        self.assertEqual(next_action(procedure, INPUTS, halted), Stop("needs-owner", "owner-decision", "draft"))
+        for ends, outcome in ((("child-stop", "done", "done"), "child-stop"), (("done", "child-stop", "done"), "child-stop")):
+            with self.subTest(ends=ends), self.assertRaises(engine_core.CoreError) as raised:
+                next_action(procedure, INPUTS, before + pair("fan", outcome, {"items": entries(*ends)}))
+            self.assertIn("sequential", str(raised.exception))
+
     def test_a_call_without_each_runs_once(self) -> None:
         events = D + G + MEMBERS_PASS + pair("fan", "done", {"items": entries("done", "done", "done")})
         self.assertEqual(next_action(fan(), INPUTS, events), RunCall("once", 1, "toy-fan-child", None, 1, ()))
@@ -477,6 +490,18 @@ class DecideTest(unittest.TestCase):
                     self.assertEqual(result.transitions[-1], Transition("tally", "revise", "needs-owner"))
                 else:
                     self.assertEqual(result.action, Done())
+
+    def test_a_decide_transition_carries_the_findings_its_grader_names(self) -> None:
+        doc = inline(
+            [{"id": "d", "stage": "final review", "kind": "decide", "grader": "named-stub", "holds": "run",
+              "in": [], "on": {"x": "done"}}],
+            "d",
+        )
+        stub = Grader(("x",), lambda r: "x", names=lambda r: ({"finding": "a:1", "restates": "b:1"},))
+        with mock.patch.dict(engine_graders.GRADERS, {"named-stub": stub}):
+            result = replay(doc, {}, [])
+        self.assertEqual(result.transitions[0].named, ({"finding": "a:1", "restates": "b:1"},))
+        self.assertEqual(result.transitions[0], Transition("d", "x", "done", 1))
 
     def test_the_toy_grader_reads_the_result_not_the_outcome(self) -> None:
         prefix = pair("scope", "ok") + pair("draft", "drafted", {"summary": "s"})
@@ -595,6 +620,38 @@ class ContinueTest(unittest.TestCase):
         step(doc, "scope")["holds"] = "live"
         self.assertEqual(reentry(doc, INPUTS, E1, "h1"), Reentry("draft", 1, ()))
         self.assertEqual(next_action(doc, INPUTS, E1 + [C("draft", 1)]), DRAFT(2))
+
+    def test_a_stop_with_again_reenters_the_latest_arrival_of_those_steps(self) -> None:
+        doc = toy()
+        doc["stops"]["needs-owner"]["reenter"] = "scope"
+        doc["stops"]["needs-owner"]["again"] = ["draft"]
+        self.assertEqual(reentry(doc, INPUTS, E1, "h1"), Reentry("draft", 1, ()))
+        self.assertEqual(engine_core.again(doc, INPUTS, E1), Reentry("draft", 1, ()))
+
+    def test_a_stop_with_again_and_no_arrival_of_those_steps_reenters_its_reenter_step(self) -> None:
+        events = pair("scope", "failed")
+        doc = toy()
+        doc["stops"]["needs-owner"]["again"] = ["review"]
+        self.assertEqual(reentry(doc, INPUTS, events, "h1"), Reentry("draft", None, ()))
+        self.assertIsNone(engine_core.again(doc, INPUTS, events))
+
+    def test_again_is_none_at_a_stop_without_again(self) -> None:
+        self.assertIsNone(engine_core.again(toy(), INPUTS, E1))
+
+    def test_a_stale_result_wins_over_again(self) -> None:
+        doc = toy()
+        doc["stops"]["needs-owner"]["reenter"] = "scope"
+        doc["stops"]["needs-owner"]["again"] = ["draft"]
+        plain = toy()
+        plain["stops"]["needs-owner"]["reenter"] = "scope"
+        self.assertEqual(reentry(doc, INPUTS, E1, "h2"), reentry(plain, INPUTS, E1, "h2"))
+        self.assertEqual(engine_core.again(doc, INPUTS, E1), Reentry("draft", 1, ()))
+
+    def test_again_leaves_an_uninterrupted_walk_unchanged(self) -> None:
+        doc = toy()
+        doc["stops"]["needs-owner"]["again"] = ["draft"]
+        self.assertEqual(replay(doc, INPUTS, E1).action, replay(toy(), INPUTS, E1).action)
+        self.assertEqual(replay(doc, INPUTS, E1).transitions, replay(toy(), INPUTS, E1).transitions)
 
     def test_a_stop_reenter_step_never_reached_is_entered_fresh(self) -> None:
         events = pair("scope", "failed")
@@ -740,6 +797,143 @@ class ContinueTest(unittest.TestCase):
     def test_a_done_run_has_no_reentry(self) -> None:
         with self.assertRaises(engine_core.CoreError):
             reentry(toy(), INPUTS, DONE_EVENTS, "h1")
+
+
+def R(step_id: str, visits: dict[str, int]) -> dict:
+    return {"type": "reentered", "step": step_id, "visits": visits}
+
+
+def REVIEW(summary: str) -> StartSession:
+    return StartSession(step="review", visit=1, role="reviewer", prompt="review.md", reply="review.reply.json",
+                        args=(("draft.summary", summary),))
+
+
+class ReentryTest(unittest.TestCase):
+    def test_a_reentered_run_starts_at_its_step_with_the_results_of_the_steps_the_procedure_still_has(self) -> None:
+        gone = pair("a-step-an-update-removed", "ok", {"x": 1})
+        events = pair("scope", "ok") + pair("draft", "drafted", DRAFTED) + gone
+        events.append(R("review", {"scope": 1, "draft": 1, "a-step-an-update-removed": 4}))
+
+        self.assertEqual(next_action(toy(), INPUTS, events), REVIEW("s"))
+
+    def test_a_reentered_step_takes_the_next_visit_number_and_a_mutating_command_owes_its_check(self) -> None:
+        before = pair("a", "ok") + pair("m", "ok") + pair("m", "ok") + [{"type": "entered", "step": "m"}]
+        events = before + [R("m", {"a": 1, "m": 3})]
+
+        self.assertEqual(next_action(LOOP, INPUTS, events), M(4, True))
+        self.assertEqual(next_action(LOOP, INPUTS, events + [{"type": "entered", "step": "m"}]), M(4, False))
+        self.assertEqual(next_action(LOOP, INPUTS, events + pair("m", "ok")), M(5, False))
+
+    def test_only_the_latest_reentered_event_starts_the_walk_and_the_events_before_it_leave_their_latest_results(self) -> None:
+        events = (pair("scope", "ok") + pair("draft", "drafted", {"status": "drafted", "summary": "first"})
+                  + [R("draft", {"scope": 1, "draft": 1})]
+                  + pair("draft", "drafted", {"status": "drafted", "summary": "second"})
+                  + [R("review", {"scope": 1, "draft": 2})])
+
+        self.assertEqual(next_action(toy(), INPUTS, events), REVIEW("second"))
+
+    def test_a_reentered_event_naming_no_step_of_the_procedure_is_an_error(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(toy(), INPUTS, pair("scope", "ok") + [R("renamed", {"scope": 1})])
+
+
+def skipped_mark(brief_kind: str = "command", mutates: bool = False, mark_subcommand: str | None = "branch-head",
+                 reads: str = "mark.began_from") -> dict:
+    """A `fix` then a `brief` reading `reads` (a member of `mark`) and `fix.start_head`, `mark` a step a re-entry at
+    `fix` skipped (`mark` is never reached)."""
+    brief = {"id": "brief", "stage": "final review", "kind": brief_kind, "holds": "run",
+             "in": [reads, "fix.start_head"], "on": {"filled": "done"}}
+    if brief_kind == "command":
+        brief.update(command="c", **({"mutates": True} if mutates else {}))
+    else:
+        brief.update(role="reviewer", prompt="p.md", reply="r.json", outcome_from="status")
+    fix = {"id": "fix", "stage": "final review", "kind": "agent", "holds": "run", "role": "reviewer",
+           "prompt": "p.md", "reply": "r.json", "outcome_from": "status", "in": [], "on": {"done": "brief"}}
+    mark = {"id": "mark", "stage": "final review", "kind": "command", "holds": "run", "command": "c", "in": [],
+            "on": {"read": "fix"}}
+    if mark_subcommand:
+        mark["subcommand"] = mark_subcommand
+    return {"format": 1, "inputs": [], "stops": {}, "steps": [fix, brief, mark]}
+
+
+class ReentrySkippedStepTest(unittest.TestCase):
+    AFTER_RE_ENTRY = pair("fix", "done", {"start_head": "s1"}) + [R("fix", {"fix": 1})] + pair(
+        "fix", "done", {"start_head": "s2"})
+
+    def test_a_command_reached_after_a_re_entry_reads_a_step_with_no_result_as_blank(self) -> None:
+        action = next_action(skipped_mark(), INPUTS, self.AFTER_RE_ENTRY)
+
+        self.assertIsInstance(action, RunCommand)
+        self.assertEqual(action.step, "brief")
+        self.assertEqual(action.args, (("mark.began_from", ""), ("fix.start_head", "s2")))
+
+    def test_with_no_re_entry_a_read_of_a_step_with_no_result_still_raises(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(skipped_mark(), INPUTS, pair("fix", "done", {"start_head": "s1"}))
+
+    def test_the_step_re_entered_at_still_raises_for_a_step_with_no_result(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(skipped_mark(), INPUTS, pair("fix", "done", {"start_head": "s1"}) + [R("brief", {"fix": 1})])
+
+    def test_a_mutating_command_after_a_re_entry_still_raises(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(skipped_mark(mutates=True), INPUTS, self.AFTER_RE_ENTRY)
+
+    def test_a_non_mutating_command_after_a_re_entry_still_raises_for_a_step_that_is_not_a_mark(self) -> None:
+        # a command that is not a `branch-head` mark (a merge declared without `mutates`, reading a pull request)
+        for subcommand in (None, "pr-create"):
+            with self.subTest(subcommand=subcommand), self.assertRaises(engine_core.CoreError):
+                next_action(skipped_mark(mark_subcommand=subcommand), INPUTS, self.AFTER_RE_ENTRY)
+
+    def test_an_agent_step_after_a_re_entry_still_raises(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(skipped_mark(brief_kind="agent"), INPUTS, self.AFTER_RE_ENTRY)
+
+    def test_a_step_with_a_result_that_lacks_the_member_still_raises_after_a_re_entry(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(skipped_mark(), INPUTS, pair("mark", "read", {}) + self.AFTER_RE_ENTRY)
+
+    def test_a_non_mutating_command_after_a_re_entry_still_raises_for_any_other_member_of_a_step_with_no_result(self) -> None:
+        for member in ("mark.verdict", "mark.start_head", "mark.began_from_head"):
+            with self.subTest(member=member), self.assertRaises(engine_core.CoreError):
+                next_action(skipped_mark(reads=member), INPUTS, self.AFTER_RE_ENTRY)
+
+
+def checked_brief(subcommand: str | None = "rereview-brief", reads: str = "checks.head", mutates: bool = False) -> dict:
+    """A `checks` command then a `brief` command reading `reads` (a member of `checks`)."""
+    checks = {"id": "checks", "stage": "final review", "kind": "command", "holds": "run", "command": "c", "in": [],
+              "on": {"passed": "brief"}}
+    brief = {"id": "brief", "stage": "final review", "kind": "command", "holds": "run", "command": "c",
+             "in": [reads], "on": {"filled": "done"}, **({"subcommand": subcommand} if subcommand else {}),
+             **({"mutates": True} if mutates else {})}
+    return {"format": 1, "inputs": [], "stops": {}, "steps": [checks, brief]}
+
+
+class AbsentHeadTest(unittest.TestCase):
+    def test_a_re_review_brief_reads_the_head_a_checks_result_lacks_as_blank_with_no_re_entry(self) -> None:
+        action = next_action(checked_brief(), INPUTS, pair("checks", "passed", {"verdict": "error"}))
+
+        self.assertIsInstance(action, RunCommand)
+        self.assertEqual((action.step, action.args), ("brief", (("checks.head", ""),)))
+
+    def test_a_re_review_brief_reads_the_head_a_checks_result_carries(self) -> None:
+        action = next_action(checked_brief(), INPUTS, pair("checks", "passed", {"head": "h1"}))
+
+        self.assertEqual(action.args, (("checks.head", "h1"),))
+
+    def test_a_step_that_is_not_a_re_review_brief_still_raises_for_the_head_a_result_lacks(self) -> None:
+        for subcommand in (None, "branch-head", "pr-create"):
+            with self.subTest(subcommand=subcommand), self.assertRaises(engine_core.CoreError):
+                next_action(checked_brief(subcommand), INPUTS, pair("checks", "passed", {"verdict": "error"}))
+
+    def test_a_re_review_brief_still_raises_for_any_other_member_a_result_lacks(self) -> None:
+        for member in ("checks.verdict", "checks.results", "checks.head_of"):
+            with self.subTest(member=member), self.assertRaises(engine_core.CoreError):
+                next_action(checked_brief(reads=member), INPUTS, pair("checks", "passed", {"head": "h1"}))
+
+    def test_a_mutating_re_review_brief_still_raises_for_the_head_a_result_lacks(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(checked_brief(mutates=True), INPUTS, pair("checks", "passed", {"verdict": "error"}))
 
 
 class EventErrorTest(unittest.TestCase):
@@ -1034,10 +1228,19 @@ class PurityTest(unittest.TestCase):
         core = (delivery / "engine_core.py").read_text(encoding="utf-8")
         graders = (delivery / "engine_graders.py").read_text(encoding="utf-8")
         common = {"__future__", "dataclasses", "typing", "collections.abc"}
-        self.assertEqual(impure(core, common | {"agent_tools.delivery.engine_graders"}), [])
+        actions = (delivery / "engine_actions.py").read_text(encoding="utf-8")
+        self.assertEqual(impure(actions, common), [])
+        action_names = ("Action", "Done", "Graded", "Replay", "RunCall", "RunCommand", "RunGroup", "StartSession", "Stop", "Transition")
+        core_imports = {"agent_tools.delivery.engine_graders"} | {f"agent_tools.delivery.engine_actions.{name}" for name in action_names}
+        self.assertEqual(impure(core, common | core_imports), [])
         lane_rule = (delivery / "lane_rule.py").read_text(encoding="utf-8")
-        self.assertEqual(impure(graders, common | {"agent_tools.delivery.lane_rule"}), [])
+        grading = {"agent_tools.delivery.lane_rule", "agent_tools.claims.issue_body"}
+        self.assertEqual(impure(graders, common | grading), [])
         self.assertEqual(impure(lane_rule, common | {"re"}), [])
+        criteria = (delivery.parent / "claims/issue_body.py").read_text(encoding="utf-8")
+        parser_allowed = {"__future__", "dataclasses", "re"}
+        self.assertEqual(impure(criteria, parser_allowed), [])
+        self.assertNotEqual(impure(criteria + "\nimport typing\n", parser_allowed), [])
 
     def test_the_purity_check_refuses_an_impure_source(self) -> None:
         allowed = {"__future__", "dataclasses", "typing"}

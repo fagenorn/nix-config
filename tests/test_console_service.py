@@ -152,7 +152,7 @@ class StateTest(Case):
         self.assertEqual(
             body, encode_view(derive_view(
                 project_states(svc.log.events()).values(),
-                managers=False,
+                managers=False, host=signin_run.default_host(),
                 digest=digest.digest([], None, datetime.fromtimestamp(1_800_000_000.0, timezone.utc)))))
         rows = support.log_rows(self.store)
         self.assertEqual([row[2] for row in rows], ["project.registered"] * 3)
@@ -867,7 +867,7 @@ class ReadingsRouteTest(Case):
             profile_dirs=profiles, clock=lambda: self.now[0], session_poll_seconds=3600)
 
     def capacity(self, svc):
-        return json.loads(svc.view_bytes)["capacity"]
+        return support.published_view(svc)["capacity"]
 
     def entry(self, svc, name):
         return next(e for e in self.capacity(svc)["profiles"] if e["profile"] == name)

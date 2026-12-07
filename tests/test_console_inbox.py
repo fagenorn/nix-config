@@ -12,17 +12,16 @@ from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_tools.claims import forge_markers as fm
-from agent_tools.claims import forge_owner_action as foa
+from agent_tools.claims import forge_markers as fm, forge_owner_action as foa
 from agent_tools import canonical
-from agent_tools.console import inbox, pictures
-from agent_tools.console import event_log, view
+from agent_tools.console import event_log, inbox, pictures, view
 from agent_tools.delivery import look_marker
 from agent_tools.system import forge_api
 from agent_tools.system.forge_api import ForgeError
 from agent_tools.verification import verify_answer, verify_issues
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .console_test_support import JPEG, PIXEL, WIDE
+from .test_forge_owner_action import SENTENCES as OWNER_ACTION_SENTENCES
 
 SLUG, PROJECT = "octo/widgets", "widgets"
 HOLDER = "h1/b1"
@@ -41,11 +40,11 @@ def decision_body(questions=QUESTIONS, ticks=(), reason="decision", rec=None):
     for qi, q in enumerate(questions):
         lines += ["", f"**Q{qi + 1}.** {q['question']}"]
         lines += [f"- [{'x' if (qi, oi) in ticks else ' '}] {o}" for oi, o in enumerate(q["options"])]
-    return fm.render(foa.KIND, fields, foa.SENTENCES["decision"], "\n".join(lines))
+    return fm.render(foa.KIND, fields, OWNER_ACTION_SENTENCES["decision"], "\n".join(lines))
 
 
 def bullet_body(reason, items):
-    return fm.render(foa.KIND, {"issue": "7", "reason": reason, "holder": HOLDER}, foa.SENTENCES[reason],
+    return fm.render(foa.KIND, {"issue": "7", "reason": reason, "holder": HOLDER}, OWNER_ACTION_SENTENCES[reason],
                      "\n".join(f"- {i}" for i in items))
 
 
@@ -54,11 +53,12 @@ def comment_node(cid, body, assoc="OWNER"):
             "updatedAt": "2026-11-10T09:00:00Z"}
 
 
-def issue_node(number, comments, blocking=0, blocks=()):
+def issue_node(number, comments, blocking=0, blocks=(), blockers=()):
     return {"__typename": "Issue", "number": number, "issueDependenciesSummary": {"blocking": blocking},
             "blocking": {"totalCount": len(blocks),
                          "nodes": [{"number": n, "state": state, "repository": {"nameWithOwner": repo}}
                                    for n, state, repo in blocks]},
+            "blockedBy": {"totalCount": len(blockers), "nodes": list(blockers)},
             "comments": {"totalCount": len(comments), "nodes": comments}}
 
 
@@ -99,30 +99,31 @@ def graphql_read(*pages, **kwargs):
         text = " ".join(next(a for a in argv if a.startswith("query=")).split())
         fragment = text.split("... on Issue {", 1)[1].split("... on PullRequest", 1)[0]
         reply = copy.deepcopy(answers.pop(0) if answers else page([]))
-        selection = ""
-        if "blocking(first: 100) {" in fragment:
-            start = fragment.index("blocking(first: 100) {")
-            depth, end = 0, start
-            for end in range(fragment.index("{", start), len(fragment)):
-                depth += {"{": 1, "}": -1}.get(fragment[end], 0)
-                if depth == 0:
-                    break
-            selection = fragment[start:end + 1]
-        for node in reply["data"]["search"]["nodes"]:
-            if node.get("__typename") != "Issue":
-                continue
-            if not selection:
-                node.pop("blocking", None)
-                continue
-            connection = node["blocking"]
-            if not re.search(r"\btotalCount\b", selection):
-                connection.pop("totalCount", None)
-            for blocked in connection["nodes"]:
-                for name in ("number", "state", "repository"):
-                    if not re.search(rf"\b{name}\b", selection):
-                        blocked.pop(name, None)
-                if "repository" in blocked and not re.search(r"\bnameWithOwner\b", selection):
-                    blocked["repository"].pop("nameWithOwner", None)
+        for field in ("blocking", "blockedBy"):
+            selection = ""
+            if f"{field}(first: 100) {{" in fragment:
+                start = fragment.index(f"{field}(first: 100) {{")
+                depth, end = 0, start
+                for end in range(fragment.index("{", start), len(fragment)):
+                    depth += {"{": 1, "}": -1}.get(fragment[end], 0)
+                    if depth == 0:
+                        break
+                selection = fragment[start:end + 1]
+            for node in reply["data"]["search"]["nodes"]:
+                if node.get("__typename") != "Issue":
+                    continue
+                if not selection:
+                    node.pop(field, None)
+                    continue
+                conn = node[field]
+                if not re.search(r"\btotalCount\b", selection):
+                    conn.pop("totalCount", None)
+                for blocked in conn["nodes"]:
+                    for name in ("number", "state", "repository"):
+                        if not re.search(rf"\b{name}\b", selection):
+                            blocked.pop(name, None)
+                    if "repository" in blocked and not re.search(r"\bnameWithOwner\b", selection):
+                        blocked["repository"].pop("nameWithOwner", None)
         return reply
     return inbox.read_items(PROJECT, SLUG, call=answer, **kwargs)
 
@@ -130,9 +131,10 @@ def graphql_read(*pages, **kwargs):
 def expected(issue, comment_id, reason, **fields):
     return {"key": f"{SLUG}#{issue}/{comment_id}", "project_id": PROJECT, "repo": SLUG, "issue": issue,
             "comment_id": comment_id, "url": f"https://github.com/{SLUG}/issues/{issue}#issuecomment-{comment_id}",
-            "reason": reason, "kind": reason, "question": foa.SENTENCES.get(reason), "detail": "",
+            "reason": reason, "kind": reason, "question": OWNER_ACTION_SENTENCES.get(reason), "detail": "",
             "questions": [], "items": [], "answers": [], "paid": False, "confirm": "",
-            "answered": False, "blocking": [], **fields}
+            "answered": False, "blocking": [], "blocked_by": [], "blocked_elsewhere": [],
+            "holds_text": "holds back this task", **fields}
 
 
 MERGE = "a" * 40
@@ -178,7 +180,8 @@ class MarkerTableTest(unittest.TestCase):
                 {"question": QUESTIONS[1]["question"], "options": QUESTIONS[1]["options"], "chosen": None,
                  "recommended": None}]),
             expected(8, C2, "conflict", held_work=1, items=["Merge conflict in flake.lock"]),
-            expected(9, C3, "needs-label", held_work=1, items=["needs the agent:human-required label"]),
+            expected(9, C3, "needs-label", held_work=1, items=["needs the agent:human-required label"],
+                     holds_text="holds back this proposed change"),
         ]
         self.assertEqual(len(items), 3)
         for item, want in zip(items, table):
@@ -279,7 +282,7 @@ class VerifyPromptTableTest(unittest.TestCase):
                 kind, answers, paid, confirm, detail, answered = want
                 question, check_id = (ASK_TEXT, "AC1") if reason == "verify-ask" else (SENTENCES[reason], "")
                 self.assertRegex(item["version"], r"^sha256:[0-9a-f]{64}$")
-                self.assertEqual({k: v for k, v in item.items() if k != "version"},
+                self.assertEqual({k: v for k, v in item.items() if k not in ("version", "held_check", "steps_missing")},
                                  expected(n, C1 + n, reason, kind=kind, answers=answers, paid=paid,
                                           confirm=confirm, detail=detail, answered=answered,
                                           question=question, check_id=check_id, reading="", held_work=1))
@@ -341,6 +344,49 @@ class VerifyPromptTableTest(unittest.TestCase):
         body = ask(f"{ASK_TEXT}\r\n\r\n- [ ] Accept\r\n- [ ] Reject\r\n")
         item = self.one(comment_node(C1, body))[0]
         self.assertEqual((item["question"], item["detail"]), (ASK_TEXT, ""))
+
+
+CARD_SENTENCE = "A check failed: file a fix, run it again, or accept it as it is with a reason."
+CARD_EVIDENCE = "\n".join([
+    "AC1 failed on mbp.",
+    "Full result: https://github.com/octo/widgets/issues/17#issuecomment-55",
+    'Command: ["verify-bad"]',
+    "",
+    "```",
+    "- [x] Run it again",
+    "Reason given when accepting:",
+    "> fine",
+    "```",
+])
+CARD_BOXES = "- [ ] File a fix\n- [ ] Run it again\n- [ ] Accept as it is"
+FIX_SENTENCE = "Fix filed as #500: Fix a failed check of #17: Faster boot."
+
+
+class FailureCardItemTest(unittest.TestCase):
+    def card(self):
+        return verify_body("verify-failure", {"checks": "0", "round": "1"}, CARD_SENTENCE,
+                           CARD_EVIDENCE + "\n\n" + CARD_BOXES)
+
+    def items(self, *more):
+        return read(page([issue_node(17, [comment_node(C1 + 17, self.card()), *more])]))
+
+    def test_a_failure_card_is_one_item_with_its_output_and_three_answers(self):
+        items = self.items()
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["kind"], "failed-check")
+        self.assertEqual(items[0]["answers"], ["fix", "rerun", "accept"])
+        self.assertEqual(items[0]["detail"], CARD_EVIDENCE)
+        self.assertIs(items[0]["answered"], False)
+        self.assertEqual(items[0]["question"], CARD_SENTENCE)
+
+    def test_a_filed_fix_is_named_on_the_card_and_leaves_run_again_and_accept(self):
+        filed = fm.render("verify-fix-filed", {"block": "10.abc", "fix": "500", "host": "mbp"}, FIX_SENTENCE)
+        items = self.items(comment_node(C1 + 18, filed))
+        self.assertEqual(items[0]["answers"], ["rerun", "accept"])
+        self.assertEqual(items[0]["detail"], CARD_EVIDENCE + "\n\n" + FIX_SENTENCE)
+        ended = self.items(comment_node(C1 + 18, filed), comment_node(C1 + 19, fm.end_body(C1 + 18, "stale")))
+        self.assertEqual(ended[0]["answers"], ["fix", "rerun", "accept"])
+        self.assertEqual(ended[0]["detail"], CARD_EVIDENCE)
 
 
 DEMO_ASK = ("Open the console at 1440 px and say whether the question is readable at a glance. "
@@ -635,13 +681,14 @@ class HeldReviewTest(unittest.TestCase):
                 "detail": text,
                 "check_id": "", "reading": "", "questions": [], "items": [], "answers": ["passed", "note"],
                 "paid": False, "confirm": "", "answered": False, "held_work": held_work, "blocking": [],
+                "blocked_by": [], "blocked_elsewhere": [], "holds_text": "holds back this task",
                 "version": canonical.telemetry_digest({"issue": issue, "index": index, "kind": "human",
                                                        "text": text}),
                 "criterion": index}
 
     def test_a_held_issue_whose_only_open_criterion_is_human_yields_one_item(self):
         node = held_issue(1091, ac_body("- [x] [code] A", "- [x] [code] B", HUMAN), blocking=1)
-        result = read(page([node]))
+        result = [{k: v for k, v in r.items() if k not in ("held_check", "steps_missing")} for r in read(page([node]))]
         self.assertEqual(result, [self.review(1091, 3, HUMAN_TEXT, held_work=2, heading=HUMAN_HEADING)])
         self.assertEqual(result[0]["key"], "octo/widgets#1091/ac3")
         self.assertIsNone(result[0]["comment_id"])
@@ -1070,7 +1117,7 @@ class WaitingCheckTest(unittest.TestCase):
             "url": f"https://github.com/{SLUG}/issues/7#issuecomment-10", "reason": "verify-wait",
             "kind": "waiting", "question": "Read the hourly rows.", "detail": "", "questions": [], "items": [],
             "answers": [], "paid": False, "confirm": "", "answered": False, "held_work": 1,
-            "blocking": [],
+            "blocking": [], "blocked_by": [], "blocked_elsewhere": [], "holds_text": "holds back this task",
             "wait": {"reason": "not_before", "until": "2026-11-18T10:00:00+00:00", "what": "Read the hourly rows."}})
 
     def test_a_live_command_with_no_text_waits_for_approval(self):
@@ -1205,6 +1252,63 @@ class WaitingCheckTest(unittest.TestCase):
                 with self.assertRaises(ForgeError) as raised:
                     read(page([node]), now=lambda: NOW)
                 self.assertEqual(raised.exception.code, "payload_invalid")
+
+
+class HoldsTextTest(unittest.TestCase):
+    """Every tracker item says by title what it holds back (#1799)."""
+
+    def blocked(self, number, state="OPEN", title=None):
+        return {"number": number, "state": state, "repository": {"nameWithOwner": SLUG},
+                **({"title": title} if title is not None else {})}
+
+    def test_an_item_says_what_it_holds_back_by_title(self):
+        node = {**issue_node(7, [comment_node(C1, decision_body())], blocking=3), "title": "Importer",
+                "blocking": {"totalCount": 3, "nodes": [self.blocked(8, title="Exporter"), self.blocked(9),
+                                                        self.blocked(10, "CLOSED", "Done already")]}}
+        (item,) = inbox.items_from_node(PROJECT, SLUG, node)
+        self.assertEqual(item["holds_text"], 'holds back "Importer" and "Exporter" and 1 other task')
+        pull = {**pr_node(12, [comment_node(C1, decision_body())]), "title": "Add the importer"}
+        (item,) = inbox.items_from_node(PROJECT, SLUG, pull)
+        self.assertEqual(item["holds_text"], 'holds back "Add the importer"')
+
+    def test_an_untitled_item_and_several_untitled_blocked_tasks_are_worded(self):
+        node = {**issue_node(7, [comment_node(C1, decision_body())], blocking=2), "title": " ",
+                "blocking": {"totalCount": 2, "nodes": [self.blocked(8), self.blocked(9)]}}
+        (item,) = inbox.items_from_node(PROJECT, SLUG, node)
+        self.assertEqual(item["holds_text"], 'holds back this task and 2 other tasks')
+        (item,) = inbox.items_from_node(PROJECT, SLUG, pr_node(12, [comment_node(C1, decision_body())]))
+        self.assertEqual(item["holds_text"], "holds back this proposed change")
+
+    def test_the_query_reads_a_pull_requests_title(self):
+        self.assertRegex(inbox.QUERY.split("... on PullRequest {")[1], r"\btitle\b")
+
+
+class ItemsFromNodeTest(unittest.TestCase):
+    """An item keeps the open blockers of other repositories as `blocked_elsewhere` and reads as not ready (#1806)."""
+
+    def test_a_blocker_of_another_repository_makes_the_item_not_ready(self):
+        other = {"number": 7, "state": "OPEN", "repository": {"nameWithOwner": "other/repo"}}
+        node = issue_node(7, [comment_node(C1, decision_body())], blockers=[other])
+        (item,) = inbox.items_from_node(PROJECT, SLUG, node)
+        self.assertEqual(item["blocked_by"], [])
+        self.assertEqual(item["blocked_elsewhere"], ["other/repo#7"])
+        self.assertTrue(inbox.is_not_ready(item))
+
+    def test_blockers_of_other_repositories_are_sorted_and_stay_out_of_blocked_by(self):
+        def blocker(number, state, repo):
+            return {"number": number, "state": state, "repository": {"nameWithOwner": repo}}
+        node = issue_node(7, [comment_node(C1, decision_body())], blockers=[
+            blocker(9, "OPEN", "z/last"), blocker(7, "OPEN", "other/repo"), blocker(7, "OPEN", "other/repo"),
+            blocker(8, "CLOSED", "other/repo"), blocker(12, "OPEN", SLUG)])
+        (item,) = inbox.items_from_node(PROJECT, SLUG, node)
+        self.assertEqual((item["blocked_by"], item["blocked_elsewhere"]), ([12], ["other/repo#7", "z/last#9"]))
+
+    def test_a_malformed_blocked_elsewhere_reads_as_ready(self):
+        for found in (None, "other/repo#7", [7], ["other/repo#7", 7]):
+            with self.subTest(found=found):
+                self.assertFalse(inbox.is_not_ready({"blocked_by": [], "blocked_elsewhere": found}))
+        self.assertFalse(inbox.is_not_ready({"blocked_by": []}))
+        self.assertTrue(inbox.is_not_ready({"blocked_by": [], "blocked_elsewhere": ["other/repo#7"]}))
 
 
 class LongIssueTest(unittest.TestCase):

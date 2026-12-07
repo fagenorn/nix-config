@@ -72,7 +72,10 @@ After the same-repository step it makes four precondition reads, and a miss in a
 1. the protection floor on `target.branch`, which needs a 200 answer with `strict` true,
    non-empty required contexts and enforced admins, else `protection_floor_unmet: <member>`
    naming the first of `unprotected`, `inaccessible`, `strict`, `required_contexts` and
-   `enforce_admins`;
+   `enforce_admins`. The `strict` member is the profile's to require (issue 1999,
+   ADR-release-017): `pr_merge` takes the optional boolean `parameters.config.strict_required`,
+   and only an explicit `false` skips `strict`; absent or `true` keeps the floor, so a
+   project that says nothing is still held to strict, and the other two members never move;
 2. the repository's `delete_branch_on_merge`, which must print `false`, else
    `head_auto_delete_on`;
 3. the pull request, which must be `OPEN` on `target.branch` at `candidate.commit`, else
@@ -86,6 +89,11 @@ A read that fails is `rejected` with `transient_transport` on a timeout and
 `unknown` with `transient_transport`, whatever stderr says (issue 554 D6). Its `inspect` adds
 `strict` to `facts.protection` and is `satisfied` only when the merge commit's parents are
 exactly `[merge.base_tip, candidate.commit]` (issue 554 D7).
+
+`strict_required` changes nothing else: `required_contexts`, `enforce_admins`, the auto-delete and
+base-tip preconditions and the exact-parents rule hold for every project. This repository's
+`github-release` profile binds no `pr_merge` (only `release` and `tag` on `github-forge`), so
+its releases reach neither the floor nor the parents check.
 
 With `candidate.merge`, `tag` and `release` judge an existing tag against the release PR's
 merge commit, whose parents must be exactly `[base_tip, commit]`, else `tag_target_mismatch`;
@@ -181,7 +189,8 @@ def describe() -> dict[str, Any]:
             "pr_merge": {"mode": "materialize", "support": "supported", "inspect": "supported",
                          "reason": None, "mutability": "pointer_cas",
                          "config_schema_version": 1,
-                         "config_schema": {"members": {}, "required": []},
+                         "config_schema": {"members": {"strict_required": "boolean"},
+                                           "required": []},
                          "effects": ["irreversible"], "recovery_capable": False,
                          "candidate_members": ["merge"]},
             "tag": _publication_operation([]),
@@ -397,11 +406,17 @@ def _protection_facts(status: Any, payload: Any) -> dict[str, Any]:
             "enforce_admins": isinstance(admins, dict) and admins.get("enabled") is True}
 
 
-def _floor_problem(facts: dict[str, Any]) -> str | None:
-    """The first member of the `pr_merge` protection floor that `facts` leave unmet (D4)."""
+def _floor_problem(facts: dict[str, Any], strict_required: bool = True) -> str | None:
+    """The first member of the `pr_merge` protection floor that `facts` leave unmet (D4).
+
+    `strict_required` false is the profile saying a branch need not be up to date to merge
+    (issue 1999, ADR-release-017): only the `strict` member is then skipped.
+    """
     if facts["status"] != "protected":
         return facts["status"]
     for member in ("strict", "required_contexts", "enforce_admins"):
+        if member == "strict" and not strict_required:
+            continue
         if not facts[member]:
             return member
     return None
@@ -867,7 +882,13 @@ def _precondition_field(value: Any, *path: str) -> str:
         raise _Refusal("rejected", "provider_unavailable", f"{error.reason}: {error.detail}")
 
 
-def _protection_floor(slug: str, branch: str) -> None:
+def _strict_required(parameters: dict[str, Any]) -> bool:
+    """False only when `parameters.config.strict_required` is exactly `false` (issue 1999)."""
+    config = parameters.get("config")
+    return not (isinstance(config, dict) and config.get("strict_required") is False)
+
+
+def _protection_floor(slug: str, branch: str, strict_required: bool) -> None:
     """Refuse unless the target branch's protection holds the floor (issue 554 D4, D13)."""
     status, payload, detail = _gh(["api", _protection_path(slug, branch)],
                                   time.monotonic() + CHILD_TIMEOUT_SECONDS)
@@ -876,7 +897,7 @@ def _protection_floor(slug: str, branch: str) -> None:
     if status not in ("ok", 404, 403):
         raise _Refusal("rejected", "provider_unavailable",
                        f"protection read: {status}: {detail}")
-    unmet = _floor_problem(_protection_facts(status, payload))
+    unmet = _floor_problem(_protection_facts(status, payload), strict_required)
     if unmet is not None:
         raise _Refusal("rejected", "precondition_failed", f"protection_floor_unmet: {unmet}")
 
@@ -885,7 +906,7 @@ def _merge_preconditions(parameters: dict[str, Any], checkout: str) -> None:
     """The reads between the floor and the render, each a refusal on a miss (issue 554 D6)."""
     slug, branch = parameters["target"]["repository"], parameters["target"]["branch"]
     candidate = parameters["candidate"]
-    _protection_floor(slug, branch)
+    _protection_floor(slug, branch, _strict_required(parameters))
     deletes = _precondition_read(
         ["gh", "api", f"repos/{slug}", "--jq", ".delete_branch_on_merge"], checkout).strip()
     if deletes != "false":

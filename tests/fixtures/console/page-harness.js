@@ -68,7 +68,7 @@
 // other name="value" attribute (attributes) and a bare hidden (hidden); an Elem holds hidden
 // and an isConnected getter (true when its parentNode chain reaches the root). A snapshot
 // node carries hidden (bool) and expanded (its aria-expanded attribute, null when unset), and
-// the snapshot adds accounts and accounts_body (each a node or null) beside account_add, and sharing, sharing_body and sharing_open the same way,
+// the snapshot adds accounts and accounts_body (each a node or null) beside account_add, and sharing, sharing_body and sharing_open the same way, and host_alerts, host_alerts_body and host_alerts_open likewise,
 // and spend_link (#spend-link) and top_who (#top-who) likewise. A {snapshot: "page"} step also adds page: the node() tree of every
 // non-text child of root (each id'd element, as the markup makes them all direct children), else page is null.
 // A fetch of a URL starting /api/picture/ is answered by the harness itself: it is recorded
@@ -99,6 +99,20 @@
 // both are checked in a browser.
 // window has scrollY (default 0) and scrollTo(x, y), which sets scrollY to y; a {scroll: y}
 // step sets scrollY as the owner scrolling would, and a snapshot adds scroll_y.
+// {paste: {cls, files}} fires the input "paste" listeners of the first attached element with that class with
+// {type: "paste", clipboardData: {files}, preventDefault()}, and {drop: {cls, files}} fires its "drop"
+// listeners with {type: "drop", dataTransfer: {files}, preventDefault()}; none throws. Each of
+// files is {type, data?, size?, png?, png_size?, unreadable?, held?, held_read?}: a fake File of that MIME type whose bytes are the
+// base64 data (default none), size its size (default the byte length) and arrayBuffer() resolves them as an
+// ArrayBuffer (the Blob.arrayBuffer stub), or stays pending when held_read is true (a PNG file is its own blob, so this
+// holds the read Send makes) until a {release_reads: true} step resolves every held read in the order they were asked.
+// createImageBitmap(file) resolves {width: 1, height: 1, close()}
+// remembering the file, or rejects when file.unreadable is true, or stays pending when file.held is true until a
+// {release_pictures: true} step resolves every held one in the order they were asked; document.createElement("canvas") has
+// getContext("2d") (drawImage(bitmap) records the bitmap) and toBlob(callback, type), which calls back with a
+// fake Blob of that type whose bytes are the file's png (base64, default its data) and whose size is png_size
+// (default the byte length). A blob URL made for such a blob records picture: undefined in made. btoa is the
+// page's global. A snapshot also has goal_landed, the length of the page's draft.landed list (the blobs the goal draft retains).
 // Prints a JSON list of snapshots on stdout; any failure exits 1 with the
 // error on stderr. A selector the fake DOM does not support throws, so a
 // test cannot pass on a stub.
@@ -124,6 +138,8 @@ function loseFocus(removed) {
   }
 }
 
+const COLLECTION = { [Symbol.iterator]: Array.prototype[Symbol.iterator], item(i) { return this[i] || null; } };
+
 class Elem {
   constructor(tag) {
     this.tagName = tag.toUpperCase();
@@ -139,13 +155,17 @@ class Elem {
     this.hidden = false;
     this.selectionStart = 0;
     this.selectionEnd = 0;
-    this.children = [];
+    this.kids = [];
     this.parentNode = null;
+  }
+  // The node's elements as an HTMLCollection holds them: indexed and iterable, no array methods, no text nodes.
+  get children() {
+    return Object.setPrototypeOf(this.kids.filter((c) => !c.isText), COLLECTION);
   }
   remove() {
     if (!this.parentNode) return;
     loseFocus(this);
-    this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+    this.parentNode.kids = this.parentNode.kids.filter((c) => c !== this);
     this.parentNode = null;
   }
   addEventListener(name, fn) {
@@ -187,26 +207,26 @@ class Elem {
     return false;
   }
   get firstElementChild() {
-    return this.children.find((c) => !c.isText) || null;
+    return this.kids.find((c) => !c.isText) || null;
   }
   _adopt(node) {
     if (node.parentNode) {
       loseFocus(node);
-      node.parentNode.children = node.parentNode.children.filter((c) => c !== node);
+      node.parentNode.kids = node.parentNode.kids.filter((c) => c !== node);
     }
     node.parentNode = this;
   }
   appendChild(node) {
     this._adopt(node);
-    this.children.push(node);
+    this.kids.push(node);
     return node;
   }
   replaceChildren(...nodes) {
-    for (const old of this.children) {
+    for (const old of this.kids) {
       loseFocus(old);
       old.parentNode = null;
     }
-    this.children = [];
+    this.kids = [];
     for (const node of nodes) this.appendChild(node);
   }
   cloneNode(deep) {
@@ -216,14 +236,14 @@ class Elem {
     copy.dataset = Object.assign({}, this.dataset);
     copy.open = this.open;
     if (deep) {
-      for (const child of this.children) {
+      for (const child of this.kids) {
         copy.appendChild(child.isText ? new Text(child.text) : child.cloneNode(true));
       }
     }
     return copy;
   }
   get textContent() {
-    return this.children.map((c) => (c.isText ? c.text : c.textContent)).join("");
+    return this.kids.map((c) => (c.isText ? c.text : c.textContent)).join("");
   }
   set textContent(value) {
     this.replaceChildren(new Text(String(value)));
@@ -268,7 +288,7 @@ function matchesChain(node, chain, index) {
 function attached(root) {
   const out = [];
   const walk = (node) => {
-    for (const child of node.children) {
+    for (const child of node.kids) {
       if (child.isText) continue;
       out.push(child);
       walk(child);
@@ -302,7 +322,9 @@ for (const m of markup.matchAll(/<([a-zA-Z][a-zA-Z0-9]*)\b([^>]*?\bid="([^"]+)"[
   if (m[1] === "template") {
     templates.set(node.id, node);
     node.content = new Elem("fragment");
-    node.content.appendChild(new Elem("svg"));
+    const svg = node.content.appendChild(new Elem("svg"));
+    // A template whose markup has a polyline gives its svg that child, so a page that sets its points can be read.
+    if (/<polyline\b/.test(markup.slice(m.index, markup.indexOf("</template>", m.index)))) svg.appendChild(new Elem("polyline"));
   } else {
     root.appendChild(node);
   }
@@ -376,6 +398,34 @@ function answer(reply) {
   };
 }
 
+// A fake Blob/File: a type, a size and the bytes arrayBuffer() resolves (the Blob.arrayBuffer stub).
+const heldReads = [];
+function fakeBlob(type, base64, size, heldRead) {
+  const bytes = Buffer.from(base64 || "", "base64");
+  const buffer = () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length);
+  return {
+    type, size: size === undefined ? bytes.length : size, bytes,
+    arrayBuffer: () => heldRead === true
+      ? new Promise((resolve) => heldReads.push(() => resolve(buffer())))
+      : Promise.resolve(buffer()),
+  };
+}
+function fakeFile(spec) {
+  const file = fakeBlob(spec.type, spec.data, spec.size, spec.held_read);
+  file.png = spec.png === undefined ? spec.data : spec.png;
+  file.png_size = spec.png_size;
+  file.unreadable = spec.unreadable === true;
+  file.held = spec.held === true;
+  return file;
+}
+const heldBitmaps = [];
+function createImageBitmap(file) {
+  if (file.unreadable) return Promise.reject(new Error("the image could not be decoded"));
+  const bitmap = { width: 1, height: 1, close() {}, file };
+  if (file.held) return new Promise((resolve) => heldBitmaps.push(() => resolve(bitmap)));
+  return Promise.resolve(bitmap);
+}
+
 const timers = new Map();
 let nextTimer = 1;
 function setTimeout(fn, ms) {
@@ -412,7 +462,17 @@ const document = {
   get visibilityState() {
     return state.visibility;
   },
-  createElement: (tag) => new Elem(tag),
+  createElement: (tag) => {
+    const made = new Elem(tag);
+    if (made.tagName === "CANVAS") {
+      made.getContext = () => ({ drawImage(bitmap) { made.bitmap = bitmap; } });
+      made.toBlob = (callback, type) => {
+        const file = made.bitmap.file;
+        callback(fakeBlob(type, file.png, file.png_size));
+      };
+    }
+    return made;
+  },
   getElementById(id) {
     if (templates.has(id)) return templates.get(id);
     return attached(root).find((n) => n.id === id) || null;
@@ -438,10 +498,11 @@ class EventSource {
   }
 }
 
-vm.runInNewContext(script, {
+const pageContext = vm.createContext({
   document, window, fetch, EventSource, Date: HarnessDate, JSON, String, Math, Number, Array, Object, console,
-  setTimeout, clearTimeout, URL,
+  setTimeout, clearTimeout, URL, createImageBitmap, btoa,
 });
+vm.runInContext(script, pageContext);
 
 function node(n) {
   return {
@@ -454,6 +515,7 @@ function node(n) {
     placeholder: n.attributes.placeholder === undefined ? null : n.attributes.placeholder,
     href: n.tagName === "A" && n.href ? n.href : null,
     label: n.attributes["aria-label"] === undefined ? null : n.attributes["aria-label"],
+    points: n.attributes.points === undefined ? null : n.attributes.points,
     width: n.style.width === undefined ? null : n.style.width,
     open: n.open,
     hidden: n.hidden === true,
@@ -464,12 +526,12 @@ function node(n) {
     aria_disabled: n.attributes["aria-disabled"] === undefined ? null : n.attributes["aria-disabled"],
     value: n.value === undefined ? null : n.value,
     disabled: n.disabled === true || "disabled" in n.attributes,
-    text: n.children.filter((c) => c.isText).map((c) => c.text).join(""),
+    text: n.kids.filter((c) => c.isText).map((c) => c.text).join(""),
     value: n.tagName === "INPUT" || n.tagName === "TEXTAREA" ? n.value : null,
     selection: n.tagName === "INPUT" || n.tagName === "TEXTAREA" ? [n.selectionStart, n.selectionEnd] : null,
     disabled: n.disabled === true,
     focused: n === document.activeElement,
-    children: n.children.filter((c) => !c.isText).map(node),
+    children: n.kids.filter((c) => !c.isText).map(node),
   };
 }
 
@@ -564,6 +626,19 @@ async function run() {
       for (const fn of target.listeners.input || []) fn({ type: "input", target });
     } else if ("select" in step) {
       byClass(step.select.cls, scopeOf(step)).setSelectionRange(step.select.start, step.select.end);
+    } else if ("paste" in step || "drop" in step) {
+      const paste = "paste" in step;
+      const spec = paste ? step.paste : step.drop;
+      const target = byClass(spec.cls, root);
+      const files = spec.files.map(fakeFile);
+      const event = paste
+        ? { type: "paste", target, clipboardData: { files }, preventDefault() {} }
+        : { type: "drop", target, dataTransfer: { files }, preventDefault() {} };
+      for (const fn of target.listeners[paste ? "paste" : "drop"] || []) fn(event);
+    } else if ("release_pictures" in step) {
+      for (const release of heldBitmaps.splice(0)) release();
+    } else if ("release_reads" in step) {
+      for (const release of heldReads.splice(0)) release();
     } else if ("scroll" in step) {
       window.scrollY = step.scroll;
     } else if ("focus_on" in step) {
@@ -591,7 +666,7 @@ async function run() {
     } else if (step.pagehide) {
       fire("window", "pagehide");
     } else if (step.snapshot) {
-      const byId = (id) => root.children.find((n) => n.id === id) || null;
+      const byId = (id) => root.kids.find((n) => n.id === id) || null;
       const unmanaged = byId("unmanaged");
       const field = document.activeElement;
       snapshots.push({
@@ -611,14 +686,18 @@ async function run() {
         sharing: byId("sharing") ? node(byId("sharing")) : null,
         sharing_body: byId("sharing-body") ? node(byId("sharing-body")) : null,
         sharing_open: byId("sharing-open") ? node(byId("sharing-open")) : null,
+        host_alerts: byId("host-alerts") ? node(byId("host-alerts")) : null,
+        host_alerts_body: byId("host-alerts-body") ? node(byId("host-alerts-body")) : null,
+        host_alerts_open: byId("host-alerts-open") ? node(byId("host-alerts-open")) : null,
         spend_link: byId("spend-link") ? node(byId("spend-link")) : null,
         top_who: byId("top-who") ? node(byId("top-who")) : null,
         page: step.snapshot === "page"
-          ? { tag: "page", cls: "", text: "", children: root.children.filter((c) => !c.isText).map(node) } : null,
+          ? { tag: "page", cls: "", text: "", children: root.kids.filter((c) => !c.isText).map(node) } : null,
         promoted: byId("promoted") ? node(byId("promoted")) : null,
         reading: byId("reading") ? node(byId("reading")) : null,
         viewer: byId("viewer") ? node(byId("viewer")) : null,
         object_urls: { made: object_urls.made.slice(), revoked: object_urls.revoked.slice() },
+        goal_landed: vm.runInContext("draft.landed.length", pageContext),
         active: state.active && attached(root).includes(state.active) ? state.active.className : null,
         field: field === null || (field.tagName !== "INPUT" && field.tagName !== "TEXTAREA") ? null : {
           cls: field.className, value: field.value, start: field.selectionStart,

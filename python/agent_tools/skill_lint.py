@@ -1,4 +1,10 @@
-"""Lint the authored skill trees against rules L1–L5, and own the skill-tree knowledge instruction_load shares."""
+"""Lint the authored skill trees against rules L1, L3, L4 and L5, and own the skill-tree knowledge instruction_load shares.
+
+The SKILL.md body length (500 reflowed lines) and a reference file's length (100) are size
+measures, no longer lint rules: `size_measures` lists those over their line, and the never-rise
+B25 enforcer (`agent_tools.delivery.instruction_surface_lint`) reports them as findings. A
+reference over 100 lines still needs its `## Contents` list (L3).
+"""
 
 from __future__ import annotations
 
@@ -20,6 +26,9 @@ TREE_ROOTS = (SHARED_TREE, CLAUDE_TREE)
 AGENTS_DIR = AGENTS_PATH.as_posix()
 EXCLUDED_DIRS = ("evals", "scripts")
 REFLOW_WIDTH = 100
+BODY_MAX_LINES = 500
+REFERENCE_MAX_LINES = 100
+DESCRIPTION_MAX_CHARS = 1024
 TRIGGERS = ("Use when", "Use for", "Use to", "Use before", "Use after", "Invoke before")
 XML = re.compile(r"<[A-Za-z/]")
 
@@ -274,8 +283,8 @@ def _frontmatter_violations(directory: SkillDir, path: str, fields: dict[str, st
     elif not description:
         add("L1", "description is empty")
     else:
-        if len(description) > 1024:
-            add("L1", "description is longer than 1024 characters")
+        if len(description) > DESCRIPTION_MAX_CHARS:
+            add("L1", f"description is longer than {DESCRIPTION_MAX_CHARS} characters")
         if XML.search(description):
             add("L1", "description contains XML")
         if description.startswith(("I ", "You ")):
@@ -296,19 +305,15 @@ def _directory_violations(snapshot: Snapshot, directory: SkillDir) -> list[Viola
         return [Violation(f"L1 {path}", "SKILL.md is not UTF-8")]
     found: list[Violation] = []
     try:
-        fields, body = parse_frontmatter(text)
+        fields = parse_frontmatter(text)[0]
     except ValueError as error:
         found.append(Violation(f"L1 {path}", str(error)))
-        body = text
     else:
         found.extend(_frontmatter_violations(directory, path, fields))
-    lines = reflowed_lines(body)
-    if lines > 500:
-        found.append(Violation(f"L2 {path}", f"body is {lines} reflowed lines, over 500"))
     for reference in directory.references:
         reference_text = read_listed(snapshot, reference).decode("utf-8", "replace")
         lines = reflowed_lines(reference_text)
-        if lines > 100 and not has_contents(reference_text):
+        if lines > REFERENCE_MAX_LINES and not has_contents(reference_text):
             found.append(Violation(
                 f"L3 {reference}",
                 f"{lines} reflowed lines and no ## Contents list before its first other ## heading"))
@@ -325,8 +330,33 @@ def _directory_violations(snapshot: Snapshot, directory: SkillDir) -> list[Viola
     return found
 
 
+def size_measures(snapshot: Snapshot) -> list[tuple[str, str, int]]:
+    """`(path, kind, reflowed lines)` of each SKILL.md body over `BODY_MAX_LINES` (kind
+    `body`) and each reference file over `REFERENCE_MAX_LINES` (kind `reference`), in path
+    order. Raises `ValueError` for a tree that cannot be read."""
+    found: list[tuple[str, str, int]] = []
+    for directory in skill_dirs(snapshot):
+        if directory.skill_md is not None:
+            try:
+                text = read_listed(snapshot, directory.skill_md).decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            try:
+                body = parse_frontmatter(text)[1]
+            except ValueError:
+                body = text
+            lines = reflowed_lines(body)
+            if lines > BODY_MAX_LINES:
+                found.append((directory.skill_md, "body", lines))
+        for reference in directory.references:
+            lines = reflowed_lines(read_listed(snapshot, reference).decode("utf-8", "replace"))
+            if lines > REFERENCE_MAX_LINES:
+                found.append((reference, "reference", lines))
+    return sorted(found)
+
+
 def violations(snapshot: Snapshot) -> list[Violation]:
-    """Every L1-L5 violation of the three skill trees, sorted, without duplicates."""
+    """Every L1, L3, L4 and L5 violation of the three skill trees, sorted, without duplicates."""
     found: list[Violation] = []
     for directory in skill_dirs(snapshot):
         found.extend(_directory_violations(snapshot, directory))

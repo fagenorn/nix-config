@@ -83,12 +83,12 @@ class ContextMapLintTest(unittest.TestCase):
         script.write_text(body)
         return [sys.executable, str(script)]
 
-    def test_without_a_repo_lint_the_map_budget_still_fails(self):
+    def test_without_a_repo_lint_the_map_budget_is_a_b26_measure_and_fails_nothing(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             result = self.run_lint(root, self.over_budget_map(root))
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("budget 150", result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("budget", result.stderr)
 
     def test_a_map_the_repo_lint_accepts_is_not_failed(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -365,15 +365,16 @@ class RecordFormTest(unittest.TestCase):
             with self.subTest(path):
                 self.assertFalse(is_record_path(path))
 
-    def test_an_over_cap_record_may_shrink_or_hold_but_not_grow(self):
+    def test_an_over_cap_record_may_shrink_or_hold_and_growing_is_a_finding(self):
         def snapshot(size):
             return never_rise.Snapshot("a" * 40, {}, blobs={P: H + b"\n" + b"x" * size + b"\n"})
         base = snapshot(1580)
         for size, expected in ((1580, ()), (1530, ()), (1581, (
-                never_rise.Rise("B21", 1, 1, (V("B21", P, 3, 1601),)),))):
+                never_rise.Finding("B21", P, 3, 1600, 1601),))):
             with self.subTest(size=size):
                 self.assertEqual(
-                    never_rise.compare(base, snapshot(size), {}, RECORD_ENFORCERS), expected)
+                    never_rise.compare_all(base, snapshot(size), {}, RECORD_ENFORCERS),
+                    ((), expected))
 
     def test_an_added_breach_rises_even_when_another_records_breaches_go(self):
         b = "docs/areas/a/adr/002-b.md"
@@ -426,8 +427,10 @@ class RecordFormTest(unittest.TestCase):
             with self.subTest(name):
                 base = never_rise.Snapshot("a" * 40, {}, blobs={P: old})
                 branch = never_rise.Snapshot("b" * 40, {}, blobs={moved: new})
-                found = never_rise.compare(base, branch, {moved: P}, (RECORD_SIZE_ENFORCER,))
-                self.assertEqual(tuple(rise.rule for rise in found), expected if expected else ())
+                rises, found = never_rise.compare_all(
+                    base, branch, {moved: P}, (RECORD_SIZE_ENFORCER,))
+                self.assertEqual(rises, ())
+                self.assertEqual(tuple(finding.rule for finding in found), expected)
 
     def test_a_file_that_was_no_record_is_not_a_migration_whatever_its_size(self):
         guide = "docs/guides/old.md"
@@ -437,8 +440,8 @@ class RecordFormTest(unittest.TestCase):
         branch = never_rise.Snapshot(
             "b" * 40, {}, blobs={moved: "# ADR-a-002 \u2014 B\n".encode() + body})
         self.assertEqual(
-            never_rise.compare(base, branch, {moved: guide}, RECORD_ENFORCERS),
-            (never_rise.Rise("B21", 0, 1, (V("B21", moved, 3, 2020),)),))
+            never_rise.compare_all(base, branch, {moved: guide}, RECORD_ENFORCERS),
+            ((), (never_rise.Finding("B21", moved, 3, 0, 2020),)))
 
     def test_the_record_rules_are_rules_of_the_bar(self):
         rules = rule_ids.sections(BAR.read_text(encoding="utf-8"))

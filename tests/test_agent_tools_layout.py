@@ -11,6 +11,9 @@ import tempfile
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
+from unittest import mock
+
+from tests.git_isolation import git_env
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +26,6 @@ SHARED = "system"
 # this table.
 ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "claims": frozenset({
-        "agent_tools.project_contract.agent_platform",  # owner_actions
     }),
     "console": frozenset({
         "agent_tools.project_contract.agent_platform",  # service, permission
@@ -37,34 +39,52 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.project_contract.hook_install",  # contract_draft
         "agent_tools.project_contract.schema_three",  # contract_draft
         "agent_tools.project_contract.adopt_apply",  # approve
+        "agent_tools.project_contract.lock_bump",  # console
         "agent_tools.claims.forge_markers",  # answer, inbox, look_check, look_kept_check
-        "agent_tools.claims.forge_land_lock",  # movement, lock_wait_check
+        "agent_tools.claims.land_lock_adapter",  # movement, lock_wait_check
         "agent_tools.claims.forge_owner_action",  # answer, inbox
-        "agent_tools.claims.owner_actions",  # inbox, look_check, movement, service
         "agent_tools.delivery.look_marker",  # inbox, look_check, look_kept_check
+        "agent_tools.claims.issue_body",  # inbox
         "agent_tools.delivery.engine_ledger",  # console, engine_runs
+        "agent_tools.delivery.proof_watch",  # console
+        "agent_tools.delivery.procedure_terms",  # engine_runs
         "agent_tools.release.release_profile",  # release_card
         "agent_tools.release.transaction_history",  # movement
         "agent_tools.release.transaction_storage",  # movement
+        "agent_tools.verification.suite_record",  # suite_time
         "agent_tools.verification.verify_checks",  # live_fault_check
         "agent_tools.verification.verify_answer",  # answer, inbox, service
-        "agent_tools.verification.verify_owner",  # view
+        "agent_tools.verification.verify_card",  # inbox
+        "agent_tools.verification.verify_issues",  # inbox
+        "agent_tools.verification.verify_owner",  # view, inbox
         "agent_tools.verification.verify_wait",  # inbox
+        "agent_tools.hosts.host_alerts",  # console
+        "agent_tools.hosts.host_alerts_panel",  # console, service
         "agent_tools.hosts.model_pricing",  # spend
     }),
     "delivery": frozenset({
-        "agent_tools.claims.forge_land_lock",  # landing
-        "agent_tools.console.inbox",  # look_approval
-        "agent_tools.claims.forge_markers",  # look_marker, look_approval, cleanup_issue
+        "agent_tools.claims.land_lock_adapter",  # landing
+        "agent_tools.claims.issue_body",  # holding, look_marker, closing, landing, engine_graders, issue_setup, hold_reasons
+        "agent_tools.console.card_parts",  # engine_needs
+        "agent_tools.console.pictures",  # look_shoot
+        "agent_tools.console.sprints",  # engine_needs
+        "agent_tools.claims.forge_markers",  # look_marker, look_approval, cleanup_issue, decision_card
+        "agent_tools.claims.forge_owner_action",  # decision_card
         "agent_tools.project_contract.adopt_conformance",  # proof_run
         "agent_tools.project_contract.agent_platform",  # standards_lint, cleanup_issue, engine_shell
         "agent_tools.project_contract.attempt_history",  # attempt_budget
         "agent_tools.project_contract.derived_values",  # verify_slot
-        "agent_tools.project_contract.resolve_project",  # issue_branch, engine_shell
+        "agent_tools.project_contract.resolve_project",  # issue_branch, engine_shell, fail_proof
+        "agent_tools.project_contract.size_findings",  # landing
+        "agent_tools.verification.suite_record",  # fail_proof, landing, suite_upkeep
         "agent_tools.verification.verified_tree",  # landing
-        "agent_tools.verification.verify_block",  # holding
+        "agent_tools.verification.verify_block",  # holding, suite_upkeep
+        "agent_tools.verification.verify_exec",  # suite_upkeep
+        "agent_tools.verification.verify_checks",  # landing
         "agent_tools.verification.verify_issues",  # holding
         "agent_tools.verification.verify_pending",  # holding
+        "agent_tools.verification.verify_run",  # holding
+        "agent_tools.hosts.model_pricing",  # session_spend
     }),
     "guard": frozenset({
         "agent_tools.project_contract.adopt_inspection",  # guard_policy, contract_export
@@ -75,10 +95,22 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.release.release_profile",  # guard_policy
     }),
     "hosts": frozenset({
+        "agent_tools.project_contract.agent_platform",  # memory_floor_check
+        "agent_tools.verification.forge_issue_runtime",  # memory_floor_check
+        "agent_tools.verification.verify_checks",  # memory_floor_check
+        "agent_tools.delivery.decision_card",  # omlx_restart_card
         "agent_tools.delivery.verify_history",  # omlx_memory_day
-        "agent_tools.delivery.verify_slot",  # omlx_memory_day
+        "agent_tools.delivery.verify_queue",  # memory_floor
+        "agent_tools.delivery.verify_slot",  # omlx_memory_day, memory_floor
     }),
     "project_contract": frozenset({
+        "agent_tools.console.activation_check",  # lock_bump
+        "agent_tools.console.approve",  # lock_bump, lock_bump_forge, lock_bump_tree
+        "agent_tools.console.manager",  # lock_bump_tree
+        "agent_tools.console.service",  # lock_bump
+        "agent_tools.delivery.proof_run",  # lock_bump, lock_bump_tree
+        "agent_tools.delivery.cleanup_issue",  # lock_bump
+        "agent_tools.delivery.decision_card",  # lock_bump
         "agent_tools.release.release_adapter",  # resolve_project, conformance_checks
         "agent_tools.release.release_profile",  # resolve_project, conformance_checks
         "agent_tools.delivery.hint_phases",  # adopt_inspection, adopt_planning
@@ -97,28 +129,102 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.delivery.instruction_surface_lint",  # conformance_checks
         "agent_tools.delivery.engine_commands",  # conformance_checks
         "agent_tools.delivery.procedure_check",  # conformance_checks
+        "agent_tools.delivery.size_caps",  # size_findings
         "agent_tools.release.railway_deploy_adapter",  # host_readiness
         "agent_tools.release.codesigned_artifact_adapter",  # host_readiness
     }),
     "release": frozenset({
-        "agent_tools.claims.forge_land_lock",  # release_lock
+        "agent_tools.claims.land_lock_adapter",  # release_lock
         "agent_tools.console.release_card",  # release
         "agent_tools.project_contract.resolve_project",  # release
     }),
     "verification": frozenset({
         "agent_tools.project_contract.resolve_project",  # verified_tree, verify_pending
+        "agent_tools.project_contract.command_parameters",  # verify_block
         "agent_tools.console.permission",  # console_production_rerun
+        "agent_tools.console.service",  # console_absent_check
         "agent_tools.project_contract.agent_platform",  # verify_checks, verify_pending, adopt_hook_check
-        "agent_tools.claims.forge_markers",  # verify_facts, verify_issues, verify_owner, verify_run
-        "agent_tools.claims.forge_claim",  # verify_owner
-        "agent_tools.claims.forge_owner_action",  # verify_run
-        "agent_tools.claims.owner_actions",  # verify_pending
+        "agent_tools.claims.forge_markers",  # landing_reading, verify_facts, verify_issues, verify_owner, verify_run
+        "agent_tools.claims.forge_owner_action",  # verify_owner, verify_run
         "agent_tools.guard.guard_policy",  # verify_exec
         "agent_tools.project_contract.adopt_inspection",  # verify_exec
         "agent_tools.project_contract.adopt_verify",  # verify_exec
         "agent_tools.project_contract.adopt_apply",  # verify_checks (run_leashed)
     }),
 }
+
+
+CLAIMS_DIR = "python/agent_tools/claims"
+
+# Each tracked file under CLAIMS_DIR -> the port issue that deletes it. A module
+# stays until the port that removes its last caller; the ports run Verification
+# 1848 -> Delivery 1849 -> Console 1850 -> Hosts 1851, and 1851 retires the
+# Python package. A port that deletes a module removes its entry in the same change.
+_ISSUES = "https://github.com/fagenorn/nix-config/issues"
+CLAIMS_PORTS: dict[str, str] = {
+    "__init__.py": f"{_ISSUES}/1851",  # retired with the package
+    "forge_markers.py": f"{_ISSUES}/1850",  # console, delivery, verification
+    "forge_owner_action.py": f"{_ISSUES}/1850",  # console, delivery, verification
+    "issue_body.py": f"{_ISSUES}/1850",  # console, delivery
+    "land_lock_adapter.py": f"{_ISSUES}/1850",  # console, delivery, release
+}
+
+
+# The area whose port removes its last import of a Claims module, with that port's issue.
+AREA_PORT_ISSUES = {"verification": 1848, "delivery": 1849, "console": 1850, "hosts": 1851}
+PACKAGE_RETIREMENT_ISSUE = 1851
+
+
+def claims_port_issue(module: str, importers: Mapping[str, frozenset[str]]) -> str:
+    """The issue that deletes a Claims module: that of the last-porting area that imports it,
+    else the one that retires the package."""
+    readers = [AREA_PORT_ISSUES[area] for area, targets in importers.items()
+               if area in AREA_PORT_ISSUES and f"agent_tools.claims.{Path(module).stem}" in targets]
+    return f"{_ISSUES}/{max(readers, default=PACKAGE_RETIREMENT_ISSUE)}"
+
+
+def claims_ledger_findings(paths, ledger: Mapping[str, str],
+                           importers: Mapping[str, frozenset[str]]) -> list[str]:
+    """One finding per Python Claims file the ledger lacks or pins to an issue other than the one
+    its last importing area's port gives, one per listed file absent from paths."""
+    present = {Path(p).name: p for p in paths
+               if Path(p).parent.as_posix() == CLAIMS_DIR and p.endswith(".py")}
+    return ([f"{path} is not in CLAIMS_PORTS" for name, path in sorted(present.items())
+             if name not in ledger]
+            + [f"{CLAIMS_DIR}/{name} is in CLAIMS_PORTS but gone" for name in ledger
+               if name not in present]
+            + [f"{CLAIMS_DIR}/{name} is not pinned to {claims_port_issue(name, importers)}"
+               for name, issue in ledger.items()
+               if name in present and issue != claims_port_issue(name, importers)])
+
+
+def tracked_files(repo: Path, directory: str) -> list[str]:
+    """The paths git tracks under directory, unquoted (NUL-separated, byte-exact)."""
+    out = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", directory],
+                         check=True, capture_output=True, env=git_env()).stdout
+    return [os.fsdecode(p) for p in out.split(b"\0") if p]
+
+
+def command_row_values(table: str) -> dict[str, str]:
+    """Each row of the `commands` attrset in lib/agent-tools.nix: command -> value, quotes dropped.
+
+    The name may be quoted or a bare Nix identifier and the value a quoted or an indented string.
+    Any line of the attrset that is neither a row nor a comment raises, so no row is skipped, and
+    a value holding a Nix interpolation raises, because this reader cannot evaluate it."""
+    block = re.search(r"^  commands = \{\n(.*?)^  \};", table, re.M | re.S).group(1)
+    row = re.compile(r'^[ \t]*(?:"([^"]+)"|([A-Za-z_][\w\'-]*))\s*=\s*'
+                     r'(?:"([^"]*)"|\'\'((?:(?!\'\').)*)\'\');', re.M | re.S)
+    rest = row.sub("", block)
+    unparsed = [line for line in rest.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")]
+    if unparsed:
+        raise ValueError(f"commands rows not read: {unparsed}")
+    values = {quoted or bare: value or indented
+              for quoted, bare, value, indented in row.findall(block)}
+    interpolated = [name for name, value in values.items() if "${" in value]
+    if interpolated:
+        raise ValueError(f"commands rows with an interpolation not read: {interpolated}")
+    return values
 
 
 def delivery_targets(targets) -> list[str]:
@@ -300,6 +406,66 @@ class SyntheticLayoutTest(unittest.TestCase):
     def test_a_clean_tree_has_no_violations(self):
         self.assertEqual(self.violations(BASE), [])
 
+    def test_an_unlisted_claims_module_is_named(self):
+        issue = f"{_ISSUES}/1850"
+        reads = {"console": frozenset({"agent_tools.claims.known", "agent_tools.claims.kept",
+                                       "agent_tools.claims.unassigned"})}
+        ledger = {"known.py": issue, "kept.py": issue, "unassigned.py": "", "ghost.py": issue}
+        paths = [f"{CLAIMS_DIR}/{name}" for name in ("known.py", "kept.py", "unassigned.py")]
+        paths += [f"{CLAIMS_DIR}/widget.py", f"{CLAIMS_DIR}/README.md",
+                  f"{CLAIMS_DIR}/data/other.py"]
+        self.assertEqual(claims_ledger_findings(paths, ledger, reads),
+                         [f"{CLAIMS_DIR}/widget.py is not in CLAIMS_PORTS",
+                          f"{CLAIMS_DIR}/ghost.py is in CLAIMS_PORTS but gone",
+                          f"{CLAIMS_DIR}/unassigned.py is not pinned to {issue}"])
+
+    def test_a_non_ascii_tracked_path_is_listed_unquoted(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, True)
+        (repo / CLAIMS_DIR).mkdir(parents=True)
+        (repo / CLAIMS_DIR / "caf\u00e9.py").write_text("")
+        (repo / CLAIMS_DIR / "a\rb.py").write_text("")
+        callers_index = repo / "callers-index"
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(callers_index)}):
+            env = git_env()
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=env)
+            listed = tracked_files(repo, CLAIMS_DIR)
+        self.assertFalse(callers_index.exists())
+        self.assertEqual(listed, [f"{CLAIMS_DIR}/a\rb.py", f"{CLAIMS_DIR}/caf\u00e9.py"])
+
+    def test_a_claims_command_row_is_found_in_either_nix_spelling(self):
+        table = ('  # "claims.comment" is not a row\n  commands = {\n'
+                 '    "console" = "console.console";\n'
+                 "    \"forge-markers\" = \'\'claims.forge_markers\'\';\n"
+                 '    "forge-claim" = "dotnet";\n  };\n')
+        self.assertEqual(command_row_values(table),
+                         {"console": "console.console", "forge-markers": "claims.forge_markers",
+                          "forge-claim": "dotnet"})
+
+    def test_a_bare_name_claims_command_row_is_read_and_an_unreadable_row_raises(self):
+        table = ('  commands = {\n    forge-markers = "claims.forge_markers";\n'
+                 '    "console" = "console.console";\n  };\n')
+        self.assertEqual(command_row_values(table),
+                         {"forge-markers": "claims.forge_markers", "console": "console.console"})
+        with self.assertRaises(ValueError):
+            command_row_values('  commands = {\n    "a" = lib.mkDefault "claims.forge_markers";\n  };\n')
+        with self.assertRaises(ValueError):
+            command_row_values('  commands = {\n    forge-markers = "${area}.forge_markers";\n  };\n')
+        with self.assertRaises(ValueError):
+            command_row_values("  commands = {\n    forge-markers = \'\'claims\'\' + \'\'.forge_markers\'\';\n"
+                               "    other = \'\'x\'\';\n  };\n")
+
+    def test_a_present_module_pinned_to_an_unrelated_issue_is_a_finding(self):
+        paths = [f"{CLAIMS_DIR}/known.py"]
+        ledger = {"known.py": "https://github.com/fagenorn/nix-config/issues/1"}
+        console_reads = {"console": frozenset({"agent_tools.claims.known"})}
+        self.assertEqual(claims_ledger_findings(paths, ledger, console_reads),
+                         [f"{CLAIMS_DIR}/known.py is not pinned to {_ISSUES}/1850"])
+        self.assertEqual(
+            claims_ledger_findings(paths, {"known.py": f"{_ISSUES}/1851"}, console_reads),
+            [f"{CLAIMS_DIR}/known.py is not pinned to {_ISSUES}/1850"])
+
     def test_a_planted_cross_area_import_is_refused(self):
         files = {**BASE, "beta/d.py": "from agent_tools.alpha import b\n"}
         self.assertEqual(self.violations(files),
@@ -390,6 +556,33 @@ class LayoutRuleTest(unittest.TestCase):
                        "release", "system", "verification"}))
 
 
+class LayoutTest(unittest.TestCase):
+    def test_no_module_outside_claims_imports_a_claims_command(self):
+        """Unchanged rule, kept as a regression guard: both commands' Python modules are deleted (each runs on .NET),
+        and no module outside claims imports either name before or after."""
+        commands = ("agent_tools.claims.forge_claim", "agent_tools.claims.owner_actions")
+        reaching = []
+        for source in sorted(PACKAGE.rglob("*.py")):
+            relative = source.relative_to(PACKAGE)
+            if relative.parts[0] == "claims":
+                continue
+            importer = ".".join(("agent_tools", *relative.with_suffix("").parts))
+            for _line, level, module, names in _imports(ast.parse(source.read_text("utf-8"))):
+                if level:
+                    continue
+                reaching += [(importer, command) for command in commands
+                             if command in _targets(PACKAGE, module, names)]
+        self.assertEqual(sorted(set(reaching)), [])
+
+    def test_every_claims_module_is_pinned_to_its_port(self):
+        self.assertEqual(claims_ledger_findings(tracked_files(REPO_ROOT, CLAIMS_DIR),
+                                                CLAIMS_PORTS, ALLOWED_IMPORTS), [])
+        rows = command_row_values((REPO_ROOT / "lib/agent-tools.nix").read_text())
+        self.assertEqual({name: rows.get(name) for name in ("forge-claim", "forge-issue", "owner-actions")},
+                         {"forge-claim": "dotnet", "forge-issue": "dotnet", "owner-actions": "dotnet"})
+        self.assertEqual([name for name, value in rows.items() if value.startswith("claims.")], [])
+
+
 class LightLaneRetirementTest(unittest.TestCase):
     def test_the_repository_contract_declares_no_light_lane(self):
         home = Path(tempfile.mkdtemp())
@@ -424,6 +617,37 @@ class LightLaneRetirementTest(unittest.TestCase):
                     and any(isinstance(t, ast.Name) and t.id == "LAUNCHER_FLOOR"
                             for t in node.targets)]
         self.assertNotIn("lane-triage", ast.literal_eval(floor))
+
+    def test_the_python_forge_issue_is_retired(self):
+        table = (REPO_ROOT / "lib/agent-tools.nix").read_text()
+        justfile = (REPO_ROOT / "justfile").read_text()
+        timings = json.loads((PACKAGE / "delivery/suite_timings.json").read_text())
+        self.assertEqual(sorted(PACKAGE.rglob("forge_issue.py")), [])
+        self.assertFalse((REPO_ROOT / "tests/test_forge_issue.py").exists())
+        self.assertFalse((REPO_ROOT / "tests/forge_issue_parity.py").exists())
+        self.assertNotIn("tests/test_forge_issue.py", justfile)
+        self.assertNotIn("tests/test_forge_issue.py", timings)
+        self.assertIn('"forge-issue" = "dotnet";', table)
+        self.assertNotIn("claims.forge_issue", table)
+
+    def test_the_python_owner_actions_is_retired(self):
+        table = (REPO_ROOT / "lib/agent-tools.nix").read_text()
+        justfile = (REPO_ROOT / "justfile").read_text()
+        timings = json.loads((PACKAGE / "delivery/suite_timings.json").read_text())
+        self.assertEqual(sorted(PACKAGE.rglob("owner_actions.py")), [])
+        self.assertFalse((REPO_ROOT / "tests/test_owner_actions.py").exists())
+        self.assertNotIn("tests/test_owner_actions.py", justfile)
+        self.assertNotIn("tests/test_owner_actions.py", timings)
+        self.assertIn('"owner-actions" = "dotnet";', table)
+        self.assertNotIn("claims.owner_actions", table)
+
+    def test_the_launcher_floor_names_no_python_forge_issue(self):
+        tree = ast.parse((REPO_ROOT / "tests/test_agent_tools_launchers.py").read_text())
+        (floor,) = [node.value for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "LAUNCHER_FLOOR"
+                            for t in node.targets)]
+        self.assertNotIn("forge-issue", ast.literal_eval(floor))
 
     def test_only_the_resolver_names_the_light_lane_binding(self):
         named = []

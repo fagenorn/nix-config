@@ -8,7 +8,6 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from agent_tools.claims import forge_owner_action as foa
 from agent_tools.console.digest import (
     ANSWER_DIFFERS, BRIEF_APPROVED_MOMENT, BRIEF_SENT_MOMENT, EARLIER_MAX, FIRST_VISIT, LOOKED,
     MERGE_REFUSED_MOMENT, SHOWN,
@@ -21,9 +20,10 @@ from agent_tools.console.event_log import (
     SPRINT_STOP_REQUESTED, Event)
 from agent_tools.console.deliveries import IssueStage
 from agent_tools.console.sessions import SessionState
-from agent_tools.console.sprints import Observed, sprint_states
+from agent_tools.console.sprints import BALL_OWNER, BALL_TEXT, Observed, sprint_states
 from agent_tools.console.view import InboxRecord
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .test_forge_owner_action import SENTENCES
 
 CASES = json.loads(
     (Path(__file__).parent / "fixtures" / "console" / "digest-events.json").read_text())["cases"]
@@ -123,7 +123,7 @@ class DigestTest(unittest.TestCase):
                     "recommended": None}
 
         payload = {"key": "k", "project_id": "owner/p00", "issue": 7, "reason": "decision",
-                   "question": foa.SENTENCES["decision"],
+                   "question": SENTENCES["decision"],
                    "questions": [asked("Which database?"), asked("Which port?")],
                    "answered": False}
         events = [Event(1, at(5), "inbox.seen", "owner/p00", payload),
@@ -510,7 +510,7 @@ class DigestTest(unittest.TestCase):
         found = moments(rows, {}, waiting)
         self.assertEqual([(m.seq, m.sentence) for m in found if m.kind == SPRINT_STATE_MOMENT], [
             (4, f"The sprint for owner/p00 changed to waiting on you: {goal}"),
-            (5, f"The sprint for owner/p00 changed to manager working: {goal}"),
+            (5, f"The sprint for owner/p00 changed to moving on its own: {goal}"),
             (6, f"The sprint for owner/p00 changed to done: {goal}")])
         for m in found:
             self.assertNotIn("on track", m.sentence)
@@ -571,7 +571,7 @@ class DigestTest(unittest.TestCase):
         found = moments(rows, {}, {("owner/p00", "k"): open_item})
         self.assertEqual([(m.seq, m.sentence) for m in found if m.kind == SPRINT_STATE_MOMENT], [
             (5, f"The sprint for owner/p00 changed to waiting on you: {goal}"),
-            (6, f"The sprint for owner/p00 changed to manager working: {goal}")])
+            (6, f"The sprint for owner/p00 changed to moving on its own: {goal}")])
         for m in found:
             self.assertNotIn("nothing running", m.sentence)
             self.assertNotIn("quiet", m.sentence)
@@ -633,6 +633,74 @@ class DigestTest(unittest.TestCase):
             observed=(Observed(13, at_ms, "s1", "wf_c", IssueStage(13, "done")),))
         found = moments([self.reported(5, self.refused_a)], {}, {}, sprints=fold)
         self.assertEqual(self.refusals(found), [])
+
+    colleague = "c1@example.com"
+
+    def colleague_rows(self):
+        """The rows that start sprint A of `owner/p00` for a colleague and report it naming issue 7 (building)."""
+        row = {"sprint_id": self.sid, "goal": self.goal}
+        return [
+            Event(1, at(1), GOAL_STATED, "owner/p00", {**row, "by": self.colleague}),
+            Event(2, at(2), BRIEF_SENT, "owner/p00", {
+                **row, "version": 1,
+                "brief": {"done": "d", "excluded": ["x"], "slices": ["a"], "risks": ["r"], "asks": ["q"]}}),
+            Event(3, at(3), BRIEF_APPROVED, "owner/p00", {**row, "version": 1}),
+            self.report_naming(4, "building")]
+
+    def report_naming(self, seq, stage, issues=None):
+        return Event(seq, at(seq), SPRINT_REPORTED, "owner/p00", {
+            "sprint_id": self.sid, "goal": self.goal, "report": {
+                "status": "one slice is building", "phase": "running", "milestone": "Importer resumes",
+                "tracker_url": "https://github.com/owner/p00/milestone/3",
+                "issues": issues or [{"issue": 7, "stage": stage}, {"issue": 8, "stage": "building"}],
+                "inbox": [], "next": "start the resume slice"}})
+
+    @staticmethod
+    def person_check(key, issue=7):
+        return {"key": key, "project_id": "owner/p00", "issue": issue, "reason": "verify-ask",
+                "kind": "manual-check", "question": "Read the hourly rows.", "questions": [],
+                "answers": ["passed", "failed", "note"], "answered": False, "blocking": []}
+
+    def test_a_colleagues_person_check_reads_waits_on_them(self):
+        seen = Event(5, at(5), "inbox.seen", "owner/p00", self.person_check("k1"))
+        named = sprint_states(self.colleague_rows())
+        self.assertEqual([m.sentence for m in moments([seen], {}, {}, named)],
+                         [f"owner/p00 waits on {self.colleague}: Read the hourly rows."])
+        self.assertEqual([m.sentence for m in moments([seen], {}, {}, {})],
+                         ["owner/p00 needs you: Read the hourly rows."])
+
+    def test_a_replay_from_an_empty_baseline_routes_by_the_sprint_at_each_event(self):
+        later = "2026-11-14T10:05:00.000000+00:00"
+        rows = [*self.colleague_rows(),
+                Event(5, at(5), "inbox.seen", "owner/p00", self.person_check("k1")),
+                self.report_naming(6, "landed"),
+                Event(7, at(7), "inbox.gone", "owner/p00", {"key": "k1"}),
+                Event(8, later, "inbox.seen", "owner/p00", self.person_check("k2"))]
+        found = moments(rows, {}, {})
+        self.assertEqual([(m.seq, m.sentence) for m in found if m.kind == "inbox_appeared"], [
+            (5, f"owner/p00 waits on {self.colleague}: Read the hourly rows."),
+            (8, f"owner/p00 waits on {self.colleague}: Read the hourly rows.")])
+        self.assertEqual([m.seq for m in found if m.kind == SPRINT_STATE_MOMENT and m.seq > 4], [])
+        for m in found:
+            self.assertNotIn(BALL_TEXT[BALL_OWNER], m.sentence)
+
+    def test_a_check_that_disappeared_and_returns_days_later_starts_its_three_days_again(self):
+        thursday = "2026-11-18T10:00:00.000000+00:00"
+        rows = [*self.colleague_rows(),
+                Event(5, at(5), "inbox.seen", "owner/p00", self.person_check("k1")),
+                Event(6, at(6), "inbox.gone", "owner/p00", {"key": "k1"}),
+                Event(7, thursday, "inbox.seen", "owner/p00", self.person_check("k1"))]
+        found = moments(rows, {}, {})
+        self.assertEqual([(m.seq, m.sentence) for m in found if m.kind == "inbox_appeared"], [
+            (5, f"owner/p00 waits on {self.colleague}: Read the hourly rows."),
+            (7, f"owner/p00 waits on {self.colleague}: Read the hourly rows.")])
+
+    def test_a_report_that_drops_the_issue_of_a_colleagues_open_check_changes_nothing_for_the_owner(self):
+        rows = [*self.colleague_rows(),
+                Event(5, at(5), "inbox.seen", "owner/p00", self.person_check("k1")),
+                self.report_naming(6, "building", issues=[{"issue": 8, "stage": "building"}])]
+        found = moments(rows, {}, {})
+        self.assertEqual([m.sentence for m in found if m.kind == SPRINT_STATE_MOMENT and m.seq > 4], [])
 
 
 class QuestionDigestTest(unittest.TestCase):

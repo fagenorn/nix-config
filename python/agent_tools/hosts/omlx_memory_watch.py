@@ -18,10 +18,15 @@ processes show as `(name)`.
 `DIR/memory-watch.json` (mode 0600 in a 0700 directory, replaced atomically) holds the day's
 `since`, `day`, `peak_used_bytes`, `peak_others_bytes`, `peak_omlx_bytes`,
 `min_available_bytes`, `samples`, `loaded_samples`, `min_loaded_available_bytes`,
-`peak_ci_jobs`, `jetsam_exits`, `omlx_runs`, `omlx_jetsam_priority`, `low_memory_open` and
+`peak_ci_jobs`, `jetsam_exits`, `jetsam_exit_ats` (the sample time of each of those exits, in order; a state an
+older watcher wrote has fewer times than exits, which a reader takes as not dated), `jetsam_exit_earliest_ats` (for
+each of those exits the time of the sample before it, the earliest the exit could have happened: an exit is learned
+of at the next sample, so a gap between samples leaves it anywhere between the two; the exit's own time when no sample
+came before), `omlx_runs`, `omlx_jetsam_priority`,
+`low_memory_open` and
 `pending` (alerts not yet delivered, each `{kind, text, logged}`). `DIR/memory-peaks.jsonl`
 gets one line per finished day: `day`, the peaks and minimum in GiB (null where unmeasured),
-`others_budget_gib`, `over_budget`, `jetsam_exits`, `peak_ci_jobs`, `samples`,
+`others_budget_gib`, `over_budget`, `jetsam_exits`, `jetsam_exit_ats`, `jetsam_exit_earliest_ats`, `peak_ci_jobs`, `samples`,
 `loaded_samples`, `min_loaded_available_gib`, `floor_gib`, `omlx_jetsam_priority` and
 `declared_jetsam_priority`, then `peak_fseventsd_gib` and `fseventsd_restarts`, then for each of
 `sys_footprint`, `process_footprint`, `unowned`, `wired`, `anonymous`, `compressions` and `verify` a
@@ -39,7 +44,7 @@ Each successful sample also appends one line to `DIR/samples/<day>.jsonl` (direc
 `floor_kills` (the floor record's `kills`, null when the record was not read, so a line holds proof its floor
 events were collected), then
 `sys_footprint_bytes`, `process_footprint_bytes`, `unowned_bytes`, `top_owners`, `census_at` and
-`census_seconds`, which are null without a fresh census, and last `events`, the list of changes since the previous
+`census_seconds` and `census_skipped_reads`, which are null without a fresh census, and last `events`, the list of changes since the previous
 sample (RAM disks from `hdiutil info -plist`, the Colima VM from the pid in `--colima-pid-file`, default
 `~/.colima/_lima/colima/vz.pid`, CI jobs and live `verify-slot run` processes from the ps listing, finished
 verify runs from `--slot-history`, default the verify-slot history of the slot directory, and the floor kills
@@ -47,7 +52,7 @@ of the floor record). Their shapes and the baseline, unreadable-source and histo
 `agent_tools.hosts.omlx_memory_events`; the watcher never takes a slot's lock. The state keeps what each
 source last showed in `ci_pids_seen`, `vm_seen`, `ram_disks_seen`, `verify_live_seen` and `history_seen`.
 RAM disks, CI jobs and live verify runs are snapshots: one that starts and ends between two samples is not
-recorded. A failed `hdiutil`, an unreadable pid file or an unreadable history is not a failed reading. A census is fresh when its `error` is null,
+recorded. A failed `hdiutil`, an unreadable pid file or an unreadable history is not a failed reading. A census record with an `error` is unread; a missing, non-JSON or stale record is neither read nor unread, and a record counts once, by its `at` (`census_unread_at`). A census is fresh when its `error` is null,
 its three figures are integers and its `at` is within 150 s of the sample. A finished day deletes the
 files more than 14 days older than the new day. The state holds `census_peaks` (each figure's largest
 `{bytes, at}`; a later equal value keeps the earlier time; the three vm figures fold on every sample,
@@ -67,11 +72,16 @@ An alert is queued when the service's `runs` changed and its last exit reason is
 killer's (`jetsam`), and when available memory falls under the floor while a model is loaded
 (`low_memory`, once per episode). `unowned_memory` is queued once per episode when a fresh census's
 unowned memory is over `--unowned-alert-gib` (strictly); an unowned figure at or under the line closes
-the episode, and a sample without a fresh census changes nothing. `verify_tree` is queued once per
+the episode, and a sample without a fresh census changes nothing. `census_unread` is queued once per
+episode when two samples in a row (`census_unread_streak`) found an unread census: it carries the census's `error`,
+the live process count per user and the five command lines held by the most processes with their counts, from one
+`ps -axwwo user=,pid=,args=` listing (every user, credential arguments redacted) (`agent_tools.hosts.omlx_census_unread`; never `footprint`), or says the listing
+failed, also when `ps` cannot run for the whole sample (the alert is then queued from the previous state, with no sample line). A fresh census ends the streak and the episode (`census_unread_open`), so a later run of two alerts again; an
+unread census leaves every figure derived from the census null. `verify_tree` is queued once per
 `verify_run` event whose `tree_peak_bytes` is an integer strictly over `--verify-alert-gib` (a finite
 number above 0): each history line is read once, so a run alerts once, whatever day its peak belongs
-to. It names the run's first three command words, with the value of a `NAME=value` word replaced by
-`<redacted>` and any word cut to 60 characters, and its repository cut to 100. The first sample only
+to. It names the run's first three command words, with the value of a `NAME=value` word, a credential option or header replaced by
+`<redacted>` (`agent_tools.hosts.omlx_census_unread.shown_words`, shared with `census_unread`) and any word cut to 60 characters, and its repository cut to 100. The first sample only
 records a baseline for the other alerts. Each queued alert
 is delivered through `agent_tools.hosts.host_alerts`, in order, before the state is written;
 one that fails stays queued, is logged once and is retried by the next sample. A missing settings file
@@ -107,14 +117,15 @@ runs `footprint -a --sysFootprint --noCategories -j <path>`, with `<path>` insid
 temporary directory, and replaces FILE (default `/var/db/memory-watch/census.json`, directory 0755,
 file 0644, atomically) with `at`, `seconds` (how long footprint took), `footprint_exit` (null when it
 did not finish), `error` (null or text), `warnings` (the length of footprint's `warnings`),
-`sys_footprint_bytes`, `process_footprint_bytes`, `unowned_bytes`, `processes` and `top_owners` (at
-most five `{name, pid, bytes}`, largest first). Unowned memory is `sys_footprint` minus footprint's own
+`sys_footprint_bytes`, `process_footprint_bytes`, `unowned_bytes`, `processes`, `top_owners` (at
+most five `{name, pid, bytes}`, largest first) and `skipped_reads` (the length of footprint's `errors`
+list, the processes whose read failed; the unowned figure then includes their footprint). Unowned memory is `sys_footprint` minus footprint's own
 `total footprint`, never a sum of the processes (which double-counts shared memory), and may be
-negative. A report is a census only when it is counted in bytes, carries both totals, has an empty
-`errors` list and at least one process; footprint's exit code never decides on its own. Any other
+negative. A report is a census when it is counted in bytes, carries both totals and has at least one
+process, even when its `errors` list is not empty; footprint's exit code never decides on its own. Any other
 outcome writes the record with `error` set and every figure null, prints `omlx-memory-watch: <error>`
-to stderr and exits 1: `footprint timed out after <N> s`, `footprint could not run (<class>)`,
-`footprint census incomplete (errors: <n>)` or `footprint output not parseable (exit <code>)`.
+to stderr and exits 1: `footprint timed out after <N> s`, `footprint could not run (<class>)` or
+`footprint output not parseable (exit <code>)`.
 
 `sample [--census-record FILE]` (default `/var/db/memory-watch/census.json`) reads the census record once per run.
 
@@ -122,11 +133,16 @@ to stderr and exits 1: `footprint timed out after <N> s`, `footprint could not r
 floor daemon, which never writes this watcher's log or alerts) reads the floor record once per run
 and keeps `floor_kills_seen`, `floor_unmet_seen`, `priority_unset_open` and `floor_log` (kill lines not yet printed) in
 the state. Each `recent` entry whose `seq` is above `floor_kills_seen` queues one `memory_kill`
-alert, in `seq` order, and puts its `kill_line` in `floor_log`; `sample` prints `floor_log` to
+alert, in `seq` order, and puts its `kill_line` in `floor_log`; an entry with reason `pressure` and
+`pressure_bytes` is worded by that figure (compressor plus unowned memory) and the record's
+`pressure_line_bytes`, not as under the floor, and its `floor_kill` event carries `pressure_gib`; an entry with `unread_processes` (members whose footprint was unread, so `tree_bytes` is only the bytes measured) words its size as `<n> GiB measured, <u> unread`, adds ` unread_processes=<u>` to its `kill_line` and carries `unread_processes` in its event; `sample` prints `floor_log` to
 stdout, the watch log, and empties it before the state is written. The first sight of the record
 only sets `floor_kills_seen` to its `kills`. When the record's `omlx_pid` is launchctl's pid, its
-`omlx_kernel_priority` is an integer and `omlx_priority_resets` is 0, the kernel priority replaces
-launchctl's in `omlx_jetsam_priority`. `omlx_priority_error` or `omlx_priority_resets` above 0
+`omlx_kernel_priority` is an integer, whatever `omlx_priority_resets` counts, that kernel priority is the
+sample's `omlx_jetsam_priority`, the only source (launchctl's own `jetsam priority` field is never read,
+so a missing or foreign record reads as null). A reading different from `--omlx-jetsam-priority` queues
+`jetsam_priority_mismatch` (both values in the text) once per episode (`priority_mismatch_open`); a
+matching reading closes the episode, a null one judges nothing. `omlx_priority_error` or `omlx_priority_resets` above 0
 queues `jetsam_priority_unset` once per episode. Each `floor_unmet_recent` entry whose `seq` is above
 `floor_unmet_seen` queues one `floor_unmet` alert, in `seq` order (the first sight only sets
 `floor_unmet_seen` to `floor_unmets`, which a record without it counts as 0, so the first episode after
@@ -136,7 +152,9 @@ With `--restart-command` (and the four `--restart-*` numbers) `sample` also runs
 after `decide`: it restarts oMLX through that command once unowned plus compressor memory stays over the
 trigger while the server serves no request. Its state is `omlx-restart.json` and its records are
 `omlx-restarts.jsonl` in the state directory; the module docstring has the rules. Without the option
-nothing of it is read or written.
+nothing of it is read or written. With `--card-repo OWNER/NAME` the card a restart deferred for 24 hours queues
+is raised on that repository's forge by `omlx_restart_card` (one marked issue and one decision prompt, through `gh`);
+without it no card is raised and the entry is dropped with one stderr line.
 
 Exit 0: recorded, every alert delivered, recorded or held for want of a settings file. 3: recorded, at least
 one alert refused (stderr `host alert not sent: <reason>`) or the restart state unreadable. 1: `vm_stat`, `sysctl`, `launchctl` or `ps` failed
@@ -162,7 +180,9 @@ from functools import partial
 from pathlib import Path
 
 from agent_tools.delivery import verify_history, verify_slot
-from agent_tools.hosts import host_alerts, omlx_alert_queue, omlx_memory_events, omlx_reactive_restart
+from agent_tools.hosts import (
+    host_alerts, omlx_alert_queue, omlx_census_unread, omlx_memory_events, omlx_reactive_restart, omlx_restart_card,
+)
 
 GIB = 1024**3
 PROG = "omlx-memory-watch"
@@ -181,13 +201,17 @@ SAMPLES_DIR = "samples"
 PEAK_FIGURES = ("sys_footprint", "process_footprint", "unowned", "wired", "anonymous", "compressions", "verify")
 CENSUS_DEFAULTS = {
     "census_peaks": {}, "peak_owners": [], "census_samples": 0, "records_since": None, "records_since_at": None,
-    "unowned_open": False, "last_sample": None,
+    "unowned_open": False, "last_sample": None, "census_unread_streak": 0, "census_unread_open": False,
+    "census_unread_at": None,
 }
 VERIFY_DEFAULTS = {"verify_runs": 0, "verify_records_since": None}
 TOP_OWNERS = 5
+UNREAD_ALERT_SAMPLES = 2
 FLOOR_RECORD = "/var/db/memory-watch/floor.json"
-FLOOR_DEFAULTS = {"floor_kills_seen": None, "floor_unmet_seen": None, "priority_unset_open": False, "floor_log": []}
+FLOOR_DEFAULTS = {"floor_kills_seen": None, "floor_unmet_seen": None, "priority_unset_open": False, "priority_mismatch_open": False,
+                  "floor_log": []}
 ALERT_DEFAULTS = {"alerts_unconfigured_day": None}
+JETSAM_DEFAULTS = {"jetsam_exit_ats": [], "jetsam_exit_earliest_ats": []}
 COLIMA_PID_FILE = ".colima/_lima/colima/vz.pid"
 PID_FILE_BYTES = 64
 STATE_NAME = "memory-watch.json"
@@ -201,12 +225,10 @@ VM_FIELDS = {
     "Pages wired down": "wired",
     "Pages occupied by compressor": "compressor",
 }
-LAUNCHCTL_FIELDS = {"runs": "runs", "pid": "pid", "jetsam priority": "jetsam_priority"}
+LAUNCHCTL_FIELDS = {"runs": "runs", "pid": "pid"}
 FOOTPRINT_LINE = re.compile(r"^\s*phys_footprint:\s*(\d+) B\s*$", re.MULTILINE)
 SEE = "See hosts/darwin/eleven-m5/README.md, Memory budget."
-ALERT_WORD = 60
 ALERT_REPOSITORY = 100
-ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
 class ReadingError(Exception):
@@ -243,7 +265,7 @@ def used_bytes(vm: dict) -> int:
 
 
 def parse_launchctl(text: str) -> dict:
-    found = {"runs": None, "pid": None, "jetsam_priority": None, "last_exit_reason": None}
+    found = {"runs": None, "pid": None, "last_exit_reason": None}
     for line in text.splitlines():
         match = re.fullmatch(r"\t([^\t=][^=]*?) = (.*)", line)
         if not match:
@@ -258,18 +280,15 @@ def parse_launchctl(text: str) -> dict:
     return found
 
 
-class CensusIncomplete(ValueError):
-    def __init__(self, errors: int):
-        super().__init__(f"footprint census incomplete (errors: {errors})")
-        self.errors = errors
-
-
 def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
 def parse_census(document) -> dict:
-    """The figures of a complete `footprint -a --sysFootprint -j` report, or ValueError (CensusIncomplete)."""
+    """The figures of a `footprint -a --sysFootprint -j` report, or ValueError.
+
+    A report with both totals and at least one process is kept when footprint lists per-process read
+    errors: `skipped_reads` counts them, and the unowned figure then includes those processes' footprint."""
     if not isinstance(document, dict) or document.get("unit") != "byte":
         raise ValueError("footprint report is not counted in bytes")
     per_unit = document.get("bytes per unit")
@@ -283,8 +302,6 @@ def parse_census(document) -> dict:
     errors, listed = document.get("errors"), document.get("processes")
     if not isinstance(errors, list) or not isinstance(listed, list):
         raise ValueError("footprint report has no errors or processes list")
-    if errors:
-        raise CensusIncomplete(len(errors))
     owners = [
         {"name": entry["name"], "pid": entry["pid"], "bytes": entry["footprint"]}
         for entry in listed
@@ -298,7 +315,7 @@ def parse_census(document) -> dict:
     return {
         "warnings": len(warnings) if isinstance(warnings, list) else 0,
         "sys_footprint_bytes": system, "process_footprint_bytes": total, "unowned_bytes": system - total,
-        "processes": len(owners), "top_owners": owners[:TOP_OWNERS],
+        "processes": len(owners), "top_owners": owners[:TOP_OWNERS], "skipped_reads": len(errors),
     }
 
 
@@ -314,7 +331,7 @@ def fresh_day(since: str, day: str) -> dict:
         "min_loaded_available_bytes": None, "peak_ci_jobs": 0, "jetsam_exits": 0, "omlx_runs": None,
         "omlx_jetsam_priority": None, "low_memory_open": False, "pending": [],
         **FSEVENTSD_DEFAULTS, **FLOOR_DEFAULTS, **ALERT_DEFAULTS, "floor_log": [], **copy.deepcopy(CENSUS_DEFAULTS),
-        **VERIFY_DEFAULTS, **omlx_memory_events.EVENT_DEFAULTS,
+        **VERIFY_DEFAULTS, **omlx_memory_events.EVENT_DEFAULTS, **copy.deepcopy(JETSAM_DEFAULTS),
     }
 
 
@@ -341,6 +358,8 @@ def _day_line(state: dict, floor_bytes: int, others_budget_bytes: int, declared:
         "others_budget_gib": others_budget_bytes // GIB,
         "over_budget": peak_others is not None and peak_others > others_budget_bytes,
         "jetsam_exits": state["jetsam_exits"],
+        "jetsam_exit_ats": state["jetsam_exit_ats"],
+        "jetsam_exit_earliest_ats": state["jetsam_exit_earliest_ats"],
         "peak_ci_jobs": state["peak_ci_jobs"],
         "samples": state["samples"],
         "loaded_samples": state["loaded_samples"],
@@ -376,11 +395,15 @@ def fresh_census(found: dict | None, now: datetime) -> dict | None:
         return None
     if not all(_is_int(found.get(key)) for key in ("sys_footprint_bytes", "process_footprint_bytes", "unowned_bytes")):
         return None
+    return found if _within_window(found, now) else None
+
+
+def _within_window(found: dict, now: datetime) -> bool:
+    """True when the record's `at` is a time within the freshness window of `now`."""
     try:
-        age = abs((now - datetime.fromisoformat(found["at"])).total_seconds())
+        return abs((now - datetime.fromisoformat(found["at"])).total_seconds()) <= CENSUS_FRESH_SECONDS
     except (KeyError, TypeError, ValueError):
-        return None
-    return found if age <= CENSUS_FRESH_SECONDS else None
+        return False
 
 
 def _fold_peak(state: dict, name: str, value: int, at: str) -> None:
@@ -390,12 +413,8 @@ def _fold_peak(state: dict, name: str, value: int, at: str) -> None:
 
 
 def alert_command(command: str) -> str:
-    """The first words of `command` for an alert: assignment values redacted, long words cut."""
-    words = []
-    for word in command.split()[:verify_history.COMMAND_WORDS]:
-        if ASSIGNMENT.match(word):
-            word = word.partition("=")[0] + "=<redacted>"
-        words.append(word if len(word) <= ALERT_WORD else word[:ALERT_WORD] + "…")
+    """The first words of `command` for an alert: credential values redacted, long words cut."""
+    words = omlx_census_unread.shown_words(command.split()[:verify_history.COMMAND_WORDS])
     return " ".join(words) or "(no command)"
 
 
@@ -475,7 +494,8 @@ def _sample_line(reading: dict, now: datetime, census: dict | None, events: list
         "compressions_bytes": reading["compressions_bytes"], "compressor_bytes": reading["compressor_bytes"],
         "floor_kills": _int((reading["floor"] or {}).get("kills")),
         **{key: found.get(key) for key in keys},
-        "census_at": found.get("at"), "census_seconds": found.get("seconds"), "events": events,
+        "census_at": found.get("at"), "census_seconds": found.get("seconds"),
+        "census_skipped_reads": found.get("skipped_reads"), "events": events,
     }
 
 
@@ -546,20 +566,32 @@ def _fold_floor(state: dict, found: dict | None, reading: dict, events: list) ->
             entries = [entry for entry in found.get("recent") or []
                        if isinstance(entry, dict) and _int(entry.get("seq")) is not None and entry["seq"] > seen]
             for entry in sorted(entries, key=lambda entry: entry["seq"]):
-                bound = entry["reason"] == "run_bound"
-                why = (f"over the {found['run_bound_bytes'] // GIB} GiB run bound" if bound
-                       else f"under the {found['floor_bytes'] // GIB} GiB floor")
+                pressure = _int(entry.get("pressure_bytes")) if entry["reason"] == "pressure" else None
+                if pressure is not None:
+                    line = _int(found.get("pressure_line_bytes"))
+                    why = (f"compressor plus unowned memory {pressure / GIB:.1f} GiB"
+                           + (f" over the {line // GIB} GiB pressure line" if line is not None else ""))
+                elif entry["reason"] == "runaway" and _int(entry.get("runaway_bound")) is not None:
+                    why = f"over the {entry['runaway_bound']} process runaway bound"
+                elif entry["reason"] == "run_bound":
+                    why = f"over the {found['run_bound_bytes'] // GIB} GiB run bound"
+                else:
+                    why = f"under the {found['floor_bytes'] // GIB} GiB floor"
+                unread = _int(entry.get("unread_processes")) or 0
+                size = f"{entry['tree_bytes'] / GIB:.1f} GiB" + (f" measured, {unread} unread" if unread else "")
                 state["floor_log"].append(kill_line(entry))
                 events.append({
                     "kind": "floor_kill", "at": entry["at"], "reason": entry["reason"], "owner": entry["owner"],
                     "root_pid": entry["root_pid"], "signals": entry["signals"],
                     "tree_gib": round(entry["tree_bytes"] / GIB, 1),
+                    **({"pressure_gib": round(pressure / GIB, 1)} if pressure is not None else {}),
+                    **({"unread_processes": unread} if unread else {}),
                 })
                 state["pending"].append({
                     "kind": "memory_kill", "logged": False,
                     "text": f"{host}: the memory floor ended {entry['owner']}'s workload "
                             f"{entry['root_command'][:200]} ({entry['processes']} processes, "
-                            f"{entry['tree_bytes'] / GIB:.1f} GiB, {why}). Available "
+                            f"{size}, {why}). Available "
                             f"{entry['available_before_bytes'] / GIB:.1f} GiB before, "
                             f"{entry['available_after_bytes'] / GIB:.1f} GiB after. {SEE}",
                 })
@@ -598,6 +630,21 @@ def _fold_floor(state: dict, found: dict | None, reading: dict, events: list) ->
         state["priority_unset_open"] = False
 
 
+def _fold_priority(state: dict, reading: dict) -> None:
+    """Queue jetsam_priority_mismatch once per episode when the kernel reading differs from the declared one."""
+    priority, declared = reading["jetsam_priority"], reading["declared_jetsam_priority"]
+    if priority is None:
+        return
+    if priority == declared:
+        state["priority_mismatch_open"] = False
+    elif not state["priority_mismatch_open"]:
+        state["priority_mismatch_open"] = True
+        state["pending"].append({
+            "kind": "jetsam_priority_mismatch", "logged": False,
+            "text": f"{reading['host']}: oMLX's kernel jetsam priority is {priority}, not the declared {declared}. {SEE}",
+        })
+
+
 def _fold_unowned(state: dict, census: dict | None, reading: dict, alert_bytes: int) -> None:
     if census is None:
         return
@@ -616,6 +663,34 @@ def _fold_unowned(state: dict, census: dict | None, reading: dict, alert_bytes: 
         })
 
 
+def _fold_unread(state: dict, found, census: dict | None, host: str, listing, now: datetime) -> None:
+    """Count each census record with an `error` once; alert once when two in a row are unread, until a census reads.
+
+    A fresh census ends the run and the episode. A record that is missing, stale (its `at` outside the freshness
+    window), errorless-but-unfresh or the one already counted (`census_unread_at`) changes nothing."""
+    if census is not None:
+        state["census_unread_streak"], state["census_unread_open"] = 0, False
+        return
+    if not (isinstance(found, dict) and found.get("error") is not None and _within_window(found, now)):
+        return
+    if found["at"] == state["census_unread_at"]:
+        return
+    state["census_unread_at"] = found["at"]
+    state["census_unread_streak"] += 1
+    if state["census_unread_streak"] < UNREAD_ALERT_SAMPLES or state["census_unread_open"]:
+        return
+    state["census_unread_open"] = True
+    try:
+        figures = omlx_census_unread.summarize(listing())
+    except (ReadingError, ValueError) as error:
+        figures = f"The process listing failed ({error})."
+    state["pending"].append({
+        "kind": "census_unread", "logged": False,
+        "text": f"{host}: the memory census could not read for {state['census_unread_streak']} samples in a "
+                f"row ({found['error']}), so no process is named as holding memory. {figures} {SEE}",
+    })
+
+
 def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_bytes: int,
            unowned_alert_bytes: int, verify_alert_bytes: int):
     """Fold one reading into the state; answer the new state, the finished day's line or None, and the sample line."""
@@ -626,16 +701,19 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
     else:
         state = {**FSEVENTSD_DEFAULTS, **FLOOR_DEFAULTS, **ALERT_DEFAULTS, **copy.deepcopy(CENSUS_DEFAULTS),
                  **VERIFY_DEFAULTS,
-                 **omlx_memory_events.EVENT_DEFAULTS, **state,
+                 **omlx_memory_events.EVENT_DEFAULTS, **copy.deepcopy(JETSAM_DEFAULTS), **state,
                  "pending": [dict(entry) for entry in state["pending"]]}
+        state["jetsam_exit_ats"] = list(state["jetsam_exit_ats"])
+        state["jetsam_exit_earliest_ats"] = list(state["jetsam_exit_earliest_ats"])
         state["floor_log"] = list(state["floor_log"])
         if state["day"] != day:
             line = _day_line(state, floor_bytes, others_budget_bytes, reading["declared_jetsam_priority"])
             carried = fresh_day(state["since"], day)
             for key in ("omlx_runs", "omlx_jetsam_priority", "low_memory_open", "pending",
                         "fseventsd_restarts_seen", "fseventsd_held_open", "fseventsd_failed_open",
-                        "floor_kills_seen", "floor_unmet_seen", "priority_unset_open", "floor_log",
-                        "records_since", "records_since_at", "unowned_open", "last_sample",
+                        "floor_kills_seen", "floor_unmet_seen", "priority_unset_open", "priority_mismatch_open",
+                        "floor_log", "records_since", "records_since_at", "unowned_open", "last_sample",
+                        "census_unread_streak", "census_unread_open", "census_unread_at",
                         "verify_records_since", *omlx_memory_events.EVENT_DEFAULTS):
                 carried[key] = state[key]
             state = carried
@@ -663,8 +741,8 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
     state["peak_used_bytes"] = max(state["peak_used_bytes"], used)
     state["min_available_bytes"] = _lower(state["min_available_bytes"], available)
     state["peak_ci_jobs"] = max(state["peak_ci_jobs"], reading["ci_jobs"])
-    if reading["jetsam_priority"] is not None:
-        state["omlx_jetsam_priority"] = reading["jetsam_priority"]
+    state["omlx_jetsam_priority"] = reading["jetsam_priority"]
+    _fold_priority(state, reading)
     if loaded:
         state["loaded_samples"] += 1
         state["min_loaded_available_bytes"] = _lower(state["min_loaded_available_bytes"], available)
@@ -675,6 +753,10 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
     if state["omlx_runs"] is not None and runs != state["omlx_runs"] \
             and reading["last_exit_reason"] == "OS_REASON_JETSAM":
         state["jetsam_exits"] += 1
+        state["jetsam_exit_ats"].append(at)
+        held = state.get("last_sample")
+        before = held["line"].get("at") if isinstance(held, dict) and isinstance(held.get("line"), dict) else None
+        state["jetsam_exit_earliest_ats"].append(before or at)
         state["pending"].append({
             "kind": "jetsam", "logged": False,
             "text": f"{reading['host']}: the memory killer ended oMLX (runs {runs}). {memory} {SEE}",
@@ -695,6 +777,7 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
     _fold_verify(state, events, reading, now, verify_alert_bytes, line)
     _fold_floor(state, reading["floor"], reading, events)
     _fold_unowned(state, census, reading, unowned_alert_bytes)
+    _fold_unread(state, reading["census"], census, reading["host"], reading["unread_listing"], now)
     return state, line, _sample_line(reading, now, census, events)
 
 
@@ -770,24 +853,31 @@ def kill_line(entry: dict) -> str:
     workload = (
         f" workload={urllib.parse.quote(entry['workload'], safe='/:')}" if "workload" in entry else ""
     )
+    tail = (
+        (f" runaway_by={entry['runaway_by']} bound={entry['runaway_bound']}" if "runaway_by" in entry else "")
+        + (f" unread_processes={entry['unread_processes']}" if entry.get("unread_processes") else "")
+        + (f" class={entry['class']}" if "class" in entry else "")
+        + (f" local_processes={entry['local_processes']}" if "local_processes" in entry else "")
+    )  # the ci-order check reads ` class=<c> local_processes=<n>` at the end of the line
     return (
         f"{entry['at']} memory_kill reason={entry['reason']} owner={entry['owner']}{workload}"
         f" root_pid={entry['root_pid']} root={json.dumps(entry['root_command'][:200])}"
         f" processes={entry['processes']} tree_gib={entry['tree_bytes'] / GIB:.1f}"
         f" available_before_gib={entry['available_before_bytes'] / GIB:.1f}"
         f" available_after_gib={entry['available_after_bytes'] / GIB:.1f}"
-        f" signals={entry['signals']}\n"
+        f" signals={entry['signals']}{tail}\n"
     )
 
 
 def kernel_priority(service: dict, found: dict | None) -> int | None:
-    """launchctl's jetsam priority, or the floor daemon's kernel reading when it is oMLX's own and not put back."""
+    """The floor daemon's kernel reading when it is oMLX's own, else None; a reset count does not discard it.
+
+    The record's value is the one read back after the floor's raise, so a raise the kernel did not keep shows. launchctl's `jetsam priority` field is never read: it showed 40 while the kernel held 190."""
     found = found or {}
     kernel = _int(found.get("omlx_kernel_priority"))
-    if kernel is not None and service["pid"] is not None and found.get("omlx_pid") == service["pid"] \
-            and found.get("omlx_priority_resets") == 0:
+    if kernel is not None and service["pid"] is not None and found.get("omlx_pid") == service["pid"]:
         return kernel
-    return service["jetsam_priority"]
+    return None
 
 
 def fseventsd(args) -> int:
@@ -835,8 +925,6 @@ def census(args) -> int:
             code = done.returncode
             try:
                 figures = parse_census(json.loads(target.read_text()))
-            except CensusIncomplete as incomplete:
-                error = str(incomplete)
             except (OSError, ValueError):
                 error = f"footprint output not parseable (exit {code})"
         except subprocess.TimeoutExpired:
@@ -845,7 +933,8 @@ def census(args) -> int:
             error = f"footprint could not run ({type(failure).__name__})"
     seconds = round(time.monotonic() - start, 1)
     at = args.now if args.now is not None else datetime.now().astimezone()
-    keys = ("warnings", "sys_footprint_bytes", "process_footprint_bytes", "unowned_bytes", "processes", "top_owners")
+    keys = ("warnings", "sys_footprint_bytes", "process_footprint_bytes", "unowned_bytes", "processes", "top_owners",
+            "skipped_reads")
     write_record(args.record, {
         "at": at.isoformat(), "seconds": seconds, "footprint_exit": code, "error": error,
         **{key: figures.get(key) for key in keys},
@@ -901,6 +990,11 @@ def _observe(args, processes: dict[int, str], seen) -> dict:
     }
 
 
+def _unread_listing(args):
+    """The reader of the `user=,pid=,args=` listing the `census_unread` alert is made from."""
+    return lambda: _run("ps", [args.ps, "-axwwo", "user=,pid=,args="])
+
+
 def take_reading(args, previous: dict | None = None) -> dict:
     try:
         vm = parse_vm_stat(_run("vm_stat", [args.vm_stat]))
@@ -928,6 +1022,7 @@ def take_reading(args, previous: dict | None = None) -> dict:
         "compressions_bytes": None if compressions is None else compressions * page,
         "compressor_bytes": vm["compressor"] * page,
         "census": read_fseventsd_record(args.census_record),
+        "unread_listing": _unread_listing(args),
         "observed": _observe(args, processes, (previous or {}).get("history_seen")),
     }
 
@@ -1108,7 +1203,28 @@ def _restart_step(
         directory, fresh_census(reading["census"], now), reading, now, limits,
         elapsed=lambda: timedelta(seconds=time.monotonic() - started),
         gate=partial(omlx_reactive_restart.run_gate, timeout=omlx_reactive_restart.GATE_TIMEOUT_SECONDS),
-        deliver=send, persist=persist)
+        deliver=send, persist=persist, raise_card=omlx_restart_card.card_raiser(args.card_repo))
+
+
+def _unread_without_reading(args, previous: dict | None, now: datetime) -> None:
+    """A sample that cannot take its reading (`ps` itself failed) still counts and alerts a census that cannot read.
+
+    Only the unread-census fields and the queue change; there is no sample line and no state to start from
+    when there is no previous state."""
+    if previous is None:
+        return
+    state = {**copy.deepcopy(CENSUS_DEFAULTS), **previous, "pending": [dict(entry) for entry in previous["pending"]]}
+    found = read_fseventsd_record(args.census_record)
+    queued = len(state["pending"])
+    _fold_unread(state, found, fresh_census(found, now), args.host, _unread_listing(args), now)
+    if len(state["pending"]) == queued and state["census_unread_at"] == previous.get("census_unread_at") \
+            and state["census_unread_streak"] == previous.get("census_unread_streak", 0):
+        return
+    try:
+        deliver_pending(state, args, now)
+        write_state(args.state_dir, state, None)
+    except OSError as error:
+        print(f"{PROG}: the unread census was not recorded ({type(error).__name__}: {error})", file=sys.stderr)
 
 
 def sample(args) -> int:
@@ -1116,11 +1232,13 @@ def sample(args) -> int:
     limits = _restart_limits(args)
     now = args.now if args.now is not None else datetime.now().astimezone()
     directory = args.state_dir
+    previous = None
     try:
         previous = read_state(directory / STATE_NAME)
         reading = take_reading(args, previous)
     except ReadingError as error:
         print(f"{PROG}: {error}", file=sys.stderr)
+        _unread_without_reading(args, previous, now)
         return 1
     try:
         recover_sample(directory, previous)
@@ -1190,6 +1308,7 @@ def build_parser() -> argparse.ArgumentParser:
     one.add_argument("--restart-command", type=Path, default=None)
     for name in ("trigger-gib", "samples", "room-gib", "min-minutes"):
         one.add_argument(f"--restart-{name}", type=int, default=None)
+    one.add_argument("--card-repo", default=None)
     one.add_argument("--now", type=datetime.fromisoformat, default=None)
     trim = commands.add_parser("fseventsd", help="restart fseventsd above its limit and record its size")
     trim.add_argument("--record", type=Path, required=True)

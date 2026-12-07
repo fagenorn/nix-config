@@ -55,16 +55,17 @@ def own_tempdir(test: unittest.TestCase) -> Path:
 
 
 def chromium_or_skip(test: unittest.TestCase) -> None:
-    """Skip the test unless Playwright is installed and can launch a Chromium."""
+    """Skip the test unless Playwright is installed and can launch a Chromium; with CONSOLE_REQUIRE_CHROMIUM set, fail."""
+    absent = test.fail if os.environ.get("CONSOLE_REQUIRE_CHROMIUM") else test.skipTest
     try:
         from playwright.sync_api import Error, sync_playwright
     except ImportError:
-        test.skipTest("playwright is not installed")
+        absent("playwright is not installed")
     with sync_playwright() as pw:
         try:
             pw.chromium.launch(args=LAUNCH_ARGS).close()
         except Error as err:
-            test.skipTest(f"no Chromium to launch: {err}")
+            absent(f"no Chromium to launch: {err}")
 
 
 def browser_zone() -> str:

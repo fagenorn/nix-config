@@ -1,0 +1,1 @@
+{"type": "object", "properties": {"status": {"enum": ["done", "blocked"]}, "notes": {"type": "string"}}, "required": ["status", "notes"], "additionalProperties": false}

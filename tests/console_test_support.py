@@ -77,6 +77,12 @@ def wait_rows(store, kind, count):
     raise AssertionError(f"fewer than {count} {kind} rows")
 
 
+def published_view(svc):
+    """The owner's view as a document, read once the ingest that wrote a row has republished it."""
+    with svc._ingest:
+        return json.loads(svc.view_bytes)
+
+
 def wait_until(condition):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
@@ -231,7 +237,7 @@ def hook_body(name, **overrides):
 
 
 class Launches:
-    """A `launcher` stand-in: records each launch; `fail` is consumed per call (a str is a failure).
+    """A `launcher` stand-in: records each launch; `fail` is consumed per call (a str fails, an exception is raised).
 
     `ids` is consumed per successful call and is what the launch printed (None once it runs out).
     """
@@ -244,6 +250,8 @@ class Launches:
     def __call__(self, launch):
         self.calls.append(launch)
         reason = self.fail.pop(0) if self.fail else None
+        if isinstance(reason, Exception):
+            raise reason
         if reason is not None:
             raise console_manager.LaunchFailed(reason)
         return self.ids.pop(0) if self.ids else None

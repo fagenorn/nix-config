@@ -65,7 +65,8 @@ The runner also builds a temporary root `${TMPDIR:-/tmp}/run-eval-tree.XXXXXX` w
 `bin/` goes first on `PATH`: one shim per command in the tree's `lib/agent-tools.nix`
 table, each running `python3 -P -m agent_tools.<module path>` (the module its row names) from the tree's `python/`, so
 `resolve-project` and the rest of the package commands are the tree's code, not the
-installed ones. The root also holds the copied `settings.json` above. That root is removed on every exit path: a normal end, an error, a
+installed ones. A row whose value is `"dotnet"` (today `forge-issue`) gets no shim: the deployed launcher answers it,
+so the tree's .NET code is outside what this mode measures. The root also holds the copied `settings.json` above. That root is removed on every exit path: a normal end, an error, a
 non-zero claude exit, Ctrl-C (exit 130) and SIGTERM (exit 143). A plan-only eval creates
 none of it. The sandbox, with its `.claude/` links, is kept like any other.
 

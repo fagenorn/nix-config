@@ -1,4 +1,3 @@
-# Context Map
 ## Areas
 | Area | Context file | Gist | governs |
 |---|---|---|---|
@@ -14,6 +13,7 @@
 ## Terms
 | Term | Area |
 |---|---|
+| Abandoned claim | Claims |
 | Account binding | Hosts |
 | Account label | Console |
 | Account profile | Hosts |
@@ -22,6 +22,7 @@
 | Activation unit | Release |
 | Adapter | Release |
 | Adoption | Project contract |
+| Alone catch | Delivery |
 | Approved release path | Guard |
 | Answered item | Console |
 | Approved adoption | Console |
@@ -42,6 +43,7 @@
 | Compiled policy | Guard |
 | Console | Console |
 | Console service | Console |
+| Could not run | Verification |
 | Decision prompt | Claims |
 | Delivery | Delivery |
 | Delivery run | Console |
@@ -50,6 +52,7 @@
 | Detaching word | Guard |
 | Digest | Console |
 | Drafted contract | Console |
+| Early takeover | Claims |
 | Enforcer | Delivery |
 | Engine | Delivery |
 | Excluded profile | Console |
@@ -57,10 +60,13 @@
 | Fleet preflight | Project contract |
 | Fleet registry | Project contract |
 | Folder trust | Console |
+| Fail proof | Delivery |
+| Failure card | Verification |
 | Fix change | Delivery |
 | Goal | Console |
 | Grader | Delivery |
 | Guest | Console |
+| Handover | Claims |
 | Held issue | Verification |
 | Held work | Console |
 | Inbox item | Console |
@@ -77,6 +83,7 @@
 | Lint-time issue | Delivery |
 | Live fault | Console |
 | Live-fault lane | Delivery |
+| Lock bump | Project contract |
 | Look approval | Delivery |
 | Look file set | Delivery |
 | Look marker | Delivery |
@@ -93,6 +100,7 @@
 | Outside sprints | Console |
 | Owner prompt | Verification |
 | Owner-action marker | Claims |
+| Period anchor | Verification |
 | Permission card | Console |
 | Picture | Console |
 | Pinned profile | Console |
@@ -129,22 +137,25 @@
 | Routed set | Delivery |
 | Router | Delivery |
 | Row check | Guard |
+| Run count check | Verification |
 | Session | Console |
 | Sign-in state | Console |
 | Spend | Console |
 | Spend page | Console |
 | Sprint | Console |
+| Stacked issue | Delivery |
 | Stale claim | Claims |
 | Standard | Delivery |
 | Step | Delivery |
 | Stop | Delivery |
 | Suite member | Delivery |
 | Suppression | Delivery |
+| Test upkeep | Delivery |
+| Timings record | Delivery |
 | Transaction | Release |
 | Unknown binding | Project contract |
 | Verification pass | Verification |
 | Verified tree | Verification |
 | Verify block | Verification |
 | Waiting since | Console |
-## Relationships
 - **Console → Claims**: an **Inbox item** from the tracker is a live **Owner-action marker**, read by the claims area's marker reader; an **Inbox item** of a held check is a live **Owner prompt** of Verification, answered through the runner's owner path. **Console → Project contract**: the console's projects are the **Fleet registry**'s entries. **Delivery → Claims, Verification**: a delivery holds a **Claim** and lands under the **Land lock**; one that leaves evidence criteria holds its issue with a **Verify block**. **Verification → Claims**: an **Owner prompt** is an **Owner-action marker**. **Release → Guard**: the forge adapter passes each mutation through the guard. **Guard → Project contract**: a **Derived row** comes from a resolved **Project contract** and the **Fleet registry**. **Project contract → every area**: each command reads the **ResolvedProject**. **Hosts → Verification, Console**: every host runs **Verification passes** on a schedule, and the **Cache proxy** reports each **Limit reading** to the console.

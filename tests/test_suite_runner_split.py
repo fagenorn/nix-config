@@ -12,6 +12,7 @@ from __future__ import annotations
 import collections
 import io
 import json
+import math
 import os
 import re
 import subprocess
@@ -556,13 +557,13 @@ class PartEnvironmentTest(SplitCase):
 
 
 class CommittedSplitTest(unittest.TestCase):
-    def test_the_committed_timings_split_each_engine_file_into_parts_that_hold_each_class_once(self):
-        timings = suite_runner.load_timings()
+    def test_a_real_engine_listing_recorded_over_the_split_bound_runs_as_parts_that_hold_each_class_once(self):
         environment = {**os.environ, "PYTHONPATH": os.pathsep.join(
             [PYTHON_PATH, *([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])])}
-        for member in ("tests/test_engine_stubbed_run.py", "tests/test_engine_land_recovery.py"):
+        for member in ("tests/test_engine_stubbed_run_on_dotnet.py", "tests/test_engine_land_recovery_on_dotnet.py"):
             with self.subTest(member=member):
                 listing = suite_runner.test_classes(member, environment, REPO_ROOT)
+                timings = {member: 3 * suite_runner.SPLIT_SECONDS}
                 self.assertGreaterEqual(len(listing), 2)
                 units = suite_runner.plan_units([member], timings, lambda _member: listing)
                 self.assertGreaterEqual(len(units), 2)
@@ -572,6 +573,34 @@ class CommittedSplitTest(unittest.TestCase):
                 others = {name for unit in units[1:] for name in unit.classes}
                 self.assertEqual(units[0].excluded,
                                  tuple(name for name, _ in listing if name in others))
+
+
+class CommittedEngineTimingsTest(unittest.TestCase):
+    def engine_members(self) -> list[str]:
+        """The engine test members the `agent-workflow-tests` recipe lists, read raw from the justfile."""
+        members = suite_runner.suite_members((REPO_ROOT / "justfile").read_text("utf-8"), REPO_ROOT)
+        return [member for member in members if member.startswith("tests/test_engine_")]
+
+    def recorded(self) -> dict:
+        return json.loads(suite_runner.TIMINGS_FILE.read_text("utf-8"))
+
+    @staticmethod
+    def unusable(value) -> bool:
+        return (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or not value > 0)
+
+    def test_every_engine_member_the_recipe_lists_with_a_recorded_time_has_a_usable_one_and_one_without_reads_the_default(self):
+        recorded = self.recorded()
+        members = self.engine_members()
+
+        unusable = {member: recorded[member] for member in members
+                    if member in recorded and self.unusable(recorded[member])}
+        unrecorded = [member for member in members if member not in recorded]
+
+        self.assertGreater(len(members), 70)
+        self.assertEqual(unusable, {})
+        default = suite_runner.default_estimate(members, recorded)
+        self.assertTrue(math.isfinite(default) and default >= 0, unrecorded)
 
 
 if __name__ == "__main__":

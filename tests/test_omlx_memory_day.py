@@ -42,6 +42,16 @@ def dump(record):
     return json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
 
 
+ANCHOR_ENV = "VERIFY_PENDING_ANCHOR"
+ANCHOR = "2026-12-06T07:36:00+00:00"
+ANCHORED_RUNS = [RUN("2026-12-07T10:00:00Z", 600.0), RUN("2026-12-07T10:05:00Z", 600.0)]
+
+
+def inherited():
+    """The test process's environment less an anchor the developer's shell may carry."""
+    return {key: value for key, value in os.environ.items() if key != ANCHOR_ENV}
+
+
 class CheckTest(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -57,7 +67,7 @@ class CheckTest(unittest.TestCase):
         self.history.write_text("".join(dump(run) for run in runs))
 
     def run_check(self, tz="UTC", extra_env=None, history_args=True, argv=None):
-        env = {**os.environ, "PYTHONPATH": str(ROOT / "python"), "TZ": tz, **(extra_env or {})}
+        env = {**inherited(), "PYTHONPATH": str(ROOT / "python"), "TZ": tz, **(extra_env or {})}
         if argv is None:
             argv = ["--state-dir", str(self.state)]
             if history_args:
@@ -125,9 +135,61 @@ class CheckTest(unittest.TestCase):
         self.write([LINE("2026-11-24"), LINE("2026-11-25")], TWO_RUNS)
         result = subprocess.run(
             [str(ROOT / WRAPPER), "--state-dir", str(self.state), "--slot-history", str(self.history)],
-            capture_output=True, text=True, cwd=ROOT, env={**os.environ, "TZ": "UTC"})
+            capture_output=True, text=True, cwd=ROOT, env={**inherited(), "TZ": "UTC"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.verdict(result)["verdict"], "met")
+
+    def anchored_args(self, anchor=ANCHOR):
+        return ["--state-dir", str(self.state), "--slot-history", str(self.history), "--anchor", anchor]
+
+    def test_an_anchor_takes_the_first_full_day_after_it(self):
+        self.write([LINE("2026-11-25", jetsam=1), LINE("2026-12-07")], ANCHORED_RUNS, since="2026-11-24")
+        result = self.run_check(argv=self.anchored_args())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = self.verdict(result)
+        self.assertEqual(answer["verdict"], "met")
+        self.assertEqual(answer["day"], "2026-12-07")
+        self.assertEqual(answer["anchor"], ANCHOR)
+
+    def test_the_anchor_day_itself_is_never_judged(self):
+        self.write([LINE("2026-12-06", jetsam=1), LINE("2026-12-07")], ANCHORED_RUNS, since="2026-11-24")
+        result = self.run_check(argv=self.anchored_args())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.verdict(result)["day"], "2026-12-07")
+
+    def test_an_anchor_with_no_full_day_after_it_waits(self):
+        self.write([LINE("2026-11-25", jetsam=1), LINE("2026-12-06")], [], since="2026-11-24")
+        result = self.run_check(argv=self.anchored_args())
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(self.verdict(result), {
+            "verdict": "not_yet", "full_days": 0, "anchor": ANCHOR, "until": "2026-12-08T00:00:00+00:00"})
+
+    def test_the_wrapper_reads_the_anchor_from_the_environment(self):
+        self.write([LINE("2026-11-25", jetsam=1), LINE("2026-12-07")], ANCHORED_RUNS, since="2026-11-24")
+        result = subprocess.run(
+            [str(ROOT / WRAPPER), "--state-dir", str(self.state), "--slot-history", str(self.history)],
+            capture_output=True, text=True, cwd=ROOT, env={**inherited(), "TZ": "UTC", ANCHOR_ENV: ANCHOR})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = self.verdict(result)
+        self.assertEqual(answer["verdict"], "met")
+        self.assertEqual(answer["day"], "2026-12-07")
+
+    def test_the_environment_anchor_beats_the_argument(self):
+        self.write([LINE("2026-11-25", jetsam=1), LINE("2026-12-07")], ANCHORED_RUNS, since="2026-11-24")
+        result = self.run_check(argv=self.anchored_args("2026-11-24T00:00:00+00:00"),
+                                extra_env={ANCHOR_ENV: ANCHOR})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = self.verdict(result)
+        self.assertEqual(answer["verdict"], "met")
+        self.assertEqual(answer["day"], "2026-12-07")
+        self.assertEqual(answer["anchor"], ANCHOR)
+
+    def test_an_anchor_without_an_offset_is_unreadable(self):
+        self.write([LINE("2026-12-07")], ANCHORED_RUNS)
+        result = self.run_check(argv=self.anchored_args("2026-12-06T07:36:00"))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertTrue(result.stderr.strip())
 
     def test_a_day_the_model_was_never_loaded_waits(self):
         self.write([LINE("2026-11-25", loaded=0, min_loaded=None)], TWO_RUNS)

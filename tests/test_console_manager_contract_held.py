@@ -1,5 +1,6 @@
 """The manager contract and the delivery skills raise a card for work held for someone."""
 
+import re
 import unittest
 from pathlib import Path
 
@@ -22,12 +23,14 @@ class HeldContractTest(unittest.TestCase):
             "names what is held, why it is held and the one action that releases it",
             "A status line, a report's `inbox` or `next`, or a reply is not an ask",
             "A merge the guard refuses is not such a hold",
-            "when more than nine are open, even across two rounds, first take back as many as it"
-            " takes to leave nine",
-            "then send the round of the nine replacements and the held question at once",
+            "Send the held question as its own round now, open questions untouched,"
+            " a round still carrying at most ten",
+            "leave a card that is already open as it is, and send only the entries no card is open for,"
+            " in rounds of up to ten",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, flat)
+        self.assertNotIn("each carried again with its `replaces`", flat)
         rule = (
             "A stop holding work raises a card at once for whoever it waits on:"
             " what is held, why and the action that releases it."
@@ -36,6 +39,30 @@ class HeldContractTest(unittest.TestCase):
             path = REPO_ROOT / "home/common/claude-code/skills" / skill / "SKILL.md"
             with self.subTest(skill=skill):
                 self.assertIn(rule, " ".join(path.read_text(encoding="utf-8").split()))
+
+    def test_the_contract_resumes_a_pictures_stop_before_any_card(self) -> None:
+        text = CONTRACT.read_text(encoding="utf-8")
+        section = text[text.index("## A look before merge") : text.index("## Questions")]
+        self.assertIn("`look-pictures`", section)
+        self.assertLess(section.index("`look-pictures`"), section.index("\n1. "))
+
+    def test_a_new_batch_runs_on_engine_batch_and_the_old_program_is_only_the_fallback(self) -> None:
+        skill = REPO_ROOT / "home/common/claude-code/skills/deliver-batch/SKILL.md"
+        for name, path in (("skill", skill), ("contract", CONTRACT)):
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(document=name):
+                for needle in ("engine batch", "engine status", "engine stop", "run_in_background: true"):
+                    self.assertIn(needle, text)
+                fallbacks = [paragraph for paragraph in re.split(r"\n\s*\n", text)
+                             if "deliver-batch.js" in paragraph]
+                self.assertEqual(len(fallbacks), 1, fallbacks)
+                (fallback,) = fallbacks
+                flat = " ".join(fallback.split())
+                self.assertIn("Fallback", fallback)
+                self.assertIn("only when `engine batch` refuses", flat)
+                self.assertRegex(flat, r"(?i)report that you fell back")
+                self.assertLess(text.index("engine batch"), text.index(fallback))
+                self.assertEqual(text.count("deliver-batch.js"), fallback.count("deliver-batch.js"))
 
 
 if __name__ == "__main__":

@@ -40,6 +40,17 @@ TRUSTED = ("OWNER", "MEMBER")
 RESULT, RUN, WINDOW, DUE, FOLLOWUP, CLOSED, FOLLOWUP_OF = (
     "verify-result", "verify-run", "window-open", "verify-due",
     "verify-followup", "verify-closed", "verify-followup-of")
+# A note of one failing run of an unattended check that no result records yet: the check counts as failed
+# when `FAIL_RUNS` passes agree.
+FAIL_RUN = "verify-fail-run"
+# One marker that closes every note before it for its check, posted in a single write before a result that settles
+# the check: only the notes after the latest of it or a result count.
+FAIL_CLEARED = "verify-fail-cleared"
+FAIL_RUNS = 3
+# The fix a failure card's owner asked for (issue 2290): `verify-fix-filed` names the fix issue filed for a block
+# (fields `block`, `fix`, `host`; its sentence is the line the card shows), and `verify-fix-of` marks that fix issue
+# as the one filed for the block's held issue.
+FIX_FILED, FIX_OF = "verify-fix-filed", "verify-fix-of"
 
 
 @dataclass(frozen=True)

@@ -334,6 +334,25 @@ class DocsTreeTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_no_area_holds_two_decision_records_under_one_number(self):
+        def clashes(names):
+            by_number = {}
+            for name in names:
+                match = re.match(r"^(\d{3})-.+\.md$", name)
+                if match:
+                    by_number.setdefault(match.group(1), []).append(name)
+            return {n: sorted(v) for n, v in by_number.items() if len(v) > 1}
+
+        self.assertEqual(clashes(["034-a.md", "034-b.md", "035-c.md", "README.md"]),
+                         {"034": ["034-a.md", "034-b.md"]})
+        self.assertEqual(clashes(["034-a.md", "035-c.md"]), {})
+        found = {}
+        for directory in sorted((REPO_ROOT / "docs/areas").glob("*/adr")):
+            repeated = clashes([p.name for p in directory.glob("*.md")])
+            if repeated:
+                found[directory.parent.name] = repeated
+        self.assertEqual(found, {})
+
     def test_project_contract_records_001_to_009_keep_the_record_form(self):
         paths = sorted((REPO_ROOT / "docs/areas/project-contract/adr").glob("00[1-9]-*.md"))
         self.assertTrue(paths)
@@ -468,16 +487,36 @@ class DocsTreeTest(unittest.TestCase):
             "Engine run files `events.jsonl`, `run.json`",
             "Claude profile `.claude.json`, created by `claude-account add`",
             "Claude trust files, updated after creation", "`needs-verification` label",
-            "`<!-- agent:... -->` markers", "Issue-body acceptance criteria",
+            "`claim` markers, and the `end` markers that end a claim or a Claims owner action",
+            "Verification and Console `end` markers", "The remaining `agent:` marker kinds other than `owner-action`",
+            "Claims `owner-action` markers (`decision`, `conflict`, `needs-label`)",
+            "Verification `owner-action` markers (`verify-*`)", "Land refs `refs/agent-locks/land*/`",
+            "Issue-body acceptance criteria",
+            "Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json`",
             "Fleet registry `registry.json`, `.agents/state` root", "`.agents/project.json`",
             "Release profile grammar and adapter catalog", "Memory-watch files, cache-proxy log",
-            "Lint timing record", "Release transaction `state.json`"})
+            "Lint timing record", "Release transaction `state.json`",
+            "Test timings and catches record"})
         for cells in rows:
             self.assertIn(cells[1].split()[0], projects, cells[0])
             self.assertTrue(cells[2].strip(), cells[0])
         writers = {cells[0]: cells[2] for cells in rows}
+        owners = {cells[0]: cells[1] for cells in rows}
+        self.assertEqual(
+            owners["Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json`"],
+            "Claims · `OwnerActionsCache`")
         self.assertIn("jq", writers["Claude profile `.claude.json`, created by `claude-account add`"])
         self.assertEqual(writers["Claude trust files, updated after creation"], "Python")
+        dotnet = {name for name, writer in writers.items() if writer == ".NET"}
+        self.assertEqual(dotnet, {
+            "`claim` markers, and the `end` markers that end a claim or a Claims owner action",
+            "Claims `owner-action` markers (`decision`, `conflict`, `needs-label`)",
+            "Land refs `refs/agent-locks/land*/`",
+            "Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json`"})
+        self.assertEqual(writers["Owner-actions cache `.agents/state/owner-actions/<owner>/<repo>.json`"], ".NET")
+        for name in ("Verification and Console `end` markers", "The remaining `agent:` marker kinds other than `owner-action`",
+                     "Verification `owner-action` markers (`verify-*`)"):
+            self.assertEqual(writers[name], "Python", name)
 
     def test_no_living_file_names_a_working_artifact_outside_a_pinned_link(self):
         archived = archived_files()
@@ -740,6 +779,34 @@ class DocsTreeTest(unittest.TestCase):
         self.assertTrue(records)
         self.assertEqual(found, [])
 
+    def test_delivery_record_035_keeps_the_record_form_and_the_context_cites_it(self):
+        directory = REPO_ROOT / "docs/areas/delivery/adr"
+        found = sorted(directory.glob("035-*.md"))
+        self.assertEqual(len(found), 1)
+        self.assertEqual(
+            [violation.text() for violation in record_violations(found[0].relative_to(REPO_ROOT).as_posix(), found[0].read_bytes())], [])
+        context = (REPO_ROOT / "docs/areas/delivery/CONTEXT.md").read_text(encoding="utf-8")
+        self.assertNotRegex(context, r"refused unless the open run stopped at `direct-review` or `direct-fix`")
+        self.assertIn("ADR-delivery-035", context)
+
+    def test_the_timings_decision_record_keeps_its_form_and_its_terms_are_defined_and_cited(self):
+        directory = REPO_ROOT / "docs/areas/delivery/adr"
+        found = sorted(directory.glob("038-*.md"))
+        self.assertEqual(len(found), 1)
+        record = found[0]
+        self.assertEqual(
+            [violation.text() for violation in record_violations(record.relative_to(REPO_ROOT).as_posix(), record.read_bytes())], [])
+        context = (REPO_ROOT / "docs/areas/delivery/CONTEXT.md").read_text(encoding="utf-8")
+        context_map = self.doc("docs/CONTEXT-MAP.md")
+        self.assertIn("ADR-delivery-038", context)
+        for term in ("Timings record", "Alone catch", "Test upkeep"):
+            with self.subTest(term=term):
+                self.assertIsNotNone(re.search(rf"^\*\*{term}\*\*:", context, re.M))
+                self.assertIn(f"| {term} | Delivery |", context_map)
+        self.assertIn("ADR-delivery-038", self.doc("docs/standards/testing.md"))
+        guide = self.doc("docs/guides/architecture.md")
+        self.assertIn("| Test timings and catches record | Verification \u00b7 `SuiteRecord` | Python |", guide)
+
     def test_the_console_records_001_to_026_keep_the_record_form(self):
         records = [
             p for p in sorted((REPO_ROOT / "docs/areas/console/adr").glob("[0-9][0-9][0-9]-*.md"))
@@ -982,6 +1049,26 @@ class DocsTreeTest(unittest.TestCase):
                 breaches[relative] = [v.text() for v in found]
         self.assertEqual(breaches, {})
 
+    def test_verification_record_011_keeps_the_record_form_and_amends_003_and_supersedes_010_in_part(self):
+        directory = REPO_ROOT / "docs/areas/verification/adr"
+        found = sorted(directory.glob("011-*.md"))
+        violations, cited = [], set()
+        if found:
+            data = found[0].read_bytes()
+            violations = record_violations(found[0].relative_to(REPO_ROOT).as_posix(), data)
+            text = data.decode("utf-8")
+            cited = {int(n) for n in re.findall(r"ADR-verification-(\d{3})", text)} - {11}
+        self.assertEqual(len(found), 1)
+        self.assertEqual([v.text() for v in violations], [])
+        self.assertEqual(cited, {3, 9, 10})
+        names = ("003-only-verification-commands-run-unattended.md",
+                 "010-a-retired-hosts-checks-go-to-its-successor.md")
+        named = {
+            name: {int(number) for number in re.findall(
+                r"ADR-verification-(\d{3})", (directory / name).read_text(encoding="utf-8"))}
+            for name in names}
+        self.assertEqual([name for name, numbers in named.items() if 11 not in numbers], [])
+
     def test_no_tracked_file_cites_a_deleted_verification_record(self):
         numbers = ("001", "005", "006", "007")
         # The pattern is built at run time so this file holds no deleted citation itself.
@@ -1198,7 +1285,7 @@ class DocsTreeTest(unittest.TestCase):
 
         self.assertEqual(
             [path.name[:3] for path in paths],
-            ["002", "003", "005", "006", "007", "008", "010", "011", "012", "013", "015", "016"],
+            ["002", "003", "005", "006", "007", "008", "010", "011", "012", "013", "015", "016", "017"],
         )
         self.assertEqual(breaches, {})
 
@@ -1224,7 +1311,10 @@ class DocsTreeTest(unittest.TestCase):
         context = self.doc("docs/areas/console/CONTEXT.md")
         entry = context.split("**Question round**:", 1)[1].split("_Avoid_:", 1)[0]
         self.assertIn("A manager takes back its own open question with `sprint withdraw-question`, "
-                      "or replaces it by naming it in a new round, and the owner then sees only "
+                      "or replaces it by naming it in a new round, only when the question "
+                      "changes (its words, an option or its pictures): the replacing question "
+                      "keeps the waiting time of the question it replaces, a replacement that "
+                      "changes nothing is refused with the reason, and the owner then sees only "
                       "the new card; an answer to a question taken back is refused "
                       "(ADR-console-019).", entry)
     def test_the_notice_decision_is_recorded(self):

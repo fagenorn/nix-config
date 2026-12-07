@@ -6,53 +6,61 @@ Layout, under `~/.agents/state/engine/runs/<run id>/` (mode 0700):
                         it) in a child run, plus `tracker` (the identity of the tracker its issue lives in)
                         when the run was created with one, plus `starter` (the id of the session that started a
                         root run) when the deliver process had one
+    stack.json          a stacked issue's record `{blocker, run, branch, head}` (`stacked_branch`, issue 2176), copied
+                        from the batch's `stacks/<issue>.json` into a new root run of a `--batch` child before it is
+                        published, and never written again: a continued or reloaded run keeps it, on any entry; a run
+                        created without the batch file has none
     procedure/          a byte copy of the entry procedure directory's `*.json`, `*.md`, `SHA256SUMS`
+    procedure-<digest>/ the copy a migration replaced (`<digest>` hashes its `SHA256SUMS`); `.procedure-next/` stages a swap
     events.jsonl        one compact JSON event per line, appended and fsynced
-    lock  the deliver process's exclusive flock and its {"pid","started"}; `read_holder` reads the
-                        document and takes no lock
-    slots/slot-<i>.lock the run's agent slots, each an exclusive flock held while a session runs
-                        (`engine_slots`)
+    lock  the deliver process's exclusive flock and its {"pid","started"}; `read_holder` reads the document, no lock
+    slots/slot-<i>.lock the run's agent slots, each an exclusive flock held while a session runs (`engine_slots`)
     stop-request   a pending stop request for the lock holder it names (engine_stop)
-    results/<step>.<visit>.json
-                        a step visit's stored result
-    sessions/<step>.<visit>.{system.md,prompt.md,json,resume.json,resume.prompt.md}
-    sessions/<step>.<visit>.continue-<n>.{json,prompt.md}
-                        an agent step visit's launch files and raw result (the `continue-<n>` ones
-                        are a continued run's launch under attempt `n`, 2 or more),
-                        created with the first one stored
+    results/<step>.<visit>.json  a step visit's stored result
+    results/<step>.<visit>.event.json  the visit's `result_stored` event, staged before its result file
+    sessions/<step>.<visit>.{system.md,prompt.md,json,resume.json,resume.prompt.md,denied.json,denied.prompt.md}
+    sessions/<step>.<visit>.continue-<n>.{json,prompt.md}, .answered-<n>.answer
+                        an agent step visit's launch files and raw result (`continue-<n>` is a continued run's launch
+                        under attempt `n`; `answered-<n>.answer` is attempt `n`'s answer, stored before its
+                        `session_answered`), created with the first one stored
 
-The run id is `<issue>-<UTC start as %Y%m%dT%H%M%SZ>-<four [a-z0-9]>`. It orders only to the second, so
-`run.json` also carries `sequence`: one above the greatest `sequence` among the issue's earlier runs, the
-order `find_runs` returns. The caller serialises the creation of an issue's runs. `sequence` counts every run
-of the issue, child runs included, but `find_runs` and `find_run` return root runs only (a run whose
-`run.json` has no `parent`). A run is assembled in `<root>/.<run id>.tmp` and renamed into place, so a run
-directory is either complete or absent.
+The run id is `<issue>-<UTC start as %Y%m%dT%H%M%SZ>-<four [a-z0-9]>`. It orders only to the second, so `run.json` also
+carries `sequence`: one above the greatest `sequence` among the issue's earlier runs, the order `find_runs` returns. The
+caller serialises the creation of an issue's runs. `sequence` counts every run of the issue, child runs included, but
+`find_runs` and `find_run` return root runs only (a run whose `run.json` has no `parent`). A run is assembled in
+`<root>/.<run id>.tmp` and renamed into place, so a run directory is either complete or absent.
 
-Every event has `event` (its type) and `at` (RFC3339 UTC); `EVENT_MEMBERS` lists, per type, the
-other members it always carries and `EVENT_OPTIONAL` the ones it may carry besides. `result_stored` carries the
-visit's graded `outcome` and, for a step that reports one, the worktree `head`. `run_continued` names the `step`
-a continued run re-enters and, when it rewinds, the `visit` it rewinds to; a recorded one without them is still
-read, but `append_event` writes none without a `step`. A `call` event records that a step started the child run `child` for item `index`
-of `items`. An agent step visit that hits a usage limit or an API error, or gives no valid
-answer, is launched again in the same visit: `session_resuming` records each such launch (its `attempt`, 2 or
-more) and `session_answered` the account the launcher answered for a launch whose process started. A
-continued run resumes an interrupted visit's recorded session in the same visit, so that visit holds one
-`step_entered` and one `session_starting` however many launches it took, and its `session_resuming`
-attempts count on from the earlier ones.
+Every event has `event` (its type) and `at` (RFC3339 UTC); `EVENT_MEMBERS` lists, per type, the other members it always carries and `EVENT_OPTIONAL` the ones it may carry
+besides. `result_stored` carries the visit's graded `outcome` and, for a step that reports one, the worktree `head`. `transition_taken` carries `dropped` when its step's grader
+dropped findings: the `<step>:<place>` of each and the criteria it named. `transition_taken` and `stop_reached` carry `named` when the transition's grader named restated
+findings (a re-review finding that restates an earlier one, `engine_graders.restated`): each is `{finding, restates, file, summary}`, and a stop reached through a call carries
+those of its child runs' stops. `stop_reached` may also carry `look` (issue 2169), the pictures or the reason a look stop shows: `{head, pictures}` (a non-empty list of
+`{kind, path}`) or `{head, reason}`, `head` a 40-hex commit id; the fold puts it on `RunState.stop`. It may carry `repeated` too, the integer `REPEAT_ENTRIES`, when the stop is
+the third build entry in a row to reach the same owner-decision stop naming nothing new (`engine_rounds.repeated_stop`); no other value is accepted. `fault` is the one line of
+the error that ended the walk, on the stop `engine-fault` (`record_fault`; the fold puts it on `RunState.stop`). `answerable: false` is carried when the procedure declares the stop not answerable (issue 2331); no other value is accepted.
+`review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself (`engine_rounds`). `run_continued` names the `step` a
+continued run re-enters and, when it rewinds, the `visit` it rewinds to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries
+`answer`, a non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`), and `carry` `{step, child, seen}` when it carries the stopped child
+run (`engine_carry`); `stop_reached` carries `head`, the commit of the worktree the stop's last `again` step ran in (`engine_carry.stop_head`). `process_started` of an agent
+step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`) reached the brief it delivered; that of a step that names a
+worktree carries `cwd`, the worktree's real path (append-only: a run recorded without it has no worktree to scan for strays, `engine_strays`). `answer_unread`
+(`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is appended just before the root run's next `stop_reached` or `run_done`. `process_stopped` (`engine_shell`) records that the tree of a step's process was ended (`engine_stop.end_tree`): the `step` and `visit`, the `cause` (`request`, `bound`, `signal`, `exit` or `stray`, one of `STOP_CAUSES`) and `ended`, the list of pids ended. It is appended once the tree is ended and before the visit's `stop_reached` or stored result, is append-only and nothing folds from it, and a resume decision reads past it (`last_decisive`); a ledger written before it has none. `procedure_migrated` (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at the latest one (`engine_core`). `engine_reloading` records the `from` and `to` fingerprints of the installed files (`engine_shell`): each maps a file name to its sha256, or null for a missing file. `run_reloaded` records, with the same `from` and `to` members, that the reloaded engine continued a run whose last stop was `engine-updated`: `from` is the fingerprint of the `engine_reloading` that led to the stop and `to` the continuing process's; the fold clears the run's `stop` on it as on `run_continued`. `claim_handover` records, for the run whose setup `forge-claim acquire` answered with a handover (`takeover.reason` `handover`), the `claim` id taken and its `holder`; the run's own `forge-claim` was handed a claim its stopped run had parked (`engine_runs.park_claim`), and nothing folds from it.
+`issue_read` records the `state` (open or closed) and the `digest` (16 lowercase hex characters, `engine_housekeeping.issue_digest`) of the issue's title and body as the call
+that created a root run read them; it is that run's first event, appended to the staged directory before the run is published, and a root run created while the issue was
+unreadable has none (`engine_runs.moved`). A `call` event records that a step started the child run `child` for item `index` of `items`. An agent step visit that hits a usage
+limit or an API error, or gives no valid answer, is launched again in the same visit: `session_resuming` records each such launch (its `attempt`, 2 or more) and
+`session_answered` the account the launcher answered for a launch whose process started. A continued run resumes an interrupted visit's recorded session in the same visit, so
+that visit holds one `step_entered` and one `session_starting` however many launches it took, and its `session_resuming` attempts count on from the earlier ones.
 
-Order rule: a result file is written to a writer-owned temporary file (fsynced), then linked into place,
-which refuses a result that exists, before its `result_stored` event is appended; `append_event` refuses
-that event while the file is absent. A crash between the two leaves a result with no event, never an
-event naming no result. An append first cuts a write that was cut short back to the last newline, so a
-torn tail never joins the next event; the cut and the write run under an exclusive `flock` on
-`events.jsonl`.
+Order rule: the `result_stored` event is first staged (written to a temporary file, fsynced, and renamed over any staged event a cut left), then a result file is written to a writer-owned temporary file (fsynced), then linked into place, which refuses a result that exists, before the event is appended; `append_event` refuses that event while the file is absent. A crash between the two leaves a result with no event, never an event naming no result.
+A writer holds an exclusive `flock` on `results/` from its check that the result is absent until the result is linked, so two writers of one visit never interleave: the staged event is always the event of the writer whose result file was published. An append first cuts a write that was cut short back to the last newline, so a torn tail never joins the next event; the cut and the write run under an exclusive `flock` on `events.jsonl`.
 
-The ledger holds no credential: `run.json` carries only the inputs its caller passes, plus the starting
-session id the shell reads from `CLAUDE_CODE_SESSION_ID`.
-"""
+The ledger holds no credential: `run.json` carries only the inputs its caller passes, plus the starting session id the shell
+reads from `CLAUDE_CODE_SESSION_ID`."""
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -61,35 +69,39 @@ import os
 import re
 import secrets
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
-from agent_tools.canonical import (
-    parse_rfc3339_utc,
-    reject_duplicate_keys,
-    reject_nonfinite_literal,
-)
+from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.delivery.procedure_terms import (
-    INPUT_RE, NAME_RE, NEEDS, ROLES, STAGES, WAITS, _inside)
+    ENGINE_FAULT, INPUT_RE, NAME_RE, NEEDS, NO_RECORD, ROLES, STAGES, WAITS, _inside)
 from agent_tools.project_contract import agent_platform
 
 RUN_ID_RE = re.compile(r"^([1-9][0-9]*)-([0-9]{8}T[0-9]{6}Z)-([a-z0-9]{4})$")
 TOKEN_RE = re.compile(r"^[a-z0-9]{4}$")
-RUN_MEMBERS = ("host", "inputs", "issue", "platform_revision", "procedure", "project",
-               "run", "sequence", "started")
+RUN_MEMBERS = ("host", "inputs", "issue", "platform_revision", "procedure", "project", "run", "sequence", "started")
 PARENT_MEMBER = "parent"
 STARTER_MEMBER = "starter"
 OPTIONAL_RUN_MEMBERS = ("tracker", PARENT_MEMBER, STARTER_MEMBER)
 TOKEN_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 TOKEN_COUNTS = frozenset(("input", "cache_write", "cache_read", "output"))
+STOP_CAUSES = ("request", "bound", "signal", "exit", "stray")
+# Events that record housekeeping, never a step's progress: a resume decision reads past them (`last_decisive`).
+NOT_DECISIVE = frozenset(("procedure_migrated", "procedure_reentered", "process_stopped"))
+
+
+def last_decisive(events: Sequence[Mapping]) -> Mapping | None:
+    """The last of `events` that is not in `NOT_DECISIVE`, or None."""
+    return next((e for e in reversed(events) if e["event"] not in NOT_DECISIVE), None)
 
 # The members of each event type besides `event` and `at`.
 EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "step_entered": frozenset(("step", "visit", "stage")),
     "session_starting": frozenset(("step", "visit", "session", "role", "account")),
     "process_started": frozenset(("step", "visit", "pid", "started")),
+    "process_stopped": frozenset(("step", "visit", "cause", "ended")),
     "session_resuming": frozenset(("step", "visit", "session", "attempt")),
     "session_answered": frozenset(("step", "visit", "session", "attempt", "account")),
     "result_stored": frozenset(("step", "visit", "result", "wall_seconds", "turns",
@@ -102,19 +114,31 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "call": frozenset(("step", "visit", "child", "index", "items")),
     "keep_alive_ran": frozenset(("step", "visit", "attempt", "verdict")),
     "run_continued": frozenset(),
+    "procedure_migrated": frozenset(("from", "to", "changed")),
+    "procedure_reentered": frozenset(("from", "to", "step", "stood")),
+    "engine_reloading": frozenset(("from", "to")),
+    "run_reloaded": frozenset(("from", "to")),
+    "claim_handover": frozenset(("claim", "holder")),
+    "review_round": frozenset(("stop", "findings")),
+    "issue_read": frozenset(("state", "digest")),
+    "answer_unread": frozenset(("stop",)),
     "run_done": frozenset(),
 }
 # Members an event may carry besides `EVENT_MEMBERS`.
 EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
-    "run_continued": frozenset(("step", "visit")),
+    "transition_taken": frozenset(("dropped", "named")),
+    "process_started": frozenset(("answered", "cwd")),
+    "stop_reached": frozenset(("named", "look", "head", "repeated", "fault", "answerable")),
+    "run_continued": frozenset(("step", "visit", "answer", "carry")),
 }
-# Members `append_event` requires beyond what a reader requires, so a ledger
-# written before them stays readable.
-APPEND_REQUIRED: Mapping[str, frozenset[str]] = {
-    "run_continued": frozenset(("step",)),
-}
+# Members `append_event` requires beyond what a reader requires, so a ledger written before them stays readable.
+APPEND_REQUIRED: Mapping[str, frozenset[str]] = {"run_continued": frozenset(("step",))}
+REPEAT_ENTRIES = 3  # the build entries in a row at one stop that make it repeated (`stop_reached.repeated`)
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+LOOK_HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
+DIGEST_RE = re.compile(r"^[0-9a-f]{16}$")
+DROPPED_FINDING_RE = re.compile(r"^[a-z][a-z0-9-]*:[1-9][0-9]*$")
 
 
 class LedgerError(Exception):
@@ -123,6 +147,10 @@ class LedgerError(Exception):
 
 def runs_root() -> Path:
     return agent_platform.engine_runs_root()
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _compact(value: object) -> str:
@@ -146,8 +174,7 @@ def _is_name(value: object) -> bool:
 def make_run_id(issue: int, started: datetime, token: str) -> str:
     if not _is_int(issue) or issue < 1:
         raise LedgerError("issue must be an integer of at least 1")
-    if not isinstance(started, datetime) or started.tzinfo is None \
-            or started.utcoffset() is None:
+    if not isinstance(started, datetime) or started.tzinfo is None or started.utcoffset() is None:
         raise LedgerError("start time must be timezone-aware")
     if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
         raise LedgerError("token must be four characters of [a-z0-9]")
@@ -199,6 +226,22 @@ def _check_inputs(inputs: Mapping[str, str | int]) -> None:
             raise LedgerError(f"input {key} must be a string or an integer")
 
 
+def copy_procedures(procedures_dir: Path, copied: Path) -> None:
+    os.mkdir(copied, 0o700)
+    sources = sorted((entry for entry in procedures_dir.iterdir()
+                      if entry.suffix in (".json", ".md")
+                      and _inside(procedures_dir, entry.name) is not None),
+                     key=lambda entry: entry.name)
+    lines = []
+    for source in sources:
+        data = source.read_bytes()
+        _write_file(copied / source.name, data)
+        lines.append(f"{hashlib.sha256(data).hexdigest()}  {source.name}\n")
+    _write_file(copied / "SHA256SUMS", "".join(lines).encode("utf-8"))
+    _fsync_path(copied)
+    _fsync_path(copied.parent)
+
+
 def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path,
                platform_revision: str, host: str, inputs: Mapping[str, str | int],
                now: datetime, token: str | None = None, root: Path | None = None,
@@ -207,8 +250,7 @@ def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path
     """Create the run directory and return its path; a `before_publish(staged)` raise leaves no run.
 
     With `parent` (a run id) the run is a child: its `run.json` also names the parent."""
-    for label, value in (("project", project), ("platform_revision", platform_revision),
-                         ("host", host)):
+    for label, value in (("project", project), ("platform_revision", platform_revision), ("host", host)):
         if not _is_name(value):
             raise LedgerError(f"{label} must be a non-empty string")
     if not isinstance(procedure, str) or not NAME_RE.fullmatch(procedure):
@@ -231,8 +273,7 @@ def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path
     final = root / run_id
     if os.path.lexists(final):
         raise LedgerError(f"run {run_id} already exists")
-    sequence = 1 + max((document["sequence"] for _, document in _issue_runs(root, issue)),
-                       default=0)
+    sequence = 1 + max((document["sequence"] for _, document in _issue_runs(root, issue)), default=0)
     temporary = root / f".{run_id}.tmp"
     os.mkdir(temporary, 0o700)
     try:
@@ -249,17 +290,7 @@ def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path
             document[STARTER_MEMBER] = starter
         _write_file(temporary / "run.json", _compact(document).encode("utf-8"))
         copied = temporary / "procedure"
-        os.mkdir(copied, 0o700)
-        sources = sorted((entry for entry in procedures_dir.iterdir()
-                          if entry.suffix in (".json", ".md")
-                          and _inside(procedures_dir, entry.name) is not None),
-                         key=lambda entry: entry.name)
-        lines = []
-        for source in sources:
-            data = source.read_bytes()
-            _write_file(copied / source.name, data)
-            lines.append(f"{hashlib.sha256(data).hexdigest()}  {source.name}\n")
-        _write_file(copied / "SHA256SUMS", "".join(lines).encode("utf-8"))
+        copy_procedures(procedures_dir, copied)
         _write_file(temporary / "events.jsonl", b"")
         os.mkdir(temporary / "results", 0o700)
         if before_publish is not None:
@@ -359,6 +390,38 @@ def _instant(value: object, label: str) -> None:
         raise LedgerError(f"{label} is not an RFC3339 instant") from error
 
 
+def _is_dropped(one: object) -> bool:
+    """One entry of a `transition_taken`'s `dropped`: a `<step>:<place>` finding and the criteria it named."""
+    return (isinstance(one, dict) and set(one) == {"finding", "criteria"}
+            and isinstance(one["finding"], str) and DROPPED_FINDING_RE.fullmatch(one["finding"]) is not None
+            and isinstance(one["criteria"], list) and bool(one["criteria"])
+            and all(isinstance(c, str) and c for c in one["criteria"]))
+
+
+def _is_named(one: object) -> bool:
+    """One entry of a `named`: a re-review finding, the earlier finding it restates, and its file and summary; or a
+    failure a verify round repeats and the round whose fix addressed it, `{finding, restates}` alone."""
+    if isinstance(one, dict) and set(one) == {"finding", "restates"}:
+        return all(isinstance(one[k], str) and one[k] for k in ("finding", "restates"))
+    return (isinstance(one, dict) and set(one) == {"finding", "restates", "file", "summary"}
+            and all(isinstance(one[k], str) and DROPPED_FINDING_RE.fullmatch(one[k]) is not None
+                    for k in ("finding", "restates"))
+            and isinstance(one["file"], str) and isinstance(one["summary"], str))
+
+
+def _is_look(value: object) -> bool:
+    """A `stop_reached.look` (issue 2169): `{head, pictures}` with a non-empty list of `{kind, path}` strings, or
+    `{head, reason}` with a non-empty string, `head` a full 40-hex commit id, and nothing else."""
+    if not isinstance(value, dict) or not isinstance(value.get("head"), str) \
+            or not LOOK_HEAD_RE.fullmatch(value["head"]):
+        return False
+    if set(value) == {"head", "reason"}:
+        return isinstance(value["reason"], str) and bool(value["reason"])
+    return (set(value) == {"head", "pictures"} and isinstance(value["pictures"], list) and bool(value["pictures"])
+            and all(isinstance(one, dict) and set(one) == {"kind", "path"}
+                    and all(isinstance(one[k], str) and one[k] for k in one) for one in value["pictures"]))
+
+
 def _check_member(event: Mapping[str, object], key: str) -> None:
     value = event[key]
     kind = event["event"]
@@ -369,9 +432,12 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "until":
         if value is not None:
             _instant(value, key)
-    elif key == "step":
+    elif key in ("step", "stood"):
         if not isinstance(value, str) or not NAME_RE.fullmatch(value):
-            raise LedgerError("step is not a step id")
+            raise LedgerError(f"{key} is not a step id")
+    elif key == "claim":
+        if not _is_int(value) or value < 1:  # type: ignore[operator]
+            raise LedgerError("claim must be an integer of at least 1")
     elif key in ("visit", "attempt", "pid"):
         if not _is_int(value) or value < 1:  # type: ignore[operator]
             raise LedgerError(f"{key} must be an integer of at least 1")
@@ -394,6 +460,60 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
         if not isinstance(value, dict) or set(value) != TOKEN_COUNTS \
                 or not all(_is_int(count) and count >= 0 for count in value.values()):
             raise LedgerError("tokens must hold exactly the four non-negative counts")
+    elif key == "dropped":
+        if not isinstance(value, list) or not value or not all(_is_dropped(one) for one in value):
+            raise LedgerError("dropped must be a non-empty list of findings and their criteria")
+    elif key == "named":
+        if not isinstance(value, list) or not value or not all(_is_named(one) for one in value):
+            raise LedgerError("named must be a non-empty list of restated findings")
+    elif key == "look":
+        if not _is_look(value):
+            raise LedgerError("look must be {head, pictures} or {head, reason}")
+    elif key == "repeated":
+        if not _is_int(value) or value != REPEAT_ENTRIES:
+            raise LedgerError("repeated is the repeat count")
+    elif key == "answerable":
+        if value is not False:
+            raise LedgerError("answerable is only false")
+    elif key == "cause":
+        if value not in STOP_CAUSES:
+            raise LedgerError("cause is not a stop cause")
+    elif key == "ended":
+        if not isinstance(value, list) or not all(_is_int(one) and one >= 1 for one in value):  # type: ignore[operator]
+            raise LedgerError("ended must be a list of pids")
+    elif key == "answer":
+        if not isinstance(value, str) or not value:
+            raise LedgerError("answer must be a non-empty string")
+    elif key == "carry":
+        if not (isinstance(value, dict) and set(value) == {"step", "child", "seen"} and type(value["seen"]) is int
+                and value["seen"] >= 0 and all(isinstance(value[k], str) and rx.fullmatch(value[k])
+                                               for k, rx in (("step", NAME_RE), ("child", RUN_ID_RE)))):
+            raise LedgerError("carry must be {step, child, seen}: a step id, a run id and an event count")
+    elif key == "cwd":
+        if not isinstance(value, str) or not os.path.isabs(value):
+            raise LedgerError("cwd must be an absolute path")
+    elif key == "answered":
+        if value is not True:
+            raise LedgerError("answered must be true")
+    elif key == "findings":
+        if not isinstance(value, list) or not all(isinstance(one, dict) for one in value):
+            raise LedgerError("findings must be a list of objects")
+    elif key == "state":
+        if value not in ("open", "closed"):
+            raise LedgerError("state must be open or closed")
+    elif key == "digest":
+        if not isinstance(value, str) or not DIGEST_RE.fullmatch(value):
+            raise LedgerError("digest must be 16 lowercase hex characters")
+    elif kind in ("engine_reloading", "run_reloaded") and key in ("from", "to"):
+        if not (isinstance(value, dict) and all(digest is None or (isinstance(digest, str) and re.fullmatch(
+                r"[0-9a-f]{64}", digest)) for digest in value.values())):
+            raise LedgerError(f"{key} is not a fingerprint of installed files")
+    elif kind in ("procedure_migrated", "procedure_reentered") and key in ("from", "to"):
+        if not (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)):
+            raise LedgerError(f"{key} is not a sha256 digest")
+    elif key == "changed":
+        if not (isinstance(value, list) and all(isinstance(one, str) and re.fullmatch(r"[a-z][a-z0-9-]*/[a-z][a-z0-9-]*", one) for one in value)):
+            raise LedgerError("changed is not a list of <procedure>/<step>")
     elif key == "head":
         if not isinstance(value, str) or not HEAD_RE.fullmatch(value):
             raise LedgerError("head is not a full lowercase hex commit id")
@@ -484,6 +604,22 @@ def append_event(run_dir: Path, event: Mapping[str, object]) -> None:
     _append_line(run_dir / "events.jsonl", _compact(checked).encode("utf-8"))
 
 
+def record_fault(run_dir: Path, error: BaseException) -> None:
+    """End the run at the stop `engine-fault` (need `retry`), `fault` the error's one line, at the step the ledger last
+    entered or took a transition from (`deliver` when none); nothing when the run is done or stopped for another reason."""
+    events = replay(Path(run_dir) / "events.jsonl")
+    last = last_decisive(events)
+    if last is not None and (last["event"] == "run_done"
+                             or (last["event"] == "stop_reached" and last["stop"] != ENGINE_FAULT)):
+        return
+    entered = next((e for e in reversed(events) if e["event"] in ("step_entered", "transition_taken")), None)
+    owned = getattr(error, "fault_at", None)  # `(run_dir, step)`: the group member of this run that raised
+    step = owned[1] if owned and Path(owned[0]) == Path(run_dir) else entered["step"] if entered else "deliver"
+    append_event(run_dir, {"event": "stop_reached", "at": now(), "step": step,
+                           "stop": ENGINE_FAULT, "need": "retry",
+                           "fault": " ".join(str(error).split()) or type(error).__name__})
+
+
 def _publish(path: Path, data: bytes) -> None:
     """Publish `data` at `path` atomically, refusing a destination that exists."""
     token = "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(8))
@@ -504,12 +640,59 @@ def _write_result(path: Path, document: object) -> None:
     _publish(path, _compact(document).encode("utf-8"))
 
 
+def staged_path(run_dir: Path, step: str, visit: int) -> Path:
+    return Path(run_dir) / "results" / f"{step}.{visit}.event.json"
+
+
+def _write_staged(path: Path, event: Mapping[str, object]) -> None:
+    """Replace `path` with the compact `event`, atomically: a cut leaves the old file or the new one."""
+    token = "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(8))
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{token}.tmp")
+    try:
+        _write_file(temporary, _compact(event).encode("utf-8"))
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    _fsync_path(path.parent)
+
+
+def staged_event(run_dir: Path, step: str, visit: int) -> dict | None:
+    """The `result_stored` event staged for the visit, None when none is staged; `LedgerError` for a file
+    that cannot be read or that is not the visit's own event."""
+    path = staged_path(run_dir, step, visit)
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise LedgerError(f"{path.name} is not readable: {error}") from error
+    try:
+        event = parse_event_line(data.rstrip(b"\n"))
+    except LedgerError as error:
+        raise LedgerError(f"{path.name}: {error}") from error
+    if (event["event"], event.get("step"), event.get("visit"), event.get("result")) != (
+            "result_stored", step, visit, f"results/{step}.{visit}.json"):
+        raise LedgerError(f"{path.name} is not the result_stored event of {step} visit {visit}")
+    return event
+
+
+@contextlib.contextmanager
+def _results_lock(run_dir: Path):
+    """An exclusive `flock` on the run's `results/` directory, held from a writer's absence check to its publish."""
+    descriptor = os.open(Path(run_dir) / "results", os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def store_result(run_dir: Path, *, step: str, visit: int, result: object, at: str,
                  wall_seconds: float, turns: int, tokens: Mapping[str, int],
                  spend_usd: float, head: str | None = None,
                  outcome: str | None = None, startup_seconds: float | None = None,
                  adopt: bool = False) -> Path:
-    """Write the step visit's result file, then append its `result_stored` event.
+    """Stage the step visit's `result_stored` event, write its result file, then append the event.
 
     `head`, `outcome` and `startup_seconds` are in the event only when given. With `adopt` a result file already
     published for the visit (a killed engine's, never recorded) is kept as it is and only the event is appended."""
@@ -523,17 +706,19 @@ def store_result(run_dir: Path, *, step: str, visit: int, result: object, at: st
                             "tokens": dict(tokens), "spend_usd": spend_usd, **optional})
     path = run_dir / relative
     if not adopt:
-        if os.path.lexists(path):
-            raise LedgerError(f"{relative} is already stored")
-        _write_result(path, result)
+        with _results_lock(run_dir):
+            if os.path.lexists(path):
+                raise LedgerError(f"{relative} is already stored")
+            _write_staged(staged_path(run_dir, step, visit), event)
+            _write_result(path, result)
     append_event(run_dir, event)
     return path
 
 
 SESSION_FILE_RE = re.compile(
     r"[a-z][a-z0-9-]*\.[1-9][0-9]*\."
-    r"(json|system\.md|prompt\.md|resume\.json|resume\.prompt\.md"
-    r"|continue-[1-9][0-9]*\.json|continue-[1-9][0-9]*\.prompt\.md)")
+    r"(json|system\.md|prompt\.md|resume\.json|resume\.prompt\.md|denied\.json|denied\.prompt\.md"
+    r"|continue-[1-9][0-9]*\.json|continue-[1-9][0-9]*\.prompt\.md|answered-[1-9][0-9]*\.answer)")
 
 
 def store_session_file(run_dir: Path, name: str, data: bytes) -> Path:
@@ -560,8 +745,7 @@ def replay(events_path: Path) -> list[dict]:
     """The validated events of an event file, in order.
 
     A last segment with no newline is a write cut short and is dropped whatever it holds. A
-    kept line that is not strict JSON or not a valid event is a `LedgerError` naming its line.
-    """
+    kept line that is not strict JSON or not a valid event is a `LedgerError` naming its line."""
     events_path = Path(events_path)
     try:
         data = events_path.read_bytes()
@@ -593,8 +777,7 @@ def read_holder(run_dir: Path) -> dict | None:
     """The `{"pid","started"}` the deliver process wrote in the run's `lock`, read with no flock.
 
     None when the file is absent, unreadable, not strict JSON or not that shape (a housekeeping
-    holder leaves it empty).
-    """
+    holder leaves it empty)."""
     try:
         loaded = json.loads((Path(run_dir) / HOLDER_FILE).read_bytes().decode("utf-8"),
                             object_pairs_hook=reject_duplicate_keys,
@@ -606,6 +789,58 @@ def read_holder(run_dir: Path) -> dict | None:
     except (OSError, ValueError, RecursionError, LedgerError, KeyError, TypeError):
         return None
     return {"pid": pid, "started": started}
+
+
+def lock_holder(run_dir: Path) -> dict | None:
+    """The `{"pid", "started"}` of the process holding `run_dir/lock`, or None (never creates it)."""
+    try:
+        descriptor = os.open(Path(run_dir) / HOLDER_FILE, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            try:  # a holder that wrote no document (a housekeeping sweep) is no deliver process
+                with os.fdopen(os.dup(descriptor), encoding="utf-8") as handle:
+                    document = json.load(handle)
+                return {"pid": document["pid"], "started": document["started"]}
+            except (ValueError, KeyError, TypeError):
+                return None
+        return None
+    finally:
+        os.close(descriptor)
+
+
+def take_run_lock(run_dir: Path, at: str) -> int:
+    descriptor = os.open(run_dir / HOLDER_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.ftruncate(descriptor, 0)
+        os.write(descriptor, json.dumps({"pid": os.getpid(), "started": at},
+                                        sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        os.fsync(descriptor)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def lock_creation(issue: int) -> int:
+    root = runs_root()
+    make_root(root)
+    descriptor = os.open(creation_lock_path(root, issue), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def release(held: list[int]) -> None:
+    while held:
+        os.close(held.pop())
 
 
 @dataclass(frozen=True)
@@ -628,22 +863,29 @@ class RunState:
     engine_alive: bool = False
     fanout: dict | None = None
     sessions: tuple[str, ...] = field(default=(), hash=False)
+    answer_unread: str | None = None  # the stop whose answer no agent step read, until the next answered continue
+    starter: str | None = None  # the session that started the run (`run.json`), read by the console; not in `as_json`
+    delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
+    tests_measured: bool | None = None  # the console's reading of the run's latest `prove` result (issue 2139); not in `as_json`
+    tests_reason: str | None = None  # why it measured nothing, when `tests_measured` is false; not in `as_json`
+    tracker: str | None = None  # the tracker identity of the run's issue, set by the console poll; not in `as_json`
 
     def as_json(self) -> dict:
         return {"run": self.run, "project": self.project, "issue": self.issue,
                 "stage": self.stage, "step": self.step, "wait": self.wait,
                 "stop": self.stop, "done": self.done, "last_event": self.last_event,
                 "process": self.process, "alive": self.alive, "engine": self.engine,
-                "engine_alive": self.engine_alive, "fanout": self.fanout}
+                "engine_alive": self.engine_alive, "fanout": self.fanout,
+                "answer_unread": self.answer_unread}
 
 
 def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
-         alive: Callable[[int, str], bool],
-         holder: Mapping[str, object] | None = None) -> RunState:
+         alive: Callable[[int, str], bool], holder: Mapping[str, object] | None = None) -> RunState:
     """Derive a run's state from its events in one pass; no file, clock or process.
 
     `process` is the last one with no stored result, `alive` its probe's answer, whatever the stop or done state;
-    `steps` is one per visit; `engine` is the `lock`'s deliver process (`holder`); `sessions` are in first-seen order.
+    `steps` is one per visit; `engine` is the `lock`'s deliver process (`holder`); `sessions` are in first-seen order;
+    `answer_unread` is the stop of an `answer_unread` that no later answered `run_continued` follows, else None.
     """
     stage = step = last_event = fanout = None
     wait = stop = None
@@ -654,14 +896,14 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     current: tuple[str, int] | None = None
     open_waits: list[tuple[dict, str]] = []
     sessions: list[str] = []
+    answer_unread = None
 
     def close_waits(at: str, kind: str | None) -> None:
         """Close the first open wait of `kind`, or every open wait when `kind` is None."""
         for pair in list(open_waits):
             summary, started = pair
             if kind is None or summary["wait"] == kind:
-                summary["seconds"] = (parse_rfc3339_utc(at)
-                                      - parse_rfc3339_utc(started)).total_seconds()
+                summary["seconds"] = (parse_rfc3339_utc(at) - parse_rfc3339_utc(started)).total_seconds()
                 open_waits.remove(pair)
                 if kind is not None:
                     return
@@ -669,6 +911,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     for event in events:
         kind = event["event"]
         last_event = event["at"]
+        if kind not in NOT_DECISIVE and stop and stop["name"] == ENGINE_FAULT:
+            stop = None  # an engine fault is walked on: the next decisive event ends it
         visit = (event["step"], event["visit"]) if "visit" in event else None
         if kind in ("step_entered", "transition_taken") and visit not in entries:
             entries[visit] = {"step": visit[0], "visit": visit[1], "outcome": None,
@@ -703,10 +947,18 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
             if wait is not None and wait["wait"] == event["wait"]:
                 wait = None
         elif kind == "stop_reached":
-            stop = {"name": event["stop"], "need": event["need"]}
+            stop = {"name": event["stop"], "need": event["need"],
+                    **{k: event[k] for k in ("look", "fault") if k in event},
+                    **({"answerable": False} if "answerable" in event else {})}
+        elif kind == "answer_unread":
+            answer_unread = event["stop"]
         elif kind == "run_continued":
             wait = stop = None
+            if "answer" in event:
+                answer_unread = None
             close_waits(event["at"], None)
+        elif kind == "run_reloaded":
+            stop = None
         elif kind == "run_done":
             done = True
         elif kind == "process_started":
@@ -723,15 +975,30 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                                       startup_seconds=event.get("startup_seconds"))
     process = list(open_processes.values())[-1] if open_processes else None
     running = alive(process["pid"], process["started"]) if process is not None else False
-    engine = ({"pid": holder["pid"], "started": holder["started"]}
-              if holder is not None else None)
+    engine = ({"pid": holder["pid"], "started": holder["started"]} if holder is not None else None)
     engine_running = alive(engine["pid"], engine["started"]) if engine else False  # type: ignore[arg-type]
     return RunState(run=run["run"], project=run["project"], issue=run["issue"],  # type: ignore[arg-type]
                     stage=stage, step=step, wait=wait, stop=stop, done=done,
                     last_event=last_event, process=process, alive=running,
                     steps=tuple(entries.values()), engine=engine,
                     engine_alive=engine_running, fanout=fanout,
-                    sessions=tuple(sessions))
+                    sessions=tuple(sessions), answer_unread=answer_unread,
+                    starter=run.get(STARTER_MEMBER))  # type: ignore[arg-type]
+
+
+def read_state(state: RunState, events: Sequence[Mapping], locked: bool = True) -> RunState:
+    """What `engine status` and the console show: no live holder and no end reads `no-record`; an `engine-fault` stop
+    is hidden only by a live holder that `started` strictly after it (a retry), never the faulting process's own.
+    Not `locked` (no process holds the run's lock) reads no live holder, whatever pid the lock document names."""
+    state = state if locked else replace(state, engine_alive=False)
+    stop = state.stop
+    if stop is None and not state.done and not state.engine_alive:
+        return replace(state, stop={"name": NO_RECORD, "need": "retry"})
+    if stop and stop["name"] == ENGINE_FAULT and state.engine_alive:
+        at = next(e["at"] for e in reversed(events) if e["event"] == "stop_reached")
+        if parse_rfc3339_utc(state.engine["started"]) > parse_rfc3339_utc(at):  # type: ignore[index]
+            return replace(state, stop=None)
+    return state
 
 
 def process_alive(pid: int, started: str) -> bool:
@@ -745,3 +1012,23 @@ def process_alive(pid: int, started: str) -> bool:
     except (OSError, OverflowError):
         return False
     return True
+
+
+def reports(run_dir: Path, load: Callable[[Path], dict], seen: set[str] | None = None) -> list[str]:
+    """The `report` string of each stored result of the run and of the runs its `call` events name, in ledger order.
+
+    A string already listed is not listed again: a re-entered step reports the same wait twice."""
+    seen = set() if seen is None else seen
+    seen.add(run_dir.name)
+    found: list[str] = []
+    for event in replay(run_dir / "events.jsonl"):
+        if event["event"] == "call" and event["child"] not in seen:
+            found += [r for r in reports(runs_root() / event["child"], load, seen) if r not in found]
+        elif event["event"] == "result_stored":
+            try:
+                report = load(run_dir / event["result"]).get("report")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(report, str) and report.strip() and report.strip() not in found:
+                found.append(report.strip())
+    return found

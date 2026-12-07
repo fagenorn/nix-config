@@ -1,6 +1,6 @@
 # Operation: `diff-review`
 
-The correctness review of a delivery range; the calling controller runs its own reviewers in parallel. Uses SKILL.md's retained `ResolvedProject` and validated direct-command result, `bindings.workflow.review.code`, and the `Critical`, `Important` and `Minor` headings; it never resolves, reads policy, infers a path or supplies a default.
+The correctness review of a delivery range. Uses SKILL.md's retained `ResolvedProject` and validated direct-command result, `bindings.workflow.review.code`, and the `Critical`, `Important` and `Minor` headings; it never resolves, reads policy, infers a path or supplies a default.
 
 ## Contents
 
@@ -17,8 +17,6 @@ A diff range (`<left>...<right>` or `<left>..<right>`) and the worktree, and whe
 Further ranges the caller names as `git -C <worktree> diff <base>...<branch>` (a plan's declared branches) are each resolved in their own worktree the same way and reviewed with the delivery range, each with its own size pre-flight and slices.
 
 ## Size pre-flight
-
-Runs after the `capabilities.review.code` routing, never before: an unsupported capability dispatches no Codex call.
 
 From the worktree root, measure the range (`~/.agents/bin/diff-scope` when the bare name does not resolve):
 
@@ -39,8 +37,6 @@ Never wire `product.changed_lines` or `excluded` into this decision; they belong
 The budget is 20 product files, compared strictly: `changed_files > 20` gives each slice its own scoped dispatch, so every product file is reviewed once; `changed_files == 20` does not, and zero dispatches whole.
 
 **No measurement**: an absent helper, a non-zero exit, unparseable output, or a selected path containing a newline (it has no unambiguous one-per-line form in item 6) yields no measurement, never a failure. Dispatch as an under-budget range and report `unmeasured`. Never drop such a path from a slice instead.
-
-Scoping adds no failure class; the scope reaches the controller only inside `raw_summary` (see `## Disposition`).
 
 ## Packet
 
@@ -80,7 +76,5 @@ Map each validated slice result with reviewer identity `Codex`: `Critical` findi
 1. All slices run together, as background jobs of one shell command that waits for them all (retries likewise); slice order is the delivery range's, then each further range's.
 2. `findings` is every completed slice's mapped findings concatenated in slice order, each unmodified.
 3. `verdict` is `pass` only when every slice ran and none reported a `Critical` or `Important` finding; otherwise `findings` (`Minor` findings alone never make it `findings`).
-4. `available` is `false` when any slice fails its retry (capacity, runtime, payload or schema): the completed slices' findings stay in `findings`.
+4. `available` is `false` when any slice fails its retry (capacity, runtime, payload or schema): the completed slices' findings stay in `findings`. A `## Fallback reviewer` review replaces all slices.
 5. `raw_summary` is the scope disclosure: the scope line, exactly one of `scope: full`, `scope: unmeasured` or `scope: <K> slices over <M> product files`; then `base <base-sha> head <head-sha>`; then, for a sliced review only, one line per dispatched slice `slice <i>: scoped to <N> of <M> product files; <assessment>` in slice order, a failed slice's line giving its failure class and verbatim message, then `failed slices: <i>[, <j>]` when any failed. Each further range adds a block after it, opened by `range <worktree> <base>...<branch>` and followed by its own such lines.
-
-The raw transcript stays out of the repository, plan, issue, PR and commits.

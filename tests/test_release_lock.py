@@ -1,26 +1,73 @@
-"""The integration land lock of a two-branch release (issue 875), through the real driver, the
-real forge adapter and the real `forge_land_lock` against the fake gh and its ref store.
+"""The integration land lock of a two-branch release (issue 875), through the real driver and the real forge adapter,
+with the `forge-claim land` child scripted: each child answers the one JSON line the test scripts (`ScriptedChild`), which
+is the adapter's whole contract. What the child does to the lock (its waits, retries and refs) is the .NET tool's own
+and is held by its ForgeLand tests.
 
 The caller acquires the lock before the first preview; `preview` takes it one-shot when it is
 free (issue 1376), `run` re-checks it right before it may merge, proceeds only on
 `already_held`, and releases it on every ending but a `confirm` or `wait` that can still merge.
 """
 import json
+import sys
 import unittest
 from unittest import mock
 
-from agent_tools.claims import forge_markers as fm
+from agent_tools.claims import land_lock_adapter
+from agent_tools.system import siblings
 from agent_tools.release import release_driver, release_lock
 from . import release_driver_support as rs
 from . import release_test_support as support
 from . import forge_world
 from .forge_world import CANONICAL, LAND_LOCK, SYNC_ROWS, ForgeWorld
+from .land_lock_child import ScriptedChild, install
 
 SLUG, COMMIT = CANONICAL["slug"], CANONICAL["commit"]
 REF = LAND_LOCK.format(branch="dev")
 OTHER = "b" * 40
 HELD = {"verdict": "already_held", "lock_sha": COMMIT, "detail": None}
 RELEASED = {"verdict": "released", "lock_sha": None, "detail": None}
+
+
+TIER = "integration"  # git worlds and fake-forge children, over the release driver
+
+
+class LockLine:
+    """What the child answers, as a test sets it: `held` is the sha the lock names (none is free) and `error` an
+    `error` answer every acquire gives. An acquire answers `already_held` at the held sha, `acquired` (and takes it) when
+    free and `held_by` another pull request otherwise; a release answers `released` at the held sha and `not_held`
+    otherwise."""
+
+    def __init__(self, world: ForgeWorld, held: str | None = COMMIT) -> None:
+        self.world, self.held, self.error = world, held, None
+        self.at: list[tuple[str, int]] = []  # each call's action and how many forge calls the release had made before it
+        self.freed: list[str] = []  # the shas a release freed
+
+    def child(self) -> ScriptedChild:
+        return ScriptedChild({"acquire": self.acquire, "release": self.release})
+
+    def sha(self, argv) -> str:
+        return argv[argv.index("--sha") + 1]
+
+    def acquire(self, argv) -> dict:
+        sha = self.sha(argv)
+        self.at.append(("acquire", len(self.world.calls())))
+        if self.error:
+            return {"verdict": "error", "error": self.error, "detail": f"{self.error}: scripted",
+                    "lock_sha": None, "pr": None, "by": None}
+        if self.held == sha:
+            return {"verdict": "already_held", "lock_sha": sha, "pr": 21, "by": None}
+        if self.held is None:
+            self.held = sha
+            return {"verdict": "acquired", "lock_sha": sha, "pr": 21, "by": None}
+        return {"verdict": "held_by", "lock_sha": self.held, "pr": 77, "by": None}
+
+    def release(self, argv) -> dict:
+        self.at.append(("release", len(self.world.calls())))
+        if self.held == self.sha(argv):
+            self.freed.append(self.held)
+            self.held = None
+            return {"verdict": "released", "lock_sha": None, "pr": None, "by": None}
+        return {"verdict": "not_held", "lock_sha": self.held, "pr": None, "by": None}
 
 
 class MergeInProgress(rs.StatefulForge):
@@ -33,6 +80,64 @@ class MergeInProgress(rs.StatefulForge):
         return observed
 
 
+class ReleaseLockCallTest(unittest.TestCase):
+    """`call` is one `forge-claim land` child through the adapter, not the land lock in this process."""
+
+    def setUp(self):
+        install(self, ScriptedChild())  # the dotnet row names a tool, as on an installed host
+
+    def run_call(self, action, line):
+        child = ScriptedChild({action: line})
+        install(self, child)
+        return release_lock.call(action, SLUG, "dev", COMMIT), child.argvs
+
+    def test_acquire_and_release_each_run_one_forge_claim_land_child(self):
+        base = siblings.platform_argv(land_lock_adapter.NAME, land_lock_adapter.ROW)
+        tail = ["--repo", SLUG, "--branch", "dev", "--sha", COMMIT]
+        acquired, argvs = self.run_call("acquire", {"verdict": "acquired", "lock_sha": COMMIT, "pr": 21,
+                                                    "by": None})
+        self.assertEqual(argvs, [[*base, "land", "acquire", *tail, "--release", "--tries", "2"]])
+        self.assertEqual(acquired, {"verdict": "acquired", "lock_sha": COMMIT, "detail": None})
+        released, argvs = self.run_call("release", {"verdict": "released", "lock_sha": None, "pr": None,
+                                                    "by": None})
+        self.assertEqual(argvs, [[*base, "land", "release", *tail, "--tries", "1"]])
+        self.assertEqual(released, RELEASED)
+        for name in ("agent_tools.claims.forge_claim", "agent_tools.claims.forge_land_lock"):
+            self.assertNotIn(name, sys.modules)  # the lock is a child's, never imported or run in this process
+
+    def test_a_held_by_answer_names_its_pull_request_and_holder_in_the_detail(self):
+        lock, _ = self.run_call("acquire", {"verdict": "held_by", "lock_sha": OTHER, "pr": 77,
+                                            "by": "host/session"})
+        self.assertEqual(lock, {"verdict": "held_by", "lock_sha": OTHER,
+                                "detail": "pull request 77, host/session"})
+
+    def test_an_error_answer_names_its_code_and_detail(self):
+        lock, _ = self.run_call("acquire", {"verdict": "error", "error": "no_open_pr", "detail": "no_open_pr: x",
+                                            "lock_sha": None, "pr": None, "by": None})
+        self.assertEqual(lock["verdict"], "error")
+        self.assertEqual(lock["detail"], "no_open_pr: no_open_pr: x")
+
+    def test_an_acquire_that_does_not_name_the_requested_sha_is_an_error_verdict(self):
+        for verdict in ("already_held", "acquired"):
+            for lock_sha in (None, OTHER, [COMMIT]):
+                with self.subTest(verdict=verdict, lock_sha=lock_sha):
+                    lock, _ = self.run_call("acquire", {"verdict": verdict, "lock_sha": lock_sha, "pr": None,
+                                                        "by": None})
+                    self.assertEqual((lock["verdict"], lock["lock_sha"]), ("error", None))
+                    self.assertIn("not " + COMMIT, lock["detail"])
+
+    def test_a_malformed_line_or_a_failed_child_is_an_error_verdict_not_a_raise(self):
+        for stdout in ("", "not json\n", '{"verdict": "released"}\n'):
+            with self.subTest(stdout=stdout):
+                lock, _ = self.run_call("release", stdout)
+                self.assertEqual((lock["verdict"], lock["lock_sha"]), ("error", None))
+        install(self, ScriptedChild())
+        with mock.patch.object(land_lock_adapter, "subprocess") as broken:
+            broken.run.side_effect = OSError("no such program")
+            self.assertEqual(release_lock.call("release", SLUG, "dev", COMMIT)["detail"],
+                             "OSError: no such program")
+
+
 class LockCase(unittest.TestCase):
     def setUp(self):
         self.world = ForgeWorld(self)
@@ -42,7 +147,9 @@ class LockCase(unittest.TestCase):
         self.forge = rs.StatefulForge(self.world)
         self.world.merge_ready()
         self.world.sync_ready()
-        self.world.land_lock_ready()
+        self.line = LockLine(self.world)
+        self.child = self.line.child()
+        install(self, self.child)
 
     def driver(self, forge=None):
         project = rs.project(self, profiles={"two-branch": support.merge_profile()},
@@ -53,27 +160,27 @@ class LockCase(unittest.TestCase):
     def index(self, matches):
         return next(i for i, call in enumerate(self.world.calls()) if matches(call["argv"]))
 
-    def swaps(self):
-        return [c["argv"] for c in self.world.calls()
-                if c["argv"][:2] == ["api", "graphql"] and "updateRefs(" in c["argv"][3]]
-
     def merges(self):
         return [c for c in self.world.calls() if c["argv"][:2] == ["pr", "merge"]]
 
-    def lock_reads(self):
-        return [c for c in self.world.calls() if "agent-locks" in " ".join(c["argv"])]
+    def lock_actions(self):
+        return self.child.actions()
 
-    def held_by_other(self):
-        """Another pull request (77) is the open one at the sha `OTHER`."""
-        repo = {"full_name": SLUG}
-        self.world.respond_json("gh", ["api", f"repos/{SLUG}/commits/{OTHER}/pulls?per_page=100"], [{
-            "number": 77, "state": "open", "merged_at": None, "base": {"ref": "dev", "repo": repo},
-            "head": {"ref": "issue-77-x", "sha": OTHER, "repo": repo}}])
-        owner, name = SLUG.split("/")
-        self.world.respond_json(
-            "gh", ["api", "graphql", "-f", f"query={fm.CLOSING_ISSUES}", "-f", f"owner={owner}",
-                   "-f", f"name={name}", "-F", "number=77"],
-            {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": []}}}}})
+    def refs(self):
+        """The land lock ref as the scripted lock stands: the one ref it names, or none."""
+        return {} if self.line.held is None else {REF: self.line.held}
+
+    def swaps(self):
+        """The releases that freed the lock."""
+        return self.line.freed
+
+    def lock_reads(self):
+        return self.child.argvs
+
+    def hold(self, sha):
+        """Another process took (or freed) the lock under the release."""
+        self.line.held = sha
+
 
     def refused(self, code, driver, between=None):
         shown = driver.preview(rs.candidate())
@@ -93,13 +200,13 @@ class HeldLockTest(LockCase):
         driver = self.driver()
         _, result = rs.release(driver, rs.candidate())
         self.assertEqual((result["state"], result["next"]), ("succeeded", "done"))
-        self.assertEqual((result["lock"], self.world.refs()), (RELEASED, {}))
+        self.assertEqual((result["lock"], self.refs()), (RELEASED, {}))
         self.assertEqual(result["sync"]["status"], "done")
         merge = self.index(lambda argv: argv[:2] == ["pr", "merge"])
-        release = self.index(lambda argv: argv[:2] == ["api", "graphql"] and "updateRefs(" in argv[3])
+        release = next(made for action, made in self.line.at if action == "release")  # the forge calls made before it
         sync = self.index(lambda argv: argv == SYNC_ROWS["sync.contained"]["argv"][1:])
         self.assertLess(merge, release)
-        self.assertLess(release, sync)
+        self.assertLessEqual(release, sync)
         self.assertIn("--match-head-commit", self.merges()[0]["argv"])
         rerun = driver.run(None, [])
         self.assertEqual((rerun["next"], rerun["lock"]), ("done", None))
@@ -108,19 +215,19 @@ class HeldLockTest(LockCase):
     def test_a_release_that_waits_before_its_merge_keeps_the_lock(self):
         _, result = rs.release(self.driver(MergeInProgress(self.world)), rs.candidate())
         self.assertEqual((result["next"], result["lock"], result["sync"]), ("wait", HELD, None))
-        self.assertEqual((self.world.refs(), self.swaps()), ({REF: COMMIT}, []))
+        self.assertEqual((self.refs(), self.swaps()), ({REF: COMMIT}, []))
 
     def test_a_release_parked_before_its_merge_releases_the_lock(self):
         self.world.merge_ready(merge_exit=1, merge_stderr="GraphQL: Head branch is out of date")
         _, result = rs.release(self.driver(), rs.candidate())
         self.assertEqual((result["state"], result["next"]), ("attention_required", "attention"))
-        self.assertEqual((result["lock"], result["sync"], self.world.refs()), (RELEASED, None, {}))
+        self.assertEqual((result["lock"], result["sync"], self.refs()), (RELEASED, None, {}))
 
     def test_abandon_releases_the_lock(self):
         driver = self.driver()
         rs.seed(driver, merge=support.MERGE)
         result = driver.abandon()
-        self.assertEqual((result["state"], result["lock"], self.world.refs()),
+        self.assertEqual((result["state"], result["lock"], self.refs()),
                          ("abandoned", RELEASED, {}))
 
     def crashed(self, operation):
@@ -129,15 +236,15 @@ class HeldLockTest(LockCase):
         shown = driver.preview(rs.candidate())
         with self.assertRaises(rs.Crash):
             driver.run(rs.candidate(), [c["token"] for c in shown["confirmations"]])
-        self.assertEqual(self.world.refs(), {REF: COMMIT})  # a raised effect releases nothing
+        self.assertEqual(self.refs(), {REF: COMMIT})  # a raised effect releases nothing
         self.clock.advance(release_driver.CUSTODY_TTL_MS + 1)
         return driver, [c["token"] for c in driver.preview(None)["confirmations"]]
 
     def test_a_resume_that_finds_the_merge_done_releases_without_checking(self):
         driver, tokens = self.crashed("pr_merge")
-        self.world.respond_json("gh", ["api", f"repos/{SLUG}/commits/{COMMIT}/pulls?per_page=100"], [])
+        self.line.error = "no_open_pr"
         result = driver.run(None, tokens)
-        self.assertEqual((result["next"], result["lock"], self.world.refs()), ("done", RELEASED, {}))
+        self.assertEqual((result["next"], result["lock"], self.refs()), ("done", RELEASED, {}))
 
     def test_a_run_that_starts_after_the_merge_makes_no_lock_call(self):
         driver, tokens = self.crashed("tag")
@@ -147,17 +254,17 @@ class HeldLockTest(LockCase):
         result = driver.run(None, tokens)
         self.assertEqual((result["next"], result["lock"]), ("done", None))
         self.assertEqual((len(self.lock_reads()), self.swaps()), (before, []))
-        self.assertEqual(self.world.refs(), {REF: COMMIT})  # stale: its pull request is merged
+        self.assertEqual(self.refs(), {REF: COMMIT})  # stale: its pull request is merged
 
     def test_a_resumed_release_checks_the_lock_before_it_invokes_the_merge(self):
         driver = self.driver()
         rs.seed(driver, merge=support.MERGE)
         tokens = [c["token"] for c in driver.preview(None)["confirmations"]]
-        self.world.set_ref(REF, None)
+        self.hold(None)
         with self.assertRaises(release_driver.Refusal) as caught:
             driver.run(None, tokens)
         self.assertEqual(caught.exception.code, "land_lock_lost")
-        self.assertEqual((self.merges(), self.world.refs()), ([], {REF: COMMIT}))
+        self.assertEqual((self.merges(), self.refs()), ([], {REF: COMMIT}))
         self.assertIsNone(driver.current()[1].custody)
         tokens = [c["token"] for c in driver.preview(None)["confirmations"]]
         result = driver.run(None, tokens)
@@ -168,12 +275,12 @@ class PreviewLockTest(LockCase):
     """Issue 1376 (ADR-release-008): `preview` takes the land lock the run will hold."""
 
     def test_a_run_right_after_a_preview_of_a_free_lock_merges(self):
-        self.world.land_lock_ready(lock=None)
+        self.hold(None)
         driver = self.driver()
         shown = driver.preview(rs.candidate())
         self.assertTrue(shown["runnable"])
         self.assertEqual(shown["lock"]["verdict"], "acquired")
-        self.assertEqual(self.world.refs(), {REF: COMMIT})
+        self.assertEqual(self.refs(), {REF: COMMIT})
         result = driver.run(rs.candidate(), [c["token"] for c in shown["confirmations"]])
         self.assertEqual((result["state"], result["next"]), ("succeeded", "done"))
         self.assertEqual(result["lock"], RELEASED)
@@ -182,10 +289,10 @@ class PreviewLockTest(LockCase):
     def test_a_preview_of_the_held_lock_leaves_the_ref_unchanged(self):
         shown = self.driver().preview(rs.candidate())
         self.assertEqual(shown["lock"], HELD)
-        self.assertEqual((self.world.refs(), self.swaps()), ({REF: COMMIT}, []))
+        self.assertEqual((self.refs(), self.swaps()), ({REF: COMMIT}, []))
 
     def test_a_resumed_preview_takes_the_lock_its_merge_needs(self):
-        self.world.land_lock_ready(lock=None)
+        self.hold(None)
         driver = self.driver()
         rs.seed(driver, merge=support.MERGE)
         shown = driver.preview(None)
@@ -195,24 +302,23 @@ class PreviewLockTest(LockCase):
         self.assertEqual(len(self.merges()), 1)
 
     def test_a_preview_another_pull_request_holds_is_not_runnable(self):
-        self.world.land_lock_ready(lock=OTHER)
-        self.held_by_other()
+        self.hold(OTHER)
         driver = self.driver()
         shown = driver.preview(rs.candidate())
         self.assertEqual((shown["runnable"], shown["refusal"]["code"]), (False, "land_lock_held"))
         self.assertIn(f"held_by {OTHER} (pull request 77)", shown["refusal"]["detail"])
         self.assertEqual((shown["confirmations"], shown["lock"]["verdict"]), ([], "held_by"))
-        self.assertEqual((self.world.refs(), self.swaps()), ({REF: OTHER}, []))
+        self.assertEqual((self.refs(), self.swaps()), ({REF: OTHER}, []))
         self.assertFalse((driver.project.common_dir / "agent-release").exists())
 
     def test_a_preview_whose_lock_cannot_be_checked_is_not_runnable(self):
-        self.world.respond_json("gh", ["api", f"repos/{SLUG}/commits/{COMMIT}/pulls?per_page=100"], [])
+        self.line.error = "no_open_pr"
         shown = self.driver().preview(rs.candidate())
         self.assertEqual((shown["runnable"], shown["refusal"]["code"]),
                          (False, "land_lock_unavailable"))
         self.assertIn("no_open_pr", shown["refusal"]["detail"])
         self.assertEqual(shown["confirmations"], [])
-        self.assertEqual(self.world.refs(), {REF: COMMIT})
+        self.assertEqual(self.refs(), {REF: COMMIT})
 
     def test_every_lock_verdict_the_preview_cannot_keep_is_reported_in_the_document(self):
         for verdict, code in (("already_held", None), ("acquired", None),
@@ -250,24 +356,23 @@ class RefusedLockTest(LockCase):
     def test_a_lock_the_run_had_to_take_refuses_and_creates_nothing(self):
         """`acquired` exits 0 too, but means the lock was lost: the head may have moved."""
         detail = self.refused("land_lock_lost", self.driver(),
-                              between=lambda: self.world.set_ref(REF, None))
+                              between=lambda: self.hold(None))
         self.assertIn("(acquired)", detail)
         self.assertIn("preview again", detail)
-        self.assertEqual(self.world.refs(), {REF: COMMIT})
+        self.assertEqual(self.refs(), {REF: COMMIT})
 
     def test_a_lock_another_pull_request_holds_refuses_and_creates_nothing(self):
-        self.held_by_other()
         detail = self.refused("land_lock_held", self.driver(),
-                              between=lambda: self.world.set_ref(REF, OTHER))
+                              between=lambda: self.hold(OTHER))
         self.assertIn(f"held_by {OTHER} (pull request 77)", detail)
-        self.assertEqual((self.world.refs(), self.swaps()), ({REF: OTHER}, []))
+        self.assertEqual((self.refs(), self.swaps()), ({REF: OTHER}, []))
 
     def test_a_resumed_release_whose_head_moved_parks_and_can_be_abandoned(self):
         """Review of PR 879: the commit of a resumed release is fixed, so a pull request that
         moved past it must park, never refuse on every run."""
         driver = self.driver()
         tid = rs.seed(driver, merge=support.MERGE)
-        self.world.respond_json("gh", ["api", f"repos/{SLUG}/commits/{COMMIT}/pulls?per_page=100"], [])
+        self.line.error = "no_open_pr"
         reason = f"merge: release pull request no longer at {COMMIT}"
         for _ in range(3):
             shown = driver.preview(None)
@@ -282,65 +387,30 @@ class RefusedLockTest(LockCase):
             status = driver.status()["release"]
             self.assertEqual((status["reason"], status["parked_from"]), (reason, "publishing"))
             self.assertIsNone(driver.current()[1].custody)
-        self.assertEqual((self.merges(), self.world.refs()), ([], {}))
+        self.assertEqual((self.merges(), self.refs()), ([], {}))
         self.assertEqual((driver.abandon()["state"], driver.current()[1].transaction_id),
                          ("abandoned", tid))
         self.assertTrue(driver.preview(rs.candidate())["mode"] == "new")
 
-    def test_a_transient_failure_of_the_check_is_retried_once(self):
-        run, calls, slept = release_lock.forge_land_lock.run, [], []
-
-        def flaky(args, attempts=None):
-            calls.append(args.action)
-            if len(calls) == 1:
-                raise release_lock.forge_land_lock.forge_api.ForgeError("gh_timeout", "slow")
-            return run(args, attempts)
-
-        with mock.patch.object(release_lock.forge_land_lock, "run", flaky), \
-                mock.patch.object(release_lock, "sleep", slept.append):
-            _, result = rs.release(self.driver(), rs.candidate())
-        self.assertEqual((result["next"], result["lock"]), ("done", RELEASED))
-        self.assertEqual((calls, slept), (["acquire", "acquire", "acquire", "release"],
-                                          [release_lock.RETRY_DELAY]))
-
-    def test_a_failure_that_is_not_transient_or_repeats_is_not_retried_again(self):
-        error = release_lock.forge_land_lock.forge_api.ForgeError
-        for raised, tries in ((error("gh_failed", "denied"), 1), (error("gh_timeout", "slow"), 2)):
-            with self.subTest(code=raised.code):
-                calls = []
-
-                def failing(args, attempts=None):
-                    calls.append(args.action)
-                    raise raised
-
-                with mock.patch.object(release_lock.forge_land_lock, "run", failing), \
-                        mock.patch.object(release_lock, "sleep", lambda _: None):
-                    lock = release_lock.call("acquire", SLUG, "dev", COMMIT)
-                    self.assertEqual(release_lock.call("release", SLUG, "dev", COMMIT)["verdict"],
-                                     "error")
-                self.assertEqual((lock["verdict"], calls), ("error", ["acquire"] * tries + ["release"]))
-                self.assertFalse(release_lock.gone(lock))
-
     def test_a_lock_that_cannot_be_checked_refuses_and_creates_nothing(self):
         detail = self.refused(
             "land_lock_unavailable", self.driver(),
-            between=lambda: self.world.respond_json(
-                "gh", ["api", f"repos/{SLUG}/commits/{COMMIT}/pulls?per_page=100"], []))
+            between=lambda: setattr(self.line, "error", "no_open_pr"))
         self.assertIn("no_open_pr", detail)
-        self.assertEqual(self.world.refs(), {REF: COMMIT})
+        self.assertEqual(self.refs(), {REF: COMMIT})
 
 
 class LockFailureTest(LockCase):
     def test_a_lock_that_cannot_be_released_never_fails_the_published_release(self):
-        run = release_lock.forge_land_lock.run
+        run = self.child.run
 
-        def failing(args, attempts=None):
-            if args.action == "release":
+        def failing(argv, **kwargs):
+            if argv[argv.index("land") + 1] == "release":
                 raise OSError("the network is gone")
-            return run(args, attempts)
+            return run(argv, **kwargs)
 
         driver = self.driver()
-        with mock.patch.object(release_lock.forge_land_lock, "run", failing):
+        with mock.patch.object(self.child, "run", failing):
             _, result = rs.release(driver, rs.candidate())
         self.assertEqual((result["state"], result["next"]), ("succeeded", "done"))
         self.assertEqual(result["lock"], {"verdict": "error", "lock_sha": None,
@@ -353,18 +423,12 @@ class LockFailureTest(LockCase):
             def land(inner, request):
                 super().land(request)
                 if request["operation"] == "pr_merge":
-                    self.world.set_ref(REF, OTHER)
+                    self.hold(OTHER)
 
-        self.world.respond_json("gh", ["api", f"repos/{SLUG}/commits/{OTHER}/pulls?per_page=100"], [])
-        owner = SLUG.split("/")[0]
-        for listing in (f"pulls?state=open&base=dev&sort=updated&direction=desc&per_page=100&page=1",
-                        f"pulls?state=closed&base=dev&sort=updated&direction=desc&per_page=100&page=1",
-                        f"pulls?state=all&head={owner}:dev&sort=updated&direction=desc&per_page=100"):
-            self.world.respond_json("gh", ["api", f"repos/{SLUG}/{listing}"], [])
         _, result = rs.release(self.driver(Moved(self.world)), rs.candidate())
         self.assertEqual((result["state"], result["next"]), ("succeeded", "done"))
         self.assertEqual(result["lock"], {"verdict": "not_held", "lock_sha": OTHER, "detail": None})
-        self.assertEqual(self.world.refs(), {REF: OTHER})
+        self.assertEqual(self.refs(), {REF: OTHER})
 
 
 class SingleBranchTest(unittest.TestCase):

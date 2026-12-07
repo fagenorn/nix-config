@@ -138,7 +138,7 @@ def sprint_page_words():
             + [view.CLOSING_OUTCOME_TEXT.get(s, deliveries.stage_words(s)) for s in stages]
             + [summary]
             + [engine_runs.line_text(engine_state(s)) for s in procedure_check.STAGES]
-            + [answer.LOOK_APPROVES.format(option="Approve this head", head="aaaaaaa", pr=12, issue=7),
+            + [answer.LOOK_APPROVES.format(option="Approve this version", head="aaaaaaa", pr=12, issue=7),
                answer.LOOK_RECORDING.format(head="aaaaaaa", issue=7),
                answer.LOOK_MOVED.format(found="bbbbbbb", head="aaaaaaa")])
 
@@ -444,8 +444,8 @@ class FixedWordsTest(unittest.TestCase):
         for name in names:
             with self.subTest(stop=name):
                 self.assertEqual(sprint.words_found(stopped_line(name)), [])
-        self.assertEqual(stopped_line("verify"), "stopped at testing the change, needs your decision")
-        self.assertEqual(stopped_line("claim-lost"), "stopped at claim lost, needs your decision")
+        self.assertEqual(stopped_line("verify"), "stopped at testing the change, with its manager")
+        self.assertEqual(stopped_line("claim-lost"), "stopped at claim lost, with its manager")
 
     def test_the_adoption_and_registration_texts_are_among_the_scanned_words(self):
         scanned = console_words()

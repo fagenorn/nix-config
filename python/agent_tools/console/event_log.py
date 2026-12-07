@@ -192,11 +192,16 @@ is not in `KEPT_KINDS`.
 Three kinds are kept in part (#1129): `INBOX_SEEN` (`inbox.seen`), `INBOX_CHANGED` (`inbox.changed`)
 and `INBOX_GONE` (`inbox.gone`) are not in `KEPT_KINDS`, but the retention pass leaves, whatever its
 age, the newest row of each inbox item (the project and the payload's `key`) when that row is a
-`seen` or `changed` row whose payload carries a `wait` object (an owner check that is not due) and no
+`seen` or `changed` row whose payload carries a `wait` object (an owner check that is not due) or a
+non-empty `blocked_by` or a non-empty `blocked_elsewhere` list of strings, as the inbox reads it (a card not ready) and no
 `project.unregistered` row of its project is newer. An idle project is polled only while it holds
-such a wait, and an unchanged wait appends no row, so removing the row would end the polling and the
-waiting line with it, and the check would never become a card once its time came. A gone row, a
-superseded row and every other inbox row go like any other.
+such a wait or card, and an unchanged one appends no row, so removing the row would end the polling and the
+waiting line or Coming up line with it, and the item would never become a card once its time came or its blocker closed. A gone row, a
+superseded row and every other inbox row go like any other, except (#2276) that the pass also leaves, whatever its age, every
+`seen` and `changed` row of an item (the project and the payload's `key`) whose newest `seen`, `changed` or `gone` row is a
+`seen` or `changed` row that is not answered and whose `kind` is in `PERSON_CHECK_KINDS` (a check that needs a person), when no
+`project.unregistered` row of its project is newer: the first row that made it answerable (`ready_since`) is what its three-day
+handoff to the owner counts from, so a fold after a pass or a restart gives the same time.
 
 Another is kept in part (#1011): a session's profile is assigned by its `SESSION_SEEN` and
 `SESSION_PROFILE` rows, and a profile's last use is read from the session's later `SESSION_HOOK` rows
@@ -239,6 +244,8 @@ SCHEMA_VERSION = 13
 LOGIN_MAX = 254
 _LOGIN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+")
 RETENTION = timedelta(days=90)
+# The inbox kinds of a check that needs a person; `held_checks.PERSON_KINDS` is the same tuple (a test pins it).
+PERSON_CHECK_KINDS = ("manual-check", "verdict", "owner-review")
 
 GOAL_STATED = "goal.stated"
 GOAL_WITHDRAWN = "goal.withdrawn"
@@ -566,7 +573,7 @@ class EventLog:
             return self._transaction(remove)
 
     def retain(self) -> int:
-        """Remove the rows older than the retention window, keeping each profile's newest sign-in reading, exclusion in force and the pin in force, and the newest activation started and finished rows, and the access list in force, and every question key receipt, and the registry rows that say who owned a root; return how many."""
+        """Remove the rows older than the retention window, keeping each profile's newest sign-in reading, exclusion in force and the pin in force, and the newest activation started and finished rows, and the access list in force, and every question key receipt, and the registry rows that say who owned a root, and every inbox row of an open check that needs a person since its newest inbox.gone; return how many."""
         with self._lock:
             now = datetime.fromisoformat(self._clock())
             cutoff = (now - RETENTION).astimezone(timezone.utc).isoformat(
@@ -577,7 +584,8 @@ class EventLog:
                     "UPDATE retention SET cutoff = ? WHERE id = 1 AND cutoff < ?",
                     (cutoff, cutoff))
                 marks = ", ".join("?" * len(KEPT_KINDS))
-                return self._connection.execute(
+                self._open_person_checks()
+                removed = self._connection.execute(
                     f"DELETE FROM events WHERE at < ? AND kind NOT IN ({marks}) "
                     "AND NOT (kind = ? AND seq = (SELECT MAX(newer.seq) FROM events AS newer "
                     "WHERE newer.kind = events.kind AND json_extract(newer.payload, '$.profile') "
@@ -610,12 +618,20 @@ class EventLog:
                     "AND json_type(later.payload, '$.pinned') = 'false' "
                     "AND json_extract(later.payload, '$.profile') = "
                     "json_extract(events.payload, '$.profile'))) "
-                    "AND NOT (kind IN (?, ?) AND json_type(events.payload, '$.wait') IS 'object' "
+                    "AND NOT (kind IN (?, ?) AND (json_type(events.payload, '$.wait') IS 'object' "
+                    "OR COALESCE(json_array_length(events.payload, '$.blocked_by'), 0) > 0 "
+                    "OR (COALESCE(json_array_length(events.payload, '$.blocked_elsewhere'), 0) > 0 "
+                    "AND NOT EXISTS (SELECT 1 FROM json_each(events.payload, '$.blocked_elsewhere') AS part "
+                    "WHERE part.type IS NOT 'text'))) "
                     "AND seq = (SELECT MAX(newer.seq) FROM events AS newer "
                     "WHERE newer.kind IN (?, ?, ?) AND newer.project IS events.project "
                     "AND json_extract(newer.payload, '$.key') IS json_extract(events.payload, '$.key')) "
                     "AND NOT EXISTS (SELECT 1 FROM events AS ended WHERE ended.kind = ? "
                     "AND ended.project IS events.project AND ended.seq > events.seq)) "
+                    "AND NOT (kind IN (?, ?) AND EXISTS (SELECT 1 FROM temp.held_person AS person "
+                    "WHERE person.project = IFNULL(events.project, '') "
+                    "AND person.key = IFNULL(json_extract(events.payload, '$.key'), '') "
+                    "AND events.seq > person.since)) "
                     "AND NOT (kind IN (?, ?) AND seq = (SELECT MAX(owner.seq) FROM events AS owner "
                     "WHERE owner.kind IN (?, ?) AND owner.at < ? AND "
                     "json_extract(owner.payload, '$.session_id') "
@@ -646,14 +662,44 @@ class EventLog:
                     (cutoff, *sorted(KEPT_KINDS), SIGNIN_READING, SIGNIN_READING, PROFILE_EXCLUSION,
                      PROFILE_PIN,
                      INBOX_SEEN, INBOX_CHANGED, INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, PROJECT_UNREGISTERED,
+                     INBOX_SEEN, INBOX_CHANGED,
                      SESSION_SEEN, SESSION_PROFILE, SESSION_SEEN, SESSION_PROFILE, cutoff,
                      SESSION_HOOK, cutoff, ACTIVATION_STARTED, ACTIVATION_FINISHED, SHARING_TAILNET,
                      SHARING_COLLEAGUE, SHARING_COLLEAGUE, SHARING_REMOVED,
                      ACCOUNT_ADDED, ACCOUNT_ADDED, ACCOUNT_REMOVAL, *ACCOUNT_GONE_OUTCOMES,
                      PROJECT_QUESTION_KEYED, PROJECT_REGISTERED, PROJECT_UNREGISTERED,
                      PROJECT_REGISTERED)).rowcount
+                self._connection.execute("DROP TABLE temp.held_person")
+                return removed
 
             return self._transaction(remove)
+
+    def _open_person_checks(self) -> None:
+        """Fill `temp.held_person`, one row per (project, key) whose newest `seen`, `changed` or `gone` row is a `seen` or
+        `changed` row that is not answered and whose `kind` is a person check's: `since` is the newest `gone` row of that
+        key or `project.unregistered` row of its project (0 with none), and a row of the key is kept when it is newer. One
+        grouped pass over the inbox rows, so a pass costs what the log holds, not that squared; the caller drops the table."""
+        person_marks = ", ".join("?" * len(PERSON_CHECK_KINDS))
+        self._connection.execute("DROP TABLE IF EXISTS temp.held_person")
+        self._connection.execute(
+            "CREATE TEMP TABLE held_person (project TEXT NOT NULL, key TEXT NOT NULL, since INTEGER NOT NULL, "
+            "PRIMARY KEY (project, key)) WITHOUT ROWID")
+        self._connection.execute(
+            "WITH inbox AS (SELECT seq, kind, project, json_extract(payload, '$.key') AS item "
+            "FROM events WHERE kind IN (?, ?, ?)), "
+            "newest AS (SELECT project, item, MAX(seq) AS seq, "
+            "MAX(CASE WHEN kind = ? THEN seq END) AS gone FROM inbox GROUP BY project, item), "
+            "ended AS (SELECT project, MAX(seq) AS seq FROM events WHERE kind = ? GROUP BY project) "
+            "INSERT INTO temp.held_person (project, key, since) "
+            "SELECT IFNULL(newest.project, ''), IFNULL(newest.item, ''), "
+            "MAX(IFNULL(newest.gone, 0), IFNULL(ended.seq, 0)) "
+            "FROM newest JOIN events AS latest ON latest.seq = newest.seq "
+            "LEFT JOIN ended ON ended.project IS newest.project "
+            "WHERE latest.kind IN (?, ?) AND json_type(latest.payload, '$.answered') IS NOT 'true' "
+            f"AND json_extract(latest.payload, '$.kind') IN ({person_marks}) "
+            "GROUP BY IFNULL(newest.project, ''), IFNULL(newest.item, '')",
+            (INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, INBOX_GONE, PROJECT_UNREGISTERED,
+             INBOX_SEEN, INBOX_CHANGED, *PERSON_CHECK_KINDS))
 
     def events(self) -> list[Event]:
         with self._lock:

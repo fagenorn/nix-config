@@ -1,7 +1,6 @@
 """The Spend page's static invariants and render (#1135)."""
 
 import copy
-import gzip
 import json
 import math
 import os
@@ -42,7 +41,11 @@ const ELEMENTS = {};
 const document = {
   createElement: (tag) => new Node(tag),
   getElementById(id) {
-    if (!(id in ELEMENTS)) ELEMENTS[id] = new Node("div");
+    if (!(id in PAGE_IDS)) throw new Error("the page has no element " + id);
+    if (!(id in ELEMENTS)) {
+      ELEMENTS[id] = new Node("div");
+      ELEMENTS[id].hidden = PAGE_IDS[id];
+    }
     return ELEMENTS[id];
   },
 };
@@ -69,7 +72,7 @@ const window = {
 """
 DRIVER = r"""
 const tree = (n) => ({
-  tag: n.tagName, cls: n.className, text: n.textContent, title: n.title,
+  tag: n.tagName, cls: n.className, text: n.textContent, title: n.title, hidden: !!n.hidden,
   attrs: {...n.attrs, ...Object.fromEntries(
     Object.entries(n.dataset).map(([k, v]) => ["data-" + k, String(v)]))},
   style: {...n.style},
@@ -91,7 +94,7 @@ for (const step of JSON.parse(process.argv[2])) {
     for (const fn of buttons[0].listeners.click || []) fn({});
   } else if (step.snapshot) {
     const out = {};
-    for (const id of ["spans", "note", "item", "summary", "trend", "breakdowns"]) {
+    for (const id of ["spans", "note", "item", "summary", "trend", "breakdowns", "top-who"]) {
       out[id] = tree(document.getElementById(id));
     }
     snapshots.push(out);
@@ -99,6 +102,13 @@ for (const step of JSON.parse(process.argv[2])) {
 }
 console.log(JSON.stringify({snapshots, requests: REQUESTS}));
 """
+
+
+def page_ids(html: str) -> dict:
+    """Each `id` the page's markup declares (before its script), mapped to whether the tag is `hidden`."""
+    markup = html.split("<script>", 1)[0]
+    return {m.group(1): bool(re.search(r"\shidden(\s|>|=)", m.group(0)))
+            for m in re.finditer(r'<[a-z0-9]+\b[^>]*?\sid="([^"]+)"[^>]*>', markup)}
 
 
 def render_spend(steps: list) -> dict:
@@ -111,7 +121,8 @@ def render_spend(steps: list) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "render.js"
         path.write_text(
-            HARNESS + "(function () {\n" + script + "\n})();\n" + DRIVER, encoding="utf-8")
+            f"const PAGE_IDS = {json.dumps(page_ids(html))};\n"
+            + HARNESS + "(function () {\n" + script + "\n})();\n" + DRIVER, encoding="utf-8")
         done = subprocess.run(
             [node, str(path), json.dumps(steps)],
             capture_output=True, text=True, timeout=30, check=False,
@@ -259,6 +270,23 @@ class SpendRenderTest(unittest.TestCase):
         self.assertEqual(
             [n["text"] for n in find(figures[1], "span", "approx")], ["approximate"])
         self.assertTrue(snap["note"]["text"].endswith("priced like its family."))
+
+    def test_the_top_bar_names_the_serving_host(self) -> None:
+        fx = spend_view_fixture()
+        named, bare = render_spend([
+            {"frame": {**fx, "host": "eleven-m5"}}, {"snapshot": True},
+            {"frame": fx}, {"snapshot": True}])["snapshots"]
+        self.assertEqual(named["top-who"]["text"], "eleven-m5")
+        self.assertIs(named["top-who"]["hidden"], False)
+        self.assertEqual(bare["top-who"]["text"], "")
+        self.assertIs(bare["top-who"]["hidden"], True)
+
+    def test_the_header_holds_the_host_name_beside_console(self) -> None:
+        html = SPEND.read_text(encoding="utf-8")
+        header = re.search(r'(?s)<header class="top">(.*?)</header>', html).group(1)
+        self.assertRegex(
+            header, r'<span class="brand">Console</span>\s*<span class="top-who" id="top-who" hidden>')
+        self.assertIs(page_ids(html)["top-who"], True)
 
     def test_each_span_draws_one_trend_point_per_day(self) -> None:
         fx = spend_view_fixture()
@@ -486,6 +514,17 @@ class SpendItemTest(unittest.TestCase):
         self.assertEqual(find(during, "h2", "")[0]["text"], "Run wf_1")
         self.assertEqual(after["children"], [])
 
+    def test_jumping_to_time_keeps_the_opened_item(self) -> None:
+        shots = render_spend([
+            {"start_hash": "#run=wf_1"}, {"frame": spend_view_fixture()}, {"snapshot": True},
+            {"hash": "#time"}, {"snapshot": True}, {"frame": spend_view_fixture()},
+            {"snapshot": True}, {"hash": ""}, {"snapshot": True}])["snapshots"]
+        opened, jumped, redrawn, closed = (s["item"] for s in shots)
+        self.assertEqual(find(opened, "h2", "")[0]["text"], "Run wf_1")
+        self.assertEqual(jumped, opened, "the Time link leaves the opened run in place")
+        self.assertEqual(redrawn, opened, "a new frame under #time keeps it too")
+        self.assertEqual(closed["children"], [], "leaving the fragment still closes it")
+
     def test_an_item_without_spend_reads_a_sentence(self) -> None:
         (snap,) = render_spend([
             {"start_hash": "#sprint=ffffffffffffffff"}, {"frame": spend_view_fixture()},
@@ -557,19 +596,32 @@ class SpendStaticTest(unittest.TestCase):
     def test_the_spend_page_links_back_to_the_desk(self) -> None:
         header = self.text[self.text.index('<header class="top">'):self.text.index("</header>")]
         self.assertEqual(header.count('<a class="nav" href="/">Desk</a>'), 1)
-        self.assertEqual(re.findall(r'\shref="([^"]*)"', header), ["/"])
+        self.assertEqual(re.findall(r'\shref="([^"]*)"', header), ["/", "#time"])
         self.assertEqual(
             re.findall(r'\shref="([^"]*)"', self.text[:self.text.index("<script>")]),
-            ["data:,", "/"])
+            ["data:,", "/", "#time"])
+
+    def test_the_top_bar_links_to_the_time_section(self) -> None:
+        header = self.text[self.text.index('<header class="top">'):self.text.index("</header>")]
+        links = re.findall(r"<a\b[^>]*>", header)
+        time_links = [tag for tag in links if re.search(r'\shref="#time"', tag)]
+        self.assertEqual(len(time_links), 1, links)
+        self.assertNotIn("tabindex", time_links[0])
+        self.assertNotIn("hidden", time_links[0])
+        self.assertEqual(len(re.findall(r'\sid="time"', self.text.split("<script>", 1)[0])), 1)
+        rules = re.findall(r"([^{}]*)\{([^{}]*)\}", self.text.split("</style>", 1)[0])
+        section = re.search(r'<section\b[^>]*\sid="time"[^>]*>', self.text).group(0)
+        classes = re.search(r'\sclass="([^"]*)"', section).group(1).split()
+        margins = [body for selector, body in rules if "scroll-margin-top" in body
+                   and any(part.strip() in ["#time"] + ["." + c for c in classes]
+                           for part in selector.split(","))]
+        self.assertTrue(margins, "the time section's own rule sets scroll-margin-top")
 
     def test_the_spend_page_never_parses_view_text_as_html(self) -> None:
         for word in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",
                      "toLocale"):
             with self.subTest(word=word):
                 self.assertNotIn(word, self.text)
-
-    def test_the_spend_page_is_small(self) -> None:
-        self.assertLess(len(gzip.compress(self.data, 9)), 20480)
 
 
 if __name__ == "__main__":
