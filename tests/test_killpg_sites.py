@@ -25,7 +25,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_stop, verify_slot
+from agent_tools.delivery import decision_card, engine_stop, verify_slot
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_exec
 
@@ -39,6 +39,7 @@ SITES = {
     "console/activation_run.py::stop_tree": "gone",
     "console/manager.py::_kill_group": "gone",
     "console/signin_run.py::_Client.kill_group": "conditional",  # EPERM is ended only on macOS once the leader exited
+    "delivery/decision_card.py::_kill_group": "gone",
     "delivery/engine_stop.py::_send_group": "gone",
     "delivery/never_rise.py::_end_child": "gone",
     "delivery/verify_slot.py::_Run.handle": "gone",
@@ -245,6 +246,12 @@ class KillpgSitesTest(unittest.TestCase):
         with mock.patch.object(engine_stop.os, "killpg", killpg):
             self.assertIsNone(engine_stop._send_group(4242, signal.SIGTERM))
         self.assertEqual(killpg.call_args_list, [mock.call(4242, signal.SIGTERM)])
+
+    def test_a_decision_card_group_that_refuses_the_kill_is_reaped_and_not_an_error(self):
+        process = mock.Mock(pid=4242)
+        with mock.patch.object(decision_card.os, "killpg", side_effect=REFUSED):
+            self.assertIsNone(decision_card._kill_group(process))
+        process.wait.assert_called_once_with()
 
     def test_a_verify_slot_group_that_refuses_the_signal_is_gone_and_not_an_error(self):
         with mock.patch.object(verify_slot.os, "killpg", side_effect=REFUSED):
