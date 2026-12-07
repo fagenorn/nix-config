@@ -73,11 +73,12 @@ def folded_sprint(*reports) -> SprintState:
 
 
 def _card(opened_ms) -> dict:
-    """One owner card a reader can open: opened at `opened_ms`, with the question and the blocked work the page draws."""
+    """One owner card a reader can open: opened at `opened_ms`, with the question, the sprint title and the blocked work the page draws."""
     record = open_item("p00", "k1", 4)
     return {("p00", "k1"): dataclasses.replace(
         record, waiting_since=iso(opened_ms),
-        item={**record.item, "question": CARD_QUESTION, "blocks": "the purchase slice", "blocker": False})}
+        item={**record.item, "question": CARD_QUESTION, "blocks": "the purchase slice", "blocker": False,
+               "title": "Ship the importer"})}
 
 
 def moment_5(until=STATED_UNTIL, reason=WAIT_REASON, now=R + 5 * MIN, opened=R - 10 * MIN, **extra) -> dict:
