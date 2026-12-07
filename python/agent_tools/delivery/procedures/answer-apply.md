@@ -4,6 +4,8 @@ Work only in the worktree {{preflight.worktree_path}} on the branch {{preflight.
 
 When the answer asks for a change to the code, make the smallest change and a regression test that fails without it, then commit the change and its test together as exactly one commit directly on {{answer-located.head}}. When the answer asks for no change (it answers a planning or review question, or what it asks is already in the worktree), change nothing and return done with commit equal to start_head and notes saying why, since empty notes stop the run; never commit an edit you did not make.
 
+An earlier session of this step may have been cut after it started and left uncommitted edits in the worktree. They are its attempt to apply this same answer: read git status and the diff first, keep and finish what the answer asks for, undo the rest by editing the files back (never git checkout, git restore, git reset or git clean), and commit the whole change once.
+
 The build then runs again from its preflight, and its review reads your commit.
 
 Run only the tests the answer names, the regression test you added and each test file the change itself created or edited, never a whole suite, a whole touched set or a declared command that runs a set of tests: the pull request's checks rerun everything after the push. Return tests: each command you ran.

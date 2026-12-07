@@ -234,7 +234,9 @@ names the one its approved preflight read (issue 2362). A worktree with uncommit
 `error` `dirty_worktree`, a worktree not checked out on the issue's branch is `error` `wrong_branch`, and a `base` that
 is not under `HEAD` is `error` `base_unreachable`. An answer fix cut after its fixer started, before its check ran
 (`land_tally.answer_fix_pending`), is placed again as unread (`read` false) over the recorded placement's `base`, so the
-answer is applied once more on the head the fixer left, and its review covers that range; an unreviewed commit it may have
+answer is applied once more on the head the fixer left, and its review covers that range; a build's `answer-apply` session
+cut before it finished (`land_tally.answer_apply_pending`) is placed again as unread too, and its uncommitted edits are no
+`dirty_worktree`: the session that applies the answer again finishes them; an unreviewed commit it may have
 left holds a plain `looked` as a committed one does. With `--worktree-path`, a
 reply that names `head` as its commit (`unchanged`, `silent`) while the worktree's `HEAD` is another commit is `not-done`.
 With the optional `--base B` of `fixed --holder`, an `unchanged` reply with `B` not `H` while an answer commit no review
@@ -669,7 +671,10 @@ def answer_place(args: argparse.Namespace) -> dict:
     if _git(path, "branch", "--show-current").strip() != place["branch"]:
         raise Failure("wrong_branch", f"{path} is not checked out on the branch {place['branch']}")
     head = _git(path, "rev-parse", "HEAD").strip()
-    if _git(path, "status", "--porcelain", "--untracked-files=no").strip():
+    # a build's answer session cut before it finished may have left edits: the session that applies the answer again
+    # finishes them, so they are not the dirty worktree that refuses a placement
+    cut_apply = _tally(land_tally.answer_apply_pending, args.holder)
+    if _git(path, "status", "--porcelain", "--untracked-files=no").strip() and not cut_apply:
         raise Failure("dirty_worktree", "the worktree has uncommitted edits")
     published = _tally(land_tally.recorded, args.holder, land_tally.OPENED, None,
                        lambda result: _int_pr(result) is not None and _head_of(result) is not None)
@@ -682,7 +687,8 @@ def answer_place(args: argparse.Namespace) -> dict:
     if base != head and _git_exit(path, "merge-base", "--is-ancestor", base, "HEAD")[0] != 0:
         raise Failure("base_unreachable", f"the published head {base} is not under the worktree's head")
     # an answer fix cut after its fixer started has not applied the answer: its read does not count
-    read = _tally(land_tally.answer_read, args.holder) and not _tally(land_tally.answer_fix_pending, args.holder)
+    read = (_tally(land_tally.answer_read, args.holder) and not cut_apply
+            and not _tally(land_tally.answer_fix_pending, args.holder))
     return {"verdict": "placed", **{key: place[key] for key in ("worktree_path", "branch", "integration_branch")},
             "head": head, "base": base, "read": read}
 

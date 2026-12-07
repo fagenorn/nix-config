@@ -25,7 +25,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_markers, land_lock_adapter
-from agent_tools.delivery import engine_commands, issue_branch, land_tally, landing
+from agent_tools.delivery import engine_commands, engine_ledger, issue_branch, land_tally, landing
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api, siblings
 from agent_tools.verification import verified_tree
@@ -36,6 +36,7 @@ from .engine_fixture import AdoptedFixtures, FixtureProject
 from .forge_world import ForgeWorld
 from .guard_policy_world import GuardPolicyWorld
 from .land_lock_child import ScriptedChild, install
+from . import land_ledger_support
 from .land_ledger_support import LedgerMaker
 from .test_issue_setup import gh_only
 from .test_land_tally import answer
@@ -1563,6 +1564,54 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.assertEqual(answer, {"verdict": "placed", "worktree_path": str(other), "branch": "bound-branch",
                                   "integration_branch": "main", "head": moved, "base": moved, "read": True})
         self.assertNotEqual(moved, head)
+
+    def answered_build(self, *, applied: bool) -> str:
+        """The holder of a direct build the owner answered at its `task` stop, whose `answer-apply` session started (its
+        process read the answer) and was cut; with `applied` the session also finished and took its transition."""
+        root = self.run_of("direct")
+        stamp = {"at": land_ledger_support.AT}
+        for event in ({"event": "stop_reached", "step": "implement", "stop": "task", "need": "owner-decision"},
+                      {"event": "run_continued", "step": "implement", "answer": "use the other name\n"},
+                      {"event": "process_started", "step": "answer-apply", "visit": 1, "pid": 5,
+                       "started": land_ledger_support.AT, "answered": True}):
+            engine_ledger.append_event(root, {**stamp, **event})
+        self.enter(root, "answer-apply", 1)
+        if applied:
+            engine_ledger.append_event(root, {**stamp, "event": "transition_taken", "step": "answer-apply", "visit": 1,
+                                              "outcome": "done", "to": "implement"})
+        return f"host-a/{root.name}"
+
+    def test_answer_place_places_a_cut_answer_apply_again_as_unread(self):
+        """The `answer-apply` session was killed and the preflight rewound the run: the session's process read the
+        answer, but its change was never made, so the placement after the rewind must not call the answer read."""
+        land, worktree, head = self.world()
+
+        status, answer = self.answer_place(land, self.answered_build(applied=False))
+
+        self.assertEqual((status, answer["verdict"], answer["head"], answer["read"]), (0, "placed", head, False), answer)
+
+    def test_answer_place_places_a_cut_answer_apply_over_the_edits_it_left(self):
+        """The killed session left uncommitted edits: the placement is the one that lets the next session finish them,
+        not the `dirty_worktree` error that would drop the answer."""
+        land, worktree, head = self.world()
+        tracked = land.world.git(worktree, "ls-files").split()[0]
+        (worktree / tracked).write_text("edited\n", encoding="utf-8")
+
+        status, answer = self.answer_place(land, self.answered_build(applied=False))
+
+        self.assertEqual((status, answer["verdict"], answer["head"], answer["read"]), (0, "placed", head, False), answer)
+
+    def test_answer_place_calls_a_finished_answer_apply_read_and_refuses_edits_after_it(self):
+        land, worktree, head = self.world()
+        holder = self.answered_build(applied=True)
+
+        status, answer = self.answer_place(land, holder)
+        self.assertEqual((status, answer["verdict"], answer["read"]), (0, "placed", True), answer)
+
+        tracked = land.world.git(worktree, "ls-files").split()[0]
+        (worktree / tracked).write_text("edited\n", encoding="utf-8")
+        status, answer = self.answer_place(land, holder)
+        self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "dirty_worktree"), answer)
 
     def test_answer_place_refuses_a_binding_that_is_not_all_three_flags(self):
         land, worktree, _ = self.world()

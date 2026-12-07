@@ -149,6 +149,24 @@ class BuildAnswerReplayTest(unittest.TestCase):
                 self.assertIsInstance(result.action, StartSession)
                 self.assertEqual((result.action.step, result.action.visit), ("answer-apply", 1))
 
+    def test_a_cut_answer_apply_whose_preflight_read_changed_rewinds_to_the_preflight_and_applies_the_answer_again(self):
+        for procedure in PROCEDURE_NAMES:
+            with self.subTest(procedure=procedure):
+                preflight = reported("preflight", "clear", PREFLIGHTS[procedure])
+                cut = preflight + events_of((LOCATED,)) + [{"type": "entered", "step": "answer-apply"}]
+                inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": [], "answered": "task", "stopped": "task"}
+
+                point = engine_core.reentry(load(PROCEDURES, procedure), inputs, cut, None)
+                # the rewind keeps the preflight and the placement the tally grades unread (a cut answer-apply)
+                again = self.replay_events(procedure, "task", preflight + events_of((LOCATED,)))
+
+                # direct reads its issue (a read, always stale); outline-build's preflight holds for the run
+                self.assertEqual(point, {"direct": engine_core.Reentry("preflight", 1, ("preflight",)),
+                                         "outline-build": engine_core.Reentry("answer-apply", 1, ())}[procedure])
+                self.assertIsInstance(again.action, StartSession)
+                self.assertEqual(again.action.step, "answer-apply")
+                self.assertNotIn(BUILD[procedure], {step for step, _ in edges_of(again)})
+
     def test_a_carried_child_replays_its_placement_as_first_graded(self):
         findings = dict(LITE_CLEAN, verdict="findings", findings=[FINDING])
         built = reported("implement", "done", IMPLEMENTED) + reported("prove", "unmeasured", UNMEASURED)
