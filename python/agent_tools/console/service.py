@@ -921,7 +921,7 @@ Questions (#891): `POST /api/ask` is a manager write dispatched like `/api/brief
 is `console: ask_refused <sprint_id> secret refused` and 403 `secret refused`, any other
 `sprints.Refused` is `console: ask_refused <sprint_id> <reason>` and 409 with the reason, any other
 exception is `console: ask_failed <Type>: <message>` and 500 `ask failed`; success is 200
-`application/json` `{"questions":<n>,"round":<id>}` (sorted keys, compact). `ask_questions(sprint_id,
+`application/json` `{"questions":<n>,"round":<id>}` (sorted keys, compact), with `"no_steps"` (#2343: `card_parts.no_steps`, `[{"index":<i>,"lacks":[...]}]`) only when a question lacks steps; the round is taken all the same, and one whose questions all have steps answers as before. `ask_questions(sprint_id,
 secret, round_)`, under the ingest lock, is `_manager_sprint` (`NOT_OPEN`, then `SecretRefused`),
 `Refused(NOT_STARTED)` unless the sprint's brief is approved, `Refused(ENDED)` unless
 `sprints.takes_questions` (a stopped, closed or ended sprint asks no more), `sprints.checked_round`
@@ -932,8 +932,7 @@ picture is not among the sprint's own stored pictures but another sprint has sto
 `pictures.present` finds no regular file for it (the check writes nothing and runs under the lock
 every sweep holds; a sprint's own pictures also include those a kept `questions.asked` row names, so
 retention does not end the ownership), then `Refused(REPEATS_OPEN)` (#2307) for the first question
-whose ask equals that of an open question its own `replaces` does not name, then
-`Refused(REPLACES_UNCHANGED)` (#2332) for the first question whose `replaces` names an open question that
+whose ask equals that of an open question its own `replaces` does not name (a twin already open beside the question it replaces, with that very ask, is no repeat unless `sprints.unchanged` finds the replacement equals that twin, #2343), then `Refused(REPLACES_UNCHANGED)` (#2332) for the first question whose `replaces` names an open question that
 `sprints.unchanged` finds it equals (nothing to change: the open card stays as it is; not for a dry run without `uploading`, whose
 question lacks its file members); it appends exactly one
 `questions.asked` row `{"sprint_id", "goal", "blocker", "questions"}` (the checked round) plus a
@@ -942,8 +941,7 @@ keeps those pictures), folds,
 publishes and returns the row's `seq` (the round's id) and the question count; it nudges nobody.
 A body that also carries `"dry_run": true` runs every one of those refusals through `check_round`
 (the same `_checked_ask` under the same lock) and appends and publishes nothing; the 200 answer is
-`{"questions":<n>}` without a round (`sprint ask` sends its round without its `file` members first,
-so a refusal comes before any upload). A dry run may also carry `"uploading": [<picture id>, ...]`, unique
+`{"questions":<n>}` without a round, and with the same `no_steps` member (`sprint ask` sends its round without its `file` members first, so a refusal comes before any upload). A dry run may also carry `"uploading": [<picture id>, ...]`, unique
 picture ids (an empty list included: the round is whole) and only beside `dry_run` (else 400 `bad round`): `check_round(sprint_id, secret, round_,
 uploading)` passes them to `_checked_ask`, which skips the ownership check (`PICTURE_FOREIGN`,
 `PICTURE_UNKNOWN`) for exactly those ids, the ones the command is about to upload; every other picture is
@@ -2008,7 +2006,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from agent_tools.console import (
-    action_permit, project_question, account_add, account_remove, activation, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
+    action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -2185,7 +2183,7 @@ MANAGER_WRITES: frozenset[str] = frozenset({BRIEF_PATH, REPORT_PATH, CLOSE_PATH,
                                             NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH,
                                             LIVE_FAULT_PATH, PERMIT_PATH, PROMPT_PATH, PICTURE_PATH})
 MAX_RECAP_BYTES = 4096
-MAX_ASK_BYTES = 65536
+MAX_ASK_BYTES = card_parts.MAX_ASK_BYTES
 MAX_WITHDRAW_QUESTION_BYTES = 4096
 MAX_NOTICE_BYTES = 16384
 MAX_LIVE_FAULT_BYTES = 16384
@@ -3223,10 +3221,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return self._refuse(400, "bad round")
         try:
             if dry_run:
-                count = self.server.console.check_round(
+                count, no_steps = self.server.console.check_round(
                     sprint_id, secret, round_, uploading)
             else:
-                round_id, count = self.server.console.ask_questions(sprint_id, secret, round_)
+                round_id, count, no_steps = self.server.console.ask_questions(sprint_id, secret, round_)
         except sprints.SecretRefused:
             print(f"console: ask_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
             return self._refuse(403, sprints.SECRET_REFUSED)
@@ -3236,7 +3234,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         except Exception as error:
             print(f"console: ask_failed {type(error).__name__}: {error}", file=sys.stderr)
             return self._refuse(500, "ask failed")
-        answer = {"questions": count} if dry_run else {"questions": count, "round": round_id}
+        answer = {"questions": count, **({} if dry_run else {"round": round_id}), **({"no_steps": no_steps} if no_steps else {})}
         self._send(200, "application/json", json.dumps(
             answer, sort_keys=True, separators=(",", ":")).encode())
 
@@ -9699,7 +9697,9 @@ class ConsoleService(ActionPermit):
             own = question.get("replaces", {})
             for open_ in sprints.open_questions(sprint):
                 if (open_.question == question["question"]
-                        and (open_.round_id, open_.index) != (own.get("round"), own.get("index"))):
+                        and (open_.round_id, open_.index) != (own.get("round"), own.get("index"))
+                        and not (n in replaced and replaced[n].question == question["question"] and (
+                            files_withheld or not sprints.unchanged(question, open_, checked["blocker"])))):
                     raise sprints.Refused(sprints.REPEATS_OPEN.format(
                         n=n, round=open_.round_id, index=open_.index))
         for n, old in replaced.items():
@@ -9710,16 +9710,16 @@ class ConsoleService(ActionPermit):
         return sprint, checked
 
     def check_round(self, sprint_id: str, secret: str, round_: dict,
-                    uploading: frozenset[str] | None = None) -> int:
-        """The question count of a round `ask_questions` would take now; nothing is written.
+                    uploading: frozenset[str] | None = None) -> tuple[int, list[dict]]:
+        """The question count and the `no_steps` list of a round `ask_questions` would take now; nothing is written.
 
         `uploading` None means the round's file members were left out; a set, even an empty one, means it is whole."""
         with self._ingest:
-            return len(self._checked_ask(
-                sprint_id, secret, round_, uploading is None, uploading or frozenset())[1]["questions"])
+            checked = self._checked_ask(sprint_id, secret, round_, uploading is None, uploading or frozenset())[1]["questions"]
+            return len(checked), card_parts.no_steps(checked)
 
-    def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int]:
-        """Append one `questions.asked` event for an approved sprint; the round's id and size."""
+    def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int, list[dict]]:
+        """Append one `questions.asked` event for an approved sprint; the round's id and size and its `no_steps`."""
         with self._ingest:
             sprint, checked = self._checked_ask(sprint_id, secret, round_)
             payload = {"sprint_id": sprint_id, "goal": sprint.goal, "blocker": checked["blocker"],
@@ -9733,7 +9733,7 @@ class ConsoleService(ActionPermit):
                     payload["look_repo"] = bound
             appended = self.log.append([(QUESTIONS_ASKED, sprint.project_id, payload)])
             self._apply(appended)
-            return appended[-1].seq, len(checked["questions"])
+            return appended[-1].seq, len(checked["questions"]), card_parts.no_steps(checked["questions"])
 
     def withdraw_question(self, sprint_id: str, secret: str, round_id: int, index: int) -> int:
         """Append one `question.withdrawn` event for an open question of the sprint; its seq."""

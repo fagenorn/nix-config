@@ -102,7 +102,7 @@ unreadable or malformed file is exit 2. A new batch asks those entries and the o
 `## Needs from a person` (only for an issue it admits, and none an earlier batch of the project asked) as one start
 round with `sprint ask`, records them in a `needs` event, and starts every issue at once, none waiting on a card. An
 entry that no card was asked for is named with its `reason` (no sprint in the environment, the console's refusal, or
-the entries past the round's ten questions) on stderr as `start_needs: <JSON list>` before the first issue starts, and
+the entries past the questions one round takes) on stderr as `start_needs: <JSON list>` before the first issue starts, and
 again in the table's `start_needs`, only when there is one (`engine_batch` is the contract).
 
 `--answer <file>` continues a run stopped at any stop whose recorded need is `owner-decision` and that is not recorded `answerable: false`, with the owner's binding answer,

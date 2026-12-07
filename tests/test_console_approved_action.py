@@ -16,7 +16,7 @@ T0 = 1_795_000_000.0
 
 class ActionCase(PermitCase):
     def ask_action(self, svc, sid, command=ACTION_COMMAND):
-        round_id, _ = svc.ask_questions(sid, self.secret(sid), {"questions": [{
+        round_id, _, _ = svc.ask_questions(sid, self.secret(sid), {"questions": [{
             "question": "May the manager run this one Apply on the throwaway console?",
             "blocks": "the registration check", "options": ["Run it once", "Do not run it"],
             "recommended": "Run it once", "owner_only": True,

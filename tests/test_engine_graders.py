@@ -99,6 +99,8 @@ LANE_RESULTS = {"issue.body": "x\n\n## Acceptance criteria\n\n- [ ] a\n", "issue
 OUTLINE_ISSUE = ("# t\n\nbody\n\n## Acceptance criteria\n\n- [ ] [code] one\n- [ ] [code] two\n\n"
                  "## Comment 1\n\n- [ ] [code] not a criterion\n")
 COLON_ISSUE = "# t\n\nbody\n\n## Acceptance criteria:\n\n- [ ] [code] one\n"
+CONFLICTS = [{"finding": ".github/workflows/ci.yaml", "restates": "a file that conflicts with origin/main"},
+             {"finding": "lib/agent-tools.nix", "restates": "a file that conflicts with origin/main"}]
 TITLED_ISSUE = "# Acceptance criteria\n\nbody\n\n## Acceptance criteria\n\n- [ ] [code] one\n"
 S1 = {"n": 1, "change": "c", "files": ["a.py"], "test": "t", "assertion": "a"}
 S2 = dict(S1, n=2, change="d")
@@ -135,6 +137,12 @@ class GraderTest(unittest.TestCase):
         ("prove-gate", {"run.stopped": "task", "run.answered": "task", "prove.named": []}, "answer"),
         ("prove-gate", {"run.stopped": "task", "run.answered": None, "prove.named": []}, "stop"),
         ("prove-gate", {"run.stopped": "direct-review", "run.answered": "direct-review", "prove.named": []}, "stop"),
+        ("prove-gate", {"run.stopped": None, "prove.named": CONFLICTS, "prove.verdict": "error"}, "resolve"),
+        ("prove-gate", {"run.stopped": "slice-conflict", "prove.named": CONFLICTS, "prove.verdict": "error"}, "resolve"),
+        ("prove-gate", {"run.stopped": None, "prove.named": CONFLICTS, "prove.verdict": "passing"}, "stop"),
+        ("prove-gate", {"run.stopped": "direct-review", "prove.named": CONFLICTS}, "stop"),
+        ("prove-gate", {"run.stopped": "task", "prove.named": CONFLICTS, "prove.verdict": "error"}, "answer"),
+        ("prove-gate", {"run.stopped": None, "run.answered": "task", "prove.named": CONFLICTS, "prove.verdict": "error"}, "answer"),
         ("prove-accepted", {"run.answered": "task", "prove-fix.notes": "n", "prove-fix.start_head": "a", "prove-fix.commit": "a"},
          "accepted"),
         ("prove-accepted", {"run.answered": None, "prove-fix.notes": "n", "prove-fix.start_head": "a", "prove-fix.commit": "a"},
@@ -340,6 +348,17 @@ class GraderTest(unittest.TestCase):
         self.assertEqual(grade(**{"issue.marked": None}), "standard")
         self.assertEqual(grade(**{"issue.marked": True}), "standard")
         self.assertEqual(grade(**{"issue.lane_paths": None}), "standard")
+
+    def test_the_prove_gate_resolves_an_unanswered_error_that_names_conflicting_files_and_names_them(self):
+        gate = GRADERS["prove-gate"]
+        refused = {"run.stopped": None, "prove.named": CONFLICTS, "prove.verdict": "error"}
+        answered = {**refused, "run.stopped": "task"}
+
+        self.assertEqual(gate.outcomes, ("stop", "answer", "resolve"))
+        self.assertEqual(gate.grade(refused), "resolve")
+        self.assertEqual(gate.names(refused), tuple(CONFLICTS))
+        self.assertEqual(gate.grade(answered), "answer")
+        self.assertEqual(gate.names(answered), ())
 
     def test_each_grader_case_grades_its_outcome(self):
         for name, results, expected in self.GRADER_CASES:

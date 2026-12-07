@@ -31,7 +31,8 @@ class SprintActionTest(Case):
         self.assertEqual((got.returncode, got.stdout, got.stderr), (
             1, "", "sprint: refused 409: question 1 names an action, so it must be owner_only\n"))
         owned = self.store.parent / "action-owned.json"
-        owned.write_text(json.dumps({"questions": [{**Q0, "owner_only": True, "action": action}]}))
+        owned.write_text(json.dumps({"questions": [{**Q0, "owner_only": True, "action": action,
+                                                         "steps": "1. Pick the first option"}]}))
         got = run_sprint("ask", *common, "--round-file", owned)
         self.assertEqual((got.returncode, got.stderr), (0, ""))
         (row,) = self.asked_rows()
