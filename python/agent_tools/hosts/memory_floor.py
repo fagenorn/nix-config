@@ -70,6 +70,13 @@ understates what it frees. Each unread pid logs one `footprint_unread pid=<pid> 
 line while it stays (`Loop.unread_logged`, in memory only, reset each sample to the pids still unread), and a
 kill entry records `unread_processes` when that count is nonzero.
 
+The floor never silently leaves an agent-user process out: `unattributed()` finds every agent-user process that
+is not protected, not started by launchd, in no workload and in no refused tree, grouped under its topmost such
+ancestor, and the loop logs one `unattributed_root owner=<user> root_pid=<pid> root=<json> processes=<n>
+tree_gib=<size> unread=<n>` line per root pid while it stays (`Loop.unattributed_logged`, in memory only, reset each
+sample to the roots still unattributed, so a root logs again after it leaves and returns). It only logs: such a
+tree is never ended.
+
 The selection is pure over a process table, so it runs against stubbed tables. The enforcement loop
 reaches the machine only through `Io`: it samples available memory, ends workloads in class order
 while memory stays under the floor for the declared samples (and any workload over the run bound),
@@ -233,6 +240,18 @@ class Workload:
 @dataclass(frozen=True)
 class Refused:
     """A tree rooted at a process launchd started: never a workload, so never signalled."""
+
+    owner: str
+    root_pid: int
+    root_command: str
+    pids: tuple[int, ...]
+    size: int
+    unread: int = 0
+
+
+@dataclass(frozen=True)
+class Unattributed:
+    """An agent-user tree in no workload: its topmost such ancestor, members, read size and unread count."""
 
     owner: str
     root_pid: int
@@ -645,6 +664,55 @@ def _refusals_of(
     return sorted(refused, key=lambda r: (-r.size, r.root_pid))
 
 
+def unattributed(
+    table: dict[int, Proc], owners: Owners, protected: Collection[int],
+    workloads: Collection[Workload], refused: Collection[Refused],
+) -> list[Unattributed]:
+    """The agent-user trees left out of every workload, so the floor never silently leaves a process out.
+
+    A process counts when it is the agent user's, not protected, not started by launchd, in no workload and
+    in no refused tree. Each is grouped under its topmost such ancestor, the climb a loop so a cycle or a
+    1400-deep chain never raises (a cycle's root is its lowest pid); largest first.
+    """
+    taken = {pid for w in workloads for pid in w.pids} | {pid for r in refused for pid in r.pids}
+    left = {
+        pid for pid, p in table.items()
+        if pid > 1 and p.uid == owners.agent_uid and pid not in protected and pid not in taken
+        and not launchd_started(p)
+    }
+    roots: dict[int, int] = {}
+    for start in sorted(left):
+        path, on_path, pid = [], set(), start
+        while True:
+            if pid in roots:
+                root = roots[pid]
+                break
+            path.append(pid)
+            on_path.add(pid)
+            parent = table[pid].ppid
+            if parent not in left:
+                root = pid
+                break
+            if parent in on_path:
+                root = min(path[path.index(parent):])
+                break
+            pid = parent
+        for below in path:
+            roots[below] = root
+    members: dict[int, list[int]] = {}
+    for pid, root in roots.items():
+        members.setdefault(root, []).append(pid)
+    result = []
+    for root, pids in members.items():
+        size, unread = size_of(table, pids)
+        result.append(
+            Unattributed(
+                owners.agent_user, root, table[root].command, tuple(sorted(pids)), size, unread
+            )
+        )
+    return sorted(result, key=lambda u: (-u.size, u.root_pid))
+
+
 @dataclass(frozen=True)
 class Limits:
     floor_bytes: int
@@ -693,6 +761,7 @@ class Loop:
     priority_kept_pid: int | None = None
     refused_logged: set[int] = field(default_factory=set)
     unread_logged: set[int] = field(default_factory=set)
+    unattributed_logged: set[int] = field(default_factory=set)
     remembered: dict[int, tuple[int, str]] = field(default_factory=dict)
     announced: bool = True
     pressure_last_kill_at: datetime | None = None
@@ -830,6 +899,21 @@ def _unread(io: Io, loop: Loop, table: dict[int, Proc], owners: Owners, out: Cal
     loop.unread_logged = unread
 
 
+def _unattributed(
+    io: Io, loop: Loop, left: list[Unattributed], out: Callable[[str], None]
+) -> None:
+    """Log one line per unattributed root not logged by the last read; a root that left logs again on return."""
+    at = io.now().isoformat(timespec="seconds")
+    for u in left:
+        if u.root_pid not in loop.unattributed_logged:
+            out(
+                f"{at} unattributed_root owner={u.owner} root_pid={u.root_pid}"
+                f" root={json.dumps(u.root_command[:200])} processes={len(u.pids)}"
+                f" tree_gib={u.size / GIB:.1f} unread={u.unread}\n"
+            )
+    loop.unattributed_logged = {u.root_pid for u in left}
+
+
 def _candidates(
     limits: Limits, io: Io, owners: Owners, loop: Loop, record: dict, out: Callable[[str], None]
 ) -> Candidates | None:
@@ -852,6 +936,7 @@ def _candidates(
     }
     _refusals(io, loop, refused, out)
     _unread(io, loop, table, owners, out)
+    _unattributed(io, loop, unattributed(table, owners, protected, found, refused), out)
     return Candidates(found, omlx_pid, refused, table, protected, holders)
 
 

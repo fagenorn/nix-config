@@ -43,6 +43,7 @@ from agent_tools.hosts.memory_floor import (
     read_table,
     selection,
     step,
+    unattributed,
     workloads,
 )
 from agent_tools.hosts.omlx_memory_watch import ReadingError
@@ -634,8 +635,9 @@ class FloorTest(unittest.TestCase):
         daemon = Daemon([10, 10, 10, 10, 50, 10, 10, 10, 10], only_protected)
         daemon.sample(9)
         self.assertEqual(daemon.fake.signals, [])
-        self.assertEqual(len(daemon.lines), 2)
-        for line in daemon.lines:
+        unmet = [line for line in daemon.lines if " unattributed_root " not in line]
+        self.assertEqual(len(unmet), 2)
+        for line in unmet:
             self.assertRegex(line, UNMET_LINE.format(available="10.0", largest="0.0"))
 
 
@@ -757,6 +759,47 @@ class FootprintReadTest(unittest.TestCase):
         self.assertEqual(daemon.record.get("floor_unmets", 0), 0)
 
 
+class UnattributedTest(unittest.TestCase):
+    def test_an_agent_user_tree_in_no_workload_is_logged_once_per_root_with_its_count_and_size(self):
+        tree = (
+            proc(400, 1, 501, SCRATCH, 1, "node server.js"),
+            proc(401, 400, 501, SCRATCH, 1, "node worker"),
+            proc(402, 401, 501, SCRATCH, 0.5, "node leaf"),
+        )
+        others = (
+            proc(300, 1, 501, W1, 4, "node vitest run"),  # a workload member
+            proc(500, 1, 501, SCRATCH, 3, "/opt/omlx serve"),  # protected
+            proc(501, 500, 501, SCRATCH, 3),  # protected: below the oMLX server
+            proc(600, 1, 501, SCRATCH, 3, "/usr/sbin/cupsd"),  # a refused tree: launchd started it
+            proc(601, 600, 501, SCRATCH, 3),
+            proc(700, 1, 502, SCRATCH, 3),  # another user's
+        )
+        table = table_of(*tree, *others)
+        protected = protected_pids(table, 500, set())
+        found, refused = selection(table, OWNERS, protected)
+        self.assertEqual([r.root_pid for r in refused], [600])
+        (root,) = unattributed(table, OWNERS, protected, found, refused)
+        self.assertEqual((root.owner, root.root_pid, root.root_command), ("anis", 400, "node server.js"))
+        self.assertEqual((set(root.pids), root.size, root.unread), ({400, 401, 402}, int(2.5 * GIB), 0))
+
+        # The daemon's stub holds no oMLX server, so the protected pair is not part of its table.
+        table = {pid: p for pid, p in table.items() if pid not in {500, 501}}
+        daemon = Daemon([40], table)
+        daemon.sample(2)
+        lines = [line for line in daemon.lines if " unattributed_root " in line]
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(
+            lines[0],
+            r" unattributed_root owner=anis root_pid=400 root=\"node server.js\" processes=3 tree_gib=2.5 unread=0\n$",
+        )
+        # The tree leaves, and logs again when it returns.
+        daemon.fake.base = {pid: p for pid, p in table.items() if pid not in {400, 401, 402}}
+        daemon.sample()
+        daemon.fake.base = table
+        daemon.sample(2)
+        self.assertEqual(len([line for line in daemon.lines if " unattributed_root " in line]), 2)
+
+
 class StartLineTest(unittest.TestCase):
     def test_a_restarted_daemon_announces_its_class_order_once(self):
         daemon = Daemon([40], w1_and_w2())
@@ -847,7 +890,7 @@ class RunBoundTest(unittest.TestCase):
         daemon = Daemon([100], session_tree(30))
         daemon.sample()
         self.assertEqual(daemon.fake.signals, [(signal.SIGTERM, 301), (signal.SIGTERM, 300)])
-        (line,) = daemon.lines
+        (line,) = [line for line in daemon.lines if " unattributed_root " not in line]
         self.assertIn(" owner=anis workload=agent:session:300 root_pid=300 ", line)
         self.assertIn("reason=run_bound", line)
         self.assertEqual(daemon.record["recent"][0]["workload"], "agent:session:300")
