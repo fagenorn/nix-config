@@ -72,6 +72,10 @@ class MainMergeRunTest(Scenario):
         # the checks ran again on the resolved head, which holds main's fix: they pass only because main's change is in it
         resolved = self.stored(merge, "merge-of")["head"]
         self.assertEqual(self.stored(merge, "merge-of")["merge_commit"], resolved)
+        # the landing gate read the child's review in the run's record, found no merge of main left unreviewed on the
+        # resolved head, and only then did the landing start
+        self.assertLess(walked.index(("land-held", "none")), walked.index(("landing", "done")))
+        self.assertEqual(self.stored(root, "land-held")["head"], resolved)
         verify = self.child(run, "verify", last=True)
         self.assertNotEqual(self.child(run, "verify"), verify)
         checks = self.stored(verify, "checks")

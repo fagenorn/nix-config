@@ -34,8 +34,7 @@ setUpModule = install_platform_manifest_in_environ
 
 NAMES = ("deliver", "default", "outline")
 STEPS = StepCoverage(PROCEDURES, NAMES, only=tuple(f"{name}.{step}" for name in NAMES
-                                                   for step in ("continue-sync", "main-merge", "main-merge-held",
-                                                                "main-merge-gap")))
+                                                   for step in ("continue-sync", "main-merge", "main-merge-gap")))
 STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command": "issue-setup",
         "subcommand": "integration-sync", "holds": "run", "max_visits": 4,
         "mutates": True, "check": {"command": "issue-setup", "subcommand": "integration-sync"},
@@ -45,16 +44,16 @@ STEP = {"id": "continue-sync", "stage": "verifying", "kind": "command", "command
                "refused": "out-of-date", "exhausted": "out-of-date"}}
 MAIN_MERGE = {"id": "main-merge", "stage": "verifying", "kind": "call", "procedure": "main-merge", "holds": "run",
               "max_visits": 2,
-              "on": {"done": "continue-sync", "setup": "setup", "claim-lost": "claim-lost", "out-of-date": "main-merge-unsettled",
-                     "sync-review": "main-merge-review", "exhausted": "main-merge-held"}}
-MAIN_MERGE_HELD = {"id": "main-merge-held", "stage": "verifying", "kind": "command", "command": "issue-setup",
-                   "subcommand": "main-held", "holds": "run",
-                   "in": ["start.worktree_path", "start.branch", "continue-sync.tip", "run.holder"],
-                   "on": {"held": "main-merge-refused", "none": "main-merge-gap", "error": "main-merge-gap",
-                          "refused": "main-merge-gap", "exhausted": "main-merge-gap"}}
+              "on": {"done": "continue-sync", "setup": "setup", "claim-lost": "claim-lost", "out-of-date": "out-of-date",
+                     "sync-review": "sync-review", "exhausted": "main-merge-gap"}}
+LAND_HELD = {"id": "land-held", "stage": "landing", "kind": "command", "command": "issue-setup",
+             "subcommand": "main-held", "holds": "run", "max_visits": 4,
+             "in": ["start.worktree_path", "start.branch", "run.holder"],
+             "on": {"none": "landing", "held": "continue-sync", "unreviewed": "sync-review", "error": "out-of-date",
+                    "refused": "out-of-date", "exhausted": "out-of-date"}}
 MAIN_MERGE_GAP = {"id": "main-merge-gap", "stage": "verifying", "kind": "command", "command": "issue-setup",
                   "subcommand": "main-conflict", "holds": "run",
-                  "in": ["start.worktree_path", "start.branch", "continue-sync.tip", "run.holder"],
+                  "in": ["start.worktree_path", "start.branch", "run.holder"],
                   "on": {"conflict": "out-of-date", "clean": "out-of-date", "resolved": "out-of-date", "current": "out-of-date",
                          "unreviewed": "out-of-date", "error": "out-of-date", "refused": "out-of-date",
                          "exhausted": "out-of-date"}}
@@ -101,7 +100,7 @@ def landed_stop(name: str, worktree, stop: str) -> list[dict]:
     synced = [("stack-sync-plan", "free", {"verdict": "free"})] if name == "default" else []
     return events_of([*opened(name, str(worktree)), *synced, ("plan-preflight", "clear", PREFLIGHT), *PLANNED[name],
                       ("verification", "done", ended("done")), ("land-gate", "free", {"verdict": "free"}),
-                      ("landing", stop, ended(stop))])
+                      ("land-held", "none", {"verdict": "none", "named": []}), ("landing", stop, ended(stop))])
 
 
 def continue_at(procedure: dict, inputs: dict, events: list[dict]) -> tuple[engine_core.Reentry, object]:
@@ -210,14 +209,14 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
                 # the engine renews the claim, enforced, before a pending mutating step of a procedure with a keep-alive
                 self.assertTrue(by_id["continue-sync"]["mutates"] is True and "keep_alive" in document)
                 self.assertEqual(by_id["main-merge"], MAIN_MERGE)
-                self.assertEqual(by_id["main-merge-held"], MAIN_MERGE_HELD)
+                self.assertEqual(by_id["land-held"], LAND_HELD)
                 self.assertEqual(by_id["main-merge-gap"], MAIN_MERGE_GAP)
-                self.assertEqual(stops["main-merge-refused"],
-                                 {"need": "owner-decision", "reenter": "main-merge", "answerable": False})
-                self.assertEqual(stops["main-merge-review"],
-                                 {"need": "owner-decision", "reenter": "main-merge", "answerable": False})
-                self.assertEqual(stops["main-merge-unsettled"],
-                                 {"need": "owner-decision", "reenter": "main-merge", "answerable": False})
+                self.assertEqual(by_id["land-gate"]["on"]["free"], "land-held")
+                self.assertEqual(by_id["land-gate"]["on"]["landed"], "land-held")
+                self.assertEqual([each for each in by_id if each.startswith("main-merge")],
+                                 ["main-merge", "main-merge-gap"])
+                self.assertEqual([each for each in stops if each.startswith("main-merge")], [])  # the child's stops are the entry's own
+                self.assertEqual(steps.index("land-held") + 1, steps.index("landing"))
                 self.assertEqual(steps.index("resync-verify") + 1, steps.index("main-merge"))
                 self.assertEqual(steps.index("continue-sync") + 1, steps.index("stack-sync-verify"))
                 self.assertEqual(by_id["verification"]["max_visits"], 4)
@@ -251,10 +250,7 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
 
                 self.assertEqual(edges_of(replay)[-1], ("main-merge", "exhausted"))
                 self.assertEqual(edges_of(replay).count(("main-merge", "done")), 2)
-                self.assertIsInstance(replay.action, RunCommand)  # a merge no review passed is looked for, then the conflict read
-                self.assertEqual((replay.action.step, replay.action.subcommand), ("main-merge-held", "main-held"))
-                events += events_of([("main-merge-held", "none", {"verdict": "none", "named": []})])
-                replay = engine_core.replay(procedure, inputs, events)
+                self.assertIsInstance(replay.action, RunCommand)  # the conflict is read for the stop that names it
                 self.assertEqual((replay.action.step, replay.action.subcommand), ("main-merge-gap", "main-conflict"))
                 events += events_of([("main-merge-gap", "conflict", {**CONFLICT, "named": []})])
                 stopped_at = engine_core.replay(procedure, inputs, events)
@@ -274,14 +270,8 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
         third = self.run_sync(world, procedure, engine_core.replay(procedure, inputs, events).action, world.unstacked)[1]
         events += events_of([("continue-sync", "conflict", third)])
         action = engine_core.replay(procedure, inputs, events).action
-        self.assertEqual((action.step, action.subcommand), ("main-merge-held", "main-held"))
-        values = {"start.worktree_path": str(world.worktree), "start.branch": world.BRANCH, "continue-sync.tip": third["tip"],
-                  "run.holder": world.unstacked}
-        looked = world.run(step_argv(procedure, "main-merge-held", values))[1]
-        self.assertEqual((looked["verdict"], looked["named"]), ("none", []))  # no merge of main is on the branch
-        events += events_of([("main-merge-held", looked["verdict"], looked)])
-        action = engine_core.replay(procedure, inputs, events).action
         self.assertEqual((action.step, action.subcommand), ("main-merge-gap", "main-conflict"))
+        values = {"start.worktree_path": str(world.worktree), "start.branch": world.BRANCH, "run.holder": world.unstacked}
         gap = world.run(step_argv(procedure, "main-merge-gap", values))[1]
         events += events_of([("main-merge-gap", gap["verdict"], gap)])
         replay = engine_core.replay(procedure, inputs, events)
@@ -289,8 +279,7 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
 
         self.assertEqual((third["verdict"], gap["verdict"], gap["files"], gap["tip"]), ("conflict", "conflict", ["shared.txt"], third["tip"]))
         self.assertEqual(replay.action, Stop("out-of-date", "owner-decision", "continue-sync"))
-        self.assertEqual(edges_of(replay)[-3:],
-                         [("main-merge", "exhausted"), ("main-merge-held", "none"), ("main-merge-gap", "conflict")])
+        self.assertEqual(edges_of(replay)[-2:], [("main-merge", "exhausted"), ("main-merge-gap", "conflict")])
         run = self.run_of("deliver")  # the stop's card is read from the ledger: the stored result and the stop transition
         self.visit(run, "main-merge-gap", replay.transitions[-1].visit, gap["verdict"], gap)
         named = engine_rounds.stop_names(run, engine_ledger.replay(run / "events.jsonl"), replay.transitions[-1])
@@ -326,27 +315,25 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
         events += events_of([("continue-sync", third["verdict"], third)])
         action = engine_core.replay(procedure, inputs, events).action
         self.assertEqual(third["verdict"], "held")  # never `current` or `merged`, whether or not main moved
-        self.assertEqual((action.step, action.subcommand), ("main-merge-held", "main-held"))
-        values = {"start.worktree_path": str(world.worktree), "start.branch": world.BRANCH, "continue-sync.tip": third["tip"],
-                  "run.holder": holder}
-        held = world.run(step_argv(procedure, "main-merge-held", values))[1]
-        events += events_of([("main-merge-held", held["verdict"], held)])
+        self.assertEqual((action.step, action.subcommand), ("main-merge-gap", "main-conflict"))
+        values = {"start.worktree_path": str(world.worktree), "start.branch": world.BRANCH, "run.holder": holder}
+        gap = world.run(step_argv(procedure, "main-merge-gap", values))[1]
+        events += events_of([("main-merge-gap", gap["verdict"], gap)])
         replay = engine_core.replay(procedure, inputs, events)
         self.addCleanup(lambda: STEPS.record({("deliver", step) for step, _ in edges_of(replay)}))
 
-        self.assertEqual(held["verdict"], "held")
-        self.assertEqual([each["restates"] for each in held["named"]],
-                         ["a merge of the integration branch no review accepted: no head that holds it lands"])
-        self.assertEqual(replay.action, Stop("main-merge-refused", "owner-decision", "main-merge"))  # never `out-of-date`
-        self.assertNotIn(("main-merge-gap", "conflict"), edges_of(replay))
-        run = self.run_of("deliver")  # the stop's card is read from the ledger: it names the refused merge
-        self.visit(run, "main-merge-held", replay.transitions[-1].visit, held["verdict"], held)
+        self.assertNotEqual(gap["verdict"], "clean")  # the merge no review accepted is never taken for a clean main
+        self.assertEqual(gap["named"][-1]["restates"],
+                         "a merge of the integration branch no review accepted: no head that holds it lands")
+        self.assertEqual(replay.action, Stop("out-of-date", "owner-decision", "continue-sync"))
+        run = self.run_of("deliver")  # the stop's card is read from the ledger: it names the merge
+        self.visit(run, "main-merge-gap", replay.transitions[-1].visit, gap["verdict"], gap)
         named = engine_rounds.stop_names(run, engine_ledger.replay(run / "events.jsonl"), replay.transitions[-1])
-        self.assertEqual(named, held["named"])
+        self.assertEqual(named, gap["named"])
 
         point, _ = continue_at(procedure, inputs, events)  # the owner continues at that stop
         later = engine_core.replay(procedure, inputs, events)
-        self.assertEqual(point.step, "main-merge")  # the merge is reviewed again: never the sync, never the checks
+        self.assertEqual(point.step, "continue-sync")  # the sync reads the merge again, never the checks
         self.assertNotEqual(getattr(later.action, "step", None), "verification")
         self.assertEqual(edges_of(later).count(("verification", "verify")), 1)  # the checks of the first pass only
         if not main_moves_to:
@@ -362,9 +349,9 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
         self.third_continue_after_two_refused_merges("X\nB\n")
 
     def test_a_child_stop_maps_to_the_entrys_stop(self):
-        # the entry's own sync-review is the landing's: it re-enters the checks; its own out-of-date re-enters the sync, which
-        # reads a merge the builder committed as main already taken in, so each re-enters the child, which reads the merge again
-        mapped = {"sync-review": "main-merge-review", "out-of-date": "main-merge-unsettled"}
+        # the child's `out-of-date` and `sync-review` are the entry's own stops of those names, each of which re-enters the
+        # sync: the sync reads a merge no review accepted, so the run goes back through the review, never to the checks
+        mapped = {}
         for name in NAMES:
             stops = procedure_of(name)["stops"]
             for end in ("setup", "claim-lost", "out-of-date", "sync-review"):
@@ -388,11 +375,11 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
                 events += events_of([("continue-sync", "conflict", CONFLICT), ("main-merge", "sync-review", ended("sync-review"))])
                 replay = engine_core.replay(procedure, inputs, events)
                 self.addCleanup(lambda replay=replay, name=name: STEPS.record({(name, step) for step, _ in edges_of(replay)}))
-                self.assertEqual(replay.action, Stop("main-merge-review", "owner-decision", "main-merge"))
+                self.assertEqual(replay.action, Stop("sync-review", "owner-decision", "continue-sync"))
 
                 point = engine_core.reentry(procedure, inputs, events, None)
 
-                self.assertEqual(point.step, "main-merge")  # the child continues at its merge review: never `verification`
+                self.assertEqual(point.step, "continue-sync")  # the sync reads the merge again: never `verification`
 
     def test_a_continue_on_a_branch_that_holds_main_goes_to_its_checks_with_no_new_commit(self):
         world = SyncWorld(self)
@@ -437,6 +424,7 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
         events = events_of([*opened("deliver", "/w"), ("plan-preflight", "clear", PREFLIGHT), *PLANNED["deliver"],
                             ("verification", "done", ended("done")), ("land-gate", "merged", {"verdict": "merged"}),
                             ("verification", "done", ended("done")), ("land-gate", "free", {"verdict": "free"}),
+                            ("land-held", "none", {"verdict": "none", "named": []}),
                             ("landing", "checks-fix", ended("checks-fix"))])
         continue_at(procedure, inputs, events)
         events += events_of([("reverified", "moved", {"verdict": "moved"}), ("verification", "verify", ended("verify"))])

@@ -467,8 +467,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
 
 
 STATE_STOPS = ("setup", "claim-lost", "claimed", "review-blocked", "dirty", "ineligible", "blocker-dropped",
-               "out-of-date", "land", "head-moved", "merge", "unreleased-lock", "slice-conflict", "main-merge-review",
-               "main-merge-unsettled", "main-merge-refused")
+               "out-of-date", "land", "head-moved", "merge", "unreleased-lock", "slice-conflict")
 # The close-out route family's stops, declared not answerable because a plain continue re-reads every fact from the forge (issue 2365).
 CLOSE_OUT_STOPS = ("close-out", "hold", "code-unmet", "main-red", "close-main-red")
 
@@ -482,7 +481,7 @@ class AnswerReadersTest(unittest.TestCase):
                     self.assertIs(spec.get("answerable") is False,
                                   stop_name in STATE_STOPS + CLOSE_OUT_STOPS and spec["need"] == "owner-decision")
                 declared += spec.get("answerable") is False
-        self.assertEqual(declared, 102)
+        self.assertEqual(declared, 93)
 
     def test_an_answer_at_a_verify_stop_is_read_by_the_round(self):
         steps = {each["id"]: each for each in _load(PROCEDURES)["verify"]["steps"]}

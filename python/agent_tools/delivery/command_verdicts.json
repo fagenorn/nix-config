@@ -120,8 +120,9 @@
         "error"
       ],
       "main-held": [
-        "held",
         "none",
+        "held",
+        "unreviewed",
         "error"
       ],
       "merge-sides": [

@@ -108,9 +108,11 @@ the disk's spelling where git ignores case), is `error` (`merge_in_progress`, `i
 
 `main-held --worktree-path <p> --branch <b> [--tip <t>] [--holder <h>]` (issue 2368) reads, as `main-conflict` does and changing
 nothing, only whether HEAD holds a merge of the integration branch that the record of the run `<h>` does not clear
-(`main_merge.judge`, any standing): `held` (`since` the commit `landing merge-of --since` reads from, `named` one
-entry, `main_merge.standing_named`) or `none` (`named` `[]`); both carry `head`, `tip` and `detail`. A failure,
-a missing holder included, is `error` with one `named` entry, as in `main-conflict`.
+(`main_merge.judge`, any standing). It is the landing gate: the run lands only on `none` (`named` `[]`). `held` is a merge
+no review accepted yet (`merge_commit`, `since` the commit `landing merge-of --since` reads from, `named` one entry,
+`main_merge.standing_named`), which the `main-merge` child reviews; `unreviewed` is a merge no review of the run can accept,
+refused or imported (`merge_commit`, `named` one entry). Every answer carries `head`, `tip` and `detail`. A failure, a missing
+holder included, is `error` with one `named` entry, as in `main-conflict`.
 
 `merge-sides --worktree-path <p> --integration-branch <i> --merge-commit <m>` reads a merge commit's resolution
 (`main_merge.one_sided`): `one-sided` with `files` and one `named` entry per file, `restates` "a resolution that keeps the
@@ -640,8 +642,11 @@ def _main_held(args: argparse.Namespace) -> dict:
     if not found:
         return {**out, "verdict": "none", "named": [],
                 "detail": f"HEAD holds no merge of origin/{integration} that no review of the run accepted"}
-    return {**out, "verdict": "held", "since": _since(path, found),
-            "named": main_merge.standing_named(found, integration),
+    named = main_merge.standing_named(found, integration)
+    if found.reason != "unreviewed":  # a refused or imported merge: no review of the run can settle it
+        return {**out, "verdict": "unreviewed", "merge_commit": found.merge, "named": named,
+                "detail": f"{named[0]['finding']}; no review of the run can accept it"}
+    return {**out, "verdict": "held", "merge_commit": found.merge, "since": _since(path, found), "named": named,
             "detail": f"HEAD holds a merge of origin/{integration} that no review of the run accepted"}
 
 

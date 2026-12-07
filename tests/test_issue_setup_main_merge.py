@@ -596,17 +596,54 @@ class MainMergeTest(unittest.TestCase):
         code, answer = self.held("--holder", w.delivery((merge, merge, "kept")))
         self.assertEqual((code, answer["verdict"], answer["named"]), (0, "none", []), answer)
 
-    def test_main_held_is_none_for_a_branch_with_no_hand_settled_merge_and_names_what_it_could_not_read(self):
+    def test_main_held_answers_none_held_or_unreviewed_from_the_record(self):
         w = self.w
         self.conflicting()
+        with self.subTest("none, no merge of main on the branch"):
+            code, answer = self.held("--holder", w.unstacked)
 
-        code, answer = self.held("--holder", w.unstacked)
-        self.assertEqual((code, answer["verdict"], answer["named"]), (0, "none", []), answer)
+            self.assertEqual((code, answer["verdict"], answer["named"]), (0, "none", []), answer)
+            self.assertEqual((answer["head"], answer["tip"]), (w.head(), self.tracking()))
+        merge = self.resolve_with("ours")
+        with self.subTest("held, a merge no review accepted"):
+            code, answer = self.held("--holder", w.unstacked)
 
-        code, answer = w.run(["main-held", "--worktree-path", str(w.worktree), "--branch", "other"])
-        self.assertEqual((code, answer["verdict"]), (1, "error"), answer)
-        self.assertEqual(answer["named"], [{"finding": "the conflict with the integration branch could not be read",
-                                            "restates": answer["detail"]}])
+            self.assertEqual((code, answer["verdict"], answer["merge_commit"], answer["since"]),
+                             (0, "held", merge, w.git(f"rev-parse", f"{merge}^1")), answer)
+            self.assertEqual(answer["named"],
+                             main_merge.standing_named(main_merge.Standing("unreviewed", merge, "unreviewed"), "main"))
+            self.assertEqual((answer["head"], answer["tip"]), (merge, self.tracking()))
+        with self.subTest("unreviewed, a refused merge"):
+            code, answer = self.held("--holder", w.delivery((merge, merge, "one-sided")))
+
+            self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", merge), answer)
+            self.assertEqual(answer["named"], land_tally.refusal_named(merge))
+        with self.subTest("none, once a review accepted the merge"):
+            code, answer = self.held("--holder", w.delivery((merge, merge, "kept")))
+
+            self.assertEqual((code, answer["verdict"], answer["named"]), (0, "none", []), answer)
+        with self.subTest("unreviewed, an imported lane merge"):
+            self.w = w = SyncWorld(self)
+            w.worktree_git("switch", "-c", "lane")
+            w.advance_main("other.txt", "x\n")
+            w.worktree_git("fetch", "origin")
+            w.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
+            lane = w.head()
+            w.commit("slice.txt", "slice\n", "the slice")
+            w.worktree_git("switch", w.BRANCH)
+            w.worktree_git("merge", "--no-ff", "-m", "Merge slice 1 of issue 7", "lane")
+
+            code, answer = self.held("--holder", w.delivery())
+
+            self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", lane), answer)
+            self.assertEqual(answer["named"],
+                             main_merge.standing_named(main_merge.Standing("unreviewed", lane, "imported"), "main"))
+        for name, extra in (("a holder naming no run", ("--holder", "host-a/7-no-such-run")), ("no holder", ())):
+            with self.subTest(f"error, {name}"):
+                code, answer = self.held(*extra)
+
+                self.assertEqual((code, answer["verdict"]), (1, "error"), answer)
+                self.assertEqual(len(answer["named"]), 1, answer)
 
     def test_merge_unsettled_files_must_be_a_json_list_of_strings(self):
         w = self.w

@@ -492,16 +492,25 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
 
     @staticmethod
+    def without_land_held(document: dict) -> None:
+        """An entry as it was before the landing gate read the merge reviews: no `land-held` step, the landing gate
+        goes straight to `landing`."""
+        document["steps"] = [item for item in document["steps"] if item["id"] != "land-held"]
+        for item in document["steps"]:
+            if item["id"] == "land-gate":
+                item["on"].update({"free": "landing", "landed": "landing"})
+
+    @staticmethod
     def before_continue_sync_edit(directory: Path) -> None:
         """The shipped `deliver` as it was before a verification stop re-entered `continue-sync`: no such step, no
-        `out-of-date` stop, no `main-merge` step, and the four verification stops and the two refused-merge stops re-enter
-        `verification`. The set still checks."""
+        `out-of-date` stop, no `main-merge` step, no `land-held` step, and the four verification stops and the two
+        refused-merge stops re-enter `verification`. The set still checks."""
         path = directory / "deliver.json"
         document = json.loads(path.read_text(encoding="utf-8"))
+        MigrateTest.without_land_held(document)
         document["steps"] = [item for item in document["steps"]
-                             if item["id"] not in ("continue-sync", "main-merge", "main-merge-held", "main-merge-gap")]
-        del document["stops"]["out-of-date"], document["stops"]["main-merge-review"]
-        del document["stops"]["main-merge-unsettled"], document["stops"]["main-merge-refused"]
+                             if item["id"] not in ("continue-sync", "main-merge", "main-merge-gap")]
+        del document["stops"]["out-of-date"]
         for stop in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review", "sync-review", "sync-fix"):
             document["stops"][stop]["reenter"] = "verification"  # the last two re-enter the sync since issue 2389
         path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -535,8 +544,8 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         result = engine_migrate.migrate(run, source, self.table)
 
         self.assertEqual(result, engine_migrate.Migrated(from_digest, sums_digest(source),
-                                                         ("deliver/continue-sync", "deliver/main-merge",
-                                                          "deliver/main-merge-gap", "deliver/main-merge-held")))
+                                                         ("deliver/continue-sync", "deliver/land-gate", "deliver/land-held",
+                                                          "deliver/main-merge", "deliver/main-merge-gap")))
         self.assertEqual(engine_migrate.digest(run / "procedure"), sums_digest(source))
         self.assertEqual(self.reentry(run).step, "continue-sync")
         migrated = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "procedure_migrated"]
@@ -549,10 +558,8 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         for name in ("deliver", "default", "outline"):
             path = directory / f"{name}.json"
             document = json.loads(path.read_text(encoding="utf-8"))
-            document["steps"] = [item for item in document["steps"]
-                                 if item["id"] not in ("main-merge", "main-merge-held", "main-merge-gap")]
-            del document["stops"]["main-merge-review"], document["stops"]["main-merge-unsettled"]
-            del document["stops"]["main-merge-refused"]
+            MigrateTest.without_land_held(document)
+            document["steps"] = [item for item in document["steps"] if item["id"] not in ("main-merge", "main-merge-gap")]
             for item in document["steps"]:
                 if item["id"] == "continue-sync":
                     del item["on"]["conflict"], item["on"]["held"]
