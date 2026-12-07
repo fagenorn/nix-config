@@ -40,11 +40,12 @@ class IntegrationSyncTest(unittest.TestCase):
     def test_a_conflicting_merge_is_aborted_and_names_the_gap_and_the_files(self):
         w = self.w
         before = w.commit("shared.txt", "own\n", "own change")
-        w.advance_main("shared.txt", "main", commits=1)
+        tip = w.advance_main("shared.txt", "main", commits=1)
 
         code, answer = w.sync(w.unstacked)
 
-        self.assertEqual((code, answer["verdict"], answer["behind"], answer["files"]), (0, "behind", 1, ["shared.txt"]), answer)
+        self.assertEqual((code, answer["verdict"], answer["behind"], answer["files"]), (0, "conflict", 1, ["shared.txt"]), answer)
+        self.assertEqual(answer["tip"], tip)
         self.assertEqual(w.head(), before)
         self.assertEqual(self.porcelain(), "")
         self.assertFalse(self.merge_head())

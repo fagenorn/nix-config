@@ -223,6 +223,7 @@
         "current",
         "merged",
         "behind",
+        "conflict",
         "error"
       ],
       "stack-sync": [

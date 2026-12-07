@@ -70,8 +70,9 @@ aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dr
 integration branch is fetched by an explicit refspec (a failed fetch is `error`, never `current`); HEAD already holding
 `origin/<integration>` is `current`; else `fail_proof.sync_branch` merges it in (`--no-ff --commit`, its result checked):
 `merged` with `head`, and `behind`, the commits the branch was behind. A conflict is aborted, leaving HEAD, the index and the
-tree as they were; a merge in progress is left untouched; an ignored local file at a path main adds is never overwritten; each
-is `behind`, with `files` (empty unless a conflict) and one `named` entry (`finding` the gap, `restates` the reason).
+tree as they were, and is `conflict` (issue 2368), with `behind`, the unmerged `files`, the `tip` merged and one `named` entry
+(`finding` the gap, `restates` the reason); a merge in progress is left untouched and an ignored local file at a path main
+adds is never overwritten; each is `behind`, with `files` `[]` and the same one `named` entry.
 
 `main-conflict --worktree-path <p> --branch <b> [--tip <t>]` (issue 2368) reads, without changing the worktree, the index, HEAD or
 any branch, what merging the integration branch into the branch would conflict in (`main_merge.conflicted`). A worktree not on
@@ -519,16 +520,17 @@ def integration_sync(args: argparse.Namespace) -> dict:
     if behind == 0:
         return {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
     gap = f"the branch is {behind} {'commit' if behind == 1 else 'commits'} behind {target}"
-    files: list[str] = []
     try:
         head = proof.sync_branch(Path(path), args.branch, integration)
     except proof.SyncConflict as conflict:
-        files, reason = conflict.files, f"merging {target} conflicts in {', '.join(conflict.files)}"
+        reason = f"merging {target} conflicts in {', '.join(conflict.files)}"
+        return {"verdict": "conflict", "behind": behind, "files": conflict.files, "tip": conflict.tip,
+                "detail": f"{gap}; {reason}", "named": [{"finding": gap, "restates": reason}]}
     except proof.ProofError as error:
         reason = str(error)
     else:
         return {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
-    return {"verdict": "behind", "behind": behind, "files": files, "detail": f"{gap}; {reason}",
+    return {"verdict": "behind", "behind": behind, "files": [], "detail": f"{gap}; {reason}",
             "named": [{"finding": gap, "restates": reason}]}
 
 

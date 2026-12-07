@@ -69,7 +69,7 @@ class VerdictText(str):
         return Verdict(json.loads(self)) == other
 
 
-SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "main-merge", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
 REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
@@ -1381,11 +1381,15 @@ SHIPPED_MEMBERS = {
 # names as its `reenter`, and `continue-sync`, which a verification stop names) is on no walk, and `verification`, entered
 # once per walk, never outlasts its bound of 4 (the landing gate's `merged` answer sends a walk back to it, and so back to
 # `look-gate`, which is why that one is walked); `tests/test_engine_verify_checks_continue.py` replays the continue through
-# the first two steps and `tests/test_engine_continue_sync.py` through the third.
+# the first two steps and `tests/test_engine_continue_sync.py` through the third. `main-merge`, the call that resolves a
+# conflict with main, is entered only from `continue-sync`'s `conflict`, so no walk from the start reaches it either;
+# `tests/test_engine_main_merge.py` and `tests/test_engine_continue_sync.py` replay it.
 CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverified")
                       for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted")),
                     *(("continue-sync", outcome)
-                      for outcome in ("stacked", "current", "merged", "behind", "error", "refused", "exhausted")))
+                      for outcome in ("stacked", "current", "merged", "behind", "conflict", "error", "refused", "exhausted")),
+                    *(("main-merge", outcome)
+                      for outcome in ("done", "setup", "claim-lost", "out-of-date", "sync-review", "exhausted")))
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
 # `prove-unresolved` (`run.stopped`), which no walk from the start is; `tests/test_engine_fail_proof_stop_on_dotnet.py` replays it
 # in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.

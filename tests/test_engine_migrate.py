@@ -19,8 +19,9 @@ from unittest import mock
 from agent_tools.delivery import engine_check, engine_core, engine_ledger, engine_migrate, engine_rounds, engine_shell
 from agent_tools.delivery.engine_commands import CommandTable
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.land_ledger_support import LedgerMaker
-from tests.test_engine_continue_sync import stopped
+from tests.engine_look_support import events_of
+from tests.land_ledger_support import AT, LedgerMaker
+from tests.test_engine_continue_sync import continue_at, stopped
 from tests.test_engine_outline_route_steps import BUILD_PREFLIGHT, BUILT
 
 TIER = "integration"  # every case runs the procedure check as a process
@@ -492,10 +493,11 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
     @staticmethod
     def before_continue_sync_edit(directory: Path) -> None:
         """The shipped `deliver` as it was before a verification stop re-entered `continue-sync`: no such step, no
-        `out-of-date` stop, and the four verification stops re-enter `verification`. The set still checks."""
+        `out-of-date` stop, no `main-merge` step, and the four verification stops re-enter `verification`. The set still
+        checks."""
         path = directory / "deliver.json"
         document = json.loads(path.read_text(encoding="utf-8"))
-        document["steps"] = [item for item in document["steps"] if item["id"] != "continue-sync"]
+        document["steps"] = [item for item in document["steps"] if item["id"] not in ("continue-sync", "main-merge")]
         del document["stops"]["out-of-date"]
         for stop in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review"):
             document["stops"][stop]["reenter"] = "verification"
@@ -525,11 +527,48 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
         result = engine_migrate.migrate(run, source, self.table)
 
-        self.assertEqual(result, engine_migrate.Migrated(from_digest, sums_digest(source), ("deliver/continue-sync",)))
+        self.assertEqual(result, engine_migrate.Migrated(from_digest, sums_digest(source),
+                                                         ("deliver/continue-sync", "deliver/main-merge")))
         self.assertEqual(engine_migrate.digest(run / "procedure"), sums_digest(source))
         self.assertEqual(self.reentry(run).step, "continue-sync")
         migrated = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "procedure_migrated"]
         self.assertEqual([(e["from"], e["to"]) for e in migrated], [(from_digest, sums_digest(source))])
+
+    @staticmethod
+    def before_main_merge_edit(directory: Path) -> None:
+        """The three entries as they were before a conflict with main was resolved: no `main-merge` step, no `conflict`
+        mapping of `continue-sync`, and no `main-merge.json`."""
+        for name in ("deliver", "default", "outline"):
+            path = directory / f"{name}.json"
+            document = json.loads(path.read_text(encoding="utf-8"))
+            document["steps"] = [item for item in document["steps"] if item["id"] != "main-merge"]
+            for item in document["steps"]:
+                if item["id"] == "continue-sync":
+                    del item["on"]["conflict"]
+            path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        (directory / "main-merge.json").unlink()
+
+    def test_a_run_stopped_out_of_date_on_the_copy_before_the_main_merge_is_migrated_and_its_conflict_starts_it(self):
+        older, source = self.procedures("before-main-merge", self.before_main_merge_edit), self.procedures("source")
+        run = self.stopped_at_verify(older)
+        engine_ledger.append_event(run, {"event": "run_continued", "at": AT, "step": "continue-sync"})
+        self.visit(run, "continue-sync", 1, "behind", {"verdict": "behind", "behind": 1, "files": ["shared.txt"], "named": []})
+        refused = engine_check.verdict(run / "procedure", self.table.project_ids(), caps=False)[1]["refusals"]
+        self.assertIn("unmapped_outcome", json.dumps(refused))
+        self.assertIn("conflict", json.dumps(refused))
+
+        result = engine_migrate.migrate(run, source, self.table)
+
+        self.assertIsInstance(result, engine_migrate.Migrated)
+        self.assertIn("deliver/continue-sync", result.changed)
+        self.assertEqual(self.reentry(run).step, "continue-sync")
+        procedure = json.loads((run / "procedure/deliver.json").read_text(encoding="utf-8"))
+        inputs = engine_rounds.run_inputs(run, procedure, INPUTS)
+        events = engine_shell.core_events(run, engine_ledger.replay(run / "events.jsonl"), engine_core.group_ids(procedure))
+        continue_at(procedure, inputs, events)
+        events += events_of([("continue-sync", "conflict", {"verdict": "conflict", "behind": 1, "files": ["shared.txt"]})])
+        action = engine_core.replay(procedure, inputs, events).action
+        self.assertEqual((type(action), action.step), (engine_core.RunCall, "main-merge"))
 
     def test_a_copy_that_checks_and_lags_is_kept_when_its_ledger_reaches_another_stop_through_the_source(self):
         def older_and_diverged(directory: Path) -> None:

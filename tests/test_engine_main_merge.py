@@ -1,0 +1,337 @@
+"""The `main-merge` child (issue 2368): a continue whose merge of main conflicts hands the merge to a builder, whose
+resolution is reviewed, and the run goes on to land.
+
+The child is replayed in this process over the shipped procedure (`tests/engine_route_walk.py`); the commands it runs
+(`issue-setup main-conflict`, `merge-sides`, `merge-unsettled`, `landing merge-of`) run for real, with the arguments the
+step's own `in` list names, over a git world with a local origin (`SyncWorld`) whose branch and main change adjacent
+lines of one file. The test plays the builder in the world, and the reviewer and the fixer through reported replies."""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import io
+import json
+import os
+import re
+import sys
+import unittest
+from unittest import mock
+
+from agent_tools.delivery import engine_core, engine_session, landing
+from agent_tools.delivery.engine_core import Done, RunCall, StartSession, Stop
+from tests.engine_look_support import edges_of, ended, events_of, step_argv
+from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_route_walk import Replayed, reported
+from tests.engine_step_coverage import StepCoverage
+from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.integration_sync_world import SyncWorld
+from tests.test_engine_continue_sync import continue_at, inputs_of, procedure_of, stopped
+
+TIER = "integration"  # the commands run over a git project with a local bare origin
+
+setUpModule = install_platform_manifest_in_environ
+
+STEPS = StepCoverage(PROCEDURES, ("main-merge",))
+CHILD = procedure_of("main-merge")
+SPECS = {each["id"]: each for each in CHILD["steps"]}
+MERGE_MESSAGE = "Merge pull request #41 from o/teach-b\n\nTeach b"
+FINDING = {"severity": "important", "file": "shared.txt:2", "failing_input": "line 2 of main", "summary": "s",
+           "kind": "contract-mismatch"}
+FIX = {"status": "done", "start_head": "a" * 40, "commit": "b" * 40, "notes": "n", "tests": [], "declines": []}
+
+
+def tearDownModule() -> None:
+    STEPS.finish(sys.modules[__name__], Replayed)
+
+
+def part_finished() -> None:
+    STEPS.finish_part(sys.modules[__name__], Replayed)
+
+
+class Route:
+    """The child's events so far: what was reported or run, and the answers `in` paths read."""
+
+    def __init__(self, case: Replayed, world: SyncWorld) -> None:
+        self.case, self.world = case, world
+        self.inputs = {"holder": world.unstacked, "issue": "7", "repo": "o/r", "repo_root": str(world.root)}
+        self.events: list[dict] = []
+        self.results: dict[str, dict] = {}
+
+    def fork(self) -> Route:
+        other = copy.copy(self)
+        other.events, other.results = list(self.events), dict(self.results)
+        return other
+
+    def replay(self) -> engine_core.Replay:
+        return self.case.replay("main-merge", self.inputs, self.events)
+
+    def report(self, step: str, outcome: str, result: dict | None = None) -> engine_core.Replay:
+        self.events += reported(step, outcome, result)
+        if result is not None:
+            self.results[step] = result
+        return self.replay()
+
+    def value(self, path: str) -> object:
+        scope, _, member = path.partition(".")
+        return self.inputs[member] if scope == "run" else self.results[scope][member]
+
+    def real(self, step: str) -> dict:
+        """Run the command step the replay asks for, with its own arguments, and report its answer."""
+        spec = SPECS[step]
+        action = self.replay().action
+        self.case.assertEqual((action.step, action.command, action.subcommand), (step, spec["command"], spec["subcommand"]))
+        argv = step_argv(CHILD, step, {path: self.value(path) for path in spec["in"]})
+        if spec["command"] == "landing":
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, self.world.env, clear=True), contextlib.redirect_stdout(out):
+                landing.main(argv)
+            answer = json.loads(out.getvalue())
+        else:
+            answer = self.world.run(argv)[1]
+        self.report(step, answer["verdict"], answer)
+        return answer
+
+    def cleared(self) -> None:
+        self.report("preflight", "clear", {"verdict": "clear", "worktree_path": str(self.world.worktree),
+                                           "branch": self.world.BRANCH, "integration_branch": "main"})
+
+    def edges(self) -> list[tuple[str, str]]:
+        return edges_of(self.replay())
+
+
+class MainMergeTest(Replayed):
+    def conflicted(self) -> SyncWorld:
+        """The base file, the branch's change to line 1 and main's change to line 2 (adjacent lines conflict)."""
+        world = SyncWorld(self)
+        world.advance_main("shared.txt", "a\nb\n")
+        world.sync(world.unstacked)
+        world.commit("shared.txt", "A\nb\n", "own change")
+        world.advance_main("shared.txt", "a\nB\n", message=MERGE_MESSAGE)
+        return world
+
+    def to_the_builder(self) -> tuple[SyncWorld, Route, dict]:
+        world = self.conflicted()
+        route = Route(self, world)
+        route.cleared()
+        prepared = route.real("prepare")
+        self.assertEqual(prepared["verdict"], "conflict")
+        return world, route, prepared
+
+    @staticmethod
+    def merge_by_hand(world: SyncWorld, tip: str, settle: str | None = "A\nB\n") -> None:
+        """The builder's merge of the tip: settled to `settle` (a file text), to `--ours` (None), or left to be aborted."""
+        world.worktree_git("merge", "--no-ff", tip, check=False)
+        if settle is None:
+            world.worktree_git("checkout", "--ours", "shared.txt")
+        else:
+            (world.worktree / "shared.txt").write_text(settle, encoding="utf-8")
+        world.worktree_git("add", "shared.txt")
+        world.worktree_git("commit", "--no-edit")
+
+    def to_the_review(self, settle: str | None = "A\nB\n") -> tuple[SyncWorld, Route, dict]:
+        world, route, prepared = self.to_the_builder()
+        self.merge_by_hand(world, prepared["tip"], settle)
+        route.report("resolve", "done", {"status": "done", "notes": "resolved shared.txt"})
+        self.assertEqual(route.real("merge-of")["verdict"], "review")
+        sides = route.real("sides")
+        return world, route, sides
+
+    def to_the_fix(self) -> Route:
+        _, route, _ = self.to_the_review()
+        action = route.report("merge-review", "findings", {"verdict": "findings", "findings": [FINDING]}).action
+        self.assertEqual((type(action), action.step), (StartSession, "merge-fix"))
+        return route
+
+    def parent(self, world: SyncWorld, *steps: tuple) -> engine_core.Replay:
+        """The shipped `deliver` continued at its verify stop, then over `steps`."""
+        procedure, inputs = procedure_of("deliver"), inputs_of(world.unstacked)
+        events = stopped("deliver", world.worktree)
+        continue_at(procedure, inputs, events)
+        return engine_core.replay(procedure, inputs, events + events_of(steps))
+
+    def run_sync(self, world: SyncWorld) -> dict:
+        values = {"run.holder": world.unstacked, "run.issue": "7", "start.branch": world.BRANCH,
+                  "start.worktree_path": str(world.worktree)}
+        return world.run(step_argv(procedure_of("deliver"), "continue-sync", values))[1]
+
+    def test_a_continue_whose_merge_conflicts_resolves_main_through_the_builder_and_goes_on_to_land(self):
+        world = self.conflicted()
+        procedure, inputs = procedure_of("deliver"), inputs_of(world.unstacked)
+        events = stopped("deliver", world.worktree)
+        continue_at(procedure, inputs, events)
+        first = self.run_sync(world)
+        events += events_of([("continue-sync", first["verdict"], first)])
+        after = engine_core.replay(procedure, inputs, events).action
+        self.assertEqual((first["verdict"], first["files"]), ("conflict", ["shared.txt"]))
+        self.assertRegex(first["tip"], r"^[0-9a-f]{40}$")
+        self.assertEqual((type(after), after.step, after.procedure), (RunCall, "main-merge", "main-merge"))
+
+        route = Route(self, world)
+        route.cleared()
+        prepared = route.real("prepare")
+        resolve = route.replay().action
+        self.merge_by_hand(world, prepared["tip"])
+        route.report("resolve", "done", {"status": "done", "notes": "resolved shared.txt"})
+        route.real("merge-of")
+        route.real("sides")
+        route.report("merge-review", "pass", {"verdict": "pass", "findings": []})
+        route.real("held")
+
+        self.assertEqual(route.edges(), [("preflight", "clear"), ("prepare", "conflict"), ("resolve", "done"),
+                                         ("merge-of", "review"), ("sides", "kept"), ("merge-review", "pass"),
+                                         ("held", "kept")])
+        self.assertIsInstance(route.replay().action, Done)
+        prompt = engine_session.render_prompt((PROCEDURES / resolve.prompt).read_text(encoding="utf-8"), resolve.args)
+        for needle in ("shared.txt", first["tip"], "Teach b"):
+            self.assertIn(needle, prompt)
+
+        events += events_of([("main-merge", "done", ended("done"))])
+        self.assertEqual(engine_core.replay(procedure, inputs, events).action.step, "continue-sync")
+        second = self.run_sync(world)
+        events += events_of([("continue-sync", second["verdict"], second), ("verification", "done", ended("done")),
+                             ("land-gate", "free", {"verdict": "free"})])
+        landing_call = engine_core.replay(procedure, inputs, events).action
+
+        self.assertEqual(second["verdict"], "current")
+        self.assertEqual((type(landing_call), landing_call.step), (RunCall, "landing"))
+        self.assertEqual((world.worktree / "shared.txt").read_text(encoding="utf-8"), "A\nB\n")
+        self.assertEqual(world.worktree_git("merge-base", "--is-ancestor", first["tip"], "HEAD", check=False).returncode, 0)
+
+    def test_a_builder_that_cannot_settle_the_merge_stops_out_of_date_naming_the_files_and_its_reason_with_the_branch_unchanged(self):
+        world, route, prepared = self.to_the_builder()
+        before = world.head()
+        world.worktree_git("merge", "--no-ff", prepared["tip"], check=False)
+        world.worktree_git("merge", "--abort")
+        route.report("resolve", "blocked", {"status": "blocked", "notes": "line 2 means two things"})
+
+        answer = route.real("unsettled")
+
+        self.assertEqual(answer["verdict"], "aborted")
+        self.assertEqual(answer["named"], [{"finding": "shared.txt", "restates": "line 2 means two things"}])
+        self.assertEqual(route.replay().action, Stop("out-of-date", "owner-decision", "preflight"))
+        self.assertEqual(world.head(), before)
+        self.assertEqual(world.worktree_git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode, 1)
+        self.assertEqual(world.worktree_git("status", "--porcelain").stdout.strip(), "")
+        stop = self.parent(world, ("continue-sync", "conflict", {"verdict": "conflict", "behind": 1, "files": ["shared.txt"]}),
+                           ("main-merge", "out-of-date", ended("out-of-date")))
+        self.assertEqual(stop.action, Stop("out-of-date", "owner-decision", "continue-sync"))
+
+    def test_a_review_that_finds_a_side_lost_sends_the_resolution_back_to_the_builder_once_then_stops(self):
+        route = self.to_the_fix()
+        route.report("merge-fix", "done", FIX)
+        route.report("merge-fixed", "committed")
+        action = route.report("merge-rereview", "findings", {"verdict": "findings", "findings": [FINDING]}).action
+
+        self.assertEqual(action, Stop("sync-review", "owner-decision", "merge-review"))
+        self.assertEqual([step for step, _ in route.edges()].count("merge-fix"), 1)
+        stop = self.parent(route.world, ("continue-sync", "conflict", {"verdict": "conflict"}),
+                           ("main-merge", "sync-review", ended("sync-review")))
+        self.assertEqual(stop.action, Stop("sync-review", "owner-decision", "verification"))
+
+    def test_a_fix_that_the_rereview_passes_is_held_and_done(self):
+        route = self.to_the_fix()
+        route.report("merge-fix", "done", FIX)
+        route.report("merge-fixed", "committed")
+        route.report("merge-rereview", "pass", {"verdict": "pass", "findings": []})
+
+        self.assertEqual(route.replay().action.step, "held")
+        route.report("held", "kept", {"verdict": "kept", "files": [], "named": []})
+
+        self.assertEqual(route.replay().action, Done())
+
+    def test_a_resolution_that_takes_one_sides_whole_file_is_refused_by_the_review(self):
+        world, route, sides = self.to_the_review(settle=None)
+
+        self.assertEqual((sides["verdict"], sides["files"]), ("one-sided", ["shared.txt"]))
+        review = route.replay().action
+        self.assertEqual((type(review), review.step), (StartSession, "merge-review"))
+        self.assertIn(sides["named"][0], dict(review.args)["sides.named"])
+        prompt = engine_session.render_prompt((PROCEDURES / review.prompt).read_text(encoding="utf-8"), review.args)
+        self.assertIn("shared.txt", prompt)
+
+        passed = route.fork()
+        passed.report("merge-review", "pass", {"verdict": "pass", "findings": []})
+        held = passed.real("held")
+        self.assertEqual((held["verdict"], held["files"]), ("one-sided", ["shared.txt"]))
+        self.assertEqual(passed.replay().action, Stop("sync-review", "owner-decision", "merge-review"))
+
+        found = route.fork().report("merge-review", "findings", {"verdict": "findings", "findings": [FINDING]}).action
+        self.assertEqual((type(found), found.step), (StartSession, "merge-fix"))
+
+    def test_a_resolver_with_no_reply_or_out_of_bounds_stops_out_of_date(self):
+        for outcome in ("no-reply", "out-of-bounds"):
+            with self.subTest(outcome=outcome):
+                _, route, _ = self.to_the_builder()
+
+                self.assertEqual(route.report("resolve", outcome).action, Stop("out-of-date", "owner-decision", "preflight"))
+
+    def test_a_closed_issue_stops_setup(self):
+        route = Route(self, self.conflicted())
+
+        self.assertEqual(route.report("preflight", "closed").action, Stop("setup", "owner-decision", "preflight"))
+
+    def test_a_prepare_that_finds_main_clean_or_held_is_done_with_no_session(self):
+        for outcome in ("clean", "current"):
+            with self.subTest(outcome=outcome):
+                route = Route(self, self.conflicted())
+                route.cleared()
+
+                self.assertEqual(route.report("prepare", outcome, {"verdict": outcome}).action, Done())
+
+    def test_a_done_resolver_that_made_no_merge_is_unsettled(self):
+        _, route, _ = self.to_the_builder()
+        route.report("resolve", "done", {"status": "done", "notes": "n"})
+
+        self.assertEqual(route.real("merge-of")["verdict"], "none")
+        self.assertEqual(route.replay().action.step, "unsettled")
+
+    def test_the_child_is_shaped_as_the_route_needs(self):
+        routes = {"preflight": {"clear": "prepare", "closed": "setup", "parked": "setup", "duplicate": "setup",
+                                "open-pr": "setup", "error": "setup", "refused": "setup"},
+                  "prepare": {"conflict": "resolve", "clean": "done", "current": "done", "error": "out-of-date",
+                              "refused": "out-of-date"},
+                  "resolve": {"done": "merge-of", "blocked": "unsettled", "no-reply": "out-of-date",
+                              "out-of-bounds": "out-of-date", "exhausted": "out-of-date"},
+                  "unsettled": {"aborted": "out-of-date", "left": "out-of-date", "error": "out-of-date",
+                                "refused": "out-of-date"},
+                  "merge-of": {"clean": "done", "review": "sides", "moved": "sides", "none": "unsettled",
+                               "error": "out-of-date", "refused": "out-of-date"},
+                  "sides": {"kept": "merge-review", "one-sided": "merge-review", "error": "out-of-date",
+                            "refused": "out-of-date"},
+                  "merge-review": {"pass": "held", "findings": "merge-fix", "no-reply": "sync-review",
+                                   "out-of-bounds": "sync-review", "exhausted": "sync-review"},
+                  "merge-fix": {"done": "merge-fixed", "blocked": "merge-fixed", "no-reply": "sync-review",
+                                "out-of-bounds": "sync-review", "exhausted": "sync-review"},
+                  "merge-fixed": {"committed": "merge-rereview", "unchanged": "merge-rereview", "untested": "sync-review",
+                                  "silent": "sync-review", "not-done": "sync-review", "exhausted": "sync-review",
+                                  "refused": "sync-review", "error": "sync-review"},
+                  "merge-rereview": {"pass": "held", "findings": "sync-review", "no-reply": "sync-review",
+                                     "out-of-bounds": "sync-review", "exhausted": "sync-review"},
+                  "held": {"kept": "done", "one-sided": "sync-review", "error": "sync-review", "refused": "sync-review",
+                           "exhausted": "sync-review"}}
+        self.assertEqual({each["id"]: each["on"] for each in CHILD["steps"]}, routes)
+        self.assertEqual(CHILD["stops"], {
+            "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "out-of-date": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "sync-review": {"need": "owner-decision", "reenter": "merge-review"}})
+        self.assertEqual({id_: (SPECS[id_]["prompt"], SPECS[id_]["reply"]) for id_ in
+                          ("resolve", "merge-review", "merge-fix", "merge-rereview")},
+                         {"resolve": ("prove-resolve.md", "restack-resolve.reply.json"),
+                          "merge-review": ("main-merge-review.md", "direct-rereview.reply.json"),
+                          "merge-fix": ("land-sync-fix.md", "direct-fix.reply.json"),
+                          "merge-rereview": ("land-sync-rereview.md", "direct-rereview.reply.json")})
+        self.assertEqual({id_: SPECS[id_]["max_visits"] for id_ in ("resolve", "merge-fix", "merge-fixed", "held")},
+                         {"resolve": 1, "merge-fix": 1, "merge-fixed": 1, "held": 2})
+        text = (PROCEDURES / "main-merge-review.md").read_text(encoding="utf-8")
+        for needle in ("git -C <worktree> show --cc {{merge-of.merge_commit}}", "{{sides.named}}", "{{prepare.intent}}",
+                       "gh issue view {{run.issue}} --repo {{run.repo}} --comments", "one side's whole version",
+                       "Edit nothing."):
+            self.assertIn(needle, text)
+        self.assertLess(len(text.encode("utf-8")), 8192)
+        self.assertEqual(sorted(set(re.findall(r"\{\{([^}]+)\}\}", text))), sorted(SPECS["merge-review"]["in"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
