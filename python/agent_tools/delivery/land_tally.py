@@ -64,6 +64,10 @@ Rules, each with the program line it ports:
   the review passed) or a `ci-review` that passed (a check fix the review passed). A fix no review passed is no such
   `expect`'s predecessor. `landing prepare --holder` answers `synced` for a clean worktree on that head when
   `unreviewed(holder)` is false; the gate's required checks on that head are its verification. None when there is none.
+- `unpassed_merge(holder)` (issue 2389): the `merge_commit` of the latest `merge-of` result graded `review`, in `counting`
+  order, that no later `merge-review` or `merge-rereview` pass settled (a refused merge review, or a route that left it
+  at `land`), else None; a `review` result with no merge commit is `ledger_unreadable`. `issue-setup integration-sync` and
+  `landing prepare` refuse a head that holds it.
 - `answer_read(holder)`: whether the owner answer standing on the delivery's root run was read by a step (true when
   none stands), as `engine_rounds.unread_standing` reads it.
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
@@ -502,6 +506,22 @@ def synced_head(holder: str, root: Path | None = None) -> str | None:
                 if isinstance(head, str) and head:
                     return head
     return None
+
+
+def unpassed_merge(holder: str, root: Path | None = None) -> str | None:
+    """The `merge_commit` of the latest `merge-of` result graded `review` that no `merge-review` or `merge-rereview` pass
+    followed, across the delivery's counting runs in order; None when there is none (see the module docstring)."""
+    pending = None
+    for run in counting(holder, root):
+        for step, visit, outcome in _graded(run):
+            if (step, outcome) == (MERGE_OF, "review"):
+                merge = stored(run, step, visit).get("merge_commit")
+                if not isinstance(merge, str) or not merge:
+                    raise TallyError("ledger_unreadable", f"the {MERGE_OF} result {visit} of {run.name} names no merge commit")
+                pending = merge
+            elif (step, outcome) in (("merge-review", "pass"), ("merge-rereview", "pass")):
+                pending = None
+    return pending
 
 
 def _is_count(value: object) -> bool:

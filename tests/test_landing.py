@@ -1090,6 +1090,40 @@ class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.visit(attempt, "gate", 3, "pending", {"verdict": "pending"})
         self.assertEqual(land.call("pending", "--holder", holder), (0, {"verdict": "spent"}))
 
+    def test_prepare_answers_unreviewed_while_the_head_holds_a_merge_no_landing_review_passed(self):
+        land, worktree = self.shared, self.shared_worktree
+        with mock.patch.dict(os.environ, land.env):  # record the verified tree, so the worktree is `ready` but for the merge
+            status, verified = verified_tree.run(worktree)
+        self.assertEqual((status, verified["verdict"]), (0, "passed"), verified)
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        findings = {"verdict": "findings", "findings": [
+            {"severity": "important", "file": "a.py:1", "failing_input": "x", "finding": "drops a side"}]}
+        holder, attempt = self.holder()
+        self.visit(attempt, "merge-of", 1, "review", {"verdict": "review", "merge_commit": head, "head": head})
+        self.visit(attempt, "merge-review", 1, "findings", findings)
+
+        def prepare(holder: str) -> tuple[int, dict]:
+            return land.call("prepare", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE), "--repo", SLUG,
+                             "--holder", holder)
+
+        code, answer = prepare(holder)
+        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", head), answer)
+        self.assertIn(head, answer["detail"])
+        self.assertEqual(answer["head"], head)
+
+        # a refused merge the head does not hold: a commit of the head's tree that no ref reaches
+        other = land.world.git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "commit-tree", "HEAD^{tree}", "-m", "elsewhere").strip()
+        holder2, attempt2 = self.holder()
+        self.visit(attempt2, "merge-of", 1, "review", {"verdict": "review", "merge_commit": other, "head": other})
+        self.visit(attempt2, "merge-review", 1, "findings", findings)
+        code, answer = prepare(holder2)
+        self.assertEqual((code, answer["verdict"]), (0, "ready"), answer)
+
+        self.visit(attempt, "merge-rereview", 1, "pass", {"verdict": "pass", "findings": []})
+        code, answer = prepare(holder)
+        self.assertEqual((code, answer["verdict"]), (0, "ready"), answer)
+
     def test_red_answers_presync_behind_without_the_lock_sync_behind_with_it_and_carries_the_failing_names(self):
         land, worktree = self.shared, self.shared_worktree
         land.world.advance(land.fixture.root, "main")

@@ -11,7 +11,9 @@ worktree are `issue-branch`'s. The verdict is `ready` exactly when the worktree 
 (`git status --porcelain --untracked-files=no` prints nothing: an untracked file is no edit of the
 task, and the verified tree leaves it out) and its current tree equals the tree in its
 `verified-tree.json` record, so `ready` is never said for a tree that was not verified or for
-a dirty worktree; else `unverified`. With `--holder`, a clean worktree whose tree is not the recorded verified tree
+a dirty worktree; else `unverified`. With `--holder`, first, a `HEAD` that holds the merge `land_tally.unpassed_merge`
+names is `unreviewed` (the same fields, `merge_commit` and a `detail` naming it), whatever the tree, so no land attempt goes
+on from a head a merge review refused (issue 2389); a holder naming no run holds none. With `--holder`, a clean worktree whose tree is not the recorded verified tree
 (a verified record exists) is `synced` instead when `land_tally.unreviewed(holder)` is false and `HEAD` is the head of the
 delivery's latest `merge-of` result graded `clean`, or of its latest `expect` result that followed a passing `merge-review`,
 `merge-rereview` or `ci-review` (`land_tally.synced_head`): a head the landing's own sync made, with no commit of its own, or
@@ -514,15 +516,18 @@ def prepare(args: argparse.Namespace) -> dict:
             tree = verified_tree.current_tree(Path(path))
     except verified_tree.VerifiedTreeError as error:
         raise Failure("verified_tree_failed", str(error)) from None
+    merge = _refused_merge(args.holder, path)
     ready = clean and recorded is not None and recorded["tree"] == tree
     synced = (not ready and clean and recorded is not None and args.holder is not None
               and not _tally(land_tally.unreviewed, args.holder)
               and _tally(land_tally.synced_head, args.holder) == head)
-    detail = ("the worktree is clean and its tree is the verified one" if ready
+    detail = (f"HEAD holds merge {merge}, which no landing review passed" if merge
+              else "the worktree is clean and its tree is the verified one" if ready
               else "the worktree's head is the one the landing's own sync made, with no commit of its own" if synced
               else "the worktree is dirty" if not clean
               else "the worktree's tree is not the recorded verified tree")
-    return {"verdict": "ready" if ready else "synced" if synced else "unverified", "branch": place["branch"],
+    return {"verdict": "unreviewed" if merge else "ready" if ready else "synced" if synced else "unverified",
+            **({"merge_commit": merge} if merge else {}), "branch": place["branch"],
             "worktree_path": path, "integration_branch": place["integration_branch"],
             "head": head, "title": safe_title(issue["title"]), "closes": closes,
             "body": with_head(" ".join(filter(None, (
@@ -733,6 +738,25 @@ def _tally(read, *args):
         return read(*args)
     except land_tally.TallyError as error:
         raise Failure(error.code, error.detail) from None
+
+
+def _refused_merge(holder: str | None, path: str) -> str | None:
+    """The merge `land_tally.unpassed_merge` names when the worktree's `HEAD` holds it; None without a holder, for a
+    holder naming no run and when `HEAD` does not hold it."""
+    if holder is None:
+        return None
+    try:
+        merge = land_tally.unpassed_merge(holder)
+    except land_tally.TallyError as error:
+        if error.code == "no_run":
+            return None
+        raise Failure(error.code, error.detail) from None
+    if merge is None:
+        return None
+    status, detail = _git_exit(path, "merge-base", "--is-ancestor", merge, "HEAD")
+    if status not in (0, 1):
+        raise Failure("git_failed", detail)
+    return merge if status == 0 else None
 
 
 def _git_exit(root: str, *args: str) -> tuple[int, str]:

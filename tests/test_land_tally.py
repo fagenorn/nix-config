@@ -108,6 +108,82 @@ class StaleTest(unittest.TestCase):
         self.assertIs(land_tally.stale_eligible([("ci-fixed", "unchanged"), ("gate", "green")]), False)
 
 
+class UnpassedMergeTest(LedgerMaker, unittest.TestCase):
+    """`unpassed_merge`: the merge a landing review read and no later review pass settled (issue 2389)."""
+
+    M1, M2 = "1" * 40, "2" * 40
+    FINDINGS = {"verdict": "findings", "findings": [
+        {"severity": "important", "file": "a.py:1", "failing_input": "x", "finding": "f"}]}
+    PASS = {"verdict": "pass", "findings": []}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.dict(os.environ, {"HOME": tmp.name})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.use_home(Path(tmp.name))
+
+    def attempt(self, procedure: str = "land-attempt") -> tuple[str, Path]:
+        root = self.run_of("deliver")
+        child = self.run_of(procedure, parent=root)
+        self.call(root, child)
+        return f"host-a/{root.name}", child
+
+    def read(self, run: Path, merge: str, visit: int = 1) -> None:
+        self.visit(run, "merge-of", visit, "review", {"verdict": "review", "merge_commit": merge, "head": merge})
+
+    def test_a_merge_of_review_with_findings_names_its_merge(self):
+        holder, run = self.attempt()
+        self.read(run, self.M1)
+        self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
+
+        self.assertEqual(land_tally.unpassed_merge(holder), self.M1)
+
+    def test_a_merge_rereview_pass_after_findings_names_no_merge(self):
+        holder, run = self.attempt()
+        self.read(run, self.M1)
+        self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
+        self.visit(run, "merge-rereview", 1, "pass", self.PASS)
+
+        self.assertIsNone(land_tally.unpassed_merge(holder))
+
+    def test_a_later_look_runs_refused_merge_is_named_after_an_attempts_pass(self):
+        holder, run = self.attempt()
+        self.read(run, self.M1)
+        self.visit(run, "merge-review", 1, "pass", self.PASS)
+        root = Path(self.home / ".agents" / "state" / "engine" / "runs" / holder.partition("/")[2])
+        look = self.run_of("look", parent=root)
+        self.call(root, look, 2)
+        self.read(look, self.M2)
+        self.visit(look, "merge-review", 1, "findings", self.FINDINGS)
+
+        self.assertEqual(land_tally.unpassed_merge(holder), self.M2)
+
+    def test_a_review_result_without_a_merge_commit_is_unreadable(self):
+        holder, run = self.attempt()
+        self.visit(run, "merge-of", 1, "review", {"verdict": "review"})
+
+        with self.assertRaises(land_tally.TallyError) as caught:
+            land_tally.unpassed_merge(holder)
+        self.assertEqual(caught.exception.code, "ledger_unreadable")
+
+    def test_each_route_that_ends_a_refused_review_at_land_keeps_its_merge_named(self):
+        routes = {"merge-fixes error": [("merge-fixes", "error")],
+                  "merge-fixes refused": [("merge-fixes", "refused")],
+                  "merge-fixed error": [("merge-fixes", "fix"), ("merge-fix", "done"), ("merge-fixed", "error")],
+                  "merge-fixed refused": [("merge-fixes", "fix"), ("merge-fix", "done"), ("merge-fixed", "refused")]}
+        for route, steps in routes.items():
+            with self.subTest(route):
+                holder, run = self.attempt()
+                self.read(run, self.M1)
+                self.visit(run, "merge-review", 1, "findings", self.FINDINGS)
+                for step, outcome in steps:
+                    self.visit(run, step, 1, outcome, {})
+
+                self.assertEqual(land_tally.unpassed_merge(holder), self.M1)
+
+
 class LedgerTest(LedgerMaker, unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

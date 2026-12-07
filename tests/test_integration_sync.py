@@ -89,6 +89,54 @@ class IntegrationSyncTest(unittest.TestCase):
         self.assertEqual((code, answer["verdict"], answer["blocker"]), (0, "stacked", 41), answer)
         self.assertEqual(w.head(), before)
 
+    def test_a_branch_that_holds_a_merge_no_landing_review_passed_answers_unreviewed_and_fetches_nothing(self):
+        w = self.w
+        merge = w.merged_main()
+        holder = w.refused(merge)
+        w.advance_main("later.txt", "later")
+        tracking = w.worktree_git("rev-parse", "refs/remotes/origin/main").stdout.strip()
+
+        code, answer = w.sync(holder)
+
+        finding = f"the branch holds merge {merge}, which no landing review passed"
+        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", merge), answer)
+        self.assertEqual(w.head(), merge)
+        self.assertEqual(w.worktree_git("rev-parse", "refs/remotes/origin/main").stdout.strip(), tracking)
+        self.assertEqual(answer["named"], [{"finding": finding,
+                                            "restates": "a refused merge review: no head that holds it lands"}])
+        self.assertEqual(answer["detail"], f"{finding}; reset the branch off it or resolve the merge again, then continue")
+
+    def test_a_stacked_run_that_holds_such_a_merge_answers_unreviewed(self):
+        w = self.w
+        holder = w.stacked()
+        merge = w.merged_main()
+        w.refused(merge, root=w.runs.root / holder.partition("/")[2])
+
+        code, answer = w.sync(holder)
+
+        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", merge), answer)
+
+    def test_a_branch_reset_off_the_refused_merge_takes_main_in_as_before(self):
+        w = self.w
+        merge = w.merged_main()
+        holder = w.refused(merge)
+        w.worktree_git("reset", "--hard", f"{merge}^1")
+        w.advance_main("later.txt", "later")
+
+        code, answer = w.sync(holder)
+
+        self.assertEqual((code, answer["verdict"]), (0, "merged"), answer)
+
+    def test_a_holder_with_no_run_is_an_error_and_nothing_is_fetched(self):
+        w = self.w
+        w.advance_main("main.txt", "main")
+        before = w.head()
+
+        code, answer = w.sync("host-a/no-such-run")
+
+        self.assertEqual((code, answer["verdict"], answer["error"]), (1, "error", "no_run"), answer)
+        self.assertEqual(w.head(), before)
+
     def test_a_failed_fetch_is_an_error(self):
         w = self.w
         w.git("remote", "set-url", "origin", f"{w.world.home}/no-such-origin")
