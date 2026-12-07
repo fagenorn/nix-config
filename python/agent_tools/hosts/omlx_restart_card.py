@@ -1,30 +1,15 @@
 """The card of a reactive oMLX restart that kept deferring for a day (issue 2280).
 
-`raise_card(repo, text)` raises one card on the forge with `gh` (which `agent_tools.system.forge_api` runs) and
-returns whether it was raised. It finds an open issue by a trusted author (`cleanup_issue.trusted`) with `MARKER`
-as a whole line, as `suite_upkeep` finds its issue, or files one. It then posts a `decision` owner-action marker on
-it with one `forge-claim owner-action post --reason decision` child (`siblings.platform_argv`, the .NET tool for a
-`dotnet` row): the question is `text`, which names the deferral and its reasons, and there are two options. The child
-re-adopts a live unanswered prompt of the same question, so a retry of the same card raises no second one. The
-reason `decision` is reused, and the console inbox renders the prompt as it renders any decision. Nothing acts on
-the answer. The child's one JSON answer is graded here: a failed or unparseable answer is no card.
-
-The open marked issue is the only forge-side state: closing it, or answering the prompt, lets the next deferral
-raise a new card. A forge failure, an untrusted filer, a missing `gh`, a child that fails or answers no JSON, or a `dotnet` row
-without `AGENT_TOOLS_DOTNET` prints one stderr line and returns False, so the caller keeps the card and tries
-again.
+`raise_card(repo, text)` raises one card on the forge and returns whether it was raised. The route is
+`agent_tools.delivery.decision_card`'s: the open issue by a trusted author with `MARKER` as a whole line (filed when
+there is none), one `forge-claim owner-action post --reason decision` child whose question is `text`, which names the
+deferral and its reasons, and whose two options are `OPTIONS`, and one stderr line with a False return when the card
+could not be raised, so the caller keeps the card and tries again. Nothing acts on the answer.
 """
 
-import json
-import subprocess
-import sys
-import tempfile
 from collections.abc import Callable
-from pathlib import Path
 
-from agent_tools.claims import land_lock_adapter
-from agent_tools.delivery import cleanup_issue
-from agent_tools.system import forge_api, siblings
+from agent_tools.delivery import decision_card
 
 PROG = "omlx-restart-card"
 MARKER = "<!-- agent:omlx-restart-deferred v1 -->"
@@ -41,40 +26,14 @@ BODY = (
 
 
 def is_marked(body: str) -> bool:
-    return any(line.rstrip(" \r\t") == MARKER for line in body.splitlines())
-
-
-def _issue(repo: str) -> int:
-    """The number of the open marked issue, filed when there is none."""
-    github = cleanup_issue.GitHubTracker(repo)
-    numbers = sorted(issue.number for issue in github.open_issues() if is_marked(issue.body))
-    if numbers:
-        return numbers[0]
-    if not github.trusted_writer():
-        raise cleanup_issue.Refusal("the filer is not a trusted author: its issue would be invisible to the next card")
-    return github.create(TITLE, BODY)
+    return decision_card.is_marked(body, MARKER)
 
 
 def raise_card(repo: str, text: str) -> bool:
     """Raise the card `text` on `repo`'s forge; False (one stderr line) when it could not be raised."""
-    try:
-        number = _issue(repo)
-        with tempfile.TemporaryDirectory() as directory:
-            questions = Path(directory) / "questions.json"
-            questions.write_text(json.dumps([{"question": text, "options": OPTIONS}]), encoding="utf-8")
-            found = land_lock_adapter.land([
-                *siblings.platform_argv(land_lock_adapter.NAME, land_lock_adapter.ROW), "owner-action", "post",
-                "--repo", repo, "--issue", str(number), "--reason", "decision", "--holder", HOLDER,
-                "--questions-file", str(questions)], timeout=POST_TIMEOUT_SECONDS)
-    except (cleanup_issue.Refusal, forge_api.ForgeError, OSError, ValueError, siblings.DotnetToolUnset,
-            subprocess.TimeoutExpired) as error:
-        print(f"{PROG}: the card was not raised ({error})", file=sys.stderr)
-        return False
-    if not isinstance(found, dict) or found.get("verdict") not in ("posted", "already_posted"):
-        detail = found.get("detail") or found.get("error") or found.get("verdict") if isinstance(found, dict) else found
-        print(f"{PROG}: the card was not raised ({detail})", file=sys.stderr)
-        return False
-    return True
+    return decision_card.raise_decision(
+        repo, marker=MARKER, title=TITLE, body=BODY, holder=HOLDER, question=text, options=OPTIONS, prog=PROG,
+        timeout=POST_TIMEOUT_SECONDS)
 
 
 def card_raiser(repo: str | None) -> Callable[[str], bool] | None:

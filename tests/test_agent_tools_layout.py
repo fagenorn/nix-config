@@ -66,7 +66,8 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.console.card_parts",  # engine_needs
         "agent_tools.console.pictures",  # look_shoot
         "agent_tools.console.sprints",  # engine_needs
-        "agent_tools.claims.forge_markers",  # look_marker, look_approval, cleanup_issue
+        "agent_tools.claims.forge_markers",  # look_marker, look_approval, cleanup_issue, decision_card
+        "agent_tools.claims.forge_owner_action",  # decision_card
         "agent_tools.project_contract.adopt_conformance",  # proof_run
         "agent_tools.project_contract.agent_platform",  # standards_lint, cleanup_issue, engine_shell
         "agent_tools.project_contract.attempt_history",  # attempt_budget
@@ -95,8 +96,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.project_contract.agent_platform",  # memory_floor_check
         "agent_tools.verification.forge_issue_runtime",  # memory_floor_check
         "agent_tools.verification.verify_checks",  # memory_floor_check
-        "agent_tools.claims.land_lock_adapter",  # omlx_restart_card
-        "agent_tools.delivery.cleanup_issue",  # omlx_restart_card
+        "agent_tools.delivery.decision_card",  # omlx_restart_card
         "agent_tools.delivery.verify_history",  # omlx_memory_day
         "agent_tools.delivery.verify_queue",  # memory_floor
         "agent_tools.delivery.verify_slot",  # omlx_memory_day, memory_floor
@@ -160,9 +160,9 @@ _ISSUES = "https://github.com/fagenorn/nix-config/issues"
 CLAIMS_PORTS: dict[str, str] = {
     "__init__.py": f"{_ISSUES}/1851",  # retired with the package
     "forge_markers.py": f"{_ISSUES}/1850",  # console, delivery, verification
-    "forge_owner_action.py": f"{_ISSUES}/1850",  # console, verification
+    "forge_owner_action.py": f"{_ISSUES}/1850",  # console, delivery, verification
     "issue_body.py": f"{_ISSUES}/1850",  # console, delivery
-    "land_lock_adapter.py": f"{_ISSUES}/1851",  # console, delivery, release, hosts.omlx_restart_card
+    "land_lock_adapter.py": f"{_ISSUES}/1850",  # console, delivery, release
 }
 
 
