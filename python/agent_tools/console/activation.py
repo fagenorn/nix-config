@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
 import subprocess
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -255,16 +256,19 @@ def host_changes(root: str, base: str, commit: str) -> tuple[str, ...]:
     return tuple(sorted(path for path in paths if host_built(path)))
 
 
-def contains(root: str, merge: str, revision: str) -> bool | None:
+def contains(root: str, merge: str, revision: str, *, timeout: float = _GIT_SECONDS,
+             lazy_fetch: bool = False) -> bool | None:
     """Whether the commit `revision` holds the commit `merge` (equal counts) in the checkout at `root`.
 
-    A local `git merge-base --is-ancestor` that never fetches: None when git cannot say (a commit the
-    checkout lacks, a timeout, any other error), never a guess.
+    A `git merge-base --is-ancestor` within `timeout` seconds: None when git cannot say (a commit the
+    checkout lacks, a timeout, any other error), never a guess. Unless `lazy_fetch`, git never fetches a
+    missing object from a promisor remote (`GIT_NO_LAZY_FETCH`), so the answer is local.
     """
+    env = os.environ if lazy_fetch else {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
     try:
         done = subprocess.run(
             ["git", "-C", root, "merge-base", "--is-ancestor", merge, revision], stdin=subprocess.DEVNULL,
-            capture_output=True, timeout=_GIT_SECONDS, check=False)
+            capture_output=True, timeout=timeout, check=False, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return {0: True, 1: False}.get(done.returncode)

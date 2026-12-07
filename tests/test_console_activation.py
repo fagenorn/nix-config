@@ -202,6 +202,23 @@ class ActivationReadingTest(Trees):
         self.assertIsNone(activation.contains(root, tip, "f" * 40))
         self.assertIsNone(activation.contains(str(self.tmp / "absent"), tip, tip))
 
+    def test_contains_never_lazy_fetches_unless_asked_and_keeps_its_timeout(self):
+        calls = []
+
+        def fake(argv, **kwargs):
+            calls.append((argv, kwargs))
+            return subprocess.CompletedProcess(argv, 0)
+
+        with mock.patch.object(subprocess, "run", fake):
+            self.assertIs(activation.contains("/r", "a" * 40, "b" * 40), True)
+            self.assertIs(activation.contains("/r", "a" * 40, "b" * 40, timeout=120, lazy_fetch=True), True)
+        (local, lazy) = calls
+        self.assertEqual(local[0], ["git", "-C", "/r", "merge-base", "--is-ancestor", "a" * 40, "b" * 40])
+        self.assertEqual(local[1]["env"]["GIT_NO_LAZY_FETCH"], "1")
+        self.assertEqual(local[1]["timeout"], activation._GIT_SECONDS)
+        self.assertEqual((lazy[1]["timeout"], lazy[1]["env"].get("GIT_NO_LAZY_FETCH")),
+                         (120, os.environ.get("GIT_NO_LAZY_FETCH")))
+
     def test_pending_is_any_change(self):
         self.assertIs(Activation("/r", (), C).pending, False)
         self.assertIs(Activation("/r", ("x",), C).pending, True)
