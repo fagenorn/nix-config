@@ -4,9 +4,9 @@
   "inputs": ["holder", "issue", "repo", "repo_root", "answers"],
   "stops": {
     "blocker-unlanded": {"need": "retry", "reenter": "land-gate"},
-    "restack-land": {"need": "owner-decision", "reenter": "land-gate"},
-    "restack": {"need": "owner-decision", "reenter": "stack-sync-verify"},
-    "restack-build": {"need": "owner-decision", "reenter": "stack-sync-build"},
+    "restack-land": {"need": "owner-decision", "reenter": "land-gate", "answerable": false},
+    "restack": {"need": "owner-decision", "reenter": "stack-sync-verify", "answerable": false},
+    "restack-build": {"need": "owner-decision", "reenter": "stack-sync-build", "answerable": false},
     "blocker-dropped": {"need": "owner-decision", "reenter": "stack-sync-verify", "answerable": false},
     "setup": {"need": "owner-decision", "reenter": "criteria", "answerable": false},
     "review-blocked": {"need": "owner-decision", "reenter": "start", "answerable": false},

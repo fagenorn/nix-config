@@ -5,10 +5,10 @@
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
     "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
-    "verify": {"need": "owner-decision", "reenter": "checks"},
-    "verify-unrelated": {"need": "owner-decision", "reenter": "checks"},
-    "verify-fix": {"need": "owner-decision", "reenter": "checks"},
-    "verify-fix-review": {"need": "owner-decision", "reenter": "checks"},
+    "verify": {"need": "owner-decision", "reenter": "checks", "answerable": false},
+    "verify-unrelated": {"need": "owner-decision", "reenter": "checks", "answerable": false},
+    "verify-fix": {"need": "owner-decision", "reenter": "checks", "answerable": false},
+    "verify-fix-review": {"need": "owner-decision", "reenter": "checks", "answerable": false},
     "verify-round": {"need": "nothing", "reenter": "round", "round": "round.problems"},
     "verify-recheck": {"need": "nothing", "reenter": "checks", "round": "round.problems"}
   },

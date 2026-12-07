@@ -370,8 +370,9 @@ class RouteRuleTest(FixtureCase):
 # look family: the look procedure's stops are read by its `answer-fix` and the composites' look stops re-enter the look
 # call). It may only shrink (a stop
 # that gains a reader leaves it, a new stop never joins it): `ALLOWED_CEILING` pins its size, so a stop added to it needs
-# the ceiling raised in the same edit, which a reviewer sees; one follow-up issue per route family clears it.
-ALLOWED_CEILING = 89
+# the ceiling raised in the same edit, which a reviewer sees; one follow-up issue per route family clears it. Issue 2362
+# declared the restack and relay stops and re-entered outline-slice's stops at its builder.
+ALLOWED_CEILING = 70
 
 ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("default", "checks"),
@@ -381,10 +382,6 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("default", "direct-review"),
         ("default", "plan-blocked"),
         ("default", "prove-unresolved"),
-        ("default", "restack-land"),
-        ("default", "restack-plan"),
-        ("default", "restack-route"),
-        ("default", "restack-verify"),
         ("default", "split-slice"),
         ("default", "sync"),
         ("default", "sync-fix"),
@@ -402,9 +399,6 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("deliver", "direct-review"),
         ("deliver", "plan-blocked"),
         ("deliver", "prove-unresolved"),
-        ("deliver", "restack"),
-        ("deliver", "restack-build"),
-        ("deliver", "restack-land"),
         ("deliver", "sync"),
         ("deliver", "sync-fix"),
         ("deliver", "sync-review"),
@@ -436,9 +430,6 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("outline", "direct-review"),
         ("outline", "plan-blocked"),
         ("outline", "prove-unresolved"),
-        ("outline", "restack"),
-        ("outline", "restack-build"),
-        ("outline", "restack-land"),
         ("outline", "split-slice"),
         ("outline", "sync"),
         ("outline", "sync-fix"),
@@ -454,15 +445,6 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
         ("outline-build", "prove-unresolved"),
         ("outline-build", "split-slice"),
         ("outline-build", "task"),
-        ("outline-lane", "split-slice"),
-        ("outline-lane", "task"),
-        ("outline-slice", "split-slice"),
-        ("outline-slice", "task"),
-        ("restack", "restack"),
-        ("verify", "verify"),
-        ("verify", "verify-fix"),
-        ("verify", "verify-fix-review"),
-        ("verify", "verify-unrelated"),
 })
 
 
@@ -470,29 +452,37 @@ STATE_STOPS = ("setup", "claim-lost", "claimed", "review-blocked", "dirty", "ine
                "out-of-date", "land", "head-moved", "merge", "unreleased-lock", "slice-conflict")
 # The close-out route family's stops, declared not answerable because a plain continue re-reads every fact from the forge (issue 2365).
 CLOSE_OUT_STOPS = ("close-out", "hold", "code-unmet", "main-red", "close-main-red")
+# The restack stops, declared not answerable because a plain continue re-reads the stack from the forge (issue 2362).
+RESTACK_STOPS = ("restack", "restack-build", "restack-land", "restack-plan", "restack-route", "restack-verify")
+# The relays' stops, declared not answerable because the composite's own stop of that name takes the answer (issue 2362).
+RELAY_STOPS = frozenset({
+    ("verify", "verify"), ("verify", "verify-unrelated"), ("verify", "verify-fix"), ("verify", "verify-fix-review"),
+    ("outline-lane", "task"), ("outline-lane", "split-slice"),
+})
 
 
 class AnswerReadersTest(unittest.TestCase):
-    def test_the_state_and_close_out_stops_are_declared_not_answerable_and_no_other_stop_is(self):
+    def test_the_state_close_out_restack_and_relay_stops_are_declared_not_answerable_and_no_other_stop_is(self):
         declared = 0
         for name, document in _load(PROCEDURES).items():
             for stop_name, spec in document["stops"].items():
                 with self.subTest(procedure=name, stop=stop_name):
                     self.assertIs(spec.get("answerable") is False,
-                                  stop_name in STATE_STOPS + CLOSE_OUT_STOPS and spec["need"] == "owner-decision")
+                                  (stop_name in STATE_STOPS + CLOSE_OUT_STOPS + RESTACK_STOPS or (name, stop_name) in RELAY_STOPS)
+                                  and spec["need"] == "owner-decision")
                 declared += spec.get("answerable") is False
-        self.assertEqual(declared, 90)
+        self.assertEqual(declared, 107)
 
-    def test_an_answer_at_a_verify_stop_is_read_by_the_round(self):
+    def test_an_answer_at_a_composite_verify_stop_is_read_by_the_spent_round(self):
         steps = {each["id"]: each for each in _load(PROCEDURES)["verify"]["steps"]}
         self.assertEqual(steps["round"]["on"]["spent"], "spent-gate")
         self.assertEqual(steps["spent-gate"]["on"]["answer"], "fix")
         result = inventory(PROCEDURES)
         for stop_name in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review"):
             with self.subTest(stop=stop_name):
-                route = result[("verify", stop_name)]
-                self.assertEqual([each for each in route.exits if each[1] == "spent-gate" or each[:3] == ("verify", "round", "spent")], [])
-                self.assertIn(("verify", "fix"), route.readers)
+                self.assertNotIn(("verify", stop_name), result)
+                self.assertEqual(GRADERS["verify-answered"].grade({"run.answered": stop_name, "run.rounds": [], "round.named": None}), "answer")
+                self.assertIn(("default", stop_name), result)
 
     def test_no_step_of_verify_but_an_agent_lists_run_answers(self):
         for step in _load(PROCEDURES)["verify"]["steps"]:

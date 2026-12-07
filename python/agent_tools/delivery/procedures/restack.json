@@ -5,7 +5,7 @@
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
     "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
-    "restack": {"need": "owner-decision", "reenter": "preflight"},
+    "restack": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
     "blocker-dropped": {"need": "owner-decision", "reenter": "preflight", "answerable": false}
   },
   "steps": [

@@ -191,7 +191,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
                            called("build-slices", "task"))
         root = self.outline(designed(marked=False), called("build", "task"))
 
-        self.assertEqual(slice_.action, Stop("task", "owner-decision", "slice"))
+        self.assertEqual(slice_.action, Stop("task", "owner-decision", "build"))
         self.assertEqual(build.action, Stop("task", "owner-decision", "lanes"))
         self.assertNotIn("implement", [step for step, _ in self.edges(build)])
         self.assertEqual(root.action, Stop("task", "owner-decision", "build"))
@@ -205,7 +205,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertNotIn("build", [step for step, _ in self.edges(built)])
         self.assertIsInstance(stopped.action, StartSession)
         self.assertEqual(stopped.action.step, "build")
-        self.assertEqual(load(PROCEDURES, "outline-slice")["stops"]["task"]["reenter"], "slice")
+        self.assertEqual(load(PROCEDURES, "outline-slice")["stops"]["task"]["reenter"], "build")
         self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["task"]["reenter"], "lanes")
         self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["slice-conflict"]["reenter"], "lanes")
 
@@ -216,7 +216,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
                                        reported("build", "done", slice_reply(**blank)))
 
                 self.assertEqual(self.edges(replay)[-1], ("slice-built", "not-done"))
-                self.assertEqual(replay.action, Stop("task", "owner-decision", "slice"))
+                self.assertEqual(replay.action, Stop("task", "owner-decision", "build"))
 
     def test_a_branch_that_holds_every_slice_answers_each_built_with_its_existing_commit_and_reaches_the_review(self):
         replays = [self.slice_of(item, reported("slice", "read", slice_read(slice_)),

@@ -283,10 +283,10 @@ class DirectProcedureTest(unittest.TestCase):
         self.assertEqual(load(PROCEDURES, "verify")["stops"], {
             "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
             "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
-            "verify": {"need": "owner-decision", "reenter": "checks"},
-            "verify-unrelated": {"need": "owner-decision", "reenter": "checks"},
-            "verify-fix": {"need": "owner-decision", "reenter": "checks"},
-            "verify-fix-review": {"need": "owner-decision", "reenter": "checks"},
+            "verify": {"need": "owner-decision", "reenter": "checks", "answerable": False},
+            "verify-unrelated": {"need": "owner-decision", "reenter": "checks", "answerable": False},
+            "verify-fix": {"need": "owner-decision", "reenter": "checks", "answerable": False},
+            "verify-fix-review": {"need": "owner-decision", "reenter": "checks", "answerable": False},
             "verify-round": {"need": "nothing", "reenter": "round", "round": "round.problems"},
             "verify-recheck": {"need": "nothing", "reenter": "checks", "round": "round.problems"}})
 
