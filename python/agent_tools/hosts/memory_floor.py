@@ -4,11 +4,10 @@ A workload is a group of processes the floor may end together to give memory bac
 belongs to a declared owner: the agent user, or a CI runner user.
 
 - An agent-user process is a direct member of the workload `agent:<dir>` when its cwd is inside a
-  declared root glob (`<dir>` is the part of the cwd the glob matched), or inside a declared git-root
-  glob (`--agent-git-root`, the git directory of an agent worktree, `<project>/.git/worktrees/<name>`),
-  which makes it a direct member of `agent:<that git directory>` just as a cwd in a root does; so does
-  a cwd equal to or under the project's common git directory `<project>/.git` (outside
-  `<project>/.git/worktrees/*`) while the git-worktrees reading holds a `<project>/.git/worktrees/<name>`,
+  declared root glob (`<dir>` is the part of the cwd the glob matched) or a declared git-root glob
+  (`--agent-git-root`, the git directory of an agent worktree, `<project>/.git/worktrees/<name>`, `<dir>`
+  that directory); so is one whose cwd is the project's common git directory `<project>/.git` or under it
+  (outside `<project>/.git/worktrees/*`) while the git-worktrees reading holds a `<project>/.git/worktrees/<name>`,
   a member of `agent:<project>/.git`, and with no such worktree it falls through as any other cwd;
   otherwise it joins the
   workload of its nearest ancestor, and has none when the walk meets a protected or undeclared
@@ -137,7 +136,6 @@ launchctl) and starts at once when memory cannot be read.
 """
 
 import argparse
-import ctypes
 import errno
 import fcntl
 import fnmatch
@@ -156,6 +154,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 from agent_tools.delivery import verify_queue, verify_slot
+from agent_tools.hosts.memory_floor_readings import (
+    LIBSYSTEM, libproc_readers, memory_reader, memory_readings, memorystatus_control,
+)
 from agent_tools.hosts.omlx_memory_watch import (
     GIB,
     CommandFailed,
@@ -164,23 +165,12 @@ from agent_tools.hosts.omlx_memory_watch import (
     fresh_census,
     kill_line,
     parse_launchctl,
-    parse_vm_stat,
-    used_bytes,
     write_record,
 )
 
 PROG = "memory-floor"
 WORKER = "Runner.Worker"
-PROC_PIDPATHINFO_MAXSIZE = 4096
 RECENT = 50
-FOOTPRINT_OFFSET = 72
-CWD_OFFSET = 152
-PROC_PIDVNODEPATHINFO = 9
-PROC_PIDTBSDINFO = 3
-BSDINFO_SIZE = 136
-BSDINFO_START = struct.Struct("<QQ")  # pbi_start_tvsec, pbi_start_tvusec, at offset 120 of proc_bsdinfo
-BSDINFO_START_OFFSET = 120
-LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
 GET_PRIORITY_LIST = 1
 SET_PRIORITY_PROPERTIES = 2
 ENTRY = struct.Struct("<iiQiI")  # memorystatus_priority_entry_t: pid, priority, user_data, limit, state
@@ -671,9 +661,8 @@ def remember(
 ) -> dict[int, tuple[int, str, int]]:
     """pid to (start, workload key, parent) for the agent-user members whose start is known.
 
-    The parent is the pid's parent when it was in the table, else 0: only a process that had one can lose it,
-    so only it keeps its workload after the parent dies. A kept process carries its parent from the last
-    sample while it stays lost, and a process the cwd matches again starts over."""
+    The parent is the pid's parent when it was in the table, else 0: only a process that had one can lose it.
+    A kept process carries it from the last sample while it stays lost; a process a cwd matches starts over."""
     memory = {}
     for w in found:
         if w.owner != owners.agent_user:
@@ -699,9 +688,8 @@ def unattributed(
 ) -> list[Unattributed]:
     """The agent-user trees left out of every workload, so the floor never silently leaves a process out.
 
-    A process counts when it is the agent user's, not protected, not started by launchd, in no workload and
-    in no refused tree. Each is grouped under its topmost such ancestor, the climb a loop so a cycle or a
-    1400-deep chain never raises (a cycle's root is its lowest pid); largest first.
+    A process counts when it is the agent user's, not protected, not launchd-started, in no workload and no
+    refused tree; each is grouped under its topmost such ancestor, by a loop (a cycle's root is its lowest pid).
     """
     taken = {pid for w in workloads for pid in w.pids} | {pid for r in refused for pid in r.pids}
     left = {
@@ -823,19 +811,6 @@ def kernel_priority(pid: int, control: Callable[[int, int, int, bytearray], int]
 
 def set_kernel_priority(pid: int, priority: int, control: Callable[[int, int, int, bytearray], int]) -> None:
     control(SET_PRIORITY_PROPERTIES, pid, 0, bytearray(PROPERTIES.pack(priority, 0)))
-
-
-def read_memory(vm_stat: str, sysctl: str) -> tuple[int, int]:
-    """Available memory and the compressor's bytes, both from one vm_stat output."""
-    try:
-        vm = parse_vm_stat(vm_stat)
-        return int(sysctl.strip()) - used_bytes(vm), vm["compressor"] * vm["page_size"]
-    except ValueError as error:
-        raise ReadingError(f"memory output not parseable ({error})") from None
-
-
-def read_available(vm_stat: str, sysctl: str) -> int:
-    return read_memory(vm_stat, sysctl)[0]
 
 
 def wait_for_floor(
@@ -1314,63 +1289,6 @@ def read_record(path: Path) -> dict | None:
     return document if isinstance(document, dict) else None
 
 
-def _libproc_readers(
-    path: str,
-) -> tuple[
-    Callable[[int], int | None], Callable[[int], str | None], Callable[[int], str | None],
-    Callable[[int], int | None],
-]:
-    lib = ctypes.CDLL(path)
-    lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-    lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-    lib.proc_pidinfo.argtypes = [
-        ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int
-    ]
-
-    def footprint(pid: int) -> int | None:
-        buffer = ctypes.create_string_buffer(96)
-        if lib.proc_pid_rusage(pid, 0, buffer) != 0:
-            return None
-        return struct.unpack_from("<Q", buffer, FOOTPRINT_OFFSET)[0]
-
-    def cwd(pid: int) -> str | None:
-        buffer = ctypes.create_string_buffer(2352)
-        if lib.proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, buffer, 2352) <= CWD_OFFSET:
-            return None
-        return buffer.raw[CWD_OFFSET:].split(b"\0", 1)[0].decode(errors="replace") or None
-
-    def executable(pid: int) -> str | None:
-        buffer = ctypes.create_string_buffer(PROC_PIDPATHINFO_MAXSIZE)
-        length = lib.proc_pidpath(pid, buffer, PROC_PIDPATHINFO_MAXSIZE)
-        return buffer.raw[:length].decode(errors="replace") if length > 0 else None
-
-    def started(pid: int) -> int | None:
-        buffer = ctypes.create_string_buffer(BSDINFO_SIZE)
-        if lib.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, buffer, BSDINFO_SIZE) < BSDINFO_SIZE:
-            return None
-        seconds, microseconds = BSDINFO_START.unpack_from(buffer, BSDINFO_START_OFFSET)
-        return seconds * 1_000_000 + microseconds if seconds else None
-
-    return footprint, cwd, executable, started
-
-
-def _memorystatus_control(path: str) -> Callable[[int, int, int, bytearray], int]:
-    lib = ctypes.CDLL(path, use_errno=True)
-    call = lib.memorystatus_control
-    call.argtypes = [ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t]
-    call.restype = ctypes.c_int
-
-    def control(command: int, pid: int, flags: int, buffer: bytearray) -> int:
-        raw = (ctypes.c_char * len(buffer)).from_buffer(buffer)
-        result = call(command, pid, flags, ctypes.addressof(raw), len(buffer))
-        if result == -1:
-            code = ctypes.get_errno()
-            raise OSError(code, os.strerror(code))
-        return result
-
-    return control
-
-
 LAUNCHCTL_NOT_LOADED = 113
 
 
@@ -1386,57 +1304,36 @@ def read_omlx_pid(launchctl: str, label: str) -> int | None:
         raise ReadingError(f"launchctl output not parseable ({error})") from None
 
 
-def memory_reader(vm_stat: str, sysctl: str) -> Callable[[], int]:
-    """A reader of available memory: `vm_stat` runs every call, the host memory size is kept once it parses."""
-    return memory_readings(vm_stat, sysctl)[0]
-
-
-def memory_readings(vm_stat: str, sysctl: str) -> tuple[Callable[[], int], Callable[[], int | None]]:
-    """A reader of available memory and a reader of the compressor bytes that same call saw (None unread)."""
-    total: str | None = None
-    compressor: int | None = None
-
-    def available() -> int:
-        nonlocal total, compressor
-        compressor = None
-        used = _run("vm_stat", [vm_stat])
-        fresh = total is None
-        read = total if total is not None else _run("sysctl", [sysctl, "-n", "hw.memsize"])
-        if fresh:
-            try:
-                int(read.strip())
-            except ValueError as error:
-                raise ReadingError(f"memory output not parseable ({error})") from None
-            total = read
-        found, compressor = read_memory(used, read)
-        return found
-
-    return available, lambda: compressor
-
-
 def read_table(
     listing: dict[int, tuple[int, int, str]], owners: Owners,
     footprint: Callable[[int], int | None], cwd: Callable[[int], str | None],
-    executable: Callable[[int], str | None], started: Callable[[int], int | None],
+    executable: Callable[[int], str | None], started: Callable[[int], tuple[int, int] | None],
 ) -> dict[int, Proc]:
     """The process table: only the owners' processes can join a workload, so only theirs are measured.
 
-    A footprint that could not be read is None, never 0, so no size counts it as no memory."""
+    A footprint that could not be read is None, never 0, so no size counts it as no memory. A start counts
+    only when the kernel's own parent for the pid is the one `ps` listed: a pid reused since the listing, or
+    a process reparented since, has no start, and with none it is remembered for nothing."""
     relevant = {owners.agent_uid, *(uid for uid, _ in owners.runners)}
+
+    def start_of(pid: int, ppid: int) -> int | None:
+        read = started(pid)
+        return read[1] if read is not None and read[0] == ppid else None
+
     return {
         pid: Proc(
             pid, ppid, uid, command,
             cwd(pid) if uid == owners.agent_uid else None,
             footprint(pid) if uid in relevant else 0,
             executable(pid) if uid in relevant else None,
-            started(pid) if uid in relevant else None,
+            start_of(pid, ppid) if uid in relevant else None,
         )
         for pid, (ppid, uid, command) in listing.items()
     }
 
 
 def build_io(args, owners: Owners) -> Io:
-    footprint, cwd, executable, started = _libproc_readers(args.libproc)
+    footprint, cwd, executable, started = libproc_readers(args.libproc)
     available, compressor = memory_readings(args.vm_stat, args.sysctl)
 
     def census() -> int | None:
@@ -1479,7 +1376,7 @@ def build_io(args, owners: Owners) -> Io:
             return True
         return True
 
-    control = _memorystatus_control(LIBSYSTEM)
+    control = memorystatus_control(LIBSYSTEM)
     return Io(
         available, table, services, omlx_pid, os.kill, alive, time.sleep, time.monotonic,
         lambda: datetime.now().astimezone(),

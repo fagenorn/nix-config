@@ -14,6 +14,7 @@ import json
 import os
 import re
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,7 @@ from agent_tools.hosts.memory_floor import (
     unattributed,
     workloads,
 )
+from agent_tools.hosts.memory_floor_readings import libproc_readers
 from agent_tools.hosts.omlx_memory_watch import ReadingError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -757,6 +759,57 @@ class FootprintReadTest(unittest.TestCase):
         self.assertEqual({pid for _, pid in daemon.fake.signals}, {300, 301, 302})
         self.assertEqual(daemon.record["recent"][0]["unread_processes"], 3)
         self.assertEqual(daemon.record.get("floor_unmets", 0), 0)
+
+
+def fake_libproc(rusage=0, bsdinfo=None, footprint=0):
+    """A libSystem answering proc_pid_rusage and proc_pidinfo(PROC_PIDTBSDINFO) as the kernel lays them out:
+    proc_pid_rusage's phys_footprint at byte 72, proc_bsdinfo's pbi_pid at 12, pbi_ppid at 16, start at 120."""
+    lib = mock.MagicMock()
+
+    def pid_rusage(pid, flavor, buffer):
+        struct.pack_into("<Q", buffer, 72, footprint)
+        return rusage
+
+    def pidinfo(pid, flavor, arg, buffer, size):
+        if bsdinfo is None:
+            return -1
+        found, ppid, seconds, microseconds = bsdinfo
+        struct.pack_into("<II", buffer, 12, found, ppid)
+        struct.pack_into("<QQ", buffer, 120, seconds, microseconds)
+        return size
+
+    lib.proc_pid_rusage.side_effect = pid_rusage
+    lib.proc_pidinfo.side_effect = pidinfo
+    with mock.patch("ctypes.CDLL", return_value=lib):
+        return libproc_readers("libSystem")
+
+
+class LibprocReaderTest(unittest.TestCase):
+    def test_a_failed_proc_pid_rusage_is_unread_never_0_bytes(self):
+        self.assertIsNone(fake_libproc(rusage=-1, footprint=5 * GIB)[0](7))
+        self.assertEqual(fake_libproc(rusage=0, footprint=5 * GIB)[0](7), 5 * GIB)
+
+    def test_the_start_reading_is_the_kernels_parent_and_start_for_that_pid_only(self):
+        read = fake_libproc(bsdinfo=(20, 10, 1_000, 5))[3]
+        self.assertEqual(read(20), (10, 1_000_000_005))
+        self.assertIsNone(read(21))  # the kernel answered for another pid
+        self.assertIsNone(fake_libproc(bsdinfo=None)[3](20))
+        self.assertIsNone(fake_libproc(bsdinfo=(20, 10, 0, 0))[3](20))  # no start time
+
+
+class StartedTest(unittest.TestCase):
+    def test_a_start_whose_parent_is_not_the_listed_one_is_a_reused_or_reparented_pid_and_is_unread(self):
+        listing = {301: (300, 501, "node")}
+        for name, read, wanted in (
+            ("the listed parent", (300, 7_000), 7_000),
+            ("another parent", (999, 7_000), None),
+            ("unread", None, None),
+        ):
+            with self.subTest(name):
+                table = read_table(
+                    listing, OWNERS, lambda pid: GIB, lambda pid: W1, lambda pid: None, lambda pid, read=read: read
+                )
+                self.assertEqual(table[301].started, wanted)
 
 
 class UnattributedTest(unittest.TestCase):

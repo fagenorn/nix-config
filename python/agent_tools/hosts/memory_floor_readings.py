@@ -1,0 +1,125 @@
+"""The machine readings of the memory floor: libproc and memorystatus per pid, and available memory.
+
+`libproc_readers(path)` returns four readers over libSystem. A reading the kernel refuses is None, never 0:
+a footprint that could not be read is no memory-free process. `started(pid)` is `(ppid, start)` from the
+same `proc_bsdinfo` read, the start in microseconds, so a caller can tell the process it asked about from a
+pid the kernel reused; None when the read failed or answered for another pid.
+"""
+
+import ctypes
+import os
+import struct
+from collections.abc import Callable
+
+from agent_tools.hosts.omlx_memory_watch import ReadingError, _run, parse_vm_stat, used_bytes
+
+PROC_PIDPATHINFO_MAXSIZE = 4096
+FOOTPRINT_OFFSET = 72
+CWD_OFFSET = 152
+PROC_PIDVNODEPATHINFO = 9
+PROC_PIDTBSDINFO = 3
+BSDINFO_SIZE = 136
+BSDINFO_IDS = struct.Struct("<II")  # pbi_pid, pbi_ppid, at offset 12 of proc_bsdinfo
+BSDINFO_IDS_OFFSET = 12
+BSDINFO_START = struct.Struct("<QQ")  # pbi_start_tvsec, pbi_start_tvusec, at offset 120 of proc_bsdinfo
+BSDINFO_START_OFFSET = 120
+LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
+
+
+def libproc_readers(
+    path: str,
+) -> tuple[
+    Callable[[int], int | None], Callable[[int], str | None], Callable[[int], str | None],
+    Callable[[int], tuple[int, int] | None],
+]:
+    lib = ctypes.CDLL(path)
+    lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    lib.proc_pidinfo.argtypes = [
+        ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int
+    ]
+
+    def footprint(pid: int) -> int | None:
+        buffer = ctypes.create_string_buffer(96)
+        if lib.proc_pid_rusage(pid, 0, buffer) != 0:
+            return None
+        return struct.unpack_from("<Q", buffer, FOOTPRINT_OFFSET)[0]
+
+    def cwd(pid: int) -> str | None:
+        buffer = ctypes.create_string_buffer(2352)
+        if lib.proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, buffer, 2352) <= CWD_OFFSET:
+            return None
+        return buffer.raw[CWD_OFFSET:].split(b"\0", 1)[0].decode(errors="replace") or None
+
+    def executable(pid: int) -> str | None:
+        buffer = ctypes.create_string_buffer(PROC_PIDPATHINFO_MAXSIZE)
+        length = lib.proc_pidpath(pid, buffer, PROC_PIDPATHINFO_MAXSIZE)
+        return buffer.raw[:length].decode(errors="replace") if length > 0 else None
+
+    def started(pid: int) -> tuple[int, int] | None:
+        buffer = ctypes.create_string_buffer(BSDINFO_SIZE)
+        if lib.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, buffer, BSDINFO_SIZE) < BSDINFO_SIZE:
+            return None
+        found, ppid = BSDINFO_IDS.unpack_from(buffer, BSDINFO_IDS_OFFSET)
+        seconds, microseconds = BSDINFO_START.unpack_from(buffer, BSDINFO_START_OFFSET)
+        return (ppid, seconds * 1_000_000 + microseconds) if found == pid and seconds else None
+
+    return footprint, cwd, executable, started
+
+
+def memorystatus_control(path: str) -> Callable[[int, int, int, bytearray], int]:
+    lib = ctypes.CDLL(path, use_errno=True)
+    call = lib.memorystatus_control
+    call.argtypes = [ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t]
+    call.restype = ctypes.c_int
+
+    def control(command: int, pid: int, flags: int, buffer: bytearray) -> int:
+        raw = (ctypes.c_char * len(buffer)).from_buffer(buffer)
+        result = call(command, pid, flags, ctypes.addressof(raw), len(buffer))
+        if result == -1:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+        return result
+
+    return control
+
+
+def read_memory(vm_stat: str, sysctl: str) -> tuple[int, int]:
+    """Available memory and the compressor's bytes, both from one vm_stat output."""
+    try:
+        vm = parse_vm_stat(vm_stat)
+        return int(sysctl.strip()) - used_bytes(vm), vm["compressor"] * vm["page_size"]
+    except ValueError as error:
+        raise ReadingError(f"memory output not parseable ({error})") from None
+
+
+def read_available(vm_stat: str, sysctl: str) -> int:
+    return read_memory(vm_stat, sysctl)[0]
+
+
+def memory_reader(vm_stat: str, sysctl: str) -> Callable[[], int]:
+    """A reader of available memory: `vm_stat` runs every call, the host memory size is kept once it parses."""
+    return memory_readings(vm_stat, sysctl)[0]
+
+
+def memory_readings(vm_stat: str, sysctl: str) -> tuple[Callable[[], int], Callable[[], int | None]]:
+    """A reader of available memory and a reader of the compressor bytes that same call saw (None unread)."""
+    total: str | None = None
+    compressor: int | None = None
+
+    def available() -> int:
+        nonlocal total, compressor
+        compressor = None
+        used = _run("vm_stat", [vm_stat])
+        fresh = total is None
+        read = total if total is not None else _run("sysctl", [sysctl, "-n", "hw.memsize"])
+        if fresh:
+            try:
+                int(read.strip())
+            except ValueError as error:
+                raise ReadingError(f"memory output not parseable ({error})") from None
+            total = read
+        found, compressor = read_memory(used, read)
+        return found
+
+    return available, lambda: compressor
