@@ -135,6 +135,46 @@ class MainMergeTest(unittest.TestCase):
         self.assertEqual(w.head(), before)
         self.assertEqual(self.porcelain(), "")
 
+    def test_main_conflict_reads_a_held_resolution_from_its_first_parent_when_main_moves_with_a_conflicting_change(self):
+        w = self.w
+        self.conflicting()
+        merge = self.resolve_with("ours")  # a one-sided resolution no review has passed
+        before = w.head()
+        tip = w.advance_main("shared.txt", "a\nB2\n")  # main moves again, in a way that conflicts with the resolution
+
+        code, answer = self.conflict()
+
+        self.assertEqual((code, answer["verdict"], answer["files"], answer["tip"]), (0, "conflict", ["shared.txt"], tip), answer)
+        self.assertEqual(answer["since"], w.git("rev-parse", f"{merge}^1"))  # the review reads the held merge too
+        self.assertEqual(answer["head"], before)
+
+    def test_main_conflict_reads_a_conflict_with_no_held_resolution_from_head(self):
+        w = self.w
+        self.conflicting()
+
+        code, answer = self.conflict()
+
+        self.assertEqual((code, answer["verdict"], answer["since"]), (0, "conflict", w.head()), answer)
+
+    def test_merge_sides_judges_a_merge_made_on_top_of_a_held_resolution_too(self):
+        w = self.w
+        self.conflicting()
+        self.merge_into_worktree()
+        (w.worktree / "shared.txt").write_text("A\nB\n", encoding="utf-8")  # the first merge keeps both changes
+        w.worktree_git("add", "shared.txt")
+        w.worktree_git("commit", "--no-edit")
+        first = w.head()
+        w.advance_main("shared.txt", "a\nB2\n")  # main moves again, in a way that conflicts with the first merge
+        self.assertEqual(self.sides(first)[1]["verdict"], "kept")
+        self.merge_into_worktree()
+        w.worktree_git("checkout", "--ours", "shared.txt")  # the second merge keeps the branch's whole file
+        w.worktree_git("add", "shared.txt")
+        w.worktree_git("commit", "--no-edit")
+
+        code, answer = self.sides(first)
+
+        self.assertEqual((code, answer["verdict"], answer["files"]), (0, "one-sided", ["shared.txt"]), answer)
+
     def test_main_conflict_answers_clean_when_the_merge_in_head_took_main_without_settling_a_conflict(self):
         w = self.w
         w.advance_main("shared.txt", "a\nb\n")

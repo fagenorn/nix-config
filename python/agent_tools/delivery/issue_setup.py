@@ -78,8 +78,9 @@ adds is never overwritten; each is `behind`, with `files` `[]` and the same one 
 any branch, what merging the integration branch into the branch would conflict in (`main_merge.conflicted`). A worktree not on
 `<b>` is `error`, before any fetch. Without `--tip` the integration branch is fetched by the explicit refspec and `<t>` is
 `origin/<integration>`; with `--tip` that commit is read and nothing is fetched. Every non-error answer carries
-`worktree_path`, `branch`, `integration_branch`, `head`, `since` (`head`, but for `resolved` the first parent of the resolved
-merge: the commit `landing merge-of` reads merges from), `tip`, `files`, `intent`, `named` and `detail`: `current` (the tip is
+`worktree_path`, `branch`, `integration_branch`, `head`, `since` (`head`, but for `resolved`, and for a `conflict` while HEAD holds a resolved
+merge no review has passed, the first parent of that merge: the commit `landing merge-of` reads merges from, so the review
+covers the held resolution and the builder's merge on top of it), `tip`, `files`, `intent`, `named` and `detail`: `current` (the tip is
 already in HEAD; `files` is `[]`), `clean` (no conflict; `files` is `[]`), `resolved` (no conflict, but HEAD's latest first-parent
 merge took part of the tip and settled a conflict, `main_merge.holds_resolution`: a resolution to be reviewed before the
 branch goes on; `files` is `[]`) or `conflict` (`files` the conflicted paths,
@@ -93,7 +94,7 @@ the disk's spelling where git ignores case), is `error` (`merge_in_progress`, `i
 `merge-sides --worktree-path <p> --integration-branch <i> --merge-commit <m>` reads a merge commit's resolution
 (`main_merge.one_sided`): `one-sided` with `files` and one `named` entry per file, `restates` "a resolution that keeps the
 branch's whole version of the file" or "... keeps origin/<i>'s whole version of the file", when a file the two parents conflict
-in equals one parent's version at HEAD; else `kept` (`files` and `named` empty). A file git merges cleanly is never judged.
+in, of that merge or of a later first-parent merge on HEAD, equals one parent's version at HEAD; else `kept` (`files` and `named` empty). A file git merges cleanly is never judged.
 
 `merge-unsettled --worktree-path <p> --head <h> --files <json list> [--notes <n>]` reads the state a builder left when it gave up
 a merge, first aborting a merge it left open (`MERGE_HEAD`: `main-conflict` refuses a worktree with one, so it is the builder's;
@@ -581,8 +582,9 @@ def _main_conflict(args: argparse.Namespace) -> dict:
     if _git(args.worktree_path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
         return {**out, "verdict": "current", "detail": f"HEAD holds {tip[:12]}"}
     files = _main_merge(main_merge.conflicted, path, head, tip)
+    held = _main_merge(main_merge.held_resolution, path, head, tip)  # a resolved merge no review has passed may be in HEAD
     if not files:
-        since = _main_merge(main_merge.held_resolution, path, head, tip)  # a resolved merge no review has passed may be in HEAD
+        since = held
         if since:
             return {**out, "verdict": "resolved", "since": since,
                     "detail": f"merging {tip[:12]} conflicts in no file, but HEAD holds a merge of origin/{integration} "
@@ -600,7 +602,9 @@ def _main_conflict(args: argparse.Namespace) -> dict:
                              for name in overwritten])
     base = _git(args.worktree_path, "merge-base", head, tip).stdout.strip()
     restates = f"a file that conflicts with origin/{integration} at {tip[:12]}"
-    return {**out, "verdict": "conflict", "files": files, "intent": _main_merge(main_merge.intent, path, base, tip, files),
+    # the builder's merge goes on top of a held resolution, so the review reads from before that resolution too
+    return {**out, "verdict": "conflict", "since": held or head, "files": files,
+            "intent": _main_merge(main_merge.intent, path, base, tip, files),
             "named": [{"finding": name, "restates": restates} for name in files],
             "detail": f"merging origin/{integration} at {tip[:12]} conflicts in {', '.join(files)}"}
 

@@ -23,7 +23,8 @@ side held before the merge.
 and settled a conflict (a fresh merge of its parents conflicts or has another tree), else None: a resolution no review may
 be skipped for (issue 2368).
 
-`one_sided(path, merge_commit)` is `(file, side)` for each file the merge of `merge_commit`'s parents conflicts in
+`one_sided(path, merge_commit)` is `(file, side)` for each file the merge of `merge_commit`'s parents, or of any later
+first-parent merge on `HEAD` (a merge made on top of a resolution the review must read too), conflicts in
 (`stages(M^1, M^2)`, so a both-sides edit git merged cleanly is never judged) whose blob at `HEAD` equals the stage-2 blob
 (side `"first"`, the branch's whole version) or the stage-3 blob (side `"second"`, the integration branch's whole version)
 while the two differ. A side with no blob compares as absent. HEAD is read, not the merge commit, so a fix committed on top
@@ -134,17 +135,24 @@ def _blob(path: Path, revision: str, name: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
+def _later_merges(path: Path, merge_commit: str) -> list[str]:
+    """`merge_commit` and each first-parent merge after it on `HEAD`, oldest first."""
+    later = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--reverse", f"{merge_commit}^1..HEAD",
+                 check=False).stdout.split()
+    return later if merge_commit in later else [merge_commit, *later]
+
+
 def one_sided(path: Path, merge_commit: str) -> list[tuple[str, str]]:
-    first, second = f"{merge_commit}^1", f"{merge_commit}^2"
-    for parent in (first, second):
+    for parent in (f"{merge_commit}^1", f"{merge_commit}^2"):
         _git(path, "rev-parse", "--verify", "--quiet", f"{parent}^{{commit}}")
-    sides: list[tuple[str, str]] = []
-    for name, (ours, theirs) in stages(path, first, second).items():
-        kept = _blob(path, "HEAD", name)
-        if ours == theirs:
-            continue
-        if kept == ours:
-            sides.append((name, "first"))
-        elif kept == theirs:
-            sides.append((name, "second"))
-    return sides
+    sides: dict[str, str] = {}
+    for merge in _later_merges(path, merge_commit):  # a merge made on top of a held resolution is read with it
+        for name, (ours, theirs) in stages(path, f"{merge}^1", f"{merge}^2").items():
+            kept = _blob(path, "HEAD", name)
+            if ours == theirs or name in sides:
+                continue
+            if kept == ours:
+                sides[name] = "first"
+            elif kept == theirs:
+                sides[name] = "second"
+    return list(sides.items())
