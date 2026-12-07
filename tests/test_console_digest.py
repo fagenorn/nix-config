@@ -802,8 +802,7 @@ class QuestionWithdrawDigestTest(unittest.TestCase):
         rows = [*self.base()[:3], asked]
         found = digest(moments([*rows, self.withdrawal(**activated)], {}, {}), LOOK, NOW)["recent"]
         self.assertEqual(sentences(found), [
-            "The card on make the importer resumable asking to switch on 0123456789ab closed: "
-            "this computer runs it."])
+            "Which store keeps the checkpoints? closed: this computer runs it."])
         self.assertEqual(found[0]["kind"], "activation_closed")
         # A repeat the fold ignores says nothing; the manager's own withdrawal keeps its sentence.
         again = digest(moments([*rows, self.withdrawal(**activated), self.withdrawal(6, **activated)],

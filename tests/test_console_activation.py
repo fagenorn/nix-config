@@ -793,8 +793,7 @@ class ActivationServiceTest(Trees):
                                                "revision": built})])
         self.assertEqual(state(), (["owner/cfg#8/12"], 1, 1))
         said = [moment["sentence"] for moment in svc_view()["digest"]["recent"] if "closed:" in moment["sentence"]]
-        self.assertEqual(said, [f"The card on Importer resumes after a crash asking to switch on {built[:12]} closed: "
-                                "this computer runs it."])
+        self.assertEqual(said, ["AC1 needs the owner to run just switch. closed: this computer runs it."])
         rows = support.log_rows(self.store)
         read(run, stays)
         svc.poll_activation()

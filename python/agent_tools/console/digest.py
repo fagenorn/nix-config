@@ -62,8 +62,8 @@ Event kinds read:
 - `inbox.activated` (`event_log.INBOX_ACTIVATED`, #2403, ADR-console-115): the console closed a tracker act card
   because this host runs its merge. It speaks the `activation_closed` moment only when the payload `key` and
   `comment_id` name a record of the event's project that was open and unmarked before the row and is marked after it,
-  and the payload `merge` is a 40-hex str; `<title>` is the title of the sprint that names the card's issue
-  (`tracker_sprint`), else `issue #<n>`. A repeat or a row the fold ignored says nothing.
+  and the payload `merge` is a 40-hex str; the line quotes the card's question (`view.item_headline`), never
+  the merge's id. A repeat or a row the fold ignored says nothing.
 - `questions.asked` (`event_log.QUESTIONS_ASKED`, #1099): a round that replaces questions. It speaks
   only when the event's project is a str and the fold after the row has a question whose
   `replaced_by` is the row's `seq`; a round that replaces nothing says nothing.
@@ -138,7 +138,7 @@ withdrawal removes the sprint).
     sprint_state     The sprint for <project_id> changed to <its ball words, or its state once ended>: <title>
     merge_refused    A merge in <title> was refused: <reason>
     question_withdrawn The manager of <title> took back a question: <question>
-    activation_closed  The card on <title> asking to switch on <merge, 12 hex> closed: this computer runs it.
+    activation_closed  <the card's question> closed: this computer runs it.
     question_replaced  The manager of <title> replaced a question: <the replaced question's ask>
                        (`The manager of <title> replaced <n> questions` when n > 1 were replaced)
     answer_differs   An answer for <project_id>: You chose '<answer>' over the recommended '<recommended>': <question>
@@ -340,17 +340,13 @@ def _inbox_moment(event: Event, before: InboxRecord | None, sprints: Mapping[str
     return None
 
 
-def _activated_moment(payload: object, before: InboxRecord | None, after: InboxRecord | None,
-                      folded: Mapping[str, SprintState]) -> tuple[str, str] | None:
+def _activated_moment(payload: object, before: InboxRecord | None,
+                      after: InboxRecord | None) -> tuple[str, str] | None:
     merge = payload.get("merge") if isinstance(payload, dict) else None
     if (before is None or before.activated_at is not None or after is None or after.activated_at is None
             or not isinstance(merge, str) or not _HEX40.fullmatch(merge)):
         return None
-    project, issue = after.item.get("project_id"), after.item.get("issue")
-    sprint = (tracker_sprint(folded.values(), project, issue)
-              if isinstance(project, str) and isinstance(issue, int) else None)
-    title = sprint_title(sprint) if sprint is not None else f"issue #{issue}"
-    return ACTIVATION_CLOSED, f"The card on {title} asking to switch on {merge[:12]} closed: this computer runs it."
+    return ACTIVATION_CLOSED, f"{item_headline(after.item)[0]} closed: this computer runs it."
 
 
 def _title(sprint_id: object, goal: str, folded: Mapping[str, SprintState]) -> str:
@@ -400,12 +396,10 @@ def _withdrawn_moment(event: Event, previous: Mapping[str, SprintState],
     if not any((q.round_id, q.index) == key and q.withdrawn_at is not None
                and key in was_open for q in after.questions):
         return None
-    title = _title(sprint_id, goal, folded)
     activated = payload.get("activated")
     merge = activated.get("merge") if isinstance(activated, dict) else None
     if isinstance(merge, str) and _HEX40.fullmatch(merge):
-        return (ACTIVATION_CLOSED,
-                f"The card on {title} asking to switch on {merge[:12]} closed: this computer runs it.")
+        return ACTIVATION_CLOSED, f"{ask} closed: this computer runs it."
     return (QUESTION_WITHDRAWN_MOMENT,
             f"The manager of {_title(sprint_id, goal, folded)} took back a question: {ask}")
 
@@ -567,7 +561,7 @@ def moments(
             key = payload.get("key") if isinstance(payload, dict) else None
             before = held.get((event.project, key))
             held = inbox_records([event], held)
-            said = _activated_moment(payload, before, held.get((event.project, key)), folded)
+            said = _activated_moment(payload, before, held.get((event.project, key)))
         elif event.kind in (INBOX_GONE, PROJECT_UNREGISTERED):
             # A removal is folded before any later event is routed: an item that returns is a new one, with its own
             # `ready_since` (the view's fold does the same, #2276).
