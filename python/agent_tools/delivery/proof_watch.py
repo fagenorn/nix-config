@@ -321,7 +321,7 @@ def _load(path: Path) -> dict:
     empty: dict = {"since": None, "raised": [], "pending": {}}
     try:
         text = path.read_text("utf-8")
-    except FileNotFoundError:
+    except (FileNotFoundError, UnicodeDecodeError):
         return empty
     try:
         found = json.loads(text)

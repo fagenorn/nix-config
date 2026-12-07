@@ -893,6 +893,16 @@ class WatcherTest(unittest.TestCase):
         self.assertEqual(self.seen.read_bytes(), before)
         self.assertEqual(fake.calls(), [[], [], [], []])
 
+    def test_a_watch_state_that_is_not_utf8_reads_as_empty_and_is_rewritten(self):
+        self.one_missing_day()
+        self.seen.write_bytes(b'{"format": 1, "since": "2026-12-01", \xff\xfe garbage')
+        fake = FakeForge()
+
+        self.watcher(fake)(threading.Event())
+
+        self.assertIsNotNone(self.saved()["since"])
+        self.assertEqual(self.saved()["format"], 1)
+
     def test_the_seen_record_keeps_only_keys_inside_the_window(self):
         write_lines(self.attempts, greens(*span(date(2026, 11, 1), date(2026, 12, 5))))
         self.seed("2026-11-01", raised=["missing/2026-11-01", "missing/2026-12-04"],
