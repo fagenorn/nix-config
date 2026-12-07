@@ -41,6 +41,7 @@ from agent_tools.hosts.memory_floor import (
     parse_ps,
     protected_pids,
     read_omlx_pid,
+    UNREAD_UID,
     read_table,
     selection,
     step,
@@ -803,6 +804,11 @@ class LibprocReaderTest(unittest.TestCase):
         self.assertIsNone(fake_libproc(bsdinfo=(20, 10, 501, 1_000, 5), written=100)[3](20))  # a short read
 
 
+def eligible(table):
+    """The rows that can join a workload: a dropped row stays in the table as an `UNREAD_UID` row, for `ps`'s parentage."""
+    return {pid: p for pid, p in table.items() if p.uid != UNREAD_UID}
+
+
 def table_read(listing, *reads):
     """read_table over `listing` with a start reader answering `reads` in order for every pid."""
     answers = iter(reads)
@@ -817,7 +823,7 @@ class StartedTest(unittest.TestCase):
 
     def test_a_pid_taken_by_another_user_after_the_listing_is_dropped(self):
         listing = {301: (300, 501, "node")}
-        self.assertEqual(table_read(listing, (300, 7_000, 502), (300, 7_000, 502)), {})
+        self.assertEqual(eligible(table_read(listing, (300, 7_000, 502), (300, 7_000, 502))), {})
 
     def test_a_pid_whose_user_changed_between_the_reads_is_dropped_though_its_start_held(self):
         listing = {301: (300, 501, "node")}
@@ -826,12 +832,12 @@ class StartedTest(unittest.TestCase):
             ("taken before the first read", [(300, 7_000, 502), (300, 7_000, 501)]),
         ):
             with self.subTest(name):
-                self.assertEqual(table_read(listing, *reads), {})
+                self.assertEqual(eligible(table_read(listing, *reads)), {})
 
     def test_a_row_nothing_could_be_read_of_left_and_one_with_any_read_is_kept(self):
         listing = {301: (300, 501, "node")}
         nothing = (lambda pid: None,) * 4
-        self.assertEqual(read_table(listing, OWNERS, *nothing), {})
+        self.assertEqual(eligible(read_table(listing, OWNERS, *nothing)), {})
         # A zero footprint is a read; so is a footprint alone while the start cannot be read.
         table = read_table(listing, OWNERS, lambda pid: 0, nothing[1], nothing[2], nothing[3])
         self.assertEqual((table[301].footprint, table[301].started), (0, None))
@@ -857,7 +863,43 @@ class ReusedPidTest(unittest.TestCase):
 
         table = read_table(listing, OWNERS, lambda pid: GIB, lambda pid: W1, lambda pid: None, started)
         # Pid 301 was another process by the time its start was read again: its cwd is not that process's.
-        self.assertEqual({pid: p.started for pid, p in table.items()}, {302: 7_000})
+        self.assertEqual({pid: p.started for pid, p in eligible(table).items()}, {302: 7_000})
+
+
+class DroppedRowTest(unittest.TestCase):
+    CHAIN = {50: (1, 501, "/opt/omlx serve"), 51: (50, 501, "sh -c server"), 52: (51, 501, "node worker")}
+
+    def chain_read(self, started, listed_at=None, footprint=lambda pid: GIB, cwd=lambda pid: W1):
+        return read_table(self.CHAIN, OWNERS, footprint, cwd, lambda pid: None, started, listed_at)
+
+    def test_the_server_descendants_stay_protected_below_a_row_whose_start_could_not_be_confirmed(self):
+        # Pid 51 changed its start between the reads: it is dropped from the candidates, not from the ancestry.
+        reads = {51: iter([(50, 7_000, 501), (50, 8_000, 501)])}
+        table = self.chain_read(lambda pid: next(reads[pid]) if pid in reads else (pid - 1, 1_000, 501))
+        self.assertEqual(set(eligible(table)), {50, 52})
+        self.assertEqual(protected_pids(table, 50, set()), {0, 1, 50, 51, 52})
+        self.assertEqual(selection(table, OWNERS, protected_pids(table, 50, set()))[0], [])
+
+    def test_a_row_that_started_after_the_listing_is_no_candidate_though_both_reads_agree(self):
+        # A pid reused after `ps` listed it carries the old command: its own start is later than the listing.
+        for name, listed_at, kept in (("began after", 6_999, False), ("began before", 7_000, True)):
+            with self.subTest(name):
+                table = self.chain_read(lambda pid: (pid - 1, 7_000, 501), listed_at)
+                self.assertEqual(set(eligible(table)), {50, 51, 52} if kept else set())
+                self.assertEqual(set(table), {50, 51, 52})
+
+    def test_a_row_every_read_of_failed_is_logged_unread_and_is_no_candidate(self):
+        failing = {51}
+        table = self.chain_read(
+            lambda pid: None if pid in failing else (pid - 1, 1_000, 501),
+            footprint=lambda pid: None if pid in failing else GIB,
+            cwd=lambda pid: None if pid in failing else W1,
+        )
+        self.assertEqual(set(eligible(table)), {50, 52})
+        daemon = Daemon([40], table)
+        daemon.sample(2)
+        (line,) = [line for line in daemon.lines if " footprint_unread " in line]
+        self.assertRegex(line, r" footprint_unread pid=51 owner=anis command=\"sh -c server\"\n$")
 
 
 class UnattributedTest(unittest.TestCase):

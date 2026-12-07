@@ -183,6 +183,7 @@ JETSAM_PRIORITY_DEFAULT = 180
 JETSAM_PRIORITY_MAX = 210
 CLASSES = ("agent_run", "verify_run", "agent_session", "ci_job")
 VERIFY_SLOT_MODULE = "agent_tools.delivery.verify_slot"
+UNREAD_UID = -1  # the uid of a row that is no one's: kept for `ps`'s parentage, never in a workload
 # The shells a session runs its Bash tool through: what runs below one is the session's agent work.
 SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "fish")
 # The programs a shell pipes a command's output through: beside the command, never work of their own.
@@ -207,6 +208,7 @@ class Proc:
     footprint: int | None  # None when the read failed: unread, never 0 bytes
     executable: str | None = None
     started: int | None = None  # the start time in microseconds; None when it could not be read
+    listed_uid: int | None = None  # the uid `ps` listed for an `UNREAD_UID` row nothing could be read of
 
 
 @dataclass(frozen=True)
@@ -683,7 +685,7 @@ def remember(
                 continue
             parent = p.ppid if p.ppid > 1 and p.ppid in table else 0
             kept = previous.get(pid)
-            if not parent and kept is not None and kept[:2] == (p.started, w.key):
+            if not parent and kept is not None and kept.started == p.started:
                 parent = kept.parent
             holder_started = table[w.holder].started or 0 if w.holder else 0
             memory[pid] = Memory(p.started, w.key, parent, w.holder, holder_started, w.cls)
@@ -905,10 +907,10 @@ def _unread(io: Io, loop: Loop, table: dict[int, Proc], owners: Owners, out: Cal
     """Log one line per owner's process whose footprint was unread and not logged by the last read."""
     names = {owners.agent_uid: owners.agent_user, **dict(owners.runners)}
     at = io.now().isoformat(timespec="seconds")
-    unread = {pid for pid, p in table.items() if p.footprint is None and p.uid in names}
+    owner = {pid: names.get(p.uid, names.get(p.listed_uid)) for pid, p in table.items() if p.footprint is None}
+    unread = {pid for pid, name in owner.items() if name is not None}
     for pid in sorted(unread - loop.unread_logged):
-        p = table[pid]
-        out(f"{at} footprint_unread pid={pid} owner={names[p.uid]} command={json.dumps(p.command[:200])}\n")
+        out(f"{at} footprint_unread pid={pid} owner={owner[pid]} command={json.dumps(table[pid].command[:200])}\n")
     loop.unread_logged = unread
 
 
@@ -1304,30 +1306,34 @@ def read_table(
     listing: dict[int, tuple[int, int, str]], owners: Owners,
     footprint: Callable[[int], int | None], cwd: Callable[[int], str | None],
     executable: Callable[[int], str | None], started: Callable[[int], tuple[int, int, int] | None],
+    listed_at: int | None = None,
 ) -> dict[int, Proc]:
-    """The process table: only the owners' processes can join a workload, so only theirs are measured.
+    """The process table: only the owners' processes are measured. An unread footprint is None, never 0.
 
-    A footprint that could not be read is None, never 0. The kernel's parent and start are read for the pid:
-    the parent is the row's (a process reparented since `ps` listed it keeps its start), and a row is dropped
-    when its pid was reused or its user changed by either read, or when nothing about it could be read: it left."""
+    The parent is the kernel's, so a reparented process keeps its start. A row whose pid was reused, whose user
+    changed, that began after `listed_at` (microseconds) or that nothing could be read of stays as an `UNREAD_UID`
+    row: it keeps `ps`'s parent for protection and joins no workload."""
     relevant = {owners.agent_uid, *(uid for uid, _ in owners.runners)}
 
-    def row(pid: int, ppid: int, uid: int, command: str) -> Proc | None:
+    def row(pid: int, ppid: int, uid: int, command: str) -> Proc:
         if uid not in relevant:
             return Proc(pid, ppid, uid, command, None, 0)
         before = started(pid)
         read = (cwd(pid) if uid == owners.agent_uid else None, footprint(pid), executable(pid))
         after = started(pid)
+        gone = Proc(pid, ppid, UNREAD_UID, command, None, 0)
         if any(seen is not None and seen[2] != uid for seen in (before, after)):
-            return None
-        unseen = not (before or after or any(r is not None for r in read))
-        if (after and after[1]) != (before and before[1]) or unseen:
-            return None
+            return gone
+        if listed_at is not None and any(seen is not None and seen[1] > listed_at for seen in (before, after)):
+            return gone  # it began after `ps` listed the pid: the listed command is another process's
+        if not (before or after or any(r is not None for r in read)):
+            return Proc(pid, ppid, UNREAD_UID, command, None, None, None, None, uid)
+        if (after and after[1]) != (before and before[1]):
+            return gone
         live = after or before  # the kernel's parent as of the last read; a reparented process keeps its start
         return Proc(pid, live[0] if live else ppid, uid, command, *read, live[1] if live else None)
 
-    rows = (row(pid, ppid, uid, command) for pid, (ppid, uid, command) in listing.items())
-    return {made.pid: made for made in rows if made is not None}
+    return {pid: row(pid, ppid, uid, command) for pid, (ppid, uid, command) in listing.items()}
 
 
 def build_io(args, owners: Owners) -> Io:
@@ -1341,11 +1347,12 @@ def build_io(args, owners: Owners) -> Io:
         return found["unowned_bytes"] if found else None
 
     def table() -> dict[int, Proc]:
+        listed_at = time.time_ns() // 1000
         try:
             listing = parse_ps(_run("ps", [args.ps, "-axo", "pid=,ppid=,uid=,command="]))
         except ValueError as error:
             raise ReadingError(f"ps output not parseable ({error})") from None
-        return read_table(listing, owners, footprint, cwd, executable, started)
+        return read_table(listing, owners, footprint, cwd, executable, started, listed_at)
 
     def services() -> set[int]:
         return parse_launchctl_list(_run("launchctl", [args.launchctl, "list"]))

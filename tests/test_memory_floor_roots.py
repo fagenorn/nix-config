@@ -261,9 +261,10 @@ class OrphanTest(unittest.TestCase):
         )
         second = {
             "the same start": table_of(started(20, 1, SCRATCH, 2_000), started(21, 20, SCRATCH, 3_000)),
-            "a different start": table_of(started(20, 1, SCRATCH, 2_001), started(21, 20, SCRATCH, 3_000)),
+            # Pid 20 died and another process took its pid; its surviving child 21 went to pid 1.
+            "a different start": table_of(started(20, 1, SCRATCH, 2_001), started(21, 1, SCRATCH, 3_000)),
         }
-        wanted = {"the same start": {"agent:" + W1: {20, 21}}, "a different start": {}}
+        wanted = {"the same start": {"agent:" + W1: {20, 21}}, "a different start": {"agent:" + W1: {21}}}
 
         for name, table in second.items():
             with self.subTest(name):
@@ -274,6 +275,16 @@ class OrphanTest(unittest.TestCase):
                 self.assertEqual(members_of(sample()), wanted[name])
 
         self.assertEqual(selection(second["the same start"], OWNERS, protected_pids(second["the same start"], None, set()))[0], [])
+
+    def test_an_orphan_that_changes_root_keeps_its_parent_history_and_its_new_workload_in_the_scratch(self):
+        first = table_of(started(10, 1, W1, 1_000), started(20, 10, W1, 2_000))
+        daemon = daemon_of_roots([40], first)
+        sample = lambda: _candidates(LIMITS, daemon.io, OWNERS, daemon.loop, daemon.record, daemon.lines.append)
+        self.assertEqual(members_of(sample()), {"agent:" + W1: {10, 20}})
+        # Its parent dies and it moves to another root, then out of every root: it is still the orphan of that root.
+        for cwd, wanted in ((W2, "agent:" + W2), (SCRATCH, "agent:" + W2), (SCRATCH, "agent:" + W2)):
+            daemon.fake.base = table_of(started(20, 1, cwd, 2_000))
+            self.assertEqual(members_of(sample()), {wanted: {20}})
 
     def test_an_orphan_below_a_live_verify_slot_holder_stays_in_its_verify_run(self):
         holder = dataclasses.replace(started(710, 1, SCRATCH, 1_000), command=every_class()[710].command)
