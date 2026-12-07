@@ -52,7 +52,7 @@ of the floor record). Their shapes and the baseline, unreadable-source and histo
 `agent_tools.hosts.omlx_memory_events`; the watcher never takes a slot's lock. The state keeps what each
 source last showed in `ci_pids_seen`, `vm_seen`, `ram_disks_seen`, `verify_live_seen` and `history_seen`.
 RAM disks, CI jobs and live verify runs are snapshots: one that starts and ends between two samples is not
-recorded. A failed `hdiutil`, an unreadable pid file or an unreadable history is not a failed reading. A census is fresh when its `error` is null,
+recorded. A failed `hdiutil`, an unreadable pid file or an unreadable history is not a failed reading. A census record with an `error` is unread; a missing, non-JSON or stale record is neither read nor unread, and a record counts once, by its `at` (`census_unread_at`). A census is fresh when its `error` is null,
 its three figures are integers and its `at` is within 150 s of the sample. A finished day deletes the
 files more than 14 days older than the new day. The state holds `census_peaks` (each figure's largest
 `{bytes, at}`; a later equal value keeps the earlier time; the three vm figures fold on every sample,
@@ -72,11 +72,16 @@ An alert is queued when the service's `runs` changed and its last exit reason is
 killer's (`jetsam`), and when available memory falls under the floor while a model is loaded
 (`low_memory`, once per episode). `unowned_memory` is queued once per episode when a fresh census's
 unowned memory is over `--unowned-alert-gib` (strictly); an unowned figure at or under the line closes
-the episode, and a sample without a fresh census changes nothing. `verify_tree` is queued once per
+the episode, and a sample without a fresh census changes nothing. `census_unread` is queued once per
+episode when two samples in a row (`census_unread_streak`) found an unread census: it carries the census's `error`,
+the live process count per user and the five command lines held by the most processes with their counts, from one
+`ps -axwwo user=,pid=,args=` listing (every user, credential arguments redacted) (`agent_tools.hosts.omlx_census_unread`; never `footprint`), or says the listing
+failed, also when `ps` cannot run for the whole sample (the alert is then queued from the previous state, with no sample line). A fresh census ends the streak and the episode (`census_unread_open`), so a later run of two alerts again; an
+unread census leaves every figure derived from the census null. `verify_tree` is queued once per
 `verify_run` event whose `tree_peak_bytes` is an integer strictly over `--verify-alert-gib` (a finite
 number above 0): each history line is read once, so a run alerts once, whatever day its peak belongs
-to. It names the run's first three command words, with the value of a `NAME=value` word replaced by
-`<redacted>` and any word cut to 60 characters, and its repository cut to 100. The first sample only
+to. It names the run's first three command words, with the value of a `NAME=value` word, a credential option or header replaced by
+`<redacted>` (`agent_tools.hosts.omlx_census_unread.shown_words`, shared with `census_unread`) and any word cut to 60 characters, and its repository cut to 100. The first sample only
 records a baseline for the other alerts. Each queued alert
 is delivered through `agent_tools.hosts.host_alerts`, in order, before the state is written;
 one that fails stays queued, is logged once and is retried by the next sample. A missing settings file
@@ -175,7 +180,9 @@ from functools import partial
 from pathlib import Path
 
 from agent_tools.delivery import verify_history, verify_slot
-from agent_tools.hosts import host_alerts, omlx_alert_queue, omlx_memory_events, omlx_reactive_restart, omlx_restart_card
+from agent_tools.hosts import (
+    host_alerts, omlx_alert_queue, omlx_census_unread, omlx_memory_events, omlx_reactive_restart, omlx_restart_card,
+)
 
 GIB = 1024**3
 PROG = "omlx-memory-watch"
@@ -194,10 +201,12 @@ SAMPLES_DIR = "samples"
 PEAK_FIGURES = ("sys_footprint", "process_footprint", "unowned", "wired", "anonymous", "compressions", "verify")
 CENSUS_DEFAULTS = {
     "census_peaks": {}, "peak_owners": [], "census_samples": 0, "records_since": None, "records_since_at": None,
-    "unowned_open": False, "last_sample": None,
+    "unowned_open": False, "last_sample": None, "census_unread_streak": 0, "census_unread_open": False,
+    "census_unread_at": None,
 }
 VERIFY_DEFAULTS = {"verify_runs": 0, "verify_records_since": None}
 TOP_OWNERS = 5
+UNREAD_ALERT_SAMPLES = 2
 FLOOR_RECORD = "/var/db/memory-watch/floor.json"
 FLOOR_DEFAULTS = {"floor_kills_seen": None, "floor_unmet_seen": None, "priority_unset_open": False, "priority_mismatch_open": False,
                   "floor_log": []}
@@ -219,9 +228,7 @@ VM_FIELDS = {
 LAUNCHCTL_FIELDS = {"runs": "runs", "pid": "pid"}
 FOOTPRINT_LINE = re.compile(r"^\s*phys_footprint:\s*(\d+) B\s*$", re.MULTILINE)
 SEE = "See hosts/darwin/eleven-m5/README.md, Memory budget."
-ALERT_WORD = 60
 ALERT_REPOSITORY = 100
-ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
 class ReadingError(Exception):
@@ -388,11 +395,15 @@ def fresh_census(found: dict | None, now: datetime) -> dict | None:
         return None
     if not all(_is_int(found.get(key)) for key in ("sys_footprint_bytes", "process_footprint_bytes", "unowned_bytes")):
         return None
+    return found if _within_window(found, now) else None
+
+
+def _within_window(found: dict, now: datetime) -> bool:
+    """True when the record's `at` is a time within the freshness window of `now`."""
     try:
-        age = abs((now - datetime.fromisoformat(found["at"])).total_seconds())
+        return abs((now - datetime.fromisoformat(found["at"])).total_seconds()) <= CENSUS_FRESH_SECONDS
     except (KeyError, TypeError, ValueError):
-        return None
-    return found if age <= CENSUS_FRESH_SECONDS else None
+        return False
 
 
 def _fold_peak(state: dict, name: str, value: int, at: str) -> None:
@@ -402,12 +413,8 @@ def _fold_peak(state: dict, name: str, value: int, at: str) -> None:
 
 
 def alert_command(command: str) -> str:
-    """The first words of `command` for an alert: assignment values redacted, long words cut."""
-    words = []
-    for word in command.split()[:verify_history.COMMAND_WORDS]:
-        if ASSIGNMENT.match(word):
-            word = word.partition("=")[0] + "=<redacted>"
-        words.append(word if len(word) <= ALERT_WORD else word[:ALERT_WORD] + "…")
+    """The first words of `command` for an alert: credential values redacted, long words cut."""
+    words = omlx_census_unread.shown_words(command.split()[:verify_history.COMMAND_WORDS])
     return " ".join(words) or "(no command)"
 
 
@@ -656,6 +663,34 @@ def _fold_unowned(state: dict, census: dict | None, reading: dict, alert_bytes: 
         })
 
 
+def _fold_unread(state: dict, found, census: dict | None, host: str, listing, now: datetime) -> None:
+    """Count each census record with an `error` once; alert once when two in a row are unread, until a census reads.
+
+    A fresh census ends the run and the episode. A record that is missing, stale (its `at` outside the freshness
+    window), errorless-but-unfresh or the one already counted (`census_unread_at`) changes nothing."""
+    if census is not None:
+        state["census_unread_streak"], state["census_unread_open"] = 0, False
+        return
+    if not (isinstance(found, dict) and found.get("error") is not None and _within_window(found, now)):
+        return
+    if found["at"] == state["census_unread_at"]:
+        return
+    state["census_unread_at"] = found["at"]
+    state["census_unread_streak"] += 1
+    if state["census_unread_streak"] < UNREAD_ALERT_SAMPLES or state["census_unread_open"]:
+        return
+    state["census_unread_open"] = True
+    try:
+        figures = omlx_census_unread.summarize(listing())
+    except (ReadingError, ValueError) as error:
+        figures = f"The process listing failed ({error})."
+    state["pending"].append({
+        "kind": "census_unread", "logged": False,
+        "text": f"{host}: the memory census could not read for {state['census_unread_streak']} samples in a "
+                f"row ({found['error']}), so no process is named as holding memory. {figures} {SEE}",
+    })
+
+
 def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_bytes: int,
            unowned_alert_bytes: int, verify_alert_bytes: int):
     """Fold one reading into the state; answer the new state, the finished day's line or None, and the sample line."""
@@ -678,6 +713,7 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
                         "fseventsd_restarts_seen", "fseventsd_held_open", "fseventsd_failed_open",
                         "floor_kills_seen", "floor_unmet_seen", "priority_unset_open", "priority_mismatch_open",
                         "floor_log", "records_since", "records_since_at", "unowned_open", "last_sample",
+                        "census_unread_streak", "census_unread_open", "census_unread_at",
                         "verify_records_since", *omlx_memory_events.EVENT_DEFAULTS):
                 carried[key] = state[key]
             state = carried
@@ -741,6 +777,7 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
     _fold_verify(state, events, reading, now, verify_alert_bytes, line)
     _fold_floor(state, reading["floor"], reading, events)
     _fold_unowned(state, census, reading, unowned_alert_bytes)
+    _fold_unread(state, reading["census"], census, reading["host"], reading["unread_listing"], now)
     return state, line, _sample_line(reading, now, census, events)
 
 
@@ -953,6 +990,11 @@ def _observe(args, processes: dict[int, str], seen) -> dict:
     }
 
 
+def _unread_listing(args):
+    """The reader of the `user=,pid=,args=` listing the `census_unread` alert is made from."""
+    return lambda: _run("ps", [args.ps, "-axwwo", "user=,pid=,args="])
+
+
 def take_reading(args, previous: dict | None = None) -> dict:
     try:
         vm = parse_vm_stat(_run("vm_stat", [args.vm_stat]))
@@ -980,6 +1022,7 @@ def take_reading(args, previous: dict | None = None) -> dict:
         "compressions_bytes": None if compressions is None else compressions * page,
         "compressor_bytes": vm["compressor"] * page,
         "census": read_fseventsd_record(args.census_record),
+        "unread_listing": _unread_listing(args),
         "observed": _observe(args, processes, (previous or {}).get("history_seen")),
     }
 
@@ -1163,16 +1206,39 @@ def _restart_step(
         deliver=send, persist=persist, raise_card=omlx_restart_card.card_raiser(args.card_repo))
 
 
+def _unread_without_reading(args, previous: dict | None, now: datetime) -> None:
+    """A sample that cannot take its reading (`ps` itself failed) still counts and alerts a census that cannot read.
+
+    Only the unread-census fields and the queue change; there is no sample line and no state to start from
+    when there is no previous state."""
+    if previous is None:
+        return
+    state = {**copy.deepcopy(CENSUS_DEFAULTS), **previous, "pending": [dict(entry) for entry in previous["pending"]]}
+    found = read_fseventsd_record(args.census_record)
+    queued = len(state["pending"])
+    _fold_unread(state, found, fresh_census(found, now), args.host, _unread_listing(args), now)
+    if len(state["pending"]) == queued and state["census_unread_at"] == previous.get("census_unread_at") \
+            and state["census_unread_streak"] == previous.get("census_unread_streak", 0):
+        return
+    try:
+        deliver_pending(state, args, now)
+        write_state(args.state_dir, state, None)
+    except OSError as error:
+        print(f"{PROG}: the unread census was not recorded ({type(error).__name__}: {error})", file=sys.stderr)
+
+
 def sample(args) -> int:
     started = time.monotonic()
     limits = _restart_limits(args)
     now = args.now if args.now is not None else datetime.now().astimezone()
     directory = args.state_dir
+    previous = None
     try:
         previous = read_state(directory / STATE_NAME)
         reading = take_reading(args, previous)
     except ReadingError as error:
         print(f"{PROG}: {error}", file=sys.stderr)
+        _unread_without_reading(args, previous, now)
         return 1
     try:
         recover_sample(directory, previous)
