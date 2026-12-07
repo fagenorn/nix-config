@@ -70,7 +70,7 @@ needs a reading of the process table that a console poll does not take. The rule
   the lock after it (its `started` later than the stop) walks on.
 
 - P17. The service posts one `sprint.messaged` row with `engine_stop` (`stop_key`, which a housekeeping event such as a
-  stray sweep's `process_stopped` does not move) and `stop_message`'s text per stop of a
+  stray sweep's `process_stopped` does not move, and which carries the ledger position of the last decisive event) and `stop_message`'s text per stop of a
   shown stopped run whose stop waits on someone (need not `nothing`, and not `engine-updated`, which the engine continues
   itself by reload), to its newest open sprint, once the issue is read open or cannot be read.
 
@@ -183,24 +183,39 @@ def stop_awaited(state: RunState) -> bool:
 
 
 def stop_key(state: RunState, events: Sequence[Mapping] = ()) -> str:
-    """The identity of one stop of a run: the run, the stop's name and the time of the run's last decisive event.
+    """The identity of one stop of a run: the run, the stop's name, and the time and ledger position of the run's last
+    decisive event.
 
     `events` are the run's own events. A housekeeping event (`engine_ledger.NOT_DECISIVE`, such as a stray sweep's
-    `process_stopped`) can land on a stopped run and leaves its stop in place, so it does not move the key.
+    `process_stopped`) can land on a stopped run and leaves its stop in place, so it does not move the key. The position
+    tells two stops of one name that fall in one second apart.
     """
-    last = engine_ledger.last_decisive(events)
-    at = last["at"] if last is not None else state.last_event
-    return f"{state.run} {state.stop['name']} {at}"  # type: ignore[index]
+    position = next((i for i in range(len(events) - 1, -1, -1) if events[i]["event"] not in engine_ledger.NOT_DECISIVE),
+                    None)
+    at = events[position]["at"] if position is not None else state.last_event
+    return f"{state.run} {state.stop['name']} {at} {position}"  # type: ignore[index]
 
 
-def stop_message(state: RunState) -> str:
-    """The manager's word that the run stopped: where, why and what it needs, with the error when it has one."""
+def stop_step(state: RunState, events: Sequence[Mapping] = ()) -> str:
+    """The step the run's recorded `stop_reached` names; a stop the run never recorded (`no-record`), or a ledger with
+    none, reads the step the run last stood in, else `none`."""
+    if state.stop["name"] != engine_ledger.NO_RECORD:  # type: ignore[index]
+        recorded = next((e for e in reversed(events) if e["event"] == "stop_reached"), None)
+        if recorded is not None:
+            return recorded["step"]
+    return state.step or "none"
+
+
+def stop_message(state: RunState, events: Sequence[Mapping] = ()) -> str:
+    """The manager's word that the run stopped: where, why and what it needs, with the error when it has one.
+
+    `events` are the run's own events, which name the step the stop was reached at."""
     stop = state.stop
     if "fault" in stop:  # type: ignore[operator]
         detail = FAULT_DETAIL.format(fault=stop["fault"])  # type: ignore[index]
     else:
         detail = NO_RECORD_DETAIL if stop["name"] == engine_ledger.NO_RECORD else ""  # type: ignore[index]
-    return STOP_MESSAGE.format(run=state.run, issue=state.issue, step=state.step or "none", stop=stop["name"],  # type: ignore[index]
+    return STOP_MESSAGE.format(run=state.run, issue=state.issue, step=stop_step(state, events), stop=stop["name"],  # type: ignore[index]
                                need=stop["need"], detail=detail)  # type: ignore[index]
 
 

@@ -13,8 +13,8 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.console import engine_runs, event_log, service, sprints
-from agent_tools.console.event_log import EventLog
+from agent_tools.console import engine_runs, event_log, manager, service, sprints
+from agent_tools.console.event_log import Event, EventLog
 from agent_tools.console.view import derive_view
 from agent_tools.system.forge_api import ForgeError
 
@@ -78,6 +78,7 @@ class StopMessageServiceTest(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {"GH_HOST": "github.com"})  # the runs record github.com trackers
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.nudges = []
 
     def serve(self, reader, *, rows=None, runs_named=(41,)):
         """A service over one registered project holding `rows` (one open sprint naming `runs_named` by default)."""
@@ -98,7 +99,7 @@ class StopMessageServiceTest(unittest.TestCase):
         svc = service.ConsoleService(
             self.store, self.registry, port=0, session_dirs=lambda: [], profile_dirs=lambda: [],
             repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>", dispatch=self.queued,
-            nudger=list().append, engine_runs_root=self.runs, slug_of=lambda path: "owner/p00",
+            nudger=self.nudges.append, engine_runs_root=self.runs, slug_of=lambda path: "owner/p00",
             state_reader=self.reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
             clock=lambda: AFTER_STOP)
         self.addCleanup(svc.close)
@@ -235,3 +236,72 @@ class StopMessageServiceTest(unittest.TestCase):
         self.poll(svc)
         self.assertEqual(self.posted(), [])
         self.assertEqual(self.queued.jobs, [])
+
+    def test_the_message_names_the_step_the_stop_was_reached_at_not_the_last_step_entered(self):
+        cases = (("before the first step", (), "deliver", "deliver"),
+                 ("parallel siblings", (line(at="2026-11-21T16:00:00Z", event="step_entered", stage="setup",
+                                             step="alpha", visit=1),
+                                        line(at="2026-11-21T16:00:00Z", event="step_entered", stage="setup",
+                                             step="beta", visit=1)), "alpha", "alpha"))
+        for name, entered, stopped_at, expected in cases:
+            with self.subTest(name):
+                svc = self.serve(States({41: False}))
+                self.ledger_run(*entered, line(at="2026-11-21T16:00:01Z", event="stop_reached", step=stopped_at,
+                                               stop="claim-lost", need="owner-decision"))
+                self.poll(svc)
+                (row,) = self.posted()
+                self.assertIn(f"stopped at step {expected} (claim-lost)", row["text"])
+
+    def test_two_stops_of_one_name_in_one_second_across_a_continue_post_twice(self):
+        svc = self.serve(States({41: False}))
+        run_dir = stopped_run(self.runs, RUN_ID, project="owner/p00")  # claim-lost at 16:00:01Z
+        self.poll(svc)
+        with (run_dir / "events.jsonl").open("ab") as ledger:
+            ledger.write(line(at="2026-11-21T16:00:01Z", event="run_continued", step="claim"))
+            ledger.write(line(at="2026-11-21T16:00:01Z", event="stop_reached", step="claim", stop="claim-lost",
+                              need="owner-decision"))
+        self.poll(svc)
+        first, second = self.posted()
+        self.assertNotEqual(first["engine_stop"], second["engine_stop"])
+
+    def test_a_stop_seen_after_an_earlier_stops_open_reading_waits_for_a_reading_of_its_own(self):
+        svc = self.serve(States({41: False}, {41: True}))
+        run_dir = stopped_run(self.runs, RUN_ID, project="owner/p00")
+        self.poll(svc)  # the first reading: open
+        self.assertEqual(len(self.posted()), 1)
+        jobs = len(self.queued.jobs)
+        with (run_dir / "events.jsonl").open("ab") as ledger:  # the issue closes, then the run stops again
+            ledger.write(line(at="2026-11-21T16:00:05Z", event="run_continued", step="claim"))
+            ledger.write(line(at="2026-11-21T16:00:07Z", event="stop_reached", step="claim", stop="claim-lost",
+                              need="owner-decision"))
+        svc.poll_engine_runs()
+        self.assertEqual(len(self.posted()), 1)
+        svc.poll_issue_states()  # reads closed
+        svc.poll_engine_runs()
+        self.assertEqual(len(self.posted()), 1)
+        self.assertEqual(len(self.queued.jobs), jobs)
+
+    def test_a_stop_posted_to_one_sprint_is_not_posted_again_when_a_newer_sprint_names_the_issue(self):
+        svc = self.serve(States({41: False}))
+        stopped_run(self.runs, RUN_ID, project="owner/p00")
+        self.poll(svc)
+        self.assertEqual([row["sprint_id"] for row in self.posted()], ["s1"])
+        newer = sprint_rows(50, "owner/p00", "s2", (41,))
+        svc._apply(svc.log.append([(e.kind, e.project, e.payload) for e in newer]))
+        self.poll(svc)
+        self.poll(svc)
+        self.assertEqual([row["sprint_id"] for row in self.posted()], ["s1"])
+
+    def test_the_wake_reaches_the_sprints_known_manager_session(self):
+        sid = MESSAGE_SID
+        name = manager.session_name("owner/p00", sid)
+        seen = Event(20, message_at(20), event_log.SESSION_SEEN, "owner/p00", {
+            "session_id": "mgr-1", "cwd": "/srv/p00", "repo": "/srv/p00", "state": "idle", "name": name})
+        svc = self.serve(States({41: False}), rows=[*sprint_rows(1, "owner/p00", sid, (41,)), seen])
+        sprints.create_secret(svc._sprint_secrets, sid)
+        stopped_run(self.runs, RUN_ID, project="owner/p00")
+        self.poll(svc)
+        self.assertEqual(len(self.queued.jobs), 1)
+        self.queued.run_next()
+        self.assertEqual([(sent.sprint_id, sent.route, sent.session_id) for sent in self.nudges],
+                         [(sid, "wake", "mgr-1")])
