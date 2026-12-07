@@ -217,10 +217,10 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
     @staticmethod
     def before_prove_resolve_edit(directory: Path) -> None:
         """The outline-build copy as it was before a conflict refusal of the proof was resolved: `prove-failed` and the
-        two `prove-gate` steps map no `resolve`, and the three steps of the resolution are not there."""
+        two `prove-gate` steps map no `resolve`, and the four steps of the resolution are not there."""
         path = directory / "outline-build.json"
         document = json.loads(path.read_text(encoding="utf-8"))
-        gone = ("prove-resolve", "prove-conflict", "prove-refused")
+        gone = ("prepare", "prove-resolve", "prove-conflict", "prove-refused")
         document["steps"] = [item for item in document["steps"] if item["id"] not in gone]
         for item in document["steps"]:
             if item.get("grader") == "prove-gate":
@@ -264,7 +264,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
     def test_a_build_interrupted_just_after_its_proof_recorded_a_conflict_is_migrated_and_reaches_the_resolution(self):
         action = self.migrated_after_a_recorded_conflict("ef56", tip="0123456789abcdef0123456789abcdef01234567")
 
-        self.assertEqual((type(action), action.step), (engine_core.StartSession, "prove-resolve"))
+        self.assertEqual((type(action), action.step), (engine_core.RunCommand, "prepare"))
         self.assertEqual(dict(action.args)["prove.tip"], "0123456789abcdef0123456789abcdef01234567")
 
     def test_a_conflict_recorded_with_no_tried_commit_is_migrated_and_proved_again_not_resolved_blind(self):
