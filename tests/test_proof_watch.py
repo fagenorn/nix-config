@@ -15,8 +15,10 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
+import time as clock
 import unittest
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -533,6 +535,331 @@ class WeekTest(unittest.TestCase):
 
             code, report = run()
             self.assertEqual((code, report["state"]), (0, "met"))
+
+
+NOW = DAYS_NOW
+
+
+class FakeForge:
+    """A card forge that records its calls and numbers the issues it files from 100."""
+
+    def __init__(self, state: str = "absent", posts=()):
+        self.issues: list[str] = []
+        self.states: list[int] = []
+        self.labels: list[int] = []
+        self.posts: list[tuple[int, str]] = []
+        self.answer = state
+        self.results = list(posts)
+        self.number = 99
+
+    def issue(self, card) -> int:
+        self.issues.append(card.key)
+        self.number += 1
+        return self.number
+
+    def state(self, issue: int, card) -> str:
+        self.states.append(issue)
+        return self.answer
+
+    def label(self, issue: int) -> None:
+        self.labels.append(issue)
+
+    def post(self, issue: int, card, cancel) -> bool:
+        self.posts.append((issue, card.key))
+        return self.results.pop(0) if self.results else True
+
+    def calls(self) -> list:
+        return [self.issues, self.states, self.labels, self.posts]
+
+
+class PromptForge(FakeForge):
+    """A forge that keeps prompts as `PostDecisionAsync` does: a post re-adopts an unanswered prompt of the
+    same question, and otherwise appends a new one."""
+
+    def __init__(self, posts=()):
+        super().__init__(posts=posts)
+        self.prompts: dict[int, list[dict]] = {}
+        self.answer_after_state = False
+
+    def post(self, issue: int, card, cancel) -> bool:
+        self.posts.append((issue, card.key))
+        held = self.prompts.setdefault(issue, [])
+        if not any(p["question"] == card.question and not p["answered"] for p in held):
+            held.append({"question": card.question, "answered": False})
+        return self.results.pop(0)
+
+    def state(self, issue: int, card) -> str:
+        self.states.append(issue)
+        held = self.prompts.get(issue, [])
+        found = ("absent" if not held else "answered" if any(p["answered"] for p in held) else "open")
+        if self.answer_after_state:
+            for prompt in held:
+                prompt["answered"] = True
+        return found
+
+
+class WatcherTest(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.tmp = Path(directory.name)
+        self.attempts = self.tmp / "proof-runs.jsonl"
+        self.lock = self.tmp / "proof-run.lock"
+        self.seen = self.tmp / "proof-watch.json"
+        self.out = io.StringIO()
+
+    def watcher(self, forge, *, now=lambda: NOW) -> proof_watch.Watcher:
+        return proof_watch.Watcher(FIXTURE, "o/platform", attempts=self.attempts, lock=self.lock,
+                                   seen=self.seen, forge=forge, now=now, tz=TZ, out=self.out)
+
+    def seed(self, since: str, raised=(), pending=None) -> None:
+        self.seen.write_text(json.dumps({"format": 1, "since": since, "raised": list(raised),
+                                         "pending": pending or {}}), "utf-8")
+
+    def saved(self) -> dict:
+        return json.loads(self.seen.read_text("utf-8"))
+
+    def one_missing_day(self) -> str:
+        write_lines(self.attempts, greens(date(2026, 12, 5)))
+        self.seed("2026-12-04")
+        return "missing/2026-12-04"
+
+    def test_a_pass_closes_the_unended_line_and_raises_one_card_per_finding_once(self):
+        write_lines(self.attempts, greens(date(2026, 11, 29), date(2026, 11, 30), date(2026, 12, 1),
+                                          date(2026, 12, 3), date(2026, 12, 5))
+                    + daily(date(2026, 12, 2), "a" * 32, ended=False))
+        self.seed("2026-11-29")
+        fake = FakeForge()
+        watcher = self.watcher(fake)
+        red, missing = "red/2026-12-02/" + "a" * 32, "missing/2026-12-04"
+
+        first = watcher(threading.Event())
+        second = watcher(threading.Event())
+
+        self.assertEqual(first, [red, missing])
+        self.assertEqual(second, [])
+        ends = [line for line in read_lines(self.attempts)
+                if line["event"] == "ended" and line["attempt"] == "a" * 32]
+        self.assertEqual(ends, [{"format": 1, "attempt": "a" * 32, "event": "ended", "code": None,
+                                 "end": "interrupted", "run": None, "issue": None,
+                                 "at": "2026-12-05T18:00:00Z"}])
+        self.assertEqual(fake.issues, [red, missing])
+        self.assertEqual(fake.states, [100, 101])
+        self.assertEqual(fake.posts, [(100, red), (101, missing)])
+        self.assertEqual(self.saved()["raised"], sorted([red, missing]))
+        self.assertEqual(self.saved()["pending"], {})
+        text = self.out.getvalue()
+        self.assertEqual(text.count(f"console: proof_watch closed {'a' * 32}"), 1)
+        self.assertEqual(text.count("console: proof_watch raised"), 2)
+
+    def test_a_run_started_during_the_pass_recovery_records_its_outcome(self):
+        write_lines(self.attempts, daily(date(2026, 12, 2), "a" * 32, ended=False))
+        self.seed("2026-12-01")
+        real = proof_run.close_interrupted
+        inside, release = threading.Event(), threading.Event()
+
+        def close(attempts, now):
+            if threading.current_thread().name == "watch":
+                inside.set()
+                release.wait(10)
+            return real(attempts, now)
+
+        contended, wrapper = gate_contention(self.lock, "scheduled")
+        seen: dict[str, object] = {}
+        watcher = self.watcher(FakeForge())
+
+        def scheduled() -> None:
+            seen["outcome"] = prove_unmoved(
+                self.tmp, now=datetime(2026, 12, 5, 14, 0, 1, tzinfo=timezone.utc))
+
+        with mock.patch.object(proof_run, "close_interrupted", close), \
+                mock.patch.object(proof_run.fcntl, "flock", wrapper):
+            first = threading.Thread(target=lambda: watcher(threading.Event()), name="watch")
+            first.start()
+            self.assertTrue(inside.wait(5))
+            second = threading.Thread(target=scheduled, name="scheduled")
+            second.start()
+            self.assertTrue(contended.wait(5))
+            release.set()
+            first.join(5)
+            second.join(5)
+
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(seen["outcome"].action, "unmoved")
+        self.assertEqual([line["event"] for line in read_lines(self.attempts)][1:], ["ended", "unmoved"])
+
+    def test_a_failed_post_is_tried_again_on_the_same_issue(self):
+        key = self.one_missing_day()
+        fake = FakeForge(posts=[False, True])
+        watcher = self.watcher(fake)
+
+        first = watcher(threading.Event())
+
+        self.assertEqual(first, [])
+        self.assertIn(f"console: proof_watch_failed {key}", self.out.getvalue())
+        self.assertEqual(self.saved()["pending"], {key: 100})
+        self.assertEqual(self.saved()["raised"], [])
+        self.assertEqual(watcher(threading.Event()), [key])
+        self.assertEqual(fake.issues, [key])
+        self.assertEqual(fake.states, [100, 100])
+        self.assertEqual(fake.posts, [(100, key), (100, key)])
+
+    def test_a_pending_card_is_reconciled_with_its_issue(self):
+        for state in ("closed", "answered", "open", "unlabelled"):
+            with self.subTest(state=state):
+                self.out.truncate(0)
+                self.out.seek(0)
+                key = self.one_missing_day()
+                self.seed("2026-12-04", pending={key: 7})
+                fake = FakeForge(state=state)
+
+                found = self.watcher(fake)(threading.Event())
+
+                self.assertEqual(found, [])
+                self.assertEqual(fake.posts, [])
+                self.assertEqual(fake.issues, [])
+                self.assertEqual(fake.labels, [7] if state == "unlabelled" else [])
+                self.assertEqual(self.saved()["raised"], [key])
+                self.assertEqual(self.saved()["pending"], {})
+                self.assertIn(f"console: proof_watch kept {key} ({state})", self.out.getvalue())
+        with self.subTest(state="absent"):
+            key = self.one_missing_day()
+            self.seed("2026-12-04", pending={key: 7})
+            fake = FakeForge(state="absent")
+
+            found = self.watcher(fake)(threading.Event())
+
+            self.assertEqual(found, [key])
+            self.assertEqual(fake.posts, [(7, key)])
+            self.assertEqual(fake.issues, [])
+
+    def test_an_answer_between_reconcile_and_retry_leaves_one_prompt(self):
+        key = self.one_missing_day()
+        fake = PromptForge(posts=[False])
+        watcher = self.watcher(fake)
+
+        self.assertEqual(watcher(threading.Event()), [])
+        fake.answer_after_state = True
+        second = watcher(threading.Event())
+
+        self.assertEqual(second, [])
+        self.assertEqual(fake.prompts[100], [{"question": fake.prompts[100][0]["question"],
+                                              "answered": True}])
+        self.assertEqual(fake.posts, [(100, key)])
+        self.assertEqual(self.saved()["raised"], [key])
+        self.assertEqual(self.saved()["pending"], {})
+
+    def test_a_pass_while_a_run_holds_the_lock_closes_nothing(self):
+        write_lines(self.attempts, daily(date(2026, 12, 5), ended=False))
+        self.seed("2026-12-05")
+        before = self.attempts.read_bytes()
+        fake = FakeForge()
+
+        with proof_run.run_lock(self.lock) as held:
+            self.assertTrue(held)
+            found = self.watcher(fake)(threading.Event())
+
+        self.assertEqual(found, [])
+        self.assertEqual(self.attempts.read_bytes(), before)
+        self.assertEqual(fake.calls(), [[], [], [], []])
+
+    def test_a_pass_while_another_holds_the_watch_lock_raises_nothing(self):
+        self.one_missing_day()
+        fake = FakeForge()
+        descriptor = os.open(self.seen.with_name(self.seen.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, descriptor)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+
+        found = self.watcher(fake)(threading.Event())
+
+        self.assertEqual(found, [])
+        self.assertEqual(fake.calls(), [[], [], [], []])
+
+    def test_the_seen_record_keeps_only_keys_inside_the_window(self):
+        write_lines(self.attempts, greens(*span(date(2026, 11, 28), date(2026, 12, 5))))
+        self.seed("2026-11-01", raised=["missing/2026-11-01", "missing/2026-12-04"],
+                  pending={"missing/2026-11-02": 5})
+        fake = FakeForge()
+
+        found = self.watcher(fake)(threading.Event())
+
+        self.assertEqual(found, [])
+        self.assertEqual(fake.calls(), [[], [], [], []])
+        self.assertEqual(self.saved()["raised"], ["missing/2026-12-04"])
+        self.assertEqual(self.saved()["pending"], {})
+
+    def test_the_first_pass_starts_the_watch_and_a_legacy_gap_raises_nothing(self):
+        def utc(day: int, hour: int) -> datetime:
+            return datetime(2026, 12, day, hour, tzinfo=timezone.utc)
+
+        cases = (
+            ("a legacy gap", greens(date(2026, 12, 3), date(2026, 12, 5)),
+             [(NOW, []), (utc(6, 16), []), (utc(6, 17), ["missing/2026-12-06"])]),
+            ("an empty record", [], [(utc(6, 12), []), (utc(6, 17), ["missing/2026-12-06"])]),
+        )
+        for name, lines, passes in cases:
+            with self.subTest(name):
+                self.seen.unlink(missing_ok=True)
+                write_lines(self.attempts, lines)
+                fake = FakeForge()
+                moment = [NOW]
+                watcher = self.watcher(fake, now=lambda: moment[0])
+
+                for index, (at, expected) in enumerate(passes):
+                    moment[0] = at
+                    self.assertEqual(watcher(threading.Event()), expected, (name, at))
+                    if index == 0:
+                        self.assertEqual(self.saved()["since"], "2026-12-06")
+                        self.assertEqual(fake.calls(), [[], [], [], []])
+
+    def test_a_shutdown_during_a_post_ends_the_child_promptly(self):
+        key = self.one_missing_day()
+        ready = self.tmp / "ready"
+        argv = [sys.executable, "-c",
+                f"import os, time; open({str(ready)!r}, 'w').write(str(os.getpid())); time.sleep(30)"]
+        forge = proof_watch.CardForge("o/platform", timeout=20)
+        watcher = self.watcher(forge)
+        stop = threading.Event()
+
+        with mock.patch.object(proof_watch.decision_card, "marked_issue", return_value=100), \
+                mock.patch.object(proof_watch.decision_card, "prompt_state", return_value="absent"), \
+                mock.patch.object(proof_watch.decision_card.siblings, "platform_argv", return_value=argv), \
+                contextlib.redirect_stderr(io.StringIO()):
+            thread = proof_watch.start(watcher, stop)
+            deadline = clock.monotonic() + 5
+            while clock.monotonic() < deadline and not (ready.exists() and ready.read_text("utf-8")):
+                clock.sleep(0.02)
+            self.assertTrue(ready.exists() and ready.read_text("utf-8"), "the child never ran")
+            pid = int(ready.read_text("utf-8"))
+            stop.set()
+            thread.join(5)
+
+        self.assertFalse(thread.is_alive())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assertEqual(self.saved()["pending"], {key: 100})
+        self.assertEqual(self.saved()["raised"], [])
+
+    def test_the_loop_passes_at_once_and_reports_a_failing_pass(self):
+        stop, second, calls = threading.Event(), threading.Event(), []
+
+        def watch(cancel):
+            calls.append(cancel)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            second.set()
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            thread = proof_watch.start(watch, stop, seconds=0.01)
+            self.assertTrue(second.wait(5))
+            stop.set()
+            thread.join(5)
+
+        self.assertIn("console: proof_watch_loop_failed RuntimeError: boom", err.getvalue())
+        self.assertEqual(thread.name, proof_watch.WATCH_THREAD)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(calls[0], stop)
 
 
 if __name__ == "__main__":

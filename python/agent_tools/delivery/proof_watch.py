@@ -26,20 +26,60 @@ per red attempt (key `red/<day>/<attempt>`), and nothing else.
 whatever else it holds; the week is met when every day is. `main` prints one compact sorted-key line
 `{"days": [{"day", "met", "state"}...], "state": "met" | "not_met"}` and exits 0 met, 1 not met; a
 usage error is exit 2 with stdout empty and one stderr line `proof-watch: <reason>`.
+
+The watch. `Watcher` is the console's pass over the record, run every `WATCH_SECONDS` by `start` (a daemon
+thread, `WATCH_THREAD`, shaped as the lock bump's loop: a pass that raises prints
+`console: proof_watch_loop_failed <Type>: <error>` and the loop goes on). A pass takes two locks in
+order. First `proof_run.upkeep_lock`: when no run holds the run lock it closes every unended attempt as
+`interrupted` (`console: proof_watch closed <attempt>`) and nothing else runs inside it, so the forge is
+never called while the gate is held and a 06:00 run waits on the gate only for local appends. Then a
+non-blocking flock on `<seen>.lock` for the rest of the pass (busy: the pass raises nothing), so two
+consoles never post one card twice.
+
+The seen record `proof-watch.json` under the engine root is `{"format": 1, "since": "YYYY-MM-DD",
+"raised": [<key>...], "pending": {<key>: <issue>}}`; a missing or damaged file reads as empty. `since` is
+set once, to `first_watched_day` of the first pass (the first day whose deadline that pass can still
+see coming), so a gap in the record from before the watch raises nothing. Keys whose day is before
+`today - LOOKBACK_DAYS` are pruned, and any change (that pruning included) is written at once, with a
+temporary file and `os.replace`, before any card, so a quiet pass still drops expired keys. `raised`
+holds a key whose card is on the forge for good; `pending` holds the issue filed for a key whose prompt
+is not yet confirmed posted.
+
+The card route. Each card has its own marked issue (`CardForge`, through `agent_tools.delivery.decision_card`:
+`MARKER` as a whole line of the body, then a `decision` prompt the inbox already renders). One issue per
+card, never one issue for all of them: `forge-claim` supersedes a different unanswered question on the
+same issue. Nothing acts on the answer. A key not in `pending` gets its issue, which is written to
+`pending` before anything else; then, for every unraised key, `state` looks the card's own prompt up
+(question and options digest). Any state but `absent` (answered, ended, closed, waiting) moves the key to
+`raised` without a post (`console: proof_watch kept <key> (<state>)`, after `label` for `unlabelled`), so
+the owner's answer is kept and a retry never opens a second round: the .NET post re-adopts only an
+unanswered prompt, and a post after an answer writes a new one. Only `absent` posts
+(`console: proof_watch raised <key>`; a post that fails keeps the key pending,
+`console: proof_watch_failed <key>`). A forge, refusal, OS or value error from `issue`, `state` or
+`label` prints `console: proof_watch_failed <key> (<error>)` and the pass goes on.
+
+The shutdown bound. Each card's lookups run under `CARD_SECONDS`, and `post` ends and reaps its child once
+the pass's `cancel` event is set, so a pass ends promptly inside the console's join.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import os
 import sys
-from collections.abc import Mapping, Sequence
+import threading
+import time as clock
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
-from typing import NamedTuple
+from pathlib import Path
+from typing import NamedTuple, TextIO
 
 from agent_tools import canonical
-from agent_tools.delivery import cleanup_issue, proof_run
+from agent_tools.delivery import cleanup_issue, decision_card, engine_housekeeping, proof_run
 from agent_tools.delivery.cleanup_issue import Refusal
+from agent_tools.system import forge_api
 
 COMMAND = "proof-watch"
 SCHEDULED = time(6, 0)
@@ -56,6 +96,16 @@ MISSING_OPTIONS = ("I will find out why it did not start.", "Leave it: the next 
 RED_TITLE = "The daily proof run of {day} ended {end}"
 RED_QUESTION = "The daily proof run {name} of {fixture} on {day} ended {end} (code {code})."
 RED_OPTIONS = ("I will look at the run.", "Leave it: the next daily run tries again.")
+PROG = "proof-watch"
+HOLDER = "console/proof-watch"
+MARKER = "<!-- agent:proof-run-card v1 key={key} -->"
+BODY = ("{marker}\nThe console's proof watch raised this card from the daily proof run record "
+        "(~/.agents/state/engine/proof-runs.jsonl). Nothing acts on the answer: answering it or closing "
+        "this issue clears the card, and the same day or run never raises another.\n")
+CARD_SECONDS = 20.0
+WATCH_SECONDS = 600.0
+WATCH_THREAD = "console-proof-watch"
+SEEN_FORMAT = 1
 
 
 class Red(NamedTuple):
@@ -212,6 +262,200 @@ def week(lines: Sequence[Mapping], *, fixture: str, now: datetime,
                for found, held in reading]
     met = all(entry["met"] for entry in entries)
     return (0 if met else 1), {"days": entries, "state": "met" if met else "not_met"}
+
+
+class CardForge:
+    """The forge calls of one card: its marked issue, its prompt's state, the inbox label and the post."""
+
+    def __init__(self, repo: str, *, timeout: float = decision_card.POST_TIMEOUT_SECONDS):
+        self.repo = repo
+        self.timeout = timeout
+
+    def issue(self, card: Card) -> int:
+        marker = MARKER.format(key=card.key)
+        return decision_card.marked_issue(self.repo, marker=marker, title=card.title,
+                                          body=BODY.format(marker=marker))
+
+    def state(self, issue: int, card: Card) -> str:
+        return decision_card.prompt_state(self.repo, issue, question=card.question,
+                                          options=card.options)
+
+    def label(self, issue: int) -> None:
+        decision_card.label(self.repo, issue)
+
+    def post(self, issue: int, card: Card, cancel: threading.Event) -> bool:
+        return decision_card.post(self.repo, issue, holder=HOLDER, question=card.question,
+                                  options=card.options, prog=PROG, cancel=cancel,
+                                  timeout=self.timeout)
+
+
+def seen_path() -> Path:
+    return engine_housekeeping.engine_root() / "proof-watch.json"
+
+
+def first_watched_day(first: datetime, tz: tzinfo | None = None) -> date:
+    """The first day whose scheduled run `first` is not past: its own date before `SCHEDULED`, else the next."""
+    day = first.astimezone(tz).date()
+    if tz is not None:
+        scheduled = datetime.combine(day, SCHEDULED, tzinfo=tz)
+    else:
+        scheduled = datetime.combine(day, SCHEDULED).astimezone()
+    return day if first < scheduled else day + timedelta(days=1)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _key_day(key: str) -> date | None:
+    parts = key.split("/")
+    try:
+        return date.fromisoformat(parts[1]) if len(parts) > 1 else None
+    except ValueError:
+        return None
+
+
+def _load(path: Path) -> dict:
+    """The seen record, or an empty one when it is missing or damaged."""
+    empty: dict = {"since": None, "raised": [], "pending": {}}
+    try:
+        found = json.loads(path.read_text("utf-8"))
+        since = found["since"]
+        raised, pending = found["raised"], found["pending"]
+        if (found.get("format") != SEEN_FORMAT or not isinstance(since, str)
+                or not isinstance(raised, list) or not all(isinstance(key, str) for key in raised)
+                or not isinstance(pending, dict)
+                or not all(isinstance(key, str) and _is_int(issue) for key, issue in pending.items())):
+            return empty
+        date.fromisoformat(since)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return empty
+    return {"since": since, "raised": list(dict.fromkeys(raised)), "pending": dict(pending)}
+
+
+def _save(path: Path, record: Mapping) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps({"format": SEEN_FORMAT, "since": record["since"],
+                                     "raised": sorted(record["raised"]),
+                                     "pending": dict(sorted(record["pending"].items()))},
+                                    sort_keys=True), "utf-8")
+    os.replace(temporary, path)
+
+
+class Watcher:
+    """One pass of the console's proof watch: close unended runs, then raise each late day and red run once."""
+
+    def __init__(self, fixture: str, platform_repo: str, *, attempts: Path | None = None,
+                 lock: Path | None = None, seen: Path | None = None, forge: CardForge | None = None,
+                 now: Callable[[], datetime] = _utc_now, tz: tzinfo | None = None,
+                 out: TextIO | None = None):
+        self.fixture, self.platform_repo = fixture, platform_repo
+        self.attempts, self.lock, self.seen, self.forge = attempts, lock, seen, forge
+        self.now, self.tz, self.out = now, tz, out
+
+    def __call__(self, cancel: threading.Event) -> list[str]:
+        out = self.out if self.out is not None else sys.stderr
+        attempts = self.attempts or proof_run.attempts_path()
+        lock = self.lock or proof_run.lock_path()
+        seen = self.seen or seen_path()
+        forge = self.forge or CardForge(self.platform_repo)
+        with proof_run.upkeep_lock(lock) as held:
+            if held:
+                for attempt in proof_run.close_interrupted(attempts, self.now()):
+                    print(f"console: proof_watch closed {attempt}", file=out)
+        seen.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(seen.with_name(seen.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return []
+            return self._raise(cancel, attempts, seen, forge, out)
+        finally:
+            os.close(descriptor)
+
+    def _raise(self, cancel: threading.Event, attempts: Path, seen: Path, forge: CardForge,
+               out: TextIO) -> list[str]:
+        now = self.now()
+        today = now.astimezone(self.tz).date()
+        record = _load(seen)
+        before = json.dumps(record, sort_keys=True)
+        if record["since"] is None:
+            record["since"] = first_watched_day(now, self.tz).isoformat()
+        floor = today - timedelta(days=LOOKBACK_DAYS)
+        record["raised"] = [key for key in record["raised"]
+                            if (day := _key_day(key)) is not None and day >= floor]
+        record["pending"] = {key: issue for key, issue in record["pending"].items()
+                             if (day := _key_day(key)) is not None and day >= floor}
+        if json.dumps(record, sort_keys=True) != before:
+            _save(seen, record)
+        found = cards(days(proof_run.records(attempts), fixture=self.fixture, now=now,
+                           since=date.fromisoformat(record["since"]), tz=self.tz),
+                      fixture=self.fixture)
+        posted = []
+        for card in found:
+            if card.key in record["raised"]:
+                continue
+            if cancel.is_set():
+                break
+            if self._reconcile(card, forge, record, seen, out) and self._post(
+                    card, forge, cancel, record, seen, out):
+                posted.append(card.key)
+        return posted
+
+    def _reconcile(self, card: Card, forge: CardForge, record: dict, seen: Path, out: TextIO) -> bool:
+        """File the card's issue and read its prompt; True when the prompt is absent and is to be posted."""
+        try:
+            with forge_api.deadline(clock.monotonic() + CARD_SECONDS, clock.monotonic):
+                issue = record["pending"].get(card.key)
+                if issue is None:
+                    issue = forge.issue(card)
+                    record["pending"][card.key] = issue
+                    _save(seen, record)
+                state = forge.state(issue, card)
+                if state == decision_card.ABSENT:
+                    return True
+                if state == decision_card.UNLABELLED:
+                    forge.label(issue)
+        except (forge_api.ForgeError, Refusal, OSError, ValueError) as error:
+            print(f"console: proof_watch_failed {card.key} ({error})", file=out)
+            return False
+        record["raised"].append(card.key)
+        record["pending"].pop(card.key, None)
+        _save(seen, record)
+        print(f"console: proof_watch kept {card.key} ({state})", file=out)
+        return False
+
+    def _post(self, card: Card, forge: CardForge, cancel: threading.Event, record: dict, seen: Path,
+              out: TextIO) -> bool:
+        if not forge.post(record["pending"][card.key], card, cancel):
+            print(f"console: proof_watch_failed {card.key}", file=out)
+            return False
+        record["raised"].append(card.key)
+        record["pending"].pop(card.key, None)
+        _save(seen, record)
+        print(f"console: proof_watch raised {card.key}", file=out)
+        return True
+
+
+def run_loop(watcher: Callable[[threading.Event], object], stop: threading.Event,
+             seconds: float = WATCH_SECONDS) -> None:
+    while True:
+        try:
+            watcher(stop)
+        except Exception as error:
+            print(f"console: proof_watch_loop_failed {type(error).__name__}: {error}", file=sys.stderr)
+        if stop.wait(seconds):
+            return
+
+
+def start(watcher: Callable[[threading.Event], object], stop: threading.Event,
+          seconds: float = WATCH_SECONDS) -> threading.Thread:
+    thread = threading.Thread(target=run_loop, args=(watcher, stop, seconds), name=WATCH_THREAD,
+                              daemon=True)
+    thread.start()
+    return thread
 
 
 class _Parser(argparse.ArgumentParser):
