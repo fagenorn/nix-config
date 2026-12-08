@@ -20,9 +20,9 @@ from unittest import mock
 
 from agent_tools.delivery import landing
 from agent_tools.delivery.engine_core import StartSession, Stop
-from tests.engine_land_replay import (BASE, CONFLICTED, FINDINGS, FIXING, H1, H2, H3, PASS, RESOLVED, LandReplay,
-                                      document, fix_reply, lock_held, merged, published, read, republished)
-from tests.engine_look_support import edges_of, step_argv
+from tests.engine_land_replay import (CONFLICTED, FINDINGS, FIXING, H1, H2, H3, PASS, RESOLVED, LandReplay, fix_reply,
+                                      lock_held, merged, published, read, republished)
+from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.test_landing import CHECKS_VIEW
@@ -51,14 +51,7 @@ class Replayed(LandReplay):
     def merge_fixed(self, steps: list, **reply) -> dict:
         """`landing fixed` at step `merge-fixed` over the reply of the `merge-fix` session in `steps`."""
         values = {f"merge-fix.{name}": value for name, value in {**fix_reply(H2, H3), **reply}.items()}
-        values = {**values, "merge-of.head": H2}
-        argv = step_argv(document("land-attempt"), "merge-fixed", {**BASE, "run.holder": "host-a/unused", **values})
-        self.assertIn("--worktree-path", argv)  # the shipped step gives the check the worktree
-        # the fast tier has no repository: the one-commit rule is pinned by `tests/test_landing.py:2524-2550`
-        # (`FixedOneCommitTest`) and the route test `LandAttemptRouteTest` in `tests/test_engine_main_merge.py`
-        with (mock.patch.object(landing, "_one_commit", return_value=True),
-              mock.patch.object(landing, "_tip_is", return_value=True)):
-            return self.command("land-attempt", "merge-fixed", self.ledger(steps), **values)
+        return self.command("land-attempt", "merge-fixed", self.ledger(steps), **{**values, "merge-of.head": H2})
 
     def conflicted(self, *after: tuple) -> list[tuple]:
         return [*published(), *CONFLICTED, *RESOLVED, *after]

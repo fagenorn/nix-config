@@ -37,11 +37,7 @@ step reported is model text, which never rides this command's line.
    refusing (an `error`) when an ignored local file lies at a path the tip adds or at a directory of one, which the merge would overwrite
    (`<ref>` is `origin/<name>` when that ref exists, else `<name>`). The merge base, the changed paths and the head are
    then read again from the merged tip (and from the fetched tip when nothing was merged), so the proof selects with the integration branch's code and measures only the
-   branch's own tests. Every result of that call after a merge it made (`proved`, `passing`, `unmeasured`) carries
-   `"synced": <the merge commit>`, the new head, and so does an `error` raised after the merge (a changed test that fails with the change, a
-   run that did not report, a proof that could not be kept, a timeout); no merge (the branch held the tip), a stacked run and a `--head` call carry no
-   `synced`, and the proof record item 8 writes is unchanged. The delivery's merge-review record reads it as the run's own merge
-   (`land_tally.MADE`). A branch that already holds the tip, a `--head` call, a change with no changed test and a stacked
+   branch's own tests. A branch that already holds the tip, a `--head` call, a change with no changed test and a stacked
    run (its `--run-dir` holds a `stack.json`: it takes in only its blocker's head until the blocker lands,
    ADR-delivery-040) are never merged; a stack record that cannot be read is an `error`. A merge that leaves unmerged
    paths is aborted and is the `error` verdict, before any checkout, with the conflicting `files`, `named` findings that
@@ -127,11 +123,9 @@ NO_TEST_RAN = "no test ran in"
 
 class ProofError(Exception):
     """A step that could not give a proof; its message is the reason. `unmeasured` names the rows of the run that ran no
-    test, kept in the error result beside the genuine failure. `synced` is the merge commit the call made before it failed,
-    kept in the error result so that the merge the run made is still named."""
+    test, kept in the error result beside the genuine failure."""
 
     unmeasured: list[str] = []
-    synced: str | None = None
 
 
 class NoTestsSelected(ProofError):
@@ -485,17 +479,6 @@ def proof_path(root: Path, branch: str) -> Path:
 
 def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: str,
           branch: str | None = None, documents: object = None) -> dict:
-    made: list[str] = []  # the merge commit the call made, once it has: an error after it still names it
-    try:
-        return _prove(repo_root, integration_branch, head, run_dir, branch, documents, made)
-    except ProofError as error:
-        if made and error.synced is None:
-            error.synced = made[0]
-        raise
-
-
-def _prove(repo_root: str, integration_branch: str, head: str | None, run_dir: str,
-           branch: str | None, documents: object, made: list[str]) -> dict:
     snapshot = resolve_project.resolve(repo_root)
     declared = snapshot["bindings"]["workflow"].get("tests")
     if declared is None:
@@ -504,11 +487,6 @@ def _prove(repo_root: str, integration_branch: str, head: str | None, run_dir: s
     fail_proof_dir = Path(os.path.abspath(run_dir)) / "fail-proof"
     clear_leftovers(root, fail_proof_dir)
     keep_for = None
-    synced = None  # the merge commit this call made, named by every result it returns after the merge
-
-    def named_merge(result: dict) -> dict:
-        return result if synced is None else {**result, "synced": synced}
-
     if head is None:
         head = local_tip(root, branch or "")
         keep_for = branch
@@ -523,14 +501,12 @@ def _prove(repo_root: str, integration_branch: str, head: str | None, run_dir: s
         except stacked_branch.StackError as error:
             raise ProofError(str(error)) from None
         synced = None if stacked is not None else sync_branch(root, keep_for, integration_branch)
-        if synced:
-            made.append(synced)
         if stacked is None:  # the fetch may have moved the integration tip even where nothing was merged
             head = synced or head
             base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
             changed, is_test, test_paths = select_tests(root, base, head, declared["paths"])
             if not test_paths:
-                return named_merge(unmeasured(NO_CHANGED_TEST))
+                return unmeasured(NO_CHANGED_TEST)
             limit = run_limit(len(test_paths))
     non_test = [(status, path) for status, path in changed if not is_test[path]]
     documented = read_documents([] if documents is None else documents)
@@ -545,7 +521,7 @@ def _prove(repo_root: str, integration_branch: str, head: str | None, run_dir: s
         try:
             with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code, test_paths)
         except NoTestsSelected:
-            return named_merge(unmeasured(f"{NO_CHANGED_TEST} case: the run selected none of {', '.join(test_paths)}"))
+            return unmeasured(f"{NO_CHANGED_TEST} case: the run selected none of {', '.join(test_paths)}")
         failing = sorted(name for name, row in with_change.items() if row["ran"] and not row["passed"])
         if failing:
             idle = sorted(name for name, row in with_change.items() if not row["ran"])
@@ -578,7 +554,7 @@ def _prove(repo_root: str, integration_branch: str, head: str | None, run_dir: s
               **({} if row["text"] is None else {"text": row["text"]})}
              for name, row in sorted(with_change.items()) if name not in ran_nothing]
     if len(ran_nothing) == len(with_change):
-        return named_merge({**unmeasured(f"{NO_TEST_RAN} {', '.join(ran_nothing)}"), "unmeasured": ran_nothing})
+        return {**unmeasured(f"{NO_TEST_RAN} {', '.join(ran_nothing)}"), "unmeasured": ran_nothing}
     for row in tests:
         name = row["name"]
         if with_change[name]["untouched"]:
@@ -601,7 +577,7 @@ def _prove(repo_root: str, integration_branch: str, head: str | None, run_dir: s
             suite_record.write_proof(proof_path(root, keep_for), head, result)
         except OSError as error:
             raise ProofError(f"the proof could not be kept for the checks run: {error}") from None
-    return named_merge(result)
+    return result
 
 
 def json_list(text: str) -> object:
@@ -648,8 +624,7 @@ def main(argv: list[str] | None = None) -> int:
     except ProofError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
                                    "tests": [], "passing": [], "named": [],
-                                   **({"unmeasured": error.unmeasured} if error.unmeasured else {}),
-                                   **({"synced": error.synced} if error.synced else {})})
+                                   **({"unmeasured": error.unmeasured} if error.unmeasured else {})})
         return 1
     resolve_project.emit_json(result)
     return 0
