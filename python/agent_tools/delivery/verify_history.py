@@ -17,8 +17,8 @@ when either cannot be read. A line is readable with them both absent as in older
 full lowercase hex object names (one key present and the other absent is unreadable). `command_digest` is the SHA-256 of the canonical JSON of
 {"argv": <the whole argv with each `NAME=value` word redacted as in `command`>, "directory": <the
 working directory relative to the repository root, "" at the root or outside a repository>, and
-"selection": <the non-empty `VERIFIED_TREE_BASE` and `VERIFIED_TREE_MEMBERS` of the run, a member present
-only when it is set>}, so a narrowed run is not a repeat of a full one, and so two
+"selection": <the non-empty `VERIFIED_TREE_BASE`, `VERIFIED_TREE_MEMBERS` and each of
+`verified_tree.SELECTION_ENVIRONMENT` of the run, a member present only when it is set>}, so a narrowed run is not a repeat of a full one, and so two
 commands that share their first words differ and so does one argv run in two directories; `started_micros` is `started` to the microsecond, as a count since the epoch, and `ended_micros` the
 run's end on that scale, `started_micros` plus the unrounded wait and hold (the rounded seconds below
 can end a short hold before a run that began during it). Each is
