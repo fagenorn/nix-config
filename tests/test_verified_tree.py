@@ -1558,6 +1558,9 @@ class RunTimingsTest(RunCase):
         self.assertEqual(self.git("log", "-1", "--format=%s", cwd=self.worktree), self.SUBJECT)
 
     def test_a_retry_runs_the_check_that_writes_the_report_even_when_it_is_not_the_declared_suite(self):
+        """Pins that a retry after a failed run still runs the check that writes the timings report, even when that
+        check is not the declared suite, so the skip never drops the report. Main reruns every check, so it passes
+        before and after; it fails if the skip leaves the report writer out of a retry."""
         failing_twice = (f"n=sum(1 for l in open({str(self.log)!r}) if l.endswith(' lint'+chr(10)));"
                          "sys.exit(3 if n<=2 else 0)")
         self.declare_record("", commands={"lint": failing_twice, "writer": self.WRITES},
