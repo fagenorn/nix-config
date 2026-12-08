@@ -1322,6 +1322,27 @@ class MergeStandingTest(unittest.TestCase):
             w.sliced(holder, merged)
             self.assertIsNone(self.verdict(w, holder))
 
+    def test_a_slice_merge_the_run_made_does_not_clear_a_lane_commit_the_record_lacks(self):
+        for how in ("squash", "cherry-pick"):
+            with self.subTest(how), self.world() as w:
+                pick = w.advance_main("main.txt", "main change\n")
+                w.worktree_git("fetch", "origin")
+                w.worktree_git("switch", "-c", "lane")
+                if how == "squash":
+                    w.worktree_git("merge", "--squash", "origin/main")
+                    w.worktree_git("commit", "-m", "lane work")
+                else:
+                    w.worktree_git("cherry-pick", pick)
+                w.worktree_git("switch", w.BRANCH)
+                w.worktree_git("merge", "--no-ff", "--no-edit", "lane")
+                merged = w.head()
+                holder = self.based_holder(w, w.base, own=(w.own,))
+                found = main_merge.Standing("unreviewed", merged, "unrecorded")
+
+                self.assertEqual(self.verdict(w, holder), found)
+                w.sliced(holder, merged)  # the run made the merge, not the commit it brought in
+                self.assertEqual(self.verdict(w, holder), found)
+
     def test_a_merge_made_by_hand_is_unrecorded_though_the_run_named_it_and_whatever_its_settlement_wrote(self):
         with self.world() as w:
             base = self.merge_base(w)

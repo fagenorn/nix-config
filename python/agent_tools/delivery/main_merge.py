@@ -52,7 +52,8 @@ merge that brought it in (`_attached`), cleared with it. A chain commit is clear
 on the chain with it between them (a range ends at the reviewed fix, so it covers nothing in a head that lacks the fix; one
 whose fix is not one commit on the head its review read, as an old record or a retained procedure copy can hold, ends at
 that head, but only once the fix is on the chain: a head that lacks the fix gets no credit), or
-when it is a plain merge (`_plain`) the delivery's own sync recorded as made (a merge another delivery recorded is no credit;
+when it is a plain merge (`_plain`) the delivery's own sync recorded as made and brought in no commit the record lacks (a
+merge another delivery recorded is no credit;
 one only a sync agent's reply named, `land_tally.Reported`, also needs the agent's sign in its subject, `_signed`); a commit
 that is not a merge has no such exemption. A walked commit that is a shallow boundary has parents this repository cannot
 show, so it is a `MergeError` that starts `shallow_history:`; any git failure is one too.
@@ -370,7 +371,8 @@ def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence
     cleared by an accepted range that holds both its ends on the chain with it between them (a fix that is not one commit on
     the head its review read, `reviews.fixes`, ends its range at that head once the fix is on the chain; each review's
     range is read with its own head, so two reviews that record one fix each keep their own), or, a merge, when the
-    delivery recorded it as its own plain sync merge; else a merge of main is `unreviewed`, and any other flagged commit,
+    delivery recorded it as its own plain sync merge (never one that brought in a commit the record lacks, `_attached`: the
+    merge was the run's, the commit it carried was not); else a merge of main is `unreviewed`, and any other flagged commit,
     or the one the rebase rule marks, `unrecorded`. Raises `MergeError` for any git failure."""
     try:
         refused = land_tally.held_refusal(None, lambda *args: _exit(path, *args), head, merges=reviews.refused)
@@ -412,6 +414,7 @@ def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence
     on_chain = set(chain)
     flagged = set(bearing)
     loose: set[str] = set()
+    attached: set[str] = set()
     if reviews.base is not None and walked:
         made = {commit for commit, parents in walked if len(parents) >= 2 and commit in reviews.made
                 and _own_sync(path, reviews, commit)}
@@ -419,6 +422,7 @@ def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence
         loose = {commit for commit, _ in walked if commit not in recorded and commit not in bearing}
         attached, loose = _attached(path, chain, parents_of, loose - on_chain)
         flagged |= attached | {commit for commit in chain if commit not in recorded}
+    carriers = attached - bearing  # chain merges that brought in a commit the record lacks
     imported = [commit for commit, _ in reversed(walked) if (commit in bearing or commit in loose) and commit not in on_chain]
     if imported:
         return Standing("unreviewed", imported[0], "imported")
@@ -438,7 +442,7 @@ def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence
     for commit in reversed(chain):
         if commit in covered or (commit != marked and commit not in flagged):
             continue
-        if len(parents_of[commit]) >= 2 and _own_sync(path, reviews, commit):
+        if commit not in carriers and len(parents_of[commit]) >= 2 and _own_sync(path, reviews, commit):
             continue
         return Standing("unreviewed", commit, "unreviewed" if commit in bearing and commit != marked else "unrecorded")
     return None
