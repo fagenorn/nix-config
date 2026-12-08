@@ -1530,8 +1530,9 @@ class SigninServiceTest(Case):
 
         self.answers = {"spare": signin.Status("signed_out", None),
                         "work": signin.Status("signed_out", None)}
-        svc = self.begin(reader, prober=(lambda one: calls.append(one.profile)) if prober else None,
-                         dispatch=dispatch, signin_runs=factory)
+        if prober is True:
+            prober = lambda one: calls.append(one.profile)
+        svc = self.begin(reader, prober=prober or None, dispatch=dispatch, signin_runs=factory)
         self.now[0] = NOW + 30
         svc.probe_round()
         calls.clear()
@@ -1628,6 +1629,82 @@ class SigninServiceTest(Case):
         queue.run_next()
         queue.run_next()
         self.assertEqual(sorted(calls), ["spare", "work"])
+
+    def test_a_probe_failing_after_a_sign_in_names_no_colleague_profile(self):
+        """Catches a probe_failed line naming a colleague's profile, after a sign-in or in a round (#1343, #2465)."""
+        def failing(one):
+            if one.profile == "work":
+                raise probe.ProbeFailed("exited")
+            raise RuntimeError("boom")
+
+        svc, _ = self.signin_world(prober=failing)
+        svc.start_signin("work")
+        svc._account_owners = {"work": "guest"}
+        self.answers["work"] = signin.Status("signed_in", None)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.end_run("work")
+            self.now[0] = NOW + 700
+            svc.probe_round()
+        self.assertEqual(sorted(err.getvalue().splitlines()),
+                         ["console: probe_failed exited", "console: probe_failed exited",
+                          "console: probe_failed spare RuntimeError"])
+
+    def test_a_failed_dispatch_after_a_sign_in_wakes_the_removal_that_waits_for_the_probe(self):
+        """Catches a reserved post-sign-in probe freed without waking `_idle`: a removal would wait out its drain (#2465)."""
+        waiting, woken, waiters, armed = threading.Event(), [], [], []
+
+        def predicate():
+            if "work" in svc._probing:
+                waiting.set()
+                return False
+            return True
+
+        def waiter():
+            with svc._ingest:
+                began = time.monotonic()
+                svc._idle.wait_for(predicate, timeout=3)
+                woken.append(time.monotonic() - began < 2)
+
+        def refuse(job):
+            if not armed:
+                return job()
+            waiters.append(threading.Thread(target=waiter))
+            waiters[0].start()
+            self.assertTrue(waiting.wait(5))
+            raise OSError("no thread")
+
+        svc, _ = self.signin_world(dispatch=refuse)
+        svc.start_signin("work")
+        self.answers["work"] = signin.Status("signed_in", None)
+        armed.append(1)
+        with self.assertRaises(OSError):
+            self.end_run("work")
+        waiters[0].join(10)
+        self.assertEqual(woken, [True])
+
+    def test_close_waits_for_a_probe_worker_it_started_before_the_worker_is_listed(self):
+        """Catches `close` snapshotting the workers between a worker's start and its listing (#2465)."""
+        gate, closers = threading.Event(), []
+        start = threading.Thread.start
+
+        def checked(thread):
+            start(thread)
+            if thread.name == service.PROBE_THREAD:
+                closer = threading.Thread(target=svc.close)
+                closers.append(closer)
+                start(closer)
+                time.sleep(0.3)
+
+        svc = self.begin(None, dispatch=None)
+        self.addCleanup(gate.set)
+        with mock.patch.object(threading.Thread, "start", checked):
+            svc._on_probe_thread(gate.wait)
+        closers[0].join(0.5)
+        self.assertTrue(closers[0].is_alive())
+        gate.set()
+        closers[0].join(5)
+        self.assertFalse(closers[0].is_alive())
 
     def test_without_a_reader_or_a_prober_nothing_is_read(self):
         svc = self.begin(None)

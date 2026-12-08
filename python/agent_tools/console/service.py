@@ -797,7 +797,7 @@ session id, before the session rule and the account rule. A probe is never a ses
 `session_id` is a remembered probe id appends nothing, and a registry entry with such an id is dropped
 before `sessions.poll_changes`. A prober that raises `probe.ProbeFailed` is one stderr line `console:
 probe_failed <profile> <kind>`, any other exception `console: probe_failed <profile> <Type>` (never its
-message); nothing is appended, so the last reading stays, and the profile's mark is released only once
+message), without `<profile> ` for a colleague's profile; nothing is appended, so the last reading stays, and the profile's mark is released only once
 the prober has returned or raised. A round that escapes is one stderr line `console: probe_round_failed
 <Type>: <message>`. `close()` sets the stop event every `probe.Probe` carries and joins the probe loop and
 the default dispatch's workers, so a probe still running is killed and reaped (`probe.py`'s Stop) before
@@ -6263,6 +6263,7 @@ class ConsoleService(ActionPermit):
                     for unrun in probes[at:]:
                         self._probing.discard(unrun.profile)
                         self._retire_probe(unrun)
+                    self._idle.notify_all()
                 raise
 
     def _reserve_probe_after_signin(self, profile: str) -> probe.Probe | None:
@@ -7989,6 +7990,9 @@ class ConsoleService(ActionPermit):
             except Exception as error:
                 print(f"console: signin_expire_failed {type(error).__name__}", file=sys.stderr)
 
+    def _probe_label(self, one: probe.Probe) -> str:
+        return f"{one.profile} " if self.profile_named(one.profile) else ""
+
     def _run_probe(self, one: probe.Probe, read: bool = True) -> None:
         try:
             if read and self._signin_reader is not None and not self._stop.is_set():
@@ -7997,10 +8001,10 @@ class ConsoleService(ActionPermit):
                 self._prober(one)
         except probe.ProbeFailed as error:
             if not self._stop.is_set():
-                print(f"console: probe_failed {one.profile} {error.kind}", file=sys.stderr)
+                print(f"console: probe_failed {self._probe_label(one)}{error.kind}", file=sys.stderr)
         except Exception as error:
             if not self._stop.is_set():
-                print(f"console: probe_failed {one.profile} {type(error).__name__}",
+                print(f"console: probe_failed {self._probe_label(one)}{type(error).__name__}",
                       file=sys.stderr)
         finally:
             with self._ingest:
