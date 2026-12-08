@@ -1792,7 +1792,8 @@ still be scanned and not being removed. Otherwise the reservation ends, nothing 
 sprint is marked in `_move_cancelled` until the manager's account has room: no later poll decides a
 move again. The started manager row stays, and the sprint waits to wake its session after the reset
 (#1279). A listed manager waiting on quota is moved too (#1378, ADR-console-020): when it is idle
-or at its limit, the sprint is open, not stalled, with no open no-progress item and work to do, fewer than
+or at its limit, the sprint is open, not stalled and has work to do (the no-progress mark does not hold the move, #2418:
+a marked sprint is moved as an unmarked one is, with no Continue, and the launch records it continued), fewer than
 `revive.LIMIT` counted revivals sit in the window, a launcher and a stopper exist, the move was not
 cancelled and `_move_target` finds an account with room, `revive()` reserves a `_ListedMoveReservation`
 (a `_TakeoverReservation` that remembers the sessions it stopped). Its job reads the conclusive listing, and just before the stop checks again under the lock that the
@@ -9247,15 +9248,15 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: whether a listed manager of the sprint waits on quota and may be moved (#1378).
 
         Everything the move needs but the session's own state: a launcher and a stopper, a started
-        manager on an open sprint that is not stalled and has no open no-progress item, work to do,
-        fewer than `revive.LIMIT` counted revivals in the window, an account that is out and no
-        cancelled move for it (`cancelled=True` does not read that mark).
+        manager on an open sprint that is not stalled, work to do, fewer than `revive.LIMIT` counted
+        revivals in the window, an account that is out and no cancelled move for it (`cancelled=True`
+        does not read that mark). The no-progress mark does not hold the move (#2418): a marked sprint
+        is moved as an unmarked one is, and `_record_launch` records it continued.
         """
         return (self._launcher is not None and self._stopper is not None
                 and sprint.manager is not None and sprint.manager.state == sprints.STARTED
                 and sprint.stop_at is None and sprint.stopped_at is None
                 and sprint.closing is None and sprint.stalled is None
-                and sprint.no_progress_at is None
                 and revive.has_work(sprint, self._waiting(sprint))
                 and revive.counted(sprint, now) < revive.LIMIT
                 and self._quota_wait(sprint) is not None

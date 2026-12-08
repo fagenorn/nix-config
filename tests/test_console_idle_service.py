@@ -975,7 +975,7 @@ class IdleQuotaTest(IdleCase):
         self.assertEqual(self.stops, [])
         self.assert_move_ended(svc, sid)
 
-    def test_a_listed_manager_is_not_moved_while_it_works_without_a_stopper_while_handed_to_the_owner_or_after_three_bring_backs(self):
+    def test_a_listed_manager_is_not_moved_while_it_works_without_a_stopper_or_after_three_bring_backs(self):
         with self.subTest("working"):
             svc, sid = self.listed_out()
             self.seen_row(svc, sid, state="working")
@@ -993,14 +993,6 @@ class IdleQuotaTest(IdleCase):
             self.assertEqual([c.profile for c in self.launches.calls], ["work"])
             self.assertNotIn("quota_move_failed", self.stderr.getvalue())
             self.assertEqual(self.entry(svc, sid)["state"], "quota")
-        with self.subTest("the no-progress item is open"):
-            self.setUp()
-            svc, sid = self.listed_out()
-            self.append(svc, [("manager.no_progress", "owner/p01", {
-                "sprint_id": sid, "goal": GOAL, "status": None})])
-            self.poll(svc, 300)
-            self.assertEqual(self.stops, [])
-            self.assertEqual([c.profile for c in self.launches.calls], ["work"])
         with self.subTest("three bring-backs within the hour"):
             self.setUp()
             svc, sid = self.listed_out()

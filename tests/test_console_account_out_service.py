@@ -4,6 +4,7 @@ fixtures are those of `test_console_idle_service`.
 Run: just agent-workflow-tests
 """
 from agent_tools.console import signin, sprints
+from . import console_test_support as support
 from .test_console_idle_service import RESET, IdleCase
 from .test_console_revive_service import GOAL, T0
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -180,6 +181,21 @@ class AccountOutServiceTest(IdleCase):
         self.assertIsNone(sprints.ended_at(svc._sprints[sid]))
         self.poll(svc, 400)
         self.assertIs(self.entry(svc, sid)["room"], False)
+
+    def test_a_marked_sprint_out_of_allowance_is_moved_to_the_account_with_room_and_recorded_continued(self):
+        svc, sid = self.listed_out()
+        self.append(svc, [("manager.no_progress", "owner/p01", {"sprint_id": sid, "goal": GOAL, "status": None})])
+        self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+        self.assertEqual((self.stops, [c.profile for c in self.launches.calls]), ([], ["work"]))
+        self.poll(svc, 300)
+        self.assertEqual(len(self.stops), 1)
+        self.assertEqual([c.profile for c in self.launches.calls], ["work", "home"])
+        kinds = [row[2] for row in support.log_rows(self.store) if row[2] in ("sprint.continued", "manager.started")]
+        self.assertEqual(kinds, ["manager.started", "sprint.continued", "manager.started"])
+        self.assertEqual(self.continued(), [{"sprint_id": sid, "goal": GOAL}])
+        started = self.rows("manager.started")[-1]
+        self.assertEqual((started["profile"], started["moved"], started["continued"]), ("home", True, True))
+        self.assertIsNone(svc._sprints[sid].no_progress_at)
 
     def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
         svc, sid, _ = self.arrived()
