@@ -30,6 +30,13 @@ profile each id was last seen with (`accounts[account] = profile`, last wins); o
 malformed payloads are ignored. `CapacityState(readings, accounts)` leaves `kept` empty, and a
 profile then holds only its last reading.
 
+`out_through[profile]` (issue 2400, ADR-console-115) is folded the same way: the latest moment, in epoch seconds, the
+profile's readings show it out, absent for a profile never read out. A reading is out when `profile_capacity`, at the
+reading's own time (its event's `at`), reads it out; it then counts through its `out_until`, and with none known it
+counts through the next reading of that profile that is not out, and stays open (`math.inf`) while none has come. A later
+reading changes an entry only for its own profile, and a closed entry is never moved earlier. The service reads it to clear
+a no-progress mark at the reset.
+
 `profile_capacity` returns `{"profile", "state", "week_left", "five_hour_left", "week_reset",
 "five_hour_reset", "next_reset", "out_until", "read_at"}`, every time an ISO 8601 UTC string.
 `week_reset` and `five_hour_reset` are each window's effective reset (below) while it is still
@@ -124,6 +131,7 @@ guest pool's line. The page appends only the reset time, which it formats in the
 The quota move's choice of target (`room_for_move`, `move_account`, `move_note`) follows the view, below it.
 """
 
+import math
 import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -164,6 +172,7 @@ class CapacityState:
     readings: dict[str, Reading]
     accounts: dict[str, str]
     kept: dict[str, dict[str | None, Reading]] = field(default_factory=dict)
+    out_through: dict[str, float] = field(default_factory=dict)
 
 
 def _token(value: object, name: str) -> str | None:
@@ -260,10 +269,24 @@ def report_entries(report: dict, profile: str) -> list[tuple[str, None, dict]]:
     return entries
 
 
+def _out_through(held: float | None, reading: Reading) -> float | None:
+    """The profile's `out_through` after `reading`: an out reading counts through its known reset, else stays open
+    (`math.inf`); a reading that is not out closes an open stretch at its own time and changes nothing else."""
+    at = datetime.fromisoformat(reading.at).timestamp()
+    entry = profile_capacity(reading.profile, reading, at)
+    if entry["state"] != "out":
+        return at if held == math.inf else held
+    if entry["out_until"] is None:
+        return math.inf
+    reset = datetime.fromisoformat(entry["out_until"]).timestamp()
+    return reset if held is None or held == math.inf else max(held, reset)
+
+
 def capacity_state(events: Iterable[Event], state: CapacityState | None = None) -> CapacityState:
     readings = dict(state.readings) if state else {}
     accounts = dict(state.accounts) if state else {}
     kept = {name: dict(held) for name, held in state.kept.items()} if state else {}
+    out_through = dict(state.out_through) if state else {}
     for event in events:
         if event.kind != READING:
             continue
@@ -281,7 +304,10 @@ def capacity_state(events: Iterable[Event], state: CapacityState | None = None) 
         kept.setdefault(profile, {})[report["account"]] = readings[profile]
         if report["account"] is not None:
             accounts[report["account"]] = profile
-    return CapacityState(readings, accounts, kept)
+        through = _out_through(out_through.get(profile), readings[profile])
+        if through is not None:
+            out_through[profile] = through
+    return CapacityState(readings, accounts, kept, out_through)
 
 
 def _iso(seconds: int | None) -> str | None:

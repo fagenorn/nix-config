@@ -1786,6 +1786,11 @@ every listed session carrying the manager's name through `_stop_one`, off the lo
 conclusive listing again. It launches only when that listing shows neither the name nor a session it
 stopped, no folded session of that name is left unstopped, and the move still holds; the same is checked
 again after the permission read, with a fresh conclusive listing. Nothing listed to stop only releases it, unless the owner asked for the move.
+On each poll `revive()` first records `sprint.continued {sprint_id, goal}` by the console for each open sprint whose
+`no_progress_at` is set, whose manager's account has room (`_quota_wait` is None) and whose profile's
+`capacity.CapacityState.out_through` is open or at or after the mark (`_continue_at_reset`, issue 2400, ADR-console-115): the
+reset clears the mark, so the return and the idle nudge are no longer blocked. A mark set while the account had room, with no
+out reading after it, stays.
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
 no other account has room (no move offered), its session is unmatched (`_unmatched`) or its move was called off (a move is offered). The sprint line shows the note and, with a move offered, `POST /api/retry-manager` moves the manager, not retries it: it clears the marks and reserves a
 `_ListedMoveReservation` with `asked` set on `_move_target`, refusing with `capacity.NO_ROOM_REFUSAL` when none is left.
@@ -9257,6 +9262,19 @@ class ConsoleService(ActionPermit):
         return choice if capacity.room_for_move(view, self._capacity, self._signins,
                                                 self._waiting_logins(), sprint, choice) else None
 
+    def _continue_at_reset(self) -> None:
+        """Under the ingest lock: record `sprint.continued` by the console for each open sprint whose no-progress mark the
+        reset of its manager's account clears (issue 2400, ADR-console-115): marked, its manager's account has room
+        (`_quota_wait` is None) and its profile's `out_through` is open or at or after the mark. The fold is persisted, so
+        a reset that came while the console was down is recorded on the first poll after start."""
+        for sprint_id, sprint in list(self._sprints.items()):
+            if sprint.no_progress_at is None or sprint.manager is None or self._quota_wait(sprint) is not None:
+                continue
+            through = self._capacity.out_through.get(sprint.manager.profile)
+            if through is not None and through >= datetime.fromisoformat(sprint.no_progress_at).timestamp():
+                self._apply(self.log.append([(SPRINT_CONTINUED, sprint.project_id, {
+                    "sprint_id": sprint_id, "goal": sprint.goal})]))
+
     def revive(self) -> None:
         """Bring back each manager that is gone while its sprint has work (#893)."""
         if self._launcher is None:
@@ -9270,6 +9288,7 @@ class ConsoleService(ActionPermit):
                 del self._last_listed[sprint_id]
             self._move_cancelled.intersection_update(self._sprints)
             self._unmatched.intersection_update(self._sprints)
+            self._continue_at_reset()
             notes = {}
             for sprint_id, sprint in list(self._sprints.items()):
                 if (note := self._move_note(sprint, now)) is not None:

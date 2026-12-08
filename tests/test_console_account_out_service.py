@@ -1,0 +1,91 @@
+"""The service clears the no-progress mark at the reset of its manager's account (issue 2400, ADR-console-115); the
+fixtures are those of `test_console_idle_service`.
+
+Run: just agent-workflow-tests
+"""
+from .test_console_idle_service import RESET, IdleCase
+from .test_console_revive_service import GOAL, T0
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+
+TIER = "fast"  # a local service on a free port and its sqlite log
+
+
+class AccountOutServiceTest(IdleCase):
+    def arrived(self, listed=True):
+        """A service on two profiles with an on-track sprint; its manager runs on `work`."""
+        dirs = self.profiles(work=None, home=None)
+        svc = self.begin(profile_dirs=list(dirs.values()))
+        sid = self.arrive(svc)
+        if listed:
+            self.listed_now(sid)
+        return svc, sid, list(dirs.values())
+
+    def mark(self, svc, sid, seconds):
+        self.now[0] += seconds
+        self.append(svc, [("manager.no_progress", "owner/p01", {"sprint_id": sid, "goal": GOAL, "status": None})])
+
+    def report(self, svc, seconds, work):
+        """A reading of each profile `seconds` on: `work` for the manager's profile, room for the other."""
+        self.now[0] += seconds
+        self.readings(svc, lambda p: work if p == "work" else self.weekly(0.1))
+
+    def continued(self):
+        return self.rows("sprint.continued")
+
+    def test_the_reset_records_a_marked_sprint_continued_even_across_a_restart(self):
+        with self.subTest("out after the mark, then room"):
+            svc, sid, _ = self.arrived()
+            self.mark(svc, sid, 100)
+            self.report(svc, 100, self.exhausted(RESET))
+            self.poll(svc, 300)
+            self.poll(svc, 900)
+            self.assertEqual(self.continued(), [])
+            self.report(svc, 0, self.weekly(0.1))
+            self.poll(svc, 1000)
+            self.assertEqual(self.continued(), [{"sprint_id": sid, "goal": GOAL}])
+            self.assertIsNone(svc._sprints[sid].no_progress_at)
+            self.poll(svc, 1100)
+            self.assertEqual(len(self.continued()), 1)
+        with self.subTest("a reading with no known reset stays out until a reading that is not out"):
+            self.setUp()
+            svc, sid, _ = self.arrived()
+            self.mark(svc, sid, 100)
+            self.report(svc, 100, self.exhausted(None))
+            self.poll(svc, 5000)
+            self.assertEqual(self.continued(), [])
+            self.report(svc, 0, self.weekly(0.1))
+            self.poll(svc, 5100)
+            self.assertEqual(len(self.continued()), 1)
+        with self.subTest("a restart after the reset and before any poll"):
+            self.setUp()
+            svc, sid, dirs = self.arrived()
+            self.mark(svc, sid, 100)
+            self.report(svc, 100, self.exhausted(RESET))
+            self.assertEqual(self.continued(), [])
+            svc.close()
+            self.now[0] = T0 + 4200
+            second = self.begin(profile_dirs=dirs)
+            self.assertEqual(self.continued(), [])
+            self.poll(second, 4200)
+            self.assertEqual(self.continued(), [{"sprint_id": sid, "goal": GOAL}])
+            self.assertIsNone(second._sprints[sid].no_progress_at)
+            self.poll(second, 4300)
+            self.assertEqual(len(self.continued()), 1)
+        with self.subTest("out only before the mark"):
+            self.setUp()
+            svc, sid, _ = self.arrived()
+            self.report(svc, 50, self.exhausted(RESET - 3500))
+            self.mark(svc, sid, 150)
+            self.report(svc, 100, self.weekly(0.1))
+            self.poll(svc, 400)
+            self.poll(svc, 4000)
+            self.assertEqual(self.continued(), [])
+            self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+        with self.subTest("a mark set with room and no out reading after it"):
+            self.setUp()
+            svc, sid, _ = self.arrived()
+            self.report(svc, 50, self.weekly(0.1))
+            self.mark(svc, sid, 50)
+            self.poll(svc, 400)
+            self.assertEqual(self.continued(), [])
+            self.assertIsNotNone(svc._sprints[sid].no_progress_at)
