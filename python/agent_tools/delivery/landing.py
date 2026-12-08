@@ -11,12 +11,10 @@ worktree are `issue-branch`'s. The verdict is `ready` exactly when the worktree 
 (`git status --porcelain --untracked-files=no` prints nothing: an untracked file is no edit of the
 task, and the verified tree leaves it out) and its current tree equals the tree in its
 `verified-tree.json` record, so `ready` is never said for a tree that was not verified or for
-a dirty worktree; else `unverified`. First, `prepare` reads `HEAD` once, fetches the integration branch and judges that sha
-(`main_merge.judge`, never the movable ref `HEAD`): any standing, a merge of the integration branch no review of this run
-accepted or a merge review refused (issues 2389, 2368), makes it `unreviewed` (the same fields, `merge_commit`, `reason`, a
-`detail` naming it and a `named` entry), whatever the tree, so no land attempt goes on from such a head. It answers `unreviewed`
-with a `reason` whenever the record cannot be read: no `--holder` (`no_holder`), a holder naming no run, an unreadable or short
-ledger, a failed fetch or a shallow boundary, with `merge_commit` `""`. With `--holder`, a clean worktree whose tree is not the recorded verified tree
+a dirty worktree; else `unverified`. With `--holder`, first, a `HEAD` that holds a merge `land_tally.held_refusal`
+names is `unreviewed` (the same fields, `merge_commit`, a `detail` naming it and a `named` entry), whatever the tree, so no
+land attempt goes on from a head a merge review refused (issue 2389); a holder naming no run holds none, and a refused merge
+the object store no longer has is held by nothing. With `--holder`, a clean worktree whose tree is not the recorded verified tree
 (a verified record exists) is `synced` instead when `land_tally.unreviewed(holder)` is false and `HEAD` is the head of the
 delivery's latest `merge-of` result graded `clean`, or of its latest `expect` result that followed a passing `merge-review`,
 `merge-rereview` or `ci-review` (`land_tally.synced_head`): a head the landing's own sync made, with no commit of its own, or
@@ -180,13 +178,11 @@ what an earlier one took): `released` (freed, free already, at another sha, or t
 <owner/name> --holder <h> --items <json>` frees it the same way after a call of the attempt and answers
 `items[0].end` when it is one of `RELEASE_ENDS` (which includes `awaiting-look`, a head that needs a new look; else
 `land`), or `unreleased`; it never answers `error` either. An answer `sync-review` also carries `merge_commit` and `named` when
-`main_merge.judge` (without a fetch) names a merge the worktree's `HEAD` holds, so the parent's stop names it (issues 2389, 2368); a
-failure to read names nothing.
+the worktree's `HEAD` still holds a refused merge, so the parent's stop names it (issue 2389).
 
 `head --worktree-path <w> [--holder <h>]` prints `clean` or `dirty` (`git status --porcelain --untracked-files=no` prints anything, so an untracked file the fix left is not dirty) with `head`, the
-worktree's `HEAD`; it fetches the integration branch (`_resolve`'s `integration_branch`) and judges the sha it captured
-(`main_merge.judge`): any standing, or a record it cannot read (no `--holder` included), is `unreviewed` instead, with that `head`,
-`merge_commit` (`""` on a failure), `reason` and `named`: the `head` it answers is the one the attempt pushes and merges, so the refusal is checked against that sha (issues 2389, 2368). `probe --worktree-path <w> --integration-branch <i>` fetches `origin`, then runs `git merge-tree
+worktree's `HEAD`; with `--holder`, a `HEAD` that holds a merge `land_tally.held_refusal` names is `unreviewed` instead, with that `head`,
+`merge_commit` and `named`: the `head` it answers is the one the attempt pushes and merges, so the refusal is checked against that sha (issue 2389). `probe --worktree-path <w> --integration-branch <i>` fetches `origin`, then runs `git merge-tree
 --write-tree --name-only --no-messages HEAD origin/<i>` and prints `clean` (exit 0, `origin/<i>` an ancestor of
 `HEAD`), `behind` (exit 0, not an ancestor) or `conflicted` (exit 1 whose first line is a 40 hex tree id; `files`
 the remaining non-empty lines); any other exit or output is `error` `probe_failed`, for exit 1 alone proves no
@@ -194,9 +190,8 @@ conflict. It changes nothing in the worktree or its index. `merge-of --worktree-
 fetches `origin` first (main may have moved since the resolver's own fetch) and reads M, the newest first-parent
 merge commit of `HEAD`: `none` (no M, or `origin/<i>` is not an ancestor of `HEAD` and no merge made by this landing
 merged it, `merge_commit` empty), `moved` (a merge of the integration branch made by this landing, M's second parent
-being an ancestor of `origin/<i>`, but `origin/<i>` is not an ancestor of `HEAD`; the newest merge in
-`<since>..HEAD` (else M) is the one judged, and `merge_commit` is the oldest merge in `<since>..HEAD` with `--since`,
-so a resolution held from before it stays under review, else M), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree)
+being an ancestor of `origin/<i>`, but `origin/<i>` is not an ancestor of `HEAD`; `merge_commit` is that merge, the
+newest in `<since>..HEAD` with `--since`, else M), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree)
 or `review` (a conflicted merge, an evil merge, or commits on top of M); `merge_commit` is M and `head` is `HEAD`.
 `--since <sha>` (also spelled `--head`, the flag the procedure's `expect.head` input makes) limits `moved` to merges
 in `<sha>..HEAD`, so a merge the branch inherited is no move, and widens `clean` and `review` to every first-parent
@@ -291,8 +286,8 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (dotnet_format_lint, issue_branch, land_tally, lock_child, look_approval, main_merge,
-                                  stdin_args, touched_tests, unrelated_red)
+from agent_tools.delivery import (dotnet_format_lint, issue_branch, land_tally, lock_child, look_approval, stdin_args,
+                                  touched_tests, unrelated_red)
 from agent_tools.delivery.lock_child import Failure
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
@@ -528,19 +523,18 @@ def prepare(args: argparse.Namespace) -> dict:
             tree = verified_tree.current_tree(Path(path))
     except verified_tree.VerifiedTreeError as error:
         raise Failure("verified_tree_failed", str(error)) from None
-    standing = main_merge.judge(Path(path), args.holder, head, place["integration_branch"])  # the sha read above
+    merge = _refused_merge(args.holder, path)
     ready = clean and recorded is not None and recorded["tree"] == tree
-    synced = (not ready and clean and recorded is not None and args.holder is not None and standing is None
+    synced = (not ready and clean and recorded is not None and args.holder is not None
               and not _tally(land_tally.unreviewed, args.holder)
               and _tally(land_tally.synced_head, args.holder) == head)
-    detail = (_standing_detail(standing) if standing
+    detail = (f"HEAD holds merge {merge}, which no landing review passed" if merge
               else "the worktree is clean and its tree is the verified one" if ready
               else "the worktree's head is the one the landing's own sync made, with no commit of its own" if synced
               else "the worktree is dirty" if not clean
               else "the worktree's tree is not the recorded verified tree")
-    return {"verdict": "unreviewed" if standing else "ready" if ready else "synced" if synced else "unverified",
-            **({"merge_commit": standing.merge, "reason": standing.reason,
-                "named": main_merge.standing_named(standing, place["integration_branch"])} if standing else {}),
+    return {"verdict": "unreviewed" if merge else "ready" if ready else "synced" if synced else "unverified",
+            **({"merge_commit": merge, "named": land_tally.refusal_named(merge)} if merge else {}),
             "branch": place["branch"],
             "worktree_path": path, "integration_branch": place["integration_branch"],
             "head": head, "title": safe_title(issue["title"]), "closes": closes,
@@ -762,13 +756,17 @@ def _tally(read, *args):
         raise Failure(error.code, error.detail) from None
 
 
-def _standing_detail(standing: main_merge.Standing) -> str:
-    """What a refusing `main_merge.judge` standing says, for a `detail`."""
-    if not standing.merge:
-        return f"the merge-review record could not be read: {standing.reason}"
-    if standing.state == "refused":
-        return f"HEAD holds merge {standing.merge}, which no landing review passed"
-    return f"HEAD holds merge {standing.merge} of the integration branch, which no review of this run accepted"
+def _refused_merge(holder: str | None, path: str, ref: str = "HEAD") -> str | None:
+    """The first merge `land_tally.held_refusal` names that `ref` holds in the worktree; None without a holder, for a
+    holder naming no run and when `ref` holds none. A merge the object store no longer has is held by nothing."""
+    if holder is None:
+        return None
+    try:
+        return land_tally.held_refusal(holder, lambda *git: _git_exit(path, *git), ref)
+    except land_tally.TallyError as error:
+        if error.code == "no_run":
+            return None
+        raise Failure(error.code, error.detail) from None
 
 
 def _git_exit(root: str, *args: str) -> tuple[int, str]:
@@ -920,11 +918,13 @@ def release(args: argparse.Namespace) -> dict:
         return freed
     end = first.get("end")
     verdict = end if end in RELEASE_ENDS else "land"
-    if verdict == "sync-review":  # the parent's stop names the merge the attempt's `prepare` named (issues 2389, 2368)
-        standing = main_merge.judge(Path(place["worktree_path"]), args.holder, "HEAD", branch, fetch=False)
-        if standing and standing.merge:  # a failure to read names nothing
-            return {"verdict": verdict, "merge_commit": standing.merge,
-                    "named": main_merge.standing_named(standing, branch)}
+    if verdict == "sync-review":  # the parent's stop names the refused merge the attempt's `prepare` named (issue 2389)
+        try:
+            merge = _refused_merge(args.holder, place["worktree_path"])
+        except Failure:
+            merge = None
+        if merge:
+            return {"verdict": verdict, "merge_commit": merge, "named": land_tally.refusal_named(merge)}
     return {"verdict": verdict}
 
 
@@ -1216,11 +1216,9 @@ def _required_reading(args: argparse.Namespace) -> dict:
 def head(args: argparse.Namespace) -> dict:
     sha =_git(args.worktree_path, "rev-parse", "HEAD").strip()
     dirty = bool(_git(args.worktree_path, "status", "--porcelain", "--untracked-files=no").strip())
-    integration = _resolve(args.worktree_path)["bindings"]["vcs"]["integration_branch"]
-    standing = main_merge.judge(Path(args.worktree_path), args.holder, sha, integration)  # the sha this answer hands on
-    if standing:
-        return {"verdict": "unreviewed", "head": sha, "merge_commit": standing.merge, "reason": standing.reason,
-                "named": main_merge.standing_named(standing, integration)}
+    merge = _refused_merge(args.holder, args.worktree_path, sha)  # the sha this answer hands on, not a later HEAD
+    if merge:
+        return {"verdict": "unreviewed", "head": sha, "merge_commit": merge, "named": land_tally.refusal_named(merge)}
     return {"verdict": "dirty" if dirty else "clean", "head": sha}
 
 
@@ -1310,11 +1308,7 @@ def merge_of(args: argparse.Namespace) -> dict:
             if status not in (0, 1):
                 raise Failure("git_failed", detail)
             if status == 0:
-                oldest = made
-                if args.since:  # a resolution held from before this one stays under review: start at the first merge
-                    oldest = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--reverse",
-                                  f"{args.since}..HEAD").split()[0]
-                return {"verdict": "moved", "merge_commit": oldest, "head": sha}
+                return {"verdict": "moved", "merge_commit": made, "head": sha}
         return {"verdict": "none", "merge_commit": "", "head": sha}
     if args.since:
         commits = _git(path, "rev-list", "--first-parent", f"{args.since}..HEAD").split()

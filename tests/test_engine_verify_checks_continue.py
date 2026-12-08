@@ -63,8 +63,7 @@ def stopped_delivery(name: str, marked: bool, look: str | None) -> list[dict]:
     if look is not None:
         walked.append(("looking", look, ended(look)))
     if look in (None, "done"):
-        walked += [("land-gate", "free", {"verdict": "free"}), ("land-held", "none", {"verdict": "none", "named": []}),
-                   ("landing", "checks-fix", ended("checks-fix"))]
+        walked += [("land-gate", "free", {"verdict": "free"}), ("landing", "checks-fix", ended("checks-fix"))]
     return events_of(walked)
 
 

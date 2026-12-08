@@ -17,7 +17,7 @@ import tempfile
 import unittest
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext, redirect_stdout
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from io import StringIO
@@ -25,7 +25,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_markers, land_lock_adapter
-from agent_tools.delivery import engine_commands, engine_ledger, issue_branch, land_tally, landing, main_merge
+from agent_tools.delivery import engine_commands, engine_ledger, issue_branch, land_tally, landing
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api, siblings
 from agent_tools.verification import verified_tree
@@ -163,9 +163,9 @@ class LandingWorld:
         self.test.assertEqual(len(lines), 1, out.getvalue())
         return status, json.loads(lines[0])
 
-    def prepare(self, holder: str) -> tuple[int, dict]:
+    def prepare(self) -> tuple[int, dict]:
         return self.call("prepare", "--repo-root", str(self.fixture.root), "--issue", str(ISSUE),
-                         "--repo", SLUG, "--holder", holder)
+                         "--repo", SLUG)
 
     def placement(self) -> tuple[str, Path]:
         """The branch and worktree path of the issue, as `landing.placement` derives them from the contract's
@@ -288,14 +288,6 @@ class SharedLandingWorld:
         self.shared.reset()
         if isinstance(self, LedgerMaker):
             self.use_home(Path(self.shared.env["HOME"]))  # the ledger of this test alone, on the fresh HOME
-
-
-class Holders(LedgerMaker):
-    """A `LedgerMaker` that hands out the holder of a delivery two attempts deep and its current attempt run."""
-
-    def holder(self) -> tuple[str, Path]:
-        root, _, _, _, current = self.delivery()
-        return f"host-a/{root.name}", current
 
 
 class LandingWorldTest(unittest.TestCase):
@@ -795,7 +787,7 @@ class RequiredTest(unittest.TestCase):
         self.assertEqual((status, answer["verdict"]), (1, "error"), answer)
 
 
-class PrepareTest(SharedLandingWorld, Holders, unittest.TestCase):
+class PrepareTest(SharedLandingWorld, unittest.TestCase):
     ISSUE_READ = ["api", f"repos/{SLUG}/issues/{ISSUE}"]
     ISSUE = {"number": ISSUE, "title": "Add a greeting", "state": "open", "labels": [], "body": BODY}
 
@@ -826,14 +818,14 @@ class PrepareTest(SharedLandingWorld, Holders, unittest.TestCase):
 
     def test_prepare_answers_ready_with_the_verified_head_only_for_the_recorded_tree(self):
         land, worktree = self.shared, self.shared_worktree
-        code, ready = land.prepare(self.holder()[0])
+        code, ready = land.prepare()
         self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
         self.assertEqual(ready["head"], land.world.git(worktree, "rev-parse", "HEAD").strip())
         self.assertIs(ready["closes"], True)
         self.assertEqual(ready["body"], f"Closes #41. Delivered by the engine. Accepted head: {ready['head']}")
         self.assertEqual((ready["integration_branch"], ready["title"]), ("main", "Add a greeting"))
         land.commit(worktree, "more.txt")
-        code, moved = land.prepare(self.holder()[0])
+        code, moved = land.prepare()
         self.assertEqual((code, moved["verdict"]), (0, "unverified"), moved)
 
     def test_prepare_is_ready_for_the_synced_tree_a_skipped_verification_recorded(self):
@@ -848,19 +840,14 @@ class PrepareTest(SharedLandingWorld, Holders, unittest.TestCase):
         land.world.git(root, "commit", "-qam", "unrelated")
         land.world.git(root, "push", "-q", "origin", "main")
         land.world.git(worktree, "fetch", "-q", "origin")
-        land.world.git(worktree, "merge", "-q", "-m", f"Merge origin/main into the branch (landing sync of {first['head']})",
-                       "origin/main")  # the message the landing sync agent's own merge writes
+        land.world.git(worktree, "merge", "-q", "--no-edit", "origin/main")
         with mock.patch.dict(os.environ, land.env):
             status, skipped = verified_tree.run(worktree)
         self.assertEqual((status, skipped["synced_since"]), (0, first["head"]), skipped)
         self.assertNotEqual(skipped["head"], first["head"])
         self.assertEqual({r["status"] for r in skipped["results"]}, {"skipped"})
-        self.use_home(Path(land.env["HOME"]))
-        holder, attempt = self.holder()  # the merge of main was made by the delivery's own landing sync
-        self.visit(attempt, "lock-sync", 1, "done",
-                   {"status": "done", "notes": "n", "tests": [], "merge": skipped["head"]})
 
-        code, ready = land.prepare(holder)
+        code, ready = land.prepare()
 
         self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
         self.assertEqual(ready["head"], skipped["head"])
@@ -868,7 +855,7 @@ class PrepareTest(SharedLandingWorld, Holders, unittest.TestCase):
     def test_prepare_refs_an_issue_with_a_criterion_measured_by_a_posted_result_so_the_merge_does_not_close_it(self):
         land = self.shared
         self.read_issue(body=BODY + "- [ ] [code] it is faster, measured: post the before and after numbers\n")
-        code, answer = land.prepare(self.holder()[0])
+        code, answer = land.prepare()
         self.assertEqual(code, 0, answer)
         self.assertIs(answer["closes"], True)
         self.assertEqual(answer["body"], f"Refs #41. Delivered by the engine. Accepted head: {answer['head']}")
@@ -876,10 +863,10 @@ class PrepareTest(SharedLandingWorld, Holders, unittest.TestCase):
     def test_prepare_with_a_holder_naming_no_run_keeps_the_body(self):
         land = self.shared
         self.assertEqual(self.shared_runs, [self.shared_worktree])  # built once, never per test
-        _, plain = land.prepare(self.holder()[0])
+        _, plain = land.prepare()
         code, held = land.call("prepare", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
                                "--repo", SLUG, "--holder", "host-a/9-20261124T090000Z-zzzz")
-        self.assertEqual((code, held["verdict"], held["reason"]), (0, "unreviewed", "no_run"), held)
+        self.assertEqual((code, held["verdict"]), (0, "ready"), held)
         self.assertEqual(held["body"], plain["body"])
 
     def test_prepare_is_unverified_for_a_dirty_worktree_of_the_recorded_tree(self):
@@ -887,13 +874,13 @@ class PrepareTest(SharedLandingWorld, Holders, unittest.TestCase):
         tracked = next(iter(land.world.git(worktree, "ls-files").split()))
         with (worktree / tracked).open("a", encoding="utf-8") as handle:
             handle.write("edit\n")
-        self.assertEqual(land.prepare(self.holder()[0])[1]["verdict"], "unverified")
+        self.assertEqual(land.prepare()[1]["verdict"], "unverified")
 
     def test_prepare_is_ready_with_an_untracked_file_the_verified_tree_leaves_out(self):
         land = self.shared
         stray = self.shared_worktree / "stray.txt"
         stray.write_text("x\n", encoding="utf-8")
-        code, answer = land.prepare(self.holder()[0])
+        code, answer = land.prepare()
         self.assertEqual((code, answer["verdict"]), (0, "ready"), answer)
 
     def test_prepare_ignores_git_variables_naming_another_repository(self):
@@ -907,8 +894,7 @@ class PrepareTest(SharedLandingWorld, Holders, unittest.TestCase):
         record.write_text(json.dumps({"schema": verified_tree.SCHEMA, "tree": tree,
                                       "verification": ["x"]}) + "\n", encoding="utf-8")
         land.env = {**land.env, "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
-        self.use_home(Path(land.env["HOME"]))
-        code, answer = land.prepare(self.holder()[0])
+        code, answer = land.prepare()
         self.assertEqual((code, answer["verdict"]), (0, "unverified"), answer)
         self.assertEqual(answer["head"], land.world.git(worktree, "rev-parse", "HEAD").strip())
 
@@ -932,7 +918,7 @@ class PrepareTest(SharedLandingWorld, Holders, unittest.TestCase):
     def test_the_title_and_body_hold_no_shell_active_character(self):
         land = self.shared
         self.read_issue(title="Say \"hi\" to $USER `now`! \\ ok\n  again")
-        _, ready = land.prepare(self.holder()[0])
+        _, ready = land.prepare()
         self.assertEqual(ready["title"], "Say hi to USER now ok again")
         argv = ["gh", "pr", "create", "--repo", SLUG, "--base", "main", "--head", ready["branch"],
                 "--title", ready["title"], "--body", ready["body"]]
@@ -943,7 +929,7 @@ class PrepareTest(SharedLandingWorld, Holders, unittest.TestCase):
 BIG_BASE = {"extra_files": {"big.py": "x = 1\n" * 1490}}
 
 
-class PrepareFindingsTest(SharedLandingWorld, Holders, unittest.TestCase):
+class PrepareFindingsTest(SharedLandingWorld, unittest.TestCase):
     world_options = BIG_BASE
 
     def test_prepare_lists_every_size_finding_in_the_body(self):
@@ -958,7 +944,7 @@ class PrepareFindingsTest(SharedLandingWorld, Holders, unittest.TestCase):
         with mock.patch.dict(os.environ, land.env):
             status, verified = verified_tree.run(worktree)
         self.assertEqual((status, verified["verdict"]), (0, "passed"), verified)
-        code, ready = land.prepare(self.holder()[0])
+        code, ready = land.prepare()
         self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
         findings = ["B17 big.py:1530 1490->1530"] + [f"B19 notes.py:{line} 0->9"
                                                       for line in range(2, 19, 2)]
@@ -984,7 +970,7 @@ class PrepareFindingsTest(SharedLandingWorld, Holders, unittest.TestCase):
                                                     "prompt oversize.md 8193 of 8192 bytes")])
 
 
-class PrepareBodyTest(SharedLandingWorld, Holders, unittest.TestCase):
+class PrepareBodyTest(SharedLandingWorld, unittest.TestCase):
     """The pull request body's suite line (issue 2140), from the declared timings record of the merge base and the head."""
 
     TIMINGS, CATCHES = "suite_timings.json", "suite_catches.json"
@@ -1005,7 +991,7 @@ class PrepareBodyTest(SharedLandingWorld, Holders, unittest.TestCase):
             return self.declared(found, timings) if os.path.realpath(root) == worktree else found
 
         with mock.patch.object(landing, "_resolve", declared_in_the_worktree):
-            code, answer = self.shared.prepare(self.holder()[0])
+            code, answer = self.shared.prepare()
         self.assertEqual(code, 0, answer)
         return answer["body"]
 
@@ -1024,7 +1010,7 @@ class PrepareBodyTest(SharedLandingWorld, Holders, unittest.TestCase):
         land.commit_files(worktree, {"other.json": '{"new.py": 0.5}\n'}, "a record the base lacks")
         self.assertIn("Suite time: no record at the merge base; 0.5 s after. Accepted head:",
                       self.prepare_declaring("other.json"))
-        code, plain = land.prepare(self.holder()[0])
+        code, plain = land.prepare()
         self.assertNotIn("Suite time", plain["body"])
 
 
@@ -1156,290 +1142,10 @@ class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         code, answer = land.call(*args, "--holder", holder)
 
         self.assertEqual((code, answer), (0, {"verdict": "unreviewed", "head": head, "merge_commit": head,
-                                              "reason": "refused", "named": land_tally.refusal_named(head)}))
-        self.assertEqual(land.call(*args), (0, {
-            "verdict": "unreviewed", "head": head, "merge_commit": "", "reason": "no_holder",
-            "named": main_merge.standing_named(main_merge.Standing("unreviewed", "", "no_holder"), "main")}))
+                                              "named": land_tally.refusal_named(head)}))
+        self.assertEqual(land.call(*args), (0, {"verdict": "clean", "head": head}))  # no holder, no gate
         self.visit(attempt, "merge-rereview", 1, "pass", {"verdict": "pass", "findings": []})
         self.assertEqual(land.call(*args, "--holder", holder), (0, {"verdict": "clean", "head": head}))
-
-    def verified(self, land: LandingWorld, worktree: Path) -> None:
-        """Record the worktree's current tree as verified, so `prepare` is `ready` but for the rule under test."""
-        with mock.patch.dict(os.environ, land.env):
-            status, verified = verified_tree.run(worktree)
-        self.assertEqual((status, verified["verdict"]), (0, "passed"), verified)
-
-    def hand_settled(self, land: LandingWorld, worktree: Path, fetch=("fetch", "--quiet", "origin"),
-                     source="origin/main") -> str:
-        """The worktree's branch and origin's main both add `shared.txt`; the worktree merges `source` and settles the
-        conflict by hand: the merge commit M."""
-        git = land.world.git
-        land.commit_files(worktree, {"shared.txt": "branch\n"}, "the branch's side")
-        publish(land, "shared.txt", "main\n")
-        git(worktree, *fetch)
-        with self.assertRaises(subprocess.CalledProcessError):
-            git(worktree, "merge", "--no-edit", source)
-        (worktree / "shared.txt").write_text("both\n", encoding="utf-8")
-        git(worktree, "add", "shared.txt")
-        git(worktree, "commit", "--quiet", "--no-edit")
-        return git(worktree, "rev-parse", "HEAD").strip()
-
-    def asked(self, land: LandingWorld, worktree: Path, command: str, holder: str | None) -> tuple[int, dict]:
-        """`prepare` or `head` of the world's worktree, with `holder` when it has one."""
-        args = (("prepare", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE), "--repo", SLUG)
-                if command == "prepare" else ("head", "--worktree-path", str(worktree)))
-        return land.call(*args, *(() if holder is None else ("--holder", holder)))
-
-    @staticmethod
-    def named(merge: str, reason: str = "unreviewed") -> list[dict]:
-        return main_merge.standing_named(main_merge.Standing("unreviewed", merge, reason), "main")
-
-    def test_head_answers_unreviewed_for_a_hand_settled_merge_of_main_no_review_read(self):
-        land, worktree = self.shared, self.shared_worktree
-        merge = self.hand_settled(land, worktree)
-        holder, _ = self.holder()  # no `merge-of` read
-
-        code, answer = land.call("head", "--worktree-path", str(worktree), "--holder", holder)
-
-        self.assertEqual((code, answer), (0, {"verdict": "unreviewed", "head": merge, "merge_commit": merge,
-                                              "reason": "unreviewed", "named": self.named(merge)}))
-
-    def test_prepare_answers_unreviewed_for_a_hand_settled_merge_of_main_no_review_read(self):
-        land, worktree = self.shared, self.shared_worktree
-        merge = self.hand_settled(land, worktree)
-        self.verified(land, worktree)
-        holder, _ = self.holder()
-
-        code, answer = land.prepare(holder)
-
-        self.assertEqual((code, answer["verdict"], answer["merge_commit"], answer["reason"], answer["head"]),
-                         (0, "unreviewed", merge, "unreviewed", merge), answer)
-        self.assertEqual(answer["named"], self.named(merge))
-        self.assertIn(merge, answer["detail"])
-
-    def test_prepare_answers_unreviewed_when_main_already_holds_the_head(self):
-        land, worktree = self.shared, self.shared_worktree
-        git = land.world.git
-        merge = self.hand_settled(land, worktree)
-        self.verified(land, worktree)
-        git(worktree, "push", "--quiet", "origin", f"{merge}:refs/heads/side")
-        other = Path(tempfile.mkdtemp(dir=land.world.tmp)) / "taker"
-        git(land.world.tmp, "clone", "--quiet", "--branch", "main",
-            git(land.fixture.root, "remote", "get-url", "origin").strip(), str(other))
-        git(other, "merge", "--quiet", "--no-ff", "-m", "take the branch", "origin/side")
-        git(other, "push", "--quiet", "origin", "HEAD:refs/heads/main")
-        git(worktree, "push", "--quiet", "origin", ":refs/heads/side")
-        holder, _ = self.holder()
-
-        code, answer = land.prepare(holder)
-
-        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", merge), answer)
-
-    def test_prepare_and_head_answer_unreviewed_when_the_judge_cannot_read(self):
-        land, worktree = self.shared, self.shared_worktree
-        git = land.world.git
-        self.verified(land, worktree)
-        head = git(worktree, "rev-parse", "HEAD").strip()
-
-        def corrupt() -> str:
-            root, _, _, _, attempt = self.delivery()
-            with (attempt / "events.jsonl").open("a", encoding="utf-8") as events:
-                events.write("not json\n")
-            return f"host-a/{root.name}"
-
-        def short() -> str:
-            root, child, *_ = self.delivery()
-            seen = len(engine_ledger.replay(child / "events.jsonl")) + 1
-            engine_ledger.append_event(root, {"event": "run_continued", "at": "2026-11-24T09:00:00Z", "step": "call",
-                                              "carry": {"step": "call", "child": child.name, "seen": seen}})
-            return f"host-a/{root.name}"
-
-        def graded_prove(result: object) -> str:
-            root, *_ = self.delivery()
-            direct = self.run_of("direct", parent=root)
-            self.call(root, direct, 3)
-            self.visit(direct, "prove", 1, "proved", {"verdict": "proved"})
-            stored = direct / "results" / "prove.1.json"
-            if result is None:
-                stored.unlink()
-            elif result != {"verdict": "proved"}:
-                stored.write_text(json.dumps(result), encoding="utf-8")
-            return f"host-a/{root.name}"
-
-        @contextmanager
-        def unreachable():  # only the worktree's own origin: `prepare` places the branch through the primary checkout's
-            rewrite = f"url.{land.world.tmp / 'no-such-origin'}.insteadOf"
-            git(worktree, "config", "extensions.worktreeConfig", "true")
-            git(worktree, "config", "--worktree", rewrite, git(worktree, "remote", "get-url", "origin").strip())
-            try:
-                yield
-            finally:
-                git(worktree, "config", "--worktree", "--unset", rewrite)
-                git(worktree, "config", "--unset", "extensions.worktreeConfig")
-
-        @contextmanager
-        def shallow():
-            land.commit(worktree, "after.txt")  # a head off main's line, so the walk reaches it
-            name = git(worktree, "rev-parse", "--path-format=absolute", "--git-path", "shallow").strip()
-            Path(name).write_text(git(worktree, "rev-parse", "HEAD").strip() + "\n", encoding="utf-8")
-            try:
-                yield
-            finally:
-                Path(name).unlink()
-                git(worktree, "reset", "--quiet", "--hard", head)
-
-        for command in ("prepare", "head"):
-            for name, reason, holder, around in (
-                    ("no holder", "no_holder", lambda: None, nullcontext),
-                    ("no run", "no_run", lambda: "host-a/no-such-run", nullcontext),
-                    ("unreadable ledger", "ledger_unreadable", corrupt, nullcontext),
-                    ("short ledger", "ledger_short", short, nullcontext),
-                    ("prove result deleted", "ledger_unreadable", lambda: graded_prove(None), nullcontext),
-                    ("prove result an array", "ledger_unreadable", lambda: graded_prove([]), nullcontext),
-                    ("fetch failed", "fetch_failed", lambda: self.holder()[0], unreachable),
-                    ("shallow boundary", "shallow_history", lambda: self.holder()[0], shallow)):
-                with self.subTest(f"{command}: {name}"), around():
-                    code, answer = self.asked(land, worktree, command, holder())
-                    self.assertEqual((code, answer["verdict"]), (0, "unreviewed"), answer)
-                    self.assertEqual((code, answer["verdict"], answer["merge_commit"], answer["reason"]),
-                                     (0, "unreviewed", "", reason), answer)
-                    self.assertEqual(answer["named"], self.named("", reason))
-            with self.subTest(f"{command}: a readable record with no sync is the control"):
-                code, answer = self.asked(land, worktree, command, graded_prove({"verdict": "proved"}))
-                self.assertEqual((code, answer["verdict"]), (0, "ready" if command == "prepare" else "clean"), answer)
-
-    def test_prepare_and_head_answer_unreviewed_for_a_plain_merge_of_main_made_outside_the_run_until_this_runs_review_accepts_it(self):
-        land, worktree = self.shared, self.shared_worktree
-        git = land.world.git
-        publish(land, "other.txt", "main\n")
-        git(worktree, "fetch", "--quiet", "origin")
-        before = git(worktree, "rev-parse", "HEAD").strip()
-        git(worktree, "merge", "--no-ff", "-m", f"Merge origin/main into the branch (landing sync of {before})", "origin/main")
-        merge = git(worktree, "rev-parse", "HEAD").strip()
-        self.verified(land, worktree)
-
-        def answers(holder: str) -> tuple[dict, dict]:
-            return self.asked(land, worktree, "prepare", holder)[1], self.asked(land, worktree, "head", holder)[1]
-
-        def refused(holder: str) -> None:
-            prepared, headed = answers(holder)
-            self.assertEqual((prepared["verdict"], prepared["merge_commit"], prepared["reason"]),
-                             ("unreviewed", merge, "unreviewed"), prepared)
-            self.assertEqual(headed, {"verdict": "unreviewed", "head": merge, "merge_commit": merge,
-                                      "reason": "unreviewed", "named": self.named(merge)})
-
-        def cleared(holder: str) -> None:
-            prepared, headed = answers(holder)
-            self.assertEqual(prepared["verdict"], "ready", prepared)
-            self.assertEqual(headed, {"verdict": "clean", "head": merge})
-
-        holder, attempt = self.holder()
-        refused(holder)  # no record of it
-        other, *_ = self.delivery()
-        self.visit(other, "continue-sync", 1, "merged", {"verdict": "merged", "head": merge})
-        refused(holder)  # another run's record is no credit
-        self.visit(attempt, "lock-sync", 1, "done", {"status": "done", "notes": "n", "tests": [], "merge": ""})
-        self.visit(attempt, "merge-of", 1, "clean", {"verdict": "clean", "merge_commit": merge, "head": merge})
-        refused(holder)  # a `merge-of` `clean` reads history that main's merge came from outside
-        with self.subTest("this run's own recorded plain sync merge"):
-            own_holder, own = self.holder()
-            self.visit(own, "lock-sync", 1, "done", {"status": "done", "notes": "n", "tests": [], "merge": merge})
-            cleared(own_holder)
-        self.visit(attempt, "merge-of", 2, "review", {"verdict": "review", "merge_commit": merge, "head": merge})
-        self.visit(attempt, "merge-review", 1, "pass", {"verdict": "pass", "findings": []})
-        cleared(holder)
-
-    def test_a_sync_agents_reply_naming_a_merge_its_own_merge_did_not_sign_is_no_credit_at_prepare_and_head(self):
-        land, worktree = self.shared, self.shared_worktree
-        git = land.world.git
-        for name, signed in (("no sign: a merge a person made", None), ("another head's sign", "f" * 40),
-                             ("the sign of its own head", "")):
-            with self.subTest(name):
-                self.fresh()
-                publish(land, "other.txt", "main\n")
-                git(worktree, "fetch", "--quiet", "origin")
-                before = git(worktree, "rev-parse", "HEAD").strip()
-                message = ("Merge remote-tracking branch 'origin/main'" if signed is None else
-                           f"Merge origin/main into the branch (landing sync of {signed or before})")
-                git(worktree, "merge", "--no-ff", "-m", message, "origin/main")
-                merge = git(worktree, "rev-parse", "HEAD").strip()
-                self.verified(land, worktree)
-                holder, attempt = self.holder()
-                self.visit(attempt, "lock-sync", 1, "done", {"status": "done", "notes": "n", "tests": [], "merge": merge})
-
-                prepared = self.asked(land, worktree, "prepare", holder)[1]
-                headed = self.asked(land, worktree, "head", holder)[1]
-
-                if name.startswith("the sign"):
-                    self.assertEqual((prepared["verdict"], headed), ("ready", {"verdict": "clean", "head": merge}))
-                else:
-                    self.assertEqual((prepared["verdict"], prepared["merge_commit"], prepared["reason"]),
-                                     ("unreviewed", merge, "unreviewed"), prepared)
-                    self.assertEqual(headed["verdict"], "unreviewed", headed)
-
-    def test_prepare_and_head_answer_unreviewed_for_a_hand_settled_merge_whose_first_parent_is_mains_tip(self):
-        land, worktree = self.shared, self.shared_worktree
-        git = land.world.git
-        branch = git(worktree, "rev-parse", "--abbrev-ref", "HEAD").strip()
-        land.commit_files(worktree, {"shared.txt": "branch\n"}, "the branch's side")
-        publish(land, "shared.txt", "main\n")
-        git(worktree, "fetch", "--quiet", "origin")
-        git(worktree, "checkout", "--quiet", "--detach", "origin/main")  # a person merges the branch into main's tip
-        with self.assertRaises(subprocess.CalledProcessError):
-            git(worktree, "merge", "--no-edit", branch)
-        (worktree / "shared.txt").write_text("both\n", encoding="utf-8")
-        git(worktree, "add", "shared.txt")
-        git(worktree, "commit", "--quiet", "--no-edit")
-        merge = git(worktree, "rev-parse", "HEAD").strip()
-        git(worktree, "checkout", "--quiet", "-B", branch)
-        self.assertEqual(git(worktree, "rev-parse", f"{merge}^1").strip(), git(worktree, "rev-parse", "origin/main").strip())
-        self.verified(land, worktree)
-        holder, attempt = self.holder()
-
-        for command in ("prepare", "head"):
-            with self.subTest(command):
-                answer = self.asked(land, worktree, command, holder)[1]
-                self.assertEqual((answer["verdict"], answer["merge_commit"], answer["reason"]),
-                                 ("unreviewed", merge, "unreviewed"), answer)
-        self.visit(attempt, "merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge})
-        self.visit(attempt, "merge-review", 1, "pass", {"verdict": "pass", "findings": []})
-        self.assertEqual(self.asked(land, worktree, "head", holder)[1], {"verdict": "clean", "head": merge})
-
-    def test_head_reads_the_merge_against_a_fresh_tip_under_a_restricted_fetch_refspec(self):
-        land, worktree = self.shared, self.shared_worktree
-        git = land.world.git
-        wanted = git(worktree, "config", "--get-all", "remote.origin.fetch").split()
-        git(worktree, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
-        self.addCleanup(git, worktree, "config", "--replace-all", "remote.origin.fetch", wanted[0])
-        merge = self.hand_settled(land, worktree, fetch=("fetch", "--quiet", "origin", "main"), source="FETCH_HEAD")
-        self.assertEqual(git(worktree, "rev-parse", "refs/remotes/origin/main").strip(), land.base)  # the stale ref
-        holder, _ = self.holder()
-
-        code, answer = land.call("head", "--worktree-path", str(worktree), "--holder", holder)
-
-        self.assertEqual((code, answer["verdict"], answer["merge_commit"]), (0, "unreviewed", merge), answer)
-
-    def test_prepare_and_head_judge_the_sha_they_captured_when_the_branch_moves_during_the_read(self):
-        land, worktree = self.shared, self.shared_worktree
-        git = land.world.git
-        merge = self.hand_settled(land, worktree)
-        self.verified(land, worktree)
-        holder, _ = self.holder()
-        real = land_tally.merge_reviews
-
-        def moving(*args, **kwargs):
-            git(worktree, "reset", "--quiet", "--hard", f"{merge}^1")
-            return real(*args, **kwargs)
-
-        with mock.patch.object(land_tally, "merge_reviews", moving):
-            code, prepared = land.prepare(holder)
-        self.assertEqual((code, prepared["verdict"], prepared["head"], prepared["merge_commit"]),
-                         (0, "unreviewed", merge, merge), prepared)
-        git(worktree, "reset", "--quiet", "--hard", merge)
-        with mock.patch.object(land_tally, "merge_reviews", moving):
-            code, headed = land.call("head", "--worktree-path", str(worktree), "--holder", holder)
-        self.assertEqual((code, headed["verdict"], headed["head"], headed["merge_commit"]),
-                         (0, "unreviewed", merge, merge), headed)
 
     def test_a_later_refusal_never_hides_an_earlier_one_in_head(self):
         land, worktree = self.shared, self.shared_worktree
@@ -2447,17 +2153,17 @@ def commit_text(land: LandingWorld, root: Path, name: str, text: str) -> str:
     return land.world.git(root, "rev-parse", "HEAD").strip()
 
 
-class HeadTest(Holders, unittest.TestCase):
+class HeadTest(unittest.TestCase):
     def test_head_answers_clean_for_an_untracked_file_and_dirty_for_a_tracked_edit(self):
         land = LandingWorld(self, fixtures=FIXTURES)
         worktree = land.worktree()
         head = land.world.git(worktree, "rev-parse", "HEAD").strip()
-        self.use_home(Path(land.env["HOME"]))
-        args = ("head", "--worktree-path", str(worktree), "--holder", self.holder()[0])
+        args = ("head", "--worktree-path", str(worktree))
         self.assertEqual(land.call(*args), (0, {"verdict": "clean", "head": head}))
         (worktree / "stray.txt").write_text("x\n", encoding="utf-8")
         self.assertEqual(land.call(*args), (0, {"verdict": "clean", "head": head}))
-        with (worktree / "README.md").open("a", encoding="utf-8") as handle:  # not a projection, which the resolver reads
+        tracked = next(iter(land.world.git(worktree, "ls-files").split()))
+        with (worktree / tracked).open("a", encoding="utf-8") as handle:
             handle.write("edit\n")
         self.assertEqual(land.call(*args), (0, {"verdict": "dirty", "head": head}))
 
@@ -2604,7 +2310,7 @@ class BodyRefreshTest(unittest.TestCase):
         self.assertEqual((status, answer, writes), (0, {"verdict": "unchanged"}, []))
 
 
-class LandingBodyTest(Holders, unittest.TestCase):
+class LandingBodyTest(unittest.TestCase):
     """The body of a land attempt's pull request ends in the head the attempt pushed."""
 
     LEAD = "Closes #41. Delivered by the engine."
@@ -2617,8 +2323,7 @@ class LandingBodyTest(Holders, unittest.TestCase):
         worktree = land.worktree()
         with mock.patch.dict(os.environ, land.env):
             verified_tree.run(worktree)
-        self.use_home(Path(land.env["HOME"]))
-        code, ready = land.prepare(self.holder()[0])
+        code, ready = land.prepare()
         self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
         self.assertEqual(ready["body"], f"{self.LEAD} Accepted head: {ready['head']}")
 

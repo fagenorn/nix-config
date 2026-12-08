@@ -34,7 +34,7 @@ SLUG = "example/setup"
 BLOCKER, DEPENDENT = 41, 43
 BRANCH, BLOCKER_BRANCH = "issue-43-the-dependent", "issue-41-the-blocker"
 DROPPED = "blocker-dropped"
-GATE, HELD, UNLANDED = "land-gate", "land-held", "blocker-unlanded"
+GATE, UNLANDED = "land-gate", "blocker-unlanded"
 SYNCED_PROCEDURES = ("default", "deliver", "outline", "restack")
 
 
@@ -205,10 +205,9 @@ class StackStepsTest(unittest.TestCase):
             with self.subTest(procedure=name):
                 steps = {step["id"]: step for step in document["steps"]}
                 into = {step["id"] for step in document["steps"] if "landing" in step.get("on", {}).values()}
-                self.assertEqual(into, {HELD}, "only the held-merge gate goes on to the landing")
-                self.assertEqual(steps[HELD]["on"]["none"], "landing")
-                self.assertEqual(steps[GATE]["on"]["free"], HELD)  # the landing gate reaches the landing only through it
-                self.assertEqual(steps[GATE]["on"]["landed"], HELD)
+                self.assertEqual(into, {GATE}, "only the landing gate goes on to the landing")
+                self.assertEqual(steps[GATE]["on"]["free"], "landing")
+                self.assertEqual(steps[GATE]["on"]["landed"], "landing")
                 self.assertEqual(steps[GATE]["on"]["merged"], "verification")
                 self.assertEqual(steps[GATE]["on"]["waiting"], UNLANDED)
                 self.assertEqual(steps[GATE]["on"]["dropped"], DROPPED)

@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_ledger, issue_setup, land_tally, stacked_branch
+from agent_tools.delivery import issue_setup, stacked_branch
 from tests.guard_policy_world import REAL_GIT, GuardPolicyWorld
 from tests.land_ledger_support import LedgerMaker
 from tests.outline_runs import RunTree
@@ -71,56 +71,25 @@ class SyncWorld:
         self.worktree_git("commit", "-m", message)
         return self.head()
 
-    def advance_main(self, path: str, text: str, commits: int = 1, message: str | None = None) -> str:
+    def advance_main(self, path: str, text: str, commits: int = 1) -> str:
         """Commit `commits` times on `origin/main` through a detached clone worktree, each writing `text` and the commit's
-        index to `path`, with the message `message` (default `main change <i>`); push it and return the new tip."""
+        index to `path`; push it and return the new tip."""
         other = Path(self.world.home) / "main-clone"
         if not other.exists():
             self.git("worktree", "add", "--detach", str(other), "origin/main")
         for index in range(commits):
             (other / path).write_text(f"{text}{index}\n" if commits > 1 else text, encoding="utf-8")
             self.world.git(other, "add", path)
-            self.world.git(other, "commit", "-m", message if message is not None else f"main change {index}")
+            self.world.git(other, "commit", "-m", f"main change {index}")
         self.world.git(other, "push", "origin", "HEAD:refs/heads/main")
         return self.world.git(other, "rev-parse", "HEAD").strip()
 
-    def stacked(self, head: str | None = None) -> str:
-        """The holder of a run stacked on a blocker, #41, whose recorded head is `head` (the world's base by default)."""
+    def stacked(self) -> str:
+        """The holder of a run stacked on a blocker, #41."""
         run = self.runs.run("default", [{"id": "start", "kind": "command"}], issue=ISSUE, inputs={})
-        self.git("branch", "issue-41-the-blocker", head or self.base)
-        stacked_branch.write(run, stacked_branch.Stack(41, "41-20261127T120000Z-0001", "issue-41-the-blocker",
-                                                       head or self.base))
+        self.git("branch", "issue-41-the-blocker", self.base)
+        stacked_branch.write(run, stacked_branch.Stack(41, "41-20261127T120000Z-0001", "issue-41-the-blocker", self.base))
         return f"host-a/{run.name}"
-
-    def delivery(self, *reads: tuple[str, str, str]) -> str:
-        """The holder of a root run of procedure `default` with one `main-merge` child that, per `(merge commit, head,
-        held verdict)` of `reads`, ran `merge-of` (graded `review`, reading the merge at the head) and then `held`
-        (answering the verdict), in order, as the engine records them."""
-        runs = self.runs  # the one tree, so `unstacked` and a second call name other runs
-        steps = [{"id": "start", "kind": "command"}]
-        root = runs.run("default", steps, issue=ISSUE, inputs={})
-        child = runs.run("main-merge", steps, issue=ISSUE, inputs={})
-        runs.call(root, "main-merge", 1, child, 0, 1)
-        holder = f"host-a/{root.name}"
-        for visit, (merge, head, held) in enumerate(reads, start=1):
-            self.recorded(holder, ("merge-of", visit, "review", {"verdict": "review", "merge_commit": merge, "head": head}),
-                          ("held", visit, held, {"verdict": held, "files": [], "named": []}))
-        return holder
-
-    def recorded(self, holder: str, *steps: tuple[str, int, str, dict], run: str = "main-merge") -> None:
-        """Append each `(step, visit, outcome, result)` (the stored result, its grade and its transition) to the holder's
-        last `main-merge` child, or to its root run with `run="root"`."""
-        root = self.runs.root / holder.rsplit("/", 1)[-1]
-        target = root
-        if run != "root":
-            children = [path for path in land_tally.delivery_runs(holder) if path.name != root.name
-                        and engine_ledger.read_run(path)["procedure"] == run]
-            target = children[-1]
-        for step, visit, outcome, result in steps:
-            self.runs.result(target, step, visit, result)
-            for kind, extra in (("outcome_graded", {}), ("transition_taken", {"to": "next"})):
-                engine_ledger.append_event(target, {"event": kind, "at": "2026-11-27T12:00:00Z", "step": step,
-                                                    "visit": visit, "outcome": outcome, **extra})
 
     def merged_main(self) -> str:
         """Advance `origin/main` once and merge it into the worktree's branch (`--no-ff`); the merge commit."""
@@ -155,13 +124,6 @@ class SyncWorld:
         return code, json.loads(out.getvalue())
 
     def sync(self, holder: str) -> tuple[int, dict]:
-        """`issue-setup integration-sync` for `holder` over the worktree; an answer `merged` is recorded on the holder's
-        root run, when it exists, as the next `continue-sync` visit graded `merged`, as the engine does."""
-        code, answer = self.run(["integration-sync", "--holder", holder, "--issue", str(ISSUE), "--branch", BRANCH,
-                                 "--worktree-path", str(self.worktree)])
-        root = self.runs.root / holder.rsplit("/", 1)[-1]
-        if answer.get("verdict") == "merged" and (root / "run.json").is_file():
-            visits = sum(1 for event in engine_ledger.replay(root / "events.jsonl")
-                         if event["event"] == "outcome_graded" and event["step"] == "continue-sync")
-            self.recorded(holder, ("continue-sync", visits + 1, "merged", answer), run="root")
-        return code, answer
+        """`issue-setup integration-sync` for `holder` over the worktree."""
+        return self.run(["integration-sync", "--holder", holder, "--issue", str(ISSUE), "--branch", BRANCH,
+                         "--worktree-path", str(self.worktree)])
