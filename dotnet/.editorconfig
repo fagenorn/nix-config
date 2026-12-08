@@ -2,13 +2,15 @@ root = true
 
 [*.cs]
 # Rule NET2: forward the cancellation token, no blocking waits on tasks, no async void.
+# Rule NET3.a: do not catch a general exception type.
 # Directory.Build.props lists the same ids in WarningsAsErrors; keep both lists identical.
+dotnet_diagnostic.CA1031.severity = warning      # Do not catch general exception types
 dotnet_diagnostic.CA2016.severity = warning      # Forward the CancellationToken
 dotnet_diagnostic.MA0040.severity = warning      # Forward the CancellationToken when one is in scope
 dotnet_diagnostic.MA0045.severity = warning      # Do not use a blocking call in an async-capable context
 dotnet_diagnostic.MA0155.severity = warning      # Do not use async void methods
 
-# Meziantou.Analyzer rules the solution does not take up (this slice turns on the four above only).
+# Meziantou.Analyzer rules the solution does not take up (this slice turns on the five above only).
 dotnet_diagnostic.MA0004.severity = none         # ConfigureAwait(false) - an executable has no SynchronizationContext
 dotnet_diagnostic.MA0006.severity = none         # string.Equals over == - == on strings is already ordinal
 dotnet_diagnostic.MA0009.severity = none         # Regex without a match timeout
