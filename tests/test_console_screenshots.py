@@ -1190,6 +1190,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
         reads = {e["profile"]: e["read"] for e in view["capacity"]["profiles"]}
         self.assertEqual(sorted(reads), ["work-failed", "work-held", "work-idle"])
         self.assertEqual({e["state"] for e in view["capacity"]["profiles"]}, {"unknown"})
+        self.assertEqual({e["signin"]["state"] for e in view["capacity"]["profiles"]}, {"signed_in"})
         self.assertEqual(reads["work-held"], {"state": "running", "kind": None, "next_at": None})
         self.assertEqual(reads["work-failed"]["state"], "failed")
         self.assertEqual(reads["work-failed"]["kind"], "timed_out")

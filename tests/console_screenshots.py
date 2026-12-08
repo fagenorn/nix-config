@@ -80,8 +80,8 @@ Contract:
   two signed-in profiles, `work-main` and `work-spare`, each with one capacity reading;
   `accounts-reads` (#2466) is the accounts panel opened over three signed-in profiles with no reading, on a console given a
   stand-in prober and probe dispatch (`ACCOUNTS_READS_PROFILES`, `read_accounts`): one probe is held in flight (its job kept, never run,
-  so `close()` has nothing to wait on), one prober raises `ProbeFailed('timed_out')` and one returned and is not due again for
-  ten minutes, so the rows read "being read now", the timed-out phrase with the next try and "not read yet" with its time; a base console without the
+  so `close()` has nothing to wait on), one prober raises `ProbeFailed('timed_out')` and one profile is listed only after the round, so its first probe has
+  yet to start; all three are signed in, so the rows read "being read now", the timed-out phrase with the next try and "not read yet" with its time; a base console without the
   rows' `read` member draws "no reading yet" for all three, the before picture;
   `ask-box` is `owner/web`'s Ask box opened over one answered question (its answer, Read and Ran
   lines) and one question still working, each its own thread, the Questions fold and both
@@ -328,7 +328,7 @@ ACTIVATION_OPEN_STATE = "activation-cards-open"
 ACTIVATION_MERGES = ("1258125812581258125812581258125812581258", "3690369036903690369036903690369036903690")
 ACTIVATION_REVISION = "1258125812581258125812581258125812581258"
 ACCOUNTS_READS_STATE = "accounts-reads"
-# The three profiles of that state, in the order they sort: the one whose prober raises, the one whose probe is held in flight and the one whose prober returned.
+# The three profiles of that state, in the order they sort: the one whose prober raises, the one whose probe is held in flight and the one listed after the round, never probed.
 ACCOUNTS_READS_PROFILES = ("work-failed", "work-held", "work-idle")
 STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-open", "sprint-fold-open", "sprint-goal-picture",
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
@@ -2628,6 +2628,9 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
         seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE, look=True)
     elif state == ACTION_STATE:
         seed_action_questions(seed, web, api)
+    elif state == ACCOUNTS_READS_STATE:
+        for name in ACCOUNTS_READS_PROFILES:
+            seed.log.append([signin.entry(name, signin.Status("signed_in", None))])
     elif state == "accounts-panel":
         seed.account("work-main", 0.4)
         seed.account("work-spare", 0.9)
@@ -2884,7 +2887,7 @@ def build_fixture(root: Path, state: str, now_s: float, *,
     colleague_identity = None
     if state in ("accounts-panel", ACCOUNTS_READS_STATE, "guest-page", "guest-steer", "owner-actors", "owner-accounts"):
         colleague = ("colleague-1",) if state not in ("accounts-panel", ACCOUNTS_READS_STATE) else ()
-        named = ACCOUNTS_READS_PROFILES if state == ACCOUNTS_READS_STATE else ("work-main", "work-spare")
+        named = ACCOUNTS_READS_PROFILES[:2] if state == ACCOUNTS_READS_STATE else ("work-main", "work-spare")
         for name in (*named, *colleague):
             (accounts / "profiles" / name).mkdir(parents=True, exist_ok=True)
         if colleague:
@@ -3050,18 +3053,20 @@ def _tailnet_kwargs(guest_dir: Path | None, readable: bool, service: list) -> di
 
 
 def _read_stand_in(one: probe.Probe) -> None:
-    """The stand-in prober of `accounts-reads`: the failing profile's read times out and the idle one's returns with no reading."""
+    """The stand-in prober of `accounts-reads`: the failing profile's read times out."""
     if one.profile == ACCOUNTS_READS_PROFILES[0]:
         raise probe.ProbeFailed("timed_out")
 
 
-def read_accounts(service: ConsoleService, jobs: list, ticks: list, now_s: float) -> None:
-    """Run one probe round of `accounts-reads` at the reading: the failing and the idle profile's jobs run, the held one's is kept un-run."""
+def read_accounts(service: ConsoleService, fixture: Fixture, jobs: list, ticks: list, now_s: float) -> None:
+    """Run one probe round of `accounts-reads` at the reading: the failing profile's job runs, the held one's is kept un-run, and the third profile is listed only after the round, so its first probe has yet to start."""
     ticks[0] = now_s
     started = service.probe_round()
     for one, job in zip(started, jobs):
         if one.profile != ACCOUNTS_READS_PROFILES[1]:
             job()
+    (fixture.accounts / "profiles" / ACCOUNTS_READS_PROFILES[2]).mkdir()
+    service.poll_sessions()
 
 
 def start_service(fixture: Fixture, now_s: float, launches: list | None = None, *,
@@ -3085,7 +3090,8 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
     bound: list = []
     jobs: list = []
     ticks = [now_s - 90]
-    reading = ({"prober": _read_stand_in, "probe_dispatch": jobs.append} if fixture.reading else {})
+    reading = ({"prober": _read_stand_in, "probe_dispatch": jobs.append, "probe_tick_seconds": 3600}
+               if fixture.reading else {})
     clock = shot_clock.service_clocks(now_s)
     if fixture.reading:  # the service starts a minute and a half before the reading, so every profile is due its first read
         clock["clock"] = lambda: ticks[0]
@@ -3107,7 +3113,7 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
     bound.append(service)
     service.start()
     if fixture.reading:
-        read_accounts(service, jobs, ticks, now_s)
+        read_accounts(service, fixture, jobs, ticks, now_s)
     if guest_dir is not None and "status_reader" in inspect.signature(ConsoleService).parameters:
         service.poll_serve()
     service.poll_spend()
