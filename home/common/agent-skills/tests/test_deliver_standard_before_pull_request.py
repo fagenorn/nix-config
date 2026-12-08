@@ -270,6 +270,9 @@ FOCUSED_SET = (f"Run only the tests covering the files you changed and, of the c
                f"{ONLY_PRE_COMMIT}: the verify step runs the pre-pull-request commands {LC} once later.")
 PUSH_SET = (f"(with none declared, the pre-pull-request commands {LC}, each argv with <worktree>/<its cwd> as working "
             f"directory) and, of the other commands the project declares, {ONLY_PRE_COMMIT},")
+# A fix session's fallback guards run behind verify-slot too, with the no-slot retry, so no build starts while the host's slots are held (#2447).
+PUSH_SET_SLOTTED = (f"(with none declared, the pre-pull-request commands {LCS}, each argv with <worktree>/<its cwd> as working "
+                    f"directory; {SLOT_RETRY}) and, of the other commands the project declares, {ONLY_PRE_COMMIT},")
 OWN_SET = ("Before returning, run in full every test file among or covering the files you changed (never a single test "
            f"class) and, of the commands the project declares, {ONLY_PRE_COMMIT}: the verify step runs the "
            f"pre-pull-request commands {LC} next; return tests: each command and its result.")
@@ -357,8 +360,8 @@ class SetBindingPromptsTest(unittest.TestCase):
             for call in calls:
                 found[call["label"]] = call["prompt"]
         want = (("impl-1", FOCUSED_SET), ("fix-wave", OWN_SET), ("verify-fix-1", OWN_SET),
-                ("sync-resolve-1", whole_set("the files you resolved by hand", LCS)), ("fix-ci", PUSH_SET),
-                ("fix-sync-1", PUSH_SET), ("look-fix", PUSH_SET), ("final-1", VERIFY_OWNED_SET),
+                ("sync-resolve-1", whole_set("the files you resolved by hand", LCS)), ("fix-ci", PUSH_SET_SLOTTED),
+                ("fix-sync-1", PUSH_SET_SLOTTED), ("look-fix", PUSH_SET_SLOTTED), ("final-1", VERIFY_OWNED_SET),
                 ("plan", PLAN_TESTS), ("pr", PR_TESTS), ("look-pr", PR_TESTS))
         for label, sentence in want:
             with self.subTest(label=label):
