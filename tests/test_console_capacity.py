@@ -285,13 +285,17 @@ class CapacityStateTest(unittest.TestCase):
             event(4, READING, {"profile": "bad", "status": "Nope"}),
             event(5, READING, {**third, "profile": "play"}),
             event(6, READING, {**report(), "profile": "bare"}),
+            event(7, READING, {**report(http_status=429, status="rejected", binding="7d",
+                                        windows={"7d": window("rejected", 1.0, T + 3600)}), "profile": "hit"}),
         ]
         whole = capacity_state(events)
-        self.assertEqual(sorted(whole.readings), ["bare", "play", "work"])
+        self.assertEqual(sorted(whole.readings), ["bare", "hit", "play", "work"])
+        self.assertEqual(whole.out_through, {"hit": T + 3600})
         self.assertEqual(whole.readings["work"].reset, T + 2)
         self.assertEqual((whole.readings["work"].seq, whole.readings["work"].at), (2, iso(T + 2)))
         self.assertEqual(whole.accounts, {"acct-1": "work", "acct-2": "play"})
         step = capacity_state(events[:2])
+        self.assertEqual(step.out_through, {})
         self.assertEqual(capacity_state(events[2:], step), whole)
         self.assertEqual(step.readings["work"].reset, T + 2)
 
@@ -654,6 +658,7 @@ class AccountIdentityCapacityTest(unittest.TestCase):
         self.assertEqual(by["p3"]["out_until"], iso(T + 100))
         self.assertEqual(by["p1"]["state"], "ok")
         self.assertEqual(by["p1"]["read_at"], iso(T + 5))
+        self.assertEqual(capacity_state(events).out_through, {"p2": T + 5})
 
     def test_the_left_reading_is_the_oldest_one_taken_after_the_boundary(self):
         a_reading = owned(open_reading_of("p"), self.X, 10)
