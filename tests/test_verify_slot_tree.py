@@ -43,6 +43,15 @@ class HistoryTreeTest(base.SlotHarness, unittest.TestCase):
         self.assertEqual(entry["head"], self.git(repo, "rev-parse", "HEAD"))
         self.assertEqual(entry["tree"], self.git(repo, "rev-parse", "HEAD^{tree}"))
 
+    def test_the_same_argv_in_two_directories_of_a_repository_has_two_digests(self):
+        repo = self.repository("alpha")
+        self.git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+        for name in ("one", "two"):
+            (repo / name).mkdir()
+        digests = [self.run_in(repo / name)["command_digest"] for name in ("one", "two", "one")]
+        self.assertNotEqual(digests[0], digests[1])
+        self.assertEqual(digests[0], digests[2])
+
     def test_a_run_outside_a_repository_records_neither(self):
         entry = self.run_in(self.home)
         self.assertIn("head", entry)
@@ -68,7 +77,7 @@ class StalledFilterTest(base.SlotHarness, unittest.TestCase):
             begun = time.monotonic()
             revision = verify_slot.repository_revision(repo)
             elapsed = time.monotonic() - begun
-        self.assertEqual(revision, (None, None))
+        self.assertEqual(revision, (None, None, None))
         self.assertLess(elapsed, 4)
 
 
@@ -117,6 +126,12 @@ class SameTreeReportTest(base.SlotHarness, unittest.TestCase):
     def test_a_failed_run_does_not_make_the_next_one_a_repeat_but_a_pass_does(self):
         self.write_history(self.rec(3, code=1), self.rec(2), self.rec(1))
         self.assertIn(" same_tree=1", self.report()[0][0])
+
+    def test_a_run_that_held_no_slot_is_neither_a_repeat_nor_an_earlier_pass(self):
+        self.write_history(self.rec(2), self.rec(1, held=None, code=75))
+        self.assertIn(" same_tree=0", self.report()[0][0])
+        self.write_history(self.rec(2, held=None, code=0), self.rec(1))
+        self.assertIn(" same_tree=0", self.report()[0][0])
 
     def test_runs_that_carry_no_tree_are_never_repeats(self):
         self.write_history(self.rec(2, head=None, tree=None), self.rec(1, head=None, tree=None))

@@ -14,9 +14,10 @@ newline, UTF-8, with exactly these keys:
 tracked working-tree edits applied (`agent_tools.verification.verified_tree.current_tree`), read when the
 run took its slot (when it never did, as the line is written), both null outside a git repository or
 when either cannot be read. A line is readable with them absent as in older lines, both null or both
-full lowercase hex object names. `command_digest` is the SHA-256 of the canonical JSON list of the whole
-argv with each `NAME=value` word redacted as in `command`, so two commands that share their first
-words differ; `started_micros` is `started` to the microsecond, as a count since the epoch. Each is
+full lowercase hex object names. `command_digest` is the SHA-256 of the canonical JSON of
+{"argv": <the whole argv with each `NAME=value` word redacted as in `command`>, "directory": <the
+working directory relative to the repository root, "" at the root or outside a repository>}, so two
+commands that share their first words differ and so does one argv run in two directories; `started_micros` is `started` to the microsecond, as a count since the epoch. Each is
 absent as in older lines, null, or (`command_digest`) 64 lowercase hex digits and (`started_micros`) an
 integer of at least 0 and at most `MAX_MICROS`.
 
@@ -55,7 +56,8 @@ and of the hold over the runs that held a slot, plus the sum of those holds. Its
 with each figure rounded to whole seconds, the hold medians `-` and the total `0s` when no run held
 a slot, and ` over budget <budget>s` appended when the hold median is strictly above the budget.
 `same_tree` counts the window's runs that were repeats at a tree that had already passed: runs that
-carry a tree and for which another run of the same repository, command (its `command_digest` when
+carry a tree and held a slot (a run that waited out `--wait-limit` ran nothing and is neither a repeat
+nor an earlier pass) and for which another run of the same repository, command (its `command_digest` when
 both carry one, else its `command` words) and tree, over the whole history, exited 0 and had ended
 (started plus waited plus held, in epoch seconds) no later than this run started.
 
@@ -117,13 +119,14 @@ def entry(repository: str | None, argv: Sequence[str], started: datetime, waited
           held: float | None, exit_code: int, place: int | None, owner: str | None = None,
           lane: str = "long", tree_peak_bytes: int | None = None,
           tree_peak_at: str | None = None, head: str | None = None,
-          tree: str | None = None) -> dict:
+          tree: str | None = None, directory: str | None = None) -> dict:
     """The record of one run, with its argv cut to `COMMAND_WORDS` words and its owner kept whole."""
     redacted = [_redacted(word) for word in argv]
     return {
         "command": " ".join(" ".join(redacted).split()[:COMMAND_WORDS]),
         "command_digest": hashlib.sha256(
-            json.dumps(redacted, separators=(",", ":")).encode("ascii")).hexdigest(),
+            json.dumps({"argv": redacted, "directory": directory or ""},
+                       separators=(",", ":")).encode("ascii")).hexdigest(),
         "exit": exit_code,
         "head": head,
         "held_seconds": None if held is None else round(held, 1),
@@ -313,8 +316,10 @@ def nearest_rank_p90(values: Sequence[float]) -> float:
 
 
 def _run_key(record: Mapping) -> tuple | None:
-    """What makes two runs the same work: repository, command and tree; None for a run with no tree."""
-    return None if record.get("tree") is None else (
+    """What makes two runs the same work: repository, command and tree.
+
+    None for a run with no tree and for one that held no slot, which ran nothing."""
+    return None if record.get("tree") is None or record["held_seconds"] is None else (
         record["repository"], record.get("command_digest") or record["command"], record["tree"])
 
 
