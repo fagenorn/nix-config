@@ -230,6 +230,44 @@ applies only while the binding is set, and an unreadable record or a git failure
 verifies instead of erroring; a run at H0 itself with nothing changed also skips.
 A skip also records the current tree as verified, as a passing run does, with the plan's `run` ids.
 
+Whatever the bindings, a `run` also skips a single command that already passed at the tree it is
+about to run. A run that left the tree clean and HEAD unmoved appends each command
+that ran and passed to `<git rev-parse --absolute-git-dir>/verified-tree-passes.json`, exactly
+{"passes": [{"changed": "<hex>", "command": {"argv": [...], "cwd": "<relative to the root>"},
+"contract": "<hex>", "head": "<full sha>", "id": "<id>", "tree": "<tree id>"}, ...], "schema":
+"verified-tree-passes/v1"}, the newest `MAX_PASSES` kept (every pass of the latest run when it has
+more, so no id of the run just made is dropped), a carried or narrowed result never stored and a pass
+stored at the tree the commands ran at, not the one a timings commit then makes. `contract`
+is the SHA-256 of the canonical JSON of the snapshot's `bindings.commands` (each `cwd` relative to
+the root), `bindings.workflow` and the current value (null when unset) of each environment variable
+any command's `env` declares, since a command receives those as they are, so the same tree with another
+`TARGET` is not the same input. `changed` is the SHA-256 of the canonical JSON of {"base": <the tree of the merge
+base with the integration branch>, "paths": <the paths the tree changes against it>} (the SHA-256 of JSON
+null when either cannot be read, e.g. no integration ref), because a command may select its work from that diff: the same tree with
+another merge base is not the same input, even when the changed names are the same (a modified file
+that the new base lacks is an added one). Before running a planned id when no narrowing binds (a narrowed run that binds
+decides its ids as above), `run` looks for a stored pass with the same `id`, `tree`, `command`, `contract` and `changed`; found, the id is
+`skipped` with the summary and reason `passed at <head> at this same tree <tree>; same command and
+contract, not rerun`, one stderr line `verified-tree: <id> skipped: <reason>` and no `verify-slot`.
+A run whose `changed` is the unknown digest never finds a pass, whatever is stored (a pass stored then
+is kept for the record, never matched). A failed id is never stored, so it runs again, and an id that ran and failed (a narrowed run's too; not a
+carried failure, not a `no_slot` one) removes the stored passes of the same `id`, `tree`, `command`,
+`contract` and `changed`, so a later plain run runs it. The id `bindings.workflow.tests.run` names always
+runs when the contract declares `tests.record` and `results.file`, since a skipped one would leave the
+report deleted above unwritten and its timings uncollected; when that report is still absent after the
+loop, the skipped ids run in order until it exists, whichever check writes it. A write of the ledger holds an exclusive
+`flock` on `verified-tree-passes.lock` beside it from the read to the replace, so concurrent runs
+keep each other's passes. The record `verified-tree.json` then lists every id
+that passed or was skipped this way. A run stores no pass while a variable of `SELECTION_ENVIRONMENT`
+(`SUITE_RUNNER_SHARD`, `SUITE_RUNNER_PART`, `SUITE_RUNNER_MEMBER_ENV`, `PYTEST_ADDOPTS`) is set and non-empty, since
+it may have run only part of the tests: it reads no stored pass and no sync record, so every command runs and is
+graded as usual; it writes no ledger entry, no `verified-tree.json` and no run record, the answer carries
+`"pass_not_stored"` with the reason and stderr prints `verified-tree: <reason>`; it still drops the passes its own
+failures refute. A ledger that cannot be read or
+parsed counts as empty and is
+replaced by the next write; one that cannot be written prints `verified-tree: cannot record the
+passes: <error>` on stderr and changes no verdict.
+
 The tree is what a Git-backed build sees: the index's entries, staged new
 files included, with tracked files' working-tree edits and deletions applied,
 built by `git add -u` and `git write-tree` against a temporary copy of the
@@ -286,6 +324,9 @@ from agent_tools.project_contract import resolve_project
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.system.siblings import sibling_argv
 from agent_tools.verification import suite_record
+from agent_tools.verification.pass_ledger import (
+    MAX_PASSES, PASSES_NAME, PASSES_SCHEMA, TREE_PATTERN, changed_digest as _changed_digest,
+    passes_lock as _passes_lock, read_passes as _read_passes, same_tree_pass as _same_tree_pass)
 
 SCHEMA = "verified-tree/v1"
 RECORD_NAME = "verified-tree.json"
@@ -307,7 +348,12 @@ WS_INSENSITIVE = re.compile(
     r"\.(c|cc|cpp|cxx|h|hh|hpp|cs|css|scss|less|dart|go|java|js|jsx|mjs|cjs|ts|tsx|mts|cts|json|kt|kts"
     r"|rs|scala|swift|php|html|xml|vue|svelte|sql|proto)$", re.I)
 SYNC_SKIP_REASON = "passed at {head}; the sync since changed none of the pull request's files"
-TREE_PATTERN = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
+SAME_TREE_REASON = "passed at {head} at this same tree {tree}; same command and contract, not rerun"
+# Variables that change which tests a command runs: a run with one set is no full pass, so it stores none.
+# `suite_runner.py` reads SUITE_RUNNER_SHARD and SUITE_RUNNER_PART as a selection, and SUITE_RUNNER_MEMBER_ENV can
+# skip every member it matches; no other SUITE_RUNNER_* narrows.
+SELECTION_ENVIRONMENT = ("SUITE_RUNNER_SHARD", "SUITE_RUNNER_PART", "SUITE_RUNNER_MEMBER_ENV", "PYTEST_ADDOPTS")
+PASS_NOT_STORED_REASON = "no same-tree pass stored: {names} set, so the run may not have selected every test"
 ERROR_EXIT = 2
 NOT_STARTED_EXIT = 127
 REFUSED_EXIT = 3
@@ -336,11 +382,15 @@ def _canonical(document: Mapping[str, object]) -> str:
 
 
 def _git_bytes(args: Sequence[str], root: Path | None,
-               env: Mapping[str, str] | None = None) -> bytes:
-    """Run `git <args>` in `root`; its raw stdout, or VerifiedTreeError naming the subcommand."""
+               env: Mapping[str, str] | None = None, timeout: float | None = None) -> bytes:
+    """Run `git <args>` in `root`; its raw stdout, or VerifiedTreeError naming the subcommand.
+
+    A `timeout` in seconds kills git when it runs longer and raises VerifiedTreeError."""
     try:
-        completed = subprocess.run(["git", *args], cwd=root, env=env,
+        completed = subprocess.run(["git", *args], cwd=root, env=env, timeout=timeout,
                                    capture_output=True, check=False)
+    except subprocess.TimeoutExpired as error:
+        raise VerifiedTreeError(f"git {args[0]}: timed out after {timeout} s") from error
     except OSError as error:
         raise VerifiedTreeError(f"git {args[0]}: {error}") from error
     if completed.returncode != 0:
@@ -351,9 +401,9 @@ def _git_bytes(args: Sequence[str], root: Path | None,
 
 
 def _git(args: Sequence[str], root: Path | None,
-         env: Mapping[str, str] | None = None) -> str:
+         env: Mapping[str, str] | None = None, timeout: float | None = None) -> str:
     """Run `git <args>` in `root`; its stripped stdout, or VerifiedTreeError naming the subcommand."""
-    return os.fsdecode(_git_bytes(args, root, env)).strip()
+    return os.fsdecode(_git_bytes(args, root, env, timeout)).strip()
 
 
 def worktree_root() -> Path:
@@ -404,16 +454,18 @@ def _remove(path: Path) -> None:
         raise VerifiedTreeError(f"cannot remove {path}: {error}") from error
 
 
-def current_tree(root: Path) -> str:
-    """The index's entries with tracked working-tree edits applied, built in a temporary index."""
-    index = root / _git(["rev-parse", "--git-path", "index"], root)
+def current_tree(root: Path, timeout: float | None = None) -> str:
+    """The index's entries with tracked working-tree edits applied, built in a temporary index.
+
+    Each git call is bounded by `timeout` seconds when given (VerifiedTreeError on a stalled one)."""
+    index = root / _git(["rev-parse", "--git-path", "index"], root, timeout=timeout)
     with tempfile.TemporaryDirectory() as scratch:
         temporary = Path(scratch) / "index"
         if index.is_file():
             shutil.copy2(index, temporary)
         env = {**os.environ, "GIT_INDEX_FILE": str(temporary)}
-        _git(["add", "-u"], root, env=env)
-        return _git(["write-tree"], root, env=env)
+        _git(["add", "-u"], root, env=env, timeout=timeout)
+        return _git(["write-tree"], root, env=env, timeout=timeout)
 
 
 def _read_ids_file(path: Path, kind: str, schema: str, ids_key: str) -> dict | None:
@@ -522,6 +574,18 @@ def changed_paths(root: Path, integration_branch: str, tree: str) -> list[str]:
     """Every path `tree` changes against its merge base with `origin/<integration_branch>`."""
     base = _git(["merge-base", "HEAD", f"refs/remotes/origin/{integration_branch}"], root)
     return _tree_diff(root, base, tree)
+
+
+def merge_base_tree(root: Path, integration_branch: str) -> str:
+    """The tree of the merge base of HEAD and `origin/<integration_branch>`."""
+    base = _git(["merge-base", "HEAD", f"refs/remotes/origin/{integration_branch}"], root)
+    return _git(["rev-parse", f"{base}^{{tree}}"], root)
+
+
+def base_and_changed_paths(root: Path, integration_branch: str, tree: str) -> tuple[str, list[str]]:
+    """The merge base's tree and the paths `tree` changes against it, both from one read of the merge base."""
+    base = _git(["merge-base", "HEAD", f"refs/remotes/origin/{integration_branch}"], root)
+    return _git(["rev-parse", f"{base}^{{tree}}"], root), _tree_diff(root, base, tree)
 
 
 def _stripped(root: Path, revision: str, path: str) -> list[str] | None:
@@ -902,6 +966,77 @@ def _record_pass(root: Path, head: str, run_ids: Sequence[str]) -> None:
         print(f"verified-tree: cannot record the pass: {error}", file=sys.stderr)
 
 
+def _relative(root: Path, cwd: str) -> str:
+    """`cwd` relative to `root` when it lies under it, else as given."""
+    try:
+        return Path(cwd).resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return str(cwd)
+
+
+def _command_key(root: Path, command: Mapping) -> dict:
+    """The command's argv and its cwd relative to the root: what makes one run the same as another."""
+    return {"argv": list(command["argv"]), "cwd": _relative(root, command["cwd"])}
+
+
+def _contract_digest(root: Path, snapshot: Mapping) -> str:
+    """SHA-256 of the snapshot's commands, cwds relative to the root, workflow, and the current value (null
+    when unset) of every environment variable a command declares: a command receives them as they are now."""
+    bindings = snapshot["bindings"]
+    commands = {name: {**command, "cwd": _relative(root, command["cwd"])}
+                for name, command in bindings["commands"].items()}
+    declared = sorted({name for command in commands.values() for name in command.get("env", [])})
+    document = {"commands": commands, "environment": {name: os.environ.get(name) for name in declared},
+                "workflow": bindings["workflow"]}
+    return hashlib.sha256(_canonical(document).encode("utf-8")).hexdigest()
+
+
+def _base_unmoved(root: Path, policy: Mapping, base_tree: str | None) -> bool:
+    """Whether the merge base still has the tree the run keyed its passes on (a fetch can move it mid-run).
+
+    True when it was unknown at the start: such a pass is keyed on `UNKNOWN_CHANGED` and never matches."""
+    if base_tree is None:
+        return True
+    try:
+        return merge_base_tree(root, policy["integration_branch"]) == base_tree
+    except VerifiedTreeError:
+        return False
+
+
+def _record_passes(root: Path, head: str, tree: str, contract: str, changed: str,
+                   commands: Mapping, results: Sequence[Mapping], store: bool = True,
+                   observed: Sequence[Mapping] = ()) -> None:
+    """Store each command that ran and passed at `tree` when `store`, and drop each pass of an id that ran and
+    failed for the same input; a failure is reported on stderr, never raised.
+
+    `observed` are failures seen earlier in the run that `results` no longer shows (a retry that found no
+    slot replaced one): each still refutes the pass stored for its input."""
+    def key(entry: Mapping, command: Mapping) -> tuple:
+        return (entry["id"], tree, command, contract, changed)
+
+    ran = [entry for entry in results if "carried_from" not in entry]
+    fresh = [{"changed": changed, "command": _command_key(root, commands[entry["id"]]),
+              "contract": contract, "head": head, "id": entry["id"], "tree": tree}
+             for entry in ran if store and entry["status"] == "pass" and "narrowed" not in entry]
+    failed = [key(entry, _command_key(root, commands[entry["id"]]))
+              for entry in [*ran, *observed] if entry["status"] == "fail" and not entry.get("no_slot")]
+    if not fresh and not failed:
+        return
+    path = record_path(root).with_name(PASSES_NAME)
+    try:
+        with _passes_lock(path):
+            kept = [entry for entry in _read_passes(path)
+                    if (entry["id"], entry["tree"], entry["command"], entry["contract"], entry["changed"])
+                    not in failed
+                    and not any(entry["id"] == new["id"] and entry["tree"] == tree
+                                and entry["command"] == new["command"] and entry["contract"] == contract
+                                and entry["changed"] == changed for new in fresh)]
+            _write_atomically(path, {"passes": (kept + fresh)[-max(MAX_PASSES, len(fresh)):],
+                                     "schema": PASSES_SCHEMA})
+    except (VerifiedTreeError, OSError) as error:
+        print(f"verified-tree: cannot record the passes: {error}", file=sys.stderr)
+
+
 @dataclass(frozen=True)
 class Narrowing:
     """The head a first run measured, the fix commit a narrowed run verifies and the digest of the results graded."""
@@ -1054,8 +1189,9 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
         planned = _plan_of(root, tree, {**policy, "verification": ids})
         reasons = {entry["id"]: entry["reason"] for entry in planned["skipped"]}
         bound = isinstance(policy["before_pull_request"], list)
+        selecting = [name for name in SELECTION_ENVIRONMENT if os.environ.get(name)]
         earlier = (_synced_since(root, tree, planned, policy)
-                   if bound and narrowing is None else None)
+                   if bound and narrowing is None and not selecting else None)
         if earlier is not None:
             if planned["run"]:  # the synced tree is the verified one, so landing can ready it
                 _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
@@ -1074,10 +1210,11 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                 _remove(_declared(root, tests["results"]["file"]))
             except VerifiedTreeError as error:
                 not_collected = str(error)  # the checks still run: only the timings are given up
-        try:
-            changed: list[str] | None = changed_paths(root, policy["integration_branch"], tree)
+        try:  # one read of the merge base gives both the paths the commands select from and the digest key
+            base_tree: str | None
+            base_tree, changed = base_and_changed_paths(root, policy["integration_branch"], tree)
         except VerifiedTreeError:
-            changed = None
+            base_tree, changed = None, None
         stored = (None if narrowing is None
                   else _bound(root, narrowing.head, narrowing.commit, narrowing.digest))
         conditions = policy["conditions"]
@@ -1087,7 +1224,17 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
              and conditions[item].get("pre_commit") is True], commands, changed,
             None if stored is None or any(entry["status"] == "fail" for entry in stored)
             else _unaffected_by(root, narrowing.head, conditions))
+        # a narrowed run whose evidence did not bind runs every id: no stored pass stands in for one
+        passes = (_read_passes(record_path(root).with_name(PASSES_NAME))
+                  if (narrowing is None or phase is not None) and not selecting else [])
+        contract = _contract_digest(root, snapshot)
+        changed_digest = _changed_digest(changed, base_tree)
         results = []
+        repeated: set[str] = set()
+        # the id that writes the results file always runs: a skipped one leaves the deleted file unwritten
+        report_file = (_declared(root, tests["results"]["file"]) if not_collected is None and tests is not None
+                       and "record" in tests and "file" in tests["results"] else None)
+        writes_report = set() if report_file is None else {tests["run"]}
         for verification_id in ids:
             if verification_id in reasons:
                 reason = reasons[verification_id]
@@ -1096,8 +1243,33 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
             elif phase is not None:
                 results.append(phase[verification_id])
             else:
-                results.append(_run_command(verification_id, commands[verification_id],
-                                            changed, root))
+                earlier = (None if verification_id in writes_report else
+                           _same_tree_pass(passes, verification_id, tree,
+                                           _command_key(root, commands[verification_id]), contract,
+                                           changed_digest))
+                if earlier is None:
+                    results.append(_run_command(verification_id, commands[verification_id],
+                                                changed, root))
+                    continue
+                reason = SAME_TREE_REASON.format(head=earlier["head"], tree=tree)
+                print(f"verified-tree: {verification_id} skipped: {reason}", file=sys.stderr)
+                repeated.add(verification_id)
+                results.append({"id": verification_id, "status": "skipped",
+                                "summary": reason, "reason": reason})
+        if report_file is not None and not report_file.exists():  # a skipped check may be the one that writes it
+            for position, entry in enumerate(results):
+                if entry["id"] in repeated:
+                    results[position] = _run_command(entry["id"], commands[entry["id"]], changed, root)
+                    repeated.discard(entry["id"])
+                    if report_file.exists():
+                        break
+        if repeated and not _base_unmoved(root, policy, base_tree):
+            # a fetch moved the merge base while the others ran: a skipped pass was keyed on the old one
+            for position, entry in enumerate(results):
+                if entry["id"] in repeated:
+                    results[position] = _run_command(entry["id"], commands[entry["id"]], changed, root)
+            repeated.clear()
+        observed = [entry for entry in results if entry["status"] == "fail" and not entry.get("no_slot")]
         if phase is None:
             results = _rerun_outside(root, head, commands, results, changed)
         clean = _clean(root)
@@ -1105,6 +1277,7 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
         verdict = ("failed" if any(entry["status"] == "fail" for entry in results)
                    else "dirty" if moved or not clean else "passed")
         timings = None
+        ran_head, ran_tree = head, tree  # what the commands ran at, before a timings commit moves them
         if verdict == "passed":
             commit, timings = (
                 (None, {"path": tests["record"]["timings"], "commit": None, "reason": not_collected})
@@ -1114,10 +1287,16 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
             else:  # a report command that moved HEAD or dirtied the tree leaves nothing verified
                 moved, clean = _git(["rev-parse", "HEAD"], root) != head, _clean(root)
                 verdict = "dirty" if moved or not clean else verdict
-        passed = [entry["id"] for entry in results if entry["status"] == "pass"]
-        if verdict == "passed" and passed:
+        passed = [entry["id"] for entry in results
+                  if entry["status"] == "pass" or entry["id"] in repeated]
+        if verdict == "passed" and passed and not selecting:
             _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
                                                   "verification": passed})
+        if selecting:
+            print(f"verified-tree: {PASS_NOT_STORED_REASON.format(names=', '.join(selecting))}", file=sys.stderr)
+        _record_passes(root, ran_head, ran_tree, contract, changed_digest, commands, results,
+                       observed=observed, store=not selecting and not moved and clean
+                       and _base_unmoved(root, policy, base_tree))
         if not moved:
             try:
                 _write_atomically(last_path(root), {"head": head, "results": results,
@@ -1126,10 +1305,12 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                 print(f"verified-tree: cannot record the results: {error}", file=sys.stderr)
     except (VerifiedTreeError, OSError) as error:
         return 1, {"detail": str(error), "verdict": "error"}
-    if bound and verdict == "passed":
+    if bound and verdict == "passed" and not selecting:
         _record_pass(root, head, planned["run"])
     return 0, {"clean": clean, "head": head, "results": results, "tree": tree,
-               "verdict": verdict, **({"timings": timings} if timings is not None else {})}
+               "verdict": verdict, **({"timings": timings} if timings is not None else {}),
+               **({"pass_not_stored": PASS_NOT_STORED_REASON.format(names=", ".join(selecting))}
+                  if selecting else {})}
 
 
 def _proof_of(root: Path, head: str) -> dict | None:

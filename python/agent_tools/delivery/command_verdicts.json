@@ -111,30 +111,6 @@
         "no-criteria",
         "error"
       ],
-      "main-conflict": [
-        "conflict",
-        "clean",
-        "resolved",
-        "current",
-        "unreviewed",
-        "error"
-      ],
-      "main-held": [
-        "none",
-        "held",
-        "unreviewed",
-        "error"
-      ],
-      "merge-sides": [
-        "kept",
-        "one-sided",
-        "error"
-      ],
-      "merge-unsettled": [
-        "aborted",
-        "left",
-        "error"
-      ],
       "note": [
         "posted",
         "error"
@@ -233,8 +209,6 @@
         "merged",
         "behind",
         "unreviewed",
-        "held",
-        "conflict",
         "error"
       ],
       "stack-sync": [

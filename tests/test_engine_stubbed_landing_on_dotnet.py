@@ -30,7 +30,6 @@ from tests.engine_look_support import WORKTREE, edges_of, ended, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.land_ledger_support import LedgerMaker
 from tests.test_engine_deliver_on_dotnet import EngineProject, step
 from tests.test_landing import SLUG, LandingWorld
 
@@ -69,7 +68,7 @@ class Replayed(LandReplay):
         return result
 
 
-class SizeFindingTest(LedgerMaker, unittest.TestCase):
+class SizeFindingTest(unittest.TestCase):
     def test_a_size_finding_of_the_change_ends_the_body_and_is_one_word_of_the_create_command(self):
         land = LandingWorld(self, fixtures=FIXTURES)  # the repository's standards are installed under its home
         worktree = land.worktree()
@@ -81,10 +80,7 @@ class SizeFindingTest(LedgerMaker, unittest.TestCase):
             status, verified = verified_tree.run(worktree)
         self.assertEqual((status, verified["verdict"]), (0, "passed"), verified)
 
-        self.use_home(Path(land.env["HOME"]))  # `prepare` reads the delivery's record: the holder names a run of it
-        root, *_ = self.delivery()
-
-        code, ready = land.prepare(f"host-a/{root.name}")
+        code, ready = land.prepare()
 
         self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
         # the guard refuses a dollar sign in a quoted word, so the path is encoded and reads back exactly
