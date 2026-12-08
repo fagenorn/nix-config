@@ -1489,9 +1489,10 @@ class RunTimingsTest(RunCase):
               "{'name':'tests/test_b.py','passed':False,'seconds':9.0},"
               "{'name':'tests/test_new.py','passed':True,'seconds':0.5}]}));")
 
-    def declare_record(self, check, results=None, commands=None, timings_to=None):
-        """Declare the record; `results` replaces the report's declaration, `commands` adds declared commands and
-        `timings_to` makes the committed timings file a symbolic link to that path."""
+    def declare_record(self, check, results=None, commands=None, timings_to=None, before=("lint", "test")):
+        """Declare the record; `results` replaces the report's declaration, `commands` adds declared commands,
+        `before` names the ids of the before-PR binding and `timings_to` makes the committed timings file a
+        symbolic link to that path."""
         path = self.repo / ".agents" / "project.json"
         contract = json.loads(path.read_text(encoding="utf-8"))
         contract["bindings"]["workflow"]["tests"] = {
@@ -1509,7 +1510,7 @@ class RunTimingsTest(RunCase):
             Path(timings_to).write_text(recorded, encoding="utf-8")
             (self.repo / self.TIMINGS).symlink_to(timings_to)
         (self.repo / self.CATCHES).write_text("[]\n", encoding="utf-8")
-        self.declare({"lint": "", "test": check, **(commands or {})}, before=["lint", "test"])
+        self.declare({"lint": "", "test": check, **(commands or {})}, before=list(before))
 
     def keep_proof(self):
         """The hand-off file of branch `work`: tests a and b fail without the change, c does not."""
@@ -1546,10 +1547,13 @@ class RunTimingsTest(RunCase):
     def test_a_retry_after_another_check_failed_still_runs_the_suite_that_writes_the_report(self):
         failing_twice = (f"n=sum(1 for l in open({str(self.log)!r}) if l.endswith(' lint'+chr(10)));"
                          "sys.exit(3 if n<=2 else 0)")
-        self.declare_record(self.WRITES, commands={"lint": failing_twice})
+        self.declare_record(self.WRITES, commands={"lint": failing_twice, "docs": ""},
+                            before=["lint", "test", "docs"])
         self.assertEqual(self.answer(self.run_verified())["verdict"], "failed")
         answer = self.answer(self.run_verified())
         self.assertEqual(answer["verdict"], "passed")
+        ran = [line.split()[-1] for line in self.logged()]
+        self.assertEqual((ran.count("docs"), ran.count("test")), (1, 2))
         self.assertIsNotNone(answer["timings"]["commit"], answer["timings"])
         self.assertEqual(self.git("log", "-1", "--format=%s", cwd=self.worktree), self.SUBJECT)
 
