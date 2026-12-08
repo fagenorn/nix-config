@@ -275,6 +275,18 @@ one entry of `inbox.open`, after the stalls and the failed starts and before the
 `PROGRESS_SENTENCE` says what the page offers. The sentence precedence is all out, stale, briefs,
 stalls, progress, sign-in, questions, then the existing ones.
 
+A shown sprint for which `sprints.unwakeable_since` gives a time (#2398, ADR-console-116, a manager that cannot be woken)
+is one entry of `inbox.open`, right after the no-progress ones, ordered by `(that time, sprint_id)`, and counts in
+`inbox_items` and the headline. Its entry is
+
+    {"type": "inbox_item", "reason": "unwakeable", "key": "unwakeable/<sprint id>", "project_id",
+     "sprint_id", "title", "headline": "The manager of <title> cannot be woken", "what", "why_you", "steps",
+     "after", "answered": false, "waiting_since": "<time of the first lost turn>"}
+
+(the card parts are `UNWAKEABLE_WHAT`, `UNWAKEABLE_WHY_YOU`, `UNWAKEABLE_STEPS` and `UNWAKEABLE_AFTER` of `sprints`).
+The sentence is `UNWAKEABLE_SENTENCE` right after `PROGRESS_SENTENCE`'s place, the sprint's ball and turn are the
+owner's and its now-sentence is `NOW_UNWAKEABLE_TEXT`, after the no-progress one. A later owner message removes the card.
+
 A held sprint is one entry of `inbox.open`, derived as the `card_entries` module docstring says. Its quiet reading
 counts a working session associated with the sprint by `sprint_sessions_of` (a worker running a delivery of its
 issues, a manager known by session id alone), not only one carrying the manager's name, and restarts when its last
@@ -1048,9 +1060,17 @@ from agent_tools.console.sprints import (
     MESSAGE_APPROVED,
     MESSAGE_LOOK_MOVED, MESSAGE_RUN_STOPPED, MESSAGE_STEPS,
     NO_PROGRESS_TEXT,
+    UNWAKEABLE_AFTER,
+    UNWAKEABLE_STEPS,
+    UNWAKEABLE_TEXT,
+    UNWAKEABLE_WHAT,
+    UNWAKEABLE_WHY_YOU,
+    unwakeable_since,
     NUDGE_ACTION_TEXT,
     NONE,
     NOT_PICKED_UP,
+    NOT_ANSWERED,
+    NOT_ANSWERED_TEXT,
     NOT_PICKED_UP_TEXT,
     NOW_BRIEF_TEXT,
     NOW_CI_TEXT,
@@ -1064,6 +1084,7 @@ from agent_tools.console.sprints import (
     NOW_LOCK_POSITION_TEXT,
     NOW_LOCK_TEXT,
     NOW_NO_PROGRESS_TEXT,
+    NOW_UNWAKEABLE_TEXT,
     NOW_PAUSED_TEXT,
     NOW_PERMISSION_TEXT,
     NOW_QUESTION_TEXT,
@@ -1195,6 +1216,7 @@ BRIEF_SENTENCE = "Press Enter to approve the brief, or write a reply to ask for 
 QUESTION_SENTENCE = "Choose an option with its number and press Enter, or answer in your own words."
 MANAGER_SENTENCE = "Try again to start a new manager, or drop the sprint."
 PROGRESS_SENTENCE = "Tell the manager to continue, or drop the sprint."
+UNWAKEABLE_SENTENCE = "Send the message again, or drop the sprint."
 FAILED_START_HEADLINE = "The manager for {title} failed to start."
 SENTENCE_STOPS = " .!?"
 FAILED_START_SENTENCE = "Retry to start the manager, or drop the sprint."
@@ -2014,7 +2036,7 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
     if ended_at(state) is not None:
         return None
     if (waiting or deaf or prompted or brief_pending(state) or state.stalled is not None
-            or no_progress_shown(state, *signals) or failed_start):
+            or no_progress_shown(state, *signals) or unwakeable_since(state) is not None or failed_start):
         return BALL_OWNER
     hold = stated_hold(state, now_ms)
     if hold is not None:
@@ -2083,6 +2105,8 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_STALLED_TEXT)
     if no_progress_shown(state, *signals):
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_NO_PROGRESS_TEXT)
+    if unwakeable_since(state) is not None:
+        return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_UNWAKEABLE_TEXT)
     if quota is not None:
         return RULE_QUOTA, moving or NOW_QUOTA_TEXT
     reason = merge_refused(state)
@@ -2147,6 +2171,7 @@ def _message_entry(message: Message, now_ms: int | None, minute: bool, retry: bo
     shown = message_state(message, now_ms)
     pickup = PICKUP_MINUTE_TEXT if minute else PICKUP_TURN_TEXT
     text = {PICKED_UP: PICKED_UP_TEXT, REPLIED: REPLIED_TEXT, NOT_PICKED_UP: NOT_PICKED_UP_TEXT,
+            NOT_ANSWERED: NOT_ANSWERED_TEXT,
             SENT: SENT_ENDED_TEXT if ended else "sent, " + pickup}[shown]
     action = None
     if shown == NOT_PICKED_UP and not ended:
@@ -2878,6 +2903,15 @@ def _progress_entry(sprint: SprintState) -> dict:
             "answered": False, "waiting_since": sprint.no_progress_at}
 
 
+def _unwakeable_entry(sprint: SprintState, since: str) -> dict:
+    title = sprint_title(sprint)
+    return {"type": "inbox_item", "reason": "unwakeable", "key": f"unwakeable/{sprint.sprint_id}",
+            "project_id": sprint.project_id, "sprint_id": sprint.sprint_id,
+            "title": title, "headline": UNWAKEABLE_TEXT.format(title=title),
+            "what": UNWAKEABLE_WHAT, "why_you": UNWAKEABLE_WHY_YOU, "steps": UNWAKEABLE_STEPS,
+            "after": UNWAKEABLE_AFTER, "answered": False, "waiting_since": since}
+
+
 def _signin_entry(entry: Mapping, runs: Mapping[str, Mapping]) -> dict:
     profile = entry["profile"]
     signin = entry["signin"]
@@ -3052,6 +3086,9 @@ def derive_view(
     unprogressed = sorted((s for group in drafted.values() for s in group
                            if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))),
                           key=lambda s: (s.no_progress_at, s.sprint_id))
+    unwakeable = sorted(((since, s) for group in drafted.values() for s in group
+                         if (since := unwakeable_since(s)) is not None),
+                        key=lambda pair: (pair[0], pair[1].sprint_id))
     signins = sorted((e for e in capacity["profiles"] if isinstance(e.get("signin"), Mapping)
                       and e["signin"].get("ask") and not e.get("owner")), key=lambda e: e["profile"])
     adoptions = [dict(item) for item in adoption_items]
@@ -3202,12 +3239,13 @@ def derive_view(
                                     working_managers=working_managers)
                      for s in quiet]
     counted = {s.sprint_id for s in (*briefs, *stalls, *starts, *unprogressed)}
+    counted.update(s.sprint_id for _, s in unwakeable)
     counted.update(s.sprint_id for s, _ in asked)
     counted.update(prompted)
     deaf = [sprint["sprint_id"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
             if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["sprint_id"] not in counted]
     held = card_entries.held_cards(entries, SENTENCE_STOPS)
-    open_count = (len(briefs) + len(stalls) + len(starts) + len(unprogressed) + len(signins) + len(adoptions)
+    open_count = (len(briefs) + len(stalls) + len(starts) + len(unprogressed) + len(unwakeable) + len(signins) + len(adoptions)
                   + len(releases) + len(prompts) + len(asked) + len(retries) + len(registering) + len(applies) + len(confirms)
                   + len(failures) + len(trusts) + len(placed) + len(card_entries_open) + len(held))
     all_out = bool(capacity["all_out"])
@@ -3225,6 +3263,8 @@ def derive_view(
         sentence = FAILED_START_SENTENCE
     elif unprogressed:
         sentence = PROGRESS_SENTENCE
+    elif unwakeable:
+        sentence = UNWAKEABLE_SENTENCE
     elif signins:
         sentence = SIGNIN_SENTENCE
     elif adoptions:
@@ -3288,6 +3328,7 @@ def derive_view(
         "inbox": {"open": [_brief_entry(s) for s in briefs] + [_stall_entry(s) for s in stalls]
                           + [_failed_start_entry(s) for s in starts]
                           + [_progress_entry(s) for s in unprogressed]
+                          + [_unwakeable_entry(s, since) for since, s in unwakeable]
                           + held
                           + [_signin_entry(e, signin_runs) for e in signins]
                           + adoptions

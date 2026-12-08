@@ -4,11 +4,11 @@ The owner's words never travel in a nudge. A nudge carries `NUDGE_TEXT`, one fix
 names no sprint, project or owner text; the manager runs `sprint inbox` (which authenticates with
 the sprint's secret) and reads the message there. `Nudge` has no text member: the route chooses
 the sentence (`relay` and `wake` carry `NUDGE_TEXT`, `continue` carries `CONTINUE_TEXT`, `revive`
-carries `RESTART_TEXT`), and no argv element or environment value carries anything for the manager
+carries `RESTART_TEXT`, `retry` and `retry_wake` carry `RETRY_TEXT`), and no argv element or environment value carries anything for the manager
 but that one sentence.
-`continue` is the one other fixed sentence a relay carries: `CONTINUE_TEXT`, the idle nudge (#929).
+`continue` is the idle nudge's fixed sentence (#929), `CONTINUE_TEXT`; `retry` is the lost-turn retry's (#2398), `RETRY_TEXT`.
 
-Four routes, chosen by the caller (this module only runs the one it is given):
+Six routes, chosen by the caller (this module only runs the one it is given):
 
     relay: claude-account run -p [--permission-mode bypassPermissions] --tools SendMessage,ListAgents
            --allowedTools SendMessage --strict-mcp-config --no-session-persistence "<prompt>"
@@ -20,6 +20,11 @@ by session name (the tool's recipient accepts a peer session name) and is delive
 last non-empty stdout line is exactly `SENT`.
 
     continue: the relay command with `CONTINUE_TEXT` in place of `NUDGE_TEXT`
+    retry:    the relay command with `RETRY_TEXT` in place of `NUDGE_TEXT`
+
+`RETRY_TEXT` is `Your earlier turn ended early before you answered. Run "sprint inbox" now: it gives the
+message back.` The retry goes to a listed idle manager whose turn ended early on an API error after it read
+a message and sent nothing back (#2398, ADR-console-116); it follows the relay's rules in every respect.
 
 `Nudge.sender_bypass` puts the relay's sender in `bypassPermissions`. The client delivers a peer
 message only when sender and receiver are in the same permission class, so the caller sets it
@@ -55,6 +60,9 @@ the client keeps the saved options and starts a copy. The caller therefore passe
 for a session the full listing does not show (issue #949).
 
     revive: the wake command with `RESTART_TEXT` in place of `NUDGE_TEXT`
+    retry_wake: the wake command with `RETRY_TEXT` in place of `NUDGE_TEXT`; the retry of an unlisted manager,
+                with the wake's rules in every other respect (a retry_wake with no session id raises
+                `NudgeFailed(UNKNOWN_SESSION)` and runs nothing)
 
 `RESTART_TEXT` is `The console restarted this session because it had stopped while its sprint had
 work. Run "sprint contract", then "sprint recap", and go on.` The revive resumes a stopped manager
@@ -110,10 +118,15 @@ RESTART_TEXT = ('The console restarted this session because it had stopped while
                 'work. Run "sprint contract", then "sprint recap", and go on.')
 CONTINUE_TEXT = ('The console found you idle while your sprint has work. Run "sprint recap", '
                  'then "sprint inbox", and go on with the next step.')
+RETRY_TEXT = ('Your earlier turn ended early before you answered. Run "sprint inbox" now: it '
+              "gives the message back.")
 RELAY = "relay"
 CONTINUE = "continue"
+RETRY = "retry"
 WAKE = "wake"
 REVIVE = "revive"
+RETRY_WAKE = "retry_wake"
+RELAY_ROUTES = (RELAY, CONTINUE, RETRY)
 RELAY_TOOLS = "SendMessage,ListAgents"
 RELAY_TIMEOUT = 180
 WAKE_TIMEOUT = 60
@@ -162,11 +175,11 @@ def relay_arguments(session_name: str, text: str, sender_bypass: bool) -> list[s
 def nudge_command(nudge: Nudge, platform: str) -> list[str] | None:
     if not manager.supported(platform):
         return None
-    if nudge.route in (RELAY, CONTINUE):
-        text = CONTINUE_TEXT if nudge.route == CONTINUE else NUDGE_TEXT
+    if nudge.route in RELAY_ROUTES:
+        text = {CONTINUE: CONTINUE_TEXT, RETRY: RETRY_TEXT}.get(nudge.route, NUDGE_TEXT)
         return ["claude-account", "run",
                 *relay_arguments(nudge.session_name, text, nudge.sender_bypass)]
-    text = RESTART_TEXT if nudge.route == REVIVE else NUDGE_TEXT
+    text = {REVIVE: RESTART_TEXT, RETRY_WAKE: RETRY_TEXT}.get(nudge.route, NUDGE_TEXT)
     flags = (["--name", nudge.session_name, "--settings", nudge.settings]
              if nudge.settings is not None else [])
     client = ["claude-account", "run", "--resume", nudge.session_id, "--bg", *flags, text]
@@ -192,11 +205,11 @@ def run_nudge(nudge: Nudge, *, platform: str = sys.platform, run=manager.run_in_
     argv = nudge_command(nudge, platform)
     if argv is None:
         raise NudgeFailed(manager.UNAVAILABLE_TEXT)
-    if nudge.route in (WAKE, REVIVE) and nudge.session_id is None:
+    if nudge.route in (WAKE, REVIVE, RETRY_WAKE) and nudge.session_id is None:
         raise NudgeFailed(UNKNOWN_SESSION)
     if not Path(nudge.cwd).is_dir():
         raise NudgeFailed(f"the project root {nudge.cwd} is not a directory")
-    relay = nudge.route in (RELAY, CONTINUE)
+    relay = nudge.route in RELAY_ROUTES
     timeout = RELAY_TIMEOUT if relay else WAKE_TIMEOUT
     env = manager.client_environment(nudge.profile, environ)
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
