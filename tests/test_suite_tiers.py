@@ -21,6 +21,7 @@ import unittest
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
+from agent_tools.delivery.new_test_judges import NIGHTLY_RECIPES
 from agent_tools.delivery.suite_runner import suite_members
 
 BASE = "9282d2a404f2e447c55bac067a984c8cff48689e"
@@ -33,14 +34,6 @@ PROBE_RULE = (
 P19_LINK = " ([issue 1859](https://github.com/fagenorn/nix-config/issues/1859))"
 
 SUITE_RECIPE = "agent-workflow-tests"
-NIGHTLY_RECIPES = (
-    "evals",
-    "console-screenshots",
-    "engine-cut-sweep",
-    "dotnet-analyzer-probe",
-    "agent-installed-skill-tests",
-    "agent-activated-skill-tests",
-)
 TEST_NAME_PATTERNS = (
     "test_*.py",
     "*_test.py",
