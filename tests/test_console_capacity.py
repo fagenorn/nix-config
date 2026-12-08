@@ -81,7 +81,7 @@ def open_reading():
 
 
 def event(seq, kind, payload, project=None):
-    return Event(seq, f"t{seq}", kind, project, payload)
+    return Event(seq, iso(T + seq), kind, project, payload)
 
 
 class ProfileCapacityTest(unittest.TestCase):
@@ -289,7 +289,7 @@ class CapacityStateTest(unittest.TestCase):
         whole = capacity_state(events)
         self.assertEqual(sorted(whole.readings), ["bare", "play", "work"])
         self.assertEqual(whole.readings["work"].reset, T + 2)
-        self.assertEqual((whole.readings["work"].seq, whole.readings["work"].at), (2, "t2"))
+        self.assertEqual((whole.readings["work"].seq, whole.readings["work"].at), (2, iso(T + 2)))
         self.assertEqual(whole.accounts, {"acct-1": "work", "acct-2": "play"})
         step = capacity_state(events[:2])
         self.assertEqual(capacity_state(events[2:], step), whole)
@@ -638,7 +638,7 @@ class AccountIdentityCapacityTest(unittest.TestCase):
         self.assertEqual((by["p2"]["state"], by["p3"]["state"]), ("out", "out"))
         self.assertEqual(by["p3"]["out_until"], iso(T + 100))
         self.assertEqual(by["p1"]["state"], "ok")
-        self.assertEqual(by["p1"]["read_at"], "t5")
+        self.assertEqual(by["p1"]["read_at"], iso(T + 5))
 
     def test_the_left_reading_is_the_oldest_one_taken_after_the_boundary(self):
         a_reading = owned(open_reading_of("p"), self.X, 10)
