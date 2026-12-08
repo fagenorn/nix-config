@@ -361,46 +361,220 @@ class LaneLabelJudgeTest(unittest.TestCase):
         self.assertEqual(len(lane_label_misses(narrow, 1440)), 1)
 
 
+def on_pauses_page(test: unittest.TestCase, width: int, script: str) -> list[dict]:
+    """`script` (a `LANE_LABEL_READING`-shaped reading of every lane) on the seeded desk-lane-pauses console at `width`: the closed lanes, then
+    each pause sprint's enlarged lane with its row opened (and closed again before the next)."""
+    from playwright.sync_api import sync_playwright
+
+    fixture = shots.build_fixture(own_tempdir(test) / f"fixture-{width}", DESK_LANE_PAUSES_STATE, shot_clock.READING)
+    service = shots.start_service(fixture, shot_clock.READING)
+    try:
+        host, port = service.address
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=LAUNCH_ARGS)
+            try:
+                page = shot_clock.open_page(browser, width, SCREEN, shot_clock.READING)
+                page.goto(f"http://{host}:{port}/")
+                page.wait_for_selector("#projects li.sprint span.lane-stretch")
+                reading = page.evaluate(script)
+                for title in (FIRST_SPRINT, SECOND_SPRINT):
+                    row = page.locator("#projects li.sprint", has=page.locator(".title-line", has_text=title))
+                    row.locator("details.sprint-detail > summary").click()
+                    row.locator(".lane-big span.lane-stretch").first.wait_for()
+                    reading += [lane for lane in page.evaluate(script) if lane["opened"] and lane["sprint"] == title]
+                    row.locator("details.sprint-detail > summary").click()
+                    row.locator(".sp-lane:not(.lane-big)").wait_for()
+                return reading
+            finally:
+                browser.close()
+    finally:
+        service.close()
+
+
 class PauseLabelFitTest(unittest.TestCase):
-    def on_pauses_page(self, width: int) -> list[dict]:
-        """`LANE_LABEL_READING` of every lane on the seeded desk-lane-pauses console at `width`: the closed lanes, then each pause sprint's
-        enlarged lane with its row opened (and closed again before the next)."""
-        from playwright.sync_api import sync_playwright
-
-        fixture = shots.build_fixture(own_tempdir(self) / f"fixture-{width}", DESK_LANE_PAUSES_STATE, shot_clock.READING)
-        service = shots.start_service(fixture, shot_clock.READING)
-        try:
-            host, port = service.address
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch(args=LAUNCH_ARGS)
-                try:
-                    page = shot_clock.open_page(browser, width, SCREEN, shot_clock.READING)
-                    page.goto(f"http://{host}:{port}/")
-                    page.wait_for_selector("#projects li.sprint span.lane-stretch")
-                    reading = page.evaluate(LANE_LABEL_READING)
-                    for title in (FIRST_SPRINT, SECOND_SPRINT):
-                        row = page.locator("#projects li.sprint", has=page.locator(".title-line", has_text=title))
-                        row.locator("details.sprint-detail > summary").click()
-                        row.locator(".lane-big span.lane-stretch").first.wait_for()
-                        reading += [lane for lane in page.evaluate(LANE_LABEL_READING) if lane["opened"] and lane["sprint"] == title]
-                        row.locator("details.sprint-detail > summary").click()
-                        row.locator(".sp-lane:not(.lane-big)").wait_for()
-                    return reading
-                finally:
-                    browser.close()
-        finally:
-            service.close()
-
     def test_a_pause_label_is_drawn_whole_or_not_at_all_in_closed_and_opened_lanes_at_1440_and_390(self) -> None:
         chromium_or_skip(self)
         for width in (1440, 390):
-            reading = self.on_pauses_page(width)
+            reading = on_pauses_page(self, width, LANE_LABEL_READING)
             self.assertEqual(sorted((lane["sprint"], lane["opened"]) for lane in reading),
                              sorted([(FIRST_SPRINT, False), (SECOND_SPRINT, False), (FIRST_SPRINT, True), (SECOND_SPRINT, True)]), f"at {width} px")
             self.assertEqual(lane_label_misses(reading, width), [], f"at {width} px: {reading}")
             narrow = [s for lane in reading if lane["sprint"] == SECOND_SPRINT for s in lane["stretches"]
                       if s["pause"] and s["box"]["right"] - s["box"]["left"] < NARROW_PX]
             self.assertEqual(len(narrow), 4, f"the second sprint's two narrow pauses, closed and opened, at {width} px: {reading}")
+
+
+HATCH = {"rgb(147, 154, 183)", "rgb(54, 58, 79)"}  # the pause hatch's two stops: --ov2 and --s0
+CONTRAST_MIN = 4.5  # WCAG 2.x AA for text
+
+PAUSE_LABEL_CONTRAST_READING = """() => {
+  const rect = (b) => ({ left: b.left, top: b.top, right: b.right, bottom: b.bottom });
+  const box = (n) => rect(n.getBoundingClientRect());
+  const textBox = (n) => { const range = document.createRange(); range.selectNodeContents(n); return rect(range.getBoundingClientRect()); };
+  const colours = (image) => [...new Set(image.match(/rgba?\\([^)]*\\)/g) || [])];
+  // What shows directly behind a node's text: the nearest fill that covers it, walking up from the node. An opaque colour is that fill; a
+  // gradient is every one of its stops; a colour with alpha under 1 covers nothing (what shows through it is read instead).
+  const behind = (node) => {
+    for (let n = node; n; n = n.parentElement) {
+      const style = getComputedStyle(n);
+      if (style.backgroundImage !== 'none') return colours(style.backgroundImage).length ? colours(style.backgroundImage) : ['unreadable'];
+      const fill = style.backgroundColor.match(/rgba?\\(\\s*\\d+[ ,]+\\d+[ ,]+\\d+(?:[ ,/]+([\\d.]+))?/);
+      if (fill && Number(fill[1] === undefined ? 1 : fill[1]) === 1) return [style.backgroundColor];
+    }
+    return ['rgb(255, 255, 255)'];
+  };
+  const swatch = document.querySelector('i.lane-swatch.lane-pause');
+  return [...document.querySelectorAll('#projects li.sprint')].map((item) => {
+    const lane = item.querySelector('.sp-lane'), track = lane && lane.querySelector('.lane-track');
+    if (!track) return null;
+    return { sprint: item.querySelector('.title-line').textContent, opened: lane.classList.contains('lane-big'), track: box(track),
+      swatch: swatch ? getComputedStyle(swatch).backgroundImage : null,
+      stretches: [...track.querySelectorAll('span.lane-stretch')].map((stretch) => ({
+        pause: stretch.classList.contains('lane-pause'), box: box(stretch), image: getComputedStyle(stretch).backgroundImage,
+        labels: [...stretch.querySelectorAll('.lane-label, .lane-end')].map((n) => {
+          const style = getComputedStyle(n);
+          return { kind: n.classList.contains('lane-label') ? 'lane-label' : 'lane-end', text: n.textContent, box: box(n), text_box: textBox(n),
+                   shown: style.display !== 'none' && style.visibility !== 'hidden', colour: style.color, behind: behind(n),
+                   fill: style.backgroundColor, fill_image: style.backgroundImage };
+        }) })) };
+  }).filter((lane) => lane !== null);
+}"""
+
+
+def _luminance(colour: str) -> float:
+    """The WCAG 2.x relative luminance of a computed `rgb(r, g, b)` colour."""
+    r, g, b = [v / 255 / 12.92 if v / 255 <= 0.03928 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in _parse(colour)[0]]
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast(one: str, other: str) -> float:
+    high, low = sorted((_luminance(one), _luminance(other)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def _is_hatch(image: str | None) -> bool:
+    """True when `image` is the pause hatch: a repeating linear gradient of exactly the two `HATCH` stops."""
+    return isinstance(image, str) and image.startswith("repeating-linear-gradient(") and set(re.findall(r"rgba?\([^)]*\)", image)) == HATCH
+
+
+def pause_label_contrast_misses(reading: list[dict]) -> list[str]:
+    """What a `PAUSE_LABEL_CONTRAST_READING` gets wrong, one line each: a drawn label on a pause stretch whose text is under `CONTRAST_MIN` to 1
+    against any colour directly behind it (or whose text or backing is translucent or unreadable); a pause stretch without the two-stop hatch,
+    or no wider than a drawn label's box; a legend swatch for paused without the hatch; a label on another stretch with a fill."""
+    misses = []
+    for lane in reading:
+        where = f"{lane['sprint']!r} {'opened' if lane['opened'] else 'closed'} lane"
+        if not _is_hatch(lane["swatch"]):
+            misses.append(f"{where}: the paused swatch lacks the two-stop hatch ({lane['swatch']!r})")
+        for i, stretch in enumerate(lane["stretches"]):
+            wide = stretch["box"]["right"] - stretch["box"]["left"]
+            if stretch["pause"] and not _is_hatch(stretch["image"]):
+                misses.append(f"{where}, stretch {i}: the pause lacks the two-stop hatch ({stretch['image']!r})")
+            for label in stretch["labels"]:
+                if not stretch["pause"]:
+                    if label["fill_image"] != "none" or _parse(label["fill"])[1] != 0:
+                        misses.append(f"{where}, stretch {i}: {label['kind']} {label['text']!r} on a stretch that is no pause has a fill "
+                                      f"({label['fill']!r}, {label['fill_image']!r})")
+                    continue
+                if not _drawn(label, stretch, lane["track"]):
+                    continue
+                if wide <= label["box"]["right"] - label["box"]["left"]:
+                    misses.append(f"{where}, stretch {i}: the stretch ({wide:.0f} px) is no wider than its label's box, so no stripe shows beside it")
+                try:
+                    text, alpha = _parse(label["colour"])
+                    ratios = [(stop, _contrast(label["colour"], stop)) for stop in label["behind"]]
+                    translucent = alpha != 1 or any(_parse(stop)[1] != 1 for stop in label["behind"])
+                except ValueError:
+                    misses.append(f"{where}, stretch {i}: {label['kind']} {label['text']!r} has a colour that cannot be read "
+                                  f"({label['colour']!r} on {label['behind']!r})")
+                    continue
+                if translucent:
+                    misses.append(f"{where}, stretch {i}: {label['kind']} {label['text']!r} has a translucent text or backing colour")
+                for stop, ratio in ratios:
+                    if ratio < CONTRAST_MIN:
+                        misses.append(f"{where}, stretch {i}: {label['kind']} {label['text']!r} is {ratio:.1f}:1 against {stop}, under {CONTRAST_MIN}:1")
+    return misses
+
+
+def contrast_label(**changes) -> dict:
+    """A drawn pause label's entry: light text on an opaque dark backing."""
+    return {**end_label(), "colour": "rgb(202, 211, 245)", "behind": ["rgb(54, 58, 79)"], "fill": "rgb(54, 58, 79)", "fill_image": "none", **changes}
+
+
+HATCH_IMAGE = "repeating-linear-gradient(135deg, rgb(147, 154, 183) 0px, rgb(147, 154, 183) 3px, rgb(54, 58, 79) 3px, rgb(54, 58, 79) 6px)"
+
+
+def contrast_reading(*, label: dict | None = None, swatch: str | None = HATCH_IMAGE, image: str = HATCH_IMAGE, pause: bool = True,
+                     stretch: dict | None = None) -> list[dict]:
+    """One lane of one stretch (100 to 400 px of a 0 to 500 px track) carrying `label` (a `contrast_label` entry)."""
+    one = {"pause": pause, "box": stretch or _box(100, 400), "image": image, "labels": [label or contrast_label()]}
+    return [{"sprint": SECOND_SPRINT, "opened": False, "track": _box(0, 500), "swatch": swatch, "stretches": [one]}]
+
+
+class PauseLabelContrastJudgeTest(unittest.TestCase):
+    def test_light_text_on_an_opaque_backing_over_a_hatch_wider_than_the_label_has_no_miss(self) -> None:
+        self.assertEqual(pause_label_contrast_misses(contrast_reading()), [])
+
+    def test_text_on_the_stripe_is_a_miss_even_when_the_other_stop_is_fine(self) -> None:
+        # #cad3f5 on #939ab7 is 1.9:1; on #363a4f it is 7.5:1.
+        misses = pause_label_contrast_misses(contrast_reading(label=contrast_label(behind=["rgb(147, 154, 183)", "rgb(54, 58, 79)"])))
+        self.assertEqual(misses, ["'Keep the importer fast' closed lane, stretch 0: lane-end 'until 11:00' is 1.9:1 against rgb(147, 154, 183), under 4.5:1"])
+
+    def test_the_contrast_floor_is_4_5_to_1(self) -> None:
+        # White on #767676 is the well-known 4.54:1 and on #777777 4.48:1 (WCAG's often-cited boundary grey).
+        white = {"colour": "rgb(255, 255, 255)"}
+        self.assertEqual(pause_label_contrast_misses(contrast_reading(label=contrast_label(behind=["rgb(118, 118, 118)"], **white))), [])
+        self.assertEqual(len(pause_label_contrast_misses(contrast_reading(label=contrast_label(behind=["rgb(119, 119, 119)"], **white)))), 1)
+
+    def test_a_translucent_text_or_backing_colour_is_a_miss(self) -> None:
+        for changes in ({"behind": ["rgba(54, 58, 79, 0.5)"]}, {"colour": "rgba(202, 211, 245, 0.5)"}):
+            misses = pause_label_contrast_misses(contrast_reading(label=contrast_label(**changes)))
+            self.assertTrue(any("translucent" in miss for miss in misses), (changes, misses))
+
+    def test_an_unreadable_backing_is_a_miss(self) -> None:
+        misses = pause_label_contrast_misses(contrast_reading(label=contrast_label(behind=["unreadable"])))
+        self.assertEqual(len(misses), 1)
+        self.assertIn("cannot be read", misses[0])
+
+    def test_a_label_that_is_not_drawn_is_not_judged_for_contrast(self) -> None:
+        self.assertEqual(pause_label_contrast_misses(contrast_reading(label=contrast_label(shown=False, behind=["rgb(147, 154, 183)"]))), [])
+
+    def test_a_pause_without_the_two_stop_hatch_is_a_miss(self) -> None:
+        for image in ("none", "linear-gradient(rgb(147, 154, 183), rgb(54, 58, 79))", "repeating-linear-gradient(135deg, rgb(147, 154, 183) 0px, rgb(147, 154, 183) 6px)"):
+            misses = pause_label_contrast_misses(contrast_reading(image=image))
+            self.assertEqual(len(misses), 1, image)
+            self.assertIn("the pause lacks the two-stop hatch", misses[0])
+
+    def test_a_stretch_no_wider_than_its_drawn_labels_box_is_a_miss(self) -> None:
+        misses = pause_label_contrast_misses(contrast_reading(stretch=_box(100, 170), label=contrast_label(box=_box(100, 170, 3, 13))))
+        self.assertEqual(len(misses), 1)
+        self.assertIn("no wider than its label's box", misses[0])
+
+    def test_a_swatch_without_the_hatch_or_none_at_all_is_a_miss(self) -> None:
+        for swatch in ("none", None):
+            misses = pause_label_contrast_misses(contrast_reading(swatch=swatch))
+            self.assertEqual(len(misses), 1, swatch)
+            self.assertIn("paused swatch lacks the two-stop hatch", misses[0])
+
+    def test_a_label_on_another_stretch_keeps_a_transparent_fill(self) -> None:
+        plain = {"fill": "rgba(0, 0, 0, 0)", "fill_image": "none"}
+        self.assertEqual(pause_label_contrast_misses(contrast_reading(pause=False, image="none", label=contrast_label(**plain))), [])
+        for fill in ({"fill": "rgb(54, 58, 79)", "fill_image": "none"}, {"fill": "rgba(0, 0, 0, 0)", "fill_image": HATCH_IMAGE}):
+            misses = pause_label_contrast_misses(contrast_reading(pause=False, image="none", label=contrast_label(**fill)))
+            self.assertEqual(len(misses), 1, fill)
+            self.assertIn("is no pause has a fill", misses[0])
+
+
+class PauseLabelContrastTest(unittest.TestCase):
+    def test_a_pause_label_reads_at_4_5_to_1_over_its_backing_and_the_stripes_stay_at_1440_and_390(self) -> None:
+        chromium_or_skip(self)
+        for width in (1440, 390):
+            reading = on_pauses_page(self, width, PAUSE_LABEL_CONTRAST_READING)
+            self.assertEqual(pause_label_contrast_misses(reading), [], f"at {width} px: {reading}")
+            stretches = [s for lane in reading for s in lane["stretches"]]
+            drawn = [l for lane in reading for s in lane["stretches"] if s["pause"] for l in s["labels"] if _drawn(l, s, lane["track"])]
+            self.assertGreaterEqual(len(drawn), 2, f"the pause labels the judge read at {width} px: {reading}")
+            self.assertTrue(any(not s["pause"] and s["labels"] for s in stretches), f"a label on a stretch that is no pause at {width} px: {reading}")
 
 
 if __name__ == "__main__":
