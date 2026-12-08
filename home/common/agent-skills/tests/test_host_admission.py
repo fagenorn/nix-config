@@ -69,7 +69,7 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in eleven.items()
                           if k not in ("verify_slots", "verify_budget_seconds",
                                        "verify_repository_slots", "verify_short_lane",
-                                       "verify_memory", "suite_jobs")}, shared)
+                                       "verify_memory", "suite_jobs", "build_slots")}, shared)
         self.assertEqual(host_admission.verify_memory(eleven, "elevenyellow/nodocom"),
                          (Path("/var/db/memory-watch/floor.json"), 9))
         self.assertEqual(host_admission.verify_memory(eleven, "fagenorn/nix-config")[1], 3)
@@ -280,6 +280,18 @@ class HostAdmissionTest(unittest.TestCase):
             value = {**declaration(**{"claude-code": supported}), "verify_slots": bad}
             with self.subTest(bad), self.assertRaises(host_admission.DeclarationError) as raised:
                 host_admission.validate_declaration(value)
+            self.assertEqual(raised.exception.reason_code, "declaration_invalid")
+
+    def test_build_slots_is_an_optional_plain_int_of_one_or_more(self):
+        supported = {"support": "supported", "agent_slots": 7}
+        base = declaration(**{"claude-code": supported})
+        with_slots = {**base, "build_slots": 2}
+        self.assertEqual(host_admission.validate_declaration(with_slots), with_slots)
+        self.assertEqual(host_admission.build_slots(with_slots), 2)
+        self.assertIsNone(host_admission.build_slots(base))
+        for bad in (0, True, "2"):
+            with self.subTest(bad), self.assertRaises(host_admission.DeclarationError) as raised:
+                host_admission.validate_declaration({**base, "build_slots": bad})
             self.assertEqual(raised.exception.reason_code, "declaration_invalid")
 
     def test_verify_repository_slots_is_an_optional_map_of_repository_to_count(self):

@@ -18,7 +18,8 @@ when the host declares `verify_memory`: `{floor_record, default_run_gib, reposit
 memory floor's record, the GiB one long-lane run needs beyond the floor and, per repository, the same bound where it
 differs; `agent_tools.delivery.verify_slot` reads it through `verify_memory`. `suite_jobs`, a plain int >= 1, is the
 number of members a suite run starts at once when neither `--jobs` nor `SUITE_RUNNER_JOBS` is given;
-`agent_tools.delivery.suite_runner` reads it. The `engine` route has no role sets: it counts one slot per live engine
+`agent_tools.delivery.suite_runner` reads it. `build_slots`, a plain int >= 1, is the number of builds that may hold
+the host at once; a host that does not declare it has no build bound, and `build_slots` returns None. The `engine` route has no role sets: it counts one slot per live engine
 session, so a supported engine route is valid with one slot or more."""
 from __future__ import annotations
 
@@ -71,7 +72,7 @@ SHORT_COMMAND_MEMBERS = frozenset({"argv", "bound_seconds"})
 
 _OPTIONAL_DECLARATION_MEMBERS = frozenset(
     {"verify_slots", "verify_budget_seconds", "verify_repository_slots", "verify_short_lane",
-     "verify_memory", "suite_jobs"})
+     "verify_memory", "suite_jobs", "build_slots"})
 VERIFY_MEMORY_MEMBERS = frozenset({"floor_record", "default_run_gib", "repository_run_gib"})
 _SUPPORTED_MEMBERS = frozenset({"support", "agent_slots"})
 _UNSUPPORTED_MEMBERS = frozenset({"support"})
@@ -182,7 +183,7 @@ def validate_declaration(value: object) -> dict:
     """Return `value` when it is a valid declaration; raise `DeclarationError`.
 
     Exact members at every level (D2): the top is `{schema_version, routes}` plus the optional `verify_slots`,
-    `verify_budget_seconds` and `suite_jobs`, each a plain int >= 1, `verify_repository_slots`, an object whose keys
+    `verify_budget_seconds`, `suite_jobs` and `build_slots`, each a plain int >= 1, `verify_repository_slots`, an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_memory`, exactly
     `{floor_record, default_run_gib, repository_run_gib}`: an absolute path, a plain int >= 1, and an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_short_lane`,
@@ -208,6 +209,10 @@ def validate_declaration(value: object) -> dict:
         jobs = value["suite_jobs"]
         if type(jobs) is not int or jobs < 1:
             raise _invalid("suite_jobs")
+    if "build_slots" in value:
+        builds = value["build_slots"]
+        if type(builds) is not int or builds < 1:
+            raise _invalid("build_slots")
     if "verify_short_lane" in value and not _short_lane_valid(value["verify_short_lane"]):
         raise _invalid("verify_short_lane")
     if "verify_memory" in value and not _verify_memory_valid(value["verify_memory"]):
@@ -300,6 +305,13 @@ def suite_jobs(declaration: dict) -> int | None:
     `declaration` is one `validate_declaration` already accepted.
     """
     return declaration.get("suite_jobs")
+
+
+def build_slots(declaration: dict) -> int | None:
+    """The host's declared build slot count, or None when it declares none (no build bound).
+
+    `declaration` is one `validate_declaration` already accepted."""
+    return declaration.get("build_slots")
 
 
 def verify_slots(declaration: dict) -> int:
