@@ -572,6 +572,39 @@ class IdleServiceTest(IdleCase):
         self.assertEqual(self.rows("manager.stalled"), [])
         self.assertEqual(len(self.launches.calls), 1)
 
+    def test_a_marked_sprint_whose_manager_is_taken_over_is_continued_and_its_new_manager_nudged(self):
+        svc = self.begin()
+        sid = self.on_track(svc, seen=False)
+        self.nudges.clear()
+        rows = [("manager.nudged", "owner/p01", {
+            "sprint_id": sid, "goal": GOAL, "session_id": "s-1", "ok": True})] * idle.LIMIT
+        self.append(svc, [*rows, ("manager.no_progress", "owner/p01", {
+            "sprint_id": sid, "goal": GOAL, "status": REPORT["status"]})])
+        before = svc._sprints[sid]
+        self.assertEqual((before.idle_nudges, before.no_progress_at is None), (idle.LIMIT, False))
+        for seconds in (120, 130):
+            self.poll(svc, seconds)
+        self.assertEqual(self.revives(), [])
+        self.assertEqual(len(self.launches.calls), 2)
+        self.assertIs(self.launches.calls[-1].takeover, True)
+        kinds = [row[2] for row in support.log_rows(self.store) if row[2] in ("sprint.continued", "manager.started")]
+        self.assertEqual(kinds, ["manager.started", "sprint.continued", "manager.started"])
+        self.assertEqual(self.rows("sprint.continued"), [{"sprint_id": sid, "goal": GOAL}])
+        first, started = self.rows("manager.started")
+        self.assertNotIn("continued", first)
+        self.assertEqual((started["takeover"], started["continued"]), (True, True))
+        after = svc._sprints[sid]
+        self.assertEqual((after.no_progress_at, after.idle_nudges), (None, 0))
+        self.assertEqual(self.continues(), [])
+        self.listed["s-2"] = sessions.Observation(
+            "s-2", "/srv/p01", 1, "idle", None, self.name(sid), None)
+        self.append(svc, [("session.seen", "owner/p01", {
+            "session_id": "s-2", "cwd": "/srv/p01", "repo": "/srv/p01", "state": "idle",
+            "name": self.name(sid)})])
+        self.poll(svc, 700)
+        self.assertEqual(self.continues(), [
+            nudge.Nudge(sid, "continue", self.name(sid), "s-2", "work", "/srv/p01")])
+
     def test_the_idle_nudge_never_holds_the_ingest_lock(self):
         held = []
 

@@ -1757,7 +1757,10 @@ whether the manager's profile is out of quota (`out`: no wake then, #929; a take
 `revive()`, `_revive_wake` and a takeover's `_prepared_launch` all call it, so a queued job is
 decided again when it runs. The no-progress mark (`no_progress_at`, #929) does not hold the bring-back (#2418): a marked sprint whose manager is gone is
 woken or taken over, and after its account's reset brought back, as an unmarked one is, the owner's Continue is no longer the handoff; it
-stays bounded by `revive.LIMIT` and the stall. One whose report states a wait still ahead is not brought back until then unless its account is out and another has room. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
+stays bounded by `revive.LIMIT` and the stall. A successful launch with `takeover` of a sprint that is still marked (a plain takeover, a gone quota move or a listed move)
+appends the console's `sprint.continued {sprint_id, goal}` and the `manager.started` row, which carries `continued: true`, in one `log.append`, in that order
+(`_record_launch`): the fold clears the mark and sets `idle_nudges` to 0, so the new manager is nudged from zero and a takeover never inherits a count at the limit. A wake writes no
+continued row: the woken session is the one that gave up and is nudged again only when it answers or its work moves (idle rule 9). One whose report states a wait still ahead is not brought back until then unless its account is out and another has room. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
 no job; `WAKE` reserves the sprint in `_nudging` and queues `_revive_wake`; `TAKEOVER` reserves it in
 `_launching` with a `_TakeoverReservation` and queues the launch. A wake dispatch that raises frees
 the reservation and appends one failed `manager.woken` row ("the wake could not start: ..."). The
@@ -8323,10 +8326,12 @@ class ConsoleService(ActionPermit):
             return None
         return dataclasses.replace(launch, profile=choice)
 
-    def _append_manager(self, kind: str, project_id: str, payload: dict, token: object) -> None:
-        """Under the ingest lock: append one manager row, release the attempt's hold, publish."""
+    def _append_manager(self, kind: str, project_id: str, payload: dict, token: object,
+                        before: tuple = ()) -> None:
+        """Under the ingest lock: append one manager row, release the attempt's hold, publish. `before` rows
+        go in the same `log.append`, ahead of it."""
         self._release(payload["sprint_id"], token)
-        self._apply(self.log.append([(kind, project_id, {**payload, **getattr(token, "by", {})})]))
+        self._apply(self.log.append([*before, (kind, project_id, {**payload, **getattr(token, "by", {})})]))
 
     def _record_launch(self, launch: manager.Launch, reason: str | None, token: object, printed: object = None) -> None:
         secret = launch.env[manager.SECRET_ENV]
@@ -8344,10 +8349,18 @@ class ConsoleService(ActionPermit):
                 if isinstance(token, _ListedMoveReservation):
                     marks["moved"] = True
                     self._quota_held.discard(launch.sprint_id)
+                before = ()
+                if launch.takeover and self._sprints[launch.sprint_id].no_progress_at is not None:
+                    # a takeover of a marked sprint records it continued in the same append as the new manager
+                    # (#2418): the fold clears the mark and the count, so the new manager is nudged from zero
+                    marks["continued"] = True
+                    before = ((SPRINT_CONTINUED, launch.project_id, {
+                        "sprint_id": launch.sprint_id, "goal": self._sprints[launch.sprint_id].goal}),)
                 self._append_manager(MANAGER_STARTED, launch.project_id, {
                     "sprint_id": launch.sprint_id, "profile": launch.profile,
                     "session_name": launch.session_name, "seen_after": launch.seen_after,
-                    "permission": launch.permission.payload(), **marks, **manager.short_id_mark(printed)}, token)
+                    "permission": launch.permission.payload(), **marks, **manager.short_id_mark(printed)},
+                    token, before)
                 return
             if secret:
                 reason = reason.replace(secret, "<secret>")
