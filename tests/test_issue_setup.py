@@ -1069,13 +1069,14 @@ class OutlineCommandsTest(unittest.TestCase):
 
         code, report = self.command("outline-lanes", *self.holder_issue())
 
-        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
         head = git(path, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2], "forwarded": head}))
         self.assertEqual(head, git(path, "rev-parse", "origin/main").strip())
         self.assertNotEqual(head, old)
         for k in (1, 2):
             self.assertEqual(git(path, "rev-parse", f"{branch}-lane-d-{k}").strip(), head, k)
-        self.assertEqual(self.command("outline-lanes", *self.holder_issue()), (0, report))
+        self.assertEqual(self.command("outline-lanes", *self.holder_issue()),
+                         (0, {"verdict": "several", "lanes": [1, 2]}))
         self.assertEqual(git(path, "rev-parse", "HEAD").strip(), head)
 
     def push_main_file(self, name, text):
@@ -1299,8 +1300,8 @@ class OutlineCommandsTest(unittest.TestCase):
 
         code, report = self.command("outline-lanes", *self.holder_issue())
 
-        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
         head = git(path, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2], "forwarded": head}))
         self.assertEqual(head, git(self.root, "ls-remote", "origin", "refs/heads/main").split()[0])
 
     def test_outline_lanes_marks_a_failed_fetch_transient(self):

@@ -77,7 +77,11 @@ Rules, each with the program line it ports:
   outline lanes, the `merge` member of a landing sync agent's reply, a `Reported` entry that `main_merge` credits only when the
   merge carries the sign the agent's own merge wrote, `SYNC_SIGN`), `blockers` the `tip` of every `BLOCKER_TIPS` result; a
   `merge-of` is in neither, as it reads history that may hold a merge made outside the run. A carried child with fewer events
-  than the `seen` its continue recorded is `ledger_short`. `unpassed_merges(holder)` is the `refused` of it.
+  than the `seen` its continue recorded is `ledger_short`. `unpassed_merges(holder)` is the `refused` of it. The record also
+  carries `base` (the `base_sha` of the earliest graded `made`, `adopted` or `dirty` `worktree` result of a `setup` run: `""`
+  when that result names none, None when there is none; a value that is neither is `ledger_unreadable`), `forwarded` (the
+  `forwarded` head of each `several` `lanes` result of an `outline-build` run, a fast-forward of the branch's own base, in
+  walk order) and `fixes` (the `(fix commit, read head)` of each accepted range that ends at a merge fix).
   `held_refusal(holder, git, target)` is the first refused merge that `target` holds (`git` runs one git command and answers
   its exit status and text): a merge missing from the object store is held by nothing, and any exit other than 0 or 1 of the
   ancestry check is `git_failed`. `merge_commit` or `head` missing from a read is `ledger_unreadable`. `issue-setup
@@ -148,6 +152,12 @@ MADE: Mapping[tuple[str, str], tuple[frozenset[str] | None, str]] = {
     ("outline-build", "lanes"): (frozenset({"several"}), "synced"),
     **{(procedure, step): (frozenset({"done"}), "merge") for procedure, steps in (
         (ATTEMPT, ("resync", "lock-sync", "remerge", "presync")), (LOOK, ("presync",))) for step in steps}}
+# The `setup` run's step whose result names the delivery's base (`base_sha`), and the outcomes that carry one.
+SETUP = "setup"
+WORKTREE = "worktree"
+BASED = frozenset({"made", "adopted", "dirty"})
+# `(procedure, step)` -> the outcomes whose result's `forwarded` member is the head the step fast-forwarded the branch to.
+FORWARDS: Mapping[tuple[str, str], frozenset[str]] = {("outline-build", "lanes"): frozenset({"several"})}
 # Every `(procedure, step)` whose command is `issue-setup stack-sync` or `stack-landed`: its result's `tip` is a blocker tip.
 BLOCKER_TIPS: frozenset[tuple[str, str]] = frozenset(
     [(procedure, step) for procedure, syncs in _STACK_SYNCS.items() for step in ("land-gate", *syncs)]
@@ -587,12 +597,19 @@ def result(run_dir: Path, step: str, visit: int) -> dict:
 class Reviews(NamedTuple):
     """What a delivery's ledger records of its merges of the integration branch: `refused` the merges a review read and no
     settle of their own run accepted (sticky), `accepted` the `(first merge, end)` ranges a review accepted, `made` the merge
-    commits its own sync operations recorded, `blockers` the blocker tips its stack syncs read."""
+    commits its own sync operations recorded, `blockers` the blocker tips its stack syncs read, `base` the `base_sha` of the
+    first `worktree` result (`made`, `adopted` or `dirty`) of a `setup` run, in `delivery_runs` order (`""` when that result
+    names none, None when there is no such result), `forwarded` the head each `lanes` result (`several`) of an
+    `outline-build` run fast-forwarded the branch to, and `fixes` the `(fix commit, read head)` of each accepted range that
+    ends at a merge fix."""
 
     refused: list[str]
     accepted: list[tuple[str, str]]
     made: list[str]
     blockers: list[str]
+    base: str | None = None
+    forwarded: Sequence[str] = ()
+    fixes: Sequence[tuple[str, str]] = ()
 
 
 class Reported(str):
@@ -653,6 +670,8 @@ def _reads(run: Path, procedure: str, graded: Sequence[tuple[str, int, str]], fo
             if read[0] in own:
                 own.remove(read[0])
             found.accepted.append((read[0], fix or read[1]))
+            if fix:
+                found.fixes.append((fix, read[1]))
             read, fix = None, None
     found.refused.extend(merge for merge in own if merge not in found.refused)
 
@@ -689,7 +708,8 @@ def merge_reviews(holder: str, root: Path | None = None) -> Reviews:
     event line, a missing or malformed result or member) or `ledger_short` (a carried child with fewer events than the
     continue that carried it recorded)."""
     base = engine_ledger.runs_root() if root is None else Path(root)
-    found = Reviews([], [], [], [])
+    found = Reviews([], [], [], [], None, [], [])
+    based: str | None = None
     for run in delivery_runs(holder, root):
         events = _events(run)
         _carried(base, events)
@@ -699,7 +719,17 @@ def merge_reviews(holder: str, root: Path | None = None) -> Reviews:
         _reads(run, procedure, graded, found)
         for step, visit, outcome in graded:
             _made(run, procedure, step, visit, outcome, found)
-    return found
+            if procedure == SETUP and step == WORKTREE and outcome in BASED and based is None:
+                based = result(run, step, visit).get("base_sha") or ""
+                if based and not _is_sha(based):
+                    raise _unreadable(run, step, visit, "names a base that is no commit")
+            if outcome in FORWARDS.get((procedure, step), ()):
+                head = result(run, step, visit).get("forwarded")
+                if head is not None:
+                    if not _is_sha(head):
+                        raise _unreadable(run, step, visit, "names a forwarded head that is no commit")
+                    found.forwarded.append(head)
+    return found._replace(base=based, forwarded=tuple(found.forwarded), fixes=tuple(found.fixes))
 
 
 def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:

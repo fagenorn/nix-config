@@ -181,7 +181,8 @@ approved record's, never derived again.
 `lanes` each lane's first slice number in order, after it made, or found, a worktree and a branch for each lane. It also
 carries `synced`, the merge commit (the issue worktree's new HEAD), when the step committed a `--no-ff` merge of main, and no
 `synced` after a fast-forward or when nothing was merged; the delivery's merge-review record reads it as the run's own merge
-(`land_tally.MADE`). The
+(`land_tally.MADE`). It carries `forwarded`, the issue worktree's new HEAD, only when the step fast-forwarded the branch;
+the record reads it as a move of the branch's own base (`land_tally`). The
 worktree `<worktree>-lane-<digest8>-<k>` (a sibling of the issue worktree) on the branch `<branch>-lane-<digest8>-<k>`,
 `<digest8>` the first eight characters of the approved digest and `k` the lane's place from 1, both made from the issue
 branch head. A lane whose slices are all built under the approved digest gets none made. Before it makes any lane,
@@ -1277,10 +1278,12 @@ def _issue_head(record: Mapping) -> str:
     return _git(record["worktree_path"], "rev-parse", "HEAD").stdout.strip()
 
 
-def _sync_issue_branch(record: Mapping) -> tuple[dict | None, str | None]:
-    """Bring the issue branch up to origin/<integration>: `(conflict verdict or None, the new HEAD or None)`.
+def _sync_issue_branch(record: Mapping) -> tuple[dict | None, str | None, str | None]:
+    """Bring the issue branch up to origin/<integration>: `(conflict verdict or None, the merge or None, the fast-forward
+    or None)`.
 
-    The second member is the HEAD only when a `--no-ff` merge was committed; a fast-forward or no change gives None.
+    The second member is the HEAD only when a `--no-ff` merge was committed; the third is the HEAD only when the branch
+    was fast-forwarded. No change gives `(None, None, None)`.
 
     The issue worktree must be on the approved branch (else `error` `branch_mismatch`, nothing merged). A branch that
     already contains origin/<integration> is left alone; one that holds no commit of its own is fast-forwarded to it,
@@ -1297,17 +1300,17 @@ def _sync_issue_branch(record: Mapping) -> tuple[dict | None, str | None]:
     except Failure as failure:
         raise Failure(failure.code, failure.detail, True) from None
     if _rev(path, remote) is None or _contains(path, remote):
-        return None, None
+        return None, None, None
     ahead = _git(path, "merge-base", "--is-ancestor", "HEAD", remote, check=False)
     if ahead.returncode > 1:
         raise Failure("git_failed", ahead.stderr.strip())
     if ahead.returncode == 0:
         _git(path, "merge", "--ff-only", "--quiet", remote)
-        return None, None
+        return None, None, _issue_head(record)
     conflicting = _merge(path, "-m", f"Merge {remote} into {record['branch']}", remote)
     if conflicting:
-        return {"verdict": "conflict", "against": remote, "files": conflicting}, None
-    return None, _issue_head(record)
+        return {"verdict": "conflict", "against": remote, "files": conflicting}, None, None
+    return None, _issue_head(record), None
 
 
 def outline_lane_worktrees(args: argparse.Namespace) -> dict:
@@ -1320,13 +1323,14 @@ def outline_lane_worktrees(args: argparse.Namespace) -> dict:
     built = outline_record.built(run, record["digest"])
     unbuilt = [k for k, lane in enumerate(lanes, 1) if not all(_is_built(record, built, s["n"]) for s in lane)]
     # a lane that already exists is reused at its own head, so main is taken in only for a lane still to be made
-    conflict, synced = (_sync_issue_branch(record) if any(not _lane_present(record, k) for k in unbuilt)
-                        else (None, None))
+    conflict, synced, forwarded = (_sync_issue_branch(record) if any(not _lane_present(record, k) for k in unbuilt)
+                                   else (None, None, None))
     if conflict:
         return conflict
     for k in unbuilt:
         _lane_worktree(record, k)
-    return {"verdict": "several", "lanes": [lane[0]["n"] for lane in lanes], **({} if synced is None else {"synced": synced})}
+    return {"verdict": "several", "lanes": [lane[0]["n"] for lane in lanes],
+            **({} if synced is None else {"synced": synced}), **({} if forwarded is None else {"forwarded": forwarded})}
 
 
 def outline_lane(args: argparse.Namespace) -> dict:

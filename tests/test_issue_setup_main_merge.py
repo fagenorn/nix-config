@@ -792,6 +792,52 @@ class MergeStandingTest(unittest.TestCase):
         return (("merge-of", visit, "review", {"verdict": "review", "merge_commit": merge, "head": head}),
                 ("held", visit, held, {"verdict": held, "files": [], "named": []}))
 
+    def test_the_record_reads_the_delivery_base_its_fast_forwards_and_its_fix_heads(self):
+        w = self.w
+        first = w.head()
+        second = w.commit("x.txt", "x\n", "x")
+
+        holder = w.delivery()
+        found = land_tally.merge_reviews(holder)
+        self.assertIsNone(found.base)
+        self.assertEqual(list(found.forwarded), [])
+        self.assertEqual(list(found.fixes), [])
+
+        holder = w.delivery()
+        w.based(holder, first)
+        w.based(holder, second, "adopted")
+        self.assertEqual(land_tally.merge_reviews(holder).base, first)
+
+        holder = w.delivery()
+        w.based(holder, "")
+        w.based(holder, second)
+        self.assertEqual(land_tally.merge_reviews(holder).base, "")
+
+        holder = w.delivery()
+        w.based(holder, "not-a-sha")
+        with self.assertRaises(land_tally.TallyError) as raised:
+            land_tally.merge_reviews(holder)
+        self.assertEqual(raised.exception.code, "ledger_unreadable")
+
+        holder = w.delivery()
+        w.forwarded(holder, second)
+        self.assertEqual(list(land_tally.merge_reviews(holder).forwarded), [second])
+        holder = w.delivery()
+        w.forwarded(holder, "nope")
+        with self.assertRaises(land_tally.TallyError) as raised:
+            land_tally.merge_reviews(holder)
+        self.assertEqual(raised.exception.code, "ledger_unreadable")
+
+        holder = w.delivery()
+        w.recorded(holder, ("merge-of", 1, "review", {"verdict": "review", "merge_commit": first, "head": first}),
+                   ("merge-fix", 1, "done", {"status": "done", "start_head": first, "commit": second, "tests": ["t"],
+                                             "notes": "n"}),
+                   ("merge-fixed", 1, "committed", {"verdict": "committed"}),
+                   ("held", 1, "kept", {"verdict": "kept", "files": [], "named": []}))
+        found = land_tally.merge_reviews(holder)
+        self.assertEqual(found.accepted, [(first, second)])
+        self.assertEqual(list(found.fixes), [(second, first)])
+
     def main_merges(self, branch: str) -> None:
         """Origin's main merges the local branch `branch`, with `--no-ff`."""
         w = self.w
