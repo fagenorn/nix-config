@@ -278,7 +278,7 @@ An account-out card (issue 2400) is one entry of `inbox.open`, right after the p
 waits on its account's reset (`waits_on_reset`) and that is in the `room` argument (another account has room; none on a guest's
 view), when a step holds: the first of `move` (the sprint's `moves` note offers the move) and `signout` (the capacity entry of the
 manager's profile has a colleague's `owner`), else `auto` (no `moves` note: the console moves the manager itself, and the card has
-no button); a `moves` note that offers no move gives none. The no-progress mark does not change the card (#2418): a marked sprint
+no button, and none for a stalled sprint, which the console does not move); a `moves` note that offers no move gives none. The no-progress mark does not change the card (#2418): a marked sprint
 gets the card an unmarked one gets, and no card names Continue. The card is optional: it counts
 in neither `inbox_items` nor the "needs you" headline, nor in the ball. When it is all that is open the headline is
 `OPTIONAL_HEADLINE` ("Nothing needs you; 1 optional step", "<n> optional steps"; after the all-out, stale and deaf headlines, so a
@@ -3014,7 +3014,7 @@ def _account_out_cards(drafted: Mapping[str, Sequence[SprintState]], capacity: M
             owner = owners.get(sprint.manager.profile)
             note = moves.get(sprint.sprint_id)
             action = ("move" if note is not None and note.offer else "signout" if owner is not None
-                      else "auto" if note is None else None)
+                      else "auto" if note is None and sprint.stalled is None else None)
             if action is not None:
                 cards.append(_account_out_entry(sprint, action, quota.until if quota is not None else sprint.manager.until,
                                                 owner))
