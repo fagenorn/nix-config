@@ -192,6 +192,14 @@ PARTS: dict[str, Part] = {
           post = c.system.activationScripts.postActivation.text;
           activate = c.system.activationScripts.script.text;
         }""", DARWIN_HOSTS, needs="darwin-machine"),
+    # The text eleven-m5 runs after activation, built from the stops background-load.nix states.
+    "background-load": Part("""c: u: {
+          post = c.system.activationScripts.postActivation.text;
+        }""", ("eleven-m5",), needs="darwin-machine"),
+    # The statement file eleven-m5 writes for audiomxd and configd (background-load.nix); pure, so every machine reads it.
+    "background-load-statement": Part("""c: u: {
+          statement = c.environment.etc."memory-watch/background-load.json".text;
+        }""", ("eleven-m5",)),
     "console": Part("""c: u: {
       command = u.agentConsole.command;
       lockBump = u.agentConsole.lockBump;

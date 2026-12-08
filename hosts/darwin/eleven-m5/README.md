@@ -591,6 +591,35 @@ indexed or logged, not fseventsd's buffering for each client. The trim's
 record and `peak_fseventsd_gib` date the next growth, which is what to compare
 with the clients running then.
 
+## Background load
+
+`background-load.nix` states the load that nothing on this host uses (issue 1790). Spotlight is left on: the
+activation runs no `mdutil` command.
+
+### audiomxd and configd
+
+`background-load.nix` states, for each of the two daemons, `{ cause; share_pct; stop; routed; follow_up; }`, and
+writes the statement to `/etc/memory-watch/background-load.json`. A `stop` is a command and the activation runs it
+(its stop lines are built from the statement's non-null `stop`s, so a stated stop is a stop that runs); with no
+`stop`, `routed` says where the stop went (`security-service`, `product-component` or `not-found`) and `follow_up`
+is the issue that carries it.
+
+Both entries are `not-found`, routed to #2443, from the investigation on 2026-12-08 (root `log show`, root `top`):
+
+- `audiomxd` is a SIP-protected Apple system daemon (`csrutil status`: enabled), so the host cannot unload it.
+  Its log shows one loop: `audioaccessoryd died`, then `UpdateAudioState ... failed to start XPC: kUnexpectedErr
+  (No user logged in)`, then `TargetUserSession, but no console user?`, in bursts of about five a minute. That is
+  too few events to explain a core, and the host has no console user. Highest earlier reading: 70.7% of one core.
+- `configd` is a SIP-protected Apple system daemon too. Its log shows ordinary en1 traffic only (a DHCP renew about
+  every fifteen minutes, IPv6 RDNSS expiry, an Apple80211 bind and close about every eight minutes) and no
+  SCDynamicStore client loop. Highest earlier reading: 43.9% of one core.
+
+Neither daemon was spinning when root `top` and the logs were read (both outside the top 40 processes), so the
+spin under a delivery's load was not caught, and the stop is not known. `/bin/ps -axwwo pid=,%cpu=,comm=`, the CPU
+reader's source, reads real shares on this macOS (checked on 2026-12-08 under load: python3 100.5, a .NET compiler
+100.0); the `ps` first on a shell's PATH is the Nix `procps` one, which reads 0.0 for every process, so a manual
+check names `/bin/ps`. #2443 carries both.
+
 ## Daily proof run
 
 `proof-run.nix` declares the `org.nixos.proof-run` daemon. At 06:00 each day, as the owner, it runs
