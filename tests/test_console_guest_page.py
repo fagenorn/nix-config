@@ -566,7 +566,7 @@ class GuestPageTest(unittest.TestCase):
 
     def test_a_guest_sprint_check_opens_its_card(self) -> None:
         snap = harness([START, {"frame": with_check([CHECK_ITEM])}, {"click": "sprint-check"}, SNAP], GUEST)[-1]
-        self.assertEqual(snap["active"], "card lead")
+        self.assertEqual(snap["active"], "row")
 
     def test_the_guest_bytes_hide_the_owner_header_before_the_script(self) -> None:
         markup = GUEST[:GUEST.index(b"<script>")].decode()
@@ -639,11 +639,12 @@ class GuestPageTest(unittest.TestCase):
         self.assertEqual(headline(base), "Nothing waits on the owner")
         read_at = "2026-11-12T10:00:00+00:00"
         cached = page_of(GUEST, [START, {"frame": with_check([{**CHECK_ITEM, "stale": True, "read_at": read_at, "holds_text": 'holds back "Importer"'}])}])
-        (card,) = named(cached["inbox"], "lead")
+        (card,) = [n for n in named(cached["inbox"], "row") if n["tag"] == "li"]
         (shown,) = named(card, "read-at")
         self.assertTrue(full(shown).startswith("read "), full(shown))
         fresh = page_of(GUEST, [START, {"frame": with_check([{**CHECK_ITEM, "stale": False}])}])
-        self.assertEqual(named(named(fresh["inbox"], "lead")[0], "read-at"), [])
+        (fresh_card,) = [n for n in named(fresh["inbox"], "row") if n["tag"] == "li"]
+        self.assertEqual(named(fresh_card, "read-at"), [])
 
 
 COLLEAGUE_SID, ROUND_SID = "s-mine", "s-round"
