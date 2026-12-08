@@ -288,8 +288,10 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
     public async Task EightConcurrentCallsStartOnce()
     {
         Age(OwnerActions.CachePath(Slug), 16 * 60);
-        using var pause = new ManualResetEventSlim();
-        starter.Meanwhile = () => pause.Wait(50, Token);
+        using var rivalsReturned = new ManualResetEventSlim();
+        var returned = 0;
+        // The winner's start holds the claim until seven calls have returned, which only rivals can do while it is held.
+        starter.Meanwhile = () => Assert.True(rivalsReturned.Wait(TimeSpan.FromSeconds(10), Token), "the other calls did not return while the first start held the claim");
         var payload = JsonSerializer.Serialize(new { cwd = widgets });
         var reported = new StringWriter();
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -298,11 +300,17 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
             async () =>
             {
                 await gate.Task;
-                return await OwnerActions.StatuslineAsync(payload, starter, TextWriter.Synchronized(reported), cancellationToken: Token);
+                var line = await OwnerActions.StatuslineAsync(payload, starter, TextWriter.Synchronized(reported), cancellationToken: Token);
+                if (Interlocked.Increment(ref returned) == 7)
+                {
+                    rivalsReturned.Set();
+                }
+
+                return line;
             },
             Token)).ToList();
         gate.SetResult();
-        var printed = await Task.WhenAll(calls).WaitAsync(TimeSpan.FromSeconds(10), Token);
+        var printed = await Task.WhenAll(calls).WaitAsync(TimeSpan.FromSeconds(20), Token);
 
         Assert.Equal("", reported.ToString());
         Assert.Equal(Enumerable.Repeat(Printed, 8), printed);
@@ -382,6 +390,44 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
 
         Assert.Equal($"owner-actions: refresh spawn for {Slug} failed: exec format error\n", err);
         Assert.True(ClaimFree(Slug));
+    }
+
+    /// <summary>A writer that keeps the token of each line it was asked to write.</summary>
+    private sealed class TokenRecordingWriter : StringWriter
+    {
+        public List<CancellationToken> Tokens { get; } = [];
+
+        public override Task WriteLineAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            Tokens.Add(cancellationToken);
+            return base.WriteLineAsync(buffer, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task ASpawnFailureIsReportedUnderTheCallersToken()
+    {
+        Age(OwnerActions.CachePath(Slug), 16 * 60);
+        starter.Fails = new ProcessNotStarted("exec format error");
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var error = new TokenRecordingWriter();
+
+        await OwnerActions.StatuslineAsync(JsonSerializer.Serialize(new { cwd = widgets }), starter, error, cancellationToken: source.Token);
+
+        Assert.Equal([source.Token], error.Tokens);
+    }
+
+    [Fact]
+    public async Task AClaimFailureIsReportedUnderTheCallersToken()
+    {
+        Age(OwnerActions.CachePath(Slug), 16 * 60);
+        Directory.CreateDirectory(OwnerActions.ClaimPath(Slug));
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var error = new TokenRecordingWriter();
+
+        await OwnerActions.StatuslineAsync(JsonSerializer.Serialize(new { cwd = widgets }), starter, error, cancellationToken: source.Token);
+
+        Assert.Equal([source.Token], error.Tokens);
     }
 
     [Fact]

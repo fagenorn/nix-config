@@ -92,7 +92,7 @@ public static partial class OwnerActions
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {
-            await error.WriteLineAsync($"owner-actions: refresh claim for {slug} failed: {failure.Message}");
+            await error.WriteLineAsync($"owner-actions: refresh claim for {slug} failed: {failure.Message}".AsMemory(), cancellationToken);
             return;
         }
 
@@ -107,7 +107,7 @@ public static partial class OwnerActions
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or ProcessNotStarted)
         {
-            await error.WriteLineAsync($"owner-actions: refresh spawn for {slug} failed: {failure.Message}");
+            await error.WriteLineAsync($"owner-actions: refresh spawn for {slug} failed: {failure.Message}".AsMemory(), cancellationToken);
         }
         finally
         {
