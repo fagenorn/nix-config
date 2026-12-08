@@ -8,7 +8,8 @@ from agent_tools.console.sprints import LOOK_POSTING, NOW_DECISION_TEXT, Questio
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_desk_moments import (
-    CARD_QUESTION, STATED_UNTIL, TITLES, WAIT_REASON, deaf_only, folded_sprint, moment_1, moment_2, moment_3, moment_4, moment_5, moment_6)
+    CARD_QUESTION, COLLEAGUE, STATED_UNTIL, TITLES, WAIT_REASON, deaf_only, folded_sprint, moment_1, moment_2, moment_3, moment_4,
+    moment_5, moment_6, moment_8)
 from .test_console_engine_runs import LIVE
 from .test_console_sprint_engine import engine_state
 from .test_console_view import (
@@ -127,5 +128,19 @@ class DeskMomentsTest(unittest.TestCase):
         self.assertEqual((statement["inbox_items"], statement["headline"]), (5, "5 cards need you"))
         deaf = deaf_only()["statement"]
         self.assertEqual((deaf["inbox_items"], deaf["headline"], deaf["sentence"]),
-                         (0, view.DEAF_HEADLINE, view.DEAF_SENTENCE))
+                         (0, view.DEAF_HEADLINE, "Bring Ship the importer's manager back, or drop it."))
         self.assertEqual(view.DEAF_HEADLINE, "A sprint's manager cannot hear the console")
+
+    def test_the_colleague_moment_holds_a_held_sprint_a_colleagues_card_and_an_owners_card(self):
+        shown = moment_8()
+        statement = shown["statement"]
+        self.assertEqual((statement["inbox_items"], statement["headline"]), (2, "2 cards need you"))
+        reasons = [item["reason"] for item in shown["inbox"]["open"]]
+        self.assertEqual(sorted(reasons[:2]), ["held_sprint", "question"])
+        self.assertEqual(reasons[2:], ["brief"])
+        brief = shown["inbox"]["open"][-1]
+        self.assertEqual((brief["to"], brief["waits_on"]), (COLLEAGUE, "Waits on " + COLLEAGUE + "; you may answer too"))
+        rows = {sprint["turn_text"] for project in shown["entries"] for sprint in project["sprints"]}
+        self.assertIn("waits on " + COLLEAGUE, rows)
+        self.assertEqual(shown["turns"]["text"], "1 waits on you, 1 may be stuck, 1 waiting, not on you",
+                         "the colleague's row is counted as waiting, not on you, never dropped")

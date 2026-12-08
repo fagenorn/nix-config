@@ -1141,6 +1141,12 @@ function nowSteers(sprint) {
   return cards.length > 0 && cards[0].steer === true;
 }
 const YOURS_NOW = ["waiting for your approval of the brief", "waiting for your answer: "];
+// A row that reads "waits on <login>" (#2402) names that login in its sentence where the sentence says "you" or "your": it is read before `ownerWords`, which would turn the same words into the owner's.
+function toWords(sprint, text) {
+  if (typeof sprint.turn_to !== "string" || sprint.turn_text !== "waits on " + sprint.turn_to || typeof text !== "string") return text;
+  const [lead, ...rest] = text.split(": ");
+  return [lead.replace(/\byour\b/g, sprint.turn_to + "'s").replace(/\byou\b/g, sprint.turn_to), ...rest].join(": ");
+}
 function nowWords(text, acts) {
   return acts && typeof text === "string" && YOURS_NOW.some((lead) => text.startsWith(lead)) ? text : ownerWords(text);
 }
@@ -1263,7 +1269,7 @@ function drawSprint(item, entry, sprint) {
     ? phrase("span", "sprint-ball " + look.tone, turnText + " ", timeEl("weekday", sprint.turn_until, "until"))
     : el("span", "sprint-ball " + look.tone, turnText));
   const titled = sprint.now_titled === true;
-  const nowText = nowWords(titled ? String(sprint.now_text).split("\n")[0] : sprint.now_text, nowSteers(sprint));
+  const nowText = nowWords(toWords(sprint, titled ? String(sprint.now_text).split("\n")[0] : sprint.now_text), nowSteers(sprint));
   const nowWhy = typeof sprint.now_reason === "string" ? ": " + sprint.now_reason : null;
   const now = typeof sprint.now_until === "string"
     ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"), nowWhy)
@@ -1684,6 +1690,7 @@ function stallAct(pairs) {
 function stallCard(item) {
   const card = el("article", "card stall");
   card.appendChild(el("p", "q", item.headline));
+  afterHeadline(card, item);
   card.appendChild(el("span", "reason", item.last_reason));
   const again = stallPosts.get("again\n" + item.sprint_id);
   const away = stallPosts.get("withdraw\n" + item.sprint_id);
@@ -1702,6 +1709,7 @@ function isFailedStart(item) {
 function failedStartCard(item) {
   const card = el("article", "card failed-start");
   card.appendChild(el("p", "q", item.headline));
+  afterHeadline(card, item);
   card.appendChild(el("span", "reason", item.last_reason));
   const again = stallPosts.get("start-retry\n" + item.sprint_id);
   const away = stallPosts.get("start-withdraw\n" + item.sprint_id);
@@ -1861,7 +1869,7 @@ function commandSummary(summary) {
 }
 function permissionCard(item) {
   const card = el("article", "card permission");
-  card.appendChild(el("p", "q", item.headline)); partLines(card, item.card_parts, item.steps_missing === true); card.appendChild(el("p", "words", item.words));
+  card.appendChild(el("p", "q", item.headline)); partLines(card, item.card_parts, item.steps_missing === true, item.waits_on); card.appendChild(el("p", "words", item.words));
   const command = el("pre", "cmd", item.command);
   if (typeof item.summary !== "object" || item.summary === null) card.appendChild(command);
   else {
@@ -1902,6 +1910,7 @@ function adoptionNotice(key, state) {
 function progressCard(item) {
   const card = el("article", "card progress");
   card.appendChild(el("p", "q", item.headline));
+  afterHeadline(card, item);
   if (typeof item.last_status === "string") card.appendChild(el("span", "reason", item.last_status));
   const going = stallPosts.get("continue\n" + item.sprint_id);
   const away = stallPosts.get("progress-withdraw\n" + item.sprint_id);
@@ -1941,6 +1950,7 @@ function isUnwakeable(item) {
 function unwakeableCard(item) {
   const card = el("article", "card unwakeable");
   card.appendChild(el("p", "q", item.headline));
+  afterHeadline(card, item);
   card.appendChild(phrase("p", "meta", "not answered for ", timeEl("since", item.waiting_since, "")));
   card.appendChild(el("p", "reason", item.what));
   card.appendChild(el("p", "unwakeable-steps", item.steps));
@@ -1956,6 +1966,7 @@ function isHeldSprint(item) { return item.reason === "held_sprint"; }
 function heldSprintCard(item) {
   const card = el("article", "card held-sprint");
   card.appendChild(el("p", "q", item.headline));
+  afterHeadline(card, item);
   card.appendChild(el("span", "reason", item.last_status));
   card.appendChild(phrase("p", "meta", "nothing has moved since ", timeEl("since", item.waiting_since, "")));
   return card;
@@ -4188,9 +4199,22 @@ function readingLine(item) {
   return typeof item.reading === "string" && item.reading !== "" ? el("p", "reading", "Reading: " + item.reading) : null;
 }
 // The lines of a card's parts (#1791, #1798): one `p.check-part check-<part>` each; with `missing` (the item's `steps_missing`) the steps line also reads `check-missing`.
-function partLines(node, parts, missing) {
+// A colleague's card (`waits_on`, #2402) has no why-you part: its line stands where that part would, after the what part.
+function waitsOnLine(item) {
+  return typeof item.waits_on === "string" ? el("p", "check-part check-waits-on", item.waits_on) : null;
+}
+function partLines(node, parts, missing, waitsOn) {
   if (!Array.isArray(parts)) return;
-  for (const p of parts) node.appendChild(el("p", "check-part check-" + p.part + (missing === true && p.part === "steps" ? " check-missing" : ""), p.text));
+  let pending = typeof waitsOn === "string" ? el("p", "check-part check-waits-on", waitsOn) : null;
+  for (const p of parts) {
+    if (pending !== null && p.part !== "what") { node.appendChild(pending); pending = null; }
+    node.appendChild(el("p", "check-part check-" + p.part + (missing === true && p.part === "steps" ? " check-missing" : ""), p.text));
+  }
+  if (pending !== null) node.appendChild(pending);
+}
+function afterHeadline(card, item) {
+  const line = waitsOnLine(item);
+  if (line !== null) card.appendChild(line);
 }
 function checkHead(node, item) {
   const reading = readingLine(item);
@@ -4299,7 +4323,7 @@ function lookCard(item) {
   const card = el("article", "card look-card");
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", "q"), item.headline));
-  partLines(card, item.card_parts, item.steps_missing === true);
+  partLines(card, item.card_parts, item.steps_missing === true, item.waits_on);
   lookLine(card, item);
   const who = answeredBy(item);
   if (who !== null) card.appendChild(who);
@@ -4686,7 +4710,12 @@ function briefState(item) {
   }
   return state;
 }
+// A card addressed to a colleague (`to`, #2402) is drawn after every card of its reader's own, whatever its kind, and is never the lead card, the one the key hint sits on or the one Enter answers. On the owner's desk it is any card addressed to a colleague; on a colleague's page, any card that does not wait on the reader (`waits_on_you`), the owner's cards included.
+const toColleague = (item) => guestDoor ? item.waits_on_you !== true : typeof item.to === "string";
 function currentEntry(open) {
+  return pickEntry(open.filter((item) => !toColleague(item)));
+}
+function pickEntry(open) {
   for (const item of open) {
     if (!isBrief(item)) continue;
     const state = briefState(item);
@@ -5070,6 +5099,7 @@ function drawBrief(rec, item, lead) {
     rec.rowHead.replaceChildren(
       kindWords(item), el("b", "", item.title), pathWords(el("span", "lm"), item.project_id),
       phrase("span", "lw", "waiting ", timeEl("since", item.waiting_since, "")),
+      ...(typeof item.waits_on === "string" ? [el("span", "lm waits-on", item.waits_on)] : []),
     );
     // A row opens itself once per change of its approval or reply phase; the owner's own open or close stands between.
     const pair = state.phase + "/" + state.reply.phase;
@@ -5080,7 +5110,7 @@ function drawBrief(rec, item, lead) {
   rec.head.textContent = item.project_id + " brief, version " + item.version;
   rec.title.textContent = item.title;
   rec.cardParts.replaceChildren();
-  partLines(rec.cardParts, item.card_parts, item.steps_missing === true);
+  partLines(rec.cardParts, item.card_parts, item.steps_missing === true, item.waits_on);
   const sprint = sprintOf(item.sprint_id);
   const goal = sprint === null ? null : sprint.goal;
   rec.goalText.textContent = goal === null ? "" : goal;
@@ -5123,17 +5153,14 @@ function approveLine(item, state, lead) {
   nodes.push(approve);
   return nodes;
 }
-function placeBriefCards(section, briefs) {
-  const open = new Set(briefs.map((item) => item.sprint_id));
+function placeBriefCards(section, briefs, later) {
+  const open = new Set([...briefs, ...later].map((item) => item.sprint_id));
   for (const id of [...briefCards.keys()]) {
     const busy = [...answers.values()].some((s) => s.kind === "brief" && s.sprint_id === id && sending(s));
     if (!open.has(id) && !busy) briefCards.delete(id);
   }
   // Moving a focused node blurs it in a browser, so the field is put back.
-  const active = document.activeElement;
-  const field = [...briefCards.values()].some((rec) => rec.field === active) ? active : null;
-  const from = field === null ? 0 : field.selectionStart;
-  const to = field === null ? 0 : field.selectionEnd;
+  const [field, from, to] = typingBrief();
   const wanted = briefs.map((item, i) => {
     const rec = briefRecord(item.sprint_id);
     drawBrief(rec, item, i === 0);
@@ -5141,24 +5168,40 @@ function placeBriefCards(section, briefs) {
     if (rec.card.parentNode !== rec.row) rec.row.appendChild(rec.card);
     return rec.row;
   });
-  const keep = new Set(wanted);
+  // A colleague's brief (#2402) is a row seated by the caller after every other card, so it is kept here and left where it lies.
+  const after = later.map((item) => {
+    const rec = briefRecord(item.sprint_id);
+    drawBrief(rec, item, false);
+    if (rec.card.parentNode !== rec.row) rec.row.appendChild(rec.card);
+    return rec.row;
+  });
+  const keep = new Set([...wanted, ...after]);
   const kept = Array.from(section.children).filter((child) => {
     if (keep.has(child)) return true;
     child.remove();
     return false;
-  });
+  }).filter((child) => !after.includes(child));
   if (kept.every((node, i) => node === wanted[i])) {
     for (const node of wanted.slice(kept.length)) section.appendChild(node);
   } else {
     for (const node of wanted) section.appendChild(node);
   }
-  if (field !== null && field !== document.activeElement) {
-    for (const rec of briefCards.values()) {
-      if (rec.field === field && rec.card.parentNode === rec.row) rec.row.open = true;
-    }
-    field.focus();
-    field.setSelectionRange(from, to);
+  refocusBrief(field, from, to);
+  return after;
+}
+// The reply field of a brief card that holds the focus, with its selection, else `[null, 0, 0]`.
+function typingBrief() {
+  const active = document.activeElement;
+  const field = [...briefCards.values()].some((rec) => rec.field === active) ? active : null;
+  return [field, field === null ? 0 : field.selectionStart, field === null ? 0 : field.selectionEnd];
+}
+function refocusBrief(field, from, to) {
+  if (field === null || field === document.activeElement) return;
+  for (const rec of briefCards.values()) {
+    if (rec.field === field && rec.card.parentNode === rec.row) rec.row.open = true;
   }
+  field.focus();
+  field.setSelectionRange(from, to);
 }
 function actionButton(cls, label, onClick) {
   const button = el("button", cls, label);
@@ -5336,9 +5379,10 @@ function confirmBox(item, box, approve) {
 // A colleague sees a card they may not answer in full but reads it only: no option to press, no field, no tracker link (#2155).
 const readOnly = (item) => guestDoor && item.steer !== true;
 function guestWait(item) {
+  const who = "Waiting on " + (typeof item.to === "string" ? item.to : "the owner");
   return Number.isFinite(Date.parse(item.waiting_since))
-    ? phrase("span", "guest-wait", "Waiting on the owner for ", timeEl("since", item.waiting_since, ""))
-    : el("span", "guest-wait", "Waiting on the owner");
+    ? phrase("span", "guest-wait", who + " for ", timeEl("since", item.waiting_since, ""))
+    : el("span", "guest-wait", who);
 }
 function checkBox(item, state, lead) {
   const box = el("div", "abox");
@@ -5542,7 +5586,7 @@ function leadItem(item) {
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", isRegister(item) ? "q reg" : "q"), item.headline));
   if (isOwnerCheck(item)) checkHead(card, item);
-  if (isQuestion(item)) partLines(card, item.card_parts, item.steps_missing === true);
+  if (isQuestion(item)) partLines(card, item.card_parts, item.steps_missing === true, item.waits_on);
   if (isQuestion(item) && typeof item.context === "string") card.appendChild(el("p", "context", item.context));
   lookLine(card, item);
   if (isQuestion(item)) {
@@ -5586,7 +5630,7 @@ function itemLine(item) {
     line.appendChild(head);
   }
   if (isOwnerCheck(item)) checkHead(line, item);
-  if (isQuestion(item)) partLines(line, item.card_parts, item.steps_missing === true);
+  if (isQuestion(item)) partLines(line, item.card_parts, item.steps_missing === true, item.waits_on);
   if (isQuestion(item) && typeof item.context === "string") line.appendChild(el("p", "context", item.context));
   lookLine(line, item);
   if (isQuestion(item)) {
@@ -5730,7 +5774,9 @@ function drawInbox(view, guest = null) {
   const wasOpen = new Set();
   for (const fold of document.querySelectorAll("#inbox details[open]")) wasOpen.add(fold.dataset.key);
   const open = view.inbox.open;
-  const briefs = open.filter(isBrief);
+  const allBriefs = open.filter(isBrief);
+  const briefs = allBriefs.filter((item) => !toColleague(item));
+  const colleagueBriefs = allBriefs.filter(toColleague);
   const stalls = open.filter(isStall);
   const starts = open.filter(isFailedStart);
   const progress = open.filter(isProgress);
@@ -5806,7 +5852,7 @@ function drawInbox(view, guest = null) {
   const reopened = new Set(fresh ? withMembers([...tracked, ...coming]).filter((i) => answerable(i) || (i.reason === "held_checks" && i.accept_all != null)).map(itemId) : []);
   for (const [id, state] of answers) {
     if (state.kind === "brief") {
-      if (!present.has(id)) dropBriefState(id, state, briefs);
+      if (!present.has(id)) dropBriefState(id, state, allBriefs);
       continue;
     }
     // A wait that arrives while an answer's undo time runs takes the answer back: nobody answers a check until it is due.
@@ -5827,7 +5873,7 @@ function drawInbox(view, guest = null) {
     if (gone || (state.phase === "sent" && reopened.has(id))) answers.delete(id);
   }
   for (const id of [...replaced.keys()]) {
-    if (!briefs.some((b) => b.sprint_id === id)) replaced.delete(id);
+    if (!allBriefs.some((b) => b.sprint_id === id)) replaced.delete(id);
   }
   for (const key of Array.from(drafts.keys())) {
     if (key.startsWith("draft:")) continue;
@@ -5841,19 +5887,26 @@ function drawInbox(view, guest = null) {
   // The element that holds each open item's card, so the key hint lands on the card it acts on.
   const cardOf = new Map();
   rowSink = cardOf;
-  placeBriefCards(section, briefs);
-  for (const item of briefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
+  const [typing, typedFrom, typedTo] = typingBrief();
+  const after = placeBriefCards(section, briefs, colleagueBriefs);
+  for (const item of allBriefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
   const seat = (item, card) => {
     if (readOnly(item)) card.appendChild(guestWait(item));
     else if (guest !== null) card.dataset.steer = "1";
     section.appendChild(card);
   };
-  for (const item of stalls) seat(item, stallCard(item));
-  for (const item of starts) seat(item, failedStartCard(item));
-  for (const item of progress) seat(item, progressCard(item));
-  for (const item of unwakeable) seat(item, unwakeableCard(item));
-  for (const item of accountOuts) seat(item, accountOutCard(item));
-  for (const item of heldSprints) seat(item, heldSprintCard(item));
+  // The reader's own cards are drawn first, then each kind again for the colleagues' (`toColleague`).
+  const ownFirst = (items) => items.filter((item) => !toColleague(item));
+  const lastly = (items) => items.filter(toColleague);
+  const seatKinds = (pick) => {
+    for (const item of pick(stalls)) seat(item, stallCard(item));
+    for (const item of pick(starts)) seat(item, failedStartCard(item));
+    for (const item of pick(progress)) seat(item, progressCard(item));
+    for (const item of pick(unwakeable)) seat(item, unwakeableCard(item));
+    for (const item of pick(accountOuts)) seat(item, accountOutCard(item));
+    for (const item of pick(heldSprints)) seat(item, heldSprintCard(item));
+  };
+  seatKinds(ownFirst);
   for (const item of signins) section.appendChild(signinCard(item));
   for (const [id, state] of answers) {
     if (present.has(id) || !keptWords(state)) continue;
@@ -5872,24 +5925,33 @@ function drawInbox(view, guest = null) {
     if (!releases.some((item) => item.key === key)) releaseAnswers.delete(key);
   }
   const permissions = open.filter(isPermission);
-  for (const item of permissions) seat(item, permissionCard(item));
+  for (const item of ownFirst(permissions)) seat(item, permissionCard(item));
   for (const key of [...permissionAnswers.keys()]) {
     if (!permissions.some((item) => item.key === key)) permissionAnswers.delete(key);
   }
-  for (const item of looks) seat(item, lookCard(item));
-  if (briefs.length === 0 && tracked.length > 0) {
-    const lead = leadItem(tracked[0]);
-    cardOf.set(stateId(tracked[0]), lead);
+  for (const item of ownFirst(looks)) seat(item, lookCard(item));
+  const trackedOwn = ownFirst(tracked);
+  if (briefs.length === 0 && trackedOwn.length > 0) {
+    const lead = leadItem(trackedOwn[0]);
+    cardOf.set(stateId(trackedOwn[0]), lead);
     section.appendChild(lead);
   }
-  const rows = briefs.length === 0 ? tracked.slice(1) : tracked;
-  if (rows.length > 0) {
+  const seatRows = (items) => {
+    if (items.length === 0) return;
     const rest = el("ul", "rest");
-    for (const item of rows) {
+    for (const item of items) {
       cardOf.set(stateId(item), rest.appendChild(itemLine(item)));
     }
     section.appendChild(rest);
-  }
+  };
+  seatRows(briefs.length === 0 ? trackedOwn.slice(1) : trackedOwn);
+  seatKinds(lastly);
+  for (const item of lastly(permissions)) seat(item, permissionCard(item));
+  for (const item of lastly(looks)) seat(item, lookCard(item));
+  seatRows(lastly(tracked));
+  // A colleague's brief goes after every card of the reader's own; a row already last is not moved, and a field the move blurred is focused again.
+  for (const node of after) if (section.lastChild !== node) section.appendChild(node);
+  refocusBrief(typing, typedFrom, typedTo);
   inboxCards = cardOf; comingLines(section, coming, false);
   // Only a steerable item's card is stamped: a brief card outlives a render, so a stamp an earlier frame left is taken off.
   if (guest !== null) {
@@ -6262,7 +6324,8 @@ function drawProjects(view) {
     // The rows follow whose turn it is (view.turns.order); a sprint the order misses comes last, in view order.
     const rank = new Map(((view.turns || {}).order || []).map((id, i) => [id, i]));
     running.sort((x, y) => (rank.has(x.sprint.sprint_id) ? rank.get(x.sprint.sprint_id) : rank.size) - (rank.has(y.sprint.sprint_id) ? rank.get(y.sprint.sprint_id) : rank.size));
-    if (view.turns) section.appendChild(phrase("p", "turn-count", turnCountText(view.turns.text, running) + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
+    const countLine = view.turns ? turnCountText(view.turns.text, running) : "";
+    if (countLine !== "") section.appendChild(phrase("p", "turn-count", countLine + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
     if (laneFigures !== null) section.appendChild(drawLaneTop(laneFigures, Date.now()));
     const blocks = el("ul", "sprint-blocks");
     const position = new Map(running.map(({ sprint }, i) => [sprint.sprint_id, i]));
@@ -7323,7 +7386,8 @@ setTimeout(tick, TICK_MS);
 const token = document.getElementById("console-token").content;
 const GUEST_TOP = "The owner's console, shared with you";
 const STALE_LEAD = "The tracker could not be read for ";
-const DEAF_SENTENCE = "Bring the manager back, or drop the sprint.";
+// The headline a desk with only deaf sprints reads (`DEAF_HEADLINE`, `DEAF_HEADLINE_MANY`); the sentence names the sprints, so it cannot be matched.
+const DEAF_HEADLINE = /^(A sprint's manager|\d+ sprints' managers) cannot hear the console$/;
 const GUEST_KEEPS = new Set(["pic-thumb", "sprint-check"]);
 const OWNER_PARTS = ["spend-link", "capacity", "accounts", "accounts-body", "account-add", "sharing-open",
   "sharing", "sharing-body", "host-alerts-open", "host-alerts", "host-alerts-body", "promoted", "digest", "unmanaged", "register"];
@@ -7346,15 +7410,27 @@ if (guestDoor) {
 function ownerSays(text) {
   return guestDoor ? text.replace(/^You$/, "The owner").replace(/^for you$/, "for the owner") : text;
 }
-// A colleague's count line names "you" only for the owner-turn rows that are theirs to answer, as each row does (`steersHere`); the rest wait on the owner.
+// A colleague's count line names "you" only for the owner-turn rows that are theirs to answer, as each row does (`steersHere`); every other owner-turn row, the owner's or another colleague's, is counted in the "waiting, not on you" part (#2402), never dropped.
+const WAITING_NOT_YOU = "waiting, not on you";
 function turnCountText(text, running) {
+  // "waiting, not on you" is true of every reader, so no reading of "you" as the owner touches it.
+  const words = (part) => part.split(WAITING_NOT_YOU).map((piece) => ownerWords(piece)).join(WAITING_NOT_YOU);
   const found = /^(\d+) waits? on you(.*)$/.exec(text);
-  if (!guestDoor || found === null) return ownerWords(text);
+  if (!guestDoor || found === null) return words(text);
   const total = Number(found[1]);
-  const mine = Math.min(total, running.filter(({ entry, sprint }) => sprint.turn === "owner" && steersHere(sprint, entry.project_id)).length);
-  const part = (n, who) => n + (n === 1 ? " waits on " : " wait on ") + who;
-  const parts = [mine > 0 ? part(mine, "you") : null, total - mine > 0 ? part(total - mine, "the owner") : null].filter((p) => p !== null);
-  return parts.join(", ") + ownerWords(found[2]);
+  const owners = running.filter(({ sprint }) => sprint.turn === "owner");
+  const mine = Math.min(total, owners.filter(({ entry, sprint }) => steersHere(sprint, entry.project_id)).length);
+  const elsewhere = total - mine;
+  let rest = words(found[2]);
+  if (elsewhere > 0) {
+    const counted = new RegExp("(\\d+) " + WAITING_NOT_YOU).exec(rest);
+    const paused = /, \d+ paused/.exec(rest);
+    if (counted !== null) rest = rest.replace(counted[0], (Number(counted[1]) + elsewhere) + " " + WAITING_NOT_YOU);
+    else if (paused !== null) rest = rest.slice(0, paused.index) + ", " + elsewhere + " " + WAITING_NOT_YOU + rest.slice(paused.index);
+    else rest += ", " + elsewhere + " " + WAITING_NOT_YOU;
+  }
+  const line = (mine > 0 ? mine + (mine === 1 ? " waits on you" : " wait on you") : "") + rest;
+  return mine > 0 ? line : line.replace(/^, /, "");
 }
 function ownerWords(text, whole) {
   if (!guestDoor) return text;
@@ -7364,14 +7440,15 @@ function ownerWords(text, whole) {
 function renderGuestStatement(view) {
   // A daily held-checks card counts by its members' addressees, never as the remainder under the owner (#2276).
   const cards = view.inbox.open.filter((item) => item.reason === "held_checks");
-  const singles = view.inbox.open.filter((item) => item.reason !== "held_checks" && item.steer === true).length;
-  const steer = singles + cards.filter((card) => card.waits_on_you === true).length;
-  const n = view.statement.inbox_items - cards.length - singles + cards.filter((card) => card.waits_on_owner === true).length;
+  // A sprint card is addressed (`to`, #2402): the login's own wait on them, the owner's (`to` null) on the owner, another colleague's on neither.
+  const addressed = view.inbox.open.filter((item) => item.reason !== "held_checks" && typeof item.to === "string");
+  const steer = addressed.filter((item) => item.waits_on_you === true).length + cards.filter((card) => card.waits_on_you === true).length;
+  const n = view.statement.inbox_items - cards.length - addressed.length + cards.filter((card) => card.waits_on_owner === true).length;
   const sentence = view.statement.sentence;
   const stale = typeof sentence === "string" && sentence.startsWith(STALE_LEAD);
   const none = "Nothing " + (stale || view.statement.stale === true ? "known " : "") + "waits on the owner";
   // A sprint whose manager cannot hear the console is no card (ADR-console-111); the server's headline says so, as it does on the owner page (#1247).
-  const deaf = n === 0 && sentence === DEAF_SENTENCE;
+  const deaf = n === 0 && DEAF_HEADLINE.test(view.statement.headline);
   const nodes = [el("h1", "", deaf ? view.statement.headline : n === 0 ? none : n === 1 ? "1 thing waits on the owner" : n + " things wait on the owner")];
   if (stale) nodes.push(el("p", "sub", ownerWords(sentence)));
   if (steer > 0) nodes.push(el("p", "sub", steer === 1 ? "1 thing waits on you" : steer + " things wait on you"));
