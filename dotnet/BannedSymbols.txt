@@ -1,0 +1,8 @@
+# Symbols the solution does not use, read by Microsoft.CodeAnalysis.BannedApiAnalyzers (RS0030).
+# Rule NET4.b: no Debug or Trace output. The agent tools write to standard output, standard error and the
+# ILogger they are given; Debug and Trace add a second, unconfigured output channel.
+#
+# System.Console is deliberately not banned: the agent tools are console commands, and what they print to
+# standard output and standard error is their contract.
+T:System.Diagnostics.Debug;Rule NET4.b: no Debug output. Write through the ILogger the type is given, or to the command's output.
+T:System.Diagnostics.Trace;Rule NET4.b: no Trace output. Write through the ILogger the type is given, or to the command's output.
