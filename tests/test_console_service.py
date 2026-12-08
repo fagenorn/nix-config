@@ -1571,6 +1571,7 @@ class SigninServiceTest(Case):
         self.assertEqual(queue.jobs, [])
 
     def test_the_probe_after_a_sign_in_is_reserved_with_the_end_row(self):
+        """Catches a probe reserved in a later lock hold than the end row, or never (issue 2465): the base reserves none, so the hold that appends the end row releases with the profile not in flight."""
         queue = support.Queued()
         svc, _ = self.signin_world(dispatch=queue)
         while queue.jobs:
