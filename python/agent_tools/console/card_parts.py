@@ -16,6 +16,9 @@ out:
 - any other question gets its after only (the answer goes to the sprint's manager);
 - a permission card gets all four.
 
+An account-out card (issue 2400, `account_out_parts`) gets all four, by the step it names: `move`, `continue` or `signout`. Its why says
+the step is optional, and its after says the sprint resumes by itself when the account resets.
+
 A card with no steps gets the steps line `NO_STEPS` (its text under the label `Your steps: `) and
 `steps_missing` true.
 
@@ -70,6 +73,22 @@ PERMISSION = {
     "why": "The session runs it only with your yes",
     "steps": "Read the command and what it is for, then allow it once or refuse it",
     "after": "Allow runs the command once; refuse tells the manager no, and so does no answer within {minutes} minutes",
+}
+
+ACCOUNT_OUT = {
+    "what": "The manager of {title} waits for its account's allowance to reset, and another account has room",
+    "why": "Optional: you can leave it, and the step below only gets the sprint going sooner",
+    "steps": {
+        "move": "Press Move to another account: the manager goes on under an account that has room",
+        "continue": ("Press Continue: the console lifts the no-progress mark, so the manager can move "
+                     "to an account that has room"),
+        "signout": ("Sign out {profile}, the account {owner} added: the manager then moves to an account that has room, "
+                    "and {owner} has to sign in again to use it"),
+    },
+    "after": {
+        True: "If you do nothing, the sprint resumes by itself when its account resets, at the time shown",
+        False: "If you do nothing, the sprint resumes by itself when its account resets, which is not known yet",
+    },
 }
 
 
@@ -147,3 +166,12 @@ def permission_parts(prompt: object, title: str) -> dict:
     """The four parts of a permission card; `prompt` is the held prompt the card is for."""
     minutes = manager.PROMPT_HOLD_SECONDS // 60
     return _result({part: text.format(title=title, minutes=minutes) for part, text in PERMISSION.items()})
+
+
+def account_out_parts(title: str, action: str, profile: str | None, owner: str | None, until: str | None) -> dict:
+    """The four parts of an account-out card (issue 2400): `action` is the step it names (`move`, `continue` or
+    `signout`), `profile` the manager's account and `owner` the colleague who added it; `until` is the reset time, None
+    when unknown."""
+    return _result({"what": ACCOUNT_OUT["what"].format(title=title), "why": ACCOUNT_OUT["why"],
+                    "steps": ACCOUNT_OUT["steps"][action].format(profile=profile, owner=owner),
+                    "after": ACCOUNT_OUT["after"][until is not None]})

@@ -265,6 +265,17 @@ owner's ball), is one entry of `inbox.open`, after the stalls and the failed sta
      "last_status": <report status> | null, "answered": false,
      "waiting_since": "<time the stop was noticed>"}
 
+An account-out card (issue 2400) is one entry of `inbox.open`, right after the progress entries, for a sprint whose manager
+waits on its account's reset (`waits_on_reset`) and that is in the `room` argument (another account has room; none on a guest's
+view), when a step holds: the first of `move` (the sprint's `moves` note offers the move), `continue` (`no_progress_at` is set)
+and `signout` (the capacity entry of the manager's profile has a colleague's `owner`). It counts in `inbox_items` and the
+headline, not in the ball, and sets no sentence. Its entry is
+
+    {"type": "inbox_item", "reason": "account_out", "key": "account-out/<sprint id>", "project_id", "sprint_id", "title",
+     "headline": "<title> waits for its account to reset", "action": "move" | "continue" | "signout",
+     "profile": "<the manager's profile>" | null, "until": "<ISO time>" | null, "card_parts": [...],
+     "steps_missing": false, "answered": false, "waiting_since": "<time the manager's wait began>"}
+
 `PROGRESS_SENTENCE` says what the page offers. The sentence precedence is all out, stale, briefs,
 stalls, progress, sign-in, questions, then the existing ones.
 
@@ -1181,6 +1192,7 @@ BRIEF_SENTENCE = "Press Enter to approve the brief, or write a reply to ask for 
 QUESTION_SENTENCE = "Choose an option with its number and press Enter, or answer in your own words."
 MANAGER_SENTENCE = "Try again to start a new manager, or drop the sprint."
 PROGRESS_SENTENCE = "Tell the manager to continue, or drop the sprint."
+ACCOUNT_OUT_HEADLINE = "{title} waits for its account to reset"
 FAILED_START_HEADLINE = "The manager for {title} failed to start."
 SENTENCE_STOPS = " .!?"
 FAILED_START_SENTENCE = "Retry to start the manager, or drop the sprint."
@@ -2775,6 +2787,38 @@ def _progress_entry(sprint: SprintState) -> dict:
             "answered": False, "waiting_since": sprint.no_progress_at}
 
 
+def _account_out_entry(sprint: SprintState, action: str, until: str | None, owner: str | None) -> dict:
+    title = sprint_title(sprint)
+    profile = sprint.manager.profile
+    return {"type": "inbox_item", "reason": "account_out", "key": f"account-out/{sprint.sprint_id}",
+            "project_id": sprint.project_id, "sprint_id": sprint.sprint_id, "title": title,
+            "headline": ACCOUNT_OUT_HEADLINE.format(title=title.rstrip(SENTENCE_STOPS)),
+            "action": action, "profile": profile, "until": until,
+            **card_parts.account_out_parts(title, action, profile, owner, until),
+            "answered": False, "waiting_since": sprint.manager.at}
+
+
+def _account_out_cards(drafted: Mapping[str, Sequence[SprintState]], capacity: Mapping, moves: Mapping[str, MoveNote],
+                       room: Collection[str]) -> list[dict]:
+    """The account-out cards (issue 2400): one for each shown sprint in `room` whose manager waits on its account's reset
+    and for which a step holds, by `(waiting_since, sprint_id)`."""
+    owners = {e["profile"]: e.get("owner") for e in capacity["profiles"]}
+    cards = []
+    for group in drafted.values():
+        for sprint in group:
+            quota = started_quota(sprint, capacity)
+            if sprint.sprint_id not in room or sprint.manager is None or not waits_on_reset(sprint, quota):
+                continue
+            owner = owners.get(sprint.manager.profile)
+            note = moves.get(sprint.sprint_id)
+            action = ("move" if note is not None and note.offer else "continue" if sprint.no_progress_at is not None
+                      else "signout" if owner is not None else None)
+            if action is not None:
+                cards.append(_account_out_entry(sprint, action, quota.until if quota is not None else sprint.manager.until,
+                                                owner))
+    return sorted(cards, key=lambda c: (c["waiting_since"], c["sprint_id"]))
+
+
 def _signin_entry(entry: Mapping, runs: Mapping[str, Mapping]) -> dict:
     profile = entry["profile"]
     signin = entry["signin"]
@@ -2942,6 +2986,7 @@ def derive_view(
     unprogressed = sorted((s for group in drafted.values() for s in group if s.no_progress_at is not None
                            and not waits_on_reset(s, started_quota(s, capacity))),
                           key=lambda s: (s.no_progress_at, s.sprint_id))
+    account_outs = _account_out_cards(drafted, capacity, moves or {}, room)
     signins = sorted((e for e in capacity["profiles"] if isinstance(e.get("signin"), Mapping)
                       and e["signin"].get("ask") and not e.get("owner")), key=lambda e: e["profile"])
     adoptions = [dict(item) for item in adoption_items]
@@ -3096,7 +3141,7 @@ def derive_view(
     deaf = [sprint["sprint_id"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
             if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["sprint_id"] not in counted]
     held = card_entries.held_cards(entries, SENTENCE_STOPS)
-    open_count = (len(briefs) + len(stalls) + len(starts) + len(unprogressed) + len(signins) + len(adoptions)
+    open_count = (len(briefs) + len(stalls) + len(starts) + len(unprogressed) + len(account_outs) + len(signins) + len(adoptions)
                   + len(releases) + len(prompts) + len(asked) + len(retries) + len(registering) + len(applies) + len(confirms)
                   + len(failures) + len(trusts) + len(placed) + len(card_entries_open) + len(held))
     all_out = bool(capacity["all_out"])
@@ -3177,6 +3222,7 @@ def derive_view(
         "inbox": {"open": [_brief_entry(s) for s in briefs] + [_stall_entry(s) for s in stalls]
                           + [_failed_start_entry(s) for s in starts]
                           + [_progress_entry(s) for s in unprogressed]
+                          + account_outs
                           + held
                           + [_signin_entry(e, signin_runs) for e in signins]
                           + adoptions

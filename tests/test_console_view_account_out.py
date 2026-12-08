@@ -3,6 +3,7 @@ import dataclasses
 import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from agent_tools.console.capacity import MoveNote
 from agent_tools.console.sprints import NOT_PICKED_UP_AFTER_MS, Message
 from .test_console_view import A, T0, T0_MS, MIN, U, entry, iso, line, out, started, with_manager
 
@@ -96,3 +97,52 @@ class AccountOutMessageTest(unittest.TestCase):
         self.assertEqual((waiting["state"], waiting["state_until"]), ("waiting", U))
         held = self.row(T0_MS + MIN, out(), "approved", held=True)["approval"]
         self.assertEqual((held["state"], held["state_until"]), ("sent", None))
+
+
+class AccountOutCardTest(unittest.TestCase):
+    sprint = with_manager(started(A))
+    marked = dataclasses.replace(sprint, no_progress_at=iso(T0_MS + MIN))
+    NOW = T0_MS + 5 * MIN
+
+    def shown(self, sprint, capacity=None, room=True, offer=None, owner=None):
+        capacity = out() if capacity is None else capacity
+        if owner is not None:
+            capacity["profiles"][0]["owner"] = owner
+        moves = {} if offer is None else {A: MoveNote("a note", offer)}
+        return line(sprint, self.NOW, capacity=capacity, room=[A] if room else [], moves=moves)
+
+    def cards(self, view):
+        return [i for i in view["inbox"]["open"] if i["reason"] == "account_out"]
+
+    def test_one_card_names_the_step_that_moves_the_manager_and_what_happens_otherwise(self):
+        cases = (
+            ("move", self.marked, True, "colleague"),
+            ("continue", self.marked, False, "colleague"),
+            ("continue", self.marked, None, None),
+            ("signout", self.sprint, None, "colleague"),
+            ("signout", self.sprint, False, "colleague"),
+        )
+        for action, sprint, offer, owner in cases:
+            with self.subTest(action=action, offer=offer):
+                view = self.shown(sprint, offer=offer, owner=owner)
+                (card,) = self.cards(view)
+                self.assertEqual((card["key"], card["action"], card["profile"], card["until"], card["sprint_id"]),
+                                 (f"account-out/{A}", action, "work", U, A))
+                parts = {p["part"]: p["text"] for p in card["card_parts"]}
+                self.assertEqual(list(parts), ["what", "why", "steps", "after"])
+                self.assertIn("resumes by itself", parts["after"])
+                self.assertEqual(view["statement"]["inbox_items"], 1)
+                self.assertNotEqual(entry(view)["ball"], "owner")
+                self.assertEqual(entry(view)["manager_text"], KNOWN)
+        card = self.cards(self.shown(self.sprint, owner="colleague"))[0]
+        self.assertIn("colleague", " ".join(p["text"] for p in card["card_parts"]))
+
+    def test_there_is_no_card_without_room_or_without_a_step_that_holds_and_the_row_still_speaks(self):
+        for label, view in (("no room", self.shown(self.marked, room=False, offer=True, owner="colleague")),
+                            ("no step", self.shown(self.sprint, offer=False)),
+                            ("account has room", self.shown(self.marked, capacity={**out(), "profiles": []}, offer=True))):
+            with self.subTest(label):
+                self.assertEqual(self.cards(view), [])
+                if label != "account has room":
+                    self.assertEqual(entry(view)["manager_text"], KNOWN)
+        self.assertEqual(self.shown(self.sprint, offer=False)["statement"]["inbox_items"], 0)
