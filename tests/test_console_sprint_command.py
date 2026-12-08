@@ -258,15 +258,47 @@ class SprintCommandTest(Case):
         args = ("inbox", "--sprint", sid, "--secret-file", secret, "--port", self.port(svc))
         first = run_sprint(*args)
         self.assertEqual((first.returncode, first.stderr), (0, ""))
-        parsed = json.loads(first.stdout)
+        line, count = first.stdout.splitlines()
+        self.assertEqual(count, "sprint: 1 messages, end of inbox")
+        parsed = json.loads(line)
         self.assertIsInstance(parsed["messages"][0].pop("at"), str)
         self.assertEqual(parsed, {"messages": [{
             "id": message, "kind": "text", "text": "leave the importer's schema alone",
             "version": None}]})
-        self.assertEqual(len(first.stdout.splitlines()), 1)
         second = run_sprint(*args)
         self.assertEqual((second.returncode, second.stderr), (0, ""))
-        self.assertEqual(json.loads(second.stdout), {"messages": []})
+        self.assertEqual(second.stdout.splitlines(), ['{"messages":[]}', "sprint: 0 messages, end of inbox"])
+
+    def test_inbox_cut_by_a_closed_pipe_confirms_nothing(self):
+        svc = self.open()
+        sid = self.goal(svc)
+        message, secret = self.messaged(svc, sid)
+        args = ("inbox", "--sprint", sid, "--secret-file", secret, "--port", self.port(svc))
+        reads = lambda: [row for row in support.log_rows(self.store) if row[2] == "sprint.read"]
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            cut = subprocess.run(
+                [sys.executable, "-m", "agent_tools.console.sprint", *args],
+                env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")},
+                stdout=write_end, stderr=subprocess.PIPE, text=True, timeout=30)
+        finally:
+            os.close(write_end)
+        self.assertEqual((cut.returncode, cut.stderr),
+                         (1, "sprint: inbox output was cut; nothing confirmed\n"))
+        self.assertEqual(reads(), [])
+        again = run_sprint(*args)
+        self.assertEqual((again.returncode, again.stderr), (0, ""))
+        line, count = again.stdout.splitlines()
+        self.assertEqual([m["id"] for m in json.loads(line)["messages"]], [message])
+        self.assertEqual(count, "sprint: 1 messages, end of inbox")
+        (read,) = reads()
+        self.assertEqual(json.loads(read[4]),
+                         {"sprint_id": sid, "through": message, "covers": [message]})
+        done = run_sprint(*args)
+        self.assertEqual((done.returncode, done.stdout.splitlines()),
+                         (0, ['{"messages":[]}', "sprint: 0 messages, end of inbox"]))
+        self.assertEqual(len(reads()), 1)
 
     def test_inbox_prints_an_approval_a_change_request_and_a_text_each_once_in_order(self):
         svc = self.open()
@@ -282,7 +314,7 @@ class SprintCommandTest(Case):
         args = ("inbox", "--sprint", sid, "--secret-file", secret, "--port", self.port(svc))
         got = run_sprint(*args)
         self.assertEqual((got.returncode, got.stderr), (0, ""))
-        messages = json.loads(got.stdout)["messages"]
+        messages = json.loads(got.stdout.splitlines()[0])["messages"]
         ids = [row[0] for row in support.log_rows(self.store)
                if row[2] in ("sprint.messaged", "brief.replied", "brief.approved")]
         self.assertEqual([m["id"] for m in messages], ids)
@@ -292,7 +324,7 @@ class SprintCommandTest(Case):
             [("text", None, "start with the reader"), ("changes", 1, "smaller slices"),
              ("approved", 2, None), ("text", None, "and keep the tests")])
         again = run_sprint(*args)
-        self.assertEqual((again.returncode, json.loads(again.stdout)), (0, {"messages": []}))
+        self.assertEqual((again.returncode, json.loads(again.stdout.splitlines()[0])), (0, {"messages": []}))
 
     def test_reply_records_under_its_message_and_without_the_secret_nothing(self):
         svc = self.open()
@@ -329,7 +361,7 @@ class SprintCommandTest(Case):
         port = self.port(svc)
         got = run_sprint("inbox", "--port", port, env=env)
         self.assertEqual((got.returncode, got.stderr), (0, ""))
-        self.assertEqual([m["id"] for m in json.loads(got.stdout)["messages"]], [message])
+        self.assertEqual([m["id"] for m in json.loads(got.stdout.splitlines()[0])["messages"]], [message])
         got = run_sprint("reply", "--message", str(message), "--reply-file", "-",
                          "--port", port, env=env, stdin="done")
         self.assertEqual((got.returncode, got.stdout, got.stderr),
@@ -632,11 +664,12 @@ class SprintCommandTest(Case):
             with self.subTest(name):
                 self.assertEqual((got.returncode, got.stderr), (0, ""))
                 lines = got.stdout.splitlines()
-                self.assertEqual(len(lines), 3)
+                self.assertEqual(len(lines), 4 if name == "inbox" else 3)
                 self.assertEqual(lines[1], sprints.NOTICE_BLOCK_HEAD)
                 self.assertRegex(lines[2], self.CLAIM_LINE)
                 if name == "inbox":
                     self.assertEqual(json.loads(lines[0]), {"messages": []})
+                    self.assertEqual(lines[3], "sprint: 0 messages, end of inbox")
                 else:
                     self.assertEqual(json.loads(lines[0])["decision"], "none")
 
@@ -650,7 +683,7 @@ class SprintCommandTest(Case):
                 got = self.inbox(svc, sid)
                 self.assertEqual((got.returncode, got.stderr), (0, ""))
                 lines = got.stdout.splitlines()
-                self.assertEqual(len(lines), 3)
+                self.assertEqual(len(lines), 4)
                 self.assertEqual(lines[1], sprints.NOTICE_BLOCK_HEAD)
                 self.assertRegex(lines[2], r"- heads-up from the owner, (just now|\d+ min ago): "
                                            r"routes are frozen until Friday")
@@ -659,7 +692,7 @@ class SprintCommandTest(Case):
             with self.subTest(sid=sid, phase="withdrawn"):
                 got = self.inbox(svc, sid)
                 self.assertEqual((got.returncode, got.stderr), (0, ""))
-                self.assertEqual(len(got.stdout.splitlines()), 1)
+                self.assertEqual(len(got.stdout.splitlines()), 2)
 
     def test_inbox_and_status_print_no_block_without_another_sprints_notice(self):
         svc = self.open()
@@ -668,12 +701,12 @@ class SprintCommandTest(Case):
         d = svc.state_goal("owner/p00", "make the importer resumable")
         self.assertEqual(self.notice(svc, a, CLAIM).returncode, 0)
         for sid in (a, d):
-            for got in (self.inbox(svc, sid), self.status_with_secret(svc, sid)):
-                self.assertEqual((got.returncode, len(got.stdout.splitlines())), (0, 1))
+            for got, lines in ((self.inbox(svc, sid), 2), (self.status_with_secret(svc, sid), 1)):
+                self.assertEqual((got.returncode, len(got.stdout.splitlines())), (0, lines))
         notice = self.notice_rows()[-1][0]
         self.assertEqual(self.withdraw_notice(svc, a, "--notice", notice).returncode, 0)
-        for got in (self.inbox(svc, b), self.status_with_secret(svc, b)):
-            self.assertEqual((got.returncode, len(got.stdout.splitlines())), (0, 1))
+        for got, lines in ((self.inbox(svc, b), 2), (self.status_with_secret(svc, b), 1)):
+            self.assertEqual((got.returncode, len(got.stdout.splitlines())), (0, lines))
 
     def test_a_hand_off_is_for_you_in_its_addressees_block_and_plain_in_anothers(self):
         svc = self.open()
@@ -1060,8 +1093,8 @@ class SprintCommandTest(Case):
         self.assertEqual(got[0], 204)
         got = run_sprint("inbox", "--sprint", sid, "--secret-file", secret, "--port", port)
         self.assertEqual((got.returncode, got.stderr), (0, ""))
-        self.assertEqual(len(got.stdout.splitlines()), 1)
-        last = json.loads(got.stdout)["messages"][-1]
+        self.assertEqual(len(got.stdout.splitlines()), 2)
+        last = json.loads(got.stdout.splitlines()[0])["messages"][-1]
         self.assertIsInstance(last.pop("at"), str)
         self.assertIsInstance(last.pop("id"), int)
         self.assertEqual(last, {
@@ -1218,7 +1251,7 @@ class RecapTest(Case):
         at = svc.send_report(sid, secret, REPORT)
         svc.send_brief(sid, secret, PARTS)
         svc.reply_brief("owner/p01", sid, 2, "split the importer")
-        svc.read_inbox(sid, secret)
+        support.read_whole(svc, sid, secret)
         got = svc.recap(sid, secret)
         self.assertEqual(got["brief"], {"version": 2, "decision": "changes",
                                         "reply": "split the importer", "parts": PARTS})
