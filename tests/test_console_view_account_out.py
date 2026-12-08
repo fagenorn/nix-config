@@ -241,6 +241,17 @@ class AccountOutCardTest(unittest.TestCase):
                 for card in cards:
                     self.assertNotIn("Continue", " ".join(p["text"] for p in card["card_parts"]))
 
+    def test_a_sprint_in_unmoved_gets_no_card_promising_the_console_moves_it(self):
+        for label, sprint in (("marked", self.marked), ("unmarked", self.sprint)):
+            with self.subTest(label):
+                shown = line(sprint, self.NOW, capacity=out(), room=[A], unmoved=[A])
+                self.assertEqual(self.cards(shown), [])
+                self.assertEqual([c["action"] for c in self.cards(self.shown(sprint))], ["auto"])
+                owned = out()
+                owned["profiles"][0]["owner"] = "colleague"
+                self.assertEqual([c["action"] for c in self.cards(
+                    line(sprint, self.NOW, capacity=owned, room=[A], unmoved=[A]))], ["signout"])
+
     def test_a_stalled_sprint_gets_no_card_saying_nothing_is_to_press_since_the_console_will_not_move_it(self):
         for label, sprint in (("marked", self.marked), ("unmarked", self.sprint)):
             stalled = dataclasses.replace(sprint, stalled="the manager stopped again after it was brought back",

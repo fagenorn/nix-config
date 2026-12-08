@@ -278,7 +278,7 @@ An account-out card (issue 2400) is one entry of `inbox.open`, right after the p
 waits on its account's reset (`waits_on_reset`) and that is in the `room` argument (another account has room; none on a guest's
 view), when a step holds: the first of `move` (the sprint's `moves` note offers the move) and `signout` (the capacity entry of the
 manager's profile has a colleague's `owner`), else `auto` (no `moves` note: the console moves the manager itself, and the card has
-no button, and none for a stalled sprint, which the console does not move); a `moves` note that offers no move gives none. The no-progress mark does not change the card (#2418): a marked sprint
+no button, and none for a stalled sprint, which the console does not move, nor for one in the `unmoved` argument, a listed manager the console cannot move now: no stopper, the revival limit reached or no work); a `moves` note that offers no move gives none. The no-progress mark does not change the card (#2418): a marked sprint
 gets the card an unmarked one gets, and no card names Continue. The card is optional: it counts
 in neither `inbox_items` nor the "needs you" headline, nor in the ball. When it is all that is open the headline is
 `OPTIONAL_HEADLINE` ("Nothing needs you; 1 optional step", "<n> optional steps"; after the all-out, stale and deaf headlines, so a
@@ -3001,7 +3001,7 @@ def _account_out_entry(sprint: SprintState, action: str, until: str | None, owne
 
 
 def _account_out_cards(drafted: Mapping[str, Sequence[SprintState]], capacity: Mapping, moves: Mapping[str, MoveNote],
-                       room: Collection[str], now_ms: int | None) -> list[dict]:
+                       room: Collection[str], now_ms: int | None, unmoved: Collection[str] = ()) -> list[dict]:
     """The account-out cards (issue 2400): one for each shown sprint in `room` whose manager waits on its account's reset
     and for which a step holds, by `(waiting_since, sprint_id)`."""
     owners = {e["profile"]: e.get("owner") for e in capacity["profiles"]}
@@ -3014,7 +3014,8 @@ def _account_out_cards(drafted: Mapping[str, Sequence[SprintState]], capacity: M
             owner = owners.get(sprint.manager.profile)
             note = moves.get(sprint.sprint_id)
             action = ("move" if note is not None and note.offer else "signout" if owner is not None
-                      else "auto" if note is None and sprint.stalled is None else None)
+                      else "auto" if note is None and sprint.stalled is None
+                      and sprint.sprint_id not in unmoved else None)
             if action is not None:
                 cards.append(_account_out_entry(sprint, action, quota.until if quota is not None else sprint.manager.until,
                                                 owner))
@@ -3132,7 +3133,7 @@ def derive_view(
     engine_roots: Mapping[str, Sequence[Mapping]] | None = None,
     engine_earlier: Iterable[engine_runs_module.RunState] = (),
     past_records: Mapping[tuple[str, str, str], InboxRecord] | None = None,
-    owner_view: bool = True, room: Collection[str] = (), activity: ActivityFold = NO_ACTIVITY,
+    owner_view: bool = True, room: Collection[str] = (), unmoved: Collection[str] = (), activity: ActivityFold = NO_ACTIVITY,
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -3207,7 +3208,7 @@ def derive_view(
                            if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))
                            and not waits_on_reset(s, started_quota(s, capacity), now_ms)),
                           key=lambda s: (s.no_progress_at, s.sprint_id))
-    account_outs = _account_out_cards(drafted, capacity, moves or {}, room, now_ms)
+    account_outs = _account_out_cards(drafted, capacity, moves or {}, room, now_ms, unmoved)
     unwakeable = sorted(((since, s) for group in drafted.values() for s in group
                          if (since := unwakeable_since(s)) is not None),
                         key=lambda pair: (pair[0], pair[1].sprint_id))

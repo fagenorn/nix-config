@@ -3,6 +3,8 @@ fixtures are those of `test_console_idle_service`.
 
 Run: just agent-workflow-tests
 """
+import sqlite3
+
 from agent_tools.console import signin, sprints
 from . import console_test_support as support
 from .test_console_idle_service import RESET, IdleCase
@@ -203,13 +205,34 @@ class AccountOutServiceTest(IdleCase):
         svc.log._connection.execute(
             "CREATE TRIGGER no_start BEFORE INSERT ON events WHEN NEW.kind = 'manager.started' "
             "BEGIN SELECT RAISE(ABORT, 'injected'); END")
-        try:
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "injected"):
             self.poll(svc, 300)
-        except Exception:  # noqa: BLE001 -- the failed append may reach the poll or the dispatcher
-            pass
         self.assertEqual([c.profile for c in self.launches.calls], ["work", "home"])
         self.assertEqual((self.continued(), len(self.rows("manager.started"))), ([], 1))
         self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+
+    def cards(self, svc):
+        return [i["action"] for i in self.live(svc)["inbox"]["open"] if i["reason"] == "account_out"]
+
+    def test_a_listed_manager_the_console_has_no_stopper_to_move_gets_no_card_promising_a_move(self):
+        for label, marked in (("marked", True), ("unmarked", False)):
+            with self.subTest(label):
+                self.setUp()
+                svc, sid, _ = self.arrived()
+                if marked:
+                    self.mark(svc, sid, 100)
+                self.report(svc, 100, self.exhausted(RESET))
+                self.poll(svc, 300)
+                self.assertIs(self.entry(svc, sid)["room"], True)
+                self.assertEqual(self.cards(svc), [])
+        with self.subTest("with a stopper, a manager that still works is moved once idle and the card says so"):
+            self.setUp()
+            svc, sid = self.listed_out()
+            self.append(svc, [("manager.no_progress", "owner/p01", {"sprint_id": sid, "goal": GOAL, "status": None})])
+            self.seen_row(svc, sid, state="working")
+            self.poll(svc, 200)
+            self.assertEqual(self.stops, [])
+            self.assertEqual(self.cards(svc), ["auto"])
 
     def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
         svc, sid, _ = self.arrived()
