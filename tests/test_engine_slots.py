@@ -344,6 +344,72 @@ class BatchSlotsTest(unittest.TestCase):
         self.assertEqual(len([run for run in project.runs() if (run / "slots").exists()]), 2)
 
 
+class HostBuildSlotsTest(unittest.TestCase):
+    def test_delivers_of_two_accounts_hold_at_most_the_declared_host_builds_and_a_sigkilled_one_frees_its_slot(self) -> None:
+        shared = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(shared, ignore_errors=True))
+        declaration = {**ONE_SLOT, "build_slots": 2}
+        projects, logs, processes = [], [], []
+        for issue in (1512, 1513, 1514):  # each project has its own HOME and holder; the slot directory is shared
+            project = EngineProject(self)
+            project.env.pop("CLAUDE_ACCOUNT", None)
+            project.env["BUILD_SLOT_DIR"] = str(shared / "slots")
+            copy_roles(project, "implementer")
+            project.declare(declaration)
+            log = install_launcher(project, "block")
+            self.addCleanup(lambda log=log: Path(f"{log}.release").write_text("go", encoding="utf-8"))
+            procedures = one_step(project)
+            argv, options = project.command("deliver", str(issue), "--procedures", str(procedures),
+                                            "--plan", "blueprint", stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE)
+            projects.append((project, argv, options))
+            logs.append(log)
+        self.assertEqual(len({project.world.home for project, _, _ in projects}), 3)
+
+        def start(index: int) -> subprocess.Popen:
+            _, argv, options = projects[index]
+            process = subprocess.Popen(argv, **options)
+            self.addCleanup(process.communicate)  # cleanups run last-in first: kill, then reap
+            self.addCleanup(process.kill)
+            processes.append(process)
+            return process
+
+        for index in (0, 1):
+            start(index)
+            wait_for(self, logs[index].exists, f"delivery {index} never launched its session", 60)
+        start(2)
+        third = projects[2][0]
+        wait_for(self, lambda: any(e["event"] == "wait_started" for run in third.runs()
+                                   for e in third.events(run)), "the third delivery never waited", 30)
+        time.sleep(1.0)
+        (run,) = third.runs()
+        waiting = third.events(run)
+        launched = logs[2].exists()
+        processes[0].send_signal(signal.SIGKILL)
+        processes[0].wait()
+        wait_for(self, logs[2].exists, "the third delivery did not launch on the freed slot", 60)
+        for log in logs:
+            Path(f"{log}.release").write_text("go", encoding="utf-8")
+        for process in processes[1:]:
+            stdout, stderr = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, stderr)
+
+        self.assertFalse(launched)
+        (started_wait,) = [e for e in waiting if e["event"] == "wait_started"]
+        self.assertEqual({k: v for k, v in started_wait.items() if k != "at"},
+                         {"event": "wait_started", "wait": "host-build", "until": None})
+        self.assertEqual([e for e in waiting if e["event"] in ("session_starting", "wait_ended")], [])
+        events = third.events(run)
+        (ended,) = [e for e in events if e["event"] == "wait_ended"]
+        self.assertEqual(ended["wait"], "host-build")
+        order = [(e["event"], e.get("step")) for e in events]
+        self.assertLess(order.index(("wait_started", None)), order.index(("wait_ended", None)))
+        self.assertLess(order.index(("wait_ended", None)), order.index(("session_starting", "draft")))
+        for project, _, _ in projects[:2]:  # the first two found a slot free, so recorded no wait
+            for run in project.runs():
+                self.assertEqual([e for e in project.events(run) if e["event"] == "wait_started"], [])
+
+
 class HoldTest(unittest.TestCase):
     def test_hold_takes_only_the_declared_slots_and_reports_one_wait(self) -> None:
         root = Path(tempfile.mkdtemp())

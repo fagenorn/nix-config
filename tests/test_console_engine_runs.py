@@ -345,7 +345,7 @@ class SprintEngineTest(unittest.TestCase):
         self.assertEqual(SprintEngine(waits=frozenset({"lock", "checks"})).as_json(),
                          {"moving": False, "waits": ["checks", "lock"]})
         every = SprintEngine(waits=frozenset(engine_ledger.WAITS)).as_json()["waits"]
-        self.assertEqual(every, ["checks", "host-slot", "lock", "usage-limit"])
+        self.assertEqual(every, ["checks", "host-build", "host-slot", "lock", "usage-limit"])
 
 
 class IncrementalTest(unittest.TestCase):

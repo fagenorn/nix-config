@@ -30,6 +30,11 @@ path that exists and is not a stack record file (only an absent one means unstac
 whichever entry continues it, and a run created without the file is unstacked. A stop at `blocker-dropped` ends its detail
 with a sentence naming the run's blocker.
 
+Beside those agent slots, a run holds one of the host's build slots (`build_slot`, ADR-delivery-042) for its whole
+walk, a continued run and the reload exec after an engine update included (the exec closes the descriptor, so the
+reloaded engine takes one again): a host that declares `build_slots` and has none free gets `wait_started` (`until`
+null) and `wait_ended` of the `host-build` wait, and a run started under a holder of a live slot uses that slot.
+
 An agent step runs as one headless session (`engine_session`) in the project root: its role body, rendered prompt and a
 session record are stored under the run's `sessions/`, the session holds one of the engine route's agent slots
 (`engine_slots`; the slots of the root run's directory, or of the batch directory `deliver` was given, ADR-delivery-031)
@@ -203,7 +208,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from agent_tools.delivery import (
-    brief_evidence, cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
+    brief_evidence, build_slot, cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
     engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
     engine_session, engine_slots, engine_stop, engine_strays, engine_migrate, host_admission, procedure_terms,
     rule_reader, session_spend, stacked_branch,
@@ -256,6 +261,7 @@ def _guard(directory: str | None = None) -> engine_guard.Hook | engine_guard.Una
 
 
 OWNER_DECISION = "owner-decision"
+BUILD_WAIT = "host-build"  # the wait for one of the host's build slots (`build_slot`, ADR-delivery-042)
 
 
 def _host() -> str:
@@ -429,6 +435,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
     reading = engine_runs.read_issue(lambda: reader or engine_housekeeping.default_issue_reader(
         snapshot["bindings"]["tracker"], snapshot["project"]["root"]), issue)
     slots = _admitted()
+    builds = build_slot.declared()
     holder = {"pid": os.getpid(), "started": _now()}
     held: list[int] = []
     continued = False
@@ -535,29 +542,31 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         _release(held)
         raise
     try:
-        if moved is not None:
-            return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock, answer))
-        if continued:
-            origin = _reload_origin(run_dir)
-            parked = _parked_stop(run_dir)
-            try:
-                _continue(run_dir, table, inputs, answer)
-            except (engine_session.EngineStop, engine_stop.Stopped):
-                raise
-            except Exception as error:  # a recovery grading that raises ends the run at the stop, as a walk's error does
-                if not engine_session.ending():
-                    engine_ledger.record_fault(run_dir, error)
-                raise Fault(str(error) or type(error).__name__) from error
-            if origin is not None:
-                engine_ledger.append_event(run_dir, {"event": "run_reloaded", "at": _now(),
-                                                     "from": origin, "to": dict(installed)})
-        engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
-                                      tracker=tracker_factory, identity=identity)
-        return _parked(table, guard, run_dir, supplied["repo"], issue,
-                       _walk_recorded(run_dir, table,
-                                      _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch),
-                                              tuple(snapshot["bindings"]["paths"]["standards"])),
-                                      clock, renew_first=continued and parked))
+        with build_slot.hold(builds, on_wait=lambda: _record(run_dir, "wait_started", wait=BUILD_WAIT, until=None),
+                             on_waited=lambda: _record(run_dir, "wait_ended", wait=BUILD_WAIT)):
+            if moved is not None:
+                return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock, answer))
+            if continued:
+                origin = _reload_origin(run_dir)
+                parked = _parked_stop(run_dir)
+                try:
+                    _continue(run_dir, table, inputs, answer)
+                except (engine_session.EngineStop, engine_stop.Stopped):
+                    raise
+                except Exception as error:  # a recovery grading that raises ends the run at the stop, as a walk's error does
+                    if not engine_session.ending():
+                        engine_ledger.record_fault(run_dir, error)
+                    raise Fault(str(error) or type(error).__name__) from error
+                if origin is not None:
+                    engine_ledger.append_event(run_dir, {"event": "run_reloaded", "at": _now(),
+                                                         "from": origin, "to": dict(installed)})
+            engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
+                                          tracker=tracker_factory, identity=identity)
+            return _parked(table, guard, run_dir, supplied["repo"], issue,
+                           _walk_recorded(run_dir, table,
+                                          _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch),
+                                                  tuple(snapshot["bindings"]["paths"]["standards"])),
+                                          clock, renew_first=continued and parked))
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
     finally:

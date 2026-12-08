@@ -98,6 +98,7 @@ PROVE = "prove"
 READINGS = ("moving", "waiting", "stopped", "not_running", "done")
 WAIT_TEXT = {"usage-limit": "waiting out a usage limit",
              "host-slot": "waiting for a free session slot on this host",
+             "host-build": "waiting for a free build slot on this host",
              "lock": sprints.NOW_LOCK_TEXT, "checks": sprints.NOW_CI_TEXT}
 # What follows the stop's name. A stop for the owner's decision is the manager's to answer, so it reads that and
 # never asks the owner, whose heading says they are done for now.
@@ -308,8 +309,8 @@ class SprintEngine:
 
     @property
     def later(self) -> str | None:
-        """The wait that ends by itself, a usage limit before a free host slot."""
-        for wait in ("usage-limit", "host-slot"):
+        """The wait that ends by itself, a usage limit before a free host slot, a session slot before a build slot."""
+        for wait in ("usage-limit", "host-slot", "host-build"):
             if wait in self.waits:
                 return WAIT_TEXT[wait]
         return None
