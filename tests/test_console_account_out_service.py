@@ -197,6 +197,20 @@ class AccountOutServiceTest(IdleCase):
         self.assertEqual((started["profile"], started["moved"], started["continued"]), ("home", True, True))
         self.assertIsNone(svc._sprints[sid].no_progress_at)
 
+    def test_a_takeover_whose_start_row_cannot_be_written_records_no_continued_row_and_keeps_the_mark(self):
+        svc, sid = self.listed_out()
+        self.append(svc, [("manager.no_progress", "owner/p01", {"sprint_id": sid, "goal": GOAL, "status": None})])
+        svc.log._connection.execute(
+            "CREATE TRIGGER no_start BEFORE INSERT ON events WHEN NEW.kind = 'manager.started' "
+            "BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        try:
+            self.poll(svc, 300)
+        except Exception:  # noqa: BLE001 -- the failed append may reach the poll or the dispatcher
+            pass
+        self.assertEqual([c.profile for c in self.launches.calls], ["work", "home"])
+        self.assertEqual((self.continued(), len(self.rows("manager.started"))), ([], 1))
+        self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+
     def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
         svc, sid, _ = self.arrived()
         self.mark(svc, sid, 100)
