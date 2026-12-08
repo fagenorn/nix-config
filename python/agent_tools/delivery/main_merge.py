@@ -30,11 +30,13 @@ parent does not is the other. The main set (`_main_set`) is main's history since
 from `tip` that the fork point, the recorded bases (`reviews.base` and the fast-forwards of `reviews.forwarded`) and the fence
 do not hold, never entering the chain, so a later sync that takes a commit cannot hide an earlier copy of it. A walked commit
 that is not in the main set carries main (`_carries`) when it adds to a path every non-blank line of a hunk a main set
-commit added there (one shared line is no carrying), when in a hunk that adds no non-blank line it removes a line a main set
-commit removed there, or when its change to a path is opaque (binary, mode, blank-only, an empty file) where a main set
-commit's is: a squash, a cherry-pick, a rebase. What a main set merge's own settlement wrote (`_resolution`, the diff from
-a fresh merge of its parents) counts as a main set change, and a walked merge that is no merge of main is read by its own
-settlement the same way, so a lane merge that slips main's change in is `brought`. With a recorded base, a head that does
+commit added there, when in a hunk that adds no non-blank line it removes every non-blank line of a hunk a main set commit
+removed there without adding any (one shared line is no carrying), or when its change to a path is opaque (binary, mode,
+blank-only, an empty file) where a main set commit's is: a squash, a cherry-pick, a rebase. What a main set merge's own
+settlement wrote (`_resolution`, the diff from a fresh merge of its parents, made with the plain conflict style whatever
+the user configured) counts as a main set change, and a walked merge that is no merge of main is read by its own
+settlement the same way, so a lane merge that slips main's change in is `brought`; only the lines a settlement added count,
+for the lines it dropped (the markers, the side it did not keep) are no removal the merge made. With a recorded base, a head that does
 not hold it, or a record that names none, is `unproven`, and a chain that sits on no recorded base or fast-forward is a
 rebase, so its oldest commit is `brought`; a first-parent line that never meets main's is `unproven` with or without a
 record.
@@ -279,15 +281,14 @@ def _takes_main(path: Path, parents: list[str], tip_line: set[str]) -> bool:
 
 
 class Section(NamedTuple):
-    """One file's part of one commit's `git log -p -U0` output: `added` the non-blank lines the hunks add, `removed` the
-    non-blank lines they remove, `gone` the non-blank lines removed by hunks that add no non-blank line, `hunks` the
-    non-blank lines each hunk adds (one set per hunk that adds any), `opaque` whether the change shows no line to compare
+    """One file's part of one commit's `git log -p -U0` output: `added` the non-blank lines the hunks add, `hunks` the
+    non-blank lines each hunk adds (one set per hunk that adds any), `drops` the non-blank lines each hunk that adds no
+    non-blank line removes (one set per such hunk that removes any), `opaque` whether the change shows no line to compare
     (a binary file, a mode change, a hunk that adds and removes only blank lines, no hunk at all)."""
 
     added: frozenset[str]
-    removed: frozenset[str]
-    gone: frozenset[str]
     hunks: tuple[frozenset[str], ...]
+    drops: tuple[frozenset[str], ...]
     opaque: bool
 
 
@@ -324,20 +325,18 @@ def _section(lines: list[str]) -> Section:
         elif line.startswith(("Binary files ", "old mode ", "new mode ")):
             opaque = True
     added: set[str] = set()
-    removed: set[str] = set()
-    gone: set[str] = set()
     each: list[frozenset[str]] = []
+    drops: list[frozenset[str]] = []
     for adds, removes in hunks:
         wrote = [line for line in adds if line.strip()]
         taken = [line for line in removes if line.strip()]
         opaque = opaque or (not wrote and (bool(adds) or not taken))  # nothing but blank lines changed
         added.update(wrote)
-        removed.update(taken)
         if wrote:
             each.append(frozenset(wrote))
-        else:
-            gone.update(taken)
-    return Section(frozenset(added), frozenset(removed), frozenset(gone), tuple(each), opaque or not hunks)
+        elif taken:
+            drops.append(frozenset(taken))
+    return Section(frozenset(added), tuple(each), tuple(drops), opaque or not hunks)
 
 
 def _grouped(body: str) -> dict[str, Section]:
@@ -367,15 +366,20 @@ def _sections(path: Path, *args: str) -> dict[str, dict[str, Section]]:
 def _resolution(path: Path, merge: str, parents: list[str], names: Sequence[str] = ()) -> dict[str, Section]:
     """What `merge` holds that a fresh merge of its parents does not, per path (the sections of the diff from that merge's
     tree, written with its conflicts in place, to `merge`'s tree; of `names` only when given): the lines a hand settlement
-    wrote. A merge of more than two parents is read against its first parent."""
+    wrote. A merge of more than two parents is read against its first parent. Only the lines the settlement added count
+    (`added` and `hunks`, and `opaque`): the lines it dropped are the markers and the side it did not keep, which no
+    commit removed. The marker tree is made with the plain conflict style (`merge.conflictStyle=merge`), so a configured
+    `diff3` base section is never in it."""
     left = f"{parents[0]}^{{tree}}"
     if len(parents) == 2:
-        done = _git(path, "merge-tree", "--write-tree", "--no-messages", *parents, check=False)
+        done = _git(path, "-c", "merge.conflictStyle=merge", "merge-tree", "--write-tree", "--no-messages", *parents,
+                    check=False)
         if done.returncode not in (0, 1):
             raise MergeError(f"git merge-tree: {done.stderr.strip() or done.returncode}")
         left = done.stdout.split("\n")[0].strip()
-    return _grouped(_git(path, "diff", *_DIFF, left, f"{merge}^{{tree}}",
-                         *(["--", *(f":(literal){name}" for name in names)] if names else [])).stdout)
+    found = _grouped(_git(path, "diff", *_DIFF, left, f"{merge}^{{tree}}",
+                          *(["--", *(f":(literal){name}" for name in names)] if names else [])).stdout)
+    return {name: section._replace(drops=()) for name, section in found.items()}
 
 
 def _main_set(path: Path, tip: str, excluded: Sequence[str], chain: Sequence[str]) -> dict[str, list[str]]:
@@ -414,16 +418,17 @@ def _brings(path: Path, parents: list[str], tip_line: set[str], main_set: Mappin
 
 def _carries(mine: Mapping[str, Section], mains: Mapping[str, Section]) -> bool:
     """Whether a commit whose sections are `mine` carries history of main, per path both changed: it adds every non-blank
-    line of a hunk a main commit added there; in a hunk adding no non-blank line it removes a line a main commit removed
-    there; or its change is opaque where a main commit's is. One line a main commit also added is no carrying: ordinary
-    lines (`return None`, a closing bracket) recur in unrelated changes."""
+    line of a hunk a main commit added there; in a hunk adding no non-blank line it removes every non-blank line of a hunk
+    a main commit removed there without adding any; or its change is opaque where a main commit's is. One line a main
+    commit also added or removed is no carrying: ordinary lines (`return None`, a closing bracket) recur in unrelated
+    changes."""
     for name, section in mine.items():
         main = mains.get(name)
         if main is None:
             continue
-        if (section.opaque and main.opaque) or section.gone & main.removed:
+        if (section.opaque and main.opaque) or any(hunk <= section.added for hunk in main.hunks):
             return True
-        if any(hunk <= section.added for hunk in main.hunks):
+        if any(drop <= own for drop in main.drops for own in section.drops):
             return True
     return False
 
@@ -448,8 +453,8 @@ def _carriers(path: Path, candidates: list[str], merges: Mapping[str, list[str]]
         for name, section in sections.items():
             old = merged.get(name)
             merged[name] = section if old is None else Section(
-                old.added | section.added, old.removed | section.removed, old.gone | section.gone,
-                old.hunks + section.hunks, old.opaque or section.opaque)
+                old.added | section.added, old.hunks + section.hunks, old.drops + section.drops,
+                old.opaque or section.opaque)
 
     theirs = _sections(path, "--no-merges", "--full-history", tip, *(["--not", *excluded] if excluded else []), "--",
                        *(f":(literal){name}" for name in names))

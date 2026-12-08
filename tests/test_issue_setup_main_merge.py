@@ -1230,6 +1230,43 @@ class MergeStandingTest(unittest.TestCase):
 
             self.assertIsNone(self.verdict(w, self.based_holder(w, base)))
 
+    STUBS = "def one():\n    pass\n\n\ndef two():\n    x = 1\n\n\ndef three():\n    y = 2\n"
+
+    def stubs_world(self, w: SyncWorld) -> str:
+        """`f.py` of three functions on main and on the branch; main then fills in `one()`. Returns the recorded base."""
+        w.advance_main("f.py", self.STUBS)
+        w.worktree_git("fetch", "origin")
+        w.worktree_git("rebase", "origin/main")
+        base = self.merge_base(w)
+        w.advance_main("f.py", self.STUBS.replace("def one():\n    pass\n", "def one():\n    return 1\n"))
+        w.worktree_git("fetch", "origin")
+        return base
+
+    def test_a_lane_merge_that_keeps_one_side_of_a_conflict_is_not_brought_whatever_the_conflict_style(self):
+        for style in ("merge", "diff3", "zdiff3"):
+            with self.subTest(style), self.world() as w:
+                base = self.stubs_world(w)
+                w.worktree_git("config", "merge.conflictStyle", style)
+                w.worktree_git("switch", "-c", "lane")
+                w.commit("f.py", self.STUBS.replace("    y = 2\n", "    pass\n"), "lane stubs three")
+                w.worktree_git("switch", w.BRANCH)
+                kept = self.STUBS.replace("    y = 2\n", "    y = 3\n")
+                w.commit("f.py", kept, "own edits three")
+                w.worktree_git("merge", "--no-ff", "--no-commit", "lane", check=False)
+                (w.worktree / "f.py").write_text(kept, encoding="utf-8")  # keeps the branch's side
+                w.worktree_git("add", "f.py")
+                w.worktree_git("commit", "-m", "merge the lane")
+
+                self.assertIsNone(self.verdict(w, self.based_holder(w, base)))
+
+    def test_an_own_deletion_of_a_line_main_replaced_elsewhere_in_the_file_is_not_brought(self):
+        with self.world() as w:
+            base = self.stubs_world(w)
+            w.commit("f.py", self.STUBS.replace("    x = 1\n", "    x = 1\n    pass\n"), "own stub")
+            w.commit("f.py", self.STUBS, "own drops its stub")
+
+            self.assertIsNone(self.verdict(w, self.based_holder(w, base)))
+
     def test_two_reviews_that_record_the_same_fix_each_credit_only_what_they_read(self):
         w = self.w
         self.conflicting()
