@@ -312,6 +312,13 @@ class SprintEngineTest(unittest.TestCase):
             moving=False, waits=frozenset({"checks"}), sessions=frozenset({"eng-s1"}),
             issues=frozenset({41}), stages=((41, "building", "building"),)))
 
+    def test_a_delivery_queued_for_a_build_slot_before_its_first_step_is_a_waiting_sprint_engine(self):
+        state = poll_state("sprint-host-build-queued.jsonl", LIVE)
+        self.assertEqual(engine_runs.line_text(state), "waiting for a free build slot on this host")
+        self.assertEqual(self.read("sprint-host-build-queued.jsonl", LIVE), SprintEngine(
+            moving=False, waits=frozenset({"host-build"}), issues=frozenset({41})))
+        self.assertIsNone(self.read("sprint-host-build-queued.jsonl", DEAD).later)
+
     def test_a_gone_engine_moves_nothing_but_keeps_its_sessions_and_issue(self):
         self.assertEqual(self.read("sprint-moving.jsonl", DEAD), SprintEngine(
             sessions=frozenset({"eng-s1"}), issues=frozenset({41}), stopped=True))

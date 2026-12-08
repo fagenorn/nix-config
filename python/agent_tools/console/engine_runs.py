@@ -167,7 +167,7 @@ def _line_reading(state: RunState) -> str:
     if kind == "not_running":
         return f"{stage_text(state)}, {NOT_RUNNING_TEXT}"
     if kind == "waiting":
-        return f"{stage_text(state)}, {wait_text(state)}"
+        return wait_text(state) if state.stage is None else f"{stage_text(state)}, {wait_text(state)}"
     return f"{stage_text(state)}, moving"
 
 
@@ -225,14 +225,14 @@ def _ended(state: RunState, kind: str) -> bool:
 
 
 def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = None) -> dict | None:
-    """The run's entry for the page; None before its first step unless it stopped there (a claim lost),
-    or a day after it ended.
+    """The run's entry for the page; None before its first step unless it stopped there (a claim lost) or waits there
+    (for a host build slot, ADR-delivery-042), or a day after it ended.
 
     Its `spend` is the run's figure over the days of the spend view (`spend.run_figure`), null without one.
     """
-    if state.stage is None and not state.stop:
-        return None
     kind = reading(state)
+    if state.stage is None and not state.stop and kind != "waiting":
+        return None
     if now_ms is not None and _ended(state, kind):
         last_ms = parse_rfc3339_utc(state.last_event).timestamp() * 1000  # type: ignore[arg-type]
         if now_ms - last_ms >= ENDED_SHOWN_MS:
@@ -362,7 +362,7 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
         if kind == "stopped" and state.issue in closed:
             continue
         shown.add(state.issue)
-        if kind in ("moving", "waiting"):
+        if kind in ("moving", "waiting") and state.stage is not None:
             stages.append((state.issue, state.stage, stage_text(state)))
         moving = moving or kind == "moving"
         if kind == "moving":
