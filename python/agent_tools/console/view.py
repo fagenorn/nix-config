@@ -823,8 +823,9 @@ ahead (`turn_until` is its time) when no run moves, and the usage-limit sentence
 which a refusal does not change: it reads paused until its end), else `moving`; a moving run keeps a stated wait, a stated pause and a usage limit from labelling it. `turn_text` is "waits on you", "waits on the lead", "moving on its own" ("may be stuck" when the ball is `nobody`),
 "paused" or, with a `turn_until`, "paused until". An `owner` sprint whose cards are all addressed to the colleague who started it
 (each within `held_checks.TO_OWNER_AFTER_MS`, and no open tracker item of the owner's among its waiting items; #2402, ADR-console-116) keeps `owner`
-and the count line's "waits on you" but reads `turn_text` "waits on <login>" with `turn_to` that login (null otherwise); `guest.mark_steer`
-rewrites it to "waits on you" for that login. A host-slot wait, CI, the land lock and an idle sprint are all moving.
+and its rank but reads `turn_text` "waits on <login>" with `turn_to` that login (null otherwise); `guest.mark_steer`
+rewrites it to "waits on you" for that login, and the page reads its now-sentence's "you" and "your" as that login's. The owner's view leaves such a
+sprint out of the count line (the line counts what waits on its reader); a colleague view counts it, the page counting by whom each row waits on. A host-slot wait, CI, the land lock and an idle sprint are all moving.
 `sign` (#2399, `sprint_sign`) is what the row's icon shows, null for an ended sprint: `paused` for a paused turn, and for a moving turn
 that a stated pause or stated wait is labelling (a moving run keeps the label, not the sign); else `moving` when work moves, that is the
 manager session works now, `SprintEngine.moving_issues` is not empty, or a delivery of its sessions (`sprint_delivery_moves`) moved within
@@ -3361,7 +3362,8 @@ def derive_view(
         })
     running = [sprint for entry in entries for project in entry.get("projects", (entry,))
                for sprint in project["sprints"]]
-    counted = count_line(running)
+    # The owner's count line counts the sprints that wait on the owner: one whose cards are a colleague's waits on them (#2402).
+    counted = count_line([sprint for sprint in running if not (owner_view and sprint["turn_to"] is not None)])
     return {
         "statement": {"inbox_items": open_count, "headline": headline,
                       "sentence": sentence, "stale": bool(stale_projects)},

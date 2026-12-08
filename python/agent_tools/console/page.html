@@ -1140,6 +1140,12 @@ function nowSteers(sprint) {
   return cards.length > 0 && cards[0].steer === true;
 }
 const YOURS_NOW = ["waiting for your approval of the brief", "waiting for your answer: "];
+// A row that reads "waits on <login>" (#2402) names that login in its sentence where the sentence says "you" or "your".
+function toWords(sprint, text) {
+  if (typeof sprint.turn_to !== "string" || sprint.turn_text !== "waits on " + sprint.turn_to || typeof text !== "string") return text;
+  const [lead, ...rest] = text.split(": ");
+  return [lead.replace(/\byour\b/g, sprint.turn_to + "'s").replace(/\byou\b/g, sprint.turn_to), ...rest].join(": ");
+}
 function nowWords(text, acts) {
   return acts && typeof text === "string" && YOURS_NOW.some((lead) => text.startsWith(lead)) ? text : ownerWords(text);
 }
@@ -1262,7 +1268,7 @@ function drawSprint(item, entry, sprint) {
     ? phrase("span", "sprint-ball " + look.tone, turnText + " ", timeEl("weekday", sprint.turn_until, "until"))
     : el("span", "sprint-ball " + look.tone, turnText));
   const titled = sprint.now_titled === true;
-  const nowText = nowWords(titled ? String(sprint.now_text).split("\n")[0] : sprint.now_text, nowSteers(sprint));
+  const nowText = toWords(sprint, nowWords(titled ? String(sprint.now_text).split("\n")[0] : sprint.now_text, nowSteers(sprint)));
   const nowWhy = typeof sprint.now_reason === "string" ? ": " + sprint.now_reason : null;
   const now = typeof sprint.now_until === "string"
     ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"), nowWhy)
@@ -4661,13 +4667,10 @@ function briefState(item) {
   }
   return state;
 }
-// On the owner's desk a card addressed to a colleague (`to`, #2402) comes after the owner's own: it is drawn, hinted and answered by Enter last.
+// On the owner's desk a card addressed to a colleague (`to`, #2402) is drawn after every card of the owner's, and is never the lead card, the one the key hint sits on or the one Enter answers.
 const toColleague = (item) => !guestDoor && typeof item.to === "string";
-function byAddressee(items) {
-  return [...items.filter((item) => !toColleague(item)), ...items.filter(toColleague)];
-}
 function currentEntry(open) {
-  return pickEntry(open.filter((item) => !toColleague(item))) ?? pickEntry(open.filter(toColleague));
+  return pickEntry(open.filter((item) => !toColleague(item)));
 }
 function pickEntry(open) {
   for (const item of open) {
@@ -5106,8 +5109,8 @@ function approveLine(item, state, lead) {
   nodes.push(approve);
   return nodes;
 }
-function placeBriefCards(section, briefs) {
-  const open = new Set(briefs.map((item) => item.sprint_id));
+function placeBriefCards(section, briefs, later) {
+  const open = new Set([...briefs, ...later].map((item) => item.sprint_id));
   for (const id of [...briefCards.keys()]) {
     const busy = [...answers.values()].some((s) => s.kind === "brief" && s.sprint_id === id && sending(s));
     if (!open.has(id) && !busy) briefCards.delete(id);
@@ -5124,12 +5127,19 @@ function placeBriefCards(section, briefs) {
     if (rec.card.parentNode !== rec.row) rec.row.appendChild(rec.card);
     return rec.row;
   });
-  const keep = new Set(wanted);
+  // A colleague's brief (#2402) is a row seated by the caller after every other card, so it is kept here and left where it lies.
+  const after = later.map((item) => {
+    const rec = briefRecord(item.sprint_id);
+    drawBrief(rec, item, false);
+    if (rec.card.parentNode !== rec.row) rec.row.appendChild(rec.card);
+    return rec.row;
+  });
+  const keep = new Set([...wanted, ...after]);
   const kept = Array.from(section.children).filter((child) => {
     if (keep.has(child)) return true;
     child.remove();
     return false;
-  });
+  }).filter((child) => !after.includes(child));
   if (kept.every((node, i) => node === wanted[i])) {
     for (const node of wanted.slice(kept.length)) section.appendChild(node);
   } else {
@@ -5142,6 +5152,7 @@ function placeBriefCards(section, briefs) {
     field.focus();
     field.setSelectionRange(from, to);
   }
+  return after;
 }
 function actionButton(cls, label, onClick) {
   const button = el("button", cls, label);
@@ -5714,7 +5725,9 @@ function drawInbox(view, guest = null) {
   const wasOpen = new Set();
   for (const fold of document.querySelectorAll("#inbox details[open]")) wasOpen.add(fold.dataset.key);
   const open = view.inbox.open;
-  const briefs = byAddressee(open.filter(isBrief));
+  const allBriefs = open.filter(isBrief);
+  const briefs = allBriefs.filter((item) => !toColleague(item));
+  const colleagueBriefs = allBriefs.filter(toColleague);
   const stalls = open.filter(isStall);
   const starts = open.filter(isFailedStart);
   const progress = open.filter(isProgress);
@@ -5786,7 +5799,7 @@ function drawInbox(view, guest = null) {
   const reopened = new Set(fresh ? withMembers([...tracked, ...coming]).filter((i) => answerable(i) || (i.reason === "held_checks" && i.accept_all != null)).map(itemId) : []);
   for (const [id, state] of answers) {
     if (state.kind === "brief") {
-      if (!present.has(id)) dropBriefState(id, state, briefs);
+      if (!present.has(id)) dropBriefState(id, state, allBriefs);
       continue;
     }
     // A wait that arrives while an answer's undo time runs takes the answer back: nobody answers a check until it is due.
@@ -5807,7 +5820,7 @@ function drawInbox(view, guest = null) {
     if (gone || (state.phase === "sent" && reopened.has(id))) answers.delete(id);
   }
   for (const id of [...replaced.keys()]) {
-    if (!briefs.some((b) => b.sprint_id === id)) replaced.delete(id);
+    if (!allBriefs.some((b) => b.sprint_id === id)) replaced.delete(id);
   }
   for (const key of Array.from(drafts.keys())) {
     if (key.startsWith("draft:")) continue;
@@ -5821,8 +5834,8 @@ function drawInbox(view, guest = null) {
   // The element that holds each open item's card, so the key hint lands on the card it acts on.
   const cardOf = new Map();
   rowSink = cardOf;
-  placeBriefCards(section, briefs);
-  for (const item of briefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
+  const after = placeBriefCards(section, briefs, colleagueBriefs);
+  for (const item of allBriefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
   const seat = (item, card) => {
     if (readOnly(item)) card.appendChild(guestWait(item));
     else if (guest !== null) card.dataset.steer = "1";
@@ -5868,6 +5881,8 @@ function drawInbox(view, guest = null) {
     }
     section.appendChild(rest);
   }
+  // A colleague's brief goes after every card of the owner's; a row already last is not moved, which would blur a field in it.
+  for (const node of after) if (section.lastChild !== node) section.appendChild(node);
   inboxCards = cardOf; comingLines(section, coming, false);
   // Only a steerable item's card is stamped: a brief card outlives a render, so a stamp an earlier frame left is taken off.
   if (guest !== null) {

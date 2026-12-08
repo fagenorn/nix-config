@@ -18,7 +18,7 @@ sentence. `sprint_turn` maps that rule to a turn, so the label and the sentence 
   stated reason are all moving.
 
 A sprint whose owner-turn cards are all addressed to the colleague who started it (#2402, ADR-console-116) keeps the
-`owner` turn, so `RANK`, `order` and `count_line` are unchanged, but reads `COLLEAGUE_TEXT` ("waits on <login>") and its
+`owner` turn, so `RANK` and `order` are unchanged (the owner's view passes `count_line` only the sprints that wait on the owner), but reads `COLLEAGUE_TEXT` ("waits on <login>") and its
 entry carries `turn_to`, the login (null otherwise); `guest.mark_steer` reads "waits on you" to that login.
 
 The turns rank owner, lead, moving, paused (`RANK`), the order the desk lists them in; that order is separate from the order

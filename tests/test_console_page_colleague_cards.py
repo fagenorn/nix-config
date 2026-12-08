@@ -7,7 +7,7 @@ from agent_tools.console.view import derive_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_desk_moments import moment_5
 from .test_console_guest_page import GUEST, named, page_of
-from .test_console_page import START, approvals, brief_cards, frame, full, has_class, nodes, render
+from .test_console_page import START, approvals, brief_cards, frame, full, has_class, nodes, render, sprint_lines
 from .test_console_view import T0_MS, state
 from .test_console_view_colleague_cards import DAY, LOGIN, THEIRS, WAITS_ON, colleague_brief
 
@@ -66,6 +66,25 @@ class ColleagueCardPageTest(unittest.TestCase):
         self.assertEqual([n["text"] for n in nodes(card) if has_class(n, "approve")], ["Approve"])
         self.assertNotIn("Approving", full(snap["inbox"]))
         self.assertEqual(approvals(snap), [])
+
+    def test_a_colleagues_brief_is_drawn_after_the_owners_cards_and_is_never_the_lead(self) -> None:
+        shown = moment_5()
+        (snap,) = render([START, {"frame": shown}, {"snapshot": True}])
+        (card,) = brief_cards(snap)
+        placed = [i for i, child in enumerate(snap["inbox"]["children"]) if card in nodes(child)]
+        self.assertEqual(placed, [len(snap["inbox"]["children"]) - 1])
+        self.assertFalse(has_class(card, "lead"))
+        (alone,) = render([START, {"frame": view_at(NOW - DAY)}, {"key": "Enter"}, {"clock": 5000}, {"snapshot": True}])
+        (only,) = brief_cards(alone)
+        self.assertFalse(has_class(only, "lead"))
+        self.assertEqual(approvals(alone), [])
+
+    def test_the_row_of_a_sprint_waiting_on_a_colleague_says_whose_approval_it_waits_for(self) -> None:
+        (snap,) = render([START, {"frame": view_at(NOW - DAY)}, {"snapshot": True}])
+        (line,) = sprint_lines(snap)
+        (label,) = [full(n) for n in nodes(line) if has_class(n, "sprint-ball")]
+        (sentence,) = [full(n) for n in nodes(line) if has_class(n, "sp-now")]
+        self.assertEqual((label, sentence), ("waits on " + LOGIN, "waiting for " + LOGIN + "'s approval of the brief"))
 
 
 if __name__ == "__main__":
