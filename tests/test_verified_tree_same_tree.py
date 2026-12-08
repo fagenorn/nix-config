@@ -148,6 +148,163 @@ class SameTreeSkipTest(base.RunCase):
         _, calls = self.run_stubbed()
         self.assertEqual(calls, [])
 
+    def reading(self, *globs):
+        """The contract change of a project whose commands read their tests from the files `globs` match."""
+        def mutate(snapshot):
+            snapshot["bindings"]["workflow"]["tests"] = {"paths": list(globs), "run": "test",
+                                                         "results": {"file": ".test-proof/results.json"}}
+        return mutate
+
+    def reads_tests(self, snapshot):
+        self.reading("tests/test_*.py")(snapshot)
+
+    def ignore(self, pattern):
+        (self.worktree / ".gitignore").write_text(f"{pattern}\n")
+        self.git("add", ".gitignore", cwd=self.worktree)
+        self.git("commit", "-q", "-m", "ignore", cwd=self.worktree)
+
+    def add_submodule(self, path):
+        """A submodule at `path` of the worktree whose own `.gitignore` ignores `test_local.py`."""
+        library = self.scratch / "library"
+        library.mkdir()
+        self.git("init", "-q", "-b", "main", cwd=library)
+        self.git("config", "commit.gpgsign", "false", cwd=library)
+        (library / "one.txt").write_text("one\n")
+        (library / ".gitignore").write_text("test_local.py\n")
+        self.git("add", "-A", cwd=library)
+        self.git("commit", "-q", "-m", "library", cwd=library)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), path,
+                 cwd=self.worktree)
+        self.git("commit", "-q", "-m", "add the submodule", cwd=self.worktree)
+
+    def assert_run_twice_and_stored_nothing(self, mutate=None):
+        for _ in range(2):
+            answer, calls = self.run_stubbed(mutate or self.reads_tests)
+            self.assertEqual([call[0] for call in calls], ["lint", "test"])
+            self.assertEqual(answer["verdict"], "passed")
+        self.assertEqual(base.verified_tree._read_passes(self.ledger_path()), [])
+
+    def test_a_pass_is_not_stored_while_an_ignored_file_sits_under_a_test_path(self):
+        self.declare({"lint": "", "test": ""})
+        self.ignore("tests/test_hidden.py")
+        (self.worktree / "tests").mkdir(exist_ok=True)
+        (self.worktree / "tests" / "test_hidden.py").write_text("\n")
+        self.assert_run_twice_and_stored_nothing()
+        (self.worktree / "tests" / "test_hidden.py").unlink()
+        self.run_stubbed(self.reads_tests)
+        _, calls = self.run_stubbed(self.reads_tests)
+        self.assertEqual(calls, [])
+
+    def test_an_ignored_file_outside_every_test_path_does_not_withhold_the_pass(self):
+        self.declare({"lint": "", "test": ""})
+        self.ignore("scratch.out")
+        (self.worktree / "scratch.out").write_text("x\n")
+        self.run_stubbed(self.reads_tests)
+        _, calls = self.run_stubbed(self.reads_tests)
+        self.assertEqual(calls, [])
+
+    def test_a_pass_is_not_stored_when_the_configuration_hides_an_untracked_test(self):
+        self.declare({"lint": "", "test": ""})
+        self.git("config", "status.showUntrackedFiles", "no", cwd=self.worktree)
+        (self.worktree / "tests").mkdir(exist_ok=True)
+        (self.worktree / "tests" / "test_new.py").write_text("\n")
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.worktree), "")
+        self.assert_run_twice_and_stored_nothing()
+
+    def test_a_pass_is_not_stored_while_a_submodule_is_dirty(self):
+        self.declare({"lint": "", "test": ""})
+        self.add_submodule("vendor")
+        self.git("config", "diff.ignoreSubmodules", "all", cwd=self.worktree)
+        (self.worktree / "vendor" / "one.txt").write_text("edited\n")
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.worktree), "")
+        self.assert_run_twice_and_stored_nothing()
+
+    def test_a_pass_is_not_stored_while_an_ignored_test_sits_inside_a_submodule(self):
+        self.declare({"lint": "", "test": ""})
+        self.add_submodule("tests/vendor")
+        (self.worktree / "tests" / "vendor" / "test_local.py").write_text("\n")
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.worktree), "")
+        self.assert_run_twice_and_stored_nothing(self.reading("tests/*/test_*.py"))
+
+    def test_a_directory_named_like_a_pathspec_is_scanned_as_spelled(self):
+        self.declare({"lint": "", "test": ""})
+        self.ignore("test_hidden.py")
+        (self.worktree / ":(literal)spec").mkdir()
+        (self.worktree / ":(literal)spec" / "test_hidden.py").write_text("\n")
+        self.assert_run_twice_and_stored_nothing(self.reading(":(literal)spec/test_*.py"))
+
+    def test_a_pass_stored_before_an_ignored_test_appeared_is_not_reused(self):
+        self.declare({"lint": "", "test": ""})
+        self.ignore("tests/test_hidden.py")
+        self.run_stubbed(self.reads_tests)
+        (self.worktree / "tests").mkdir(exist_ok=True)
+        (self.worktree / "tests" / "test_hidden.py").write_text("\n")
+        _, calls = self.run_stubbed(self.reads_tests)
+        self.assertEqual([call[0] for call in calls], ["lint", "test"])
+
+    def test_a_pass_is_not_stored_when_a_command_removes_the_ignored_test_it_ran_with(self):
+        self.declare({"lint": "", "test": ""})
+        self.ignore("tests/test_hidden.py")
+        hidden = self.worktree / "tests" / "test_hidden.py"
+        hidden.parent.mkdir(exist_ok=True)
+        hidden.write_text("\n")
+        self.run_stubbed(self.reads_tests, during=lambda: hidden.unlink(missing_ok=True))
+        _, calls = self.run_stubbed(self.reads_tests)
+        self.assertEqual([call[0] for call in calls], ["lint", "test"])
+
+    def test_the_pre_pull_request_record_is_not_written_while_an_ignored_test_exists(self):
+        self.declare({"lint": "", "test": ""}, before=["lint", "test"])
+        self.ignore("tests/test_hidden.py")
+        (self.worktree / "tests").mkdir(exist_ok=True)
+        (self.worktree / "tests" / "test_hidden.py").write_text("\n")
+        for _ in range(2):
+            answer, calls = self.run_stubbed(self.reads_tests)
+            self.assertEqual([call[0] for call in calls], ["lint", "test"])
+            self.assertNotIn("synced_since", answer)
+        self.assertIsNone(self.recorded())
+        self.assertFalse(base.verified_tree.run_record_path(self.worktree).exists())
+
+    def test_a_flaky_command_leaves_no_pre_pull_request_record(self):
+        self.declare({"lint": "", "test": ""}, before=["lint", "test"])
+        ran = []
+
+        def flaky(verification_id, command, changed, root):
+            ran.append(verification_id)
+            if (verification_id, ran.count(verification_id)) == ("lint", 1):
+                return {"id": "lint", "status": "fail", "exit": 1, "summary": "flaked", "named": [],
+                        "outside_diff": True, "failed": []}
+            return {"id": verification_id, "status": "pass", "exit": 0, "summary": "passed"}
+
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(base.verified_tree, "_run_command", flaky):
+            code, answer = base.verified_tree.run(self.worktree)
+        self.assertEqual((code, answer["verdict"]), (0, "passed"))
+        self.assertFalse(base.verified_tree.run_record_path(self.worktree).exists())
+        answer, calls = self.run_stubbed()
+        self.assertEqual([call[0] for call in calls], ["lint"])
+        self.assertNotIn("synced_since", answer)
+
+    def test_a_command_that_fails_and_passes_on_its_rerun_stores_no_pass(self):
+        self.declare({"lint": "", "test": ""})
+        ran = []
+
+        def flaky(verification_id, command, changed, root):
+            ran.append(verification_id)
+            if (verification_id, ran.count(verification_id)) == ("lint", 1):
+                return {"id": "lint", "status": "fail", "exit": 1, "summary": "flaked", "named": [],
+                        "outside_diff": True, "failed": []}
+            return {"id": verification_id, "status": "pass", "exit": 0, "summary": "passed"}
+
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(base.verified_tree, "_run_command", flaky):
+            code, answer = base.verified_tree.run(self.worktree)
+        self.assertEqual((code, answer["verdict"]), (0, "passed"))
+        self.assertEqual(ran, ["lint", "test", "lint"])
+        self.assertEqual([entry["id"] for entry in base.verified_tree._read_passes(self.ledger_path())], ["test"])
+        answer, calls = self.run_stubbed()
+        self.assertEqual([call[0] for call in calls], ["lint"])
+        self.assertEqual([r["status"] for r in answer["results"]], ["pass", "skipped"])
+
     def test_a_different_command_runs_again_at_the_same_tree(self):
         self.declare({"lint": "", "test": ""})
         self.run_stubbed()
