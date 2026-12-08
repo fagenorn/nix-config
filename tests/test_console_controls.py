@@ -151,7 +151,7 @@ def page_script() -> str:
 ACCOUNT_OUT_ITEM = {
     "type": "inbox_item", "reason": "account_out", "key": "account-out/" + "a" * 16, "project_id": "owner/p00",
     "sprint_id": "a" * 16, "title": "make the importer resumable", "headline": "make the importer resumable waits",
-    "action": "continue", "profile": "work", "until": "2026-11-13T09:30:00+00:00", "card_parts": [],
+    "action": "signout", "profile": "work", "until": "2026-11-13T09:30:00+00:00", "card_parts": [],
     "steps_missing": False, "answered": False, "waiting_since": "2026-11-10T08:00:00+00:00"}
 ALERTS_SAVED = {"token_set": True, "chat_id": "-1001234", "enabled": True, "problem": None}
 
