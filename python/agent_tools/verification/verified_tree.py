@@ -240,8 +240,8 @@ more, so no id of the run just made is dropped), a carried or narrowed result ne
 stored at the tree the commands ran at, not the one a timings commit then makes. `contract`
 is the SHA-256 of the canonical JSON of the snapshot's `bindings.commands` (each `cwd` relative to
 the root) and `bindings.workflow`. `changed` is the SHA-256 of the canonical JSON of {"base": <the tree of the merge
-base with the integration branch>, "paths": <the paths the tree changes against it>} (each JSON null
-when that cannot be read), because a command may select its work from that diff: the same tree with
+base with the integration branch>, "paths": <the paths the tree changes against it>} (the SHA-256 of JSON
+null when either cannot be read, e.g. no integration ref), because a command may select its work from that diff: the same tree with
 another merge base is not the same input, even when the changed names are the same (a modified file
 that the new base lacks is an added one). Before running a planned id when no narrowing binds (a narrowed run that binds
 decides its ids as above), `run` looks for a stored pass with the same `id`, `tree`, `command`, `contract` and `changed`; found, the id is
@@ -972,9 +972,11 @@ def _contract_digest(root: Path, snapshot: Mapping) -> str:
 def _changed_digest(changed: Sequence[str] | None, base: str | None = None) -> str:
     """SHA-256 of the canonical JSON of the merge base's tree and the paths the tree changes against it.
 
-    Each is null when unknown. A command that selects its work from that diff gives a different answer when
+    Unknown (the digest of JSON null) when either is unknown. A command that selects its work from that diff gives a different answer when
     the diff differs, and when the base moves a modified path can become an added one with the same names."""
-    document = {"base": base, "paths": None if changed is None else list(changed)}
+    if changed is None or base is None:  # no merge base, so the changed paths are unknown, whatever else is read
+        return hashlib.sha256(b"null").hexdigest()
+    document = {"base": base, "paths": list(changed)}
     return hashlib.sha256(_canonical(document).encode("utf-8")).hexdigest()
 
 
