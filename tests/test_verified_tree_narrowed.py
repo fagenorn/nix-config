@@ -206,6 +206,9 @@ class NarrowedRunTest(verified.RunTest):
         self.branch_change({"data.json": self.indented(2)})
         narrowed = self.answer(self.narrowed(first))
         self.assertEqual(narrowed["verdict"], "passed")
+        ledger = verified_tree.last_path(self.worktree).with_name(verified_tree.PASSES_NAME)
+        stored = json.loads(ledger.read_text())["passes"]
+        self.assertEqual({entry["tree"] for entry in stored}, {first["tree"]})  # the first run's lint pass only
         logged = self.logged()
         plain = self.answer(self.run_verified())
         self.assertEqual(plain["tree"], narrowed["tree"])

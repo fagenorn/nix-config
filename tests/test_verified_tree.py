@@ -7,6 +7,7 @@ conditional verification id, resolved under a temporary HOME holding the
 committed platform manifest, with
 `refs/remotes/origin/main` at the base commit (issue 437 D12).
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -1467,9 +1468,15 @@ class SyncSkipTest(RunTest):
         self.declare({"lint": "", "test": ""}, before=["lint", "test"])
         self.assertEqual(self.answer(self.run_verified())["verdict"], "passed")
         self.git("update-ref", "-d", "refs/remotes/origin/main")
+        logged = len(self.logged())
         answer = self.answer(self.run_verified())
         self.assertNotEqual(answer["verdict"], "error")
         self.assertNotIn("synced_since", answer)
+        self.assertEqual(len(self.logged()), logged + 2)  # no merge base is a different input, so both run again
+        git_dir = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
+        stored = json.loads((git_dir / "verified-tree-passes.json").read_text())["passes"]
+        unknown = hashlib.sha256(b"null").hexdigest()
+        self.assertEqual(sorted(entry["changed"] == unknown for entry in stored), [False, False, True, True])
 
 
 class RunTimingsTest(RunCase):
