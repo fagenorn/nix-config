@@ -26,9 +26,8 @@ Never wrap a sync method in `Task.Run` to fake async.
 - CA2254 requires a static log message template.
 - Call `Activity.SetStatus(ActivityStatusCode.Error, message)` before throwing out of a span; backends filter failed spans on it.
 
-### NET5. Testing (xUnit v3, RichardSzalay.MockHttp 7.x)
+### NET5. Testing (xUnit v3)
 
-- `MockHttpMessageHandler.VerifyNoOutstandingExpectation()` only proves each `Expect` was met: an extra call is served by any `When` backend, else throws an opaque `MockHttpMatchException`. When the count is the contract, register a `When` matcher that covers every attempt (a one-shot `Expect` is consumed by the first call) and assert `GetMatchCount` on the `MockedRequest` it returns.
 - Register test doubles with `TryAdd*` so a changed production registration does not collide.
 - `NullLogger<T>.Instance` for `ILogger<T>` — don't mock the logger.
 

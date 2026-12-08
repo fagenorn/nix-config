@@ -148,7 +148,7 @@ public sealed class ProcessStartTests
             var type = module.DefineType(typeName, TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
             for (var overload = 0; overload < overloads; overload++)
             {
-                var method = type.DefineMethod("M", MethodAttributes.Public | MethodAttributes.Static, typeof(void), Enumerable.Repeat(typeof(int), overload).ToArray());
+                var method = type.DefineMethod("M", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [.. Enumerable.Repeat(typeof(int), overload)]);
                 var il = method.GetILGenerator();
                 body(il);
                 il.Emit(OpCodes.Ret);

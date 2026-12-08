@@ -70,10 +70,14 @@ class HistoryTreeTest(base.SlotHarness, unittest.TestCase):
         self.git(repo, "commit", "-q", "--allow-empty", "-m", "base")
         plain = self.run_in(repo)["command_digest"]
         digests = []
-        for override in ({"VERIFIED_TREE_BASE": "a" * 40}, {"VERIFIED_TREE_MEMBERS": '["tests/a.py"]'}):
+        overrides = ({"VERIFIED_TREE_BASE": "a" * 40}, {"VERIFIED_TREE_MEMBERS": '["tests/a.py"]'},
+                     {"SUITE_RUNNER_SHARD": "1/4"}, {"SUITE_RUNNER_SHARD": "2/4"},
+                     {"SUITE_RUNNER_PART": "1/2"}, {"PYTEST_ADDOPTS": "-k one"},
+                     {"SUITE_RUNNER_MEMBER_ENV": "*=MISSING_TOOL=false"})
+        for override in overrides:
             with mock.patch.dict(os.environ, override):
                 digests.append(self.run_in(repo)["command_digest"])
-        self.assertEqual(len({plain, *digests}), 3)
+        self.assertEqual(len({plain, *digests}), len(overrides) + 1)
         self.assertEqual(self.run_in(repo)["command_digest"], plain)
 
     def test_a_run_outside_a_repository_records_neither(self):

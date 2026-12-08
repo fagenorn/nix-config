@@ -55,5 +55,5 @@ public sealed record EdgeTable(IReadOnlyDictionary<string, IReadOnlySet<string>>
             : null;
 
     private static string[] Cells(string line) =>
-        line.Trim('|').Split('|').Select(cell => cell.Trim()).ToArray();
+        [.. line.Trim('|').Split('|').Select(cell => cell.Trim())];
 }

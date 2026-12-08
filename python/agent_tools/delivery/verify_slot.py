@@ -957,7 +957,8 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
                                          tree_peak_bytes=run.tree[0], tree_peak_at=run.tree[1],
                                          head=head, tree=tree, directory=subdirectory,
                                          selection={name: os.environ[name] for name in
-                                                    (verified_tree.BASE_ENV, verified_tree.MEMBERS_ENV)
+                                                    (verified_tree.BASE_ENV, verified_tree.MEMBERS_ENV,
+                                                     *verified_tree.SELECTION_ENVIRONMENT)
                                                     if os.environ.get(name)})
             _record(directory, entry)
             if report is not None:

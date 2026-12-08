@@ -96,7 +96,7 @@ public sealed class AgentPlatformFixtureTests
             }
 
             var entries = AgentPlatform.ReadRegistry(homeValue);
-            Assert.Equal(expect.GetProperty("entries").EnumerateArray().Select(Expected).ToList(), entries.ToList());
+            Assert.Equal(expect.GetProperty("entries").EnumerateArray().Select(Expected).ToList(), [.. entries]);
         }
         finally
         {
