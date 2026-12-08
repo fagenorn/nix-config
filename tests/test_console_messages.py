@@ -1005,6 +1005,31 @@ class NudgeServiceTest(MessageRouteTest):
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
 
+    def test_an_old_readers_second_read_confirms_the_message_and_ends_its_nudges(self):
+        svc = self.begin()
+        sid = self.running(svc)
+        wait = sprints.UNREAD_AGAIN_MS / 1000
+        secret = self.secret(sid)
+        svc.send_message("owner/p01", sid, TEXT)
+        self.queued.run_next()
+        reads = lambda: [json.loads(row[4]) for row in support.log_rows(self.store) if row[2] == "sprint.read"]
+        (first,) = svc.read_inbox(sid, secret)
+        self.assertEqual(reads(), [])
+        self.assertEqual(sprints.message_state(self.sprint_state(svc, sid).messages[0], None),
+                         sprints.NOT_CONFIRMED)
+        self.now[0] += 10
+        (second,) = svc.read_inbox(sid, secret)
+        self.assertEqual(second, first)
+        self.assertEqual(reads(), [{"sprint_id": sid, "through": first["id"], "covers": [first["id"]]}])
+        self.assertEqual(sprints.message_state(self.sprint_state(svc, sid).messages[0], None),
+                         sprints.PICKED_UP)
+        self.assertEqual(sprints.unread(self.sprint_state(svc, sid)), ())
+        start = len(self.nudges)
+        self.now[0] += wait * 3
+        svc.renudge()
+        self.assertEqual(self.queued.jobs, [])
+        self.assertEqual(len(self.nudges), start)
+
     def answered(self, **overrides):
         """An answered question relayed once to a listed manager whose session is known; `(svc, sid, answer, start)`."""
         from .test_console_questions import ROUND  # deferred: that module imports this one

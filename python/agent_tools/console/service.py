@@ -897,6 +897,11 @@ in the same locked section and answers 200 `application/json` `{"messages": [...
 `sprints.inbox_entry` dicts in id order, as `json.dumps(answer, sort_keys=True, separators=(",",
 ":"))`. It appends no `sprint.read`: the message stays unread, so a reply that never reached the
 manager, a timeout or a console stop between the two steps leaves it to the next fetch, whole.
+A fetch with `confirms` false or absent (a reader built before #2462, which never confirms) is also a second,
+implicit confirmation path: in the same locked section, the messages it returns that an earlier
+`sprint.fetched` row already covered (`fetches` of 1 or more in the fold) are covered by one more
+`sprint.read {"sprint_id", "through", "covers"}` appended after this fetch's own row, so the old reader's
+second read confirms them and the unconfirmed-read nudge stops; the fold treats it as any `sprint.read`.
 `POST /api/inbox` takes an optional bool `confirms` (`sprints.parse_fetch_request`; absent is false).
 `POST /api/inbox-confirm {sprint_id, secret, through}` (`INBOX_CONFIRM_PATH`, a manager write with
 `_checked_length(MAX_INBOX_CONFIRM_BYTES)`; 400 `bad inbox confirm`, 403 `secret refused`, 409 with
@@ -9979,16 +9984,24 @@ class ConsoleService(ActionPermit):
             print(f"console: idle_nudge_failed {sprint_id} {reason}", file=sys.stderr)
 
     def read_inbox(self, sprint_id: str, secret: str, confirms: bool = False) -> list[dict]:
-        """The unread messages in id order; the same locked section logs one `sprint.fetched` row and marks nothing read."""
+        """The unread messages in id order; the same locked section logs one `sprint.fetched` row.
+
+        With `confirms` true it marks nothing read. With it false or absent (a reader built before #2462) it
+        also appends one `sprint.read` covering the messages an earlier fetch had already returned: the old
+        reader's second read is its confirmation."""
         with self._ingest:
             sprint = self._manager_sprint(sprint_id, secret)
             unread = sprints.unread(sprint)
             if not unread:
                 return []
-            appended = self.log.append([(SPRINT_FETCHED, sprint.project_id, {
+            rows = [(SPRINT_FETCHED, sprint.project_id, {
                 "sprint_id": sprint_id, "through": unread[-1].message_id,
-                "covers": [message.message_id for message in unread], "confirms": confirms})])
-            self._apply(appended)
+                "covers": [message.message_id for message in unread], "confirms": confirms})]
+            again = [message.message_id for message in unread if message.fetches >= 1]
+            if not confirms and again:
+                rows.append((SPRINT_READ, sprint.project_id, {
+                    "sprint_id": sprint_id, "through": again[-1], "covers": again}))
+            self._apply(self.log.append(rows))
             return [sprints.inbox_entry(message) for message in unread]
 
     def confirm_read(self, sprint_id: str, secret: str, through: int) -> list[int]:

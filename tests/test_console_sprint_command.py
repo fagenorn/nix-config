@@ -1707,6 +1707,11 @@ class ManagerContractTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
         self.assertNotIn("is not part of the contract yet", text)
+        for needle in ("`sprint: <n> messages, end of inbox`", "counts as read only once the command has written all of it",
+                       "output without the end line was cut, so run `sprint inbox` again",
+                       "Never pipe `sprint inbox` into a reader that keeps only part"):
+            with self.subTest(inbox=needle):
+                self.assertIn(needle, text)
         after = text.partition("## After approval")[2]
         self.assertTrue(after)
         for needle in ("cut no issues", "`sprint status`", "`withdrawn`",
