@@ -843,7 +843,9 @@ reads them from its `pending` argument (default none).
 the rules, so the view and the service's retry agree) over the sprint, whether it has a listed
 session of its own (below) and `now_ms`; `manager_until` is the `until` of a `waiting` manager or the reset of a `started` manager whose profile is out (whose
 `manager_text` is then that wait's words, `manager.account_out_text`), else null. A `moves` note (`capacity.MoveNote`) for the sprint replaces `now_text` with its text and makes
-`move` (always present) true when it offers a move: the sprint's manager is out of quota and not moving.
+`move` (always present) true when it offers a move: the sprint's manager is out of quota and not moving. `room` (always present, issue 2400) is true when
+the sprint is in the `room` argument of `derive_view` (the service's set of open sprints whose manager's account is out while another account has room), false
+otherwise and on a guest's view.
 `permission_text` (always present) is the mode the manager's settings file was last written
 with and its reason (`SprintState.permission`, ADR-console-060), null when the sprint has none
 logged. `derive_view(..., managers=False)` is a host that cannot start managers: every sprint is `unavailable` with `UNAVAILABLE_TEXT` and no retry, and the view's top-level `managers` is the flag
@@ -2309,7 +2311,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   move: MoveNote | None = None, titles: Mapping[int, str] = EMPTY,
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
                   lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = (),
-                  manager_known_working: bool = False) -> dict:
+                  manager_known_working: bool = False, room: bool = False) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
@@ -2414,7 +2416,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "permission_text": None if state.permission is None else state.permission.text,
         "manager_until": (quota.until if account_out else state.manager.until
                           if manager_state == WAITING and state.manager is not None else None),
-        "retry": retry, "move": move is not None and move.offer,
+        "retry": retry, "move": move is not None and move.offer, "room": room,
         "progress": counts if progressing else None,
         "progress_text": work_words.progress_text(counts) if progressing else None,
         "work_text": work if progressing and not now_titled else None, "now_titled": now_titled,
@@ -2493,7 +2495,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    permission_held: Collection[str] = (), suite_time: SuiteTime | None = None,
                    lane_of: Mapping[str, Mapping] | None = None,
                    held_away: Collection[tuple[str, str]] = (),
-                   working_managers: Collection[str] = ()) -> dict:
+                   working_managers: Collection[str] = (), room: Collection[str] = ()) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2521,7 +2523,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held, repo=repo,
                               lane=(lane_of or {}).get(s.sprint_id), held_away=held_away,
-                              manager_known_working=s.sprint_id in working_managers)
+                              manager_known_working=s.sprint_id in working_managers,
+                              room=s.sprint_id in room)
                 for s in group]
 
     return {
@@ -2872,7 +2875,7 @@ def derive_view(
     engine_roots: Mapping[str, Sequence[Mapping]] | None = None,
     engine_earlier: Iterable[engine_runs_module.RunState] = (),
     past_records: Mapping[tuple[str, str, str], InboxRecord] | None = None,
-    owner_view: bool = True,
+    owner_view: bool = True, room: Collection[str] = (),
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -3069,7 +3072,7 @@ def derive_view(
                               notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
                               sprint_waits=sprint_waits, waits=project_waits.get(s.project_id, ()),
                               read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
-                              engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves,
+                              engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves, room=room,
                               closed_issues=(closed_issues or {}).get(s.project_id, ()),
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
                               repo=(issue_repos or {}).get(s.project_id),

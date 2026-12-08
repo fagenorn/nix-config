@@ -89,3 +89,23 @@ class AccountOutServiceTest(IdleCase):
             self.poll(svc, 400)
             self.assertEqual(self.continued(), [])
             self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+
+    def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
+        svc, sid, _ = self.arrived()
+        self.mark(svc, sid, 100)
+        self.report(svc, 100, self.exhausted(RESET))
+        self.poll(svc, 300)
+        self.assertIs(self.entry(svc, sid)["room"], True)
+        self.readings(svc, lambda p: self.exhausted(RESET))
+        self.poll(svc, 400)
+        self.assertIs(self.entry(svc, sid)["room"], False)
+        with self.subTest("only the same account remains"):
+            self.setUp()
+            dirs = self.profiles(work=None)
+            svc = self.begin(profile_dirs=list(dirs.values()))
+            sid = self.arrive(svc)
+            self.listed_now(sid)
+            self.mark(svc, sid, 100)
+            self.append(svc, [("capacity.reading", None, {"profile": "work", **self.exhausted(RESET)})])
+            self.poll(svc, 300)
+            self.assertIs(self.entry(svc, sid)["room"], False)

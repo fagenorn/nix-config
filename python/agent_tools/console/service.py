@@ -1791,6 +1791,9 @@ On each poll `revive()` first records `sprint.continued {sprint_id, goal}` by th
 `capacity.CapacityState.out_through` is open or at or after the mark (`_continue_at_reset`, issue 2400, ADR-console-115): the
 reset clears the mark, so the return and the idle nudge are no longer blocked. A mark set while the account had room, with no
 out reading after it, stays.
+`revive()` also keeps in `_room` the ids of the open sprints whose manager's account is out and for which `_move_target` finds another
+account with room, whatever the no-progress mark (issue 2400): recomputed on every poll from the live capacity view, replaced and
+published when it differs, so a restart loses nothing; the view reads it as each sprint's `room`.
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
 no other account has room (no move offered), its session is unmatched (`_unmatched`) or its move was called off (a move is offered). The sprint line shows the note and, with a move offered, `POST /api/retry-manager` moves the manager, not retries it: it clears the marks and reserves a
 `_ListedMoveReservation` with `asked` set on `_move_target`, refusing with `capacity.NO_ROOM_REFUSAL` when none is left.
@@ -4767,6 +4770,7 @@ class ConsoleService(ActionPermit):
         self._move_cancelled: set[str] = set()
         self._unmatched: set[str] = set()
         self._move_notes: dict[str, capacity.MoveNote] = {}
+        self._room: frozenset[str] = frozenset()
         self._moved: dict[str, int] = {}
         self._listing = (
             (lambda: sessions.read_session_registry(self._session_dirs()))
@@ -5275,7 +5279,7 @@ class ConsoleService(ActionPermit):
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
-            moves=self._move_notes, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
+            moves=self._move_notes, room=self._room, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
             closed_issues=self._closed_numbers(),
             owner_view=True)
         return inputs
@@ -9290,7 +9294,11 @@ class ConsoleService(ActionPermit):
             self._unmatched.intersection_update(self._sprints)
             self._continue_at_reset()
             notes = {}
+            room = set()
             for sprint_id, sprint in list(self._sprints.items()):
+                if (sprints.ended_at(sprint) is None and self._quota_wait(sprint) is not None
+                        and self._move_target(sprint) is not None):
+                    room.add(sprint_id)
                 if (note := self._move_note(sprint, now)) is not None:
                     notes[sprint_id] = note
                 if self._manager_listed(sprint):
@@ -9316,8 +9324,8 @@ class ConsoleService(ActionPermit):
                 elif step == sprints.TAKEOVER:
                     self._launching[sprint_id] = self._takeover_reservation(sprint, now)
                     jobs.append((step, sprint_id))
-            if notes != self._move_notes:
-                self._move_notes = notes
+            if notes != self._move_notes or room != self._room:
+                self._move_notes, self._room = notes, frozenset(room)
                 self._publish()
         for step, sprint_id in jobs:
             try:
