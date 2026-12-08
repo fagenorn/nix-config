@@ -101,6 +101,8 @@ DAY_LINE = {
     "peak_compressions_gib": None, "peak_compressions_at": None,
     "peak_owners": [], "census_samples": 0, "records_since": None,
     "peak_verify_gib": None, "peak_verify_at": None, "verify_runs": 0,
+    "peak_user_pct": None, "peak_user_at": None, "peak_system_pct": None, "peak_system_at": None,
+    "peak_idle_pct": None, "peak_idle_at": None, "peak_cpu_processes": [],
 }
 
 
@@ -116,6 +118,7 @@ class WatchCase(unittest.TestCase):
         self.vm_stat(VM_STAT)
         self.launchctl(launchctl(7, "(none)"))
         self.ps(PS_IDLE)
+        self.fake("cpu-ps", "")
         self.fake("sysctl", f"echo {TOTAL}\n")
         (self.d / "hdiutil.plist").write_text(EMPTY_PLIST)
         self.fake("hdiutil", f'if [ -e "{self.d}/hdiutil.fail" ]; then exit 1; fi\ncat "{self.d}/hdiutil.plist"\n')
@@ -170,7 +173,7 @@ class WatchCase(unittest.TestCase):
             "--verify-alert-gib", "2.5", "--omlx-jetsam-priority", "100", "--host", "eleven-m5",
             "--vm-stat", str(self.d / "vm_stat"), "--sysctl", str(self.d / "sysctl"),
             "--launchctl", str(self.d / "launchctl"), "--ps", str(self.d / "ps"),
-            "--footprint", str(self.d / "footprint"),
+            "--cpu-ps", str(self.d / "cpu-ps"), "--footprint", str(self.d / "footprint"),
             "--health-url", (self.d / "health.json").as_uri(),
             "--alert-settings", str(self.settings), "--alert-log", str(self.alert_log),
             "--telegram-api", self.bot.api, "--floor-record", str(self.d / "floor.json"),

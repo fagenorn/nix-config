@@ -512,6 +512,27 @@ The kinds:
 - `omlx_restarted`: the watcher restarted oMLX, or a restart it began was interrupted
   (once per episode).
 
+### CPU use
+
+Each watch sample also records where the host's CPU went (`agent_tools.hosts.omlx_cpu_watch`). The
+sample line (`samples/<day>.jsonl`) gains `user_pct`, `system_pct` and `idle_pct`, the shares of the
+host's cumulative CPU ticks (read through `host_statistics`, so no process starts) that passed since the
+previous sample, which makes them the exact average over the minute. They add up to 100, with `nice` time
+counted as user. The line also gains `top_cpu`, the ten busiest processes from
+`ps -axwwo pid=,%cpu=,comm=` as `{name, pid, pct}`, busiest first. `%cpu` is the kernel's decaying average over
+about a minute, a share of one core (a process on four cores shows about 400), and `name` is the last path
+component of `comm`, cut to 60 characters.
+
+The shares are null on the first sample, on the sample after a reboot (a count lower than the last one, which
+a wrap of the 32-bit counts also gives) and when the ticks
+cannot be read; `top_cpu` is null when `ps` fails. Neither is a failed reading: the sample is still
+recorded and exits 0. The state keeps the last counts in `cpu_ticks_seen` across days.
+
+The day line (`memory-peaks.jsonl`) gains `peak_user_pct`, `peak_system_pct` and `peak_idle_pct`, each with
+its `_at`, the first sample that held it (the idle peak is the day's highest idle share, its quietest minute),
+and `peak_cpu_processes`, the day's ten largest `{name, pid, pct, at}`, each `(name, pid)` at its largest.
+The peaks and the list reset at the day rollover.
+
 ### What makes fseventsd grow
 
 `fseventsd` is the macOS file-event daemon. `fseventsd-trim` runs as root every
