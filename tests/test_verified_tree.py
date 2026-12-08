@@ -7,6 +7,7 @@ conditional verification id, resolved under a temporary HOME holding the
 committed platform manifest, with
 `refs/remotes/origin/main` at the base commit (issue 437 D12).
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -1374,13 +1375,13 @@ class SyncSkipTest(RunTest):
         self.assertEqual(len(self.logged()), logged + 2)
         self.assertNotIn("synced_since", answer)
 
-    def test_an_empty_commit_of_the_branch_after_the_pass_runs_again(self):
+    def test_an_empty_commit_of_the_branch_after_the_pass_is_no_sync_but_the_same_tree(self):
         self.declare({"lint": "", "test": ""}, before=["lint", "test"])
         self.assertEqual(self.answer(self.run_verified())["verdict"], "passed")
         self.git("commit", "-q", "--allow-empty", "-m", "empty", cwd=self.worktree)
         logged = len(self.logged())
         answer = self.answer(self.run_verified())
-        self.assertEqual(len(self.logged()), logged + 2)
+        self.assertEqual(len(self.logged()), logged)
         self.assertNotIn("synced_since", answer)
 
     def test_a_branch_rewound_off_the_head_it_passed_at_runs_again(self):
@@ -1463,7 +1464,7 @@ class SyncSkipTest(RunTest):
         self.assertEqual(answer["verdict"], "passed")
         self.assertIn("verified-tree: cannot record the pass", self.stderr.getvalue())
 
-    def test_a_missing_integration_ref_runs_instead_of_erroring(self):
+    def test_a_missing_integration_ref_does_not_error_and_leaves_no_sync_skip(self):
         self.declare({"lint": "", "test": ""}, before=["lint", "test"])
         self.assertEqual(self.answer(self.run_verified())["verdict"], "passed")
         self.git("update-ref", "-d", "refs/remotes/origin/main")
@@ -1471,7 +1472,11 @@ class SyncSkipTest(RunTest):
         answer = self.answer(self.run_verified())
         self.assertNotEqual(answer["verdict"], "error")
         self.assertNotIn("synced_since", answer)
-        self.assertEqual(len(self.logged()), logged + 2)
+        self.assertEqual(len(self.logged()), logged + 2)  # no merge base is a different input, so both run again
+        git_dir = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
+        stored = json.loads((git_dir / "verified-tree-passes.json").read_text())["passes"]
+        unknown = hashlib.sha256(b"null").hexdigest()
+        self.assertEqual(sorted(entry["changed"] == unknown for entry in stored), [False, False, True, True])
 
 
 class RunTimingsTest(RunCase):
@@ -1484,9 +1489,10 @@ class RunTimingsTest(RunCase):
               "{'name':'tests/test_b.py','passed':False,'seconds':9.0},"
               "{'name':'tests/test_new.py','passed':True,'seconds':0.5}]}));")
 
-    def declare_record(self, check, results=None, commands=None, timings_to=None):
-        """Declare the record; `results` replaces the report's declaration, `commands` adds declared commands and
-        `timings_to` makes the committed timings file a symbolic link to that path."""
+    def declare_record(self, check, results=None, commands=None, timings_to=None, before=("lint", "test")):
+        """Declare the record; `results` replaces the report's declaration, `commands` adds declared commands,
+        `before` names the ids of the before-PR binding and `timings_to` makes the committed timings file a
+        symbolic link to that path."""
         path = self.repo / ".agents" / "project.json"
         contract = json.loads(path.read_text(encoding="utf-8"))
         contract["bindings"]["workflow"]["tests"] = {
@@ -1504,7 +1510,7 @@ class RunTimingsTest(RunCase):
             Path(timings_to).write_text(recorded, encoding="utf-8")
             (self.repo / self.TIMINGS).symlink_to(timings_to)
         (self.repo / self.CATCHES).write_text("[]\n", encoding="utf-8")
-        self.declare({"lint": "", "test": check, **(commands or {})}, before=["lint", "test"])
+        self.declare({"lint": "", "test": check, **(commands or {})}, before=list(before))
 
     def keep_proof(self):
         """The hand-off file of branch `work`: tests a and b fail without the change, c does not."""
@@ -1537,6 +1543,44 @@ class RunTimingsTest(RunCase):
         git_dir = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
         self.assertEqual(json.loads((git_dir / "verified-tree-run.json").read_text())["head"], head)
         self.assertEqual(json.loads((git_dir / "verified-tree-last.json").read_text())["head"], head)
+
+    def test_a_retry_after_another_check_failed_still_runs_the_suite_that_writes_the_report(self):
+        failing_twice = (f"n=sum(1 for l in open({str(self.log)!r}) if l.endswith(' lint'+chr(10)));"
+                         "sys.exit(3 if n<=2 else 0)")
+        self.declare_record(self.WRITES, commands={"lint": failing_twice, "docs": ""},
+                            before=["lint", "test", "docs"])
+        self.assertEqual(self.answer(self.run_verified())["verdict"], "failed")
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "passed")
+        ran = [line.split()[-1] for line in self.logged()]
+        self.assertEqual((ran.count("docs"), ran.count("test")), (1, 2))
+        self.assertIsNotNone(answer["timings"]["commit"], answer["timings"])
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=self.worktree), self.SUBJECT)
+
+    def test_a_retry_runs_the_check_that_writes_the_report_even_when_it_is_not_the_declared_suite(self):
+        """Pins that a retry after a failed run still runs the check that writes the timings report, even when that
+        check is not the declared suite, so the skip never drops the report. Main reruns every check, so it passes
+        before and after; it fails if the skip leaves the report writer out of a retry."""
+        failing_twice = (f"n=sum(1 for l in open({str(self.log)!r}) if l.endswith(' lint'+chr(10)));"
+                         "sys.exit(3 if n<=2 else 0)")
+        self.declare_record("", commands={"lint": failing_twice, "writer": self.WRITES},
+                            before=["lint", "test", "writer"])
+        self.assertEqual(self.answer(self.run_verified())["verdict"], "failed")
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "passed")
+        ran = [line.split()[-1] for line in self.logged()]
+        self.assertEqual(ran.count("writer"), 2)
+        self.assertIsNotNone(answer["timings"]["commit"], answer["timings"])
+
+    def test_a_pass_is_stored_at_the_tree_the_commands_ran_at_not_the_timings_commit_tree(self):
+        self.declare_record(self.WRITES)
+        self.keep_proof()
+        ran = self.git("rev-parse", "HEAD^{tree}", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        git_dir = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
+        stored = json.loads((git_dir / "verified-tree-passes.json").read_text())["passes"]
+        self.assertNotEqual(answer["tree"], ran)
+        self.assertEqual({entry["tree"] for entry in stored}, {ran})
 
     def test_a_failed_run_commits_nothing(self):
         self.declare_record(self.WRITES + "sys.exit(3)")
