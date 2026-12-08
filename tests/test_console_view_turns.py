@@ -4,7 +4,7 @@ import unittest
 
 from agent_tools.console import guest
 from agent_tools.console.movement import PullMovement
-from agent_tools.console.sprints import LiveFault, Manager
+from agent_tools.console.sprints import LiveFault, Manager, Question
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_sprint_engine import LIVE, engine_state
@@ -133,6 +133,15 @@ class SprintTurnTest(unittest.TestCase):
         self.assertEqual(ours(shown(past)), ("owner", "waits on you", None, None))
         self.assertIsNone(shown(BASE, records=OPEN_QUESTION)["turn_to"])
         self.assertIsNone(shown(BASE)["turn_to"])
+
+    def test_a_colleagues_failed_look_approval_is_their_card_so_the_row_waits_on_them(self):
+        """The sole card of the sprint is the retry card of an answered look: a card, not a tracker item that waits on you."""
+        look = dataclasses.replace(
+            Question(41, 0, iso(NOW - DAY), False, "Approve the card?", "the card", ("Approve", "Change"), "Approve"),
+            answer="Approve", chosen="Approve", answered_at=iso(NOW - DAY), look_state="failed")
+        theirs = dataclasses.replace(BASE, started_by=LOGIN, questions=(look,))
+        got = shown(theirs)
+        self.assertEqual((got["turn"], got["turn_text"], got["turn_to"]), ("owner", "waits on " + LOGIN, LOGIN))
 
     def test_the_turn_and_the_faults_line_of_an_ended_sprint_are_null(self):
         ended = dataclasses.replace(BASE, stopped_at=iso(R + MIN))

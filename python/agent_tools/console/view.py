@@ -2509,8 +2509,9 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     until = (quota.until if quota is not None else state.manager.until if first_wait else None) if rule == RULE_QUOTA else (
         hold[1] if rule == RULE_WAIT_UNTIL and hold is not None else engine.later_until if limit else None)
     # Every card of the sprint is addressed to its starter (`colleague`) and no open tracker item of the owner's waits on
-    # it (`waiting` less its own open questions, which are cards): the owner's turn is read as the colleague's.
-    theirs = (colleague if rule == RULE_OWNER and not deaf and waiting - len(open_questions(state)) == 0 else None)
+    # it (`waiting` less its own open questions and pending looks, which are cards): the owner's turn is read as the colleague's.
+    theirs = (colleague if rule == RULE_OWNER and not deaf
+              and waiting - len(open_questions(state)) - len(pending_looks(state)) == 0 else None)
     turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until, theirs)
     sign = (None if ended is not None else
             sprint_sign(turn.turn, ball, hold is not None, manager_working or bool(engine.moving_issues)
