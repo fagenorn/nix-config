@@ -1,27 +1,23 @@
 """`issue-branch`: the branch a delivery of one issue works on (issue 748).
 
-`issue-branch --repo-root <path> --issue <n>` prints one JSON line
-`{adopted, branch, derived, worktree_path}`. It writes no file; git and gh run only
-through `derive`.
+`issue-branch --repo-root <path> --issue <n>` prints one JSON line `{adopted, branch, derived, worktree_path}`. It
+writes no file; git and gh run only through `derive`.
 
-`derived` renders `bindings.vcs.branch_pattern` with the title slug: at most 6 ASCII
-words and 40 characters, cut at a word boundary, `untitled` when empty. After
-`git fetch origin` the command re-adopts an earlier branch of the issue: a local or
-origin branch that fully matches the pattern with the issue number filled in and only
-`<slug>` as a wildcard. A pattern without both placeholders, or with them adjacent,
-re-adopts only the derived name, and the integration and default branches never count.
-The order is the derived branch, else the head of the lowest-numbered open
-same-repository PR, else the newest commit. `worktree_path` is
-`<worktree.root>/<worktree.prefix><branch>` under the project root.
+`derived` renders `bindings.vcs.branch_pattern` with the title slug: at most 6 ASCII words and 40 characters, cut at a
+word boundary, `untitled` when empty. After `git fetch origin` the command re-adopts an earlier branch of the issue: a
+local or origin branch that fully matches the pattern with the issue number filled in and only `<slug>` as a wildcard. A
+pattern without both placeholders, or with them adjacent, re-adopts only the derived name, and the integration and
+default branches never count. The order is the derived branch, else the head of the lowest-numbered open same-repository
+PR, else the newest commit. `worktree_path` is `<worktree.root>/<worktree.prefix><branch>` under the project root.
 
-Exit 2 refuses (`resolver_refused`, `tracker_unsupported`, `derived_is_protected`);
-exit 1 is a `forge_failed` or `git_failed` failure. Both write
-`{"error": {code, detail}}` to stderr.
+Exit 2 refuses (`resolver_refused`, `tracker_unsupported`, `derived_is_protected`); exit 1 is a `forge_failed` or
+`git_failed` failure. Both write `{"error": {code, detail}}` to stderr.
 
 A fetch that fails on the network (issue 999: unreachable, timed out, reset, an
 unresolved host, an early EOF, a hung-up remote) is run once more after
 `FETCH_RETRY_PAUSE` seconds. When it fails again, and when the fetch times out, the
-`git_failed` error carries `transient: true` beside `code` and `detail`.
+`git_failed` error carries `transient: true` beside `code` and `detail`. A fetch that lost a race for a
+tracking ref to another fetch of the same repository (`incorrect old value provided`, `is at <oid> but expected <oid>`) is run once more the same way.
 """
 
 from __future__ import annotations
@@ -48,6 +44,7 @@ GIT_TIMEOUT = 120
 FETCH_RETRY_PAUSE = 2
 NETWORK_FAILURES = ("network is unreachable", "connection timed out", "connection reset",
                     "could not resolve host", "early eof", "remote end hung up")
+RACE_FAILURES = ("incorrect old value", "but expected")  # another fetch of the same repository moved the tracking ref first
 PLACEHOLDERS = re.compile(r"(<num>|<slug>)")
 
 
@@ -124,12 +121,19 @@ def network_failure(detail: object) -> bool:
     return isinstance(detail, str) and any(marker in detail.lower() for marker in NETWORK_FAILURES)
 
 
+def lost_race(detail: object) -> bool:
+    """True when git's stderr says another fetch of the same repository moved the tracking ref first, in either of
+    its two wordings (`incorrect old value provided`, `cannot lock ref '...': is at <oid> but expected <oid>`)."""
+    return isinstance(detail, str) and any(marker in detail for marker in RACE_FAILURES)
+
+
 def fetch_origin(root: str) -> None:
-    """`git fetch origin`, run once more after a pause when the network failed it."""
+    """`git fetch origin`, run once more after a pause when the network failed it or when it lost a race for a
+    tracking ref to another fetch of the same repository (a stacked dependent runs beside its blocker, #2176)."""
     try:
         _git(root, "fetch", "--quiet", "origin")
     except BranchRefusal as refusal:
-        if not network_failure(refusal.detail):
+        if not (network_failure(refusal.detail) or lost_race(refusal.detail)):
             raise
     else:
         return
@@ -143,8 +147,7 @@ def fetch_origin(root: str) -> None:
 
 def ref_dates(root: str) -> dict[str, int]:
     """Commit time per branch name over local branches and origin's, the larger time winning."""
-    out = _git(root, "for-each-ref", "--format=%(refname)%00%(committerdate:unix)",
-               "refs/heads", "refs/remotes/origin")
+    out = _git(root, "for-each-ref", "--format=%(refname)%00%(committerdate:unix)", "refs/heads", "refs/remotes/origin")
     dates: dict[str, int] = {}
     for line in out.splitlines():
         ref, _, stamp = line.partition("\0")

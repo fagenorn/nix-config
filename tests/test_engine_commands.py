@@ -8,6 +8,7 @@ for a project command (agent-helpers rule 5).
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -16,18 +17,20 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import size_caps, engine_commands
+from agent_tools.delivery import size_caps, engine_commands, engine_stop
 from agent_tools.delivery.engine_commands import (
     LIFECYCLE_ARGV, LIFECYCLE_WALL_SECONDS, PLATFORM_MODULES, PLATFORM_WALL_SECONDS, PROJECT_WALL_SECONDS, CommandTable, Invocation,
-    UnknownCommand, argument, command_text, grade, run)
+    Injection, UnknownCommand, argument, command_text, grade, run)
 from agent_tools.delivery.engine_guard import Hook, Unavailable, locate
 from agent_tools.delivery.procedure_terms import load_commands
-from agent_tools.system.siblings import sibling_argv
+from agent_tools.system.siblings import DotnetToolUnset, sibling_argv
+from tests.engine_fixture import narrowed_subprocess
 from tests.engine_guards import (
     GUARD_NAME, STANDIN_GUARD, interrupt_main_when, payloads, script, standin_guard,
     write_settings)
@@ -37,6 +40,7 @@ TIER = "fast"
 HEARTBEAT = "import sys, time\nwhile True:\n    open(sys.argv[1], 'a').write('x')\n    time.sleep(0.05)\n"
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+GUARD_SOURCE = REPO_ROOT / "home/common/claude-code/lifecycle_guard.py"
 STANDIN = REPO_ROOT / "tests/fixtures/engine-deliver/standin.py"
 
 
@@ -50,15 +54,15 @@ def table(**entries: dict) -> CommandTable:
 
 class TableTest(unittest.TestCase):
     def test_a_platform_id_takes_each_argument_as_the_flag_its_member_names(self):
-        invocation = table().invocation("forge-claim", "acquire", (
-            ("run.repo", "o/r"), ("run.issue", 7),
-            ("run.holder", "h/7-20261122T000000Z-abcd"),
-            ("preflight.branch", "issue-7-x"), ("preflight.worktree_path", "/w")))
+        with mock.patch.dict(os.environ, {"AGENT_TOOLS_DOTNET": "/x/agent-tools"}):
+            invocation = table().invocation("forge-claim", "acquire", (
+                ("run.repo", "o/r"), ("run.issue", 7),
+                ("run.holder", "h/7-20261122T000000Z-abcd"),
+                ("preflight.branch", "issue-7-x"), ("preflight.worktree_path", "/w")))
         self.assertEqual(invocation, Invocation(
-            (*sibling_argv("claims.forge_claim"), "acquire", "--repo", "o/r", "--issue", "7",
+            ("/x/agent-tools", "forge-claim", "acquire", "--repo", "o/r", "--issue", "7",
              "--holder", "h/7-20261122T000000Z-abcd", "--branch", "issue-7-x",
              "--worktree-path", "/w"), "/root"))
-        self.assertEqual(invocation.argv[0], sys.executable)
 
     def test_diff_scope_keeps_its_positional_range(self):
         self.assertEqual(
@@ -114,15 +118,34 @@ class TableTest(unittest.TestCase):
         self.assertEqual(built.project, commands)
         self.assertEqual(built.platform, PLATFORM_MODULES)
 
-    def test_the_platform_modules_mirror_the_command_table_rows_of_every_declared_id(self):
-        rows = dict(re.findall(r'^\s+"([a-z0-9-]+)" = "([a-z_.]+)";$',
-                               (REPO_ROOT / "lib/agent-tools.nix").read_text("utf-8"), re.M))
+    def assert_platform_mirrors(self, rows_text: str, platform) -> None:
+        rows = dict(re.findall(r'^\s+"([a-z0-9-]+)" = "([a-z_.]+)";$', rows_text, re.M))
         declared = {name for name, declaration in load_commands().items()
                     if declaration is not None}
-        self.assertEqual(set(PLATFORM_MODULES) | set(LIFECYCLE_ARGV), declared)
-        self.assertTrue(set(PLATFORM_MODULES).isdisjoint(LIFECYCLE_ARGV))
-        for name in PLATFORM_MODULES:
-            self.assertEqual(PLATFORM_MODULES[name], rows[name])
+        self.assertEqual(set(platform) | set(LIFECYCLE_ARGV), declared)
+        self.assertTrue(set(platform).isdisjoint(LIFECYCLE_ARGV))
+        for name in platform:
+            self.assertEqual(platform[name], rows[name])
+
+    def test_the_platform_modules_mirror_the_command_table_rows_of_every_declared_id(self):
+        self.assert_platform_mirrors(
+            (REPO_ROOT / "lib/agent-tools.nix").read_text("utf-8"), PLATFORM_MODULES)
+
+    def test_the_forge_claim_mirror_is_the_dotnet_row_and_runs_the_dotnet_tool(self):
+        rows_text = (REPO_ROOT / "lib/agent-tools.nix").read_text("utf-8")
+        self.assertIn('"forge-claim" = "dotnet";', rows_text)
+        self.assertEqual(PLATFORM_MODULES["forge-claim"], "dotnet")
+        self.assert_platform_mirrors(rows_text, PLATFORM_MODULES)
+        environ = {key: value for key, value in os.environ.items() if key != "AGENT_PLATFORM_ROOT"}
+        environ["AGENT_TOOLS_DOTNET"] = "/x/agent-tools"
+        with mock.patch.dict(os.environ, environ, clear=True):
+            invocation = table().invocation(
+                "forge-claim", "acquire", (("run.repo", "o/r"), ("run.issue", 7)))
+        self.assertEqual(invocation, Invocation(
+            ("/x/agent-tools", "forge-claim", "acquire", "--repo", "o/r", "--issue", "7"), "/root"))
+        del environ["AGENT_TOOLS_DOTNET"]
+        with mock.patch.dict(os.environ, environ, clear=True), self.assertRaises(DotnetToolUnset):
+            table().invocation("forge-claim", "acquire", (("run.repo", "o/r"), ("run.issue", 7)))
 
 
 class LifecycleTest(unittest.TestCase):
@@ -137,6 +160,14 @@ class LifecycleTest(unittest.TestCase):
           "issue-7-topic", "--title", "Add a greeting", "--body",
           "Closes #7. Delivered by the engine."),
          'gh pr create --repo example/fixture --base main --head issue-7-topic '
+         '--title "Add a greeting" --body "Closes #7. Delivered by the engine."'),
+        ("pr-create-draft", (("run.repo", "example/fixture"), ("prepare.integration_branch", "main"),
+                             ("prepare.branch", "issue-7-topic"), ("prepare.title", "Add a greeting"),
+                             ("prepare.body", "Closes #7. Delivered by the engine.")),
+         ("gh", "pr", "create", "--repo", "example/fixture", "--draft", "--base", "main", "--head",
+          "issue-7-topic", "--title", "Add a greeting", "--body",
+          "Closes #7. Delivered by the engine."),
+         'gh pr create --repo example/fixture --draft --base main --head issue-7-topic '
          '--title "Add a greeting" --body "Closes #7. Delivered by the engine."'),
         ("pr-merge", (("opened.pr", 7), ("run.repo", "example/fixture"),
                       ("prepare.head", "a" * 40)),
@@ -157,11 +188,85 @@ class LifecycleTest(unittest.TestCase):
                 self.assertEqual(command_text(invocation.argv), text)
                 self.assertEqual(shlex.split(command_text(argv)), list(argv))
 
+    def test_run_rerun_is_the_guards_pull_request_rerun_form(self):
+        args = (("unrelated.run", 123), ("run.repo", "example/fixture"))
+        invocation = table().invocation("run-rerun", None, args)
+        argv = ("gh", "run", "rerun", "123", "--failed", "--repo", "example/fixture")
+        self.assertEqual(invocation, Invocation(argv, "/root"))
+        text = command_text(invocation.argv)
+        self.assertEqual(shlex.split(text), list(argv))
+        spec = importlib.util.spec_from_file_location("lifecycle_guard_source", GUARD_SOURCE)
+        guard_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard_module)
+        self.assertEqual(guard_module.pull_request_rerun_form(text), ("example/fixture", 123))
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            refusing = Hook(str(standin_guard(tmp, "g", "refuse", str(tmp / "g.log"), "lifecycle guard: no.")), 5)
+            on_start = mock.Mock()
+            with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as popen:  # the guard's own spawn runs
+                ran = run(table(), "run-rerun", None, args, guard=refusing, on_start=on_start)
+            self.assertNotIn("gh", [call.args[0][0] for call in popen.call_args_list])
+            on_start.assert_not_called()
+            self.assertEqual(ran.outcome, "refused")
+
     def test_a_lifecycle_id_with_a_subcommand_or_a_missing_slot_is_unknown(self):
         with self.assertRaises(UnknownCommand):
             table().invocation("pr-merge", None, (("opened.pr", 7), ("run.repo", "o/r")))
         with self.assertRaises(UnknownCommand):
             table().invocation("git-push", "x", (("run.repo_root", "/p"), ("a.b", "c")))
+
+
+class InjectedResultTest(unittest.TestCase):
+    """A test supplies a lifecycle step's result by command name; no guard and no process run (#2090)."""
+
+    ARGS = {
+        "git-push": (("run.repo_root", "/p"), ("prepare.branch", "issue-7-topic")),
+        "pr-create": LifecycleTest.CASES[1][1],
+        "pr-create-draft": LifecycleTest.CASES[2][1],
+        "pr-merge": LifecycleTest.CASES[3][1],
+        "branch-delete": (("run.repo_root", "/p"), ("prepare.branch", "issue-7-topic")),
+    }
+
+    def refusing_guard(self) -> Hook:
+        return Hook(("/nonexistent-guard",), 5)
+
+    def test_each_injected_id_returns_its_graded_result_with_no_process(self):
+        for name, args in self.ARGS.items():
+            with self.subTest(name), \
+                    mock.patch.dict(engine_commands.INJECTED, {
+                        name: Injection(0, b'{"verdict":"merged","pr":7}')}), \
+                    mock.patch.object(subprocess, "Popen", side_effect=AssertionError("spawned")) as popen:
+                started: list[int] = []
+                ran = run(table(), name, None, args, guard=self.refusing_guard(),
+                          on_start=started.append, timeout=5)
+                popen.assert_not_called()
+                self.assertEqual((ran.outcome, ran.result, ran.exit_code, ran.timed_out),
+                                 ("merged", {"verdict": "merged", "pr": 7}, 0, False))
+                self.assertEqual(started, [])
+
+    def test_an_injected_exit_status_grades_like_a_run_one(self):
+        with mock.patch.dict(engine_commands.INJECTED, {"pr-merge": Injection(1)}), \
+                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("spawned")):
+            ran = run(table(), "pr-merge", None, self.ARGS["pr-merge"],
+                      guard=self.refusing_guard(), on_start=lambda pid: None)
+        self.assertEqual((ran.outcome, ran.result, ran.exit_code), ("failed", {}, 1))
+
+    def test_an_injection_for_one_id_leaves_the_others_to_run(self):
+        entry = project("json", "0")
+        with mock.patch.dict(engine_commands.INJECTED, {"pr-merge": Injection(1)}):
+            ran = run(table(**{"standin-json": entry}), "standin-json", None, (),
+                      guard=Unavailable("none"), on_start=lambda pid: None)
+        self.assertEqual(ran.outcome, "refused")  # it reached the guard, which is unusable here
+
+    def test_an_injected_id_still_raises_stopped_when_a_stop_is_requested(self):
+        with mock.patch.dict(engine_commands.INJECTED, {"pr-merge": Injection(0)}), \
+                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("spawned")):
+            with self.assertRaises(engine_stop.Stopped):
+                run(table(), "pr-merge", None, self.ARGS["pr-merge"], guard=self.refusing_guard(),
+                    on_start=lambda pid: None, stop=lambda: True)
+
+    def test_nothing_is_injected_by_default(self):
+        self.assertEqual(dict(engine_commands.INJECTED), {})
 
 
 class WallBoundTest(unittest.TestCase):
@@ -186,6 +291,20 @@ class WallBoundTest(unittest.TestCase):
         with self.assertRaises(UnknownCommand):
             commands.wall_seconds("nothing")
 
+
+    def test_a_dotnet_row_with_no_dotnet_tool_is_a_refused_result_that_starts_nothing(self):
+        environ = {key: value for key, value in os.environ.items()
+                   if key not in ("AGENT_PLATFORM_ROOT", "AGENT_TOOLS_DOTNET")}
+        on_start = mock.Mock()
+        with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(engine_commands.subprocess, "Popen") as popen:
+            ran = run(table(), "forge-claim", "park",
+                      (("run.repo", "o/r"), ("run.issue", 7)),
+                      guard=Unavailable("no guard"), on_start=on_start)
+        self.assertEqual(ran.outcome, "refused")
+        self.assertIn("AGENT_TOOLS_DOTNET", ran.result["reason"])
+        popen.assert_not_called()
+        on_start.assert_not_called()
 
 
 class GuardTest(unittest.TestCase):
@@ -414,14 +533,24 @@ class SpawnSiteTest(unittest.TestCase):
 
     def test_only_the_command_guard_and_session_modules_start_processes(self):
         sources = self.sources()
-        expected = [("engine_check.py", "verdict", "subprocess.run"),
+        expected = [("cut_save.py", "_git", "subprocess.run"),
+                    ("engine.py", "_reload", "os.execv"),
+                    ("engine_batch.py", "_spawn", "subprocess.Popen"),
+                    ("engine_batch.py", "_ask", "subprocess.run"),
+                    ("engine_batch.py", "_post_owner_action", "subprocess.run"),
+                    ("engine_check.py", "verdict", "subprocess.run"),
                     ("engine_commands.py", "run", "subprocess.Popen"),
-                    ("engine_guard.py", "_descendants", "subprocess.run"),
                     ("engine_guard.py", "judge", "subprocess.Popen"),
                     ("engine_session.py", "own_worktree", "subprocess.run"),
                     ("engine_session.py", "launch", "subprocess.Popen"),
                     ("engine_shell.py", "read_head", "subprocess.run"),
-                    ("engine_stop.py", "process_started_at", "subprocess.run")]
+                    ("engine_stop.py", "process_started_at", "subprocess.run"),
+                    ("engine_stop.py", "_walk", "subprocess.run"),
+                    ("engine_stop.py", "_owned", "subprocess.run"),
+                    ("engine_strays.py", "_lsof", "subprocess.run"),
+                    ("engine_strays.py", "_table", "subprocess.run"),
+                    ("issue_branch.py", "_git", "subprocess.run"),  # stacked_branch imports it (#2239)
+                    ("stacked_branch.py", "_git", "subprocess.run")]
         self.assertEqual(spawn_sites(sources), expected)
         self.assertEqual(unguarded_in(sources), {})
         plants = {
@@ -548,6 +677,43 @@ class GradeTest(unittest.TestCase):
         else:
             self.fail("the grandchild outlived the timeout")
 
+    def test_a_timed_out_command_whose_group_refuses_the_kill_still_returns_the_timeout(self):
+        pidfile = os.path.join(self.tmp, "grandchild")
+        entry = project("hold", pidfile, "0", cwd=self.tmp)
+        pids: list[int] = []
+        signalled: list[tuple[int, int]] = []
+        pollers: set[threading.Thread] = set()
+        errors: list[BaseException] = []
+
+        def refused(pid, number):
+            pollers.add(threading.current_thread())
+            signalled.append((pid, number))
+            raise PermissionError(1, "Operation not permitted")
+
+        with mock.patch.object(engine_stop.os, "killpg", refused), \
+                mock.patch.object(threading, "excepthook", lambda args: errors.append(args.exc_value)):
+            ran = run(table(hold=entry), "hold", None, (), guard=self.allow, on_start=pids.append, timeout=1)
+            for poller in pollers:
+                poller.join(10)
+        self.assertEqual((ran.outcome, ran.timed_out, ran.result), (engine_commands.TIMED_OUT, True, {}))
+        self.assertIn(b"marker-hold", ran.stdout)
+        self.assertIn(pids[0], {pid for pid, _ in signalled})
+        self.assertEqual({poller.name for poller in pollers}, {"end-trees"})
+        self.assertEqual([poller for poller in pollers if poller.is_alive()], [])
+        self.assertEqual(errors, [])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pids[0], 0)
+        grandchild = int(Path(pidfile).read_text())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("the grandchild outlived the timeout")
+
     def test_an_interrupted_timed_run_kills_its_group_before_the_interrupt_propagates(self):
         pidfile = os.path.join(self.tmp, "grandchild")
         entry = project("hold", pidfile, "0", cwd=self.tmp)
@@ -637,8 +803,6 @@ class GradeTest(unittest.TestCase):
 
         def spawn_then_term(*args, **kwargs):
             child = real(*args, **kwargs)
-            if kwargs.get("env") is None:  # the lifecycle guard's spawn, not the command's
-                return child
             pids.append(child.pid)
             os.kill(os.getpid(), signal.SIGTERM)
             return child
@@ -653,7 +817,7 @@ class GradeTest(unittest.TestCase):
         self.addCleanup(kill_group)
         outer = signal.signal(signal.SIGTERM, lambda signum, frame: None)
         self.addCleanup(signal.signal, signal.SIGTERM, outer)
-        with mock.patch.object(engine_commands.subprocess, "Popen", spawn_then_term):
+        with mock.patch.object(engine_commands, "subprocess", narrowed_subprocess(spawn_then_term)):
             with self.assertRaises(SystemExit) as raised:
                 run(table(sleepy=entry), "sleepy", None, (), guard=self.allow,
                     on_start=lambda pid: None, timeout=3)
@@ -666,6 +830,26 @@ class GradeTest(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail("the command group outlived the engine's SIGTERM")
+
+    def test_a_sigterm_during_a_timed_out_commands_grace_still_ends_a_child_that_ignores_it_and_names_it(self):
+        pidfile = os.path.join(self.tmp, "leader")
+        trap = ("import os,signal,sys,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(60)")
+        entry = {"argv": [sys.executable, "-c", trap, pidfile], "cwd": self.tmp, "env": []}
+        timer = threading.Timer(2.5, os.kill, (os.getpid(), signal.SIGTERM))  # inside the 1 s timeout's grace
+        self.addCleanup(timer.cancel)
+        self.addCleanup(lambda: os.path.exists(pidfile) and engine_stop._send([int(Path(pidfile).read_text())],
+                                                                              signal.SIGKILL))
+        outer = signal.signal(signal.SIGTERM, lambda signum, frame: None)
+        self.addCleanup(signal.signal, signal.SIGTERM, outer)
+        timer.start()
+        with self.assertRaises(SystemExit) as raised:
+            run(table(trap=entry), "trap", None, (), guard=self.allow, on_start=lambda pid: None, timeout=1)
+        leader = int(Path(pidfile).read_text())
+        self.assertEqual(raised.exception.code, 128 + signal.SIGTERM)
+        self.assertIn(leader, raised.exception.ended)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(leader, 0)
 
     def test_arguments_are_text_integers_and_compact_json(self):
         self.assertEqual(argument("a b"), "a b")

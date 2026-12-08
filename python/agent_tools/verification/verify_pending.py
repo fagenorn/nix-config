@@ -21,15 +21,22 @@ SLUG and `--issue` keeps one issue number in every project it runs over, as that
 writes it (the two are independent, P14, and both may be given); `--report` (P11) prints what is
 due and posts, labels, files and runs nothing. Stdout is one `json.dumps(line, sort_keys=True)` per
 line, each `{repo, issue, check, ac, state, reason}`, with `issue`, `check` and `ac` null for a
-project or issue level line. The states are `due`, `pending`, `pass`, `fail`, `hit`, `miss`, `expired`,
-`rejected`, `closed` and `skipped`; the reasons are closed (`due`, `changed`, `unchanged`,
-`resolved`, `verified`, `not_verified`, `not_this_host`, `host_retired`, `lost_contest`,
-`owner_check`, `effects_live`, `effects_paid`, `command_not_verification`, `not_yet`, `timeout`,
-`exit_unexpected`, `interrupted_twice`, `fail_ask`, `no_block`, `block_invalid`, `block_changed`, `project_unresolved`,
+project or issue level line. The states are `due`, `pending`, `could_not_run`, `pass`, `fail`, `hit`, `miss`, `expired`,
+`rejected`, `accepted` (a check the owner accepted as it is on its failure card), `closed` and `skipped`; the
+reasons are closed (`due`, `changed`, `unchanged`,
+`resolved`, `verified`, `not_verified`, `accepted` (a `closed` line of an issue closed by an accept), `on_card` (a failed or
+expired check gets no new approval while its failure card stands), `reason_missing` (`Accept as it is` ticked on a
+failure card without the owner's words), `not_this_host`, `host_retired`, `lost_contest`,
+`owner_check`, `effects_live`, `effects_paid`, `command_not_verification`, `not_yet`, `missing_tool`,
+`unauthorized`, `rate_limited`, `timeout`, `exit_unexpected`, `interrupted_twice`, `fail_ask`, `no_block`, `block_invalid`, `block_changed`, `project_unresolved`,
 `tracker_not_github`, `forge_error`, `runner_untrusted`, `owner_asked`, `owner_waiting`,
-`owner_ambiguous`, `owner_answered`, `owner_waived`, plus the `when` reasons that name what is
-awaited). The `ask`, `act`, `live` and `paid` checks and the `on_fail: ask` and `on_expire: ask`
-decisions reach the owner through the prompts of `agent_tools.verification.verify_owner`.
+`owner_ambiguous`, `owner_answered`, `owner_waived`, `fail_1_of_3`, `fail_2_of_3`, plus the `when` reasons that name what is
+awaited). A run a missing tool, a refused login (401), a rate limit (429) or an unfired trigger (75) ended is
+`could_not_run` with that reason: never a failure, no label and no follow-up, run again by the next pass.
+The `ask`, `act`, `live` and `paid` checks reach the owner through the prompts of
+`agent_tools.verification.verify_owner`; a check that counts as failed or ran out of time reaches the owner
+through the one failure card of the held issue (`agent_tools.verification.verify_card_flow`), whatever
+`on_fail` and `on_expire` say, and `on_fail: ask` only leaves the `verification-failed` label off.
 Each run a signal ended writes one `interrupted` line on stderr (format in
 `agent_tools.verification.verify_interrupt`). A run catches SIGTERM and SIGHUP and goes on (SIGINT still stops it).
 A project that cannot be read is a `skipped` line with reason `project_unresolved`, one whose
@@ -50,7 +57,8 @@ incomplete listing. Stdout is one `json.dumps(line, sort_keys=True)` per prompt 
 is a `forge_error` or `runner_untrusted` (the `gh` account could not read its own markers), 2 when
 `--repo` is not `owner/name` or an argument is missing, otherwise 0. Only the host a prompt names
 runs the command, and only when the prompt's digest still matches it: the tick only permits a run,
-and the runner still consumes it on the named host. An issue with more comments than the listing
+and the runner still consumes it on the named host. One tick covers the check's reruns until the check
+or its command changes. An issue with more comments than the listing
 returned is read from the REST listing.
 """
 
@@ -60,14 +68,14 @@ import os
 import subprocess
 import sys
 
-from collections.abc import Collection
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.verification import verify_exec, verify_interrupt, verify_run
 from agent_tools.project_contract import agent_platform
-from agent_tools.claims.owner_actions import SLUG_PATTERN
 from agent_tools.project_contract.resolve_project import ContractError, resolve
 from agent_tools.system import forge_api
+from agent_tools.system.github_remote import SLUG_PATTERN
 from agent_tools.system.forge_api import ForgeError
 from agent_tools.verification.verify_block import HOST, SHA, count_after, count_since, lint_block, parse_block
 
@@ -129,7 +137,7 @@ class CliReferences:
 
     def __init__(self, root: str | None):
         self.root = root
-        self.commands: set | None = None
+        self.commands: Mapping[str, Mapping] | None = None
         self.resolved = False
 
     def command(self, command_id: str) -> str:
@@ -138,12 +146,17 @@ class CliReferences:
         if not self.resolved:
             self.resolved = True
             try:
-                self.commands = set(resolve(self.root)["bindings"]["commands"])
+                self.commands = resolve(self.root)["bindings"]["commands"]
             except ContractError:
                 self.commands = None
         if self.commands is None:
             return "unknown"
         return "present" if command_id in self.commands else "absent"
+
+    def parameters(self, command_id: str) -> Sequence[Mapping] | None:
+        if self.command(command_id) != "present":
+            return None
+        return tuple(self.commands[command_id].get("parameters", ()))
 
     def script(self, path: str, sha: str) -> tuple[str, str]:
         if self.root is None:
@@ -157,18 +170,24 @@ class CliReferences:
 
 
 class PinnedReferences:
-    """The lint's lookups for the runner: the snapshot's commands and git objects at pinned commits.
+    """The lint's lookups for the runner: the snapshot's commands, their declared parameters and git
+    objects at pinned commits.
 
     It never reads the checkout's working tree or contract file; a commit the checkout lacks is
     fetched from `origin` first (P17).
     """
 
-    def __init__(self, root: Path, commands: Collection[str]):
+    def __init__(self, root: Path, commands: Mapping[str, Mapping]):
         self.root = root
-        self.commands = set(commands)
+        self.commands = commands
 
     def command(self, command_id: str) -> str:
         return "present" if command_id in self.commands else "absent"
+
+    def parameters(self, command_id: str) -> Sequence[Mapping] | None:
+        if command_id not in self.commands:
+            return None
+        return tuple(self.commands[command_id].get("parameters", ()))
 
     def script(self, path: str, sha: str) -> tuple[str, str]:
         verify_exec.ensure_commit(self.root, sha)

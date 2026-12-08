@@ -96,16 +96,16 @@ class RegistryTest(unittest.TestCase):
                 self.assertNotIn("argus", path.read_text("utf-8").lower())
 
     def test_prior_descriptors_and_forge_profiles_keep_their_base_digests(self):
-        """Issue 547 D22: values measured at base 328f08da; github-forge values re-measured for issue 554 D16. github-actions-health re-measured for issue 555 D3."""
+        """Issue 547 D22: values measured at base 328f08da; github-forge values re-measured for issue 554 D16. github-actions-health re-measured for issue 555 D3. github-forge re-measured for issue 1999 (ADR-release-017: pr_merge gains `strict_required`)."""
         digest = release_adapter.descriptor_digest
         self.assertEqual(digest(release_adapter.DESCRIPTORS["github-forge"]),
-                         "sha256:b20ecb89221b3a7c29db4409d1852e469ff7f1891378ee2ed35e22c02c73953b")
+                         "sha256:662c2c2efabe8b490681f6cca0b0003ce433a565e383680e692178368ea9690c")
         self.assertEqual(digest(release_adapter.DESCRIPTORS["github-actions-health"]),
                          "sha256:dfb551af8d553c39c7f34793c3c81a7752a5d7b31c878d0eb94f1628b274784d")
         self.assertEqual(release_profile.profile_digest(support.forge_profile()),
-                         "sha256:39be394179cf572e159af867163c48bef871c71fdad2f1e1cfccd6d270515cf4")
+                         "sha256:8e846d350bdfe173e9084f0c0de73ca1f728e4a1831260ae8c64f36992f90e2d")
         self.assertEqual(release_profile.profile_digest(support.publication_free_profile()),
-                         "sha256:2767a4c3836a3a86eaffd807dd6672a2b2383ade2c39d739c0aa9036f7c2b7b3")
+                         "sha256:08eaa58df2e35fa4fd39f1fb8141f25baf623336b6ae2acc6cced6c62e730354")
 
 
 class HostLocalCoreTest(CustodyCase):

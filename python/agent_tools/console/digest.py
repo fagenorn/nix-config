@@ -20,7 +20,11 @@ Event kinds read:
   nothing, and none of them is an inbox item (only a stall is, `view.py`). A wake that ran with
   `resumed` exactly true (work resumed after a quota wait, #929) says `quota_resumed` in place of
   `manager_restarted`. A takeover start with `moved` exactly true (a listed manager moved off an
-  account that is out, #1378) says `manager_moved` in place of `manager_takeover`.
+  account that is out, #1378) says `manager_moved` in place of `manager_takeover`. A takeover start with
+  `continued` exactly true (the takeover of a marked sprint, #2418: the console wrote a `sprint.continued`
+  row right before it) says one `manager_continued` in place of `manager_moved` or `manager_takeover`:
+  `<title> continued on another account` when it is also `moved`, else `<title> continued with a new
+  manager`. That `sprint.continued` row stays silent, so the list has one line per such launch.
 - `manager.nudged` (`event_log.MANAGER_NUDGED`, #929): the console told an idle manager to go on. It
   speaks only when the event's project is a str, the payload `goal` is a str, `ok` is exactly true
   and `resumed` is exactly true (the nudge that ended a quota wait): `quota_resumed`. Any other
@@ -37,7 +41,8 @@ Event kinds read:
   say nothing; the inbox item speaks.
 - `sprint.reported` (`event_log.SPRINT_REPORTED`, `sprints.py`): a manager's report of its sprint.
   It speaks only when the sprint fold accepted it and the sprint's shown words (the ball words of
-  its block, `sprints.BALL_TEXT` from `view.sprint_ball`, or the ended state's words from
+  its block, `sprints.ball_words` from `view.sprint_ball` (read with no session and no wait, so a report never says
+  "manager working", #1799), or the ended state's words from
   `view.sprint_state`; the open inbox items counted as the page counts them, no clock read) differ
   from the ones before the report (the ball is read with no clock, which always reads moving, so a
   report never names a sprint quiet or nothing running); a refused, ignored or words-repeating
@@ -55,7 +60,14 @@ Event kinds read:
   questions. It speaks only when the event's project is a str, the payload `question` and `goal` are
   str and that question of that sprint (by `sprint_id`, `round` and `index`) has no `withdrawn_at`
   in the fold before the row and one in the fold after it, so a row the fold ignores (a question
-  answered, gone or already taken back, a sprint closed, stopped or ended) says nothing.
+  answered, gone or already taken back, a sprint closed, stopped or ended) says nothing. A row whose
+  `activated` is an object with a 40-hex str `merge` (#2403, ADR-console-115: the console closed a card
+  asking to switch that merge on, because this host runs it) speaks the `activation_closed` moment instead.
+- `inbox.activated` (`event_log.INBOX_ACTIVATED`, #2403, ADR-console-115): the console closed a tracker act card
+  because this host runs its merge. It speaks the `activation_closed` moment only when the payload `key` and
+  `comment_id` name a record of the event's project that was open and unmarked before the row and is marked after it,
+  and the payload `merge` is a 40-hex str; the line quotes the card's question (`view.item_headline`), never
+  the merge's id. A repeat or a row the fold ignored says nothing.
 - `questions.asked` (`event_log.QUESTIONS_ASKED`, #1099): a round that replaces questions. It speaks
   only when the event's project is a str and the fold after the row has a question whose
   `replaced_by` is the row's `seq`; a round that replaces nothing says nothing.
@@ -64,9 +76,26 @@ Event kinds read:
   no stop request, and the row's project is a string; a refused or repeated closing, and the closing
   of a sprint the owner stopped, say nothing.
 
-Every other kind says nothing, `goal.stated` included, delivery runs (`delivery.seen`, `delivery.gone`)
-included: the console has no delivery moments yet, and #878 adds them from
-those rows. An event whose payload lacks a required member says nothing.
+- `delivery.seen`, `delivery.gone` (`deliveries.DELIVERY_SEEN`, `DELIVERY_GONE`): a run's issues
+  with their stage, and a run whose journal has no reading any more. A `delivery.seen` says nothing
+  itself; it is folded with `deliveries.delivery_states`, so a seen of an invalid shape is ignored and
+  the last valid one of a run is the run's state. A `delivery.gone` speaks, one moment per issue of
+  the run's state before the row in the run's order, only when its payload names a `session_id` and
+  `run_id` (str) of a run the fold knows and the project of that run's last valid `delivery.seen` is a
+  str; the sentence names that project, never the one the `gone` row carries (the registry may have
+  moved the repository between the two rows). A `gone` of a run the fold does not know speaks from the
+  snapshot of its own payload (`deliveries.gone_payload`: `project` and `issues`) when that is valid, so
+  a retention pass that removed the run's `seen` rows does not erase a recent ending. A run the log never
+  saw and gave no snapshot, a run already gone, a run last seen under no project and a malformed payload
+  say nothing. Each row is applied to one mapping in place (`deliveries.apply_delivery`), so a replay costs
+  time and memory linear in its rows.
+- `engine_run.ended` (`engine_runs.ENGINE_RUN_ENDED`): an engine delivery run that ended, one row per run
+  (`engine_runs.py` P10), with payload `issue` (int, not bool), `stage` (str) and `done` (bool) and the
+  row's project (str); it speaks one moment, the same `delivery_ended` sentence, `merged` when `done`.
+  A row lacking one of them says nothing.
+
+Every other kind says nothing, `goal.stated` included. An event whose payload lacks a required member
+says nothing.
 
 A moment is made once, when its event is folded, against the session and inbox
 state before that event (`moments`), so the same events always give the same
@@ -79,7 +108,10 @@ moments. Transitions:
   session that then goes says it once);
 - `inbox_appeared`: `inbox.seen` with `answered` false and no mapping `wait`, or `inbox.changed` to an
   unanswered item with no mapping `wait` from a known record whose item had a mapping `wait` (a check
-  that was waiting turned due; #1129). An `inbox.seen` of an item with a mapping `wait` says nothing;
+  that was waiting turned due; #1129). A check that needs a person (`held_checks.eligible`) addressed, at
+  the event's time and on the sprints folded through that event, to a colleague reads `waits on <login>`
+  where the others read `needs you` (#2276). An `inbox.seen` of an item with a mapping `wait` says nothing, and so does
+  a stale-check prompt (`inbox.addresses_nobody`), posted before #2276 or not; a sprint report moment never counts one;
 - `inbox_answered`: `inbox.seen` with `answered` true, or `inbox.changed` from a
   known unanswered record to `answered` true. Anything else about the inbox says
   nothing.
@@ -92,7 +124,8 @@ Sentences (exact). `<headline>` is the first question of an item that has
 questions, else the stored question (`view.item_headline`, so a decision never
 reads its fixed boilerplate); `<where>` is the event's project, else the last
 path segment of the session's repository (`view.repo_name`); a session with no
-repository makes no moment. No sentence names an issue, a session or a path, and none carries a
+repository makes no moment. No sentence names a session or a path, and none names an issue except
+`delivery_ended`, which names its own; none carries a
 goal: `<title>` is `sprints.sprint_title` of the sprint in the fold after the row when the sprint is
 there (so a brief sentence names the title of the brief it reports), else `sprints.goal_title` of
 the row's payload goal; a withdrawal and a held-message resume read the fold before the row (a
@@ -109,6 +142,7 @@ withdrawal removes the sprint).
     sprint_state     The sprint for <project_id> changed to <its ball words, or its state once ended>: <title>
     merge_refused    A merge in <title> was refused: <reason>
     question_withdrawn The manager of <title> took back a question: <question>
+    activation_closed  <the card's question> closed: this computer runs it.
     question_replaced  The manager of <title> replaced a question: <the replaced question's ask>
                        (`The manager of <title> replaced <n> questions` when n > 1 were replaced)
     answer_differs   An answer for <project_id>: You chose '<answer>' over the recommended '<recommended>': <question>
@@ -117,8 +151,15 @@ withdrawal removes the sprint).
     manager_restarted The manager of <title> was restarted
     manager_takeover A new manager took over <title>
     manager_moved    <title> moved to another account
+    manager_continued <title> continued on another account
+                     (`<title> continued with a new manager` when the takeover was not a move, #2418)
     quota_resumed    <title> resumed after the quota reset
     project_registered <project_id> was registered.
+    delivery_ended   The delivery of <project_id> #<issue> ended: <how>
+                     (<project_id> is the project of the run's last valid `delivery.seen`, or of an
+                     `engine_run.ended` row's own project)
+                     (`merged` when the issue's last stage was `done`, or the engine run is done,
+                     else `stopped at <stage>` with `deliveries.stage_words` of that stage)
 
 An inbox payload needs `project_id` (str), `issue` (int, not bool) and
 `question` (str). A withdrawal needs the event's project (str) and a payload `goal` (str); it
@@ -150,22 +191,28 @@ with `<moment> = {"at", "kind", "sentence"}`, newest first by `(at, seq)`.
 `omitted` counts the rest; `since` is null on a first visit, so the clock alone
 never changes the object except when a moment leaves a first-visit window.
 """
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from agent_tools.console.deliveries import (
+    DELIVERY_GONE, DELIVERY_SEEN, DONE, DeliveryState, apply_delivery, stage_words)
+from agent_tools.console.engine_runs import ENGINE_RUN_ENDED
 from agent_tools.console.event_log import (
-    ADOPTION_REGISTRATION, BRIEF_APPROVED, BRIEF_SENT, GOAL_WITHDRAWN, MANAGER_NUDGED,
-    MANAGER_STARTED, MANAGER_WOKEN, QUESTION_ANSWERED, QUESTION_WITHDRAWN, QUESTIONS_ASKED,
-    SPRINT_CLOSED, SPRINT_NUDGED, SPRINT_REPORTED, Event)
+    ADOPTION_REGISTRATION, BRIEF_APPROVED, BRIEF_SENT, GOAL_WITHDRAWN, INBOX_ACTIVATED, INBOX_GONE, MANAGER_NUDGED,
+    MANAGER_STARTED, MANAGER_WOKEN, PROJECT_UNREGISTERED, QUESTION_ANSWERED, QUESTION_WITHDRAWN,
+    QUESTIONS_ASKED, SPRINT_CLOSED, SPRINT_NUDGED, SPRINT_REPORTED, Event)
 from agent_tools.console.sessions import (
     ENDED, GONE, HOOK, LIMIT, SEEN, WORKING, SessionState, session_states)
 from agent_tools.console.sprints import (
-    BALL_TEXT, MANAGER_SESSION_NAME, SprintState, actor_of, goal_title, merge_refused,
+    MANAGER_SESSION_NAME, SprintState, actor_of, ball_words, goal_title, merge_refused,
     sprint_states, sprint_title)
+from agent_tools.console import held_checks
+from agent_tools.console.inbox import addresses_nobody, is_not_ready
 from agent_tools.console.view import (
     INBOX_CHANGED, INBOX_SEEN, InboxRecord, inbox_records, is_waiting, item_headline, repo_name,
-    sprint_ball, sprint_state, sprint_waiting)
+    sprint_ball, sprint_state, sprint_waiting, tracker_sprint)
 
 LOOKED = "page.looked"
 FIRST_VISIT = timedelta(hours=8)
@@ -187,10 +234,14 @@ SPRINT_DONE_MOMENT = "sprint_done"
 MANAGER_RESTARTED = "manager_restarted"
 MANAGER_TAKEOVER = "manager_takeover"
 MANAGER_MOVED = "manager_moved"
+MANAGER_CONTINUED = "manager_continued"
 QUOTA_RESUMED = "quota_resumed"
 PROJECT_REGISTERED = "project_registered"
 QUESTION_WITHDRAWN_MOMENT = "question_withdrawn"
+ACTIVATION_CLOSED = "activation_closed"
+_HEX40 = re.compile("[0-9a-f]{40}")
 QUESTION_REPLACED_MOMENT = "question_replaced"
+DELIVERY_ENDED = "delivery_ended"
 
 
 @dataclass(frozen=True)
@@ -253,27 +304,56 @@ def _inbox_fields(payload: object) -> tuple[str, int, str] | None:
     return project_id, issue, question
 
 
-def _inbox_moment(event: Event, before: InboxRecord | None) -> tuple[str, str] | None:
+def _colleague_of(record: InboxRecord | None, sprints: Mapping[str, SprintState], at: str) -> str | None:
+    """The login a check that needs a person is addressed to at `at`, judged on `sprints` as folded at that event
+    (`held_checks.addressee`); None for the owner, for a colleague's three days gone and for any other item."""
+    if record is None or not held_checks.eligible(record.item):
+        return None
+    try:
+        now_ms = int(_time(at).timestamp() * 1000)
+    except ValueError:
+        return None
+    return held_checks.addressee(
+        record, lambda project, issue: tracker_sprint(sprints.values(), project, issue), now_ms)
+
+
+def _inbox_moment(event: Event, before: InboxRecord | None, sprints: Mapping[str, SprintState],
+                  after: InboxRecord | None) -> tuple[str, str] | None:
     fields = _inbox_fields(event.payload)
-    if fields is None:
+    if fields is None or addresses_nobody(event.payload):
         return None
     project_id = fields[0]
     headline = item_headline(event.payload)[0]
     answered = event.payload.get("answered")
     if event.kind == INBOX_SEEN and isinstance(event.payload.get("wait"), Mapping):
         return None
+    if answered is False and is_not_ready(event.payload):
+        return None
+    appeared = f"{project_id} needs you: {headline}"
+    colleague = _colleague_of(after, sprints, event.at)
+    if colleague is not None:
+        appeared = f"{project_id} waits on {colleague}: {headline}"
     if (event.kind == INBOX_CHANGED and answered is False and before is not None
-            and isinstance(before.item.get("wait"), Mapping)
+            and (isinstance(before.item.get("wait"), Mapping) or is_not_ready(before.item))
             and not isinstance(event.payload.get("wait"), Mapping)):
-        return INBOX_APPEARED, f"{project_id} needs you: {headline}"
+        return INBOX_APPEARED, appeared
     if event.kind == INBOX_SEEN and answered is False:
-        return INBOX_APPEARED, f"{project_id} needs you: {headline}"
+        return INBOX_APPEARED, appeared
     if event.kind == INBOX_SEEN and answered is True:
         return INBOX_ANSWERED, f"{project_id} was answered: {headline}"
     if (event.kind == INBOX_CHANGED and answered is True and before is not None
             and before.item.get("answered") is False):
         return INBOX_ANSWERED, f"{project_id} was answered: {headline}"
     return None
+
+
+def _activated_moment(payload: object, before: InboxRecord | None,
+                      after: InboxRecord | None) -> tuple[str, str] | None:
+    merge = payload.get("merge") if isinstance(payload, dict) else None
+    if (before is None or before.activated_at is not None or after is None or after.activated_at is None
+            or not isinstance(merge, str) or not _HEX40.fullmatch(merge)):
+        return None
+    return ACTIVATION_CLOSED, f"{item_headline(after.item)[0]} closed: this computer runs it."
 
 
 def _title(sprint_id: object, goal: str, folded: Mapping[str, SprintState]) -> str:
@@ -323,6 +403,10 @@ def _withdrawn_moment(event: Event, previous: Mapping[str, SprintState],
     if not any((q.round_id, q.index) == key and q.withdrawn_at is not None
                and key in was_open for q in after.questions):
         return None
+    activated = payload.get("activated")
+    merge = activated.get("merge") if isinstance(activated, dict) else None
+    if isinstance(merge, str) and _HEX40.fullmatch(merge):
+        return ACTIVATION_CLOSED, f"{ask} closed: this computer runs it."
     return (QUESTION_WITHDRAWN_MOMENT,
             f"The manager of {_title(sprint_id, goal, folded)} took back a question: {ask}")
 
@@ -368,6 +452,10 @@ def _manager_moment(event: Event, folded: Mapping[str, SprintState]) -> tuple[st
     if event.kind == MANAGER_WOKEN and event.payload.get("ok") is True:
         return MANAGER_RESTARTED, f"The manager of {title} was restarted"
     if event.kind == MANAGER_STARTED and event.payload.get("takeover") is True:
+        if event.payload.get("continued") is True:
+            if event.payload.get("moved") is True:
+                return MANAGER_CONTINUED, f"{title} continued on another account"
+            return MANAGER_CONTINUED, f"{title} continued with a new manager"
         if event.payload.get("moved") is True:
             return MANAGER_MOVED, f"{title} moved to another account"
         return MANAGER_TAKEOVER, f"A new manager took over {title}"
@@ -383,11 +471,17 @@ def _report_moment(event: Event, before: Mapping[str, SprintState],
     old, new = before[sprint_id], after[sprint_id]
     if new.report is None:
         return None
-    open_items = [r for r in records.values()
-                  if r.item.get("project_id") == new.project_id and not r.item.get("answered")
-                  and not is_waiting(r.item)]
-    waiting = sprint_waiting(new, open_items)
-    was = _shown_words(old, sprint_waiting(old, open_items))
+    # A check a colleague holds is not the owner's (`held_checks.addressee`, #2276): judged on the sprints as they were
+    # for the old state and as they are for the new one, so a report that stops naming the check's issue moves only
+    # the new side.
+    def owned(sprints: Mapping[str, SprintState]) -> list[InboxRecord]:
+        return [r for r in records.values()
+                if r.item.get("project_id") == new.project_id and not r.item.get("answered")
+                and not is_waiting(r.item) and not is_not_ready(r.item) and not addresses_nobody(r.item)
+                and _colleague_of(r, sprints, event.at) is None]
+
+    waiting = sprint_waiting(new, owned(after))
+    was = _shown_words(old, sprint_waiting(old, owned(before)))
     now = _shown_words(new, waiting)
     if was == now:
         return None
@@ -411,7 +505,7 @@ def _shown_words(state: SprintState, waiting: int) -> str:
     """The words a sprint's block shows: its ball words, or its state's once it has ended. The clock
     is not read, so a sprint going quiet is never a change."""
     ball = sprint_ball(state, None, waiting, ())
-    return BALL_TEXT[ball] if ball is not None else sprint_state(state, None, waiting)[1]
+    return ball_words(ball, False, None) if ball is not None else sprint_state(state, None, waiting)[1]
 
 
 def _closing_moment(event: Event, before: Mapping[str, SprintState],
@@ -427,13 +521,37 @@ def _closing_moment(event: Event, before: Mapping[str, SprintState],
             f"The sprint for {event.project} is done: {new.closing.first_line}")
 
 
+def _ended_moments(state: DeliveryState | None) -> list[tuple[str, str]]:
+    """One sentence per issue of the run a `delivery.gone` ended; `state` is what that row removed."""
+    if state is None or not isinstance(state.project, str):
+        return []
+    return [(DELIVERY_ENDED,
+             f"The delivery of {state.project} #{issue.issue} ended: "
+             + ("merged." if issue.stage == DONE else f"stopped at {stage_words(issue.stage)}."))
+            for issue in state.issues]
+
+
+def _engine_ended_moment(event: Event) -> tuple[str, str] | None:
+    payload = event.payload
+    if not isinstance(payload, dict) or not isinstance(event.project, str):
+        return None
+    issue, stage, done = payload.get("issue"), payload.get("stage"), payload.get("done")
+    if (not isinstance(issue, int) or isinstance(issue, bool) or not isinstance(stage, str)
+            or not isinstance(done, bool)):
+        return None
+    return (DELIVERY_ENDED, f"The delivery of {event.project} #{issue} ended: "
+            + ("merged." if done else f"stopped at {stage_words(stage)}."))
+
+
 def moments(
     events: Iterable[Event],
     sessions: Mapping[str, SessionState],
     records: Mapping[tuple[str, str], InboxRecord],
     sprints: Mapping[str, SprintState] | None = None,
+    deliveries: Mapping[tuple[str, str], DeliveryState] | None = None,
 ) -> list[Moment]:
     states, held, folded = dict(sessions), dict(records), dict(sprints or {})
+    runs = dict(deliveries or {})
     found = []
     for event in events:
         said = None
@@ -449,7 +567,16 @@ def moments(
             key = payload.get("key") if isinstance(payload, dict) else None
             before = held.get((event.project, key))
             held = inbox_records([event], held)
-            said = _inbox_moment(event, before)
+            said = _inbox_moment(event, before, folded, held.get((event.project, key)))
+        elif event.kind == INBOX_ACTIVATED:
+            key = payload.get("key") if isinstance(payload, dict) else None
+            before = held.get((event.project, key))
+            held = inbox_records([event], held)
+            said = _activated_moment(payload, before, held.get((event.project, key)))
+        elif event.kind in (INBOX_GONE, PROJECT_UNREGISTERED):
+            # A removal is folded before any later event is routed: an item that returns is a new one, with its own
+            # `ready_since` (the view's fold does the same, #2276).
+            held = inbox_records([event], held)
         elif event.kind in (BRIEF_SENT, BRIEF_APPROVED):
             said = _brief_moment(event, folded)
         elif event.kind == QUESTION_ANSWERED:
@@ -481,6 +608,11 @@ def moments(
             said = refusal
         elif event.kind == SPRINT_CLOSED:
             said = _closing_moment(event, previous, folded)
+        elif event.kind in (DELIVERY_SEEN, DELIVERY_GONE):
+            found.extend(Moment(event.seq, event.at, kind, sentence)
+                         for kind, sentence in _ended_moments(apply_delivery(event, runs)))
+        elif event.kind == ENGINE_RUN_ENDED:
+            said = _engine_ended_moment(event)
         if said is not None:
             found.append(Moment(event.seq, event.at, said[0], said[1]))
     return found

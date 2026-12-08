@@ -58,7 +58,7 @@ class SprintEngineMovementTest(unittest.TestCase):
         live = engine_state("sprint-moving.jsonl", LIVE)
         got = shown(engine_runs=[live])
         self.assertEqual((got["state"], got["ball"], got["ball_text"], got["now_text"]),
-                         ("on_track", "manager", "manager working", "Working on 2 issues."))
+                         ("on_track", "manager", "moving on its own", "Building 1 issue"))
         self.assertNotIn("stuck", json.dumps(got))
         with self.subTest("no engine run"):
             self.assertEqual(shown()["state"], "quiet")
@@ -71,7 +71,7 @@ class SprintEngineMovementTest(unittest.TestCase):
         self.assertEqual(alive["state"], "on_track")
         self.assertEqual((got["state"], got["state_text"], got["ball"]),
                          ("quiet", "quiet for 40 min — may be stuck", "nobody"))
-        self.assertTrue(got["now_text"].startswith("last seen "))
+        self.assertEqual(got["now_text"], "nothing is running")
 
     def test_a_gone_engines_call_step_sessions_in_a_child_run_do_not_move_its_sprint(self):
         movement = session_movement(SessionMovement("c1", A, NOW - MIN, NOW - MIN, None, read_ms=NOW - MIN))
@@ -96,6 +96,21 @@ class SprintEngineMovementTest(unittest.TestCase):
 
     def test_a_stopped_run_moves_its_sprint_no_more(self):
         self.assertEqual(shown(engine_runs=[engine_state("stopped.jsonl", LIVE)])["state"], "quiet")
+
+    def test_a_faulted_or_crashed_run_holds_its_sprint_for_the_manager_like_any_stop(self):
+        reading = ("state", "ball", "ball_text", "now_text", "turn", "turn_text", "waiting", "messages", "held_since")
+        reference = shown(engine_runs=[engine_state("stopped.jsonl", LIVE)], now=R + 120 * MIN)
+        self.assertIsNone(reference["held_since"])
+        for fixture in ("faulted.jsonl", "crashed.jsonl"):
+            with self.subTest(fixture=fixture):
+                got = shown(engine_runs=[engine_state(fixture, DEAD)], now=R + 120 * MIN)
+                # the sprint row and its assignee read exactly as for the existing stop (issue 2328, O2: no second display)
+                self.assertEqual({key: got[key] for key in reading}, {key: reference[key] for key in reading})
+                # the manager sees the stop on the run line asking for a retry and raises no inbox card (#2303)
+                derived = view.derive_view(states=[state("p00", 1)], sprints={A: BASE}, sessions=[idle_session],
+                                           now_ms=R + 120 * MIN, engine_runs=[engine_state(fixture, DEAD)])
+                self.assertEqual([run["need"] for run in derived["entries"][0]["engine_runs"]], ["retry"])
+                self.assertEqual(derived["statement"]["inbox_items"], 0)
 
     def test_an_engine_run_of_another_issue_or_project_moves_nothing(self):
         for label, state in (("issue", engine_state("sprint-moving.jsonl", LIVE, issue=99)),
@@ -183,7 +198,7 @@ class SprintEngineWaitTest(unittest.TestCase):
 
     def test_a_moving_run_beside_a_waiting_one_names_no_wait(self):
         runs = [engine_state("sprint-moving.jsonl", LIVE, issue=4), engine_state("sprint-checks.jsonl", LIVE, issue=5)]
-        self.assertEqual(shown(engine_runs=runs)["now_text"], "Working on 2 issues.")
+        self.assertEqual(shown(engine_runs=runs)["now_text"], "Building 1 issue")
 
     def test_the_forge_is_not_read_for_an_issue_an_engine_run_carries(self):
         ci_on_4 = moving(pulls=(PullMovement(40, frozenset({4}), NOW - MIN, None),), read_ms=NOW - MIN)
@@ -211,13 +226,14 @@ class GuestSprintEngineTest(unittest.TestCase):
                   "now_ms": NOW, "engine_runs": [engine_state("sprint-moving.jsonl", LIVE), stopped]}
         owner = view.derive_view(**inputs)
         guest_view = view.derive_view(**guest.scoped(inputs, frozenset({"p00"})))
-        reading = ("on_track", "manager", "Working on 2 issues.")
+        reading = ("on_track", "manager", "Building 1 issue")
         for derived in (owner, guest_view):
             got = entry(derived)
             self.assertEqual((got["state"], got["ball"], got["now_text"]), reading)
         self.assertEqual(len(owner["entries"][0]["engine_runs"]), 2)
         self.assertEqual(guest_view["entries"][0]["engine_runs"], [])
-        self.assertEqual((owner["statement"]["inbox_items"], guest_view["statement"]["inbox_items"]), (1, 0))
+        self.assertEqual((owner["statement"]["inbox_items"], guest_view["statement"]["inbox_items"]), (0, 0),
+                         "a stopped run raises no card for either view (ADR-console-111)")
 
     def test_without_engine_lines_no_engine_run_makes_a_project_active(self):
         live = engine_state("sprint-moving.jsonl", LIVE, project="acme/app")

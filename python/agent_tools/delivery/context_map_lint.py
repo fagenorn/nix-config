@@ -1,8 +1,10 @@
 """Lint a repo's CONTEXT-MAP.md against its area glossaries.
 
 Checks that every term in the map's term table resolves to an area file that
-actually defines it, that every file is inside its budget, that every governs:
-glob matches something real, and that every relative link in the map resolves.
+actually defines it, that every governs: glob matches something real, and that every relative link in the map resolves.
+A .cs file under the solution root that no area's governs glob matches is a
+finding, and only those files are read for it. A governs glob under the
+solution root may match nothing yet.
 
 Where the repo has a docs/areas/ directory it also enforces the standard docs
 layout: area directories and map rows agree in both directions, ADR records are
@@ -12,7 +14,10 @@ four-digit id survives, and the docs root stays clean. Repos on a legacy layout
 have no docs/areas/, so none of that applies to them.
 
 The decision-record rules (size and form) are the never-rise check's, in
-`agent_tools.delivery.record_lint`; this command neither prints nor fails on them.
+`agent_tools.delivery.record_lint`; this command neither prints nor fails on them. The map's
+`MAP_BUDGET` and each area file's front-matter `budget:` are size measures that report, under
+rule B26 of the never-rise check (`agent_tools.delivery.standards_lint`); this command neither
+prints nor fails on them, and an area file with no front-matter is still a finding.
 
 A repository that owns its context-map lint, with its own rules and budgets,
 declares it as the `context-map-lint` entry of its project contract's
@@ -34,11 +39,16 @@ cannot be started exits 2 and one ended by a signal exits 1.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+from collections.abc import Iterable
+from pathlib import Path, PurePosixPath
+
+from agent_tools.delivery.dotnet_format_lint import sources
+from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 
 MAP_BUDGET = 150
 AREA_BUDGET_DEFAULT = 200
@@ -75,6 +85,28 @@ def table_rows(block: str | None) -> list[list[str]]:
             continue
         rows.append(cells)
     return rows[1:]
+
+
+def governs(path: str, globs: Iterable[str]) -> bool:
+    """True when `path` (POSIX, relative to the root) matches some glob; `*` stays in one level, `**` spans many."""
+    parts = PurePosixPath(path).parts
+    return any(pattern_parts and _segments_match(parts, pattern_parts)
+               for pattern_parts in map(pattern_segments, globs))
+
+
+def pattern_segments(pattern: str) -> tuple[str, ...]:
+    """A glob's segments as `Path.glob` reads them: a `.` or empty segment is dropped."""
+    return PurePosixPath(pattern).parts
+
+
+def _segments_match(parts: tuple[str, ...], pattern: tuple[str, ...]) -> bool:
+    """Segment-wise match, so it needs no `PurePath.full_match` (Python 3.13)."""
+    if not pattern:
+        return not parts
+    head, rest = pattern[0], pattern[1:]
+    if head == "**":
+        return any(_segments_match(parts[skip:], rest) for skip in range(len(parts) + 1))
+    return bool(parts) and fnmatch.fnmatchcase(parts[0], head) and _segments_match(parts[1:], rest)
 
 
 def budget_of(text: str) -> int | None:
@@ -232,9 +264,6 @@ def check(root: Path, map_path: Path) -> list[str]:
     text = map_path.read_text()
     rel_map = rel(map_path)
 
-    if line_count(text) > MAP_BUDGET:
-        errors.append(f"{rel_map}: {line_count(text)} lines, budget {MAP_BUDGET} — the map is an index, not a store")
-
     # Relative links in the map must resolve.
     for target in LINK_RE.findall(text):
         target = target.split("#", 1)[0].strip()
@@ -266,12 +295,23 @@ def check(root: Path, map_path: Path) -> list[str]:
                 matched = None
                 errors.append(f"{rel_map}: area '{name}' has an unparseable glob `{pattern}`")
                 continue
-            if matched is None:
+            if matched is None and pattern_segments(pattern)[:1] != (SOLUTION_ROOT,):
                 errors.append(f"{rel_map}: area '{name}' glob `{pattern}` matches no existing path")
         areas[name] = (area_file, globs)
 
     if not areas:
         errors.append(f"{rel_map}: no '## Areas' table found")
+
+    # Every .NET source belongs to an area.
+    every_glob = [pattern for _file, globs in areas.values() for pattern in globs]
+    try:
+        for source in sources(root):
+            if source.name.endswith(".cs"):
+                relative = source.relative_to(root).as_posix()
+                if not governs(relative, every_glob):
+                    errors.append(f"{relative}: no area's governs glob matches this .NET source")
+    except OSError as error:
+        errors.append(f"{SOLUTION_ROOT}: cannot list the .NET sources ({error.strerror or type(error).__name__})")
 
     # Area files: budget, and the terms they define.
     defined: dict[Path, set[str]] = {}
@@ -288,11 +328,8 @@ def check(root: Path, map_path: Path) -> list[str]:
             continue
         area_text = area_file.read_text()
         rel_area = rel(area_file)
-        budget = budget_of(area_text)
-        if budget is None:
+        if budget_of(area_text) is None:
             errors.append(f"{rel_area}: missing front-matter (needs `area:` and `budget:`)")
-        elif line_count(area_text) > budget:
-            errors.append(f"{rel_area}: {line_count(area_text)} lines, budget {budget} — consolidate or split")
         defined[area_file] = {term.strip() for term in TERM_DEF_RE.findall(area_text)}
 
     # Terms table: every term resolves to an area that defines it.

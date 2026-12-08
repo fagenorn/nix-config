@@ -16,7 +16,7 @@ from pathlib import Path
 from agent_tools.console import account_remove, event_log, probe
 from agent_tools.console.account_remove import (
     REMOVAL, RemoveFailed, Remover, SignOutFailed, busy, parse_guest_request, parse_remove_request,
-    parse_signout_request, remover_for, removed, removing, sign_out, signer_out_for)
+    parse_card_signout, parse_signout_request, remover_for, removed, removing, sign_out, signer_out_for)
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1030)
 from .test_console_account_add import LAUNCHER, launcher_env
 
@@ -73,6 +73,16 @@ class RequestTest(unittest.TestCase):
             with self.subTest(body=body):
                 with self.assertRaises(ValueError):
                     parse_signout_request(body)
+
+    def test_the_account_out_cards_signout_request_is_a_profile_and_its_sprint(self):
+        self.assertEqual(parse_card_signout(b'{"profile": "colleague-1", "sprint_id": "s1"}'), ("colleague-1", "s1"))
+        self.assertEqual(parse_card_signout(b'{"profile": "colleague-1"}'), ("colleague-1", None))
+        self.assertEqual(parse_signout_request(b'{"profile": "colleague-1", "sprint_id": "s1"}'), "colleague-1")
+        for body in (b'{"profile": "a", "sprint_id": ""}', b'{"profile": "a", "sprint_id": 1}',
+                     b'{"sprint_id": "s1"}', b'{"profile": "a", "sprint_id": "s", "typed": "a"}'):
+            with self.subTest(body=body):
+                with self.assertRaises(ValueError):
+                    parse_card_signout(body)
 
     def test_the_guest_request_is_exactly_a_positive_account_number_and_its_token(self):
         self.assertEqual(parse_guest_request(b'{"account": 2, "ident": "t0k"}'), (2, "t0k"))

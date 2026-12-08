@@ -194,6 +194,7 @@ PARTS: dict[str, Part] = {
         }""", DARWIN_HOSTS, needs="darwin-machine"),
     "console": Part("""c: u: {
       command = u.agentConsole.command;
+      lockBump = u.agentConsole.lockBump;
       launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.console}";
       home = u.home.homeDirectory;
       path = u.agentConsole.path;
@@ -207,19 +208,21 @@ PARTS: dict[str, Part] = {
     }""", ("anis-desktop",), needs="x86_64-linux-builder"),
     "console-darwin": Part("""c: u: {
       command = u.agentConsole.command;
+      lockBump = u.agentConsole.lockBump;
       launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.console}";
       path = u.agentConsole.path;
       home = u.home.homeDirectory;
       tailscaleClient = if c.services.tailscale.enable then "${c.services.tailscale.package}/bin/tailscale" else null;
       profile = u.home.profileDirectory;
       user = u.home.username;
+      enabled = c.ownerServices.console;
       atBoot = c.ownerServices.atBoot;
       agentCommand = if c.launchd.user.agents ? agent-console then c.launchd.user.agents.agent-console.command else null;
       daemonCommand = if c.launchd.daemons ? agent-console then c.launchd.daemons.agent-console.command else null;
       inUserAgents = c.environment.userLaunchAgents ? "org.nixos.agent-console.plist";
       inDaemons = c.environment.launchDaemons ? "org.nixos.agent-console.plist";
       homeAgent = u.launchd.agents ? agent-console;
-      plist = (c.environment.userLaunchAgents // c.environment.launchDaemons)."org.nixos.agent-console.plist".text;
+      plist = let p = c.environment.userLaunchAgents // c.environment.launchDaemons; in if p ? "org.nixos.agent-console.plist" then p."org.nixos.agent-console.plist".text else null;
     }""", DARWIN_HOSTS),
     "user-launchd": Part("""c: u: {
           text = c.system.activationScripts.userLaunchd.text;
@@ -248,6 +251,14 @@ PARTS: dict[str, Part] = {
       pre = c.system.activationScripts.preActivation.text;
       launchdText = c.system.activationScripts.launchd.text;
     }""", DARWIN_HOSTS),
+    "proof-run": Part("""c: u: {
+      command = c.launchd.daemons.proof-run.command;
+      plist = c.environment.launchDaemons."org.nixos.proof-run.plist".text;
+    }""", ("eleven-m5",)),
+    "suite-upkeep": Part("""c: u: {
+      command = c.launchd.daemons.suite-upkeep.command;
+      plist = c.environment.launchDaemons."org.nixos.suite-upkeep.plist".text;
+    }""", ("eleven-m5",)),
     "owner-activation": Part("""c: u: {
           pre = c.system.activationScripts.preActivation.text;
           activate = c.system.activationScripts.script.text;
@@ -280,6 +291,25 @@ PARTS: dict[str, Part] = {
       null;
 }""", DARWIN_HOSTS),
     "runner-triples": Part(runner_triples_apply, DARWIN_HOSTS),
+    "runner-verify-slot": Part("""c: u: {
+  packages = builtins.mapAttrs (n: r: map (p: {
+    name = p.name;
+    mainProgram = p.meta.mainProgram or null;
+    launcher = p.passthru.launcher or null;
+  }) r.extraPackages) c.services.github-runners;
+  launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.verify-slot}";
+  fragment = c.system.build.githubRunnerHostDeclarations;
+  activation = c.system.activationScripts.launchd.text;
+}""", ("eleven-m5",)),
+    # `bin/verify-slot` of each runner's built extra packages (checking it exists builds them, which a pure evaluation cannot).
+    "runner-verify-slot-built": Part("""c: u: let
+  launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.verify-slot}";
+in {
+  holders = builtins.mapAttrs (n: r: map (p: {
+    path = "${p}/bin/verify-slot";
+  }) (builtins.filter (p: builtins.pathExists "${p}/bin/verify-slot") r.extraPackages)) c.services.github-runners;
+  inherit launcher;
+}""", ("eleven-m5",), needs="darwin-machine"),
     "agent-platform": Part(AGENT_PLATFORM, ALL_HOSTS),
     "omlx": Part("""c: u: let o = c.system.build.omlxConfigure; in {
   models = (builtins.fromJSON o.modelSettings);
@@ -290,6 +320,8 @@ PARTS: dict[str, Part] = {
   reload = o.reload;
   restart = o.restart;
   killReactive = o.killReactive;
+  kill = o.kill;
+  serverUser = c.launchd.daemons.omlx.serviceConfig.UserName;
   launchd = c.system.activationScripts.launchd.text;
   hold = o.hold;
   unhold = o.unhold;
@@ -307,6 +339,11 @@ PARTS: dict[str, Part] = {
     inherit (d) command;
     inherit (d.serviceConfig) UserName StartInterval RunAtLoad KeepAlive;
     home = d.serviceConfig.EnvironmentVariables.HOME;
+    path = d.serviceConfig.EnvironmentVariables.PATH or null;
+  };
+  upkeep = let d = c.launchd.daemons.suite-upkeep; in {
+    home = d.serviceConfig.EnvironmentVariables.HOME;
+    path = d.serviceConfig.EnvironmentVariables.PATH;
   };
   trim = let d = c.launchd.daemons.fseventsd-trim; in {
     inherit (d) command;

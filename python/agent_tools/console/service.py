@@ -1,9 +1,8 @@
 """The console's loopback service: the log-derived view and the desk page over HTTP.
 
-The service binds `127.0.0.1` on one port (`DEFAULT_PORT`) and nothing else; no
-parameter names a host. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`
-for the port actually bound, else the answer is `403` `text/plain`
-`loopback only`.
+The service binds `127.0.0.1` on one port (`DEFAULT_PORT`) and nothing else; no parameter names a bind address:
+`host_name` (default `signin_run.default_host()`) is only the name the owner's view shows as `host`. `Host` must be
+`127.0.0.1:<port>` or `localhost:<port>` for the bound port, else the answer is `403` `text/plain` `loopback only`.
 
 Before the `Host` check and before any interim `100 Continue`, on every route and method of the
 owner port, the lookup (`peer_reader`, default `peer.reader_for(sys.platform)`) must find a process
@@ -13,8 +12,7 @@ holder of another uid, else the answer is `403` `text/plain` `peer.NOT_OWNER_TEX
 stderr line `console: peer_refused <other_user|not_found|unreadable>` (ADR-console-076). There is
 one lookup per connection, and at most `PEER_LOOKUPS` lookups run at once: a connection that finds
 no free slot is answered as `unreadable` (fail closed) rather than queued. The guest door is not judged by this rule; it has its own (below). A request line or header block the
-inherited parser refuses as malformed is answered `400` before this check; it is not a route of the
-port and carries nothing of the console.
+inherited parser refuses as malformed is answered `400` before this check; it is not a route of the port and carries nothing of the console.
 
 Routes (every response carries `Cache-Control: no-store`, except a picture read's 200, which
 carries `Cache-Control: private`, and `X-Content-Type-Options: nosniff`, and every one but the
@@ -29,6 +27,7 @@ stream `Content-Length`):
     POST /api/looked 204, no body, the page records that the owner looked (below)
     POST /api/answer 204, a JSON body, the page sends the owner's choice (below)
     POST /api/check-answer 204, a JSON body, the page answers one verification prompt (below)
+    POST /api/check-accept-all 204, a JSON body, the page accepts the viewer's members of a daily card (below)
     POST /api/goal  204, a JSON body, the page states a goal (below)
     POST /api/withdraw 204, a JSON body, the page withdraws a goal (below)
     POST /api/exclusion 204, a JSON body, the page excludes or includes a profile (below)
@@ -65,6 +64,8 @@ stream `Content-Length`):
     POST /api/permit 200 application/json, the console judges a manager's merge, rerun or approved action (below)
     POST /api/permission-prompt 200 application/json, a manager's hook holds one Bash prompt on the console (below)
     POST /api/permission-answer 204, a JSON body, the page allows or refuses a manager's held prompt (below)
+    POST /api/host-alerts-save, /api/host-alerts-switch, /api/host-alerts-chats and /api/host-alerts-test
+                    204 or 200 application/json, the page sets up the Telegram alerts (below)
     POST /api/picture 200 application/json, a manager sends one PNG picture (below)
     POST /api/round-answer 204, a JSON body, the page answers one question (below)
     POST /api/recap 200 application/json, a manager reads what it needs to pick a sprint up (below)
@@ -79,7 +80,7 @@ stream `Content-Length`):
                     `/api/approve`, `/api/reply`, `/api/retry-manager`, `/api/message`, `/api/stop`, `/api/exclusion`, `/api/pin`, `/api/brief`, `/api/report`,
                     `/api/close`, `/api/inbox`, `/api/message-reply`, `/api/recap`, `/api/ask`, `/api/withdraw-question`, `/api/notice`, `/api/notices`, `/api/withdraw-notice`, `/api/live-fault`, `/api/permit`,
                     `/api/picture`, `/api/release-card`, `/api/release-answer`, `/api/permission-prompt`,
-                    `/api/permission-answer` and `/api/round-answer`;
+                    `/api/permission-answer`, `/api/host-alerts-save`, `/api/host-alerts-switch`, `/api/host-alerts-chats`, `/api/host-alerts-test` and `/api/round-answer`;
                     `Allow: GET` on `/api/picture/<id>`)
 
 Guest door (#1237, ADR-console-066, #1299, ADR-console-077). With `guest_socket` (`console
@@ -99,9 +100,7 @@ owner's port. The stale-file probe, the bind and the listen run under an exclusi
 listening and unlinks its file; `close` takes the same lock around its inode check and unlink, so a
 console stopping never unlinks the socket of one starting at the same path. A folder that holds an
 ACL allow entry (`guest_acl_reader`, default `guest.acl_reader_for(sys.platform)`; macOS only) is a
-`GuestSocketError` (`EPERM`). `close` and a
-failed construction remove the socket file this console bound (the same device and inode) and nothing
-else.
+`GuestSocketError` (`EPERM`). `close` and a failed construction remove the socket file this console bound (the same device and inode) and nothing else.
 Every guest connection is judged in `verify_request` before a byte is read: `guest.door_refusal` on
 the `os.lstat` of the folder and the socket (any bit beyond 0700 or 0600, or not the owner's, refuses),
 the socket path still naming the file this console bound (same device and inode, else the listener
@@ -119,8 +118,7 @@ and picture ids derived under them): the handler reads `ConsoleService.guest_sna
 and the recorded reading, the decision, the state read and the picture check all use that snapshot; the
 service replaces the snapshot as one assignment.
 `GET /api/whoami` is answered to any request before admission, except `403` `guest.NAME_UNREAD_TEXT` while
-sharing is on and no name is read: it reports the `Host` and the
-`X-Forwarded-Host` it saw, how many of each and of the login headers arrived, whether `X-Forwarded-For` did, and whether the login named
+sharing is on and no name is read: it reports the `Host` and the `X-Forwarded-Host` it saw, how many of each and of the login headers arrived, whether `X-Forwarded-For` did, and whether the login named
 by `X-Console-Probe` arrived as a login header, and never repeats a login. After admission an
 owner-only route (`OWNER_ONLY`: every page write, manager write, hook and reading route, `/spend`,
 `/api/sprint-status`, `/api/profile`, `/api/excluded`) is `403` `guest.OWNER_ONLY_TEXT` for any method,
@@ -128,9 +126,7 @@ its body never read; the guest reads (`GUEST_READS` and `GET /api/picture/<id>`)
 scoped view (`guest.scoped`, `guest.scrub`; it carries the pool and each running sprint's account label,
 `guest.pool_view`, `guest.sprint_labels`, each reading `yours` for an account the colleague added
 himself and `Account <n>` for every other, and `own_signin`, the state of his own profile's latest
-sign-in run, #1343): `GET /` is the guest page (`GUEST_PAGE`: the page with its
-door meta set to `guest`, so it draws the
-desk page with the guest's own controls only) carrying the guest token, `GET
+sign-in run, #1343): `GET /` is the guest page (`GUEST_PAGE`: the page with its door meta set to `guest`, so it draws the desk page with the guest's own controls only) carrying the guest token, `GET
 /api/state` the colleague's view (`403` `guest.NOT_SHARED_TEXT` when none), `GET /api/stream` the
 stream of it, which re-admits on every publish and ends when the colleague or the sharing is gone or the
 read tailnet name moved or went, even when the change came and went while a frame was being written
@@ -169,17 +165,35 @@ before a change of address or name is never kept as one judged under the old. Th
 thread, never on the request's thread (a guest request never waits on Tailscale), the latest waiting
 reading alone kept; `settle_guest_readings` waits for it and `close` does.
 
-Guest writes (#1263). Five page writes are open to a listed colleague on the guest door, the members of
-`GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer` and `/api/message`.
+Accept all (#2276). `POST /api/check-accept-all` is a page write on the owner's port and the guest door (in `PAGE_WRITES`
+and `GUEST_WRITES`), read with `_json_body(MAX_ANSWER_BYTES)` whatever the card's size: the body is exactly `project_id`,
+`card` (the daily card's key) and `members` (the digest the viewer was shown), `answer.parse_accept_all_request` (400
+`bad answer`). `accept_all` re-derives the card for the viewer under the ingest lock and refuses `answer.CARD_CHANGED`
+(409, nothing written) when it is gone, holds none of the viewer's members or its digest differs; it then answers `passed`
+to each member in card order through `answer_check`, which judges each again as it reserves the slot (`member_of`). The first
+refusal stops the rest and earlier answers stay; refusals are 409, a `ForgeError` 502 and anything else 500, as above.
+
+Guest writes (#1263). Twelve page writes are open to a listed colleague on the guest door, the members of
+`GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message`,
+`/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/check-accept-all`, `/api/permission-answer`, `/api/retry-manager` and
+`/api/continue`. The last two are the starter's on a sprint they started (a stall, failed-start or no-progress card):
+`retry_manager` and `continue_sprint` take `by`, refuse another's sprint with `guest.NOT_YOUR_SPRINT_TEXT` under the
+ingest lock before anything is reserved or appended, and `sprint.continued` and every row the retry's launch appends
+carry `by`. `/api/stop` and `/api/withdraw` stay the owner's.
 `GuestHandler._guest_write` takes them in this order after admission: a method other than POST is `405`
 `Allow: POST`; then `write_guard.refusal` with `https://<read name>` and the guest token (`403` `origin
 refused` or `token refused`, the body unread, the owner's page token refused as `token refused`); then
 the owner's body helper for the route with a `guest.GuestActor` (`411`, `415`, `413`, `400` `bad
 <name>`); then, under the ingest lock and before anything is appended, the write-time re-check of the
-sharing switch, the read tailnet name the request was admitted under, the access list, the project, the starter (`409`
-`guest.NOT_YOUR_SPRINT_TEXT` unless the colleague started the sprint) and the look rule (`409`
-`guest.OWNER_LOOK_TEXT` for a question carrying a `look` or a before-and-after pair, `guest.OWNER_ONLY_TEXT` for a
-question marked `owner_only`); success is an empty `204`.
+sharing switch, the read tailnet name the request was admitted under, the access list, the project and the starter
+(`409` `guest.NOT_YOUR_SPRINT_TEXT` unless the colleague started the sprint); success is an empty `204`. The starter
+answers every question of their sprint: a look before merge (a `look` or a before-and-after pair) and a question marked
+`owner_only` are theirs like any other, and their approval row carries `by`. A tracker item (`/api/answer`,
+`/api/check-answer`: a held check, a release confirmation, a paid approval, a production hold) is theirs when
+`guest.tracker_sprint` names a sprint they started, checked under the ingest lock before the slot is marked as sending
+(`409` `guest.NOT_YOUR_SPRINT_TEXT` for any other, one no sprint names included, with nothing sent to the tracker); the
+answered item's `inbox.changed` row carries `answered_by` (their login, nothing for the owner's answer), which a later
+tracker read keeps while the prompt stays answered.
 A guest's row carries `"by": <login>`, an owner's carries none; no refusal body or stderr line names a login.
 
 Five more guest writes (#1343, #1345, ADR-console-087), the members of `GUEST_ACCOUNT_WRITES` (`POST /api/guest-account`,
@@ -232,42 +246,25 @@ guest_account_change_refused <reason>` and `console: guest_account_change_failed
 sign-out during his removal prints no profile name. No answer or line names a login or a profile. `/api/exclusion` stays owner-only
 on the guest door, his own profile included.
 
-The owner's access-list writes (#1237) are three page writes, `POST /api/share-tailnet`, `POST
-/api/share-colleague` and `POST /api/share-remove` (`SHARE_TAILNET_PATH`, `SHARE_COLLEAGUE_PATH`,
-`SHARE_REMOVE_PATH`), each behind the `_page_write` guard and then `_json_body(MAX_SHARE_BYTES)`
-(4096; 411, 415, 411, 413 as every JSON page write). Their bodies are the exactly-keyed objects
-`guest.parse_sharing` (`{"shared": true|false}`), `guest.parse_colleague`
-(`{"login", "projects"}`) and `guest.parse_removal` (`{"login"}`) read; a body they refuse is `400`
-`bad sharing`, `bad colleague` or `bad removal`. A write refused on its merits (`guest.Refused`:
-a project that is not registered, a login that is not listed) is one stderr line `console:
-share_refused <reason>` and `409` with the reason; any other failure is `console: share_failed
-<Type>: <message>` and `500` `share failed`; no stderr line carries a login or a tailnet name.
-Success appends one row under the console's ingest lock, applies it and answers an empty `204`:
-`ConsoleService.set_sharing` a `sharing.tailnet` row (`{"shared"}`), `set_colleague` a `sharing.colleague` row
-that replaces the login's whole project list, `remove_colleague` a `sharing.removed` row. A
-refusal appends nothing and publishes nothing. Each write publishes, and the guest stream
-re-admits on every publish, so a removed colleague's open stream and a switched-off one's end before any further frame
-(a moved or gone name ends one on the Serve thread's publish), and the next guest request is `403`.
+The owner's access-list writes: see guest.py.
+
+The four Host alerts page writes (`HOST_ALERTS_WRITES`, `POST /api/host-alerts-save`,
+`-switch`, `-chats` and `-test`) run behind the same guard, read `_json_body(host_alerts_panel.MAX_BYTES)`
+and are answered by `ConsoleService.host_alerts_answer`; the wire format is `host_alerts_panel`'s docstring.
 
 Two kinds of write exist. The hook and reading routes append what the proxies and hooks observe:
 `POST /api/hooks` appends session observations, `POST /api/readings` the capacity kinds
 `capacity.reading` and `capacity.stop` (see `capacity.py`). The hook route's checks run in this
-order, each refusal closing the connection: a loopback
-`Host` (else 403 as above); no `Origin` header (a browser page sends one: 403
-`text/plain` `origin refused`); a `Content-Type` whose media type is
-`application/json` (else 415 `json only`); a `Content-Length` that is a
-non-negative integer (else 411 `length required`) of at most `MAX_HOOK_BYTES`
-(else 413 `too large`, the body unread). Then the body is read, the `204` is
-written and flushed, and only then is the hook ingested (`ingest_hook`): the
-session that sent it never waits for the log. The hook's time is taken from the
-service clock before the `204`, not when the log row is written, so a session
+order, each refusal closing the connection: a loopback `Host` (else 403 as above); no `Origin` header (a browser page sends one: 403 `text/plain` `origin refused`); a `Content-Type` whose media type is
+`application/json` (else 415 `json only`); a `Content-Length` that is a non-negative integer (else 411 `length required`) of at most `MAX_HOOK_BYTES`
+(else 413 `too large`, the body unread). Then the body is read, the `204` is written and flushed, and only then is the hook ingested (`ingest_hook`): the
+session that sent it never waits for the log. The hook's time is taken from the service clock before the `204`, not when the log row is written, so a session
 that updates its registry record after the answer is newer than the hook. A body that is not UTF-8 JSON
-is one stderr line `console: hook_unreadable <message>`; any other failure is
-`console: hook_failed <Type>: <message>`; the handler never raises. An
+is one stderr line `console: hook_unreadable <message>`; any other failure is `console: hook_failed <Type>: <message>`; the handler never raises. An
 ignored payload (an unknown event, a missing member) appends nothing. The
 route carries no token: it records observations and answers nothing (ADR-console-004).
 
-A page write (`PAGE_WRITES`, today `POST /api/looked`, `POST /api/answer`, `POST /api/check-answer`,
+A page write (`PAGE_WRITES`, today `POST /api/looked`, `POST /api/answer`, `POST /api/check-answer`, `POST /api/check-accept-all`,
 `POST /api/goal`, `POST /api/withdraw`, `POST /api/approve`, `POST /api/reply`,
 `POST /api/retry-manager`, `POST /api/message`, `POST /api/stop`, `POST /api/round-answer`, `POST /api/continue`, `POST /api/exclusion`, `POST /api/pin`, `POST /api/signin`,
 `POST /api/signin-code`, `POST /api/signin-cancel`, `POST /api/signin-link`, `POST /api/account-add`, `POST /api/account-remove`, `POST /api/account-signout` and
@@ -275,7 +272,7 @@ A page write (`PAGE_WRITES`, today `POST /api/looked`, `POST /api/answer`, `POST
 `POST /api/adoption-register`, `POST /api/adoption-merge`, `POST /api/plan-defer`,
 `POST /api/register-confirm`, `POST /api/trust-check`,
 `POST /api/owner-notice`, `POST /api/owner-notice-withdraw`, `POST /api/live-fault-withdraw`, `POST /api/project-question`, `POST /api/activate`,
-`POST /api/share-tailnet`, `POST /api/share-colleague`, `POST /api/share-remove`, `POST /api/guest-account`, `POST /api/guest-signin-code`, `POST /api/guest-signin-cancel`, `POST /api/guest-account-signout` and `POST /api/guest-account-remove` (the last five are the guest's, `GUEST_ACCOUNT_WRITES`: on the owner's port they pass this guard and are then 404 `not found`, the body unread); ADR-console-008, ADR-console-010, ADR-console-011, ADR-console-013) is made by the desk page
+`POST /api/share-tailnet`, `POST /api/share-colleague`, `POST /api/share-remove`, the four `POST /api/host-alerts-*` (`HOST_ALERTS_WRITES`), `POST /api/guest-account`, `POST /api/guest-signin-code`, `POST /api/guest-signin-cancel`, `POST /api/guest-account-signout` and `POST /api/guest-account-remove` (the last five are the guest's, `GUEST_ACCOUNT_WRITES`: on the owner's port they pass this guard and are then 404 `not found`, the body unread); ADR-console-008, ADR-console-010, ADR-console-011, ADR-console-013) is made by the desk page
 alone and goes through one guard, `_page_write`, whatever its route. After the loopback `Host`
 check and before any body is read, exactly one `Origin` header must equal `http://<Host>` (else
 403 `text/plain` `origin refused`) and exactly one `X-Console-Token` header must equal the
@@ -301,7 +298,10 @@ note, confirm)`; an `answer.Refused` or a `verify_answer.Refused` is the same st
 `ForgeError` and any other exception are mapped and retried as above. Success is an empty `204`. No refusal
 appends to the event log. `POST /api/goal` and `POST /api/withdraw` carry one JSON body each and run the same
 checks, in the same order and with the same statuses and texts as the answer route (one helper
-serves the three), with the limits `MAX_GOAL_BYTES` (16384) and `MAX_WITHDRAW_BYTES` (4096). A body
+serves the three), with the limits `MAX_GOAL_BYTES` (16384 plus eight base64 2 MiB pictures; the guest door runs the same helper with the
+same limit) and `MAX_WITHDRAW_BYTES` (4096). The goal body may carry `"pictures": [<base64 PNG>, ...]`; under
+the ingest lock `state_goal` refuses with 409 and stores nothing, makes no secret and appends no row
+(its docstring gives the order of the refusals). A body
 `sprints.parse_goal` does not accept is 400 `bad goal`; `sprints.Refused` is one stderr line
 `console: goal_refused <reason>` and 409 with the reason; any other exception is `console:
 goal_failed <Type>: <message>` and 500 `goal failed`; success is an empty `204`. The withdraw route
@@ -328,17 +328,15 @@ stop_failed <Type>: <message>` and 500 `stop failed`; success is an empty `204`.
 `sprints.Refused` is one stderr line `console: round_answer_refused <reason>` and 409 with the
 reason, a `ForgeError` (the read of a look card's pull request, below) is 502 with
 `answer.tracker_words`, any other exception is `console: round_answer_failed <Type>: <message>` and 500 `round
-answer failed`; success is an empty `204`. `POST /api/look-retry` (#1260) runs the same checks with
+answer failed`; success is an empty `204`. `POST /api/look-retry` (#1260; a guest's too, when they started the sprint, and its `look.recorded` rows carry `by`) runs the same checks with
 `MAX_LOOK_RETRY_BYTES` (4096) and `sprints.parse_look_retry`: 400 `bad look retry`, `sprints.Refused` is one
 stderr line `console: look_retry_refused <reason>` and 409 with the reason, a `ForgeError` or `answer.Refused`
 from the post is 502 with the plain reason recorded for it (`tracker_words`, or the refusal's text), any other
-exception is `console: look_retry_failed <Type>: <message>` and 500 `look retry failed`; success is an empty
-`204`.
+exception is `console: look_retry_failed <Type>: <message>` and 500 `look retry failed`; success is an empty `204`.
 
 Approving a look card (#1260, ADR-console-074). An answer that chooses the `look.approve` option of a question
-that carries a `look` and carries no words of the owner's (`text` absent: an option picked with words typed beside
-it is an ordinary answer that reaches the manager as it is, because those words may ask for a fix) is recorded by
-the console on the issue itself, in this order. The project's repository
+that carries a `look` and no `text` is recorded by the console on the issue itself, in this order (with `text` it is
+`sprints.Refused(answer.LOOK_WORDS_REFUSED)` with nothing read or appended). The project's repository
 is `slug_of(root)`; none is `sprints.Refused(LOOK_NO_REPOSITORY)` with nothing read or appended. The slot
 `(sprint, round, index)` is reserved (a second approval or retry meanwhile is `LOOK_SENDING`), and the pull
 request is read through `look_reader` with `answer.with_retries`, outside the ingest lock and before anything
@@ -407,29 +405,7 @@ nothing; when the run it was asked of is replaced while it waits it is refused 4
 browser link returns to a loopback port, `unknown` when its return cannot be read, and all of them
 are null with no link. None of these members is in a row, the view or a stream frame.
 
-`POST /api/account-add` (#1027) runs the same checks with `MAX_ACCOUNT_BYTES` (4096) and
-`account_add.parse_add_request`: 400 `bad account`. Under the lock `_adding` (never `_ingest`) the
-service refuses a name `account_add.refusal` refuses, a name already listed
-(`account <name> already exists`) and, without an account adder, sign-in runs or a sign-in reader,
-every name (`adding an account is not available on this host`): one stderr line `console:
-account_add_refused <reason>` and 409 with the reason, appending nothing. It then calls the adder
-(the launcher's own add), reads the listing again, and a profile not listed is `not_listed`. A
-failed add is one stderr line `console: account_add_failed <name> <kind>` and 502 `the account could
-not be created: <kind>`, appending nothing. An added profile appends one `account.added` row
-`{"by": "owner", "profile": <name>}`, joins the service's profiles at once, and its sign-in status is
-read once (a failed read is one stderr line `console: signin_add_read_failed <profile> <kind or
-Type>` and records nothing) before the sign-in starts as the start route starts it. Before that the
-new profile is granted every registered project's folder trust (`_grant_trust`, cause `account`, one
-`trust.granted` row per project, no lock held), after the adder returned, so the adder's 30 second
-deadline bounds creation only; an unreadable registry grants nothing (`console:
-trust_account_registry_unreadable <name>`) and no grant fails the add. A sign-in that
-cannot start leaves the row and the profile, appends the start route's `failed` row and answers
-502 `the account was added; its sign-in could not start: <kind>`, with `console: signin_start_failed
-<name> <kind>`. Any other exception is `console: account_add_failed <Type>` (never its message) and
-500 `adding the account failed`. Success is `200` `application/json` with the start route's five
-members and `"profile": <name>`; no row, stderr line, view or stream frame carries the link. The
-token is created once in `page-token` beside the event log and reaches a client only inside `GET /`,
-where it replaces the slot in the page's `console-token` meta tag.
+POST /api/account-add: see account_add.py.
 
 `POST /api/account-remove` (#1030) runs the same checks with `MAX_REMOVE_BYTES` (4096) and
 `account_remove.parse_remove_request`: 400 `bad removal`. The service refuses, in this order, each
@@ -498,8 +474,10 @@ sign-out alone and appends one `signin.acted` row of action `signout`, outcome `
 `POST /api/account-signout` (#1345, ADR-console-087) is the owner's sign-out of a colleague's
 account alone, the account staying in the pool and his. After the page-write guard the body is JSON
 read with `MAX_REMOVE_BYTES` and `account_remove.parse_signout_request` (exactly one member,
-`profile`, a non-empty string; else 400 `bad sign-out`), then `sign_out_account(profile)` runs with
-no lock held. Refusals are 409 with the text and one fixed stderr line `console:
+`profile`, a non-empty string, and optionally `sprint_id`, the account-out card's sprint, #2400, `account_remove.parse_card_signout`;
+else 400 `bad sign-out`), then `sign_out_account(profile, sprint_id)` runs with no lock held; with a `sprint_id` it also refuses (409
+`account_remove.CARD_STALE`, nothing appended, checked again after the drain) unless that sprint is open with its manager on the profile,
+waiting on its reset (not stopping), unmarked with no move offered, and `_move_target` still finds another account with room. Refusals are 409 with the text and one fixed stderr line `console:
 account_signout_refused` (the text can name the profile, so it stays out of the line), appending
 nothing: `account_remove.SIGNOUT_UNAVAILABLE` without a signer-out, `no such
 profile` for a profile not listed, `account_remove.NOT_COLLEAGUE` for one no colleague added (the
@@ -852,8 +830,7 @@ profile's earlier reading, its open item and its Sign in action stay. The outcom
 read says signed in, else `failed`. One `signin.ended` row, carrying the attempt of its start, is then
 appended and the view's `signin_runs` is `running` for a live run's attempt, else the folded end. A
 thread `SIGNIN_THREAD` calls `expire_signins()` every `SIGNIN_TICK_SECONDS` to enforce the run
-deadline. No row, stderr line, view or stream frame carries a link or a code; the link is in the start, add and
-link answers only.
+deadline. No row, stderr line, view or stream frame carries a link or a code; the link is in the start, add and link answers only.
 
 The manager's route, `POST /api/brief`, is not a page write: it carries no token and the sprint's
 secret takes the token's place. After the loopback `Host` check it runs the hook route's body checks
@@ -936,10 +913,9 @@ nothing, publishes nothing and marks nothing read. It answers 200 `application/j
 "approved" or "changes"), "reply" (the owner's words, or null), "parts"}` of the latest version;
 `report` is null until a report is sent, else the last report `{"at", "status", "phase",
 "milestone", "tracker_url", "issues": [{"issue", "stage"}, ...], "inbox", "next"}` and the
-`wait_until` and `paused` the report states, only when it states them (#1380), which a newer
+`wait_until`, `wait_reason` and `paused` the report states, only when it states them (#1380), which a newer
 brief does not remove; `live_faults` is `[sprints.fault_entry(f) for f in sprints.open_faults(sprint)]`,
-the sprint's standing live-fault declarations in id order; `unread` is the number of the owner's
-messages not yet read.
+the sprint's standing live-fault declarations in id order; `unread` is the number of the owner's messages not yet read.
 
 Questions (#891): `POST /api/ask` is a manager write dispatched like `/api/brief`, before
 `PAGE_WRITES`: `_checked_length(MAX_ASK_BYTES)` (65536: any `Origin` 403 `origin refused`, 415, 411,
@@ -947,44 +923,48 @@ Questions (#891): `POST /api/ask` is a manager write dispatched like `/api/brief
 is `console: ask_refused <sprint_id> secret refused` and 403 `secret refused`, any other
 `sprints.Refused` is `console: ask_refused <sprint_id> <reason>` and 409 with the reason, any other
 exception is `console: ask_failed <Type>: <message>` and 500 `ask failed`; success is 200
-`application/json` `{"questions":<n>,"round":<id>}` (sorted keys, compact). `ask_questions(sprint_id,
+`application/json` `{"questions":<n>,"round":<id>}` (sorted keys, compact), with `"no_steps"` (#2343: `card_parts.no_steps`, `[{"index":<i>,"lacks":[...]}]`) only when a question lacks steps; the round is taken all the same, and one whose questions all have steps answers as before. `ask_questions(sprint_id,
 secret, round_)`, under the ingest lock, is `_manager_sprint` (`NOT_OPEN`, then `SecretRefused`),
 `Refused(NOT_STARTED)` unless the sprint's brief is approved, `Refused(ENDED)` unless
 `sprints.takes_questions` (a stopped, closed or ended sprint asks no more), `sprints.checked_round`
-(each ask, context and option within its limit, else `Refused` names the limit and nothing is
+(each ask, context, option and optional card part (`what`, `why_you`, `steps` and `after`, #1798) within its limit, else `Refused` names the limit and nothing is
 logged), then for each question `n` and picture `m` (from 1) `Refused(PICTURE_FOREIGN)` when the
 picture is not among the sprint's own stored pictures but another sprint has stored it, else
 `Refused(PICTURE_UNKNOWN)` when no sprint has, then `Refused(PICTURE_UNKNOWN)` when
 `pictures.present` finds no regular file for it (the check writes nothing and runs under the lock
 every sweep holds; a sprint's own pictures also include those a kept `questions.asked` row names, so
-retention does not end the ownership), then
-`Refused(ROUND_OPEN)` when a question is open and the round is not a blocker; it appends exactly one
+retention does not end the ownership), then `Refused(REPEATS_OPEN)` (#2307) for the first question
+whose ask equals that of an open question its own `replaces` does not name (a twin already open beside the question it replaces, with that very ask, is no repeat unless `sprints.unchanged` finds the replacement equals that twin, #2343), then `Refused(REPLACES_UNCHANGED)` (#2332) for the first question whose `replaces` names an open question that
+`sprints.unchanged` finds it equals (nothing to change: the open card stays as it is; not for a dry run without `uploading`, whose
+question lacks its file members); it appends exactly one
 `questions.asked` row `{"sprint_id", "goal", "blocker", "questions"}` (the checked round) plus a
 top-level `"pictures"`, the round's unique picture ids, only when the round names any (the sweep
 keeps those pictures), folds,
 publishes and returns the row's `seq` (the round's id) and the question count; it nudges nobody.
 A body that also carries `"dry_run": true` runs every one of those refusals through `check_round`
 (the same `_checked_ask` under the same lock) and appends and publishes nothing; the 200 answer is
-`{"questions":<n>}` without a round (`sprint ask` sends its round without its `file` members first,
-so a refusal comes before any upload). The round's picture rule (#1092), `Refused(LOOK_WITHOUT_PICTURE)`
+`{"questions":<n>}` without a round, and with the same `no_steps` member (`sprint ask` sends its round without its `file` members first, so a refusal comes before any upload). A dry run may also carry `"uploading": [<picture id>, ...]`, unique
+picture ids (an empty list included: the round is whole) and only beside `dry_run` (else 400 `bad round`): `check_round(sprint_id, secret, round_,
+uploading)` passes them to `_checked_ask`, which skips the ownership check (`PICTURE_FOREIGN`,
+`PICTURE_UNKNOWN`) for exactly those ids, the ones the command is about to upload; every other picture is
+checked as above. The round's picture rule (#1092), `Refused(LOOK_WITHOUT_PICTURE)`
 for the first question whose ask or context names screenshots, a `.png` file or a screenshots folder
-and carries no picture, is `sprints.checked_round`'s; a dry run passes `files_withheld` and skips it,
-because the round it checks has its `file` members left out and `sprint ask` has already applied the rule
-to the whole round.
+and carries no picture, and `LOOK_PAIR` for a look card without its before/after pair, are `sprints.checked_round`'s; a dry
+run passes `files_withheld` and skips them only without `uploading` (a body whose round has its `file` members left out,
+which `sprint ask` has already judged whole); with `uploading`, even empty, the round is whole and both rules apply.
 `answer_question(project_id, sprint_id, round_id, index, choice, text)`, under the lock, raises
 `Refused(NOT_OPEN)` unless the sprint is open and of that project, `ENDED` unless
 `sprints.takes_questions`, `UNKNOWN_QUESTION` unless
 `(round_id, index)` is one of its questions, `ANSWERED_ALREADY` when it is answered, with a choice
 `NOT_AN_OPTION` unless it indexes an option, with text whatever `sprints.checked_message` refuses,
-and with a choice whose option is in the question's `needs_words` and no text `WORDS_NEEDED`;
+and with a choice whose option is in the question's `needs_words` and no text `WORDS_NEEDED`, and with the
+question's `look.approve` and a text `answer.LOOK_WORDS_REFUSED`;
 the answer is the option or the text exactly (the option when both are given), `chosen` the option
 or None, `differs` is `chosen` not being the recommendation. It appends exactly one
 `question.answered` row `{"sprint_id", "goal", "round", "index", "question", "answer", "chosen",
 "recommended", "differs"}`, plus `"words"` (the checked text) only when a choice and text were
-both given, folds,
-publishes, nudges the manager as `send_message` does and returns the row's `seq`, the message's id.
-Every refusal appends and publishes nothing, and neither the secret nor the owner's text appears
-in a stderr line.
+both given, folds, publishes, nudges the manager as `send_message` does and returns the row's `seq`, the message's id.
+Every refusal appends and publishes nothing, and neither the secret nor the owner's text appears in a stderr line.
 
 Withdraw (#1099): `POST /api/withdraw-question` is a manager write dispatched like `/api/ask`, before
 `PAGE_WRITES`: `_checked_length(MAX_WITHDRAW_QUESTION_BYTES)` (4096: any `Origin` 403 `origin refused`,
@@ -1001,14 +981,12 @@ against every other folded sprint (`QUESTION_FOREIGN` or `UNKNOWN_QUESTION`, `AN
 "index", "question"}` (the ask), folds, publishes and returns the row's `seq`; it nudges nobody, and a
 refusal appends and publishes nothing. A round's question may carry `"replaces": {"round", "index"}`:
 `_checked_ask` (so `check_round`, the dry run, too) runs `sprints.withdrawable` for each mark, a refusal
-being `Refused(REPLACES_REFUSED)` naming the question's number, the pair and the reason, and raises
-`ROUND_OPEN` only when the round is not a blocker and some open question is not among
-`sprints.replaced(checked)`; `ask_questions` still appends the one `questions.asked` row, which carries
-the marks and withdraws what they name in the fold, and no other row. `answer_question` answers a
+being `Refused(REPLACES_REFUSED)` naming the question's number, the pair and the reason, and
+`REPEATS_OPEN` as above, then (#2332) `Refused(REPLACES_UNCHANGED)` for a replacing question that equals the
+open question it names (`sprints.unchanged`), after `REPEATS_OPEN`; `ask_questions` appends the one `questions.asked` row, which carries the marks and withdraws what they name in the fold, and no other row. `answer_question` answers a
 question the manager took back (withdrawn or replaced) with `Refused(TAKEN_BACK)`, checked after
 `NOT_OPEN` and before `ENDED` (withdrawing a done sprint's last open question ends the sprint, and the
-owner is still told why), appending no row and storing no message; a question not taken back in an
-ended sprint is still `ENDED`.
+owner is still told why), appending no row and storing no message; a question not taken back in an ended sprint is still `ENDED`.
 
 Notices (#1117, ADR-console-044): `POST /api/notice`, `POST /api/notices` and `POST
 /api/withdraw-notice` are manager writes dispatched like `/api/withdraw-question`, before
@@ -1094,10 +1072,12 @@ and denies `permit.NOT_ACTIVE` unless the sprint is `STARTING` and `sprints.take
 request, no stop, and not ended by a done report), and `permit.NOT_MANAGER` unless `manager.is_manager_session` admits
 `session_id`. It takes the grant from the sprint (`issues`: the newest report's issues that a delivery of the manager's
 own session carries, as `SprintState.delivered` records them, so a delivery run the console has since cleaned up still
-counts; `others`: the issues the newest report of every other open sprint of the project lists) and, off the lock, the
+counts, or that an engine run the manager's session started carries (`engine_runs.sprint_started`, issue 2166);
+`others`: the issues the newest report of every other open sprint of the project lists) and, off the lock, the
 project's slug (`slug_of`), branch pattern (`branch_pattern_of`) and merge binding (`merge_binding_of`), and from its
-own `permit.judged` rows (`permit.rerun_record`, folded) each head's allowed reruns in the project (`Grant.reruns`,
-ADR-console-106), judges with `permit.judge` over `permit.memoized(permit_forge)`, then under the lock again takes the
+own `permit.judged` rows (`permit.rerun_record`, folded) and the reruns those engine runs made themselves
+(`RunState.delivery_reruns`, listed first) each head's allowed reruns in the project (`Grant.reruns`, ADR-console-106,
+ADR-console-108), judges with `permit.judge` over `permit.memoized(permit_forge)`, then under the lock again takes the
 sprint, its checks and the grant afresh and judges once more over the memo's frozen replay: any refusal, any difference
 or any read the memo did not hold is `permit.MOVED`. Each decided verdict appends one `permit.judged` row under that
 lock `{"sprint_id", "session_id", "tool_use_id", "repo", "verb", "decision", "reason", "target"}` (an allowed rerun adds
@@ -1135,11 +1115,14 @@ refuses (`sprints.Refused`) a prompt that is unfolded or of another sprint or se
 `ended` and answers `closed`; any other folded state is returned as it is. `close_prompt` is the same check; an
 `open` prompt gets `prompt.closed` with reason `expired` and `closed`, any other state is returned as it is (an
 answer accepted before the close is what the hook gets) and the contact is dropped. `POST /api/permission-answer`
-(`{"prompt", "answer"}`, at most `MAX_PROMPT_ANSWER_BYTES` 1024) is a page write, owner-only (in `PAGE_WRITES`,
-in neither `GUEST_WRITES`, `GUEST_ACCOUNT_WRITES` nor `MANAGER_WRITES`): 400 `bad permission answer`; 409
+(`{"prompt", "answer"}`, at most `MAX_PROMPT_ANSWER_BYTES` 1024) is a page write the owner makes and the colleague who
+started the prompt's sprint makes on the guest door (in `PAGE_WRITES` and `GUEST_WRITES`, in neither
+`GUEST_ACCOUNT_WRITES` nor `MANAGER_WRITES`): 400 `bad permission answer`; 409
 `prompt_card.NOT_OPEN` unless the prompt is listed by `open_prompts` now (one whose hook stopped asking, or any
-prompt after a restart before its hook's next wait, takes no answer); 500 `permission answer failed`; otherwise
-`answer_prompt` appends one `prompt.answered` row and the shared 204 follows. The first answer wins. The prompts are folded
+prompt after a restart before its hook's next wait, takes no answer); for a guest, under the same lock, the
+write-time re-check of the access and the prompt's project and 409 `guest.NOT_YOUR_SPRINT_TEXT` unless they started
+its sprint, with nothing appended; 500 `permission answer failed`; otherwise
+`answer_prompt` appends one `prompt.answered` row (a guest's carries `by`, the hook's reply is the same) and the shared 204 follows. The first answer wins. The prompts are folded
 (`prompt_card.prompts`) at construction and on every append, and the view lists the open ones through
 `prompt_items`. `/api/hooks` and the lifecycle guard are not touched.
 
@@ -1221,10 +1204,10 @@ Success is 200 `application/json` `{"at":"<the row's at>"}`. Every refusal is `t
 line, closes the connection, appends nothing and publishes nothing. The secret appears in no stderr
 line or answer.
 
-A report may also state a `wait_until` time or a `paused` reason (#1380, ADR-console-020):
+A report may also state a `wait_until` time with its `wait_reason`, or a `paused` reason (#1380, ADR-console-020):
 `_checked_report` passes `sprints.checked_report` the service's clock in milliseconds as an exact `Fraction`
 (never truncated, so a deadline within the clock's own millisecond is judged as it stands), so a time that is
-not after now or is more than 24 hours ahead, a pause that names an issue number and a report that
+not after now or is more than 24 hours ahead, a wait with no `wait_reason` (a one-line text naming no issue number; a reason with no wait is refused too), a pause that names an issue number and a report that
 states both are each 409 with the reason, on the send and on a dry run alike (a malformed member is
 409 `the report has no valid <member>`; any other key is 400 `bad report`). The row's `report`
 carries them only when stated. The fold judges nothing against a clock, so a stored wait whose time
@@ -1300,47 +1283,52 @@ never overwrites a newer hook. An unchanged registry appends nothing. A failing
 poll is one stderr line `console: session_poll_failed <Type>: <message>` and the
 loop goes on.
 
-Tracker (#859): when the service is given a `tracker`, a thread, `TRACKER_THREAD`, started by
-`start()`, calls `poll_tracker()` at once and then every `tracker_seconds` (`TRACKER_SECONDS`,
-two minutes). One poll reads the tracker, through `tracker(project_id, slug, cancelled=...)`, for
-each registered project that is active (`inbox.is_active`: a log event or a git write within a
-day, or a waiting line still shown, which only a read can replace by its card) and has a GitHub
-checkout (`slug_of`), one project after another and never inside the ingest
-lock; a project costs at most `inbox.MAX_CALLS` calls. The stop flag is checked between projects
-and, through `cancelled`, before every page, so `close()` waits for at most the one `gh` call
-already running and a read cancelled or finished after the stop appends and publishes nothing.
-The read also lists held issues (#1129): the due evaluation's forge reads are outside
-`inbox.MAX_CALLS`, and `cancelled` is asked before each of them too, so `close()` still waits for at
-most the one `gh` call already running.
-What a read finds is appended as the four inbox events (`inbox.seen`, `inbox.changed`,
-`inbox.gone`, `inbox.health`; see `view.py`) and the view is published. A failed read is one
-stderr line `console: tracker_failed <project_id> <Type>: <message>`; the project's items stay,
-now marked stale, and only a change of read health is appended (`inbox.health`), so a failed read
-stays stale across a restart. A read that ends after its project was unregistered appends
-nothing. An exception escaping a poll is one stderr line
-`console: tracker_poll_failed <Type>: <message>` and the loop goes on. Without a tracker no
-thread starts and nothing is read. After a read succeeds, outside the lock, every item holding a
-`check_id` is replaced by `inbox.attach_pictures(item, [project root, *screenshot_dirs], pictures_dir)`
-(#1112; the roots are the project's checkout and the `--screenshots` locations the command passes), after
-which the stop flag is checked again; an exception from one item is one stderr line
-`console: picture_attach_failed <project_id> <Type>: <message>` and that item is kept without its
-`pictures` and `missing_pictures`. The attach is deterministic, so unchanged files append no row.
+Tracker (#859): when the service is given a `tracker`, a thread, `TRACKER_THREAD`, started by `start()`, calls
+`poll_tracker()` at once and then every `tracker_seconds` (`TRACKER_SECONDS`, two minutes). One poll reads the tracker,
+through `tracker(project_id, slug, cancelled=...)`, for each registered project that is active (`inbox.is_active`: a
+log event or a git write within a day, or a waiting line or a not-ready card still shown, which only a read can
+replace by its card) and has a GitHub checkout (`slug_of`), one project after another and never inside the ingest lock; a project costs at most
+`inbox.MAX_CALLS` calls. The stop flag is checked between projects and, through `cancelled`, before every page, so
+`close()` waits for at most the one `gh` call already running and a read cancelled or finished after the stop appends
+and publishes nothing. The read also lists held issues (#1129): the due evaluation's forge reads are outside
+`inbox.MAX_CALLS`, and `cancelled` is asked before each of them too, so `close()` still waits for at most the one `gh`
+call already running. What a read finds is appended as the four inbox events (`inbox.seen`, `inbox.changed`,
+`inbox.gone`, `inbox.health`; see `view.py`) and the view is published; a held check without steps is left out of it,
+and its sprint's manager is messaged once in the same append (`inbox.withhold`). A failed read is one stderr line
+`console: tracker_failed <project_id> <Type>: <message>`; the project's items stay, now marked stale, and only a change
+of read health is appended (`inbox.health`), so a failed read stays stale across a restart. A read that ends after its
+project was unregistered appends nothing. An exception escaping a poll is one stderr line
+`console: tracker_poll_failed <Type>: <message>` and the loop goes on. Without a tracker no thread starts and nothing
+is read. After a read succeeds, outside the lock, every item holding a `check_id` is replaced by
+`inbox.attach_pictures(item, [project root, *screenshot_dirs], pictures_dir)` (#1112; the roots are the project's
+checkout and the `--screenshots` locations the command passes), after which the stop flag is checked again; an
+exception from one item is one stderr line `console: picture_attach_failed <project_id> <Type>: <message>` and that
+item is kept without its `pictures` and `missing_pictures`. The attach is deterministic, so unchanged files append no
+row.
 
-Activation (#1114): when the service is given an `activation_reader`, a thread, `ACTIVATION_THREAD`,
-started by `start()`, calls `poll_activation()` at once and then every `activation_seconds`
-(`ACTIVATION_SECONDS`, one minute). One poll calls the reader with the sorted roots of the registered
-projects, outside the ingest lock; the reading it returns (an `activation.Activation` or None) is kept
-in memory only, never logged, and handed to `derive_view` as `activation`; a reading equal to the last
-one publishes nothing. A reader that raises (the production reader raises `activation.ReadFailed` for
-a failed read) keeps the previous reading, publishes nothing and is one stderr line
-`console: activation_failed <Type>: <message>`; only a returned value replaces the reading. Each poll is dated by
-the count of polls begun, and a reading older than the one kept is dropped, so a slow poll never
-overwrites a newer one. When a run ends `ok`, the reading is withheld from the view and from Activate
-(`nothing to activate`) until a poll that began after the run's end has returned a value, so a switch
-that succeeded never offers Activate for its own commit again on a reading taken before it; a run that
-ended not `ok` withholds nothing. An
-exception escaping a poll is one stderr line `console: activation_poll_failed <Type>: <message>` and
-the loop goes on. Without a reader no thread starts and no line is shown.
+Activation (#1114): when the service is given an `activation_reader`, a thread, `ACTIVATION_THREAD`, started by
+`start()`, calls `poll_activation()` at once and then every `activation_seconds` (`ACTIVATION_SECONDS`, one minute).
+One poll calls the reader with the sorted roots of the registered projects, outside the ingest lock; the reading it
+returns (an `activation.Activation` or None) is kept in memory only, never logged, and handed to `derive_view` as
+`activation`; a reading equal to the last one publishes nothing. A reader that raises (the production reader raises
+`activation.ReadFailed` for a failed read) keeps the previous reading, publishes nothing and is one stderr line
+`console: activation_failed <Type>: <message>`; only a returned value replaces the reading. Each poll is dated by the
+count of polls begun, and a reading older than the one kept is dropped, so a slow poll never overwrites a newer one.
+When a run ends `ok`, the reading is withheld from the view and from Activate (`nothing to activate`) until a poll
+that began after the run's end has returned a value, so a switch that succeeded never offers Activate for its own
+commit again on a reading taken before it; a run that ended not `ok` withholds nothing. An exception escaping a poll
+is one stderr line `console: activation_poll_failed <Type>: <message>` and the loop goes on. Without a reader no
+thread starts and no line is shown.
+
+After each poll that returned a reading (#2403, ADR-console-115), `_close_activated` reads the open questions with an
+`activate` merge in the sprints of the project whose root is the reading's root, under the ingest lock, then asks
+`activation.contains(root, merge, reading.revision)` for each distinct merge outside it. Under the lock again it
+appends, in one append, a `question.withdrawn` row `{"sprint_id", "goal", "round", "index", "question", "activated":
+{"merge", "revision"}}` for each whose answer was True and that is still open; False, None, a reading without a
+revision and a card of another project's root append nothing. The same pass closes a tracker act card: an open,
+unanswered record of that project whose item carries `activates` (the sha its held check probes, #2403) and no
+`activated_at` mark, for which `contains` is True, gets one `inbox.activated` row `{"key", "comment_id", "merge",
+"revision"}` in the same append, but only if under the lock the record still has that `comment_id` and `activates`.
 
 The owner's Activate (#1193): `POST /api/activate`, a page write whose body is exactly one JSON
 object `{"commit": <40 lowercase hex>}` of at most `MAX_ACTIVATE_BYTES` (the `_json_body` 411, 415
@@ -1444,7 +1432,13 @@ release store holds a transaction that is not readable; one line until a good re
 nothing) and `console: movement_poll_failed <Type>: <message>` (an exception escaped a round; the
 loop goes on). The cost is two forge calls per project with a running sprint per `MOVEMENT_SECONDS`.
 Issue titles: with a `title_reader` (`movement.read_titles`) the thread then calls `poll_titles()`: at most one
-forge call per project per `MOVEMENT_SECONDS`, none once its titles are known, `console: titles_read_failed <project_id> <Type>: <message>` on a failure (`movement.py`).
+forge call per project per `MOVEMENT_SECONDS`, none once its titles are known, `console: titles_read_failed <project_id> <Type>: <message>` on a failure (`movement.py`). The slug it reads from is kept per project (`issue_repos`) so the report's issue links name the repository, which the project id may not.
+Issue states (#2357): with a `state_reader` (`movement.read_issue_states`) the thread then calls `poll_issue_states()` after `poll_titles()`. Under the ingest lock it takes,
+per registered project, the issues of the shown stopped runs in the engine states and drops the kept reading of every project with none; outside the lock, per project, it reads those issues through
+`_forge_read` (`console: issue_states_read_failed <project_id> <Type>: <message>`), at most `MAX_TITLES_PER_CALL` issues a poll across all the project's trackers, the others in the next polls in turn (`movement.states_batch`). Each issue is read in the tracker its run recorded in `run.json` (`RunState.tracker`, `movement.tracker_slug`); a legacy run that recorded none reads as `github:<inputs.repo>` (`engine_runs.run_tracker`), and the checkout's origin is never consulted: a run with no readable tracker leaves its issue unknown (`_stopped_trackers`). One poll reads one tracker of the project, the next the following one in sorted order (`_states_turn`). The cursor is kept per (project, tracker) and advances after every attempted batch, a failed one included, so a batch that keeps failing never keeps the others from being asked. A good read replaces the reading of its batch and keeps the rest of the project's, a failed read keeps the last one, and a read finished after the stop changes
+nothing. A reading is kept with the tracker it was read in and counts only while the issue's run still names that tracker: the poll drops the others, the view ignores them, and a result finished after the run's tracker changed is not kept. `derive_view` gets the closed numbers per project as `closed_issues`, so a stopped run whose issue reads closed shows nowhere. The cost is one forge call per project with a shown stopped run per
+`MOVEMENT_SECONDS`, and while a number of the batch does not resolve up to `2 * MAX_TITLES_PER_CALL - 1` calls (the halving of `movement._read_halving`), repeated each poll; the reading is kept in memory only and never logged, so a restart reads again and the run shows until the first good read.
+Stop messages: after each engine read and each issue-state read, under the ingest lock (`_post_stops`), the console appends one `sprint.messaged` row carrying `engine_stop` (`engine_runs.stop_key`) and `engine_runs.stop_message`'s text for every shown stopped run whose stop waits on someone (`engine_runs.stop_awaited`: its need is not `nothing` and it is not `engine-updated`) in a registered project. A run whose tracker is readable posts only once its issue is read open by a read begun after the console first saw that stop (an earlier stop's reading does not count), never when it reads closed; a run with no readable tracker posts at its first engine read. The row goes to the newest open sprint that names the run's issue or whose manager started the run, and to none when there is no such sprint. A stop posts once per project, found by its key (the run, the stop's name, and the time and ledger position of its last decisive event) among the messages of all the project's sprints, so a re-read, a restart and a newer sprint post nothing and a later stop posts again. The message names the step of the stop's recorded `stop_reached`. The sprint is then reserved and nudged as `send_message` does, after the lock. No owner card is raised.
 The sessions half (#1185): under the same lock the poll computes, per running project,
 `view.sprint_sessions_of` (the live sessions that carry a running sprint's manager name, are its
 `manager_session` or run a delivery of one of its issues); only for a project with at least one
@@ -1460,6 +1454,14 @@ raises prints `console: movement_sessions_failed <project_id> <Type>: <message>`
 merges with no session reading (the kept associations are not refreshed and age out; the forge
 and local halves are unaffected). The sessions half is memory only. Its cost is one
 transcript-tree walk per sprint session and one `/proc` scan per project per `MOVEMENT_SECONDS`.
+
+Suite time (issue 2140, `suite_time.py`): with a `suite_time_reader` (`suite_time.read`), a thread, `SUITE_TIME_THREAD`, started
+by `start()`, calls `poll_suite_time()` at once and then every `suite_time_seconds` (`SUITE_TIME_SECONDS`, fifteen minutes). One
+poll reads, project after project and never inside the ingest lock, `suite_time_reader(root, clock())` of every registered project:
+a local git read that calls no forge. The reading is kept per project in memory only, replaced on each poll, published as the
+project's `suite_time` and never appended to the log; a project whose reading is None (no record declared) has none. A reader that
+raises prints `console: suite_time_read_failed <project_id> <Type>: <message>` and the last reading is kept; one that escapes a round
+prints `console: suite_time_poll_failed <Type>: <message>`.
 
 Answers (#862, ADR-console-010): `answer(project_id, key, choices)` ticks one option under each
 question of a decision item on the tracker, through `tick` (default `answer.tick_on_tracker`;
@@ -1501,11 +1503,13 @@ propagates, only after the retries when it is a transport failure, and appends n
 A review item (#1113) is answered through `criterion_path` (default `answer.answer_criterion`) with the same
 refusals, retries and marking.
 
-Goals (#886, ADR-console-011): `state_goal(project_id, goal)`, under the ingest lock, raises
+Goals (#886, ADR-console-011): `state_goal(project_id, goal, pictures=())`, under the ingest lock, raises
 `sprints.Refused` with `UNREGISTERED` when the project is not in the folded states, then applies
 `sprints.checked_goal` (`EMPTY`, `TOO_LONG`); it then makes a new sprint id, creates the sprint's
 secret (`sprints.create_secret`) in `sprint-secrets/` beside the event log (`sprint_secrets`, like
-`page-token`), appends exactly one `goal.stated` row `{"sprint_id", "goal"}` (the stripped goal),
+`page-token`), stores each of `pictures` (PNG bytes) into `pictures_dir`, appends exactly one
+`goal.stated` row `{"sprint_id", "goal"}` (the stripped goal) plus `"pictures": [<sha256 ids in the order sent>]`
+only when there are any (the fold reads them into `SprintState.goal_pictures`),
 removing the secret and re-raising when the append fails, then folds and publishes; it returns the
 id. `withdraw_goal(project_id, sprint_id)`, under the lock, raises `Refused(NOT_OPEN)` unless the
 folded sprint exists and belongs to that project (registration is not checked: a sprint of a project
@@ -1550,7 +1554,7 @@ short_id?}` or `manager.failed {sprint_id, reason}` is appended (the reason of a
 settings file. The sprint's secret appears in no row, view or stderr line. `_prepared_launch`
 passes `manager.new_launch` `sprints.notice_block` of the project's open notices for the sprint
 (every other sprint's, never its own, #1118), so a first launch, an owner retry and a takeover
-all carry the block before the goal; a wake does not (the manager reads it with `sprint inbox`).
+all carry the block before the goal; a wake does not (the manager reads it with `sprint inbox`). It also passes `goal_pictures`, `str(pictures_dir / id)` for each id of the sprint's `goal_pictures`, which the prompt ends with after the goal.
 
 Profile choice (#1011, ADR-console-023): `GET /api/profile` answers the profile a new session should
 use, `manager.session_profile` over `capacity.capacity_view` of the profile directories read at that
@@ -1751,8 +1755,12 @@ inbox records (`_waiting`), the time the manager was last listed (in memory, sta
 construction, so a restarted console waits two minutes first), `now`, whether there is a nudger and
 whether the manager's profile is out of quota (`out`: no wake then, #929; a takeover is unchanged);
 `revive()`, `_revive_wake` and a takeover's `_prepared_launch` all call it, so a queued job is
-decided again when it runs. A sprint whose `no_progress_at` is set (#929) is never brought back: the
-owner's Continue or Withdraw is the handoff. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
+decided again when it runs. The no-progress mark (`no_progress_at`, #929) does not hold the bring-back (#2418): a marked sprint whose manager is gone is
+woken or taken over, and after its account's reset brought back, as an unmarked one is, the owner's Continue is no longer the handoff; it
+stays bounded by `revive.LIMIT` and the stall. A successful launch with `takeover` of a sprint that is still marked (a plain takeover, a gone quota move or a listed move)
+appends the console's `sprint.continued {sprint_id, goal}` and the `manager.started` row, which carries `continued: true` (and `moved: true` for a gone manager's quota move and a sign-out or removal move too, which also leave `_quota_held`), in one `log.append`, in that order
+(`_record_launch`): the fold clears the mark and sets `idle_nudges` to 0, so the new manager is nudged from zero and a takeover never inherits a count at the limit. A wake writes no
+continued row: the woken session is the one that gave up and is nudged again only when it answers or its work moves (idle rule 9). One whose report states a wait still ahead is not brought back until then unless its account is out and another has room. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
 no job; `WAKE` reserves the sprint in `_nudging` and queues `_revive_wake`; `TAKEOVER` reserves it in
 `_launching` with a `_TakeoverReservation` and queues the launch. A wake dispatch that raises frees
 the reservation and appends one failed `manager.woken` row ("the wake could not start: ..."). The
@@ -1770,7 +1778,7 @@ raises ends the reservation and appends nothing), then launches only while the s
 neither the fresh listing nor the folded sessions show the manager and `_revive_step` is still a
 takeover; a release because only the fresh listing shows the manager appends `manager.held {sprint_id, goal, reason}` and prints
 `console: takeover_held <sprint_id> <reason>` once per run of releases (`_unmatched`, cleared when the folded sessions list the manager), any other release appends nothing. A takeover the bring-back reserves because the manager's
-account is out (`_quota_target`: out, and the step would otherwise be a wake) carries the profile it
+account is out (`_quota_target`: out, and the step would otherwise be a wake or, during a stated wait, a takeover) carries the profile it
 chose as `target` on its `_TakeoverReservation`. The launch is prepared on that profile without
 choosing again, and with the account identity (its sign-in account and its counted reading's account
 id) and the owner's pin as they were when it was reserved. When it is prepared, and again after the
@@ -1784,7 +1792,8 @@ still be scanned and not being removed. Otherwise the reservation ends, nothing 
 sprint is marked in `_move_cancelled` until the manager's account has room: no later poll decides a
 move again. The started manager row stays, and the sprint waits to wake its session after the reset
 (#1279). A listed manager waiting on quota is moved too (#1378, ADR-console-020): when it is idle
-or at its limit, the sprint is open, not stalled, with no open no-progress item and work to do, fewer than
+or at its limit, the sprint is open, not stalled and has work to do (the no-progress mark does not hold the move, #2418:
+a marked sprint is moved as an unmarked one is, with no Continue, and the launch records it continued), fewer than
 `revive.LIMIT` counted revivals sit in the window, a launcher and a stopper exist, the move was not
 cancelled and `_move_target` finds an account with room, `revive()` reserves a `_ListedMoveReservation`
 (a `_TakeoverReservation` that remembers the sessions it stopped). Its job reads the conclusive listing, and just before the stop checks again under the lock that the
@@ -1795,21 +1804,25 @@ every listed session carrying the manager's name through `_stop_one`, off the lo
 conclusive listing again. It launches only when that listing shows neither the name nor a session it
 stopped, no folded session of that name is left unstopped, and the move still holds; the same is checked
 again after the permission read, with a fresh conclusive listing. Nothing listed to stop only releases it, unless the owner asked for the move.
+On each poll `revive()` first records `sprint.continued {sprint_id, goal}` by the console for each open sprint whose
+`no_progress_at` is set, whose manager's account is read as having room now (`_quota_wait` is None and a reading of it, so a profile the
+console lacks never counts) and whose `capacity.account_out_through` (the out stretches of the profiles on the manager's account,
+and of those that left it, each cut at the first room reading of another of them) is open or at or after the mark (`_continue_at_reset`, issue 2400, ADR-console-117): the
+reset clears the mark, so the return and the idle nudge are no longer blocked. A mark set while the account had room, with no
+out reading after it, stays.
+`revive()` also keeps in `_room` the ids of the open, not stopping sprints whose manager's account is out and for which `_move_target` finds another
+account with room, whatever the no-progress mark (issue 2400): recomputed on every poll from the live capacity view, replaced and
+published when it differs, so a restart loses nothing; the view reads it as each sprint's `room`.
+`_unmoved` holds those of them whose manager is listed and not due a listed move (no stopper, the revival limit reached, no work): the view words such a sprint's row as a wait on the reset, not as the console moving it (#2418).
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
 no other account has room (no move offered), its session is unmatched (`_unmatched`) or its move was called off (a move is offered). The sprint line shows the note and, with a move offered, `POST /api/retry-manager` moves the manager, not retries it: it clears the marks and reserves a
 `_ListedMoveReservation` with `asked` set on `_move_target`, refusing with `capacity.NO_ROOM_REFUSAL` when none is left.
-Any other outcome cancels the move as #1279 does and a failed stop or listing writes
-`console: quota_move_failed <sprint_id> <reason>`. The takeover's
-`manager.started` row carries `"moved": true` and the sprint leaves `_quota_held`, so the digest says the
-sprint moved to another account and the new manager's first send is not an after-the-reset resume. A launch
-is a takeover when it was reserved by the bring-back
+Any other outcome cancels the move as #1279 does and a failed stop or listing writes `console: quota_move_failed <sprint_id> <reason>`. The takeover's `manager.started` row carries `"moved": true` and the sprint leaves `_quota_held`, so the digest says the
+sprint moved to another account and the new manager's first send is not an after-the-reset resume. A launch is a takeover when it was reserved by the bring-back
 or is a retry of a stalled sprint or of a manager row that is a takeover; every manager row it writes
-(`manager.started`, `manager.failed` including the missing-secret one, `manager.waiting`) carries
-`"takeover": true` and `"goal"`, every `manager.started` carries `"seen_after"` (the sprint's
-`manager_seen_seq` when the launch was prepared, 0 if none) so the fold keeps a session seen while the
-launcher returned, and the launch uses `manager.new_launch(..., takeover=True)`. The
-nudger, launcher and listing are never called with the ingest lock held; the owner's text and the
-secret appear in no new row or stderr line.
+(`manager.started`, `manager.failed` including the missing-secret one, `manager.waiting`) carries `"takeover": true` and `"goal"`, every `manager.started` carries `"seen_after"` (the sprint's
+`manager_seen_seq` when the launch was prepared, 0 if none) so the fold keeps a session seen while the launcher returned, and the launch uses `manager.new_launch(..., takeover=True)`.
+A takeover passes `resume=` `manager.earlier_session` (the session the sprint's recorded launch id names, never a later session of the same name) and, from the conclusive listing that a retry or a move also reads (a raise leaves none), `unheld=` the `revive.unheld_block` of the in-work issues (effective stage) no listed session or engine run holds. Under the lock `manager.checked_resume` judges the transcript on the launch's own profile; off it a resume sets `Launch.recorded` when the profile's full listing (`_wake_settings`) shows the session's record, and `manager.launch_or_fresh` follows a refused resume (`manager.ResumeRefused` only) with one fresh launch in the same job, recording only its outcome. The nudger, launcher and listing are never called with the ingest lock held; the owner's text and the secret appear in no new row or stderr line.
 
 Idle managers (#929, ADR-console-020): a manager listed in state `idle` or `limit` while its sprint has
 work is told to go on. `_quota_wait(sprint)`, under the ingest lock, is `manager.quota_wait` over
@@ -1818,6 +1831,12 @@ profile: a `Wait` while that profile reads out. It also keeps the quota mark `_q
 memory, lost on a restart): a started manager with work and an account that is out joins it, a
 sprint without work leaves it. `_moved` is `idle.last_moved` of the log, rebuilt at construction and
 extended by `_fold`, so a run that moved and then ended (`delivery.gone`) still holds the nudge.
+`_worked` (#2399) is `activity.fold` of the log (the working intervals of each session and the delivery-moving intervals of each
+session's runs), kept in memory only and written nowhere: rebuilt from the log at construction beside `_moved`, extended by `_fold`
+on every append, and pruned (`activity.prune`) of intervals that ended more than `HOST_WEEK_DAYS` + 2 days before the clock, the host
+week window plus a day, an open one kept. It is handed to `derive_view` as `activity` in the owner's view and in each guest's view
+(which names the sprints a guest can see, so another project's sessions reach none of them), so a sprint's lane draws its manager's
+working time and its deliveries' moving time as working, and a service rebuilt from the same log draws the same.
 `nudge_idle()`, called by `_poll_loop` after `revive()` in its own try (a failure is `console:
 idle_nudge_failed <Type>: <message>`) and returning at once without a nudger, runs under the lock
 over each open sprint that is in none of `_nudging`, `_launching` and `_stopping`: the manager's
@@ -1837,7 +1856,14 @@ waiting count and its quota; a sprint not out whose manager row is not `started`
 nothing while the report's stated wait or pause holds, `sprints.stated_hold`, #1380: no nudge and
 no `manager.no_progress` row are made then, while message, answer, brief and stop sends do not
 read it): `GIVE_UP` appends one `manager.no_progress {sprint_id, goal, status}` (the report's status line or
-null), `NUDGE` reserves the sprint in `_nudging` and dispatches `_idle_nudge` after the lock.
+null; a sprint already marked gets `None` there, so no second row, and the mark never holds a nudge: a marked sprint below
+`idle.LIMIT`, or whose manager answered or whose work moved since the last nudge, is nudged as an unmarked one is, #2418), `NUDGE` reserves the sprint in `_nudging` and dispatches `_idle_nudge` after the lock. `idle.next_step` also gets
+`answered_ms` and `moved_ms` (#2399), `view.sprint_progress`'s two readings (the manager session's latest working moment from `_worked`; the latest
+movement of any delivery or engine run of the sprint, whichever session runs it), here and in `_idle_due`, so a manager that answered its last nudge,
+or a sprint whose work moved since it, is nudged again, not given up on. Before it decides, a sprint whose `no_progress_at` is set
+but for which `view.no_progress_shown` is false (the manager worked, or a delivery moved, after the card's window start) gets one
+`manager.progressed {sprint_id}` row and nothing else that poll; the sprint fold clears `no_progress_at` and `idle_nudges` on it, so nudging resumes,
+and it is not the owner's Continue (the digest and the thread ignore it). It is written once per stale card.
 `_idle_nudge(sprint_id, forced)` decides again under the lock (`_idle_due`), reads the listing off
 the lock (a manager not listed sends nothing and appends nothing: the bring-back owns a gone
 manager), decides once more under the lock (the quota recheck, bound to the listed session: a folded manager session with another id sends nothing, #1381) and sends nothing when the fresh listing's reading of the manager shows it `working` (`_working_now`: a reading not newer than the session's newest hook does not count), calls the nudger off the lock with a
@@ -1857,6 +1883,24 @@ goal}` and, with a nudger and the sprint in none of `_nudging`, `_launching` and
 reserves it and dispatches one forced idle nudge (the idle-time and spacing rules are skipped, every
 other rule holds). The nudger, the listing and the full listing are never called with the ingest
 lock held, and no row or stderr line carries the owner's text or the sprint's secret.
+
+A manager turn that ended early (#2398, ADR-console-116): `ingest_hook`, for a `StopFailure` hook whose `error` is not `rate_limit`
+from the session an open sprint holds as `manager_session`, calls `sprints.lost_reads` with the session's previous `turn_ms`
+(read before the hook is folded), the hook's own time and the sprint's latest send (`_last_send_ms`: a message reply, the report, a
+question round, a notice or the closing; a send anywhere in the turn ends the claim, and a project question is the owner's, so no
+send) and, when it names messages, appends one `sprint.turn_lost` row in the same `log.append` call as the hook's own row.
+`retry_lost()`, called by `_poll_loop` after `nudge_idle()` in
+its own try (a failure is `console: retry_failed <Type>: <message>`) and returning at once without a nudger, reserves in
+`_nudging` each reachable sprint (`_reachable`) that is in none of `_nudging`, `_launching` and `_stopping` and for which
+`sprints.retry_step` gives `RETRY`, and dispatches `_retry`. The job decides again under the lock (`sprints.retry_due`) and
+sends through `_reach` with `only_idle`: a listed manager that is idle (the registry and the folded session agree, and no fresh
+reading shows it working, judged on the listing `_reach` itself sends from) gets a relay on the `retry` route, a listed working one
+gets nothing, and one the listing does not show with a known
+`manager_session` gets a wake on the `retry_wake` route with the settings refresh and listing checks of `_reach`, both carrying
+`nudge.RETRY_TEXT`. The job appends one `sprint.retried {sprint_id, covers, route, ok[, reason][, permission]}` row when it sent or failed
+(`permission` is the mode the wake's settings refresh wrote; the log's count resumes after a restart), sets `_settled`, releases
+`_nudging` and dispatches any follow-up nudge a message that
+arrived meanwhile asked for. `renudge` leaves a message a lost turn gave back to `retry_lost`. `sprint inbox` marks an entry the lost turn gave back with `earlier_turn_ended: true`.
 
 Retention (ADR-console-001): construction runs one retention pass (`EventLog.retain`) after
 opening the log and before reading its events, and `RETENTION_THREAD`, started by `start()`, calls
@@ -1898,7 +1942,7 @@ unreadable, again only after it read successfully in between) and `console: jour
 <session_id> <reason>` (a session's journal listing turned unreadable, likewise).
 Engine runs: right after `poll_deliveries()` the same thread calls `poll_engine_runs()`, which reads the runs
 root with `engine_runs.EngineRuns` outside the ingest lock (none without `engine_runs_root`), holds the states in memory,
-never logs and publishes. Stderr lines: `console: engine_run_unreadable <run> <reason>` (once, until it reads again)
+logs only the ending of a run (`engine_run.ended`, once per run, see `engine_runs.py` P10) and publishes. Stderr lines: `console: engine_run_unreadable <run> <reason>` (once, until it reads again)
 and `console: engine_poll_failed <Type>: <message>`.
 
 Spend (#1134): the thread named `SPEND_THREAD`, started by `start()`, calls `poll_spend()` every
@@ -2020,25 +2064,30 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qsl
 
-from agent_tools.claims import owner_actions
 from agent_tools.console import (
-    action_permit, project_question, account_add, account_remove, activation, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, idle, inbox,
-    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, transcript_digest, write_guard)
+    action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
+    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
+from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
+from agent_tools.hosts import host_alerts_panel
+from agent_tools.system import github_remote
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
+from agent_tools.console.pictures import NotPng, checked_complete_png, store as store_png  # `state_goal` has a `pictures` parameter
 from agent_tools.console.event_log import (
-    BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
-    MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
+    BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, INBOX_ACTIVATED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
+    MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_PROGRESSED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
     MANAGER_STOPPED, MANAGER_WAITING, MANAGER_WOKEN, NOTICE_NUDGED, NOTICE_POSTED, NOTICE_WITHDRAWN,
     LOOK_RECORDED, PERMIT_JUDGED, PERMIT_LANDED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_KEYED,
     QUESTION_ANSWERED, QUESTION_WITHDRAWN, QUESTIONS_ASKED,
     SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET,
-    SPRINT_ANSWERED, SPRINT_CONTINUED, SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_CLOSED, SPRINT_READ, SPRINT_REPORTED, SPRINT_STOP_REQUESTED, Event,
+    SPRINT_ANSWERED, SPRINT_CONTINUED, SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_CLOSED, SPRINT_READ, SPRINT_REPORTED,
+    SPRINT_RETRIED, SPRINT_STOP_REQUESTED, SPRINT_TURN_LOST, Event,
     EventLog, utc_now)
 from agent_tools.console.view import (
-    INBOX_CHANGED, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
-    inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
-    registry_changes, sprint_absent_managers, sprint_nudge_replies, sprint_sessions_of,
-    sprint_waiting, wait_signals)
+    HOST_WEEK_DAYS, INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
+    inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
+    registry_changes, no_progress_shown, sprint_absent_managers, sprint_issue_numbers, sprint_nudge_replies, sprint_progress,
+    sprint_sessions_of,
+    sprint_waiting, tracker_sprint, wait_signals)
 from agent_tools.project_contract import agent_platform
 from agent_tools.system.forge_api import ForgeError
 from agent_tools.verification import verify_answer
@@ -2046,6 +2095,12 @@ from agent_tools.verification import verify_answer
 def _by(actor: "guest.GuestActor | None") -> dict:
     """The `by` member a guest's row carries; an owner's row carries none."""
     return {} if actor is None else {"by": actor.login}
+
+
+def _wait_reason(wait: "manager.Wait") -> dict:
+    """The `reason` member of a `manager.waiting` row for `wait`: only a wait for an account that is signed in and included
+    carries one (issue 2400), so the row never says its account is out of allowance."""
+    return {"reason": wait.reason} if wait.reason is not None else {}
 
 
 def _epoch_ms(at: str) -> int:
@@ -2116,6 +2171,7 @@ ACTIVATE_UNREADABLE = "the latest main version on origin could not be read"
 ROUND_ANSWER_PATH = "/api/round-answer"
 LOOK_RETRY_PATH = "/api/look-retry"
 CHECK_PATH = "/api/check-answer"
+ACCEPT_ALL_PATH = "/api/check-accept-all"
 SIGNIN_PATH = "/api/signin"
 SIGNIN_CODE_PATH = "/api/signin-code"
 SIGNIN_CANCEL_PATH = "/api/signin-cancel"
@@ -2147,8 +2203,9 @@ GUEST_SIGNIN_CODE_PATH = "/api/guest-signin-code"
 GUEST_SIGNIN_CANCEL_PATH = "/api/guest-signin-cancel"
 GUEST_ACCOUNT_SIGNOUT_PATH = "/api/guest-account-signout"
 GUEST_ACCOUNT_REMOVE_PATH = "/api/guest-account-remove"
+HOST_ALERTS_WRITES = host_alerts_panel.ROUTES
 PAGE_WRITES: frozenset[str] = frozenset({
-    LOOKED_PATH, ANSWER_PATH, CHECK_PATH, GOAL_PATH, WITHDRAW_PATH, APPROVE_PATH, REPLY_PATH,
+    LOOKED_PATH, ANSWER_PATH, CHECK_PATH, ACCEPT_ALL_PATH, GOAL_PATH, WITHDRAW_PATH, APPROVE_PATH, REPLY_PATH,
     RETRY_PATH, MESSAGE_PATH, STOP_PATH, ROUND_ANSWER_PATH, CONTINUE_PATH, EXCLUSION_PATH,
     PIN_PATH, SIGNIN_PATH, SIGNIN_CODE_PATH, SIGNIN_CANCEL_PATH, SIGNIN_LINK_PATH, ACCOUNT_ADD_PATH,
     ACCOUNT_REMOVE_PATH, ACCOUNT_SIGNOUT_PATH, REGISTER_PATH, PLAN_ANSWER_PATH, PLAN_APPROVE_PATH,
@@ -2158,7 +2215,8 @@ PAGE_WRITES: frozenset[str] = frozenset({
     PROJECT_QUESTION_PATH, PROJECT_QUESTION_DELETE_PATH, ACTIVATE_PATH,
     LOOK_RETRY_PATH, SHARE_TAILNET_PATH, SHARE_COLLEAGUE_PATH, SHARE_REMOVE_PATH,
     GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH, GUEST_SIGNIN_CANCEL_PATH,
-    GUEST_ACCOUNT_SIGNOUT_PATH, GUEST_ACCOUNT_REMOVE_PATH, RELEASE_ANSWER_PATH, PROMPT_ANSWER_PATH})
+    GUEST_ACCOUNT_SIGNOUT_PATH, GUEST_ACCOUNT_REMOVE_PATH, RELEASE_ANSWER_PATH,
+    PROMPT_ANSWER_PATH}) | HOST_ALERTS_WRITES
 MAX_SIGNIN_BYTES = 4096
 MAX_ACCOUNT_BYTES = 4096
 MAX_REMOVE_BYTES = 4096
@@ -2175,7 +2233,7 @@ APPROVAL_THREAD = "console-adoption-approval"
 SIGNIN_THREAD = "console-signin-deadline"
 SIGNIN_TICK_SECONDS = 1.0
 MAX_ANSWER_BYTES = 4096
-MAX_GOAL_BYTES = 16384
+MAX_GOAL_BYTES = 16384 + sprints.MAX_PICTURES * (-(-pictures.MAX_BYTES // 3) * 4)  # the text, plus eight base64 pictures
 MAX_PROJECT_QUESTION_BYTES = 16384
 MAX_WITHDRAW_BYTES = 4096
 MAX_BRIEF_BYTES = 32768
@@ -2193,7 +2251,7 @@ MANAGER_WRITES: frozenset[str] = frozenset({BRIEF_PATH, REPORT_PATH, CLOSE_PATH,
                                             NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH,
                                             LIVE_FAULT_PATH, PERMIT_PATH, PROMPT_PATH, PICTURE_PATH})
 MAX_RECAP_BYTES = 4096
-MAX_ASK_BYTES = 65536
+MAX_ASK_BYTES = card_parts.MAX_ASK_BYTES
 MAX_WITHDRAW_QUESTION_BYTES = 4096
 MAX_NOTICE_BYTES = 16384
 MAX_LIVE_FAULT_BYTES = 16384
@@ -2235,7 +2293,8 @@ WHOAMI_PATH = "/api/whoami"
 OWNER_READS: frozenset[str] = frozenset({SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
-                                          MESSAGE_PATH})
+                                          MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
+                                          ACCEPT_ALL_PATH, PROMPT_ANSWER_PATH, RETRY_PATH, CONTINUE_PATH})
 GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH,
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
@@ -2255,6 +2314,8 @@ ADOPTION_SECONDS = 120.0
 ADOPTION_THREAD = "console-adoption-poll"
 MOVEMENT_SECONDS = 120.0
 MOVEMENT_THREAD = "console-movement-poll"
+SUITE_TIME_SECONDS = 900.0
+SUITE_TIME_THREAD = "console-suite-time-poll"
 RETENTION_SECONDS = 86400.0
 RETENTION_THREAD = "console-retention"
 DIGEST_SECONDS = 60.0
@@ -2477,7 +2538,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return None
         return self.rfile.read(int(length))
 
-    def _answer_request(self, console: "ConsoleService", route: str = ANSWER_PATH) -> bool:
+    def _answer_request(self, console: "ConsoleService", route: str = ANSWER_PATH,
+                        by: "guest.GuestActor | None" = None) -> bool:
         """Read and carry out an answer; False when it was refused (already answered to the page)."""
         body = self._json_body(MAX_ANSWER_BYTES)
         if body is None:
@@ -2492,10 +2554,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         try:
             if route == CHECK_PATH:
-                console.answer_check(project_id, key, *rest)
+                console.answer_check(project_id, key, *rest, by=by)
             else:
-                console.answer(project_id, key, choices)
-        except (answer.Refused, verify_answer.Refused) as error:
+                console.answer(project_id, key, choices, by=by)
+        except (answer.Refused, verify_answer.Refused, sprints.Refused) as error:
             print(f"console: answer_refused {project_id} {key} {error}", file=sys.stderr)
             self._refuse(409, str(error))
             return False
@@ -2511,6 +2573,34 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
+    def _accept_all_request(self, console: "ConsoleService",
+                            by: "guest.GuestActor | None" = None) -> bool:
+        """Read and carry out Accept all (#2276); False when it was refused (already answered to the page)."""
+        body = self._json_body(MAX_ANSWER_BYTES)
+        if body is None:
+            return False
+        try:
+            project_id, card, shown = answer.parse_accept_all_request(body)
+        except ValueError:
+            self._refuse(400, "bad answer")
+            return False
+        try:
+            console.accept_all(project_id, card, shown, by=by)
+        except (answer.Refused, verify_answer.Refused, sprints.Refused) as error:
+            print(f"console: accept_all_refused {project_id} {card} {error}", file=sys.stderr)
+            self._refuse(409, str(error))
+            return False
+        except ForgeError as error:
+            detail = " ".join(error.detail.split())
+            print(f"console: accept_all_failed {project_id} {card} {error.code}: {detail}", file=sys.stderr)
+            self._refuse(502, answer.tracker_words(error))
+            return False
+        except Exception as error:
+            print(f"console: accept_all_failed {type(error).__name__}: {error}", file=sys.stderr)
+            self._refuse(500, answer.UNEXPECTED_FAILURE)
+            return False
+        return True
+
     def _goal_request(self, console: "ConsoleService", route: str,
                       by: "guest.GuestActor | None" = None) -> bool:
         """Read and carry out a goal or a withdrawal; False when it was refused."""
@@ -2520,7 +2610,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         try:
             if route == GOAL_PATH:
-                project_id, goal = sprints.parse_goal(body)
+                project_id, goal, goal_pictures = sprints.parse_goal(body)
             else:
                 project_id, sprint_id = sprints.parse_withdraw(body)
         except ValueError:
@@ -2528,7 +2618,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         try:
             if route == GOAL_PATH:
-                console.state_goal(project_id, goal, by=by)
+                console.state_goal(project_id, goal, goal_pictures, by=by)
             else:
                 console.withdraw_goal(project_id, sprint_id)
         except sprints.Refused as error:
@@ -2731,12 +2821,12 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         if body is None:
             return False
         try:
-            profile = account_remove.parse_signout_request(body)
+            profile, sprint_id = account_remove.parse_card_signout(body)
         except ValueError:
             self._refuse(400, "bad sign-out")
             return False
         try:
-            console.sign_out_account(profile)
+            console.sign_out_account(profile, sprint_id)
         except sprints.Refused as error:
             print("console: account_signout_refused", file=sys.stderr)
             self._refuse(409, str(error))
@@ -2918,8 +3008,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _prompt_answer_request(self, console: "ConsoleService") -> bool:
-        """The owner's answer to a manager's held prompt; True when the shared 204 is to be sent."""
+    def _prompt_answer_request(self, console: "ConsoleService",
+                               by: "guest.GuestActor | None" = None) -> bool:
+        """An answer to a manager's held prompt; True when the shared 204 is to be sent."""
         body = self._json_body(MAX_PROMPT_ANSWER_BYTES)
         if body is None:
             return False
@@ -2929,8 +3020,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad permission answer")
             return False
         try:
-            console.answer_prompt(prompt, answer_word)
-        except prompt_card.Refused as error:
+            console.answer_prompt(prompt, answer_word, by=by)
+        except (prompt_card.Refused, sprints.Refused) as error:
             print(f"console: permission_answer_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
             return False
@@ -3192,14 +3283,16 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
         self.close_connection = True
         try:
-            sprint_id, secret, round_, dry_run = sprints.parse_ask_request(self.rfile.read(length))
+            sprint_id, secret, round_, dry_run, uploading = sprints.parse_ask_request(
+                self.rfile.read(length))
         except ValueError:
             return self._refuse(400, "bad round")
         try:
             if dry_run:
-                count = self.server.console.check_round(sprint_id, secret, round_)
+                count, no_steps = self.server.console.check_round(
+                    sprint_id, secret, round_, uploading)
             else:
-                round_id, count = self.server.console.ask_questions(sprint_id, secret, round_)
+                round_id, count, no_steps = self.server.console.ask_questions(sprint_id, secret, round_)
         except sprints.SecretRefused:
             print(f"console: ask_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
             return self._refuse(403, sprints.SECRET_REFUSED)
@@ -3209,7 +3302,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         except Exception as error:
             print(f"console: ask_failed {type(error).__name__}: {error}", file=sys.stderr)
             return self._refuse(500, "ask failed")
-        answer = {"questions": count} if dry_run else {"questions": count, "round": round_id}
+        answer = {"questions": count, **({} if dry_run else {"round": round_id}), **({"no_steps": no_steps} if no_steps else {})}
         self._send(200, "application/json", json.dumps(
             answer, sort_keys=True, separators=(",", ":")).encode())
 
@@ -3476,8 +3569,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _look_retry_request(self, console: "ConsoleService") -> bool:
-        """Read and carry out the owner's retry of a look approval; False when it was refused."""
+    def _look_retry_request(self, console: "ConsoleService",
+                            by: "guest.GuestActor | None" = None) -> bool:
+        """Read and carry out a retry of a look approval; False when it was refused."""
         body = self._json_body(MAX_LOOK_RETRY_BYTES)
         if body is None:
             return False
@@ -3487,7 +3581,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad look retry")
             return False
         try:
-            console.retry_look(*parsed)
+            console.retry_look(*parsed, by=by)
         except sprints.Refused as error:
             print(f"console: look_retry_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
@@ -3678,7 +3772,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _retry_request(self, console: "ConsoleService") -> bool:
+    def _retry_request(self, console: "ConsoleService",
+                       by: "guest.GuestActor | None" = None) -> bool:
         """Read and carry out a manager retry; False when it was refused."""
         body = self._json_body(MAX_RETRY_BYTES)
         if body is None:
@@ -3689,7 +3784,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad retry")
             return False
         try:
-            console.retry_manager(project_id, sprint_id)
+            console.retry_manager(project_id, sprint_id, by=by)
         except sprints.Refused as error:
             print(f"console: retry_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
@@ -3700,8 +3795,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _continue_request(self, console: "ConsoleService") -> bool:
-        """Read and carry out the owner's tell-it-to-continue; False when it was refused."""
+    def _continue_request(self, console: "ConsoleService",
+                          by: "guest.GuestActor | None" = None) -> bool:
+        """Read and carry out a tell-it-to-continue; False when it was refused."""
         body = self._json_body(MAX_CONTINUE_BYTES)
         if body is None:
             return False
@@ -3711,7 +3807,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad continue")
             return False
         try:
-            console.continue_sprint(project_id, sprint_id)
+            console.continue_sprint(project_id, sprint_id, by=by)
         except sprints.Refused as error:
             print(f"console: continue_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
@@ -3817,6 +3913,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         if route in (ANSWER_PATH, CHECK_PATH):
             self.close_connection = True
             if not self._answer_request(console, route):
+                return
+        elif route == ACCEPT_ALL_PATH:
+            self.close_connection = True
+            if not self._accept_all_request(console):
                 return
         elif route in (GOAL_PATH, WITHDRAW_PATH):
             self.close_connection = True
@@ -3946,6 +4046,14 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             if not self._share_request(console, route):
                 return
+        elif route in HOST_ALERTS_WRITES:
+            self.close_connection = True
+            body = self._json_body(host_alerts_panel.MAX_BYTES)
+            if body is None:
+                return
+            reply = console.host_alerts_answer(route, body)
+            if reply.status != 204:
+                return self._send(reply.status, reply.media, reply.body, ("Connection", "close"))
         else:
             if (self.headers.get("Content-Length", "0") != "0"
                     or self.headers.get("Transfer-Encoding") is not None):
@@ -4240,7 +4348,7 @@ class GuestHandler(ConsoleHandler):
         return True
 
     def _guest_write(self, route: str, policy: "guest.Policy", login: str, epoch: int):
-        """One of the ten guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
+        """One of the sixteen guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
         console = self.server.console
         refusal = write_guard.refusal(
             policy.name, self.headers.get_all("Origin") or [],
@@ -4262,6 +4370,18 @@ class GuestHandler(ConsoleHandler):
             done = self._decision_request(console, route, by)
         elif route == ROUND_ANSWER_PATH:
             done = self._round_answer_request(console, by)
+        elif route == LOOK_RETRY_PATH:
+            done = self._look_retry_request(console, by)
+        elif route in (ANSWER_PATH, CHECK_PATH):
+            done = self._answer_request(console, route, by)
+        elif route == ACCEPT_ALL_PATH:
+            done = self._accept_all_request(console, by)
+        elif route == PROMPT_ANSWER_PATH:
+            done = self._prompt_answer_request(console, by)
+        elif route == RETRY_PATH:
+            done = self._retry_request(console, by)
+        elif route == CONTINUE_PATH:
+            done = self._continue_request(console, by)
         else:
             done = self._message_request(console, by)
         if not done:
@@ -4477,7 +4597,13 @@ class _ProfileRemoving(Exception):
 
 
 class _RetryReservation:
-    """A launch reservation made by a retry: it runs only while the sprint still offers retry."""
+    """A launch reservation made by a retry: it runs only while the sprint still offers retry.
+
+    `by` is the `by` member the retrying colleague's rows carry (`_by`), empty for the owner's.
+    """
+
+    def __init__(self, by: dict | None = None) -> None:
+        self.by = by or {}
 
 
 class _TakeoverReservation:
@@ -4490,10 +4616,11 @@ class _TakeoverReservation:
     """
 
     def __init__(self, target: str | None = None, account: tuple[str | None, str | None] | None = None,
-                 pinned: str | None = None) -> None:
+                 pinned: str | None = None, by: dict | None = None) -> None:
         self.target = target
         self.account = account
         self.pinned = pinned
+        self.by = by or {}
 
 
 class _ListedMoveReservation(_TakeoverReservation):
@@ -4504,8 +4631,8 @@ class _ListedMoveReservation(_TakeoverReservation):
     """
 
     def __init__(self, target: str, account: tuple[str | None, str | None],
-                 pinned: str | None, asked: bool = False) -> None:
-        super().__init__(target, account, pinned)
+                 pinned: str | None, asked: bool = False, by: dict | None = None) -> None:
+        super().__init__(target, account, pinned, by)
         self.stopped: set[str] = set()
         self.asked = asked
 
@@ -4546,14 +4673,17 @@ class ConsoleService(ActionPermit):
                  adoption_seconds: float = ADOPTION_SECONDS,
                  pull_reader: Callable[..., tuple[movement.PullRequest, ...]] | None = None,
                  title_reader: Callable[..., Mapping[int, str]] | None = None,
+                 state_reader: Callable[..., Mapping[int, bool]] | None = None,
                  local_reader: Callable[[str, str | None], movement.LocalReading] = movement.read_local,
                  session_reader: Callable[[Sequence[Path], Sequence[movement.SessionTarget]],
                                           tuple[movement.SessionReading, ...]] = movement.read_sessions,
                  movement_seconds: float = MOVEMENT_SECONDS,
+                 suite_time_reader: Callable[[str, float], suite_time.SuiteTime | None] | None = None,
+                 suite_time_seconds: float = SUITE_TIME_SECONDS,
                  activation_reader: Callable[[Iterable[str]], activation.Activation | None] | None = None,
                  activation_seconds: float = ACTIVATION_SECONDS,
                  activator: activation_run.Activator | None = None,
-                 slug_of: Callable[[str], str | None] = owner_actions.checkout_slug,
+                 slug_of: Callable[[str], str | None] = github_remote.checkout_slug,
                  branch_pattern_of: Callable[[str], str | None] = deliveries.configured_branch_pattern,
                  permit_forge: permit.Forge = permit.FORGE,
                  merge_binding_of: Callable[[str], tuple[str | None, bool]] = permit.merge_binding,
@@ -4566,7 +4696,7 @@ class ConsoleService(ActionPermit):
                  log_clock: Callable[[], str] = utc_now,
                  token_path: Path | None = None,
                  sprint_secrets: Path | None = None,
-                 tick: Callable[[str, int, int, list[dict], list[int]], None] = answer.tick_on_tracker,
+                 tick: Callable[[str, int, int, list[dict], list[int]], bool | None] = answer.tick_on_tracker,
                  owner_path: Callable[..., None] = verify_answer.answer_prompt,
                  criterion_path: Callable[..., None] = answer.answer_criterion,
                  write_sleep: Callable[[float], object] | None = None,
@@ -4617,11 +4747,12 @@ class ConsoleService(ActionPermit):
                  guest_peer_reader: peer.UnixPeerReader | None = peer.unix_reader_for(sys.platform),
                  guest_acl_reader: Callable[[str], bool] | None = guest.acl_reader_for(
                      sys.platform),
-                 engine_runs_root: Path | None = None):
+                 engine_runs_root: Path | None = None,
+                 host_alerts: host_alerts_panel.Panel | None = None, host_name: str | None = None):
         if guest_socket is not None and not Path(guest_socket).is_absolute():
             raise GuestSocketError(str(guest_socket), OSError(
                 errno.EINVAL, "the guest socket path is not absolute"))
-        self.peer_reader = peer_reader
+        self.peer_reader, self._host_name = peer_reader, (signin_run.default_host() if host_name is None else host_name)
         self.peer_slots = threading.BoundedSemaphore(peer_lookups)
         self.owner_uid = os.geteuid() if owner_uid is None else owner_uid
         self.guest_peer_reader = guest_peer_reader
@@ -4665,6 +4796,9 @@ class ConsoleService(ActionPermit):
         self._answering = False
         self._answer_refusal: dict | None = None
         self._adding = threading.Lock()
+        self._host_alerts = host_alerts
+        self._host_alerts_lock = threading.Lock()
+        self._host_alerts_entry = None if host_alerts is None else host_alerts_panel.entry(host_alerts)
         self._removing: set[str] = set()
         self._client_live: collections.Counter[str] = collections.Counter()  # client runs under a profile in flight
         self._probe_dispatch = self._on_probe_thread if probe_dispatch is None else probe_dispatch
@@ -4696,7 +4830,10 @@ class ConsoleService(ActionPermit):
         self._move_cancelled: set[str] = set()
         self._unmatched: set[str] = set()
         self._move_notes: dict[str, capacity.MoveNote] = {}
+        self._room: frozenset[str] = frozenset()
+        self._unmoved: frozenset[str] = frozenset()
         self._moved: dict[str, int] = {}
+        self._worked = worked_activity.Fold()
         self._listing = (
             (lambda: sessions.read_session_registry(self._session_dirs()))
             if listing is None else listing)
@@ -4769,9 +4906,15 @@ class ConsoleService(ActionPermit):
         self._reader = deliveries.JournalReader()
         self._runs: dict[Path, deliveries.RunFold] = {}
         self._run_moves: dict[tuple[str, str], int] = {}
+        self._finished: set[Path] = set()  # journals whose final record a poll handled (`deliveries.ended_unseen`)
+        self._delivery_floor_ms = int(clock() * 1000)
+        self._engine_ended: frozenset[str] = frozenset()
         self._unreadable: set[str] = set()
         self._engine = None if engine_runs_root is None else engine_runs.EngineRuns(engine_runs_root)
         self._engine_states: tuple = ()
+        self._engine_events: Mapping[str, tuple] = {}  # the latest poll's family events by shown run id (engine_runs P14)
+        self._engine_roots: Mapping[str, tuple] = {}  # the same polls' root-run events by shown run id
+        self._engine_earlier: tuple = ()  # the latest poll's older root runs of each issue (engine_runs P15)
         self._session_poller: threading.Thread | None = None
         self._tracker = tracker
         self._tracker_seconds = tracker_seconds
@@ -4780,12 +4923,25 @@ class ConsoleService(ActionPermit):
         self._pull_reader = pull_reader
         self._title_reader = title_reader
         self._titles: dict[str, dict[int, str]] = {}
+        self._state_reader = state_reader
+        # project id to each issue's (tracker slug, closed) last read
+        self._closed_issues: dict[str, dict[int, tuple[str, bool]]] = {}
+        # the keys (`engine_runs.stop_key`) of the awaited stops whose issue a read taken after the stop was seen found open
+        self._stops_read_open: set[str] = set()
+        self._states_turn: dict[str, str] = {}  # project id to the tracker slug its states were last asked of
+        # (project id, tracker slug) to the last issue asked (`movement.states_batch`)
+        self._states_cursor: dict[tuple[str, str], int] = {}
         self._titles_asked: dict[str, frozenset[int]] = {}
+        self._issue_repos: dict[str, str] = {}  # project id to the repository slug its titles are read from
         self._local_reader = local_reader
         self._session_reader = session_reader
         self._movement_seconds = movement_seconds
         self._movement: dict[str, movement.ProjectMovement] = {}
         self._movement_thread: threading.Thread | None = None
+        self._suite_time_reader = suite_time_reader
+        self._suite_time_seconds = suite_time_seconds
+        self._suite_time: dict[str, suite_time.SuiteTime] = {}
+        self._suite_time_thread: threading.Thread | None = None
         self._activation_reader = activation_reader
         self._activation_seconds = activation_seconds
         self._activation: activation.Activation | None = None
@@ -4893,6 +5049,7 @@ class ConsoleService(ActionPermit):
             self._spend_profiles = spend.session_profiles(events)
             self._spend_questions = spend.question_sessions(events)
             self._inbox = inbox_records(events)
+            self._inbox_past = inbox_past(events, {})
             self._health = read_states(events)
             self._capacity = capacity.capacity_state(events)
             self._signins = signin.signin_state(events)
@@ -4912,7 +5069,9 @@ class ConsoleService(ActionPermit):
             self._pin_launches = pin.pin_launches(events)
             self._derive_digest(events)
             self._deliveries = deliveries.delivery_states(events)
+            self._engine_ended = engine_runs.ended_runs(events)
             self._moved = idle.last_moved(events)
+            self._worked = self._pruned_activity(worked_activity.fold(events))
             self._sprints = sprints.sprint_states(events)
             self._withdrawn = sprints.withdrawn_ids(events)
             self._owner_notices = sprints.owner_notices(events)
@@ -5140,6 +5299,10 @@ class ConsoleService(ActionPermit):
                 return
             worker.join()
 
+    def _pruned_activity(self, folded: worked_activity.Fold) -> worked_activity.Fold:
+        """`folded` without the intervals that ended before the host week window (`HOST_WEEK_DAYS` and the day of UTC midnight) plus a day."""
+        return worked_activity.prune(folded, int(self._clock() * 1000) - (HOST_WEEK_DAYS + 2) * 86_400_000)
+
     def _view_inputs(self) -> dict:
         """The `derive_view` inputs of the owner's view as they stand; `_ingest` held, no side effect."""
         adoption, action, apply_items = self._approval_view()
@@ -5150,7 +5313,7 @@ class ConsoleService(ActionPermit):
             self._profiles, self._capacity, self._clock(), self._signins,
             excluded=self._excluded, pinned=self._pinned, owners=self._owners_now())
         inputs = dict(
-            states=list(self._states.values()), records=self._inbox, health=self._health,
+            states=list(self._states.values()), records=self._inbox, past_records=self._inbox_past, health=self._health,
             sessions=list(self._sessions.values()), deliveries=self._deliveries,
             now_ms=int(self._clock() * 1000), sprints=self._sprints,
             owner_notices=self._owner_notices,
@@ -5169,7 +5332,10 @@ class ConsoleService(ActionPermit):
                 shown_root=None if self._registration is None else self._registration["root"]),
             release_items=release_card.inbox_entries(
                 release_card.live(self._release_cards, self._now())),
-            prompt_items=prompt_card.inbox_entries(self._open_prompts(), self._sprints, {p: s.root for p, s in self._states.items()}),
+            prompt_items=prompt_card.inbox_entries(
+                [*self._open_prompts(), *prompt_card.answered_prompts(
+                    self._prompts, int(self._clock() * 1000), self._sprints)],
+                self._sprints, {p: s.root for p, s in self._states.items()}),
             retry_items=approve.retry_entries(self._adoptions, self._enrolling), prompted_sprints=sorted({p.sprint_id for p in self._open_prompts()}),
             apply_items=apply_items,
             trust_items=folder_trust.items(self._trust_failures),
@@ -5181,8 +5347,10 @@ class ConsoleService(ActionPermit):
                 cap, self._use.last, None, self._waiting_logins())),
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
-            nudges=self._nudger is not None, looked=self._looked, movement=self._movement, engine_runs=self._engine_states,
-            moves=self._move_notes, issue_titles=self._titles)
+            nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
+            moves=self._move_notes, room=self._room, unmoved=self._unmoved, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
+            closed_issues=self._closed_numbers(),
+            owner_view=True)
         return inputs
 
     def _publish(self, *, guests: bool = True) -> None:
@@ -5246,7 +5414,7 @@ class ConsoleService(ActionPermit):
         apply_items = inputs["apply_items"]
         access = self._access
         name = self._tailnet_name
-        view = encode_view(derive_view(**inputs, sharing=guest.sharing_entry(
+        view = encode_view(derive_view(**inputs, engine_events=self._engine_events, engine_roots=self._engine_roots, engine_earlier=self._engine_earlier, activity=self._worked, host=self._host_name, sharing=guest.sharing_entry(
             access, name,
             guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
             self._guest_reading, self.guest_socket,
@@ -5266,6 +5434,11 @@ class ConsoleService(ActionPermit):
         views: dict[str, bytes] = {}
         seen_pictures: dict[str, frozenset[str]] = {}
         if self._guest_server is not None and access.shared and name is not None:
+            tracker_starters = {}
+            for slot, record in self._inbox.items():
+                sprint = guest.tracker_sprint(self._sprints.values(), slot[0], record.item.get("issue"))
+                if sprint is not None and sprint.started_by is not None:
+                    tracker_starters[slot] = sprint.started_by
             owners = self._owners_now()
             for login, projects in access.colleagues.items():
                 mine = {profile for profile, owner in owners.items() if owner == login}
@@ -5276,10 +5449,13 @@ class ConsoleService(ActionPermit):
                     self._sprints, guest.profile_labels(self._account_numbers, mine),
                     guest.retired_labels(self._retired_numbers, self._account_numbers, mine))
                 own = guest.own_signin(inputs["signin_runs"], owners, login)
+                started = frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
+                                    if sprint.started_by == login)
                 derived = guest.mark_steer(
-                    guest.scrub(derive_view(**guest.scoped(inputs, projects)), pool, running,
+                    guest.scrub(derive_view(**guest.scoped(inputs, projects, started), activity=self._worked), pool, running,
                                 own_signin=own),
-                    login)
+                    login, started,
+                    frozenset(slot for slot, started in tracker_starters.items() if started == login))
                 views[login] = encode_view(derived)
                 seen_pictures[login] = guest.picture_ids(derived)
         with self._published:
@@ -5338,9 +5514,43 @@ class ConsoleService(ActionPermit):
             kind, payload = entry
             repo = payload["repo"]
             project = None if repo is None else project_for(repo, self._states)
-            appended = self.log.append([(kind, project, payload)])
+            previous = self._sessions.get(payload["session_id"])
+            rows = [(kind, project, payload)]
+            if payload["event"] == "StopFailure" and payload.get("error") != "rate_limit":
+                rows += self._lost_turn(payload["session_id"], payload.get("error"),
+                                        None if previous is None else previous.turn_ms, received_ms)
+            appended = self.log.append(rows)
             self._apply(appended)
             return appended
+
+    def _lost_turn(self, session_id: str, error: str | None, since_ms: int | None, end_ms: int) -> list[tuple]:
+        """Under the ingest lock: the `sprint.turn_lost` rows of the open sprints whose manager's turn ended early at `end_ms`.
+
+        The turn began at `since_ms`, the session's previous turn end. No row is given when the session
+        is no open sprint's manager session or the turn gave back no read message (ADR-console-116). The
+        rows are appended in the same call as the hook's own, so a crash never keeps one without the other.
+        """
+        rows = []
+        for sprint_id, sprint in self._sprints.items():
+            if sprint.manager_session != session_id or sprint.stopped_at is not None:
+                continue
+            covers = sprints.lost_reads(sprint, since_ms, end_ms, self._last_send_ms(sprint))
+            if covers:
+                rows.append((SPRINT_TURN_LOST, sprint.project_id, {
+                    "sprint_id": sprint_id, "covers": list(covers), "error": error or ""}))
+        return rows
+
+    def _last_send_ms(self, sprint: sprints.SprintState) -> int | None:
+        """The time, in epoch milliseconds, of the sprint manager's latest send to the owner (#2398, ADR-console-116).
+
+        A send is a message reply, the report, a question round's ask, a notice posted or the closing. A project
+        question is the owner's, never the manager's, so it is no send. Under the ingest lock.
+        """
+        times = [message.reply_at for message in sprint.messages if message.reply_at is not None]
+        times += [question.at for question in sprint.questions]
+        times += [notice.at for notice in sprint.notices]
+        times += [held.at for held in (sprint.report, sprint.closing) if held is not None]
+        return max((_epoch_ms(at) for at in times), default=None)
 
     def ingest_reading(self, body: bytes) -> list[Event]:
         """Append the capacity rows a limit report describes; ValueError if it is not one."""
@@ -5449,13 +5659,17 @@ class ConsoleService(ActionPermit):
             self._apply(self.log.append([prompt_card.closed_row(prompt.project_id, prompt_id, "expired")]))
             return prompt_card.CLOSED
 
-    def answer_prompt(self, prompt_id: int, answer: str) -> None:
-        """Record the owner's answer to a prompt that is open now; see the module docstring."""
+    def answer_prompt(self, prompt_id: int, answer: str, *,
+                      by: "guest.GuestActor | None" = None) -> None:
+        """Record the owner's, or the starter's, answer to a prompt that is open now; see the module docstring."""
         with self._ingest:
             found = next((open for open in self._open_prompts() if open.prompt_id == prompt_id), None)
             if found is None:
                 raise prompt_card.Refused(prompt_card.NOT_OPEN)
-            self._apply(self.log.append([prompt_card.answered_row(found.project_id, prompt_id, answer)]))
+            self._guest_refusal(by, found.project_id)
+            self._steered(by, found.project_id, found.sprint_id)
+            self._apply(self.log.append([prompt_card.answered_row(
+                found.project_id, prompt_id, answer, None if by is None else by.login)]))
 
     def defer_plan(self, plan_id: str) -> None:
         """Record `Not now` for the shown plan's apply card; see the module docstring."""
@@ -5467,10 +5681,20 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(approve.NOT_OFFERED)
             self._apply(self.log.append([approve.deferral_row(plan_id)]))
 
-    def answer(self, project_id: str, key: str, choices: list[int]) -> None:
+    def _tracker_steered(self, by: "guest.GuestActor | None", project_id: str, item: Mapping) -> None:
+        """Under the ingest lock: for a guest, the check that they started the sprint the tracker item belongs to."""
+        if by is not None:
+            sprint = guest.tracker_sprint(self._sprints.values(), project_id, item.get("issue"))
+            text = guest.steer_refusal(by.login, None if sprint is None else sprint.started_by)
+            if text is not None:
+                raise sprints.Refused(text)
+
+    def answer(self, project_id: str, key: str, choices: list[int], *,
+               by: "guest.GuestActor | None" = None) -> None:
         """Tick `choices` on the tracker and mark the item answered; see the module docstring."""
         slot = (project_id, key)
         with self._ingest:
+            self._guest_refusal(by, project_id)
             record = self._inbox.get(slot) if project_id in self._states else None
             item = record.item if record is not None else None
             if (item is None or item["answered"] or item["reason"] != "decision"
@@ -5481,27 +5705,39 @@ class ConsoleService(ActionPermit):
                     or any(isinstance(c, bool) or not isinstance(c, int) or not 0 <= c < len(q["options"])
                            for c, q in zip(choices, questions))):
                 raise answer.Refused(answer.CHOOSE)
+            self._tracker_steered(by, project_id, item)
             if slot in self._sending:
                 raise answer.Refused(answer.SENDING)
             self._sending.add(slot)
         sent = False
+        wrote = True
         try:
-            answer.with_retries(
-                lambda: self._tick(item["repo"], item["issue"], item["comment_id"], questions, choices),
-                clock=self._monotonic, sleep=self._write_sleep, on_retry=_retry_line(project_id, key))
+            def tick():
+                nonlocal wrote
+                # None, a double's return, is a write; only False says the comment already read these choices.
+                wrote = self._tick(item["repo"], item["issue"], item["comment_id"], questions, choices) is not False
+
+            answer.with_retries(tick, clock=self._monotonic, sleep=self._write_sleep,
+                                on_retry=_retry_line(project_id, key))
             sent = True
         finally:
             with self._ingest:
                 self._sending.discard(slot)
                 if sent and not self._stop.is_set():
                     self._answer_generation += 1
-                    self._mark_answered(slot, questions, choices)
+                    self._mark_answered(slot, questions, choices, by if wrote else None)
 
     def answer_check(self, project_id: str, key: str, answer_word: str, version: str,
-                     note: str | None = None, confirm: str | None = None) -> None:
-        """Answer one verification prompt through the owner path; see the module docstring."""
+                     note: str | None = None, confirm: str | None = None, *,
+                     by: "guest.GuestActor | None" = None,
+                     member_of: Callable[[InboxRecord], bool] | None = None) -> None:
+        """Answer one verification prompt through the owner path; see the module docstring.
+
+        `member_of` (Accept all, #2276) is judged on the current record in the section that reserves the slot:
+        False refuses `answer.CARD_CHANGED` before anything is sent."""
         slot = (project_id, key)
         with self._ingest:
+            self._guest_refusal(by, project_id)
             record = self._inbox.get(slot) if project_id in self._states else None
             item = record.item if record is not None else None
             if item is None or item["answered"] or not item.get("answers", []):
@@ -5510,6 +5746,9 @@ class ConsoleService(ActionPermit):
                 raise answer.Refused(answer.NOT_AN_ANSWER)
             if answer_word == "approve" and (not item.get("confirm", "") or confirm != item["confirm"]):
                 raise answer.Refused(answer.CONFIRM)
+            self._tracker_steered(by, project_id, item)
+            if member_of is not None and not member_of(record):
+                raise answer.Refused(answer.CARD_CHANGED)
             if slot in self._sending:
                 raise answer.Refused(answer.SENDING)
             self._sending.add(slot)
@@ -5532,15 +5771,61 @@ class ConsoleService(ActionPermit):
         finally:
             with self._ingest:
                 self._sending.discard(slot)
-                if sent and answer_word != "note" and not self._stop.is_set():
+                if sent and answer_word not in verify_answer.OPEN_ANSWERS and not self._stop.is_set():
                     self._answer_generation += 1
-                    self._mark_check_answered(slot, item["comment_id"])
+                    self._mark_check_answered(slot, item["comment_id"], by)
 
-    def _mark_check_answered(self, slot: tuple[str, str], comment_id: int) -> None:
+    def accept_all(self, project_id: str, card: str, shown_digest: str, *,
+                   by: "guest.GuestActor | None" = None) -> None:
+        """Answer `passed` to every member of the daily card `card` addressed to the viewer; see `held_checks`.
+
+        Under the ingest lock the card is derived again for the viewer from the current records, sprints and clock; it is
+        refused `answer.CARD_CHANGED`, with nothing written, when the card is gone, none of its members is the viewer's
+        or their digest is not `shown_digest`. Each member is then answered in card order through `answer_check`, which
+        judges it again when it reserves the slot (still that version, eligible and addressed to the viewer); the tracker
+        writes run outside the lock. The first refusal or failure stops the rest, and earlier answers stay."""
+        viewer = None if by is None else by.login
+
+        def sprint_of(project: str, issue: object):
+            return tracker_sprint(self._sprints.values(), project, issue)
+
+        with self._ingest:
+            self._guest_refusal(by, project_id)
+            if project_id not in self._states:
+                raise answer.Refused(answer.NOT_OPEN)
+            now_ms = int(self._clock() * 1000)
+            cards = held_checks.daily_cards(
+                [r for (p, _), r in self._inbox.items() if p == project_id and held_checks.eligible(r.item)],
+                sprint_of, now_ms)
+            found = next((c for c in cards if c.key == card), None)
+            members = [] if found is None else held_checks.viewer_members(found, viewer)
+            if by is not None:
+                for member in members:
+                    self._tracker_steered(by, project_id, member.record.item)
+            current_digest = held_checks.membership(held_checks.pairs(members))
+            if not members or current_digest != shown_digest:
+                raise answer.Refused(answer.CARD_CHANGED)
+            plan = held_checks.pairs(members)
+
+        def still_a_member(version):
+            def judged(record: InboxRecord) -> bool:
+                return (record.item.get("version") == version and held_checks.eligible(record.item)
+                        and held_checks.addressee(record, sprint_of, int(self._clock() * 1000)) == viewer)
+            return judged
+
+        for key, version in plan:
+            self.answer_check(project_id, key, held_checks.ACCEPT, version, by=by,
+                              member_of=still_a_member(version))
+
+    def _mark_check_answered(self, slot: tuple[str, str], comment_id: int,
+                             by: "guest.GuestActor | None" = None) -> None:
         record = self._inbox.get(slot)
-        if record is None or record.item["answered"] or record.item["comment_id"] != comment_id:
+        if record is None or record.item["comment_id"] != comment_id:
             return
-        appended = self.log.append([(INBOX_CHANGED, slot[0], {**record.item, "answered": True})])
+        if record.item["answered"] and (by is None or "answered_by" in record.item):
+            return
+        appended = self.log.append([(INBOX_CHANGED, slot[0], {
+            **record.item, "answered": True, **({"answered_by": by.login} if by is not None else {})})])
         self._fold(appended)
         self._answered[slot] = self._answer_generation
         self._publish()
@@ -5566,22 +5851,55 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(text)
         return sprint
 
-    def state_goal(self, project_id: str, goal: str, *,
+    def state_goal(self, project_id: str, goal: str, pictures: Sequence[bytes] = (), *,
                    by: "guest.GuestActor | None" = None) -> str:
-        """Append one `goal.stated` event for a registered project and return the new sprint id."""
+        """Append one `goal.stated` event for a registered project and return the new sprint id.
+
+        Each of `pictures` is stored with `store_png` (`pictures.store`) before the row, whose `pictures` member lists
+        their ids in the order sent, only when there are any. Before anything is stored, a secret made or a row
+        appended it refuses with `sprints.Refused`: a goal holding the pictures header line
+        (`GOAL_HOLDS_PICTURES_HEADER`, right after `checked_goal`), then more than `sprints.MAX_PICTURES` (`GOAL_TOO_MANY_PICTURES`), then
+        picture m over `MAX_PICTURE_BYTES` (`GOAL_PICTURE_BIG`), then picture m failing `checked_complete_png`
+        (`GOAL_PICTURE_BAD`, with the `NotPng` reason: a PNG cut short is refused like any other bad one). When the
+        row's append (or a later store) fails, the sprint secret is removed and so is each picture file this call
+        wrote; a file already stored before the call stays.
+        """
         with self._ingest:
             self._guest_refusal(by, project_id)
             if project_id not in self._states:
                 raise sprints.Refused(sprints.UNREGISTERED)
             goal = sprints.checked_goal(goal)
+            if manager.holds_pictures_header(goal):
+                raise sprints.Refused(sprints.GOAL_HOLDS_PICTURES_HEADER)
+            if len(pictures) > sprints.MAX_PICTURES:
+                raise sprints.Refused(sprints.GOAL_TOO_MANY_PICTURES)
+            for m, data in enumerate(pictures, 1):
+                if len(data) > MAX_PICTURE_BYTES:
+                    raise sprints.Refused(sprints.GOAL_PICTURE_BIG.format(m=m))
+            for m, data in enumerate(pictures, 1):
+                try:
+                    checked_complete_png(data)
+                except NotPng as error:
+                    raise sprints.Refused(sprints.GOAL_PICTURE_BAD.format(m=m, reason=error)) from error
             sprint_id = sprints.new_sprint_id()
             sprints.create_secret(self._sprint_secrets, sprint_id)
+            created: list[str] = []
             try:
+                ids = []
+                for data in pictures:
+                    picture_id, written = store_png(self.pictures_dir, data)
+                    ids.append(picture_id)
+                    if written:
+                        created.append(picture_id)
                 appended = self.log.append(
                     [(GOAL_STATED, project_id, {"sprint_id": sprint_id, "goal": goal,
+                                                **({"pictures": ids} if ids else {}),
                                                 **_by(by)})])
             except BaseException:
                 sprints.remove_secret(self._sprint_secrets, sprint_id)
+                for picture_id in created:  # only the files this request wrote; a stored one a resend found stays
+                    with contextlib.suppress(OSError):
+                        os.unlink(self.pictures_dir / picture_id)
                 raise
             self._apply(appended)
             if self._launcher is not None:
@@ -7151,11 +7469,31 @@ class ConsoleService(ActionPermit):
             raise sprints.Refused(account_remove.MISMATCH)
         self._remove_profiles([profile], "owner", lambda _: None)
 
-    def sign_out_account(self, profile: str) -> None:
-        """The owner signs a colleague's account out and keeps it his; refusals are `sprints.Refused`."""
+    def sign_out_account(self, profile: str, sprint_id: str | None = None) -> None:
+        """The owner signs a colleague's account out and keeps it his; refusals are `sprints.Refused`.
+
+        With `sprint_id` (the account-out card's, #2400) the sprint must still wait on `profile`'s reset with another
+        account having room, else `account_remove.CARD_STALE`, so a stale click signs no one out."""
         if self._signer_out is None:
             raise sprints.Refused(account_remove.SIGNOUT_UNAVAILABLE)
-        self._sign_out_profiles([profile], "owner", self._colleague_only)
+
+        def check(name: str) -> None:
+            self._colleague_only(name)
+            if sprint_id is not None:
+                self._card_current(sprint_id, name)
+        self._sign_out_profiles([profile], "owner", check)
+
+    def _card_current(self, sprint_id: str, profile: str) -> None:
+        """Under the ingest lock: refuse unless the card still names Sign out: the sprint is open and not stopping, its
+        manager is on `profile`, it waits on its account's reset, another account has room for it, and neither a move
+        is offered (the card would then name Move). The no-progress mark does not change it (#2418)."""
+        sprint = self._sprints.get(sprint_id)
+        if (sprint is None or sprint.manager is None or sprint.manager.profile != profile
+                or not self._awaits_reset(sprint) or self._move_target(sprint) is None):
+            raise sprints.Refused(account_remove.CARD_STALE)
+        note = self._move_note(sprint, int(self._clock() * 1000))
+        if note is not None and note.offer:
+            raise sprints.Refused(account_remove.CARD_STALE)
 
     def profile_named(self, profile: str) -> bool:
         """Whether a stderr line may name `profile`: never a colleague's (#1343, #1345)."""
@@ -7669,11 +8007,12 @@ class ConsoleService(ActionPermit):
         """The folded session a listed manager is: the lowest session id carrying its name, or None."""
         return min(self._manager_sessions(sprint), key=lambda s: s.session_id, default=None)
 
-    def _manager_sessions(self, sprint: sprints.SprintState) -> Iterable[sessions.SessionState]:
-        """The folded sessions of the sprint's project that carry its manager's name and have not ended."""
+    def _manager_sessions(self, sprint: sprints.SprintState,
+                          ended: bool = False) -> Iterable[sessions.SessionState]:
+        """The folded sessions of the sprint's project named for its manager, unended (with `ended`, any)."""
         name = manager.session_name(sprint.project_id, sprint.sprint_id)
         return (s for s in self._sessions.values()
-                if s.name == name and s.state != sessions.ENDED and s.repo is not None
+                if s.name == name and (ended or s.state != sessions.ENDED) and s.repo is not None
                 and project_for(s.repo, self._states) == sprint.project_id)
 
     def _manager_listed(self, sprint: sprints.SprintState) -> bool:
@@ -7682,10 +8021,11 @@ class ConsoleService(ActionPermit):
 
     def _waiting(self, sprint: sprints.SprintState) -> int:
         """Under the ingest lock: how many open records of the sprint's project wait on the owner. A record
-        that is a not-due wait is a line, never the owner's item (`view.is_waiting`)."""
+        that is a not-due wait or not ready is a line, never the owner's item (`is_waiting`, `inbox.is_not_ready`),
+        and neither is one the console closed because this host runs its merge (`activated_at`, #2403)."""
         records = [r for r in self._inbox.values()
                    if r.item.get("project_id") == sprint.project_id and not r.item["answered"]
-                   and not is_waiting(r.item)]
+                   and not is_waiting(r.item) and not inbox.is_not_ready(r.item) and r.activated_at is None]
         return sprint_waiting(sprint, records)
 
     def _waiting_logins(self) -> frozenset[str]:
@@ -7743,9 +8083,17 @@ class ConsoleService(ActionPermit):
             self._launching[sprint_id] = object()
         self._launch_reserved(sprint_id)
 
-    def retry_manager(self, project_id: str, sprint_id: str) -> None:
-        """Reserve a new launch for an open sprint whose manager failed, waits or is missing."""
+    def retry_manager(self, project_id: str, sprint_id: str, *,
+                      by: "guest.GuestActor | None" = None) -> None:
+        """Reserve a new launch for an open sprint whose manager failed, waits or is missing.
+
+        A guest's retry is the starter's: refused before anything is reserved unless the sprint is
+        theirs, and every row the launch appends carries their `by`.
+        """
         with self._ingest:
+            self._guest_refusal(by, project_id)
+            if by is not None:
+                self._steered(by, project_id, sprint_id)
             if self._launcher is None:
                 raise sprints.Refused(manager.UNAVAILABLE_TEXT)
             sprint = self._sprints.get(sprint_id)
@@ -7764,13 +8112,13 @@ class ConsoleService(ActionPermit):
                 self._move_notes.pop(sprint_id)
                 self._launching[sprint_id] = _ListedMoveReservation(
                     target, capacity.move_account(self._move_view(), self._capacity, self._signins, target),
-                    self._pinned, asked=True)
+                    self._pinned, asked=True, by=_by(by))
             elif not retry:
                 raise sprints.Refused(
                     sprints.HAS_MANAGER if state in (sprints.STARTED, sprints.STALLED)
                     else sprints.TOO_SOON)
             else:
-                self._launching[sprint_id] = _RetryReservation()
+                self._launching[sprint_id] = _RetryReservation(_by(by))
         self._dispatch_launch(sprint_id)
 
     def _launch_reserved(self, sprint_id: str) -> None:
@@ -7787,11 +8135,18 @@ class ConsoleService(ActionPermit):
                     return
             elif isinstance(token, _TakeoverReservation):
                 try:
-                    listed = self._listing()
+                    listed = self._conclusive_listing()
                 except Exception as error:
                     print(f"console: revive_failed {type(error).__name__}: {error}",
                           file=sys.stderr)
                     return
+            else:
+                with self._ingest:
+                    sprint = self._sprints.get(sprint_id)
+                    takeover = sprint is not None and self._replaces_manager(sprint, token)
+                if takeover:
+                    with contextlib.suppress(Exception):
+                        listed = self._conclusive_listing()
             with self._ingest:
                 launch = self._prepared_launch(sprint_id, token, listed)
                 prepared_pin = self._pinned
@@ -7814,13 +8169,17 @@ class ConsoleService(ActionPermit):
                 else:
                     launch = self._unexcluded_launch(launch, token, prepared_pin)
                 if launch is not None:
+                    launch = manager.checked_resume(launch, self._dirs())
                     self._client_live[launch.profile] += 1
             if launch is None:
                 return
             try:
                 reason = printed = None
                 try:
-                    printed = self._launcher(launch)
+                    if launch.resume is not None:
+                        launch = dataclasses.replace(launch, recorded=self._wake_settings(
+                            launch.sprint_id, launch.resume, launch.profile, launch.cwd)[0] is None)
+                    launch, printed = manager.launch_or_fresh(self._launcher, launch)
                 except Exception as error:
                     reason = (str(error) if isinstance(error, manager.LaunchFailed)
                               else f"{type(error).__name__}: {error}")
@@ -7835,6 +8194,14 @@ class ConsoleService(ActionPermit):
             with self._ingest:
                 self._release(sprint_id, token)
                 self._settled[sprint_id] = int(self._clock() * 1000)
+
+    @staticmethod
+    def _replaces_manager(sprint: sprints.SprintState, token: object) -> bool:
+        """Whether the reserved launch replaces a manager that is gone (the first launch does not)."""
+        return isinstance(token, (_TakeoverReservation, _MoveReservation)) or (
+            isinstance(token, _RetryReservation)
+            and (sprint.stalled is not None
+                 or (sprint.manager is not None and sprint.manager.takeover)))
 
     def _prepared_launch(self, sprint_id: str, token: object,
                          listed: Mapping[str, sessions.Observation] | None = None
@@ -7875,10 +8242,7 @@ class ConsoleService(ActionPermit):
                 or (isinstance(token, _RetryReservation) and not self._manager_state(sprint)[2])):
             self._release(sprint_id, token)
             return None
-        takeover = isinstance(token, (_TakeoverReservation, _MoveReservation)) or (
-            isinstance(token, _RetryReservation)
-            and (sprint.stalled is not None
-                 or (sprint.manager is not None and sprint.manager.takeover)))
+        takeover = self._replaces_manager(sprint, token)
         marks = {"takeover": True, "goal": sprint.goal} if takeover else {}
         project_id = sprint.project_id
         secret = sprints.read_secret(self._sprint_secrets, sprint_id)
@@ -7904,16 +8268,25 @@ class ConsoleService(ActionPermit):
                 view, self._use.last, sprint.started_by, self._waiting_logins())
         if isinstance(choice, manager.Wait):
             self._append_manager(MANAGER_WAITING, project_id, {
-                "sprint_id": sprint_id, "until": choice.until, **marks}, token)
+                "sprint_id": sprint_id, "until": choice.until, **_wait_reason(choice), **marks}, token)
             return None
         notices = sprints.notice_block(
             sprints.project_notices(self._sprints.values(), project_id,
                                     owner=sprints.open_owner_notices(self._owner_notices,
                                                                      project_id)), sprint_id,
             int(self._clock() * 1000))
+        resumed = {"resume": manager.earlier_session(sprint, {
+            *(s.session_id for s in self._manager_sessions(sprint, True)),
+            *manager.transcript_ids(self._dirs(), sprint.manager_short_id)})} if takeover else {}
+        if takeover and listed is not None:
+            resumed["unheld"] = revive.unheld_block(revive.unheld(
+                sprint, self._deliveries.values(), listed, self._engine_states))
         return manager.new_launch(sprint_id, project_id, sprint.goal, project.root, choice,
                                   secret, self._sprint_secrets, takeover=takeover,
-                                  seen_after=sprint.manager_seen_seq or 0, notices=notices)
+                                  seen_after=sprint.manager_seen_seq or 0, notices=notices,
+                                  goal_pictures=[str(self.pictures_dir / picture)
+                                                 for picture in sprint.goal_pictures],
+                                  **resumed)
 
     def _unexcluded_launch(self, launch: manager.Launch, token: object,
                            prepared_pin: str | None) -> manager.Launch | None:
@@ -7951,14 +8324,16 @@ class ConsoleService(ActionPermit):
         if isinstance(choice, manager.Wait):
             marks = {"takeover": True, "goal": sprint.goal} if launch.takeover else {}
             self._append_manager(MANAGER_WAITING, launch.project_id, {
-                "sprint_id": launch.sprint_id, "until": choice.until, **marks}, token)
+                "sprint_id": launch.sprint_id, "until": choice.until, **_wait_reason(choice), **marks}, token)
             return None
         return dataclasses.replace(launch, profile=choice)
 
-    def _append_manager(self, kind: str, project_id: str, payload: dict, token: object) -> None:
-        """Under the ingest lock: append one manager row, release the attempt's hold, publish."""
+    def _append_manager(self, kind: str, project_id: str, payload: dict, token: object,
+                        before: tuple = ()) -> None:
+        """Under the ingest lock: append one manager row, release the attempt's hold, publish. `before` rows
+        go in the same `log.append`, ahead of it."""
         self._release(payload["sprint_id"], token)
-        self._apply(self.log.append([(kind, project_id, payload)]))
+        self._apply(self.log.append([*before, (kind, project_id, {**payload, **getattr(token, "by", {})})]))
 
     def _record_launch(self, launch: manager.Launch, reason: str | None, token: object, printed: object = None) -> None:
         secret = launch.env[manager.SECRET_ENV]
@@ -7973,13 +8348,28 @@ class ConsoleService(ActionPermit):
             marks = ({"takeover": True, "goal": self._sprints[launch.sprint_id].goal}
                      if launch.takeover else {})
             if reason is None:
+                quota_move = isinstance(token, _TakeoverReservation) and token.target is not None
                 if isinstance(token, _ListedMoveReservation):
                     marks["moved"] = True
+                if quota_move:
                     self._quota_held.discard(launch.sprint_id)
+                before = ()
+                if launch.takeover and self._sprints[launch.sprint_id].no_progress_at is not None:
+                    # a takeover of a marked sprint records it continued in the same append as the new manager
+                    # (#2418): the fold clears the mark and the count, so the new manager is nudged from zero;
+                    # a gone manager's quota move is also said moved, as the account switch it is
+                    marks["continued"] = True
+                    if quota_move or isinstance(token, _MoveReservation):
+                        # a sign-out or removal move is an account switch too, and ends the quota hold as a quota move does
+                        marks["moved"] = True
+                        self._quota_held.discard(launch.sprint_id)
+                    before = ((SPRINT_CONTINUED, launch.project_id, {
+                        "sprint_id": launch.sprint_id, "goal": self._sprints[launch.sprint_id].goal}),)
                 self._append_manager(MANAGER_STARTED, launch.project_id, {
                     "sprint_id": launch.sprint_id, "profile": launch.profile,
                     "session_name": launch.session_name, "seen_after": launch.seen_after,
-                    "permission": launch.permission.payload(), **marks, **manager.short_id_mark(printed)}, token)
+                    "permission": launch.permission.payload(), **marks, **manager.short_id_mark(printed)},
+                    token, before)
                 return
             if secret:
                 reason = reason.replace(secret, "<secret>")
@@ -8331,32 +8721,48 @@ class ConsoleService(ActionPermit):
         if listing_failed is not None:
             print(f"console: listing_failed {sprint_id} {listing_failed}", file=sys.stderr)
 
+    def _listed(self, name: str) -> list[sessions.Observation]:
+        """Off the ingest lock: the sessions the running listing shows under `name`, lowest session id first."""
+        return sorted((o for o in self._listing().values() if o.name == name), key=lambda o: o.session_id)
+
     def _listed_ids(self, name: str) -> list[str]:
         """Off the ingest lock: the session ids the running listing shows under `name`, lowest first."""
-        return sorted(o.session_id for o in self._listing().values() if o.name == name)
+        return [o.session_id for o in self._listed(name)]
+
+    def _working_listed(self, sprint_id: str, observed: list[sessions.Observation]) -> bool:
+        """Under the ingest lock: whether the listed manager is not idle (registry, folded session or a fresh reading)."""
+        folded = self._manager_session(self._sprints[sprint_id]) if sprint_id in self._sprints else None
+        return not (all(sessions.registry_state(o) in idle.IDLE_STATES for o in observed)
+                    and (folded is None or folded.state in idle.IDLE_STATES)
+                    and not any(self._working_now(o) for o in observed))
 
     def _reach(self, sprint_id: str, name: str, profile: str, known: str | None,
-               cwd: str) -> tuple[str | None, str | None, str | None, permission.Permission | None] | None:
+               cwd: str, relay_route: str = nudge.RELAY, wake_route: str = nudge.WAKE,
+               only_idle: bool = False) -> tuple[str | None, str | None, str | None, permission.Permission | None] | None:
         """Off the ingest lock: send the one nudge; `(route, reason, listing_failed, written)`, None when held for quota.
 
-        `written` is the mode the attempt's settings refresh wrote, None when it wrote no file.
+        `written` is the mode the attempt's settings refresh wrote, None when it wrote no file. With `only_idle`
+        a manager the final listing shows and that is not idle is sent nothing: `(None, None, None, None)`.
         """
         route, reason, listing_failed, written = None, None, None, None
         try:
-            listed, settings = self._listed_ids(name), None
-            if not listed and known is not None:
+            observed, settings = self._listed(name), None
+            if not observed and known is not None:
                 settings, listing_failed = self._wake_settings(sprint_id, known, profile, cwd)
-                listed = self._listed_ids(name)  # the full listing is slow: the manager may be running now
+                observed = self._listed(name)  # the full listing is slow: the manager may be running now
+            listed = [o.session_id for o in observed]
             with self._ingest:
                 if self._held_for_quota(sprint_id):
                     return None
                 bypass = self._relays_in_bypass(sprint_id)
+                if only_idle and observed and self._working_listed(sprint_id, observed):
+                    return None, None, None, None
             if listed:
-                route, listing_failed = nudge.RELAY, None
+                route, listing_failed = relay_route, None
                 self._send_nudge(nudge.Nudge(sprint_id, route, name, listed[0], profile, cwd,
                                              sender_bypass=bypass))
             elif known is not None:
-                route = nudge.WAKE
+                route = wake_route
                 written = self._refresh_settings(sprint_id, cwd)
                 self._send_nudge(nudge.Nudge(sprint_id, route, name, known, profile, cwd, settings))
             else:
@@ -8531,7 +8937,7 @@ class ConsoleService(ActionPermit):
                 if (found is None or sprint_id in self._nudging
                         or sprints.unreachable(sprint)):
                     continue
-                if any(message.delivered_at is None
+                if any(message.delivered_at is None and message.lost_at is None
                        and now - _epoch_ms(message.at) >= sprints.RENUDGE_AFTER_MS
                        for message in found[1]):
                     if sprint.last_nudge_at is not None and \
@@ -8825,10 +9231,10 @@ class ConsoleService(ActionPermit):
     def _quota_target(self, sprint: sprints.SprintState, now: int) -> str | None:
         """Under the ingest lock: the profile a takeover moves to because the manager's account is out, else None."""
         if (self._quota_wait(sprint) is not None
-                and revive.next_step(sprint, self._waiting(sprint),
-                                     self._last_listed.get(sprint.sprint_id,
-                                                           self._revive_since_ms),
-                                     now, self._nudger is not None) == sprints.WAKE):
+                and revive.quota_move(sprint, self._waiting(sprint),
+                                      self._last_listed.get(sprint.sprint_id,
+                                                            self._revive_since_ms),
+                                      now, self._nudger is not None)):
             return self._move_target(sprint)
         return None
 
@@ -8850,15 +9256,15 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: whether a listed manager of the sprint waits on quota and may be moved (#1378).
 
         Everything the move needs but the session's own state: a launcher and a stopper, a started
-        manager on an open sprint that is not stalled and has no open no-progress item, work to do,
-        fewer than `revive.LIMIT` counted revivals in the window, an account that is out and no
-        cancelled move for it (`cancelled=True` does not read that mark).
+        manager on an open sprint that is not stalled, work to do, fewer than `revive.LIMIT` counted
+        revivals in the window, an account that is out and no cancelled move for it (`cancelled=True`
+        does not read that mark). The no-progress mark does not hold the move (#2418): a marked sprint
+        is moved as an unmarked one is, and `_record_launch` records it continued.
         """
         return (self._launcher is not None and self._stopper is not None
                 and sprint.manager is not None and sprint.manager.state == sprints.STARTED
                 and sprint.stop_at is None and sprint.stopped_at is None
                 and sprint.closing is None and sprint.stalled is None
-                and sprint.no_progress_at is None
                 and revive.has_work(sprint, self._waiting(sprint))
                 and revive.counted(sprint, now) < revive.LIMIT
                 and self._quota_wait(sprint) is not None
@@ -9009,6 +9415,12 @@ class ConsoleService(ActionPermit):
                 and capacity.room_for_move(view, self._capacity, self._signins,
                                            self._waiting_logins(), sprint, token.target))
 
+    def _awaits_reset(self, sprint: sprints.SprintState) -> bool:
+        """Under the ingest lock: whether the sprint is open, not stopping, and its manager waits on its account's reset
+        (a stop requested is not yet an end, `ended_at`, but nothing then resumes by itself)."""
+        return (sprints.ended_at(sprint) is None and sprint.stop_at is None
+                and self._quota_wait(sprint) is not None)
+
     def _move_target(self, sprint: sprints.SprintState) -> str | None:
         """Under the ingest lock: the profile a quota move would take over on, else None."""
         view = self._move_view()
@@ -9016,6 +9428,25 @@ class ConsoleService(ActionPermit):
                                         self._waiting_logins())
         return choice if capacity.room_for_move(view, self._capacity, self._signins,
                                                 self._waiting_logins(), sprint, choice) else None
+
+    def _continue_at_reset(self) -> None:
+        """Under the ingest lock: record `sprint.continued` by the console for each open sprint whose no-progress mark the
+        reset of its manager's account clears (issue 2400, ADR-console-117): marked, its manager's account read as having
+        room now (a reading of it, not a profile the console lacks) and `capacity.account_out_through` open or at or after
+        the mark. The fold is persisted, so a reset that came while the console was down is recorded on the first poll
+        after start."""
+        view = capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins)
+        for sprint_id, sprint in list(self._sprints.items()):
+            if (sprint.no_progress_at is None or sprint.manager is None or sprints.ended_at(sprint) is not None
+                    or self._quota_wait(sprint) is not None):
+                continue
+            room = next((e for e in view["profiles"] if e["profile"] == sprint.manager.profile), None)
+            if room is None or room["state"] not in ("ok", "reset") or room["signin"]["state"] == "signed_out":
+                continue
+            through = capacity.account_out_through(view, self._capacity, self._signins, sprint.manager.profile)
+            if through is not None and through >= datetime.fromisoformat(sprint.no_progress_at).timestamp():
+                self._apply(self.log.append([(SPRINT_CONTINUED, sprint.project_id, {
+                    "sprint_id": sprint_id, "goal": sprint.goal})]))
 
     def revive(self) -> None:
         """Bring back each manager that is gone while its sprint has work (#893)."""
@@ -9030,8 +9461,15 @@ class ConsoleService(ActionPermit):
                 del self._last_listed[sprint_id]
             self._move_cancelled.intersection_update(self._sprints)
             self._unmatched.intersection_update(self._sprints)
+            self._continue_at_reset()
             notes = {}
+            room = set()
+            unmoved = set()
             for sprint_id, sprint in list(self._sprints.items()):
+                if self._awaits_reset(sprint) and self._move_target(sprint) is not None:
+                    room.add(sprint_id)
+                    if self._manager_listed(sprint) and not self._listed_move_due(sprint, now, cancelled=True):
+                        unmoved.add(sprint_id)  # a listed manager moves only through `_listed_move_due`: no card promises a move
                 if (note := self._move_note(sprint, now)) is not None:
                     notes[sprint_id] = note
                 if self._manager_listed(sprint):
@@ -9057,8 +9495,8 @@ class ConsoleService(ActionPermit):
                 elif step == sprints.TAKEOVER:
                     self._launching[sprint_id] = self._takeover_reservation(sprint, now)
                     jobs.append((step, sprint_id))
-            if notes != self._move_notes:
-                self._move_notes = notes
+            if notes != self._move_notes or room != self._room or unmoved != self._unmoved:
+                self._move_notes, self._room, self._unmoved = notes, frozenset(room), frozenset(unmoved)
                 self._publish()
         for step, sprint_id in jobs:
             try:
@@ -9200,9 +9638,16 @@ class ConsoleService(ActionPermit):
                         sprint.manager is None or sprint.manager.state != sprints.STARTED
                         or (session is not None and session.state == sessions.WORKING)):
                     self._quota_held.discard(sprint_id)
+                answered, moved = sprint_progress(sprint, self._worked, self._deliveries, self._engine_states,
+                                                  self._engine_events, now)
+                if sprint.no_progress_at is not None and not no_progress_shown(sprint, answered, moved):
+                    # the card is no longer true: the manager answered or a delivery moved since its window start
+                    self._apply(self.log.append([(MANAGER_PROGRESSED, sprint.project_id, {"sprint_id": sprint_id})]))
+                    continue
                 step = idle.next_step(sprint, waiting, session, self._active_ms(sprint, session),
                                       quota is not None, now, run_ms=self._run_moved(session),
-                                      run_wait=self._run_wait(sprint, session, now))
+                                      run_wait=self._run_wait(sprint, session, now), answered_ms=answered,
+                                      moved_ms=moved)
                 if step == idle.GIVE_UP:
                     status = sprint.report.status if sprint.report is not None else None
                     self._apply(self.log.append([(MANAGER_NO_PROGRESS, sprint.project_id, {
@@ -9213,16 +9658,101 @@ class ConsoleService(ActionPermit):
         for sprint_id in jobs:
             self._dispatch_idle(sprint_id)
 
-    def continue_sprint(self, project_id: str, sprint_id: str) -> None:
-        """Clear a sprint's no-progress item and send its manager one idle nudge at once (#929)."""
+    def retry_lost(self) -> None:
+        """Send the manager whose turn ended early after it read a message the sentence of the retry, a bounded number of times (#2398)."""
+        if self._nudger is None:
+            return
+        jobs: list[str] = []
         with self._ingest:
+            if self._stop.is_set():
+                return
+            now = int(self._clock() * 1000)
+            for sprint_id in list(self._sprints):
+                sprint = self._reachable(sprint_id)
+                if (sprint is None or sprint_id in self._nudging
+                        or sprints.retry_step(sprint, now) != sprints.RETRY):
+                    continue
+                self._nudging.add(sprint_id)
+                jobs.append(sprint_id)
+        for sprint_id in jobs:
+            self._dispatch_retry(sprint_id)
+
+    def _dispatch_retry(self, sprint_id: str) -> None:
+        """Hand a reserved sprint's retry to the dispatcher; one that cannot start is a failed try."""
+        try:
+            self._dispatch(lambda: self._retry(sprint_id))
+        except Exception as error:
+            reason = f"the retry could not start: {type(error).__name__}: {error}"
+            with self._ingest:
+                found = self._retry_covers(sprint_id)
+                self._nudging.discard(sprint_id)
+                self._settled[sprint_id] = int(self._clock() * 1000)
+                self._record_retry(sprint_id, found, None, reason)
+
+    def _retry_covers(self, sprint_id: str) -> tuple[int, ...]:
+        """Under the ingest lock: the ids of the given-back messages due a try now, none when the sprint is not reachable."""
+        sprint = self._reachable(sprint_id)
+        return () if sprint is None else sprints.retry_due(sprint, int(self._clock() * 1000))
+
+    def _record_retry(self, sprint_id: str, covers: tuple[int, ...], route: str | None,
+                      reason: str | None, written: permission.Permission | None = None) -> None:
+        """Under the ingest lock: append one `sprint.retried` row for the open sprint and fold it."""
+        sprint = self._sprints.get(sprint_id)
+        if sprint is None or not covers or self._stop.is_set():
+            return
+        payload = {"sprint_id": sprint_id, "covers": list(covers), "route": route,
+                   "ok": reason is None}
+        if reason is not None:
+            payload["reason"] = reason
+        if written is not None:
+            payload["permission"] = written.payload()
+        self._apply(self.log.append([(SPRINT_RETRIED, sprint.project_id, payload)]))
+        if reason is not None:
+            print(f"console: retry_failed {sprint_id} {reason}", file=sys.stderr)
+
+    def _retry(self, sprint_id: str) -> None:
+        """Send the retry sentence to the manager of a sprint, then record the try; the reservation ends here.
+
+        A listed idle manager is relayed to, an unlisted one with a known session is woken in place with
+        the wake's listing checks and settings refresh, a listed working one is sent nothing (the next
+        poll decides again); `_reach` judges that on the listing it sends from.
+        """
+        with self._ingest:
+            sprint = self._reachable(sprint_id)
+            project = None if sprint is None else self._states.get(sprint.project_id)
+            covers = () if sprint is None or project is None else self._retry_covers(sprint_id)
+            if covers:
+                name = manager.session_name(sprint.project_id, sprint_id)
+                profile, known, cwd = sprint.manager.profile, sprint.manager_session, project.root
+        route = reason = listing_failed = written = None
+        if covers:
+            reached = self._reach(sprint_id, name, profile, known, cwd, nudge.RETRY, nudge.RETRY_WAKE, only_idle=True)
+            if reached is None or reached[0] is None and reached[1] is None:
+                covers = ()
+            else:
+                route, reason, listing_failed, written = reached
+        with self._ingest:
+            self._nudging.discard(sprint_id)
+            self._settled[sprint_id] = int(self._clock() * 1000)
+            self._record_retry(sprint_id, covers, route, reason, written)
+            if listing_failed is not None:
+                print(f"console: listing_failed {sprint_id} {listing_failed}", file=sys.stderr)
+            again, follow = self._wake_follow(sprint_id, set(covers))
+        self._dispatch_follow(sprint_id, again, follow)
+
+    def continue_sprint(self, project_id: str, sprint_id: str, *,
+                        by: "guest.GuestActor | None" = None) -> None:
+        """Clear a sprint's no-progress item and send its manager one idle nudge at once (#929); a guest's row carries their `by`."""
+        with self._ingest:
+            self._guest_refusal(by, project_id)
+            self._steered(by, project_id, sprint_id)
             sprint = self._sprints.get(sprint_id)
             if sprint is None or sprint.project_id != project_id:
                 raise sprints.Refused(sprints.NOT_OPEN)
             if sprint.no_progress_at is None:
                 raise sprints.Refused(sprints.NOT_STUCK)
             self._apply(self.log.append([(SPRINT_CONTINUED, project_id, {
-                "sprint_id": sprint_id, "goal": sprint.goal})]))
+                "sprint_id": sprint_id, "goal": sprint.goal, **_by(by)})]))
             reserved = (self._nudger is not None and sprint_id not in self._nudging
                         and sprint_id not in self._launching and sprint_id not in self._stopping)
             if reserved:
@@ -9253,10 +9783,12 @@ class ConsoleService(ActionPermit):
         if selected is not None and session is not None and session.session_id != selected:
             return None
         now = int(self._clock() * 1000)
+        answered, moved = sprint_progress(sprint, self._worked, self._deliveries, self._engine_states,
+                                          self._engine_events, now)
         step = idle.next_step(
             sprint, self._waiting(sprint), session, self._active_ms(sprint, session),
             self._quota_wait(sprint) is not None, now, forced, self._run_moved(session),
-            run_wait=self._run_wait(sprint, session, now))
+            run_wait=self._run_wait(sprint, session, now), answered_ms=answered, moved_ms=moved)
         return (sprint, project.root) if step == idle.NUDGE else None
 
     def _working_now(self, observed: sessions.Observation) -> bool:
@@ -9392,8 +9924,8 @@ class ConsoleService(ActionPermit):
                     "milestone": report.milestone, "tracker_url": report.tracker_url,
                     "issues": [{"issue": issue, "stage": stage} for issue, stage in report.issues],
                     "inbox": list(report.inbox), "next": report.next_step,
-                    **({} if report.wait_until is None else {"wait_until": report.wait_until}),
-                    **({} if report.paused is None else {"paused": report.paused})},
+                    **{key: value for key, value in (("wait_until", report.wait_until), (
+                        "wait_reason", report.wait_reason), ("paused", report.paused)) if value}},
                 "live_faults": [sprints.fault_entry(fault) for fault in sprints.open_faults(sprint)],
                 "unread": len(sprints.unread(sprint))}
 
@@ -9420,8 +9952,12 @@ class ConsoleService(ActionPermit):
             raise sprints.Refused(unknown)
 
     def _checked_ask(self, sprint_id: str, secret: str, round_: dict,
-                     files_withheld: bool = False) -> tuple[sprints.SprintState, dict]:
-        """Every refusal of a round, in order, with nothing written (the caller holds the lock)."""
+                     files_withheld: bool = False, uploading: frozenset[str] = frozenset()
+                     ) -> tuple[sprints.SprintState, dict]:
+        """Every refusal of a round, in order, with nothing written (the caller holds the lock).
+
+        `uploading` names the pictures a dry run is about to upload: they are not yet the sprint's own,
+        so only they skip the ownership check."""
         sprint = self._manager_sprint(sprint_id, secret)
         if sprint.state != sprints.STARTING:
             raise sprints.Refused(sprints.NOT_STARTED)
@@ -9430,33 +9966,49 @@ class ConsoleService(ActionPermit):
         checked = sprints.checked_round(round_, files_withheld=files_withheld)
         for n, question in enumerate(checked["questions"], 1):
             for m, member in enumerate(question.get("pictures", ()), 1):
+                if member["picture"] in uploading:
+                    continue
                 self._own_picture(sprint, member["picture"],
                                   sprints.PICTURE_UNKNOWN.format(n=n, m=m),
                                   sprints.PICTURE_FOREIGN.format(n=n, m=m))
         others = [other for key, other in self._sprints.items() if key != sprint_id]
+        replaced = {}
         for n, question in enumerate(checked["questions"], 1):
             mark = question.get("replaces")
             if mark is None:
                 continue
             try:
-                sprints.withdrawable(sprint, mark["round"], mark["index"], others)
+                replaced[n] = sprints.withdrawable(sprint, mark["round"], mark["index"], others)
             except sprints.Refused as error:
                 raise sprints.Refused(sprints.REPLACES_REFUSED.format(
                     n=n, round=mark["round"], index=mark["index"], reason=str(error))) from None
-        if not checked["blocker"]:
-            replaced = set(sprints.replaced(checked))
-            if any((question.round_id, question.index) not in replaced
-                   for question in sprints.open_questions(sprint)):
-                raise sprints.Refused(sprints.ROUND_OPEN)
+        for n, question in enumerate(checked["questions"], 1):
+            own = question.get("replaces", {})
+            for open_ in sprints.open_questions(sprint):
+                if (open_.question == question["question"]
+                        and (open_.round_id, open_.index) != (own.get("round"), own.get("index"))
+                        and not (n in replaced and replaced[n].question == question["question"] and (
+                            files_withheld or not sprints.unchanged(question, open_, checked["blocker"])))):
+                    raise sprints.Refused(sprints.REPEATS_OPEN.format(
+                        n=n, round=open_.round_id, index=open_.index))
+        for n, old in replaced.items():
+            # A dry run that left its file members out is not the whole question: a picture may be coming.
+            if not files_withheld and sprints.unchanged(checked["questions"][n - 1], old, checked["blocker"]):
+                raise sprints.Refused(sprints.REPLACES_UNCHANGED.format(
+                    n=n, round=old.round_id, index=old.index))
         return sprint, checked
 
-    def check_round(self, sprint_id: str, secret: str, round_: dict) -> int:
-        """The question count of a round `ask_questions` would take now; nothing is written."""
-        with self._ingest:
-            return len(self._checked_ask(sprint_id, secret, round_, True)[1]["questions"])
+    def check_round(self, sprint_id: str, secret: str, round_: dict,
+                    uploading: frozenset[str] | None = None) -> tuple[int, list[dict]]:
+        """The question count and the `no_steps` list of a round `ask_questions` would take now; nothing is written.
 
-    def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int]:
-        """Append one `questions.asked` event for an approved sprint; the round's id and size."""
+        `uploading` None means the round's file members were left out; a set, even an empty one, means it is whole."""
+        with self._ingest:
+            checked = self._checked_ask(sprint_id, secret, round_, uploading is None, uploading or frozenset())[1]["questions"]
+            return len(checked), card_parts.no_steps(checked)
+
+    def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int, list[dict]]:
+        """Append one `questions.asked` event for an approved sprint; the round's id and size and its `no_steps`."""
         with self._ingest:
             sprint, checked = self._checked_ask(sprint_id, secret, round_)
             payload = {"sprint_id": sprint_id, "goal": sprint.goal, "blocker": checked["blocker"],
@@ -9470,7 +10022,7 @@ class ConsoleService(ActionPermit):
                     payload["look_repo"] = bound
             appended = self.log.append([(QUESTIONS_ASKED, sprint.project_id, payload)])
             self._apply(appended)
-            return appended[-1].seq, len(checked["questions"])
+            return appended[-1].seq, len(checked["questions"]), card_parts.no_steps(checked["questions"])
 
     def withdraw_question(self, sprint_id: str, secret: str, round_id: int, index: int) -> int:
         """Append one `question.withdrawn` event for an open question of the sprint; its seq."""
@@ -9550,6 +10102,21 @@ class ConsoleService(ActionPermit):
             self._dispatch_notice_nudge(sprint_id)
         return seq
 
+    def host_alerts_answer(self, route: str, body: bytes) -> host_alerts_panel.Reply:
+        """Answer one Host alerts write on the handler's thread, holding no console lock."""
+        reply, _ = host_alerts_panel.respond(
+            self._host_alerts, route, body, lock=self._host_alerts_lock,
+            publish=self._publish_host_alerts)
+        if reply.log is not None:
+            print(reply.log, file=sys.stderr)
+        return reply
+
+    def _publish_host_alerts(self, entry: dict) -> None:
+        """Publish the panel's entry; called under the settings lock so a later write is never overtaken."""
+        with self._ingest:
+            self._host_alerts_entry = entry
+            self._publish()
+
     def set_sharing(self, shared: bool) -> None:
         """Append one `sharing.tailnet` row: the guest door's switch, on or off."""
         with self._ingest:
@@ -9605,14 +10172,27 @@ class ConsoleService(ActionPermit):
         return None
 
     def _permit_sets(self, sprint: sprints.SprintState) -> tuple[frozenset[int], frozenset[int], Mapping]:
-        """Under the ingest lock: the issues the sprint may merge, its siblings' issues, the project's reruns."""
+        """Under the ingest lock: the issues the sprint may merge, its siblings' issues, the project's reruns.
+
+        The issues are the reported ones that a delivery of the manager's session carried or an engine run it started
+        opened (`engine_runs.sprint_started`); the reruns also hold the delivery's own, from those runs
+        (ADR-console-108)."""
         reported = {number for number, _ in sprint.report.issues} if sprint.report else set()
+
+        def is_manager(session: str) -> bool:
+            return manager.is_manager_session(sprint, session)
+        started = engine_runs.sprint_started(self._engine_states, sprint.project_id, is_manager)
+        reruns = permit.reruns_of(self._rerun_record, sprint.project_id)
+        for state in self._engine_states:
+            if state.project == sprint.project_id and state.starter is not None and is_manager(state.starter):
+                for rerun in state.delivery_reruns:
+                    reruns[rerun.head] = (permit.Rerun(rerun.run, rerun.members),
+                                          *(reruns.get(rerun.head) or ()))
         others = {number for key, other in self._sprints.items()
                   if key != sprint.sprint_id and other.project_id == sprint.project_id
                   and sprints.takes_questions(other) and other.report is not None
                   for number, _ in other.report.issues}
-        return (frozenset(reported & sprint.delivered), frozenset(others),
-                permit.reruns_of(self._rerun_record, sprint.project_id))
+        return (frozenset(reported & (sprint.delivered | started)), frozenset(others), reruns)
 
     def _permit_reads(self, root: str | None) -> tuple[str | None, str | None, str | None, bool]:
         """Off the lock: the project's slug, branch pattern, merge strategy and whether a merge deletes its branch."""
@@ -9741,11 +10321,8 @@ class ConsoleService(ActionPermit):
             self._guest_refusal(by, project_id)
             self._steered(by, project_id, sprint_id)
             sprint, asked = self._open_question(project_id, sprint_id, round_id, index)
-            if by is not None and (asked.look is not None
-                                   or guest.is_look(p.pair for p in asked.pictures)):
-                raise sprints.Refused(guest.OWNER_LOOK_TEXT)
-            if by is not None and asked.owner_only:
-                raise sprints.Refused(guest.OWNER_ONLY_TEXT)
+            if text is not None and asked.need is not None and asked.need.get("credential") is True:
+                raise sprints.Refused(sprints.CREDENTIAL_ANSWER)
             words = None
             if choice is not None:
                 if not 0 <= choice < len(asked.options):
@@ -9757,9 +10334,10 @@ class ConsoleService(ActionPermit):
                     raise sprints.Refused(sprints.WORDS_NEEDED)
             else:
                 chosen, said = None, sprints.checked_message(text)
-            extra = {} if words is None else {"words": words}
-            look = asked.look
-            plain = look is None or chosen != look.approve or words is not None
+            look, extra = asked.look, ({} if words is None else {"words": words})
+            if look is not None and chosen == look.approve and words is not None:
+                raise sprints.Refused(answer.LOOK_WORDS_REFUSED)
+            plain = look is None or chosen != look.approve
             if plain:
                 appended = self.log.append([self._answered_row(
                     project_id, sprint, asked, chosen, said, **extra, **_by(by))])
@@ -9777,13 +10355,15 @@ class ConsoleService(ActionPermit):
                 self._dispatch_nudge(sprint_id)
             return appended[-1].seq
         try:
-            return self._approve_look(project_id, sprint_id, round_id, index, slug, look, said, extra)
+            return self._approve_look(project_id, sprint_id, round_id, index, slug, look, said, extra,
+                                      by)
         finally:
             with self._ingest:
                 self._look_sending.discard(slot)
 
     def _approve_look(self, project_id: str, sprint_id: str, round_id: int, index: int, slug: str,
-                      look: sprints.QuestionLook, said: str, extra: dict) -> int:
+                      look: sprints.QuestionLook, said: str, extra: dict,
+                      by: "guest.GuestActor | None" = None) -> int:
         """Read the pull request head, record the answer when it is the head shown, then post it."""
         key = f"{sprint_id} {round_id} {index}"
         try:
@@ -9795,18 +10375,21 @@ class ConsoleService(ActionPermit):
                   file=sys.stderr)
             raise
         with self._ingest:
+            self._guest_refusal(by, project_id)
+            self._steered(by, project_id, sprint_id)
             sprint, asked = self._open_question(project_id, sprint_id, round_id, index)
             moved = state != "open" or head != look.head
             if moved:
                 appended = self.log.append([(LOOK_RECORDED, project_id, {
                     "sprint_id": sprint_id, "round": round_id, "index": index,
-                    "outcome": sprints.LOOK_MOVED, "found": head, "state": state})])
+                    "outcome": sprints.LOOK_MOVED, "found": head, "state": state, **_by(by)})])
                 self._apply(appended)
                 reserved = self._reserve_nudge(sprint_id)
             else:
                 appended = self.log.append([self._answered_row(
                     project_id, sprint, asked, look.approve, said,
-                    look={"issue": look.issue, "pr": look.pr, "head": look.head, "repo": slug}, **extra)])
+                    look={"issue": look.issue, "pr": look.pr, "head": look.head, "repo": slug},
+                    **extra, **_by(by))])
                 self._apply(appended)
         if moved:
             # The manager is told the card is stale (an idle one would never ask), outside the lock.
@@ -9817,7 +10400,7 @@ class ConsoleService(ActionPermit):
                 else answer.LOOK_MOVED.format(found=head[:7], head=look.head[:7]))
         seq = appended[-1].seq
         try:
-            self._post_look(project_id, sprint_id, round_id, index, slug, look, seq, asked)
+            self._post_look(project_id, sprint_id, round_id, index, slug, look, seq, asked, by)
         except answer.LookMoved as error:
             raise sprints.Refused(str(error)) from None
         except (ForgeError, answer.Refused):
@@ -9825,7 +10408,8 @@ class ConsoleService(ActionPermit):
         return seq
 
     def _post_look(self, project_id: str, sprint_id: str, round_id: int, index: int, slug: str,
-                   look: sprints.QuestionLook, seq: int, asked: sprints.Question) -> None:
+                   look: sprints.QuestionLook, seq: int, asked: sprints.Question,
+                   by: "guest.GuestActor | None" = None) -> None:
         """Post the approval of the answer `seq` and record the outcome; a failure is raised after it is recorded.
 
         The marker names the digest of the ids of every picture on `asked`, the card the owner answered.
@@ -9872,7 +10456,7 @@ class ConsoleService(ActionPermit):
                     self._apply(self.log.append([(LOOK_RECORDED, project_id, {
                         "sprint_id": sprint_id, "round": round_id, "index": index,
                         "outcome": sprints.LOOK_MOVED, "message": seq, "found": error.found,
-                        "state": error.state})]))
+                        "state": error.state, **_by(by)})]))
                     reserved = self._reserve_nudge(sprint_id)
             if reserved:
                 self._dispatch_nudge(sprint_id)
@@ -9889,22 +10473,27 @@ class ConsoleService(ActionPermit):
                 if not self._stop.is_set():
                     self._apply(self.log.append([(LOOK_RECORDED, project_id, {
                         "sprint_id": sprint_id, "round": round_id, "index": index,
-                        "outcome": sprints.LOOK_FAILED, "message": seq, "reason": reason})]))
+                        "outcome": sprints.LOOK_FAILED, "message": seq, "reason": reason,
+                        **_by(by)})]))
             raise
         with self._ingest:
             if self._stop.is_set():
                 return
             self._apply(self.log.append([(LOOK_RECORDED, project_id, {
                 "sprint_id": sprint_id, "round": round_id, "index": index,
-                "outcome": sprints.LOOK_POSTED, "message": seq, "comment_id": comment})]))
+                "outcome": sprints.LOOK_POSTED, "message": seq, "comment_id": comment,
+                **_by(by)})]))
             reserved = self._reserve_nudge(sprint_id)
         if reserved:
             self._dispatch_nudge(sprint_id)
 
-    def retry_look(self, project_id: str, sprint_id: str, round_id: int, index: int) -> int:
+    def retry_look(self, project_id: str, sprint_id: str, round_id: int, index: int, *,
+                   by: "guest.GuestActor | None" = None) -> int:
         """Post a look approval again; the id of the answer it records. See the module docstring."""
         slot = (sprint_id, round_id, index)
         with self._ingest:
+            self._guest_refusal(by, project_id)
+            self._steered(by, project_id, sprint_id)
             sprint = self._sprints.get(sprint_id)
             if sprint is None or sprint.project_id != project_id:
                 raise sprints.Refused(sprints.NOT_OPEN)
@@ -9925,7 +10514,7 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(answer.LOOK_NOT_PENDING)
             self._look_sending.add(slot)
         try:
-            self._post_look(project_id, sprint_id, round_id, index, slug, look, seq, asked)
+            self._post_look(project_id, sprint_id, round_id, index, slug, look, seq, asked, by)
         except answer.LookMoved as error:
             raise sprints.Refused(str(error)) from None
         finally:
@@ -9948,12 +10537,17 @@ class ConsoleService(ActionPermit):
                         "version": None, "reply": None}
             raise sprints.Refused(sprints.UNKNOWN)
 
-    def _mark_answered(self, slot: tuple[str, str], questions: list[dict], choices: list[int]) -> None:
+    def _mark_answered(self, slot: tuple[str, str], questions: list[dict], choices: list[int],
+                       by: "guest.GuestActor | None" = None) -> None:
         record = self._inbox.get(slot)
-        if record is None or record.item["answered"] or _reduced(record.item["questions"]) != _reduced(questions):
+        if record is None or _reduced(record.item["questions"]) != _reduced(questions):
             return
-        item = {**record.item, "answered": True,
-                "questions": [{**q, "chosen": q["options"][c]} for q, c in zip(record.item["questions"], choices)]}
+        chosen = [{**q, "chosen": q["options"][c]} for q, c in zip(record.item["questions"], choices)]
+        if record.item["answered"] and (
+                by is None or "answered_by" in record.item or record.item["questions"] != chosen):
+            return  # a poll that read the forge's answer first keeps it, and names the starter only for the same choices
+        item = {**record.item, "answered": True, "questions": chosen,
+                **({"answered_by": by.login} if by is not None else {})}
         appended = self.log.append([(INBOX_CHANGED, slot[0], item)])
         self._fold(appended)
         self._answered[slot] = self._answer_generation
@@ -10209,7 +10803,7 @@ class ConsoleService(ActionPermit):
 
     def poll_deliveries(self) -> list[Event]:
         """Append what the run journals of the live sessions show that the log does not, and publish."""
-        folded = self._deliveries
+        folded, floor_ms = self._deliveries, int(self._clock() * 1000)
         scanned = {sid: s for sid, s in self._sessions.items()
                    if s.state != sessions.ENDED and s.repo is not None}
         projects_dirs = self._projects_dirs()
@@ -10232,11 +10826,12 @@ class ConsoleService(ActionPermit):
                 key = (sid, journal.parent.name)
                 path = str(journal)
                 final = deliveries.has_final_record(journal)
-                # A run that ended between two polls, or while the console was down (the log still
-                # holds it), is read once more, so its close-out reaches the log as the run's last
-                # observation before the run leaves.
-                ended = final is True and (journal in self._runs or key in folded)
+                # A run that ended between two polls (it may have started in between too), or while the console
+                # was down (the log still holds it), is read once more, so its close-out reaches the log.
+                ended = final is True and (journal in self._runs or key in folded
+                                           or deliveries.ended_unseen(journal, self._finished, self._delivery_floor_ms))
                 if final is True and not ended:
+                    self._finished.add(journal)
                     self._reader.forget(journal)
                     self._unreadable.discard(path)
                     continue
@@ -10247,12 +10842,9 @@ class ConsoleService(ActionPermit):
                 if ended:
                     self._reader.forget(journal)
                 if isinstance(chunk, deliveries.Unreadable):
-                    if key in folded:
-                        readings[key] = folded[key]
-                    if journal in self._runs:
-                        runs[journal] = self._runs[journal]
-                    if key in self._run_moves:
-                        run_moves[key] = self._run_moves[key]
+                    for t, s, k in ((readings, folded, key), (runs, self._runs, journal), (run_moves, self._run_moves, key)):
+                        if k in s:
+                            t[k] = s[k]
                     self._warn_once(path, f"console: journal_unreadable {path} {chunk.reason}")
                     continue
                 self._unreadable.discard(path)
@@ -10268,7 +10860,7 @@ class ConsoleService(ActionPermit):
                 if issues:
                     readings[key] = deliveries.DeliveryState(sid, key[1], chunk.moved_ms, issues)
                 if ended:
-                    self._unreadable.discard(path)
+                    self._finished.add(journal)
                     if issues:
                         terminal.append(key)
                 else:
@@ -10276,17 +10868,11 @@ class ConsoleService(ActionPermit):
         for journal in self._runs.keys() - runs.keys():
             self._reader.forget(journal)
         self._runs = runs
+        self._finished, self._delivery_floor_ms = {j for j in self._finished if j.parents[3].name in scanned}, floor_ms
         with self._ingest:
             self._run_moves = run_moves
-
-            def project_of(sid: str) -> str | None:
-                repo = scanned[sid].repo
-                return project_for(repo, self._states)
-
-            changes = deliveries.delivery_changes(self._deliveries, readings, scanned, project_of)
-            changes += [(deliveries.DELIVERY_GONE, project_of(sid), {"session_id": sid, "run_id": run})
-                        for sid, run in terminal]
-            appended = self.log.append(changes)
+            appended = self.log.append(deliveries.delivery_changes(
+                self._deliveries, readings, scanned, lambda sid: project_for(scanned[sid].repo, self._states), terminal))
             if appended:
                 self._fold(appended)
             self._publish()
@@ -10303,12 +10889,63 @@ class ConsoleService(ActionPermit):
         self._unreadable.difference_update(f"engine {s.run}" for s in poll.states if s.run not in failed)
         with self._ingest:
             self._engine_states = poll.states
+            self._engine_events = poll.events
+            self._engine_roots = poll.roots
+            self._engine_earlier = poll.earlier
+            appended = self.log.append(engine_runs.ended_changes(poll.states, self._engine_ended, int(self._clock() * 1000)))
+            if appended:
+                self._fold(appended)
             self._publish()
+            reserved = self._post_stops()
+        for sprint_id in reserved:
+            self._dispatch_nudge(sprint_id)
+
+    def _post_stops(self) -> list[str]:
+        """Under the ingest lock: post one message per awaited stop of a shown run to its sprint's manager.
+
+        The sprint ids returned are reserved for a nudge, which the caller dispatches after the lock.
+        """
+        if self._closed or self._stop.is_set():
+            return []
+        now_ms = int(self._clock() * 1000)
+        rows: list[tuple[str, str, dict]] = []
+        seen: set[str] = set()  # the keys of the awaited stops now shown, posted or not
+        for state in self._engine_states:
+            if (state.project not in self._states or engine_runs.engine_entry(state, now_ms) is None
+                    or not engine_runs.stop_awaited(state)):
+                continue
+            events = self._engine_roots.get(state.run, ())
+            key = engine_runs.stop_key(state, events)
+            seen.add(key)
+            slug = movement.tracker_slug(state.tracker)
+            # a reading taken for an earlier stop of the run does not clear this one: the issue may have closed since
+            if (self._state_reader is not None and slug is not None
+                    and (key not in self._stops_read_open
+                         or self._closed_issues.get(state.project, {}).get(state.issue) != (slug, False))):
+                continue
+            named = [s for s in self._sprints.values()
+                     if s.project_id == state.project and s.stopped_at is None and sprints.ended_at(s) is None
+                     and (state.issue in sprint_issue_numbers(s)
+                          or (state.starter is not None and manager.is_manager_session(s, state.starter)))]
+            if not named:
+                continue
+            sprint = max(named, key=lambda s: s.stated_seq)
+            if any(m.engine_stop == key for s in self._sprints.values() if s.project_id == state.project
+                   for m in s.messages) or any(row[2][sprints.ENGINE_STOP] == key for row in rows):
+                continue  # posted already, to whichever sprint of the project was newest then
+            rows.append((SPRINT_MESSAGED, state.project, {
+                "sprint_id": sprint.sprint_id, "goal": sprint.goal, "text": engine_runs.stop_message(state, events),
+                sprints.ENGINE_STOP: key}))
+        self._stops_read_open &= seen
+        if not rows:
+            return []
+        self._apply(self.log.append(rows))
+        return [sid for sid in dict.fromkeys(row[2]["sprint_id"] for row in rows) if self._reserve_nudge(sid)]
 
     def _poll_loop(self) -> None:
         polls = (("poll_sessions", "session_poll"), ("poll_deliveries", "delivery_poll"),
                  ("poll_engine_runs", "engine_poll"), ("renudge", "renudge"), ("finish_stops", "stop_poll"),
-                 ("revive", "revive"), ("nudge_idle", "idle_nudge"))
+                 ("revive", "revive"), ("nudge_idle", "idle_nudge"), ("retry_lost", "retry"))
         while not self._stop.wait(self._session_poll_seconds):
             for method, label in polls:
                 try:
@@ -10317,7 +10954,7 @@ class ConsoleService(ActionPermit):
                     print(f"console: {label}_failed {type(error).__name__}: {error}", file=sys.stderr)
 
     def _fold(self, appended: list[Event]) -> None:
-        new = digest.moments(appended, self._sessions, self._inbox, self._sprints)
+        new = digest.moments(appended, self._sessions, self._inbox, self._sprints, self._deliveries)
         self._looked = digest.last_looked(appended, self._looked)
         self._states = project_states(appended, self._states)
         self._rerun_record = permit.rerun_record(appended, self._rerun_record)
@@ -10325,6 +10962,7 @@ class ConsoleService(ActionPermit):
         self._use = manager.profile_use(appended, self._use)
         self._spend_profiles = spend.session_profiles(appended, self._spend_profiles)
         self._spend_questions = spend.question_sessions(appended, self._spend_questions)
+        self._inbox_past = inbox_past(appended, self._inbox, self._inbox_past)
         self._inbox = inbox_records(appended, self._inbox)
         self._health = read_states(appended, self._health)
         self._capacity = capacity.capacity_state(appended, self._capacity)
@@ -10344,7 +10982,9 @@ class ConsoleService(ActionPermit):
         self._deferred = approve.deferrals(appended, self._deferred)
         self._pin_launches = pin.pin_launches(appended, self._pin_launches)
         self._deliveries = deliveries.delivery_states(appended, self._deliveries)
+        self._engine_ended = engine_runs.ended_runs(appended, self._engine_ended)
         self._moved = idle.last_moved(appended, self._moved)
+        self._worked = self._pruned_activity(worked_activity.fold(appended, self._worked))
         self._sprints = sprints.sprint_states(appended, self._sprints)
         self._withdrawn = sprints.withdrawn_ids(appended, self._withdrawn)
         self._owner_notices = sprints.owner_notices(appended, self._owner_notices)
@@ -10374,6 +11014,7 @@ class ConsoleService(ActionPermit):
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._inbox = inbox_records(events)
+                self._inbox_past = inbox_past(events, {})
                 self._capacity = capacity.capacity_state(events)
                 self._signins = signin.signin_state(events)
                 self._excluded = exclusion.excluded_profiles(events)
@@ -10465,7 +11106,11 @@ class ConsoleService(ActionPermit):
             return
         now = self._clock()
         with self._ingest:
-            waiting = {project_id for (project_id, _), record in self._inbox.items() if is_waiting(record.item)}
+            # An open check that needs a person is read too (#2276): an answer given on the tracker during a colleague's
+            # three days must be seen before the check comes to the owner.
+            waiting = {project_id for (project_id, _), record in self._inbox.items()
+                       if is_waiting(record.item) or held_checks.eligible(record.item)
+                       or (not record.item.get("answered") and inbox.is_not_ready(record.item))}
         for project_id, state in sorted(dict(self._states).items()):
             if self._stop.is_set():
                 return
@@ -10530,6 +11175,61 @@ class ConsoleService(ActionPermit):
             if found != self._activation or self._shown_activation() != before:
                 self._activation = found
                 self._publish()
+        if found is not None:
+            self._close_activated(found, began)
+
+    def _close_activated(self, reading: activation.Activation, began: int) -> None:
+        """Close each open activation card of the reading's project whose merge this host runs (#2403).
+
+        A card is a manager's question with an `activate` merge (withdrawn) or a tracker act prompt whose item
+        carries `activates` (marked by an `inbox.activated` row). `activation.contains` runs git, so it runs outside
+        the ingest lock; a card is closed only if it is still open under the lock, so an owner's answer meanwhile
+        is never overwritten, and only if no later reading (poll number above `began`) has been applied meanwhile,
+        so a rollback it saw is never overtaken by this older reading's closure.
+        """
+        revision = reading.revision
+        if revision is None:
+            return
+        with self._ingest:
+            cards = [(sprint.sprint_id, question.round_id, question.index, question.activate)
+                     for sprint in self._sprints.values()
+                     if (project := self._states.get(sprint.project_id)) is not None
+                     and project.root == reading.root
+                     for question in sprints.activation_cards(sprint)]
+            prompts = [(project_id, record.item["key"], record.item.get("comment_id"), record.item["activates"])
+                       for (project_id, _), record in self._inbox.items()
+                       if (project := self._states.get(project_id)) is not None and project.root == reading.root
+                       and record.activated_at is None and record.item.get("answered") is not True
+                       and isinstance(record.item.get("activates"), str)
+                       and isinstance(record.item.get("key"), str) and "comment_id" in record.item]
+        merges = {merge: activation.contains(reading.root, merge, revision)
+                  for merge in {*(card[3] for card in cards), *(prompt[3] for prompt in prompts)}}
+        contained = [card for card in cards if merges[card[3]] is True]
+        reached = [prompt for prompt in prompts if merges[prompt[3]] is True]
+        if not contained and not reached:
+            return
+        with self._ingest:
+            if began < self._activation_applied:
+                return
+            rows = []
+            for sprint_id, round_id, index, merge in contained:
+                sprint = self._sprints.get(sprint_id)
+                still = sprint is not None and any(
+                    (question.round_id, question.index, question.activate) == (round_id, index, merge)
+                    for question in sprints.activation_cards(sprint))
+                if still:
+                    asked = next(q for q in sprint.questions if (q.round_id, q.index) == (round_id, index))
+                    rows.append((QUESTION_WITHDRAWN, sprint.project_id, {
+                        "sprint_id": sprint_id, "goal": sprint.goal, "round": round_id, "index": index,
+                        "question": asked.question, "activated": {"merge": merge, "revision": revision}}))
+            for project_id, key, comment_id, merge in reached:
+                record = self._inbox.get((project_id, key))
+                if (record is not None and record.activated_at is None and record.item.get("answered") is not True
+                        and record.item.get("comment_id") == comment_id and record.item.get("activates") == merge):
+                    rows.append((INBOX_ACTIVATED, project_id, {
+                        "key": key, "comment_id": comment_id, "merge": merge, "revision": revision}))
+            if rows:
+                self._apply(self.log.append(rows))
 
     def _shown_activation(self) -> activation.Activation | None:
         """The reading the page and Activate go by: none while a successful run awaits a reading begun after it."""
@@ -10698,11 +11398,16 @@ class ConsoleService(ActionPermit):
             items = [self._kept_answered(project_id, i, generation) for i in items]
             self._answered = {k: g for k, g in self._answered.items()
                               if k[0] != project_id or g > generation}
+            items, asks = inbox.withhold(project_id, items, self._sprints.values())
             appended = self.log.append([*inbox_changes(self._inbox, project_id, items),
+                                        *[(SPRINT_MESSAGED, project_id, row) for row in asks],
                                         *health_change(self._health, project_id, True)])
             self._fold(appended)
             self._health[project_id] = ReadState(True, utc_now(), began)
             self._publish()
+            reserved = [row["sprint_id"] for row in asks if self._reserve_nudge(row["sprint_id"])]
+        for sprint_id in reserved:
+            self._dispatch_nudge(sprint_id)
 
     def _kept_answered(self, project_id: str, item: dict, generation: int) -> dict:
         """A read that began before the item's answer finished does not undo the answer."""
@@ -11113,6 +11818,39 @@ class ConsoleService(ActionPermit):
                     locking=locking, live=live)
                 self._publish()
 
+    def poll_suite_time(self) -> None:
+        """One local read of the suite time of every registered project; see the module docstring."""
+        if self._suite_time_reader is None:
+            return
+        with self._ingest:
+            roots = {project_id: state.root for project_id, state in self._states.items()}
+        for project_id, root in sorted(roots.items()):
+            if self._stop.is_set():
+                return
+            try:
+                reading = self._suite_time_reader(root, self._clock())
+                failed = False
+            except Exception as error:
+                print(f"console: suite_time_read_failed {project_id} {type(error).__name__}: {error}",
+                      file=sys.stderr)
+                reading, failed = None, True
+            with self._ingest:
+                if project_id not in self._states or self._closed:
+                    continue
+                if failed or self._suite_time.get(project_id) == reading:
+                    continue
+                if reading is None:
+                    del self._suite_time[project_id]
+                else:
+                    self._suite_time[project_id] = reading
+                self._publish()
+        with self._ingest:
+            dropped = [project_id for project_id in self._suite_time if project_id not in roots]
+            for project_id in dropped:
+                del self._suite_time[project_id]
+            if dropped and not self._closed:
+                self._publish()
+
     def _forge_read(self, project_id: str, line: str, read: Callable[[], object]) -> tuple[bool, object]:
         """`read()` with retries: (True, None) when the poll ended, (False, None) on a failure, else (False, answer)."""
         try:
@@ -11129,7 +11867,7 @@ class ConsoleService(ActionPermit):
             return
         with self._ingest:
             plan = movement.titles_plan(self._sprints.values(), self._states, self._titles, self._titles_asked)
-            for table in (self._titles, self._titles_asked):
+            for table in (self._titles, self._titles_asked, self._issue_repos):
                 for project_id in table.keys() - plan.keys():
                     del table[project_id]
             roots = {project_id: self._states[project_id].root for project_id in plan}
@@ -11139,6 +11877,8 @@ class ConsoleService(ActionPermit):
             slug = self._slug_of(roots[project_id]) if batch else None
             if slug is None:
                 continue
+            with self._ingest:
+                self._issue_repos[project_id] = slug
             ended, found = self._forge_read(
                 project_id, "titles_read_failed",
                 lambda: self._title_reader(slug, batch, cancelled=self._stop.is_set))
@@ -11150,6 +11890,107 @@ class ConsoleService(ActionPermit):
                         self._titles.setdefault(project_id, {}).update(found)
                     self._titles_asked[project_id] = asked
                     self._publish()
+
+    def poll_issue_states(self) -> None:
+        """One read of the states of the issues of the shown stopped runs; see the module docstring."""
+        if self._state_reader is None:
+            return
+        with self._ingest:
+            wanted = self._stopped_trackers()
+            asked_stops = self._awaited_stops()  # the stops a read finished from here on may clear
+            changed = False
+            for project_id in list(self._closed_issues):
+                current = wanted.get(project_id, {})
+                kept = {n: read for n, read in self._closed_issues[project_id].items() if current.get(n) == read[0]}
+                if kept != self._closed_issues[project_id]:
+                    changed = True
+                    if kept:
+                        self._closed_issues[project_id] = kept
+                    else:
+                        del self._closed_issues[project_id]
+            for key in [key for key in self._states_cursor if key[0] not in wanted]:
+                del self._states_cursor[key]
+            for project_id in self._states_turn.keys() - wanted.keys():
+                del self._states_turn[project_id]
+            if changed and not self._closed:
+                self._publish()
+        for project_id, trackers in sorted(wanted.items()):
+            if self._stop.is_set():
+                return
+            by_slug: dict[str, list[int]] = {}
+            for number, slug in trackers.items():
+                by_slug.setdefault(slug, []).append(number)
+            slugs = sorted(by_slug)
+            after = self._states_turn.get(project_id)
+            # one tracker a poll: the limit is the project's
+            slug = next((s for s in slugs if after is None or s > after), slugs[0])
+            asked = movement.askable(by_slug[slug])
+            batch, cursor = movement.states_batch(asked, self._states_cursor.get((project_id, slug), 0))
+            ended, found = self._forge_read(
+                project_id, "issue_states_read_failed",
+                lambda: self._state_reader(slug, batch, cancelled=self._stop.is_set))
+            if ended:
+                return
+            reserved: list[str] = []
+            with self._ingest:
+                if project_id in self._states and not self._closed and not self._stop.is_set():
+                    self._states_turn[project_id] = slug  # a failed batch is not asked again at once
+                    self._states_cursor[(project_id, slug)] = cursor
+                    if found is None:
+                        continue
+                    self._stops_read_open.update(
+                        key for key, (project, issue, tracker) in asked_stops.items()
+                        if project == project_id and tracker == slug and found.get(issue) is False)
+                    # the trackers as they are now, not as they were asked
+                    current = self._stopped_trackers().get(project_id, {})
+                    kept = {n: read for n, read in self._closed_issues.get(project_id, {}).items()
+                            if current.get(n) == read[0] and not (read[0] == slug and n in batch)}
+                    kept.update({n: (slug, closed) for n, closed in found.items() if current.get(n) == slug})
+                    if self._closed_issues.get(project_id, {}) != kept:
+                        if kept:
+                            self._closed_issues[project_id] = kept
+                        else:
+                            self._closed_issues.pop(project_id, None)
+                        self._publish()
+                    reserved = self._post_stops()
+            for sprint_id in reserved:
+                self._dispatch_nudge(sprint_id)
+
+    def _awaited_stops(self) -> dict[str, tuple[str, int, str | None]]:
+        """Under the ingest lock: the stop key of each shown awaited stop of a registered project, mapped to its
+        project, issue and the tracker slug its run recorded (None when unreadable)."""
+        now_ms = int(self._clock() * 1000)
+        return {engine_runs.stop_key(state, self._engine_roots.get(state.run, ())):
+                (state.project, state.issue, movement.tracker_slug(state.tracker))
+                for state in self._engine_states
+                if state.project in self._states and engine_runs.engine_entry(state, now_ms) is not None
+                and engine_runs.stop_awaited(state)}
+
+    def _stopped_trackers(self) -> dict[str, dict[int, str]]:
+        """Under the ingest lock: per registered project, each issue whose shown run is stopped, mapped to the tracker
+        slug its run recorded; an issue whose tracker cannot be read from here is absent."""
+        lines = engine_runs.project_lines(self._engine_states, int(self._clock() * 1000))
+        recorded = {state.run: state.tracker for state in self._engine_states}
+        found: dict[str, dict[int, str]] = {}
+        for project_id, entries in lines.items():
+            if project_id not in self._states:
+                continue
+            trackers: dict[int, str] = {}
+            for entry in entries:
+                if entry["reading"] == "stopped":
+                    slug = movement.tracker_slug(recorded.get(entry["run_id"]))
+                    if slug is not None:
+                        trackers[entry["issue"]] = slug
+            if trackers:
+                found[project_id] = trackers
+        return found
+
+    def _closed_numbers(self) -> dict[str, frozenset[int]]:
+        """Under the ingest lock: per project, the issues read closed in the tracker their stopped run still names."""
+        current = self._stopped_trackers() if self._closed_issues else {}
+        return {project_id: frozenset(n for n, (slug, closed) in read.items()
+                                      if closed and current.get(project_id, {}).get(n) == slug)
+                for project_id, read in self._closed_issues.items()}
 
     def _live_issues(self, project_id: str) -> tuple[frozenset[int], frozenset[int]]:
         """Under the ingest lock: the issues of the runs in sessions not ended, and those of them sitting in a lock step."""
@@ -11167,9 +12008,19 @@ class ConsoleService(ActionPermit):
                 if self._pull_reader is not None:
                     self.poll_movement()
                 self.poll_titles()
+                self.poll_issue_states()
             except Exception as error:
                 print(f"console: movement_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
             if self._stop.wait(self._movement_seconds):
+                return
+
+    def _suite_times(self) -> None:
+        while True:
+            try:
+                self.poll_suite_time()
+            except Exception as error:
+                print(f"console: suite_time_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
+            if self._stop.wait(self._suite_time_seconds):
                 return
 
     def _track(self) -> None:
@@ -11241,10 +12092,14 @@ class ConsoleService(ActionPermit):
             self._adoption_thread = threading.Thread(
                 target=self._adopt, name=ADOPTION_THREAD, daemon=True)
             self._adoption_thread.start()
-        if self._pull_reader is not None or self._title_reader is not None:
+        if self._pull_reader is not None or self._title_reader is not None or self._state_reader is not None:
             self._movement_thread = threading.Thread(
                 target=self._move, name=MOVEMENT_THREAD, daemon=True)
             self._movement_thread.start()
+        if self._suite_time_reader is not None:
+            self._suite_time_thread = threading.Thread(
+                target=self._suite_times, name=SUITE_TIME_THREAD, daemon=True)
+            self._suite_time_thread.start()
         self._retention_thread = threading.Thread(
             target=self._retain_loop, name=RETENTION_THREAD, daemon=True)
         self._retention_thread.start()
@@ -11292,7 +12147,7 @@ class ConsoleService(ActionPermit):
             activate = self._activate_thread
         for thread in (
             self._watcher, self._session_poller, self._tracker_thread, self._activation_thread, activate,
-            self._adoption_thread, self._movement_thread, self._retention_thread, self._digest_thread,
+            self._adoption_thread, self._movement_thread, self._suite_time_thread, self._retention_thread, self._digest_thread,
             self._spend_thread, self._serve_thread, self._probe_thread, self._signin_thread,
             self._trust_start_thread,
         ):

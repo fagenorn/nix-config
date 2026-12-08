@@ -1,0 +1,6 @@
+#!/bin/sh
+# Verify check that this Mac runs no console of its own: org.nixos.agent-console is loaded in neither
+# its gui nor its system domain, and the console port is free or held only by an ssh forward.
+# verify-pending runs it from the repository root at the commit the block names.
+# Exit 0 met, 1 not met, 75 not yet, 2 usage.
+PYTHONPATH=python exec python3 -m agent_tools.verification.console_absent_check "$@"

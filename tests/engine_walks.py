@@ -13,6 +13,9 @@ only when no walk that fires none takes that edge, so it never stands in for an 
 edge reachable only after a bound, such as a recovery step); an edge no
 terminal walk takes is reported in `Coverage.unwalked`, never dropped.
 
+A call that ends `done` also carries, for each path of its step's `returns`, the bare member valued with the path
+string (as `result_for` values a string member); a stopped call stores only its `items`.
+
 `no-reply` is the shell's outcome when no valid reply came back, so its event
 carries the empty result `{}` the shell stores, not a sampled reply.
 
@@ -193,40 +196,43 @@ def walk_edges(
     wanted = edges(procedure)
     found: dict[tuple[str, str], Walk] = {}
     after_bound: dict[tuple[str, str], Walk] = {}
-    queue: deque[tuple[dict, ...]] = deque([()])
-    while queue and len(found) < len(wanted):
-        events = queue.popleft()
-        replayed = engine_core.replay(procedure, inputs, list(events))
-        action = replayed.action
+
+    def successors(events: tuple[dict, ...], action: object) -> list[tuple[dict, ...]] | None:
+        """The prefixes that extend `events` by what the running `action` can report; None when the action ends the run."""
         if isinstance(action, (RunCommand, StartSession)):
-            for outcome in outcomes[action.step]:
-                for extra in alternatives(procedure, action.step, outcome, members):
-                    result = result_with(procedure, action.step, outcome, schemas, extra)
-                    queue.append(events + _reported(action.step, outcome, result))
-            continue
+            return [events + _reported(action.step, outcome, result_with(procedure, action.step, outcome, schemas, extra))
+                    for outcome in outcomes[action.step]
+                    for extra in alternatives(procedure, action.step, outcome, members)]
         if isinstance(action, RunGroup):
-            listed = [member.step for member in action.members]
             choices = [
                 [(name, outcome, extra) for outcome in outcomes[name]
                  for extra in alternatives(procedure, name, outcome, members)]
-                for name in listed
+                for name in (member.step for member in action.members)
             ]
-            for combination in itertools.product(*choices):
-                reported = tuple(
+            return [
+                events + (_entered(action.step),) + tuple(
                     event
                     for name, outcome, extra in combination
                     for event in _reported(name, outcome, result_with(procedure, name, outcome, schemas, extra))
                 )
-                queue.append(events + (_entered(action.step),) + reported)
-            continue
+                for combination in itertools.product(*choices)
+            ]
         if isinstance(action, RunCall):
             entries = action.items if action.items is not None else (None,)
+            extended = []
             for outcome in ("done",) if not entries else outcomes[action.step]:
                 ends = ["done"] * len(entries) if outcome == "done" else [outcome] + ["done"] * (len(entries) - 1)
                 result = {"items": [{"end": end, "item": item, "run": RUN} for end, item in zip(ends, entries)]}
-                queue.append(events + _reported(action.step, outcome, result))
-            continue
-        end = "done" if isinstance(action, Done) else action.name
+                if outcome == "done":
+                    owner = next(item for item in procedure["steps"] if item["id"] == action.step)
+                    result.update({path.split(".", 1)[1]: path for path in owner.get("returns", [])})
+                extended.append(events + _reported(action.step, outcome, result))
+            return extended
+        return None
+
+    def credit(events: tuple[dict, ...], replayed: engine_core.Replay) -> None:
+        """Credit each edge the run that ended at `replayed` took and no earlier walk took."""
+        end = "done" if isinstance(replayed.action, Done) else replayed.action.name
         fired = any(event.get("outcome") == procedure_check.OUT_OF_BOUNDS for event in events)
         for taken in replayed.transitions:
             key = (taken.step, taken.outcome)
@@ -237,6 +243,50 @@ def walk_edges(
                 after_bound.setdefault(key, walk)
             else:
                 found[key] = walk
+
+    def finish(events: tuple[dict, ...]) -> None:
+        """Take the first outcome of each step from `events` to a stop or `done`, one walk through the edges it took."""
+        while True:
+            replayed = engine_core.replay(procedure, inputs, list(events))
+            extended = successors(events, replayed.action)
+            if extended is None:
+                return credit(events, replayed)
+            events = extended[0]
+
+    # What the rest of a walk depends on: how often each step was entered and what each step an `in` list reads last
+    # reported. A prefix that reaches a state an earlier prefix reached has the same walks after it, so it is not
+    # extended again; the edges it took that no walk took yet are credited by finishing it once (a graded outcome
+    # reads only what an `in` list names, so the key holds nothing else).
+    read = {path.split(".", 1)[0] for item in procedure["steps"] for path in item.get("in", []) if "." in path}
+    states: set[tuple] = set()
+
+    def state(events: tuple[dict, ...], action: object) -> tuple:
+        visits: dict[str, int] = {}
+        last: dict[str, str] = {}
+        for event in events:
+            if event["type"] == "entered":
+                visits[event["step"]] = visits.get(event["step"], 0) + 1
+            elif event["step"] in read:
+                last[event["step"]] = json.dumps([event["outcome"], event["result"]], sort_keys=True)
+        fired = any(event.get("outcome") == procedure_check.OUT_OF_BOUNDS for event in events)
+        return repr(action), tuple(sorted(visits.items())), tuple(sorted(last.items())), fired
+
+    queue: deque[tuple[dict, ...]] = deque([()])
+    while queue and len(found) < len(wanted):
+        events = queue.popleft()
+        replayed = engine_core.replay(procedure, inputs, list(events))
+        extended = successors(events, replayed.action)
+        if extended is None:
+            credit(events, replayed)
+            continue
+        key = state(events, replayed.action)
+        if key in states:
+            if any((taken.step, taken.outcome) in wanted and (taken.step, taken.outcome) not in found
+                   and (not key[3] or (taken.step, taken.outcome) not in after_bound) for taken in replayed.transitions):
+                finish(events)
+            continue
+        states.add(key)
+        queue.extend(extended)
     credited = {**after_bound, **found}
     return Coverage(
         tuple(credited[key] for key in wanted if key in credited),

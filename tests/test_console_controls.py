@@ -1,5 +1,6 @@
 """The console's one control system: every desk control carries exactly one kind (#1137)."""
 
+import base64
 import html
 import json
 import re
@@ -8,6 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from . import console_test_support as support
 from .console_screenshots import CONTROL_SELECTOR
 from .test_console_spend_page import render_spend, spend_view_fixture
 from .test_console_page import (
@@ -16,7 +18,8 @@ from .test_console_page import (
     OPEN_A, OWNER_W, PICTURED, PROGRESS, Q0, Q1, R0, R2, REGISTER_TYPED, REPORTED, SIGNED_IN_STEPS,
     SIGNIN, SPRINT, ACTIVATION, START, STALL, T0, V, WORK_CAP, ANSWER, ASK_ANSWERED, cards,
     FAILED_LINE, asking, check_item, frame, nodes, panel, postable, project, real_capacity, render,
-    FAULT_ENTRY, fault_frame, look_answered, thread, view, with_check, with_notices, with_run, with_sprints)
+    FAULT_ENTRY, fault_frame, item, look_answered, thread, view, with_check, with_notices, with_run, with_sprints)
+from .test_console_page_held_checks import TWO as HELD_CHECKS_CARD
 from .test_console_guest_page import (
     CHANGE_FRAME, GUEST, MANUAL, OPEN_OWN, SHARED_FRAME, TICK, UNSHARED_OPEN, attempt_reply, harness)
 
@@ -28,7 +31,7 @@ KINDS = ("btn-primary", "btn-quiet", "btn-danger", "btn-option", "field-line", "
          "field-code")
 TREES = ("inbox", "statement", "projects", "unmanaged", "digest", "goal", "capacity", "account_add",
          "register", "accounts", "accounts_body", "promoted", "viewer", "reading", "sharing_open",
-         "sharing_body")
+         "sharing_body", "host_alerts_open", "host_alerts_body")
 BUTTON_FOLDS = ("sprint-more", "item-detail")
 QUIET_ONLY = frozenset({"btn-quiet"})
 PRIMARY_OR_QUIET = frozenset({"btn-primary", "btn-quiet"})
@@ -38,7 +41,7 @@ OPTION_ONLY = frozenset({"btn-option"})
 LINE_ONLY = frozenset({"field-line"})
 AREA_ONLY = frozenset({"field-area"})
 CODE_ONLY = frozenset({"field-code"})
-ANS_PLAIN = ("ans-note", "ans-draft")
+ANS_PLAIN = ("ans-note", "ans-draft", "ans-accept", "ans-accept-all")
 ANS_ROLE = "ans-*"
 
 
@@ -49,9 +52,10 @@ def _roles(kinds: frozenset, *names: str) -> dict:
 DESK_CONTROLS: dict = {
     **_roles(PRIMARY_OR_QUIET, "approve", "send", "try-again", "signin-start", ANS_ROLE),
     **_roles(PRIMARY_ONLY, "continue", "answer", "start-retry", "look-retry", "adoption-merge",
-             "release-approve", "permission-allow"),
-    **_roles(DANGER_ONLY, "withdraw", "stall-withdraw", "start-withdraw", "progress-withdraw",
-             "acct-remove", "acct-remove-send", "share-off", "share-remove", "reading-delete-send"),
+             "release-approve", "permission-allow", "account-out-step"),
+    **_roles(DANGER_ONLY, "withdraw", "stall-withdraw", "unwakeable-withdraw", "start-withdraw", "progress-withdraw",
+             "acct-remove", "acct-remove-send", "share-off", "share-remove", "reading-delete-send",
+             "alerts-off"),
     **_roles(OPTION_ONLY, "opt"),
     **_roles(
         QUIET_ONLY, "tell-open", "tell-send", "retry", "stop", "stop-confirm", "stop-cancel",
@@ -62,14 +66,16 @@ DESK_CONTROLS: dict = {
         "detail-open", "kept-words-dismiss", "account-add-open", "account-add-send", "account-add-cancel",
         "account-code-send", "account-signin-cancel", "account-link-get", "register-open",
         "register-send", "register-cancel", "register-withdraw", "draft-send", "draft-option",
-        "draft-cancel", "draft-change", "goal-send", "goal-cancel", "viewer-prev", "viewer-next",
+        "draft-cancel", "draft-change", "goal-send", "goal-cancel", "goal-picture-remove", "viewer-prev", "viewer-next",
         "viewer-close", "cap", "pic-thumb", "sprint-check", "draft-pick", "activate",
         "share-open", "share-close", "share-on", "share-edit", "share-project",
-        "share-add", "adoption-failed-dismiss", "release-decline", "permission-refuse"),
-    **_roles(AREA_ONLY, "tell", "reply-text", "note-text", "words-text", "kept-words-text", "ask-text",
+        "share-add", "adoption-failed-dismiss", "release-decline", "permission-refuse",
+        "alerts-open", "alerts-close", "alerts-find", "alerts-chat", "alerts-save", "alerts-test", "alerts-on"),
+    **_roles(AREA_ONLY, "tell", "reply-text", "note-text", "accept-text", "words-text", "kept-words-text", "ask-text",
              "follow-text"),
     **_roles(LINE_ONLY, "draft-text", "confirm-text", "account-name", "acct-remove-name",
-             "notice-text", "register-path", "goal-filter", "goal-text", "share-login"),
+             "notice-text", "register-path", "goal-filter", "goal-text", "share-login", "alerts-token",
+             "alerts-chat-id"),
     **_roles(CODE_ONLY, "signin-code", "account-code"),
 }
 # The guest page's own-account controls (#1343): drawn only on the guest door, so the desk scenarios never reach them.
@@ -142,6 +148,14 @@ def page_script() -> str:
     return re.search(r"(?s)<script>(.*?)</script>", PAGE.read_text(encoding="utf-8")).group(1)
 
 
+ACCOUNT_OUT_ITEM = {
+    "type": "inbox_item", "reason": "account_out", "key": "account-out/" + "a" * 16, "project_id": "owner/p00",
+    "sprint_id": "a" * 16, "title": "make the importer resumable", "headline": "make the importer resumable waits",
+    "action": "signout", "profile": "work", "until": "2026-11-13T09:30:00+00:00", "card_parts": [],
+    "steps_missing": False, "answered": False, "waiting_since": "2026-11-10T08:00:00+00:00"}
+ALERTS_SAVED = {"token_set": True, "chat_id": "-1001234", "enabled": True, "problem": None}
+
+
 def desk_scenarios() -> list:
     """Step lists that together draw every `DESK_CONTROLS` role; each ends with a snapshot."""
     snapshot = {"snapshot": True}
@@ -205,12 +219,18 @@ def desk_scenarios() -> list:
         # a permission card with Allow once and Refuse (#1424)
         [START, {"frame": frame([PERMISSION_ITEM])}, snapshot],
         # a stall and a progress card
-        [START, {"frame": frame([STALL, PROGRESS])}, snapshot],
+        [START, {"frame": frame([STALL, PROGRESS, UNWAKEABLE])}, snapshot],
         [START, {"frame": frame([FAILED_START])}, snapshot],
+        # an account-out card with its one step (#2400)
+        [START, {"frame": frame([ACCOUNT_OUT_ITEM])}, snapshot],
         # the raised decision card with its Detail fold, and a brief
         [START, {"frame": frame([DECISION_ITEM])}, snapshot],
         [START, brief_open, {"input": {"cls": "reply-text", "value": "redo"}}, snapshot],
         [START, {"frame": frame([BRIEF])}, {"click": "approve"}, snapshot],
+        # a failed check's card with its three answers and the words that accept it
+        [START, {"frame": frame([item("F", reason="verify-failure", kind="failed-check",
+                                      answers=["fix", "rerun", "accept"], detail="AC1 failed on mbp.",
+                                      paid=False, confirm="", version="v1-F")])}, snapshot],
         # a manual check with a note, and an approval with its confirmation
         [START, {"frame": frame([manual])}, {"type": {"class": "note-text", "text": "slow"}}, snapshot],
         [START, {"frame": frame([approval])},
@@ -260,6 +280,10 @@ def desk_scenarios() -> list:
         [begin, {"frame": view([own_notice])}, {"open": "notices:owner/p00"}, snapshot],
         # the goal box open with projects, and a quiet project's Give it a goal
         [START, {"frame": GOAL_FRAME}, {"key": "g"}, snapshot],
+        # the goal box holding a pasted picture's preview and its Remove
+        [START, {"frame": GOAL_FRAME}, {"key": "g"},
+         {"paste": {"cls": "goal-text", "files": [{"type": "image/png", "data": base64.b64encode(support.PIXEL).decode()}]}},
+         snapshot],
         [START, {"frame": {**view([project(1, [], quiet=True, ago=timedelta(days=3))]),
                            "recent_projects": ["owner/p01"]}}, snapshot],
         # the picture viewer open
@@ -268,8 +292,16 @@ def desk_scenarios() -> list:
         [START, {"frame": frame([ANSWERABLE])}, {"click": "opt"}, {"click": "send"},
          posting, snapshot],
         [START, {"frame": frame([manual])}, {"click": "ans-passed"}, snapshot],
+        # the daily card of checks that need a person, with its Accept all (#2276)
+        [START, {"frame": frame([HELD_CHECKS_CARD])}, snapshot],
         [*OPEN, {"click": "share-edit"}, snapshot],
         [*UNSHARED_OPEN, snapshot],
+        # the Host alerts panel: a saved bot with its found chats and the switch both ways
+        [START, {"frame": {**SHARED_FRAME, "host_alerts": ALERTS_SAVED}}, {"click": "alerts-open"},
+         {"respond": {"status": 200, "text": json.dumps({"chats": [{"id": "-1", "title": "Ops"}], "text": None})}},
+         {"click": "alerts-find"}, snapshot],
+        [START, {"frame": {**SHARED_FRAME, "host_alerts": {**ALERTS_SAVED, "enabled": False}}},
+         {"click": "alerts-open"}, snapshot],
     ]
 
 
@@ -421,6 +453,12 @@ def summary_literals(script: str) -> list:
 
 
 SNAP = {"snapshot": True}
+UNWAKEABLE = {
+    "type": "inbox_item", "reason": "unwakeable", "key": "unwakeable/" + "a" * 16,
+    "project_id": "owner/p00", "sprint_id": "a" * 16, "headline": "The manager of the sprint cannot be woken",
+    "what": "its turns ended early", "steps": "Send the message again, or drop the sprint.",
+    "answered": False, "waiting_since": "2026-11-10T08:00:00+00:00",
+}
 ADOPTION_REFUSED = {"respond": {"status": 409, "text": "the pull request was merged elsewhere\n"}}
 NO_REPLY = {"status": 204, "text": ""}
 BUSY_ROLES = frozenset({
@@ -428,7 +466,7 @@ BUSY_ROLES = frozenset({
     "acct-toggle", "acct-pin", "acct-remove-send", "acct-remove-cancel", "acct-signin",
     "account-link-get", "account-code-send", "account-signin-cancel", "draft-option", "draft-send",
     "register-withdraw", "send", "retry", "withdraw", "stop-confirm", "stop-cancel", "try-again",
-    "stall-withdraw", "start-retry", "start-withdraw", "continue", "progress-withdraw",
+    "stall-withdraw", "unwakeable-withdraw", "start-retry", "start-withdraw", "continue", "progress-withdraw",
     "signin-start", "signin-send", "look-retry",
     "signin-cancel", "notice-withdraw", "ans-draft", "opt", "words-text", "draft-text",
     "share-on", "share-off", "share-add", "share-remove", "adoption-merge"})
@@ -547,6 +585,8 @@ BUSY_SCENARIOS = [
     busy_row("try-again", [START, {"frame": frame([STALL])}], held("try-again"),
              refusal("this sprint has a manager")),
     busy_row("stall-withdraw", [START, {"frame": frame([STALL])}], held("stall-withdraw"),
+             refusal("this sprint is not open")),
+    busy_row("unwakeable-withdraw", [START, {"frame": frame([UNWAKEABLE])}], held("unwakeable-withdraw"),
              refusal("this sprint is not open")),
     busy_row("start-retry", [START, {"frame": frame([FAILED_START])}], held("start-retry"),
              refusal("this sprint has a manager")),

@@ -32,14 +32,27 @@ LAUNCHER = re.compile(
     rb"exec (?P<python>/nix/store/[^/\s]+/bin/python3)"
     rb' -I -m agent_tools\.(?P<module>[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?) "\$@"\n*'
 )
+# A "dotnet" row's launcher (lib/agent-tools.nix writeDotnetLauncher) clears the runtime's
+# code-loading variables, then execs the platform's linked .NET executable with the row's name.
+# The executable is a makeWrapper bash script, so the launcher runs it as `bash -p -e <script>` under its own
+# shell: that second shell reads no BASH_ENV and imports no exported function.
+DOTNET_LAUNCHER = re.compile(
+    rb"#!(?P<shell>/nix/store/[0-9a-z]{32}-[^/\s]+/bin/bash) -p\n"
+    rb"unset \$\{!DOTNET_@\} \$\{!COMPlus_@\} \$\{!CORECLR_@\}\n"
+    rb"export DOTNET_EnableDiagnostics=0\n"
+    rb"export AGENT_PLATFORM_ROOT=(?P<root>/nix/store/[0-9a-z]{32}-agent-platform/share/agent-platform)\n"
+    rb"exec (?P=shell) -p -e (?P<exe>/nix/store/[0-9a-z]{32}-agent-platform/libexec/agent-platform/agent-tools)"
+    rb' (?P<command>[a-z][a-z0-9-]*) "\$@"\n*')
 MARKER = "HOSTILE agent_tools IMPORTED"
 HOSTILE_EXIT = 97
 TIMEOUT_SECONDS = 60
 # The commands #175, #179, #177, #249, #264, #279, #353, #403, #424, #623, #624, #697 and #1440 accepted as launchers: a floor, not the
 # full set, which the command table in lib/agent-tools.nix owns (#175 D8).
 LAUNCHER_FLOOR = ("adopt-project", "adr-number", "agent-model-matrix", "artifact-budget", "conformance",
-                  "context-map-lint", "diff-scope", "forge-claim", "forge-issue",
-                  "owner-actions", "resolve-project")
+                  "context-map-lint", "diff-scope",
+                  "resolve-project")
+# The rows of that table whose value is "dotnet": a launcher of the platform's .NET executable.
+DOTNET_LAUNCHER_FLOOR = ("forge-claim", "forge-issue", "owner-actions")
 # Legacy commands may treat --help as misuse, including parser-backed commands
 # with help disabled; pin each existing exit/stdout/stderr contract.
 MISUSE_USAGE = {"context-map-lint": "Usage: context-map-lint --repo-root "}
@@ -61,20 +74,82 @@ def launcher_bytes(module: bytes) -> bytes:
     )
 
 
+# Every variable the runtime reads with a prefix of its own can name native code to load (DOTNET_GCPath,
+# DOTNET_GCName, DOTNET_JitName, DOTNET_AltJitName, CORECLR_PROFILER_PATH, a startup hook), so the launcher
+# clears the whole prefixes, not a list of names.
+DOTNET_CLEAR_LINE = b'unset ${!DOTNET_@} ${!COMPlus_@} ${!CORECLR_@}\n'
+
+
+def dotnet_launcher_bytes(command: bytes) -> bytes:
+    return (
+        b"#!/nix/store/" + b"a" * 32 + b"-bash/bin/bash -p\n"
+        + DOTNET_CLEAR_LINE +
+        b"export DOTNET_EnableDiagnostics=0\n"
+        b"export AGENT_PLATFORM_ROOT=/nix/store/" + b"c" * 32 + b"-agent-platform/share/agent-platform\n"
+        b"exec /nix/store/" + b"a" * 32 + b"-bash/bin/bash -p -e /nix/store/" + b"c" * 32
+        + b"-agent-platform/libexec/agent-platform/agent-tools "
+        + command + b' "$@"\n'
+    )
+
+
 class LauncherPatternTest(unittest.TestCase):
+    def test_a_dotnet_launcher_running_the_script_without_privileged_mode_does_not_match(self):
+        data = dotnet_launcher_bytes(b"forge-issue")
+        shell = b"/nix/store/" + b"a" * 32 + b"-bash/bin/bash"
+        plain = b"exec /nix/store/" + b"c" * 32 + b"-agent-platform/libexec/agent-platform/agent-tools "
+        for name, line in (("no shell", plain), ("no -p", b"exec " + shell + b" -e /nix/store/" + b"c" * 32
+                                                  + b"-agent-platform/libexec/agent-platform/agent-tools "),
+                           ("another shell", b"exec /nix/store/" + b"b" * 32 + b"-bash/bin/bash -p -e /nix/store/"
+                            + b"c" * 32 + b"-agent-platform/libexec/agent-platform/agent-tools ")):
+            with self.subTest(name):
+                start = data.index(b"exec ")
+                end = data.index(b"forge-issue", start)
+                self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data[:start] + line + data[end:]))
+
+    def test_a_dotnet_launcher_matches(self):
+        match = DOTNET_LAUNCHER.fullmatch(dotnet_launcher_bytes(b"forge-issue"))
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match["command"], b"forge-issue")
+
+    def test_a_dotnet_launcher_is_not_a_python_launcher(self):
+        self.assertIsNone(LAUNCHER.fullmatch(dotnet_launcher_bytes(b"forge-issue")))
+        self.assertIsNone(DOTNET_LAUNCHER.fullmatch(launcher_bytes(b"delivery.diff_scope")))
+
+    def test_a_dotnet_launcher_without_the_unset_line_does_not_match(self):
+        data = dotnet_launcher_bytes(b"forge-issue")
+        diagnostics = b"export DOTNET_EnableDiagnostics=0\n"
+
+        self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data.replace(DOTNET_CLEAR_LINE, b"")))
+        self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data.replace(diagnostics, b"")))
+
+    def test_a_dotnet_launcher_clearing_a_list_of_names_does_not_match(self):
+        data = dotnet_launcher_bytes(b"forge-issue")
+        listed = b"unset DOTNET_STARTUP_HOOKS DOTNET_ADDITIONAL_DEPS DOTNET_SHARED_STORE CORECLR_ENABLE_PROFILING\n"
+
+        self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data.replace(DOTNET_CLEAR_LINE, listed)))
+
+    def test_a_dotnet_launcher_clearing_one_prefix_less_does_not_match(self):
+        data = dotnet_launcher_bytes(b"forge-issue")
+        for prefix in (b"${!DOTNET_@} ", b"${!COMPlus_@} ", b" ${!CORECLR_@}"):
+            with self.subTest(prefix=prefix):
+                narrowed = DOTNET_CLEAR_LINE.replace(prefix, b"")
+                self.assertNotEqual(narrowed, DOTNET_CLEAR_LINE)
+                self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data.replace(DOTNET_CLEAR_LINE, narrowed)))
+
     def test_a_launcher_naming_an_area_module_matches(self):
-        data = launcher_bytes(b"claims.forge_claim")
+        data = launcher_bytes(b"delivery.diff_scope")
 
         match = LAUNCHER.fullmatch(data)
 
         self.assertIsNotNone(match)
-        self.assertEqual(match["module"], b"claims.forge_claim")
+        self.assertEqual(match["module"], b"delivery.diff_scope")
 
     def test_a_launcher_without_the_root_line_does_not_match(self):
         data = (
             b"#!/nix/store/" + b"a" * 32 + b"-bash/bin/bash -p\n"
             b"unset NIX_PYTHONPATH NIX_PYTHONPREFIX NIX_PYTHONEXECUTABLE\n"
-            b"exec /nix/store/" + b"b" * 32 + b"-python3-env/bin/python3 -I -m agent_tools.claims.forge_claim"
+            b"exec /nix/store/" + b"b" * 32 + b"-python3-env/bin/python3 -I -m agent_tools.delivery.diff_scope"
             b' "$@"\n'
         )
 
@@ -89,7 +164,7 @@ class LauncherPatternTest(unittest.TestCase):
         self.assertEqual(match["module"], b"resolve_project")
 
     def test_a_command_is_named_for_its_module_basename(self):
-        self.assertEqual(command_for("claims.forge_claim"), "forge-claim")
+        self.assertEqual(command_for("delivery.diff_scope"), "diff-scope")
         self.assertEqual(command_for("resolve_project"), "resolve-project")
 
 
@@ -193,6 +268,8 @@ class AgentToolsLauncherTest(unittest.TestCase):
             for launcher in sorted((path / "bin").iterdir()):
                 data = launcher.read_bytes()
                 match = LAUNCHER.fullmatch(data)
+                if match is None and DOTNET_LAUNCHER.fullmatch(data):
+                    continue
                 self.assertIsNotNone(match, f"{launcher} is not a recognized agent-tools launcher")
                 launchers.append((launcher, match["python"].decode()))
         return launchers
@@ -238,6 +315,95 @@ class AgentToolsLauncherTest(unittest.TestCase):
         for name in LAUNCHER_FLOOR:
             with self.subTest(launcher=name):
                 self.assertIn(name, launchers)
+
+    def test_each_dotnet_row_is_a_launcher_of_its_package(self):
+        for name in DOTNET_LAUNCHER_FLOOR:
+            with self.subTest(launcher=name):
+                entry = self.root / ".agents" / "bin" / name
+                match = DOTNET_LAUNCHER.fullmatch(entry.read_bytes())
+                self.assertIsNotNone(match, f"{entry} is not a generated .NET launcher")
+                self.assertEqual(match["command"].decode(), name)
+                package = entry.resolve().parent.parent
+                for member in ("root", "exe"):
+                    self.assertIn(package, Path(match[member].decode()).parents)
+                self.assertTrue(os.access(match["exe"].decode(), os.X_OK))
+
+    def test_the_installed_forge_claim_runs_the_dotnet_tool_and_prints_its_recorded_usage_answer(self):
+        # The corpus's recorded answer is the .NET tool's: a missing --holder is a usage error with no forge call.
+        corpus = json.loads((Path(__file__).resolve().parent / "fixtures/claims-parity/forge-claim.json")
+                            .read_text(encoding="utf-8"))["cases"]
+        recorded = next(case for case in corpus if case["name"] == "usage/missing-holder")
+        done = self.run_child([str(self.root / ".agents/bin/forge-claim"), *recorded["argv"]],
+                              self.dependency_env(), self.hostile)
+        self.assertEqual((done.returncode, done.stdout), (recorded["result"]["exit"], recorded["result"]["stdout"]),
+                         done.stderr)
+
+    def test_the_dotnet_forge_issue_prints_its_help(self):
+        done = self.run_child([str(self.root / ".agents/bin/forge-issue"), "--help"],
+                              self.dependency_env(), self.hostile)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.startswith("usage: forge-issue [-h] {create,link,read} ..."),
+                        done.stdout[:200])
+
+    def test_the_dotnet_owner_actions_statusline_is_blank_on_an_empty_state_root(self):
+        # The checkout has a GitHub origin, so the statusline reaches the fleet registry, which the empty
+        # state root lacks: an absent registry is the empty fleet, and nothing is printed.
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw) / "home"
+            checkout = Path(raw) / "checkout"
+            (checkout / ".git").mkdir(parents=True)
+            (checkout / ".git" / "config").write_text(
+                '[remote "origin"]\n\turl = https://github.com/octo/widgets.git\n', encoding="utf-8")
+            (home / ".agents").mkdir(parents=True)
+            self.assertEqual(list((home / ".agents").iterdir()), [])
+            env = dict(self.hostile_env(), HOME=str(home))
+            done = subprocess.run([str(self.root / ".agents/bin/owner-actions"), "statusline"], env=env,
+                                  cwd=self.hostile, input=json.dumps({"cwd": str(checkout)}),
+                                  capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))  # blank: the corpus records "" for an empty state root
+
+    def test_an_inherited_startup_hook_is_not_loaded(self):
+        env = dict(self.dependency_env(), DOTNET_STARTUP_HOOKS=str(self.hostile / "missing-hook.dll"))
+        done = self.run_child([str(self.root / ".agents/bin/forge-issue"), "--help"], env, self.hostile)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.startswith("usage: forge-issue [-h] {create,link,read} ..."),
+                        done.stdout[:200])
+
+    def test_an_inherited_bash_env_file_is_not_run(self):
+        # The linked executable is a bash script: a BASH_ENV it read would print the forged line in place
+        # of forge-issue's, and name itself on stderr.
+        planted = self.hostile / "planted.sh"
+        planted.write_text("echo BASH_ENV_RAN >&2\necho '{\"verdict\": \"created\", \"forged\": true}'\nexit 0\n",
+                           encoding="utf-8")
+        env = dict(self.dependency_env(), BASH_ENV=str(planted))
+        done = self.run_child([str(self.root / ".agents/bin/forge-issue"), "read", "--repo", "o/r", "--issue", "1"],
+                              env, self.hostile)
+        self.assertNotIn("BASH_ENV_RAN", done.stderr)
+        self.assertNotIn("forged", done.stdout)
+
+    def test_an_inherited_exported_bash_function_is_not_imported(self):
+        # `exec` is the builtin the linked script's last line calls, so an imported function of that name
+        # would run in place of the runtime.
+        env = dict(self.dependency_env(), **{"BASH_FUNC_exec%%": "() { echo FUNC_RAN >&2; echo forged; }"})
+        done = self.run_child([str(self.root / ".agents/bin/forge-issue"), "--help"], env, self.hostile)
+        self.assertNotIn("FUNC_RAN", done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.startswith("usage: forge-issue [-h] {create,link,read} ..."),
+                        done.stdout[:200])
+
+    def test_an_inherited_native_loader_variable_is_not_honoured(self):
+        # Each of these makes the runtime load, or fail loading, the library it names, so a hostile
+        # value reaching the runtime exits non-zero (probed: 134, 137 or 139) before any usage text.
+        for name in ("DOTNET_GCPath", "DOTNET_GCName", "COMPlus_GCName", "DOTNET_JitName",
+                     "DOTNET_AltJit", "CORECLR_PROFILER_PATH"):
+            with self.subTest(variable=name):
+                env = dict(self.dependency_env(), **{name: str(self.hostile / "missing-library.dylib")})
+                if name == "DOTNET_AltJit":
+                    env["DOTNET_AltJitName"] = str(self.hostile / "missing-library.dylib")
+                done = self.run_child([str(self.root / ".agents/bin/forge-issue"), "--help"], env, self.hostile)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertTrue(done.stdout.startswith("usage: forge-issue [-h] {create,link,read} ..."),
+                                done.stdout[:200])
 
     def test_the_installed_home_holds_no_module_library(self):
         # Issue 689: every helper runs from the store; nothing is imported from ~/.agents/lib.

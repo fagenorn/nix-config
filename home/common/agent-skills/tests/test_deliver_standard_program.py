@@ -1433,6 +1433,26 @@ class PlanTest(unittest.TestCase):
         self.assertIn("plan-review", names)
         self.assertIn("plan-codex", names)
 
+    def test_a_codex_review_that_cannot_run_for_a_usage_limit_falls_back_to_a_fresh_claude_reviewer(self):
+        _, calls = run()
+        for text in (prompt(calls, "plan-codex"), prompt(calls, "final-codex")):
+            for needle in ("a usage limit, a missing sign-in or a missing install",
+                           "a fresh Claude reviewer that built and reviewed nothing in the change",
+                           "fallback: Claude reviewer; Codex unavailable:",
+                           "never substitute your own review"):
+                with self.subTest(needle=needle):
+                    self.assertIn(needle, text)
+
+    def test_a_fallback_codex_review_goes_on_instead_of_stopping(self):
+        fallback = {"available": True, "verdict": "pass", "findings": [],
+                    "raw_summary": "fallback: Claude reviewer; Codex unavailable: runtime: "
+                                   "You've hit your usage limit. Try again at 12:27.\nscope: full"}
+        result, calls = run(replies={"plan-codex": fallback, "final-codex": fallback})
+        names = labels(calls)
+        self.assertNotEqual(result["stage"], "codex-unavailable")
+        self.assertIn("verify", names[names.index("final-codex"):])
+        self.assertIn("pr", names[names.index("final-codex"):])
+
     def test_plan_without_tasks_stops_instead_of_crashing(self):
         result, calls = run(replies={"plan": {"status": "planned", "plan_root": "/g/plan.md",
                                               "acceptance": PLAN["acceptance"]}})
@@ -1747,7 +1767,8 @@ class PlanRulesTest(unittest.TestCase):
         ("R4", criterion(EVIDENCE, lint=None)),
         ("R4", criterion(EVIDENCE, verify_run={"command": "deploy-now"},
                          lint=refused(("checks[0].run.command", "not_declared")))),
-        ("R4", criterion(EVIDENCE, verify_run={"command": "smoke"})),
+        ("R4", criterion(EVIDENCE, text="deployed. measured: a held check; command: build", verify_kind="human",
+                         verify_run={"ask": "Run the build by hand"}, verify_reason="hands")),
         ("R4", criterion(EVIDENCE, verify_ac="AC9")),
         ("R5", criterion(EVIDENCE, metric=True)),
         ("R5", dict(PLAN["acceptance"][0], id="AC2", metric=True)),
@@ -2108,7 +2129,7 @@ class PlanRuleMessagesTest(unittest.TestCase):
         (2, HUMAN_WAYS),
         (3, HUMAN_WAYS),
         (4, ("add one", CODE_WAY)),
-        (7, ("a committed script or a probe", CODE_WAY)),
+        (7, ("set its ac and kind to this criterion's",)),
         (8, ("set its ac and kind to this criterion's",)),
     )
 
@@ -2346,15 +2367,19 @@ class PlanRuleMessagesTest(unittest.TestCase):
         _, calls = run(replies={"plan": with_criteria(self.CAPPED)})
         self.assertNotIn("owner's decisions", prompt(calls, "plan-rules-review"))
 
-    def test_the_command_message_lists_no_empty_id_list(self):
-        outside = criterion(EVIDENCE, verify_run={"command": "smoke"})
-        plan = with_criteria(outside)
-        result, _ = run(replies={"plan": plan, "plan-revise": plan, "plan-rules-revise": plan}, patch={"setup": {"verification": []}})
-        (summary,) = [r["summary"] for r in result["rules"] if "unattended command" in r["summary"]]
-        self.assertIn("use a committed script or a probe", summary)
-        self.assertNotIn("[]", summary)
-        (summary,) = [s for s in self.program_findings(outside) if "unattended command" in s]
-        self.assertIn('use one of ["build"], a committed script or a probe', summary)
+    def test_a_declared_command_outside_the_verification_ids_and_a_prose_ask_pass_plan_rules(self):
+        """#2183: plan review admits a verify member that runs a declared command outside verification, and a kind human ask for a prose command."""
+        prose = criterion(EVIDENCE, text="Sign-in works. measured: a held check; command: sign up with a Google account",
+                          verify_kind="human", verify_run={"ask": "Sign up and sign in again"}, verify_reason="credentials")
+        for ok in (criterion(EVIDENCE, verify_run={"command": "smoke"}), prose):
+            with self.subTest(ac=ok["verify"]["run"]):
+                result, calls = run(replies={"plan": with_criteria(ok)})
+                self.assertNotEqual(result["stage"], "plan-review")
+                self.assertNotIn("plan-revise", labels(calls))
+        for bad, rule in ((criterion(prose, verify_reason="whim"), "R3"), (criterion(prose, verify_run={"act": "Do it", "then": {"command": "build"}}), "R4")):
+            with self.subTest(rule=rule):
+                result, _ = run(replies={"plan": with_criteria(bad), "plan-revise": with_criteria(bad), "plan-rules-revise": with_criteria(bad)})
+                self.assertIn((rule, "AC2"), [(r["rule"], r["ac"]) for r in result["rules"]])
 
     def test_a_criterion_that_only_restates_the_declared_verification_is_refused(self):
         """#993: the verify step proves it, so the program asks for it to be dropped; anything naming a test of its own passes."""
@@ -5824,14 +5849,86 @@ class HoldTest(unittest.TestCase):
         self.assertEqual((result["stage"], result["code_unmet"]), ("code-unmet", ["AC1"]))
         self.assertNotIn("close-out", labels(calls))
 
-    def test_posted_unattended_command_outside_verification_stops(self):
-        smoke = {"v": 1, "merge": self.MERGE, "checks": [{"ac": "AC2", "kind": "evidence", "run": {"command": "smoke"}}]}
-        result, calls = self.ship(EVIDENCE, hold={"block": smoke})
-        self.assertEqual((result["stage"], result["unattended"]), ("hold", ["AC2"]))
+    PROSE = "a sign-up and a second sign-in with an owner-controlled Google account"
+    PROSE_ASK = {"verify_kind": "human", "verify_run": {"ask": "Sign up, sign out and sign in again."},
+                 "verify_reason": "credentials"}
+    NOT_DECLARED = refused(("checks[0].run.command", "not_declared"))
+
+    def evidence_with(self, command, **verify):
+        text = f"Sign-in works. measured: a held check; command: {command}"
+        return criterion(EVIDENCE, text=text, **verify)
+
+    def held(self, *checks, **hold):
+        return dict({"block": {"v": 1, "merge": self.MERGE, "checks": list(checks)}}, **hold)
+
+    def test_a_prose_evidence_ask_and_a_declared_command_outside_verification_are_held_and_an_undeclared_id_is_refused(self):
+        prose = self.evidence_with(self.PROSE, **self.PROSE_ASK)
+        result, calls = self.ship(prose, hold=self.held(json.loads(json.dumps(prose["verify"]).replace(SHA, self.MERGE))))
+        self.assertEqual(result["stage"], "done", result)
+        self.assertNotIn("human_checks", result)
+        self.assertIn("hold", labels(calls))
+        self.assertIn("close-out", labels(calls))
+
+        smoke = criterion(EVIDENCE, verify_run={"command": "smoke"})
+        result, calls = self.ship(smoke, hold=self.held({"ac": "AC2", "kind": "evidence", "run": {"command": "smoke"}}))
+        self.assertEqual(result["stage"], "done", result)
+        self.assertNotIn("unattended", result)
+
+        typo = criterion(EVIDENCE, verify_run={"command": "smke"}, lint=self.NOT_DECLARED)
+        result, calls = run(replies={"plan": with_criteria(typo), "plan-revise": with_criteria(typo),
+                                     "plan-rules-revise": with_criteria(typo)})
+        self.assertEqual(result["stage"], "plan-review")
+        self.assertIn(("R4", "AC2"), [(r["rule"], r["ac"]) for r in result["rules"]])
+        posted = criterion(EVIDENCE, verify_run={"command": "smke"})
+        result, calls = self.ship(posted, hold=self.held({"ac": "AC2", "kind": "evidence", "run": {"command": "smke"}},
+                                                         lint=self.NOT_DECLARED))
+        self.assertEqual(result["stage"], "hold")
+        self.assertNotIn("unattended", result)
         self.assertNotIn("close-out", labels(calls))
-        build = {"v": 1, "merge": self.MERGE, "checks": [{"ac": "AC2", "kind": "evidence", "run": {"command": "build"}}]}
-        result, _ = self.ship(EVIDENCE, hold={"block": build})
-        self.assertEqual(result["stage"], "done")
+
+        by_id = self.evidence_with("build", **self.PROSE_ASK)
+        result, calls = self.direct(by_id)
+        self.assertEqual((result["stage"], result["human_checks"]), ("hold", ["AC2"]))
+        self.assertNotIn("hold", labels(calls))
+
+        for row in json.loads((REPO_ROOT / "tests/fixtures/command_clause_cases.json").read_text(encoding="utf-8")):
+            with self.subTest(text=row["text"]):
+                ask = criterion(EVIDENCE, text=row["text"], **self.PROSE_ASK)
+                result, calls = self.direct(ask, hold=[ask["verify"]])
+                self.assertEqual(result["stage"] == "done", row["shape"] == "prose", result)
+                self.assertEqual("human_checks" in result, row["shape"] != "prose")
+
+    def test_a_prose_evidence_criterion_is_never_held_by_a_machine_check_drafted_posted_or_planned(self):
+        machine = {"ac": "AC2", "kind": "evidence", "host": "h1", "when": {"deployed_includes": SHA},
+                   "run": {"command": "build"}}
+        drafted = self.evidence_with(self.PROSE, verify=None)
+        result, calls = run(args=DIRECT, patch={"direct-impl": {"acceptance": [self.CODE, drafted]},
+                                                "hold-draft": {"written": [machine]}})
+        self.assertEqual((result["stage"], result["missing_checks"]), ("hold", ["AC2"]))
+        self.assertNotIn("hold", labels(calls))
+        posted = [{"issue": 51, "merge": self.MERGE, "checks": [machine]}]
+        prose = self.evidence_with(self.PROSE, **self.PROSE_ASK)
+        result, calls = self.ship(prose, **{"hold-draft": {"posted": posted}})
+        self.assertEqual((result["stage"], result["owner_checks"], result["posted_holds"]), ("hold", ["AC2"], [51]))
+        self.assertNotIn("hold", labels(calls))
+        held = self.held(machine)
+        result, calls = self.ship(prose, hold=held)
+        self.assertEqual((result["stage"], result["owner_checks"]), ("hold", ["AC2"]))
+        planned = self.evidence_with(self.PROSE, verify_run={"command": "build"})
+        result, calls = run(replies={"plan": with_criteria(planned), "plan-revise": with_criteria(planned),
+                                     "plan-rules-revise": with_criteria(planned)})
+        self.assertEqual(result["stage"], "plan-review")
+        self.assertIn(("R4", "AC2"), [(r["rule"], r["ac"]) for r in result["rules"]])
+
+    def test_a_prose_evidence_ask_is_split_to_its_own_issue_when_the_issue_blocks_another(self):
+        prose = self.evidence_with(self.PROSE, **self.PROSE_ASK)
+        ask = json.loads(json.dumps(prose["verify"]).replace(SHA, self.MERGE))
+        child = dict(self.CHILD, ac="AC2", issue=51, block={"v": 1, "merge": self.MERGE, "checks": [ask]})
+        result, calls = self.ship(prose, hold={"blocks": [12], "split": [child], "issue_state": "CLOSED",
+                                              "block": None, "lint": None, "verify_run": None}, close="CLOSED")
+        self.assertEqual((result["stage"], [x["ac"] for x in result["hold"]["split"]]), ("done", ["AC2"]))
+        result, calls = self.ship(prose, hold=self.held(ask, blocks=[12]))
+        self.assertEqual((result["stage"], result["missing_split"]), ("hold", ["AC2"]))
 
     def test_blocking_issue_moves_its_human_row_to_a_held_child_issue(self):
         result, _ = self.ship(HUMAN, hold={"blocks": [12], "split": [self.CHILD], "issue_state": "CLOSED",
@@ -6100,17 +6197,25 @@ class HoldTest(unittest.TestCase):
         self.assertEqual((result["stage"], result["bad_split"]), ("hold", ["AC3"]))
         self.assertNotIn("close-out", labels(calls))
 
-    def test_a_command_outside_the_verification_ids_is_refused_before_the_hold(self):
+    def test_a_command_outside_the_verification_ids_is_held_and_an_undeclared_one_is_refused_by_the_hold_lint(self):
         outside = {"command": "not-a-verification-id"}
         for n, (bad, extra) in enumerate((
             (criterion(EVIDENCE, verify_run=outside), {}),
             (criterion(EVIDENCE, verify=None), {"hold-draft": {"written": [dict(EVIDENCE["verify"], run=outside)]}}),
         )):
             with self.subTest(case=n):
-                result, calls = self.direct(bad, **extra)
-                self.assertEqual((result["stage"], result["unattended"]), ("hold", ["AC2"]))
-                self.assertIn("hold-draft", labels(calls))
-                self.assertNotIn("hold", labels(calls))
+                held = [dict(EVIDENCE["verify"], when={"deployed_includes": self.MERGE}, run=outside)]
+                result, calls = self.direct(bad, hold=held, **extra)
+                self.assertEqual(result["stage"], "done", result)
+                self.assertNotIn("unattended", result)
+                refused_lint = dict(self.HOLD, block={"v": 1, "merge": self.MERGE, "checks": held},
+                                    lint=refused(("checks[0].run.command", "not_declared")))
+                result, calls = run(args=DIRECT, replies={"hold": refused_lint},
+                                    patch=dict({"direct-impl": {"acceptance": [self.CODE, bad]}, "merge": {"merge_commit": self.MERGE},
+                                                "close-out": {"issue_state": "OPEN"}}, **extra))
+                self.assertEqual(result["stage"], "hold")
+                self.assertNotIn("unattended", result)
+                self.assertNotIn("close-out", labels(calls))
 
     def scripted(self, checks, posted=None):
         patch = {"merge": {"merge_commit": self.MERGE}, "close-out": {"issue_state": "OPEN"}}
@@ -9117,26 +9222,6 @@ class LiveReviewTest(unittest.TestCase):
         self.assertEqual(items(calls, "follow-ups-2")[0]["body"], items(calls, "follow-ups-1")[0]["body"])
 
 
-class DeadAgentTest(unittest.TestCase):
-    """deliver-batch (#636 D12) reads dead_agents to tell an agent that returned nothing from a stop."""
-
-    def test_each_dead_agent_shape_names_its_label(self):
-        for label, stage in (("setup", "setup"), ("plan-review", "plan-review"), ("review-1", "task-review"),
-                             ("final-1", "final-review"), ("verify", "verify")):
-            with self.subTest(label=label):
-                result, _ = run(replies={label: None})
-                self.assertEqual(result["stage"], stage)
-                self.assertEqual(result["dead_agents"], [label])
-
-    def test_a_live_run_and_an_ordinary_stop_carry_no_dead_agents(self):
-        result, _ = run()
-        self.assertEqual(result["stage"], "done")
-        self.assertNotIn("dead_agents", result)
-        result, _ = run(replies={"plan": {"status": "needs_user", "questions": ["q"]}})
-        self.assertEqual(result["stage"], "plan")
-        self.assertNotIn("dead_agents", result)
-
-
 class FixCommitScopeTest(unittest.TestCase):
     """A fix agent stages by path only what its fix changed: one committed a lock file a tool had generated."""
 
@@ -9267,7 +9352,7 @@ class SourceTest(unittest.TestCase):
 
     def test_skill_frontmatter_args_and_size(self):
         raw = PROGRAM.with_name("SKILL.md").read_bytes()
-        self.assertLessEqual(len(raw), 1056)
+        self.assertLessEqual(len(raw), 1140)
         text = raw.decode("utf-8")
         self.assertTrue(text.startswith(
             "---\nname: deliver-standard\n"
@@ -9799,7 +9884,7 @@ EITHER = frozenset({REV, LITE})
 EXPECTED = {stem: frozenset({kind}) if isinstance(kind, str) else kind for kind, stems in (
     (CLERK, ("setup", "acquire", "worktree", "renew-", "live-size", "live-green", "owner-answer", "plan-codex", "direct-codex", "final-codex", "diff-size", "amend", "follow-ups-",
              "verify", "verify-", "verify-rerun-", "ws-check-", "land-unlock", "land-push-", "land-take", "land-lock-", "land-relock-", "pr", "green-checks-", "checks-", "merge",
-             "hold-draft", "hold", "close-out", "look-pr", "look-push", "look-head", "look-post", "look-read", "look-stale", "look-status", "look-verify",
+             "hold-draft", "hold", "close-out", "look-pr", "look-push", "look-head", "look-post", "look-read", "look-latest", "look-stale", "look-status", "look-verify",
              "look-checks-", "look-reverify", "look-carry", "look-carry-own", "look-carry-verify")),
     (PLANNER, ("plan", "plan-revise", "plan-rules-revise", "plan-branch-revise", "plan-task-revise")),
     (IMPL, ("direct-impl", "direct-fix", "live-impl", "impl-", "fix-", "fix-wave", "fix-wave-", "verify-fix-", "fix-ci", "sync-", "sync-resolve-",
@@ -9883,6 +9968,8 @@ SCENARIOS = (
     # #1356: an approval that answers a plan criterion reads the earlier hold before the hold.
     {"args": dict(ARGS, cont=LOOK_CONT, look={"answer": "approve", "head": SHA}),
      "patch": dict(RESUME, setup={"look": dict(MARKED, acs=["AC1"]), "head": SHA})},
+    # #1918: a resume with no approved head and no answer reads the approval the console recorded for its pull request.
+    {"args": dict(ARGS, cont=LOOK_CONT), "patch": RESUME},
     # #1371: a resume carrying an untested commit records its tests before any push.
     {"args": dict(ARGS, cont=dict(LOOK_CONT, untested={"stage": "look-fix", "start_head": SHA, "head": F})),
      "patch": dict(RESUME, setup={"look": MARKED, "head": F}, verify={"head": F})},

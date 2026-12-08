@@ -1,3 +1,4 @@
 #!/bin/sh
 # Verify check: a takeover manager the console launched had its own merge allowed by the permit after activation.
+# verify-period: fixed
 PYTHONPATH=python exec python3 -m agent_tools.verification.console_takeover_merge "$@"

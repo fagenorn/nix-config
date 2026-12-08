@@ -10,7 +10,10 @@ executes at the contract commit, a `script` or `at` run at the commit the lint c
 `merge` unless `at` names another) and how its exit is read (P5: 0 met, 1 not met, 75 not yet,
 anything else, or the 11-minute timeout, leaves the check pending, bar a run a signal ended, a
 negative exit or 128+N for a signal N as a shell reports a child's, which is `interrupted`; P2: output
-is trimmed, never trusted). Every git child, the source reader's included, runs without `GITHUB_TOKEN` and
+is trimmed, never trusted). A run after Run it again gets the time of the answer as `VERIFY_PENDING_ANCHOR`, and no
+other run has the variable, an inherited one included; a not-yet answer may name `until`, the end of the period the
+check measures (`period_end`). A check over the next runs of a workflow gets the path of a file holding the runs the
+runner counted as `VERIFY_PENDING_RUNS`, and no other run has the variable, an inherited one included. Every git child, the source reader's included, runs without `GITHUB_TOKEN` and
 `GH_TOKEN` (P16). No shell is ever involved: a run becomes an argv or
 nothing.
 """
@@ -29,8 +32,10 @@ from pathlib import Path
 from typing import Iterator, Mapping, Sequence
 
 from agent_tools import canonical
+from agent_tools.claims import forge_markers
 from agent_tools.guard import guard_policy
 from agent_tools.project_contract import adopt_inspection, adopt_verify
+from agent_tools.verification import verify_block
 
 TIMEOUT = 660
 OUTPUT_LIMIT = 2000
@@ -40,11 +45,14 @@ _INDEX = re.compile(r"0|[1-9][0-9]*")
 
 
 TOKENS = ("GITHUB_TOKEN", "GH_TOKEN")
+ANCHOR_ENV = "VERIFY_PENDING_ANCHOR"
+RUNS_ENV = "VERIFY_PENDING_RUNS"
 
 
 def child_env(**extra: str) -> dict[str, str]:
-    """`os.environ` without the forge tokens: the one environment every child gets."""
-    env = {key: value for key, value in os.environ.items() if key not in TOKENS}
+    """`os.environ` without the forge tokens and without `ANCHOR_ENV` or `RUNS_ENV` (the runner never passes on
+    one it inherited), then `extra`: the one environment every child gets."""
+    env = {key: value for key, value in os.environ.items() if key not in (*TOKENS, ANCHOR_ENV, RUNS_ENV)}
     env.update(extra)
     return env
 
@@ -70,7 +78,10 @@ class Gate:
 
 
 def gate(check: Mapping, verification: Sequence[str]) -> Gate:
-    """The first refusal of an unattended run, or `Gate(True, "due")`."""
+    """The first refusal of an unattended run, or `Gate(True, "due")`.
+
+    `verification` lists the command ids an unattended run may start (`unattended_commands`).
+    """
     run = check.get("run") or {}
     if check.get("kind") != "evidence" or "ask" in run or "act" in run:
         return Gate(False, "owner_check")
@@ -196,12 +207,17 @@ class Result:
     timed_out: bool
 
 
-def execute(argv: Sequence[str], cwd: Path, timeout: float = TIMEOUT) -> Result:
-    """Run `argv` in `cwd` with no stdin and no tokens; kill the whole process group on timeout."""
+def execute(argv: Sequence[str], cwd: Path, timeout: float = TIMEOUT, anchor: str | None = None,
+            runs: str | None = None) -> Result:
+    """Run `argv` in `cwd` with no stdin and no tokens; kill the whole process group on timeout. A run after
+    Run it again gets `anchor`, the time of the answer, as `ANCHOR_ENV`; a check over the next runs of a workflow
+    gets `runs`, the path of the file holding them, as `RUNS_ENV`; no other run has either variable."""
+    extra = {**({} if anchor is None else {ANCHOR_ENV: anchor}), **({} if runs is None else {RUNS_ENV: runs})}
+    env = child_env(**extra)
     try:
         proc = subprocess.Popen(
             list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True, env=child_env())
+            stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True, env=env)
     except OSError as error:
         return Result(None, "", str(error), False)
     try:
@@ -214,11 +230,30 @@ def execute(argv: Sequence[str], cwd: Path, timeout: float = TIMEOUT) -> Result:
     return Result(proc.returncode, out or "", err or "", False)
 
 
+def command_argv(run: Mapping, entry: Mapping) -> list[str]:
+    """The declared argv of a command followed by the block's arguments, each its own member.
+
+    The arguments were judged by the lint against the contract's declared parameters when the block
+    was read, and are handed over as data: never joined into a string, never split, never a shell line.
+    """
+    return [*entry["argv"], *run.get("args", [])]
+
+
+def unattended_commands(bindings: Mapping) -> list[str]:
+    """The command ids an unattended run may start: the verification list and every command declaring parameters.
+
+    A command declaring parameters runs only through a verify block, which must give its arguments, so
+    the contract author's typed declaration admits it unattended; its effects still gate it.
+    """
+    return [*bindings["workflow"]["verification"],
+            *sorted(name for name, entry in bindings["commands"].items() if "parameters" in entry)]
+
+
 def run_argv(run: Mapping, bindings: Mapping, contract_root: Path, wt: Path) -> tuple[list[str], Path]:
     """The argv and working directory of a `command` or `script` run; nothing else is ever run."""
     if "command" in run:
         command = bindings["commands"][run["command"]]
-        return list(command["argv"]), wt / Path(command["cwd"]).relative_to(contract_root)
+        return command_argv(run, command), wt / Path(command["cwd"]).relative_to(contract_root)
     if "script" in run:
         return [str(wt / run["script"]), *run.get("args", [])], wt
     raise ValueError("a run that is neither a command nor a script has no argv")
@@ -276,6 +311,24 @@ def expect_met(expect: Mapping | None, stdout: str) -> bool:
     return True
 
 
+def period_end(stdout: str) -> str | None:
+    """The `until` member, as printed, of a not-yet answer that is one JSON object whose `until` is a time with a
+    UTC offset and written in the marker value grammar (the `T` form, no space or comma): the end of the period the
+    check measures. None for anything else, a document nested past the parser's depth included."""
+    try:
+        document = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return None
+    until = document.get("until") if isinstance(document, dict) else None
+    if not isinstance(until, str) or not re.fullmatch(forge_markers.VALUE, until):
+        return None
+    try:
+        verify_block.parse_time(until)
+    except (ValueError, OverflowError):
+        return None
+    return until
+
+
 def signal_of(exit: int | None) -> int | None:
     """The signal that ended a run with this exit: `-exit` for a negative exit, `exit - 128` for the
     code a shell reports for a child a signal ended; None for any other exit."""
@@ -300,6 +353,42 @@ def classify(result: Result, expect: Mapping | None) -> str:
     if result.exit == 75:
         return "not_yet"
     return "exit_unexpected"
+
+
+# A transport diagnostic is a line a tool or the HTTP client wrote, never free text a check prints about what it
+# expected: a response status line (`HTTP/2 401`) or a line led by the tool's own prefix (`gh: Bad credentials
+# (HTTP 401)`, `curl: (22) The requested URL returned error: 429`). An assertion such as `expected 401
+# Unauthorized`, `expected HTTP 401, got HTTP 200` or `rate limit not enforced` is a check that judged.
+_DIAGNOSTIC = r"^(?:gh|curl|wget|git): [^\n]*"
+_UNAUTHORIZED = re.compile(rf"^HTTP/\d(?:\.\d)? 401\b|{_DIAGNOSTIC}(?:\b401\b|\bBad credentials\b)",
+                           re.IGNORECASE | re.MULTILINE)
+_RATE_LIMITED = re.compile(rf"^HTTP/\d(?:\.\d)? 429\b|{_DIAGNOSTIC}(?:\b429\b|\brate limit)",
+                           re.IGNORECASE | re.MULTILINE)
+
+
+def http_cause(text: str) -> str | None:
+    """`unauthorized` when `text` holds a transport diagnostic of a refused login (HTTP 401), `rate_limited`
+    for one of a rate limit (HTTP 429), else None."""
+    if _UNAUTHORIZED.search(text):
+        return "unauthorized"
+    if _RATE_LIMITED.search(text):
+        return "rate_limited"
+    return None
+
+
+def could_not_run(result: Result) -> str | None:
+    """Why a run that did not pass never got to judge the check, or None.
+
+    `missing_tool`: the program could not be started (no exit), or the shell found it missing or not
+    runnable (126, 127). `unauthorized` / `rate_limited`: its output holds a transport diagnostic of a refused
+    login or a rate limit (`http_cause`). A run that passed, timed out, ended on a signal or asked to be run
+    later (75) has none, and neither has an exit-1 run that holds no such diagnostic: that one is a failure of
+    the check, whatever its assertion text says."""
+    if result.timed_out or result.exit == 0 or result.exit == 75 or signal_of(result.exit) is not None:
+        return None
+    if result.exit is None or result.exit in (126, 127):
+        return "missing_tool"
+    return http_cause(result.stdout + "\n" + result.stderr)
 
 
 def trim(text: str, limit: int = OUTPUT_LIMIT) -> str:

@@ -75,36 +75,31 @@ PARTS = {"title": "Importer resumes after a crash",
          "asks": ["which store?"]}
 
 TABLE = {
-    "/api/looked": "owner", "/api/answer": "owner", "/api/check-answer": "owner",
-    "/api/goal": "guest-write", "/api/withdraw": "owner", "/api/approve": "guest-write",
-    "/api/reply": "guest-write", "/api/retry-manager": "owner", "/api/message": "guest-write",
-    "/api/stop": "owner", "/api/round-answer": "guest-write", "/api/continue": "owner",
-    "/api/exclusion": "owner", "/api/pin": "owner", "/api/signin": "owner",
-    "/api/signin-code": "owner", "/api/signin-cancel": "owner", "/api/signin-link": "owner",
-    "/api/account-add": "owner", "/api/account-remove": "owner",
-    "/api/account-signout": "owner",
-    "/api/register-project": "owner", "/api/plan-answer": "owner",
+    "/api/looked": "owner", "/api/answer": "guest-write", "/api/check-answer": "guest-write",
+    "/api/check-accept-all": "guest-write", "/api/goal": "guest-write",
+    "/api/withdraw": "owner", "/api/approve": "guest-write", "/api/reply": "guest-write",
+    "/api/retry-manager": "guest-write", "/api/message": "guest-write", "/api/stop": "owner",
+    "/api/round-answer": "guest-write", "/api/continue": "guest-write", "/api/exclusion": "owner", "/api/pin": "owner",
+    "/api/signin": "owner", "/api/signin-code": "owner", "/api/signin-cancel": "owner",
+    "/api/signin-link": "owner", "/api/account-add": "owner", "/api/account-remove": "owner",
+    "/api/account-signout": "owner", "/api/register-project": "owner", "/api/plan-answer": "owner",
     "/api/plan-approve": "owner", "/api/adoption-register": "owner", "/api/adoption-merge": "owner",
-    "/api/plan-defer": "owner",
-    "/api/register-confirm": "owner", "/api/trust-check": "owner",
-    "/api/register-cancel": "owner", "/api/owner-notice": "owner",
-    "/api/owner-notice-withdraw": "owner", "/api/live-fault-withdraw": "owner",
-    "/api/project-question": "owner",
-    "/api/project-question-delete": "owner",
-    "/api/activate": "owner", "/api/share-tailnet": "owner", "/api/share-colleague": "owner",
-    "/api/share-remove": "owner", "/api/look-retry": "owner",
-    "/api/brief": "owner", "/api/report": "owner", "/api/close": "owner", "/api/inbox": "owner",
-    "/api/message-reply": "owner", "/api/recap": "owner", "/api/ask": "owner",
+    "/api/plan-defer": "owner", "/api/register-confirm": "owner", "/api/trust-check": "owner",
+    "/api/register-cancel": "owner", "/api/owner-notice": "owner", "/api/owner-notice-withdraw": "owner",
+    "/api/live-fault-withdraw": "owner", "/api/project-question": "owner",
+    "/api/project-question-delete": "owner", "/api/activate": "owner", "/api/share-tailnet": "owner",
+    "/api/share-colleague": "owner", "/api/share-remove": "owner", "/api/host-alerts-save": "owner",
+    "/api/host-alerts-switch": "owner", "/api/host-alerts-chats": "owner", "/api/host-alerts-test": "owner",
+    "/api/look-retry": "guest-write", "/api/brief": "owner", "/api/report": "owner", "/api/close": "owner",
+    "/api/inbox": "owner", "/api/message-reply": "owner", "/api/recap": "owner", "/api/ask": "owner",
     "/api/withdraw-question": "owner", "/api/notice": "owner", "/api/notices": "owner",
     "/api/withdraw-notice": "owner", "/api/live-fault": "owner", "/api/picture": "owner", "/api/permit": "owner",
-    "/api/hooks": "owner", "/api/readings": "owner",
-    "/api/release-card": "owner", "/api/release-answer": "owner", "/spend": "owner",
-    "/api/permission-prompt": "owner", "/api/permission-answer": "owner",
-    "/api/sprint-status": "owner", "/api/profile": "owner", "/api/excluded": "owner",
-    "/": "guest", "/api/state": "guest", "/api/stream": "guest", "/api/whoami": "guest",
-    "/api/picture/": "guest",
-    "/api/guest-account": "guest-account", "/api/guest-signin-code": "guest-account",
-    "/api/guest-signin-cancel": "guest-account",
+    "/api/hooks": "owner", "/api/readings": "owner", "/api/release-card": "owner",
+    "/api/release-answer": "owner", "/spend": "owner", "/api/permission-prompt": "owner",
+    "/api/permission-answer": "guest-write", "/api/sprint-status": "owner", "/api/profile": "owner",
+    "/api/excluded": "owner", "/": "guest", "/api/state": "guest", "/api/stream": "guest",
+    "/api/whoami": "guest", "/api/picture/": "guest", "/api/guest-account": "guest-account",
+    "/api/guest-signin-code": "guest-account", "/api/guest-signin-cancel": "guest-account",
     "/api/guest-account-signout": "guest-account", "/api/guest-account-remove": "guest-account",
 }
 
@@ -553,6 +548,59 @@ class ScopedReadTest(GuestCase):
         status, _, body = self.guest(svc, "GET", "/api/picture/" + p0, headers=headers)
         self.assertEqual((status, body), (404, b"this picture is not known\n"))
 
+    def test_a_guest_reads_the_pictures_of_their_projects_goals_and_no_other_projects(self):
+        self.seed()
+        svc = self.start()
+        other = svc.state_goal("owner/p00", "other-goal-zq9", [PIXEL])
+        own = svc.state_goal("owner/p01", "own-goal-zqa", [WIDE])
+        self.assertNotEqual(other, own)
+        ids = {sid: svc._sprints[sid].goal_pictures[0] for sid in (other, own)}
+        headers = {"X-Console-Token": self.guest_token(), "Origin": "https://" + TAILNET}
+        status, _, body = self.guest(svc, "GET", "/api/picture/" + ids[own], headers=headers)
+        self.assertEqual((status, body), (200, WIDE))
+        status, _, body = self.guest(svc, "GET", "/api/picture/" + ids[other], headers=headers)
+        self.assertEqual((status, body), (404, b"this picture is not known\n"))
+
+    def test_a_guest_reads_the_pictures_of_a_card_they_may_not_answer(self):
+        self.seed()
+        svc = self.start()
+        mine = {"Origin": f"http://127.0.0.1:{svc.address[1]}",
+                "X-Console-Token": self.owner_token(), **JSON}
+        sid = svc.state_goal("owner/p01", GOAL)
+        status, _, answer = support.post_page(svc.address, "/api/brief", JSON, json.dumps(
+            {"sprint_id": sid, "secret": self.secret(sid), "brief": PARTS}).encode())
+        self.assertEqual(status, 200, answer)
+        status, _, answer = support.post_page(svc.address, "/api/approve", mine, json.dumps(
+            {"project_id": "owner/p01", "sprint_id": sid, "version": 1}).encode())
+        self.assertEqual(status, 204, answer)
+        before = svc.store_picture(sid, self.secret(sid), PIXEL)
+        after = svc.store_picture(sid, self.secret(sid), WIDE)
+        question = {"question": "Does the settings page look right?",
+                    "blocks": "the merge of the settings change",
+                    "options": ["Approve this version", "Ask for changes"],
+                    "recommended": "Approve this version", "pictures": [
+                        {"picture": before, "line": "The settings page before", "pair": "before"},
+                        {"picture": after, "line": "The settings page now", "pair": "after"}]}
+        status, _, answer = support.post_page(svc.address, "/api/ask", JSON, json.dumps(
+            {"sprint_id": sid, "secret": self.secret(sid), "round": {"questions": [question]}}
+        ).encode())
+        self.assertEqual(status, 200, answer)
+        # A picture is kept under its bytes' digest: p00's own bytes must differ from the look's.
+        elsewhere = self.brief_with_picture(svc, "owner/p00", "other-goal-zq7", PIXEL + b"zq9")
+        self.assertNotIn(elsewhere, (before, after))
+        status, _, state = self.guest(svc, "GET", "/api/state")
+        self.assertEqual(status, 200)
+        items = [item for item in json.loads(state)["inbox"]["open"]
+                 if any(picture["id"] in (before, after) for picture in item.get("pictures", []))]
+        self.assertEqual([item["steer"] for item in items], [False])
+        headers = {"X-Console-Token": self.guest_token(), "Origin": "https://" + TAILNET}
+        for picture_id, data in ((before, PIXEL), (after, WIDE)):
+            with self.subTest(picture=picture_id):
+                status, _, body = self.guest(
+                    svc, "GET", "/api/picture/" + picture_id, headers=headers)
+                self.assertEqual((status, body), (200, data))
+        status, _, body = self.guest(svc, "GET", "/api/picture/" + elsewhere, headers=headers)
+        self.assertEqual((status, body), (404, b"this picture is not known\n"))
 
     def labels(self, svc):
         status, _, body = self.guest(svc, "GET", "/api/state")

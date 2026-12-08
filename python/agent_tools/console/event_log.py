@@ -24,6 +24,12 @@ Three kinds record what the owner says to a sprint and what comes of it (#889): 
 `KEPT_KINDS`; `SPRINT_NUDGED` (`sprint.nudged`, the record of an attempt to reach the manager) is
 not, and retention removes it like any other row.
 
+Two kinds record a manager turn that ended early on an API error and the console's tries to wake the
+manager again (#2398, ADR-console-116): `SPRINT_TURN_LOST` (`sprint.turn_lost`, `{sprint_id, covers, error}`)
+and `SPRINT_RETRIED` (`sprint.retried`, `{sprint_id, covers, route, ok[, reason]}`), both in `KEPT_KINDS`, so
+a restart or a retention pass never resets the count of tries. The delete trigger of a store created before
+them does not name them (the schema stays 13); retention still keeps them, as it reads `KEPT_KINDS`.
+
 A guest's goal, approval, reply, message and answer rows carry `by`, the guest's normal login
 (#1263); an owner's row carries none.
 
@@ -31,6 +37,9 @@ Two kinds record a manager's questions and the owner's answers (#891): `QUESTION
 (`questions.asked`) and `QUESTION_ANSWERED` (`question.answered`), both in `KEPT_KINDS`.
 `QUESTION_WITHDRAWN` (`question.withdrawn`, #1099, kept) records a manager taking back an
 open question.
+`INBOX_ACTIVATED` (`inbox.activated`, #2403, ADR-console-115, kept) records the console closing a tracker
+act card because this host runs the merge it asks to switch on; payload `{"key", "comment_id", "merge",
+"revision"}`.
 
 One kind records what the console did about a look card's approval (#1260): `LOOK_RECORDED`
 (`look.recorded`, kept, payload `sprint_id`, `round`, `index` and `outcome`, `moved`, `posted` or
@@ -96,10 +105,15 @@ one pair of short rows per registration is all that is kept.
 Three more rows record an idle manager's nudges (#929): `MANAGER_NUDGED` (`manager.nudged`, one
 nudge to a manager session that sat idle), `MANAGER_NO_PROGRESS` (`manager.no_progress`, the
 console's give-up that opens an item for the owner) and `SPRINT_CONTINUED` (`sprint.continued`, the
-owner's answer to it). Like the other manager rows they are not in `KEPT_KINDS`. `MANAGER_HELD`
+owner's answer to it; the console also writes it, #2400 and #2418). Like the other manager rows they are not in `KEPT_KINDS`. `MANAGER_STARTED` carries `continued: true` (#2418)
+when it is a takeover of a marked sprint: the console's `sprint.continued` row is right before it in the same append, and the digest says so in one line. `MANAGER_HELD`
 (`manager.held`, `{sprint_id, goal, reason}`) says why a takeover was dropped when only the fresh
 registry listing, and no session the console holds, carries the manager's name; the digest and the
-sprint fold ignore it.
+sprint fold ignore it. `MANAGER_PROGRESSED` (`manager.progressed`, `{sprint_id}`, #2399) is the console's
+own row that a no-progress card is no longer true: the manager answered or a delivery moved after the
+card's window start. The sprint fold clears the card and the nudge count on it as it does on
+`SPRINT_CONTINUED`, but it is not the owner's answer, so the digest and the thread ignore it. It is
+written once per stale card and, the log being append-only, is never invalidated.
 
 Two kinds are kept in part (#1193): `ACTIVATION_STARTED` (`activation.started`) and
 `ACTIVATION_FINISHED` (`activation.finished`) are not in `KEPT_KINDS`, but the retention pass leaves
@@ -192,11 +206,20 @@ is not in `KEPT_KINDS`.
 Three kinds are kept in part (#1129): `INBOX_SEEN` (`inbox.seen`), `INBOX_CHANGED` (`inbox.changed`)
 and `INBOX_GONE` (`inbox.gone`) are not in `KEPT_KINDS`, but the retention pass leaves, whatever its
 age, the newest row of each inbox item (the project and the payload's `key`) when that row is a
-`seen` or `changed` row whose payload carries a `wait` object (an owner check that is not due) and no
+`seen` or `changed` row whose payload carries a `wait` object (an owner check that is not due) or a
+non-empty `blocked_by` or a non-empty `blocked_elsewhere` list of strings, as the inbox reads it (a card not ready) and no
 `project.unregistered` row of its project is newer. An idle project is polled only while it holds
-such a wait, and an unchanged wait appends no row, so removing the row would end the polling and the
-waiting line with it, and the check would never become a card once its time came. A gone row, a
-superseded row and every other inbox row go like any other.
+such a wait or card, and an unchanged one appends no row, so removing the row would end the polling and the
+waiting line or Coming up line with it, and the item would never become a card once its time came or its blocker closed. A gone row, a
+superseded row and every other inbox row go like any other, except (#2276) that the pass also leaves, whatever its age, every
+`seen` and `changed` row of an item (the project and the payload's `key`) whose newest `seen`, `changed` or `gone` row is a
+`seen` or `changed` row that is not answered and whose `kind` is in `PERSON_CHECK_KINDS` (a check that needs a person), when no
+`project.unregistered` row of its project is newer: the first row that made it answerable (`ready_since`) is what its three-day
+handoff to the owner counts from, so a fold after a pass or a restart gives the same time.
+
+A closed act card is kept too (#2403): for each `INBOX_ACTIVATED` row (itself kept) the pass leaves the newest `seen` or
+`changed` row of its item (the project and the payload's `key`) with the row's `comment_id` that is older than it, so a fold
+after a pass still has the record the row marks and a later tracker read does not open the closed prompt again.
 
 Another is kept in part (#1011): a session's profile is assigned by its `SESSION_SEEN` and
 `SESSION_PROFILE` rows, and a profile's last use is read from the session's later `SESSION_HOOK` rows
@@ -239,6 +262,8 @@ SCHEMA_VERSION = 13
 LOGIN_MAX = 254
 _LOGIN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+")
 RETENTION = timedelta(days=90)
+# The inbox kinds of a check that needs a person; `held_checks.PERSON_KINDS` is the same tuple (a test pins it).
+PERSON_CHECK_KINDS = ("manual-check", "verdict", "owner-review")
 
 GOAL_STATED = "goal.stated"
 GOAL_WITHDRAWN = "goal.withdrawn"
@@ -252,6 +277,7 @@ MANAGER_WOKEN = "manager.woken"
 MANAGER_STALLED = "manager.stalled"
 MANAGER_NUDGED = "manager.nudged"
 MANAGER_NO_PROGRESS = "manager.no_progress"
+MANAGER_PROGRESSED = "manager.progressed"
 MANAGER_HELD = "manager.held"
 SPRINT_CONTINUED = "sprint.continued"
 SPRINT_REPORTED = "sprint.reported"
@@ -259,6 +285,8 @@ SPRINT_MESSAGED = "sprint.messaged"
 SPRINT_READ = "sprint.read"
 SPRINT_ANSWERED = "sprint.answered"
 SPRINT_NUDGED = "sprint.nudged"
+SPRINT_TURN_LOST = "sprint.turn_lost"
+SPRINT_RETRIED = "sprint.retried"
 QUESTIONS_ASKED = "questions.asked"
 QUESTION_ANSWERED = "question.answered"
 QUESTION_WITHDRAWN = "question.withdrawn"
@@ -294,6 +322,7 @@ REGISTRATION_CANCELLED = "registration.cancelled"
 INBOX_SEEN = "inbox.seen"
 INBOX_CHANGED = "inbox.changed"
 INBOX_GONE = "inbox.gone"
+INBOX_ACTIVATED = "inbox.activated"
 PROJECT_REGISTERED = "project.registered"
 PROJECT_UNREGISTERED = "project.unregistered"
 SESSION_HOOK = "session.hook"
@@ -320,13 +349,15 @@ SHARING_REMOVED = "sharing.removed"
 # by a raw connection (the delete trigger of schema 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 13).
 # `SPRINT_NUDGED` and `MANAGER_STOP_FAILED` are not among them, nor is any manager kind other
 # than `MANAGER_STOPPED` (`MANAGER_STARTED`, `MANAGER_FAILED`, `MANAGER_WAITING`,
-# `MANAGER_WOKEN`, `MANAGER_STALLED`, `MANAGER_NUDGED`, `MANAGER_NO_PROGRESS`), nor is
+# `MANAGER_WOKEN`, `MANAGER_STALLED`, `MANAGER_NUDGED`, `MANAGER_NO_PROGRESS`, `MANAGER_PROGRESSED`), nor is
 # `SPRINT_CONTINUED`.
 KEPT_KINDS = frozenset({GOAL_STATED, GOAL_WITHDRAWN,
                         BRIEF_SENT, BRIEF_APPROVED, BRIEF_REPLIED,
                         SPRINT_REPORTED,
                         SPRINT_MESSAGED, SPRINT_READ, SPRINT_ANSWERED,
+                        SPRINT_TURN_LOST, SPRINT_RETRIED,
                         QUESTIONS_ASKED, QUESTION_ANSWERED, QUESTION_WITHDRAWN, LOOK_RECORDED,
+                        INBOX_ACTIVATED,
                         NOTICE_POSTED, NOTICE_WITHDRAWN,
                         SPRINT_CLOSED, SPRINT_STOP_REQUESTED, MANAGER_STOPPED,
                         PROJECT_QUESTION_DELETED,
@@ -566,7 +597,7 @@ class EventLog:
             return self._transaction(remove)
 
     def retain(self) -> int:
-        """Remove the rows older than the retention window, keeping each profile's newest sign-in reading, exclusion in force and the pin in force, and the newest activation started and finished rows, and the access list in force, and every question key receipt, and the registry rows that say who owned a root; return how many."""
+        """Remove the rows older than the retention window, keeping each profile's newest sign-in reading, exclusion in force and the pin in force, and the newest activation started and finished rows, and the access list in force, and every question key receipt, and the registry rows that say who owned a root, and every inbox row of an open check that needs a person since its newest inbox.gone; return how many."""
         with self._lock:
             now = datetime.fromisoformat(self._clock())
             cutoff = (now - RETENTION).astimezone(timezone.utc).isoformat(
@@ -577,7 +608,8 @@ class EventLog:
                     "UPDATE retention SET cutoff = ? WHERE id = 1 AND cutoff < ?",
                     (cutoff, cutoff))
                 marks = ", ".join("?" * len(KEPT_KINDS))
-                return self._connection.execute(
+                self._open_person_checks()
+                removed = self._connection.execute(
                     f"DELETE FROM events WHERE at < ? AND kind NOT IN ({marks}) "
                     "AND NOT (kind = ? AND seq = (SELECT MAX(newer.seq) FROM events AS newer "
                     "WHERE newer.kind = events.kind AND json_extract(newer.payload, '$.profile') "
@@ -610,12 +642,20 @@ class EventLog:
                     "AND json_type(later.payload, '$.pinned') = 'false' "
                     "AND json_extract(later.payload, '$.profile') = "
                     "json_extract(events.payload, '$.profile'))) "
-                    "AND NOT (kind IN (?, ?) AND json_type(events.payload, '$.wait') IS 'object' "
+                    "AND NOT (kind IN (?, ?) AND (json_type(events.payload, '$.wait') IS 'object' "
+                    "OR COALESCE(json_array_length(events.payload, '$.blocked_by'), 0) > 0 "
+                    "OR (COALESCE(json_array_length(events.payload, '$.blocked_elsewhere'), 0) > 0 "
+                    "AND NOT EXISTS (SELECT 1 FROM json_each(events.payload, '$.blocked_elsewhere') AS part "
+                    "WHERE part.type IS NOT 'text'))) "
                     "AND seq = (SELECT MAX(newer.seq) FROM events AS newer "
                     "WHERE newer.kind IN (?, ?, ?) AND newer.project IS events.project "
                     "AND json_extract(newer.payload, '$.key') IS json_extract(events.payload, '$.key')) "
                     "AND NOT EXISTS (SELECT 1 FROM events AS ended WHERE ended.kind = ? "
                     "AND ended.project IS events.project AND ended.seq > events.seq)) "
+                    "AND NOT (kind IN (?, ?) AND EXISTS (SELECT 1 FROM temp.held_person AS person "
+                    "WHERE person.project = IFNULL(events.project, '') "
+                    "AND person.key = IFNULL(json_extract(events.payload, '$.key'), '') "
+                    "AND events.seq > person.since)) "
                     "AND NOT (kind IN (?, ?) AND seq = (SELECT MAX(owner.seq) FROM events AS owner "
                     "WHERE owner.kind IN (?, ?) AND owner.at < ? AND "
                     "json_extract(owner.payload, '$.session_id') "
@@ -642,18 +682,59 @@ class EventLog:
                     "AND kind NOT IN (?, ?) "
                     "AND NOT (kind = ? AND EXISTS (SELECT 1 FROM events AS began "
                     "WHERE began.kind = ? AND began.project IS events.project "
-                    "AND began.seq < events.seq))",
+                    "AND began.seq < events.seq)) "
+                    "AND NOT (kind IN (?, ?) AND EXISTS (SELECT 1 FROM events AS closed "
+                    "WHERE closed.kind = ? AND closed.project IS events.project "
+                    "AND json_extract(closed.payload, '$.key') IS json_extract(events.payload, '$.key') "
+                    "AND json_extract(closed.payload, '$.comment_id') "
+                    "IS json_extract(events.payload, '$.comment_id') AND closed.seq > events.seq "
+                    "AND events.seq = (SELECT MAX(prior.seq) FROM events AS prior "
+                    "WHERE prior.kind IN (?, ?) AND prior.project IS closed.project "
+                    "AND json_extract(prior.payload, '$.key') IS json_extract(closed.payload, '$.key') "
+                    "AND json_extract(prior.payload, '$.comment_id') "
+                    "IS json_extract(closed.payload, '$.comment_id') AND prior.seq < closed.seq)))",
                     (cutoff, *sorted(KEPT_KINDS), SIGNIN_READING, SIGNIN_READING, PROFILE_EXCLUSION,
                      PROFILE_PIN,
                      INBOX_SEEN, INBOX_CHANGED, INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, PROJECT_UNREGISTERED,
+                     INBOX_SEEN, INBOX_CHANGED,
                      SESSION_SEEN, SESSION_PROFILE, SESSION_SEEN, SESSION_PROFILE, cutoff,
                      SESSION_HOOK, cutoff, ACTIVATION_STARTED, ACTIVATION_FINISHED, SHARING_TAILNET,
                      SHARING_COLLEAGUE, SHARING_COLLEAGUE, SHARING_REMOVED,
                      ACCOUNT_ADDED, ACCOUNT_ADDED, ACCOUNT_REMOVAL, *ACCOUNT_GONE_OUTCOMES,
                      PROJECT_QUESTION_KEYED, PROJECT_REGISTERED, PROJECT_UNREGISTERED,
-                     PROJECT_REGISTERED)).rowcount
+                     PROJECT_REGISTERED, INBOX_SEEN, INBOX_CHANGED, INBOX_ACTIVATED,
+                     INBOX_SEEN, INBOX_CHANGED)).rowcount
+                self._connection.execute("DROP TABLE temp.held_person")
+                return removed
 
             return self._transaction(remove)
+
+    def _open_person_checks(self) -> None:
+        """Fill `temp.held_person`, one row per (project, key) whose newest `seen`, `changed` or `gone` row is a `seen` or
+        `changed` row that is not answered and whose `kind` is a person check's: `since` is the newest `gone` row of that
+        key or `project.unregistered` row of its project (0 with none), and a row of the key is kept when it is newer. One
+        grouped pass over the inbox rows, so a pass costs what the log holds, not that squared; the caller drops the table."""
+        person_marks = ", ".join("?" * len(PERSON_CHECK_KINDS))
+        self._connection.execute("DROP TABLE IF EXISTS temp.held_person")
+        self._connection.execute(
+            "CREATE TEMP TABLE held_person (project TEXT NOT NULL, key TEXT NOT NULL, since INTEGER NOT NULL, "
+            "PRIMARY KEY (project, key)) WITHOUT ROWID")
+        self._connection.execute(
+            "WITH inbox AS (SELECT seq, kind, project, json_extract(payload, '$.key') AS item "
+            "FROM events WHERE kind IN (?, ?, ?)), "
+            "newest AS (SELECT project, item, MAX(seq) AS seq, "
+            "MAX(CASE WHEN kind = ? THEN seq END) AS gone FROM inbox GROUP BY project, item), "
+            "ended AS (SELECT project, MAX(seq) AS seq FROM events WHERE kind = ? GROUP BY project) "
+            "INSERT INTO temp.held_person (project, key, since) "
+            "SELECT IFNULL(newest.project, ''), IFNULL(newest.item, ''), "
+            "MAX(IFNULL(newest.gone, 0), IFNULL(ended.seq, 0)) "
+            "FROM newest JOIN events AS latest ON latest.seq = newest.seq "
+            "LEFT JOIN ended ON ended.project IS newest.project "
+            "WHERE latest.kind IN (?, ?) AND json_type(latest.payload, '$.answered') IS NOT 'true' "
+            f"AND json_extract(latest.payload, '$.kind') IN ({person_marks}) "
+            "GROUP BY IFNULL(newest.project, ''), IFNULL(newest.item, '')",
+            (INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, INBOX_GONE, PROJECT_UNREGISTERED,
+             INBOX_SEEN, INBOX_CHANGED, *PERSON_CHECK_KINDS))
 
     def events(self) -> list[Event]:
         with self._lock:

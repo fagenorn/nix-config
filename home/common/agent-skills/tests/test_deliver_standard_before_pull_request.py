@@ -31,8 +31,6 @@ SETUP_READ = ("- verification_before_pull_request: only when bindings.workflow.v
               "for each of its ids its bindings.commands argv, its cwd relative to project.root (. for the root), and any "
               "bindings.workflow.verification_conditions entry for that id (when_changed globs, skip_reason); omit "
               "verification_before_pull_request when the binding is absent or null.")
-MARKER = ("// suppress-standard:B17 one Workflow script that cannot import a module: the program's phases share module state "
-          "(setup, verify, the look loop), and the green-first lease gate and the own-files carry stay in it")
 
 
 def setup_with(**members):
@@ -94,24 +92,27 @@ class VerifyBeforePullRequestTest(unittest.TestCase):
         self.assertIn("verify", program.labels(calls))
         self.assertIn(program.slotted(BEFORE), program.prompt(calls, "verify"))
 
-    def test_an_evidence_command_of_a_pre_pull_request_only_id_is_still_refused(self):
+    def test_an_evidence_command_of_a_pre_pull_request_only_id_is_held_and_the_hold_lint_refuses_an_undeclared_one(self):
         merge = "d" * 40
         bad = program.criterion(program.EVIDENCE, verify_run={"command": "test-touched"})
+        block = {"v": 1, "merge": merge, "checks": [{"ac": "AC2", "kind": "evidence", "run": {"command": "test-touched"}}]}
+        hold = {"merge_commit_local": True, "code_unmet": [], "blocks": [], "split": [], "block": block,
+                "lint": {"ok": True, "errors": []}, "verify_run": {"ran": True, "exit": 0}, "issue_state": "OPEN", "notes": "n"}
         patch = {"direct-impl": {"acceptance": [{"id": "AC1", "text": "works", "kind": "code"}, bad]},
                  "merge": {"merge_commit": merge}, "close-out": {"issue_state": "OPEN"},
                  **setup_with(verification_before_pull_request=BEFORE)}
-        result, calls = program.run(args=program.DIRECT, patch=patch, replies={"verify": PASSED})
-        self.assertEqual((result["stage"], result["unattended"]), ("hold", ["AC2"]))
-        self.assertIn("hold-draft", program.labels(calls))
-        self.assertNotIn("hold", program.labels(calls))
+        result, calls = program.run(args=program.DIRECT, patch=patch, replies={"verify": PASSED, "hold": hold})
+        self.assertEqual(result["stage"], "done", result)
+        self.assertNotIn("unattended", result)
+        refused = dict(hold, lint=program.refused(("checks[0].run.command", "not_declared")))
+        result, calls = program.run(args=program.DIRECT, patch=patch, replies={"verify": PASSED, "hold": refused})
+        self.assertEqual(result["stage"], "hold")
+        self.assertNotIn("unattended", result)
+        self.assertNotIn("close-out", program.labels(calls))
 
     def test_the_setup_reads_the_binding(self):
         _, calls = program.run(patch=setup_with())
         self.assertIn(SETUP_READ, program.prompt(calls, "setup"))
-
-    def test_the_program_ends_in_its_reasoned_size_suppression(self):
-        lines = program.PROGRAM.read_text(encoding="utf-8").split("\n")
-        self.assertEqual(lines[-2:], [MARKER, ""])
 
 
 UNTOUCHED_SENTENCE = "When untouched is true, run no verification command and return results []."
@@ -229,14 +230,27 @@ class UntouchedSyncTest(unittest.TestCase):
         self.assertEqual(result["pictures"], pics)
         self.assertEqual(result["cont"]["verified"]["pictures"], pics)
 
-    def test_an_untouched_landing_sync_carries_the_approval_by_the_pictures_rule(self):
+    def test_a_landing_sync_after_pictures_is_verified_afresh_and_carries_by_the_pictures_taken_at_its_head(self):
+        pics = landing.LookCarryLandingTest.PICS
+        fresh = [{"kind": "before", "path": "/r/fresh/before.png"}, {"kind": "after", "path": "/r/fresh/after.png"}]
+        first, _ = program.run(patch={"setup": {"look": program.MARKED}, "verify": {"pictures": pics}})
+        reply = {"head": program.D, "clean": True, "merge_only": True, "results": self.CARRY.OK, "pictures": fresh}
+        result, calls = landing.LookCarryLandingTest().approve(
+            cont=first["cont"], replies={"look-carry-verify": reply, "look-carry": self.CARRY.CARRIED})
+        self.assertEqual(result["stage"], "done", program.labels(calls))
+        self.assertNotIn(UNTOUCHED_SENTENCE, program.prompt(calls, "look-carry-verify"))
+        self.assertIn("--match-head-commit " + program.D, program.prompt(calls, "merge"))
+        carry = program.prompt(calls, "look-carry")
+        self.assertIn(" --before /r/fresh/before.png --after /r/fresh/after.png", carry)
+        self.assertNotIn("/r/pics/", carry)
+
+    def test_an_untouched_claim_after_pictures_is_not_honored_at_the_landing(self):
         pics = landing.LookCarryLandingTest.PICS
         first, _ = program.run(patch={"setup": {"look": program.MARKED}, "verify": {"pictures": pics}})
         result, calls = landing.LookCarryLandingTest().approve(
             cont=first["cont"], replies={"look-carry-verify": self.UNTOUCHED, "look-carry": self.CARRY.CARRIED})
-        self.assertEqual(result["stage"], "done", program.labels(calls))
-        self.assertIn("--match-head-commit " + program.D, program.prompt(calls, "merge"))
-        self.assertIn(" --before /r/pics/before.png --after /r/pics/after.png", program.prompt(calls, "look-carry"))
+        self.assertEqual(result["stage"], "look-carry", program.labels(calls))
+        self.assertNotIn("merge", program.labels(calls))
 
 
 TWO = [{"id": "build", "argv": ["make", "build"], "cwd": "."}, {"id": "test", "argv": ["make", "test"], "cwd": "."}]

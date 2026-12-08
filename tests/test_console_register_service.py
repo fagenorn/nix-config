@@ -1493,7 +1493,7 @@ class PlanAnswerRealTest(Case):
         self.assertEqual(items[1]["questions"][0]["options"],
                          ["Change it to .agents/knowledge/rejections/a.md", "Leave it as it is"])
         self.assertEqual(shown["statement"]["inbox_items"], 2)
-        self.assertEqual(shown["statement"]["headline"], "2 things need you")
+        self.assertEqual(shown["statement"]["headline"], "2 cards need you")
 
     def test_answering_both_questions_on_a_throwaway_repository_makes_the_plan_ready(self):
         first = self.registered(self.repo)
@@ -1677,7 +1677,7 @@ class DraftRealTest(DraftCase):
         (question,) = shown["questions"]
         self.assertEqual(question["subject"], "release")
         self.assertEqual(question["why"],
-                         "The plan refused the how it is released: release is missing profiles")
+                         "The plan refused your answer to “how it is released”: release is missing profiles")
         self.assertIs(question["text"], True)
         text = json.dumps(self.view())
         for word in ("adopt.draft", "contract.release", "/release", "/bindings"):

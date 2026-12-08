@@ -59,6 +59,26 @@ class LockedConformanceWorkflowTest(ResolverTestCase):
         with self.assertRaises(ValueError):
             render("main: x", 2, locked=True)
 
+    def test_the_own_tree_render_restores_the_dotnet_jobs_store_read_only(self):
+        text = resolve_project.render_conformance_workflow("main", 2, locked=False).decode()
+        self.assertIn("        uses: nixbuild/nix-quick-install-action@v36\n", text)
+        self.assertNotIn("nix-installer-action", text)
+        restore = text.split("      - name: Restore the .NET job's Nix store\n")[1].split(
+            "      - name:")[0]
+        self.assertEqual(
+            "        uses: nix-community/cache-nix-action@v7\n"
+            "        with:\n"
+            "          primary-key: nix-dotnet-${{ runner.os }}-${{ hashFiles('flake.nix', "
+            "'flake.lock', 'lib/agent-tools.nix', 'lib/agent-tools-dotnet.nix', 'dotnet/**', "
+            "'docs/guides/architecture.md') }}\n"
+            "          restore-prefixes-first-match: nix-dotnet-${{ runner.os }}-\n"
+            "          save: false\n", restore)
+        self.assertLess(text.index("cache-nix-action"), text.index("conformance run"))
+
+    def test_the_locked_render_keeps_its_own_installer_and_no_cache(self):
+        text = resolve_project.render_conformance_workflow("main", 2, locked=True).decode()
+        self.assertNotIn("cache-nix-action", text)
+
     def test_the_locked_flag_is_required_and_keyword_only(self):
         with self.assertRaises(TypeError):
             resolve_project.render_conformance_workflow("main", 2)

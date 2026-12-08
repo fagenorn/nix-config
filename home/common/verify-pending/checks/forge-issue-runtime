@@ -1,0 +1,4 @@
+#!/bin/sh
+# Verify check: the installed forge-issue is the .NET launcher, and it reads back an issue filed
+# after the first activation containing the merge with the blockers its body names.
+PYTHONPATH=python exec python3 -m agent_tools.verification.forge_issue_runtime "$@"

@@ -21,6 +21,8 @@ import unittest
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
+from agent_tools.delivery.suite_runner import suite_members
+
 BASE = "9282d2a404f2e447c55bac067a984c8cff48689e"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STANDARD = REPO_ROOT / "docs/standards/testing.md"
@@ -34,6 +36,7 @@ SUITE_RECIPE = "agent-workflow-tests"
 NIGHTLY_RECIPES = (
     "evals",
     "console-screenshots",
+    "engine-cut-sweep",
     "agent-installed-skill-tests",
     "agent-activated-skill-tests",
 )
@@ -164,13 +167,14 @@ def recipe_paths(justfile_text: str, name: str, *, modules: bool = True) -> list
 
 
 def candidates(paths: Iterable[str], justfile_text: str) -> list[str]:
-    """Every test file: recipe members of the suite and nightly recipes, and test-named paths.
+    """Every test file: members of the suite, files of the nightly recipes, and test-named paths.
 
-    A module a recipe runs with `python -m` counts only when it is one of `paths`.
+    The suite's members are found by pattern among `paths`. A module a nightly recipe runs
+    with `python -m` counts only when it is one of `paths`.
     """
     repo = set(paths)
-    found: set[str] = set()
-    for recipe in (SUITE_RECIPE, *NIGHTLY_RECIPES):
+    found: set[str] = set(suite_members(justfile_text, repo))
+    for recipe in NIGHTLY_RECIPES:
         found.update(recipe_paths(justfile_text, recipe, modules=False))
         found.update(path for path in recipe_paths(justfile_text, recipe) if path in repo)
     for path in paths:
@@ -343,7 +347,7 @@ class RecipePathsTest(unittest.TestCase):
 
     def test_the_real_justfile_has_every_runner(self):
         text = justfile_text()
-        suite = recipe_paths(text, SUITE_RECIPE)
+        suite = suite_members(text, REPO_ROOT)
         self.assertIn("tests/test_suite_runner.py", suite)
         self.assertIn("tests/test_suite_tiers.py", suite)
         self.assertIn("home/common/agent-skills/evals/tests/test-run-eval-tree.sh", suite)
@@ -360,9 +364,10 @@ class RecipePathsTest(unittest.TestCase):
 class CandidatesTest(unittest.TestCase):
     def test_recipe_members_and_named_test_files_are_candidates(self):
         text = (
-            "agent-workflow-tests *args:\n  run extra/check.sh\n"
+            "agent-workflow-tests *args:\n  run\n  extra/check.sh\n"
             "evals skill id:\n  run it\n"
             "console-screenshots out=\"\":\n  run it\n"
+            "engine-cut-sweep:\n  run it\n"
             "agent-installed-skill-tests: build\n  python3 n/test_n.py\n"
             "agent-activated-skill-tests:\n  run it\n"
         )
@@ -375,6 +380,7 @@ class CandidatesTest(unittest.TestCase):
             "a/b_test.py",
             "run.sh",
             "home/x/tests/activate-test.sh",
+            "python/pkg/tests/test_example.py",
         ]
         self.assertEqual(
             candidates(paths, text),
@@ -383,14 +389,15 @@ class CandidatesTest(unittest.TestCase):
                 "extra/check.sh",
                 "home/x/tests/activate-test.sh",
                 "n/test_n.py",
+                "python/pkg/tests/test_example.py",
                 "tests/test-example.sh",
             ],
         )
 
 
 class ModuleCandidatesTest(unittest.TestCase):
-    others = "".join(
-        f"{name}:\n  true\n" for name in (SUITE_RECIPE, *NIGHTLY_RECIPES) if name != "evals"
+    others = f"{SUITE_RECIPE} *args:\n  true\n" + "".join(
+        f"{name}:\n  true\n" for name in NIGHTLY_RECIPES if name != "evals"
     )
     text = others + "evals skill id:\n  python3 -m tests.shot\n  python3 -m pkg.tool\n"
 
@@ -487,7 +494,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(
             registration_errors(
                 {p: declared_tier(REPO_ROOT / p) for p in added},
-                set(recipe_paths(text, SUITE_RECIPE)),
+                set(suite_members(text, repo_paths())),
                 nightly,
                 standard_tiers(STANDARD.read_text()),
             ),

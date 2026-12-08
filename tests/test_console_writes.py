@@ -131,7 +131,7 @@ class WriteRouteTest(Case):
     def test_every_page_write_route_is_guarded(self):
         svc = self.start()
         self.assertEqual(service.PAGE_WRITES,
-                         {"/api/looked", "/api/answer", "/api/check-answer", "/api/goal",
+                         {"/api/looked", "/api/answer", "/api/check-answer", "/api/check-accept-all", "/api/goal",
                           "/api/withdraw", "/api/approve", "/api/reply",
                           "/api/retry-manager", "/api/message", "/api/stop",
                           "/api/round-answer", "/api/continue", "/api/exclusion", "/api/pin",
@@ -148,7 +148,9 @@ class WriteRouteTest(Case):
                           "/api/guest-account", "/api/guest-signin-code",
                           "/api/guest-signin-cancel", "/api/guest-account-signout",
                           "/api/guest-account-remove", "/api/release-answer",
-                          "/api/permission-answer"})
+                          "/api/permission-answer", "/api/host-alerts-save",
+                          "/api/host-alerts-switch", "/api/host-alerts-chats",
+                          "/api/host-alerts-test"})
         for path in service.PAGE_WRITES:
             with self.subTest(path=path):
                 status, _, body = support.post_page(
@@ -221,7 +223,8 @@ class AnswerRouteTest(Case):
                     self.assertEqual(got[2], text)
                 self.assertIn(line, err.getvalue())
         self.assertEqual(len(calls), 2)
-        self.assertEqual([i["key"] for i in view_of(svc)["inbox"]["open"]], [ask["key"]])
+        self.assertEqual([c["key"] for i in view_of(svc)["inbox"]["open"] for c in i.get("checks", [i])],
+                         [ask["key"]])
 
     def body(self, **over):
         return json.dumps(
@@ -563,23 +566,25 @@ class GoalRouteTest(Case):
             "title": "make the importer resumable", "goal": "make the importer resumable",
             "state": "drafting",
             "state_text": "drafting the brief",
-            "ball": "manager", "ball_text": "manager working", "held_since": None,
+            "ball": "manager", "ball_text": "moving on its own", "held_since": None,
             "now_text": "drafting the brief",
-            "now_until": None,
+            "now_until": None, "now_reason": None, "stated_until": None,
+            "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "turn_to": None, "sign": "moving", "faults_text": None, "lane": None,
             "stated_at": at, "started_by": None,
             "age_text": "goal set just now", "manager_text": "managers are not available on this host yet",
-            "manager_state": "unavailable", "manager_until": None, "retry": False, "move": False,
+            "manager_state": "unavailable", "manager_until": None, "retry": False, "move": False, "room": False,
             "progress": None, "progress_text": None, "status": None, "status_at": None, "work_text": None,
             "now_titled": False, "legend": None,
+            "finished_text": None, "next_text": None, "done_text": None, "report_groups": None,
             "next": None, "milestone": None, "tracker_url": None, "issues": [], "waiting": 0,
             "sessions": [], "messages": [], "approval": None,
             "tell_text": "The manager picks it up at its next turn.", "reach_text": None,
             "stoppable": True, "ended_at": None, "stop_text": None, "closing": None,
-            "state_until": None, "pictures": [], "checks": [], "waits": [],
+            "state_until": None, "pictures": [], "goal_pictures": [], "checks": [], "waits": [],
             "live_faults": [], "permission_text": None,
             "movement": {"sessions": [], "nudged_at": None,
                          "base_at": stated.replace(microsecond=stated.microsecond // 1000 * 1000).isoformat(),
-                         "issues": [], "engine": {"moving": False, "waits": []},
+                         "issues": [], "engine": {"moving": False, "waits": []}, "engine_issues": [],
                          "waits": {"ci_at": None, "commit_at": None, "release_at": None,
                                    "lock_at": None}}}])
         self.assertEqual(view_of(svc)["recent_projects"][0], "owner/p01")

@@ -11,10 +11,12 @@ import unittest
 from unittest import mock
 
 from agent_tools.console import event_log, guest, manager, prompt_card, service, sprint
-from agent_tools.console.event_log import SPRINT_STOP_REQUESTED
+from agent_tools.console.event_log import SESSION_SEEN, SPRINT_STOP_REQUESTED
 
 from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .test_console_guest_actions import ACTOR, SECOND, THEIRS, GuestWriteCase, inbox_item
+from .test_console_guest_service import COLLEAGUE
 from .test_console_manager_service import NOW, PermitCase, iso
 
 JSON = {"Content-Type": "application/json"}
@@ -161,7 +163,7 @@ class PromptRouteTest(PromptCase):
         (item,) = self.items(svc)
         self.assertEqual(item["words"], WORDS)
 
-    def test_the_answer_route_is_owner_only(self):
+    def test_the_answer_route_needs_the_owners_page_token_on_the_owner_port(self):
         svc, sid = self.boot()
         n = self.ask(svc, sid)["prompt"]
         status, _, text = self.answer(svc, n, "allow", headers=JSON)
@@ -171,9 +173,10 @@ class PromptRouteTest(PromptCase):
         self.assertEqual(self.rows(event_log.PROMPT_ANSWERED), [])
         self.assertEqual(service.PROMPT_ANSWER_PATH, prompt_card.ANSWER_PATH)
         self.assertEqual(service.PROMPT_PATH, prompt_card.ASK_PATH)
-        self.assertIn(service.PROMPT_ANSWER_PATH, service.OWNER_ONLY)
+        self.assertNotIn(service.PROMPT_ANSWER_PATH, service.OWNER_ONLY)
         self.assertIn(service.PROMPT_ANSWER_PATH, service.PAGE_WRITES)
-        for held in (service.GUEST_WRITES, service.GUEST_ACCOUNT_WRITES, service.MANAGER_WRITES):
+        self.assertIn(service.PROMPT_ANSWER_PATH, service.GUEST_WRITES)
+        for held in (service.GUEST_ACCOUNT_WRITES, service.MANAGER_WRITES):
             self.assertNotIn(service.PROMPT_ANSWER_PATH, held)
         self.assertIn(service.PROMPT_PATH, service.MANAGER_WRITES)
         self.assertNotIn(service.PROMPT_PATH, service.PAGE_WRITES)
@@ -409,3 +412,57 @@ class PromptHookWireTest(PromptCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GuestPermissionTest(GuestWriteCase):
+    """The starter of a sprint answers its manager's held prompt on the guest door (ADR-console-107)."""
+
+    def hook(self, svc, sid, phase, session, **fields):
+        """The decoded 200 answer to one signed request of the hook (its `mac` is PromptRouteTest's)."""
+        fields = {"sprint_id": sid, "phase": phase, "session_id": session, **fields,
+                  "nonce": os.urandom(16).hex()}
+        auth = prompt_card.request_auth(self.secret(sid), prompt_card.signed_bytes(fields))
+        status, _, text = support.post_page(
+            svc.address, prompt_card.ASK_PATH, JSON, json.dumps({**fields, "auth": auth}).encode())
+        self.assertEqual(status, 200, text)
+        return json.loads(text)
+
+    def held(self, svc, by, session):
+        """A sprint `by` started, its manager session and one held prompt: `(sprint id, prompt)`."""
+        sid = self.waiting(svc, "owner/p01", by)
+        svc.approve_brief("owner/p01", sid, 1)
+        with svc._ingest:
+            svc._apply(svc.log.append([(SESSION_SEEN, "owner/p01", {
+                "name": manager.session_name("owner/p01", sid), "session_id": session})]))
+        svc.ingest_hook(support.hook_body("session start", session_id=session))
+        asked = self.hook(svc, sid, "ask", session, command=COMMAND, description=WORDS)
+        self.assertEqual(asked["state"], "open")
+        return sid, asked["prompt"]
+
+    def test_the_starter_sees_and_answers_their_sprints_permission_card_only(self):
+        self.seed(colleagues={COLLEAGUE: ["owner/p01"], SECOND: ["owner/p01"]})
+        svc = self.start(slug_of=lambda root: "p01",
+                         branch_pattern_of=lambda root: "issue-<num>-<slug>")
+        mine, mine_n = self.held(svc, ACTOR, "s-1")
+        owners, owners_n = self.held(svc, None, "s-2")
+        theirs, theirs_n = self.held(svc, THEIRS, "s-3")
+        view = json.loads(svc.guest_view_bytes(COLLEAGUE))
+        self.assertEqual([item["key"] for item in view["inbox"]["open"]
+                          if item["reason"] == "permission"], [f"permission/{mine_n}"])
+        self.assertIs(inbox_item(view, f"permission/{mine_n}")["steer"], True)
+        for name, sid, n in (("the owner's", owners, owners_n), ("another colleague's", theirs, theirs_n)):
+            with self.subTest(whose=name):
+                status, text = self.still(svc, lambda: self.guest_post(
+                    svc, "/api/permission-answer", {"prompt": n, "answer": "allow"}))
+                self.assertEqual((status, text), (409, guest.NOT_YOUR_SPRINT_TEXT.encode() + b"\n"))
+                self.assertEqual(self.hook(svc, sid, "wait", f"s-{2 if sid == owners else 3}",
+                                           prompt=n)["state"], "open")
+        self.assertEqual(self.rows(event_log.PROMPT_ANSWERED), [])
+        self.assertEqual(self.guest_post(svc, "/api/permission-answer",
+                                         {"prompt": mine_n, "answer": "allow"}), (204, b""))
+        self.assertEqual(self.rows(event_log.PROMPT_ANSWERED),
+                         [{"prompt": mine_n, "answer": "allow", "by": COLLEAGUE}])
+        self.assertEqual(self.hook(svc, mine, "wait", "s-1", prompt=mine_n),
+                         {"prompt": mine_n, "state": "allowed", "mac": mock.ANY})
+        view = json.loads(svc.guest_view_bytes(COLLEAGUE))
+        self.assertEqual([i for i in view["inbox"]["open"] if i["reason"] == "permission"], [])

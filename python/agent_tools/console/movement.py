@@ -8,16 +8,16 @@ updated open pull requests with the head commit's `committedDate` and its check 
 each one's `headRefOid`, `baseRefName` and `isCrossRepository`. The land lock is read by a second call, REST
 `git/matching-refs/agent-locks/land` (`locks_argv`), because GraphQL does not list `refs/agent-locks/`.
 `locks_from_answer` maps base branch name to lock oid from every item whose `ref` starts with
-`forge_land_lock.LOCK_PREFIX` (the branch is the rest of the ref); `land-beat/` refs are ignored there and
+`land_lock_adapter.LOCK_PREFIX` (the branch is the rest of the ref); `land-beat/` refs are ignored there and
 `land-wait/` refs are read by `waiters_from_answer` (below); an answer that is not a list, or an item that is not an object with a str `ref` and an object
 `object` holding a str `sha`, raises `ForgeError("payload_invalid")`. A pull request is `holding` the lock
-(forge_land_lock D2) when the lock of its base branch is at its head oid, or, being a release pull request,
+(land lock D2) when the lock of its base branch is at its head oid, or, being a release pull request,
 when it is not cross-repository and the lock of its own head branch is at its head oid: a release's head is
 the locked integration branch itself, whatever its base, and a fork's branch of that name never holds. A
 node whose `headRefOid` or `baseRefName` is not a str or whose `isCrossRepository` is not a bool is
 payload_invalid. Its place in the queue: `waiters_from_answer` maps base branch to the `(since, pr)`
-pairs of every item whose ref starts with `forge_land_lock.WAIT_PREFIX`, the branch being the text up to the
-last `/` and the last segment matching `WAITER` entirely (others are skipped, shape errors as for the
+pairs of every item whose ref starts with `land_lock_adapter.WAIT_PREFIX`, the branch being the text up to the
+last `/` and the last segment matching `WAITER_PATTERN` entirely (others are skipped, shape errors as for the
 locks). A pull request's `queue_position` is its 1-based place among the pull requests of one read with the
 same base that have a registration and are not `holding`, ordered by `(smallest since, number)`; it is
 None otherwise, and a holder never has one. Display only: nothing is written and no call is added, the
@@ -136,6 +136,11 @@ call raises `ForgeError("cancelled")`; with no `call` the transport is `forge_ap
 outstanding number was asked, a new round starts from the smallest. It also returns the new asked set, so a
 number the tracker did not answer for never blocks the numbers behind it, and is asked again in the next
 round. `titles_plan` applies that to the report issues of each project's sprints that have not ended. Nothing here is logged or written.
+
+Issue states. `read_issue_states` asks the tracker whether issues are closed, so the console can drop the stopped run of a closed issue. It is the titles read with another query (`states_query`, `states_argv`, `states_from_answer`):
+`issueOrPullRequest(number: n) { ... on Issue { number state } }` per number, and the same halving of a batch that fails with an unresolved number (`_read_halving`, shared with `read_titles`) and the same
+`MAX_TITLES_PER_CALL`, ascending, one call, so a caller with more numbers asks them in turns (`states_batch`, a cursor over the numbers). It returns number to True when the issue is CLOSED and False when OPEN; a pull request (its node is empty), a null node and a number that does not resolve are left out, which means unknown, and an alias missing from the answer, a
+state other than OPEN or CLOSED or a node of another number is `ForgeError("payload_invalid")`. Nothing here is logged or written.
 """
 
 import json
@@ -145,16 +150,15 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
-from agent_tools.claims import owner_actions
-from agent_tools.claims.forge_land_lock import LOCK_PREFIX, WAIT_PREFIX, WAITER
+from agent_tools.claims import land_lock_adapter
 from agent_tools.console import sprints
 from agent_tools.console.deliveries import branch_issue
 from agent_tools.console.sessions import at_ms
 from agent_tools.release.transaction_history import STATES, TERMINALS
 from agent_tools.release.transaction_storage import is_id
-from agent_tools.system import forge_api
+from agent_tools.system import forge_api, github_remote
 from agent_tools.system.forge_api import ForgeError
 
 MAX_PULLS = 50
@@ -196,6 +200,9 @@ CHECK_CPU_MS = 1000
 # `idle.IDLE_AFTER_MS`, defined here because `idle` imports `view`, which imports this module (#1185).
 NUDGE_REPLY_MS = 300_000
 
+LOCK_PREFIX = land_lock_adapter.LOCK_PREFIX
+WAIT_PREFIX = land_lock_adapter.WAIT_PREFIX
+WAITER_PATTERN = re.compile(land_lock_adapter.WAITER_PATTERN)
 _BODY_ISSUE = re.compile(r"(?<![\w/])#(\d+)\b")
 _REFLOG_TIME = re.compile(r"(\d+) [+-]\d{4}$")
 
@@ -365,7 +372,7 @@ def waiters_from_answer(answer: object) -> dict[str, tuple[tuple[int, int], ...]
         if not ref.startswith(WAIT_PREFIX):
             continue
         branch, slash, name = ref[len(WAIT_PREFIX):].rpartition("/")
-        match = WAITER.fullmatch(name)
+        match = WAITER_PATTERN.fullmatch(name)
         if slash and match:
             found.setdefault(branch, []).append((int(match.group(1)), int(match.group(2))))
     return {branch: tuple(pairs) for branch, pairs in found.items()}
@@ -448,6 +455,7 @@ def read_pulls(slug: str, pattern: str | None, *,
 MAX_TITLES_PER_CALL = 100
 MAX_QUERY_NUMBER = 2 ** 31 - 1
 UNRESOLVED_NUMBER = "Could not resolve to an issue or pull request"
+T = TypeVar("T")
 
 
 def titles_query(numbers: Sequence[int]) -> str:
@@ -487,26 +495,25 @@ def askable(numbers: Iterable[int]) -> list[int]:
     return sorted({number for number in numbers if 0 < number <= MAX_QUERY_NUMBER})
 
 
-def read_titles(slug: str, numbers: Iterable[int], *,
-                call: Callable[[list[str]], Any] | None = None,
-                cancelled: Callable[[], bool] = lambda: False) -> dict[int, str]:
-    """The titles of the smallest `MAX_TITLES_PER_CALL` askable numbers, in one call; raises `ForgeError`.
+def _read_halving(asked: list[int], argv_of: Callable[[list[int]], list[str]],
+                  from_answer: Callable[[object, list[int]], dict[int, T]],
+                  call: Callable[[list[str]], Any] | None, cancelled: Callable[[], bool]) -> dict[int, T]:
+    """One alias query over `asked` through `call`, read by `from_answer`; raises `ForgeError`.
     `gh` fails a whole batch when one number does not resolve (a deleted issue, a typo) and says so
     (`UNRESOLVED_NUMBER`), so only a batch that failed with that is asked again in halves: a number that
-    fails alone is left untitled, the rest keep theirs. Any other failure (the repository, the credential,
+    fails alone is left out, the rest keep theirs. Any other failure (the repository, the credential,
     the rate limit, the transport) is not about the numbers and raises after the one call."""
-    asked = askable(numbers)[:MAX_TITLES_PER_CALL]
     if not asked:
         return {}
     if call is None:
         def call(argv: list[str]) -> Any:
             return forge_api.gh_json(argv, cancelled=cancelled)
 
-    def read(batch: list[int]) -> dict[int, str]:
+    def read(batch: list[int]) -> dict[int, T]:
         if cancelled():
             raise ForgeError("cancelled")
         try:
-            return titles_from_answer(call(titles_argv(slug, batch)), batch)
+            return from_answer(call(argv_of(batch)), batch)
         except ForgeError as error:
             if error.code != "gh_failed" or error.transient or error.exhausted or UNRESOLVED_NUMBER not in error.detail:
                 raise
@@ -516,6 +523,84 @@ def read_titles(slug: str, numbers: Iterable[int], *,
             return {**read(batch[:middle]), **read(batch[middle:])}
 
     return read(asked)
+
+
+def read_titles(slug: str, numbers: Iterable[int], *,
+                call: Callable[[list[str]], Any] | None = None,
+                cancelled: Callable[[], bool] = lambda: False) -> dict[int, str]:
+    """The titles of the smallest `MAX_TITLES_PER_CALL` askable numbers, in one call (asked again in halves
+    when a number does not resolve, see `_read_halving`); a number that fails alone stays untitled; raises
+    `ForgeError`."""
+    return _read_halving(askable(numbers)[:MAX_TITLES_PER_CALL], lambda batch: titles_argv(slug, batch),
+                         titles_from_answer, call, cancelled)
+
+
+def states_query(numbers: Sequence[int]) -> str:
+    lines = [f"    i{n}: issueOrPullRequest(number: {n}) {{ ... on Issue {{ number state }} }}" for n in numbers]
+    return ("query($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n"
+            + "\n".join(lines) + "\n  }\n}")
+
+
+def states_argv(slug: str, numbers: Sequence[int]) -> list[str]:
+    owner, name = slug.split("/", 1)
+    return ["api", "graphql", "-f", "query=" + states_query(numbers), "-f", "owner=" + owner,
+            "-f", "name=" + name]
+
+
+def states_from_answer(answer: object, numbers: Sequence[int]) -> dict[int, bool]:
+    """Each issue's closed flag from `data.repository.i<n>`; a null node, or an empty one (a pull request
+    matches no `... on Issue`), is left out; a missing alias, a state that is not OPEN or CLOSED or a node of
+    another number is `ForgeError("payload_invalid")`."""
+    repository = _dict(_dict(_dict(answer, "answer").get("data"), "data").get("repository"), "repository")
+    closed: dict[int, bool] = {}
+    for number in numbers:
+        if f"i{number}" not in repository:
+            raise _invalid(f"i{number} is missing")
+        node = repository[f"i{number}"]
+        if node is None:
+            continue
+        node = _dict(node, f"i{number}")
+        if not node:
+            continue
+        if node.get("number") != number or isinstance(node.get("number"), bool):
+            raise _invalid(f"i{number} is another issue")
+        state = node.get("state")
+        if state not in ("OPEN", "CLOSED"):
+            raise _invalid(f"i{number} state is neither open nor closed")
+        closed[number] = state == "CLOSED"
+    return closed
+
+
+def read_issue_states(slug: str, numbers: Iterable[int], *,
+                      call: Callable[[list[str]], Any] | None = None,
+                      cancelled: Callable[[], bool] = lambda: False) -> dict[int, bool]:
+    """Number to True when the issue is closed, False when open, for the smallest `MAX_TITLES_PER_CALL` askable
+    numbers in one call (asked again in halves when a number does not resolve, see `_read_halving`); a pull
+    request, or a number that names nothing, is left out (unknown); raises `ForgeError`."""
+    return _read_halving(askable(numbers)[:MAX_TITLES_PER_CALL], lambda batch: states_argv(slug, batch),
+                         states_from_answer, call, cancelled)
+
+
+def tracker_slug(identity: str | None) -> str | None:
+    """The `owner/name` a run's recorded tracker identity (`github:<slug>`, or `github:<host>/<slug>` for a host other
+    than github.com, as the engine's `tracker_identity` writes it) names, when the forge CLI targets that host
+    (`GH_HOST`, else github.com); None for no identity, another kind of tracker or another host."""
+    kind, _, rest = (identity or "").partition(":")
+    parts = rest.split("/")
+    host, slug = ("github.com", rest) if len(parts) == 2 else (parts[0], "/".join(parts[1:]))
+    if (kind != "github" or host != (os.environ.get("GH_HOST") or "github.com").casefold()
+            or not github_remote.SLUG_PATTERN.fullmatch(slug)):
+        return None
+    return slug
+
+
+def states_batch(asked: Sequence[int], after: int) -> tuple[list[int], int]:
+    """The numbers of `asked` (askable, ascending) to read states of next, and the cursor to pass the next time: the
+    first `MAX_TITLES_PER_CALL` numbers above `after`, wrapping to the smallest, so every number is asked in turn;
+    the cursor is 0 when one batch covers them all."""
+    ordered = [n for n in asked if n > after] + [n for n in asked if n <= after]
+    batch = ordered[:MAX_TITLES_PER_CALL]
+    return sorted(batch), (batch[-1] if len(ordered) > len(batch) else 0)
 
 
 def titles_batch(issues: Iterable[int], known: Collection[int],
@@ -572,7 +657,7 @@ def _last_reflog_ms(path: Path) -> int | None:
 
 def branch_updates(root: str, pattern: str | None) -> tuple[tuple[int, int], ...]:
     """`(issue, newest branch update ms)` of the branches the reflogs name, ascending by issue."""
-    common = owner_actions.git_common_dir(root)
+    common = github_remote.git_common_dir(root)
     if common is None or pattern is None:
         return ()
     heads = common / "logs" / "refs" / "heads"
@@ -601,7 +686,7 @@ def _state_of(path: Path) -> str | None:
 
 def release_reading(root: str) -> tuple[bool, tuple[str, ...]]:
     """Whether a release transaction is in progress, and the ids whose state is unreadable."""
-    common = owner_actions.git_common_dir(root)
+    common = github_remote.git_common_dir(root)
     if common is None:
         return (False, ())
     store = common / "agent-release" / "store"

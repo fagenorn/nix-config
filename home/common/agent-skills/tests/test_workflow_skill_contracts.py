@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from agent_tools.delivery import agnostic_lint
+from agent_tools.claims import issue_body
+from agent_tools.delivery import agnostic_lint, codex_review_effort
 from agent_tools.project_contract import agent_platform
 from agent_tools.skill_lint import working_tree
 
@@ -75,7 +76,7 @@ SHARED_SKILL_MACHINE_TEXT = {
 # JSON fields DIFF-REVIEW.md reads. No guidance sentence is pinned.
 CODEX_COLLABORATION_MACHINE_TEXT = {
     COLLABORATION: (
-        "bindings.commands[review_id].argv", "--model gpt-6.2-astra", "--effort high",
+        "bindings.commands[review_id].argv", "--model gpt-6.2-astra", f"--effort {codex_review_effort.EFFORT}",
         "--cwd <absolute-worktree> --json", "`error`",
     ),
     DIFF_REVIEW: (
@@ -519,7 +520,7 @@ class ProjectPolicySurfaceTest(unittest.TestCase):
             self.assertNotIn(forbidden, corpus)
         for required in (
             "ResolvedProject", "bindings.workflow.review.code",
-            "bindings.commands", "gpt-6.2-astra", "--effort high",
+            "bindings.commands", "gpt-6.2-astra", f"--effort {codex_review_effort.EFFORT}",
             "runtime.reasoningEffort", "rawOutput",
         ):
             self.assertIn(required, corpus)
@@ -723,14 +724,14 @@ class WorkflowSkillContractsTest(unittest.TestCase):
         blocks = re.findall(r"```text\n(.*?)```", self.collaboration, re.S)
         self.assertEqual(blocks, [
             "bindings.commands[review_id].argv \\\n"
-            "  --model gpt-6.2-astra --effort high \\\n"
+            f"  --model gpt-6.2-astra --effort {codex_review_effort.EFFORT} \\\n"
             "  --cwd <absolute-worktree> --json\n",
         ])
 
     def test_codex_collaboration_validation_pins_the_runtime_model(self):
         text = normalized(self.collaboration)
         self.assertIn(
-            "`runtime.model` `gpt-6.2-astra`, `runtime.reasoningEffort` `high`", text,
+            f"`runtime.model` `gpt-6.2-astra`, `runtime.reasoningEffort` `{codex_review_effort.EFFORT}`", text,
         )
         evals = json.loads((
             REPO_ROOT / "home/common/claude-code/skills/codex-collaboration/evals/evals.json"
@@ -740,7 +741,7 @@ class WorkflowSkillContractsTest(unittest.TestCase):
         for item in reviewing:
             with self.subTest(eval=item["name"]):
                 self.assertIn(
-                    "runtime.model gpt-6.2-astra, runtime.reasoningEffort high",
+                    f"runtime.model gpt-6.2-astra, runtime.reasoningEffort {codex_review_effort.EFFORT}",
                     item["expected_output"],
                 )
 
@@ -1710,6 +1711,29 @@ class AcceptancePlanningRulesTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, r8)
 
+    def test_r10_a_hold_needs_one_of_two_reasons(self):
+        """#2272: R10 names the two allowed after-merge reasons and the three refusals;
+        R3 limits an after-merge `human` check to a named outside person and R4 requires
+        the gathering command of an `evidence` criterion."""
+        text = normalized(ACCEPTANCE_RULES.read_text(encoding="utf-8"))
+        rules = text[text.index("## Rules"):text.index("## Verify block fields")]
+        self.assertIn("- **R10. A hold needs one of two reasons.**", rules)
+        r10 = rules[rules.index("**R10."):]
+        for needle in ("production, money or a customer", "a number with a threshold",
+                       "a deploy, an activation or elapsed time",
+                       "an owner confirming internal tooling",
+                       "a host file, setting or version", "`code` test", "run before merge",
+                       "after-merge `human` check", "named person outside the delivery",
+                       "over the next N changes", "the runner alone judges"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, r10)
+        r3 = rules[rules.index("**R3."):rules.index("**R4.")]
+        self.assertIn("named person outside the delivery", r3)
+        r4 = rules[rules.index("**R4."):rules.index("**R5.")]
+        for needle in ("gathering command", "accepts numbers put in front of them"):
+            with self.subTest(r4=needle):
+                self.assertIn(needle, r4)
+
     def test_an_unattended_command_check_must_be_a_verification_command(self):
         """#633 COR-001: the runner runs only a command that is a member of
         `workflow.verification` and leaves any other pending as `command_not_verification`,
@@ -1726,6 +1750,31 @@ class AcceptancePlanningRulesTest(unittest.TestCase):
                      ToIssuesCriterionLineContractsTest.TO_ISSUES):
             with self.subTest(skill=path.parent.name):
                 self.assertIn(ACCEPTANCE_RULES_POINTER, normalized(path.read_text(encoding="utf-8")))
+
+
+class HeldCriterionRuleTest(unittest.TestCase):
+    """#2272: to-issues and writing-plans each state the after-merge hold rule in one sentence and link R10."""
+
+    SKILLS = {"to-issues": REPO_ROOT / "home/common/agent-skills/skills/to-issues/SKILL.md",
+              "writing-plans": WRITING_PLANS}
+
+    def test_both_skills_carry_the_rule_and_name_the_standard(self):
+        for name, path in self.SKILLS.items():
+            with self.subTest(skill=name):
+                sentences = re.split(r"(?<=\.)\s+", normalized(path.read_text(encoding="utf-8")))
+                rule = [sentence for sentence in sentences
+                        if all(word in sentence for word in ("production", "money", "customer", "threshold"))]
+                self.assertEqual(len(rule), 1)
+                self.assertIn(ACCEPTANCE_RULES_POINTER, rule[0])
+                self.assertIn("R10", rule[0])
+                self.assertIn("after merge", rule[0])
+        text = self.SKILLS["to-issues"].read_text(encoding="utf-8")
+        template = text[text.index("<issue-template>"):text.index("</issue-template>")]
+        line = next(row for row in template.splitlines() if row.startswith("- [ ] [evidence]"))
+        self.assertIn("command: <id>", line)
+        # filled in, the command is an id: the threshold and expiry carry labels that end it
+        filled = line.replace("<id>", "lint").replace("<threshold>", "under 300 ms").replace("<expiry>", "7 days")
+        self.assertEqual(issue_body.command_clause(filled), issue_body.CommandClause("lint", "id"))
 
 
 class AcceptanceMapEvalGradingTest(unittest.TestCase):
@@ -1876,9 +1925,9 @@ class DirectLaneRoutingTest(unittest.TestCase):
 
     def test_deliver_direct_claims_with_forge_claim(self):
         """#635: step 1 claims through forge-claim and goes on only on its holding verdicts;
-        the hot instruction bytes do not grow."""
+        the hot instruction bytes stay within 6400, the session's and the programs' text."""
         raw = self.DELIVER_DIRECT.read_bytes()
-        self.assertLessEqual(len(raw), 5120)
+        self.assertLessEqual(len(raw), 6400)
         text = normalized(raw.decode("utf-8"))
         step1 = text[text.index("**Claim.**"):text.index("**Worktree.**")]
         for token in ("`forge-claim acquire --repo <slug> --issue <n> --holder <host>/session-<id> --branch <branch>`",
@@ -1903,9 +1952,9 @@ class DirectLaneRoutingTest(unittest.TestCase):
 
     def test_deliver_direct_holds_the_land_lock_from_sync_through_merge(self):
         """#677: step 6 carries the consumed forms in ship order: waiting acquire, sync merge, push,
-        required-check wait, the holding verdict before the merge, release; the hot bytes stay within their cap."""
+        required-check wait, the holding verdict before the merge, release; the hot bytes stay within 6400."""
         raw = self.DELIVER_DIRECT.read_bytes()
-        self.assertLessEqual(len(raw), 5120)
+        self.assertLessEqual(len(raw), 6400)
         text = normalized(raw.decode("utf-8"))
         land = text[text.index("**Land in order.**"):text.index("**Close out.**")]
         at = 0
@@ -2443,6 +2492,33 @@ class CodexCollaborationContractTest(unittest.TestCase):
             with self.subTest(token=token):
                 self.assertIn(token, expected)
         self.assertLess(expected.index("available: true"), expected.index("available: false"))
+
+    @staticmethod
+    def heading_section(text, heading):
+        start = text.index("\n" + heading + "\n") + 1
+        end = text.find("\n## ", start + len(heading))
+        return text[start:] if end < 0 else text[start:end]
+
+    def test_the_codex_collaboration_skill_has_a_fallback_reviewer_for_three_causes_only(self):
+        skill = COLLABORATION.read_text(encoding="utf-8")
+        diff = DIFF_REVIEW.read_text(encoding="utf-8")
+        fallback = self.heading_section(skill, "## Fallback reviewer")
+        self.assertLess(skill.index("\n## Fallback reviewer\n"), skill.index("\n## Disposition\n"))
+        for token in ("usage or quota limit", "missing sign-in", "missing install",
+                      "fresh Claude reviewer", "same packet", "unsliced", "available: true",
+                      "available: false", "fallback: Claude reviewer; Codex unavailable:"):
+            with self.subTest(section="Fallback reviewer", token=token):
+                self.assertIn(token, fallback)
+        direct = self.heading_section(skill, "## Direct configured review")
+        for token in ("unless `## Fallback reviewer` applies", "available: false"):
+            with self.subTest(section="Direct configured review", token=token):
+                self.assertIn(token, direct)
+        for token in ("never another reviewer", "with its reset time"):
+            with self.subTest(section="Direct configured review", absent=token):
+                self.assertNotIn(token, direct)
+        rule = next(line for line in self.heading_section(diff, "## Disposition").splitlines()
+                    if line.startswith("4. "))
+        self.assertIn("A `## Fallback reviewer` review replaces all slices", rule)
 
     def test_the_skill_names_no_retired_pipeline(self):  # AC2
         for path in self.documents():

@@ -9,6 +9,10 @@ module checks nothing. `finish` is the module teardown: it counts the tests of a
 `setUpClass` skipped or failed as selected (the class was entered, its tests never ran), checks, and
 resets the selection and the visits, so the next suite in the same interpreter starts clean.
 A check judges only the procedures it names: a visited step of another procedure is ignored.
+A coverage built with `only` (step ids, or `procedure.step` where two procedures share an id) judges as unvisited
+just those steps of the procedures it names, so a procedure whose runs are spread over several modules is judged in
+pieces; a visited step it does not declare is still refused against the procedure's whole file. `check_judged` holds
+the pieces to one rule: every step of every procedure a coverage names is judged by at least one coverage.
 Inside a part of the module's own member (the three suite runner variables name the part, the directory
 its parts share and the member), a partial selection is written to that directory as the part's own file,
 and a part that then finds every part's file checks their union, failing on a module test no part selected;
@@ -20,14 +24,16 @@ and joins when no teardown did.
 cannot narrow it, and leaves out each test a decorator skips: a decorator skip is part of the module's
 shape, so the check then fails if the skip lost a step. It names only the tests of `base`.
 Across modules, `check_scopes` holds the coverage modules to one rule: every procedure `deliver` reaches,
-through `call` steps, is in the scope of at least one module of `COVERAGE_MODULES`, every judged procedure
-is reachable, and every procedure file is reachable or named in `UNREACHABLE`. A new coverage module is
-registered in `COVERAGE_MODULES` and in `scopes`. `toy` and `toy-child` are exempt because the engine refuses to run
-`toy` and nothing calls either; the exemption fails once `deliver` reaches either or its file is gone.
+through `call` steps (or `default` and `outline`, the entries of no `--plan` and of `--plan outline`: the `ENTRIES`), is in the scope of at least one
+module of `COVERAGE_MODULES`, every judged procedure is reachable from an entry, and every procedure file is
+reachable or named in `UNREACHABLE`. A new coverage module is registered in `COVERAGE_MODULES` and in `modules`.
+`toy` and `toy-child` are exempt because the engine refuses to run `toy` and nothing calls either; the exemption
+fails once an entry reaches either or its file is gone.
 """
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import types
@@ -40,14 +46,42 @@ from agent_tools.delivery.suite_runner import PART_DIR_ENV, PART_ENV, PART_MEMBE
 Step = tuple[str, str]
 PROCEDURE_NAMES = ("setup", "deliver", "direct", "verify", "land", "close-out")
 UNREACHABLE = ("toy", "toy-child")
-COVERAGE_MODULES = ("tests.test_engine_stubbed_run", "tests.test_engine_land_recovery",
-                    "tests.test_engine_verify_rounds")
+ENTRIES = ("deliver", "default", "outline")
+COVERAGE_MODULES = (
+    "tests.test_engine_stubbed_run_on_dotnet", "tests.test_engine_stubbed_planned_on_dotnet", "tests.test_engine_stubbed_planned_stops",
+    "tests.test_engine_stubbed_review", "tests.test_engine_stubbed_review_fixes_on_dotnet",
+    "tests.test_engine_stubbed_review_stops", "tests.test_engine_stubbed_review_early_on_dotnet", "tests.test_engine_verify",
+    "tests.test_engine_verify_selection", "tests.test_engine_verify_continue", "tests.test_engine_verify_checks_continue",
+    "tests.test_engine_stubbed_landing_on_dotnet", "tests.test_engine_stubbed_landing_stops_on_dotnet",
+    "tests.test_engine_stubbed_close_out_on_dotnet", "tests.test_engine_stubbed_close_out_checks",
+    "tests.test_engine_stubbed_close_out_continue_on_dotnet", "tests.test_engine_close_out_main_red_on_dotnet", "tests.test_engine_land_recovery_on_dotnet", "tests.test_engine_land_sweep_on_dotnet",
+    "tests.test_engine_land_conflict_on_dotnet", "tests.test_engine_land_conflict_review", "tests.test_engine_land_red_check_on_dotnet",
+    "tests.test_engine_land_red_check_stops", "tests.test_engine_land_unrelated_rerun", "tests.test_engine_land_lock_on_dotnet", "tests.test_engine_land_lock_wait_on_dotnet",
+    "tests.test_engine_land_sync_verified_on_dotnet", "tests.test_engine_look_on_dotnet", "tests.test_engine_look_stops",
+    "tests.test_engine_look_closed",
+    "tests.test_engine_look_red_check", "tests.test_engine_look_sync", "tests.test_engine_look_land_on_dotnet",
+    "tests.test_engine_look_answer", "tests.test_engine_look_answer_on_dotnet",
+    "tests.test_engine_look_moves", "tests.test_engine_look_shoot_on_dotnet", "tests.test_engine_verify_rounds",
+    "tests.test_engine_verify_rounds_stops_on_dotnet",
+    "tests.test_engine_verify_retest_on_dotnet", "tests.test_engine_verify_fix_review", "tests.test_engine_verify_fix_answer_on_dotnet",
+    "tests.test_engine_outline_on_dotnet",
+    "tests.test_engine_outline_build", "tests.test_engine_outline_parallel_on_dotnet", "tests.test_engine_outline_route_steps",
+    "tests.test_engine_outline_refusal_on_dotnet",
+    "tests.test_engine_default_entry_on_dotnet", "tests.test_engine_default_entry_continue", "tests.test_engine_slice_split_on_dotnet",
+    "tests.test_engine_fail_proof_on_dotnet", "tests.test_engine_fail_proof_stop_on_dotnet", "tests.test_engine_prove_error_answer_on_dotnet",
+    "tests.test_engine_prove_resolve_on_dotnet", "tests.test_engine_build_answer",
+    "tests.test_engine_stubbed_stack_on_dotnet", "tests.test_engine_continue_sync", "tests.test_engine_main_merge")
+
+
+BaseTypes = type[unittest.TestCase] | tuple[type[unittest.TestCase], ...]
 
 
 class StepCoverage:
-    def __init__(self, procedures: Path, names: tuple[str, ...] = PROCEDURE_NAMES) -> None:
+    def __init__(self, procedures: Path, names: tuple[str, ...] = PROCEDURE_NAMES,
+                 only: Iterable[str] | None = None) -> None:
         self._procedures = procedures
         self._names = names
+        self._only = None if only is None else frozenset(only)
         self._selected: set[str] = set()
         self._recorded: set[Step] = set()
         self._finished = False
@@ -57,6 +91,11 @@ class StepCoverage:
         return self._names
 
     def declared(self) -> set[Step]:
+        """The steps this coverage judges: those of the procedures it names, narrowed to `only` when it was given."""
+        return {(name, step) for name, step in self._file_steps()
+                if self._only is None or step in self._only or f"{name}.{step}" in self._only}
+
+    def _file_steps(self) -> set[Step]:
         return {(name, step["id"]) for name in self._names
                 for step in json.loads((self._procedures / f"{name}.json").read_text("utf-8"))["steps"]}
 
@@ -82,9 +121,8 @@ class StepCoverage:
         self._compare(self._recorded)
 
     def _compare(self, recorded: set[Step]) -> None:
-        declared = self.declared()
-        unvisited = sorted(f"{procedure}.{step}" for procedure, step in declared - recorded)
-        undeclared = sorted(f"{procedure}.{step}" for procedure, step in recorded - declared
+        unvisited = sorted(f"{procedure}.{step}" for procedure, step in self.declared() - recorded)
+        undeclared = sorted(f"{procedure}.{step}" for procedure, step in recorded - self._file_steps()
                              if procedure in self._names)
         if unvisited or undeclared:
             raise AssertionError(f"steps no run visited: {unvisited}; steps no procedure declares: {undeclared}")
@@ -104,12 +142,12 @@ class StepCoverage:
             raise AssertionError(f"tests no part selected: {missing}")
         self._compare({(procedure, step) for entry in records for procedure, step in entry["recorded"]})
 
-    def finish_part(self, module: types.ModuleType, base: type[unittest.TestCase] = unittest.TestCase) -> None:
+    def finish_part(self, module: types.ModuleType, base: BaseTypes = unittest.TestCase) -> None:
         """The member's `part_finished`: `finish` for a part whose module teardown never ran."""
         if not self._finished and _part_of(module) is not None:
             self.finish(module, base)
 
-    def finish(self, module: types.ModuleType, base: type[unittest.TestCase] = unittest.TestCase) -> None:
+    def finish(self, module: types.ModuleType, base: BaseTypes = unittest.TestCase) -> None:
         self._finished = True
         entered = [test for test in _flattened(unittest.TestLoader().loadTestsFromModule(module))
                    if vars(type(test)).get("_classSetupFailed")]
@@ -154,24 +192,41 @@ def reachable(procedures: Path, entry: str = "deliver") -> tuple[str, ...]:
     return tuple(sorted(seen))
 
 
-def scopes() -> dict[str, tuple[str, ...]]:
+def modules() -> tuple[types.ModuleType, ...]:
     # Imported here: each coverage module imports this one, so a top-level import would be circular.
-    from tests import test_engine_land_recovery, test_engine_stubbed_run, test_engine_verify_rounds
-    modules = (test_engine_stubbed_run, test_engine_land_recovery, test_engine_verify_rounds)
-    return {module.__name__: module.STEPS.names for module in modules}
+    return tuple(importlib.import_module(name) for name in COVERAGE_MODULES)
+
+
+def coverages() -> dict[str, StepCoverage]:
+    return {module.__name__: module.STEPS for module in modules()}
+
+
+def scopes() -> dict[str, tuple[str, ...]]:
+    return {name: coverage.names for name, coverage in coverages().items()}
+
+
+def check_judged(procedures: Path, judging: Iterable[StepCoverage]) -> None:
+    """Every step of every procedure a coverage names is judged by at least one of `judging`."""
+    judging = list(judging)
+    judged = set().union(*(coverage.declared() for coverage in judging)) if judging else set()
+    named = {name for coverage in judging for name in coverage.names}
+    every = {(name, step["id"]) for name in named
+             for step in json.loads((procedures / f"{name}.json").read_text("utf-8"))["steps"]}
+    if unjudged := sorted(f"{procedure}.{step}" for procedure, step in every - judged):
+        raise AssertionError(f"steps no coverage module judges: {unjudged}")
 
 
 def check_scopes(procedures: Path, scopes: Mapping[str, tuple[str, ...]],
                  exempt: tuple[str, ...] = UNREACHABLE) -> None:
     files = {path.stem for path in procedures.glob("*.json")
              if path.is_file() and not path.name.endswith(".reply.json")}
-    reach = set(reachable(procedures))
+    reach = {name for entry in ENTRIES for name in reachable(procedures, entry)}
     judged = {name for scope in scopes.values() for name in scope}
     groups = (
         ("procedures no stubbed-run module judges", reach - judged),
-        ("procedures judged but not reachable from deliver", judged - reach),
-        ("procedure files neither reachable from deliver nor exempt", files - reach - set(exempt)),
-        ("exempt procedures deliver reaches or that are gone",
+        ("procedures judged but not reachable from an entry", judged - reach),
+        ("procedure files neither reachable from an entry nor exempt", files - reach - set(exempt)),
+        ("exempt procedures an entry reaches or that are gone",
          {name for name in exempt if name in reach or name not in files}),
     )
     found = [f"{label}: {sorted(names)}" for label, names in groups if names]
@@ -187,7 +242,7 @@ def _flattened(suite: unittest.TestSuite) -> Iterable[unittest.TestCase]:
             yield test
 
 
-def test_ids(module: types.ModuleType, base: type[unittest.TestCase] = unittest.TestCase) -> set[str]:
+def test_ids(module: types.ModuleType, base: BaseTypes = unittest.TestCase) -> set[str]:
     ids = set()
     for test in _flattened(unittest.TestLoader().loadTestsFromModule(module)):
         method = getattr(test, test._testMethodName, None)

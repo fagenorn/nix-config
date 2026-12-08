@@ -63,7 +63,8 @@ class ActionPermit:
         """The verdict on a command an owner-only card may have approved, by its digest."""
         with self._ingest:
             sprint = self._manager_sprint(sprint_id, secret)
-            verdict = permit.judge_action(digest, sprint.questions, self._now())
+            verdict = permit.judge_action(digest, sprint.questions, self._now(),
+                                          sprint.started_by)
             if verdict.decision is None:
                 return verdict
             verdict = self._permit_refusal(sprint, session_id, permit.ACTION) or verdict

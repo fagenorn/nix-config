@@ -28,15 +28,17 @@ from unittest import mock
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.delivery.engine_guard import Hook, Unavailable
 from agent_tools.delivery import (
-    engine, engine_commands, engine_core, engine_ledger, engine_session, engine_shell, engine_stop,
+    engine, engine_commands, engine_core, engine_ledger, engine_process_events, engine_session,
+    engine_shell, engine_stop,
 )
 from tests.engine_guards import standin_guard
+from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 from tests.test_engine_commands import project, table
-from tests.test_engine_deliver import ANY_SENTENCE, EngineProject, step
+from tests.test_engine_deliver_on_dotnet import ANY_SENTENCE, EngineProject, step
 from tests.test_engine_keep_alive import KEEP_ALIVE
 from tests.test_engine_session import (
-    LAUNCHER_STANDIN, RESULT_API_ERROR, RESULT_MISSING, RESULT_NORMAL, after, copy_roles,
-    install_answers, install_stub, one_step,
+    LAUNCHER_STANDIN, RESULT_API_ERROR, STUB, RESULT_MISSING, RESULT_NORMAL, after,
+    copy_roles, install_answers, install_stub, one_step,
 )
 
 TIER = "integration"  # the polled cases start process groups
@@ -44,7 +46,7 @@ TIER = "integration"  # the polled cases start process groups
 HOLDER = {"pid": 42, "started": "2026-11-22T00:00:00Z"}
 
 
-def gone(test: unittest.TestCase, pid: int, *, group: bool = False, seconds: float = 5) -> None:
+def gone(test: unittest.TestCase, pid: int, *, group: bool = False, seconds: float = PROCESS_WAIT_SECONDS) -> None:
     deadline = time.monotonic() + seconds
     probe = os.killpg if group else os.kill
     while True:
@@ -66,10 +68,16 @@ def reap(pid: int) -> None:
 
 
 def reap_from(pidfile: Path) -> None:
+    """Reap every pid the file names: one pid or several, whitespace apart; a missing or half-written file reaps none."""
     try:
-        reap(int(pidfile.read_text()))
-    except (FileNotFoundError, ValueError):
-        pass
+        words = pidfile.read_text().split()
+    except FileNotFoundError:
+        return
+    for word in words:
+        try:
+            reap(int(word))
+        except ValueError:
+            pass
 
 
 class StopRequestTest(unittest.TestCase):
@@ -255,7 +263,7 @@ class StopPollTest(unittest.TestCase):
     def test_a_stopped_session_does_not_wait_for_a_descendant_outside_its_group(self):
         code = ("import subprocess,sys,time; subprocess.Popen([sys.executable, '-c', "
                 "\"import os,sys,time; open(sys.argv[1], 'w').write(str(os.getpid())); "
-                "time.sleep(60)\", sys.argv[1]], start_new_session=True); time.sleep(60)")
+                "time.sleep(3600)\", sys.argv[1]], start_new_session=True); time.sleep(3600)")
         timer = threading.Timer(10, reap_from, args=(self.pidfile,))  # frees the pipe if it hangs
         self.addCleanup(timer.cancel)
         timer.start()
@@ -282,7 +290,7 @@ class StopPollTest(unittest.TestCase):
         def refuse(pid: int) -> None:
             self.addCleanup(reap, pid)
             launcher.append(pid)
-            until(self, lambda: pid_in(self.pidfile), 8)
+            until(self, lambda: pid_in(self.pidfile))
             raise OSError("the ledger refused the event")
 
         began = time.monotonic()
@@ -293,11 +301,11 @@ class StopPollTest(unittest.TestCase):
         gone(self, launcher[0], group=True)
 
     def test_ending_a_group_whose_unreaped_leader_refuses_the_signal_still_reaps_it(self):
-        # macOS answers EPERM to killpg on a group whose only member is an unreaped zombie
+        # macOS answers EPERM to a signal sent to an unreaped zombie: wait until the leader is one
         process = subprocess.Popen(["true"], start_new_session=True, stdout=subprocess.PIPE)
         self.addCleanup(process.wait)
-        with mock.patch.object(engine_stop.os, "killpg", side_effect=PermissionError):
-            engine_stop.end_group(process)
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+        engine_stop.end_group(process)
         self.assertEqual(process.returncode, 0)
         self.assertTrue(process.stdout.closed)
 
@@ -326,7 +334,7 @@ class StopPollTest(unittest.TestCase):
             self.started.append((pid, os.getpgid(pid)))
 
             def terminate() -> None:
-                until(self, lambda: pid_in(self.pidfile), 10)
+                until(self, lambda: pid_in(self.pidfile))
                 os.kill(os.getpid(), signal.SIGTERM)
 
             threading.Thread(target=terminate, daemon=True).start()
@@ -400,7 +408,7 @@ def reap_recorded(engine_project: EngineProject) -> None:
                 reap(event["pid"])
 
 
-def until(test: unittest.TestCase, predicate, seconds: float = 30) -> None:
+def until(test: unittest.TestCase, predicate, seconds: float = PROCESS_WAIT_SECONDS) -> None:
     deadline = time.monotonic() + seconds
     while not predicate():
         if time.monotonic() > deadline:
@@ -412,12 +420,292 @@ def pid_in(path: Path) -> bool:
     return path.exists() and bool(path.read_text().strip())
 
 
+TRAPPING_ROOT = (
+    "import os,signal,subprocess,sys,time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3600)'],\n"
+    "                         start_new_session=True)\n"
+    "open(sys.argv[1], 'w').write(f'{os.getpid()} {child.pid}')\n"
+    "time.sleep(3600)\n")
+
+
+class EndTreeTest(unittest.TestCase):
+    def test_ending_a_tree_kills_a_member_that_traps_sigterm_and_its_child_in_a_new_session(self):
+        with tempfile.TemporaryDirectory() as name:
+            pidfile = Path(name) / "pids"
+            root = subprocess.Popen([sys.executable, "-c", TRAPPING_ROOT, str(pidfile)],
+                                    start_new_session=True, stdin=subprocess.DEVNULL)
+            self.addCleanup(root.wait)
+            self.addCleanup(reap_from, pidfile)
+            self.addCleanup(reap, root.pid)
+            until(self, lambda: pid_in(pidfile))
+            root_pid, child_pid = (int(word) for word in pidfile.read_text().split())
+            self.assertEqual(root_pid, root.pid)
+            self.assertNotEqual(os.getpgid(child_pid), root.pid)  # the child left the root's group
+            ended = engine_stop.end_tree(root.pid)
+            self.assertIsInstance(ended, tuple)
+            self.assertEqual(list(ended), sorted(ended))
+            self.assertIn(root_pid, ended)
+            self.assertIn(child_pid, ended)
+            root.wait()
+            gone(self, root_pid)
+            gone(self, child_pid)
+
+
+class NoPositivePidTest(unittest.TestCase):
+    def test_a_root_that_is_not_a_positive_pid_is_signalled_by_no_call(self):
+        """0, a negative pid and a bool reach `os.kill` as a group or a broadcast, so they are never signalled."""
+        with mock.patch.object(engine_stop.os, "kill") as kill, mock.patch.object(engine_stop.os, "killpg") as killpg:
+            ended = engine_stop.end_trees([0, -1, -4242, True])
+            self.assertEqual(engine_stop.end_tree(0), ())
+        self.assertEqual(ended, {0: (), -1: (), -4242: (), True: ()})
+        kill.assert_not_called()
+        killpg.assert_not_called()
+        self.assertEqual(engine_stop._roots, [])
+
+
+GROUP_ROOT = (
+    "import os,signal,subprocess,sys,time\n"
+    "member = subprocess.Popen([sys.executable, '-c',\n"
+    "    'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(3600)'])\n"
+    "open(sys.argv[1], 'w').write(f'{os.getpid()} {member.pid}')\n"
+    "if sys.argv[2] == 'stay':\n"
+    "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "    time.sleep(3600)\n")
+
+
+class FailedFirstReadTest(unittest.TestCase):
+    ROOT = (
+        "import os,subprocess,sys,time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3600)'],\n"
+        "                         start_new_session=True)\n"
+        "open(sys.argv[1], 'w').write(f'{os.getpid()} {child.pid}')\n"
+        "time.sleep(3600)\n")
+
+    def test_a_first_read_that_fails_keeps_the_root_frozen_until_a_read_finds_its_detached_child(self):
+        """A root that dies on SIGTERM leaves a child in a session of its own that only the table, read before, names."""
+        real = engine_stop._walk
+        reads: list[int] = []
+
+        def walk():
+            reads.append(1)
+            return None if len(reads) == 1 else real()
+
+        with tempfile.TemporaryDirectory() as name:
+            pidfile = Path(name) / "pids"
+            root = subprocess.Popen([sys.executable, "-c", self.ROOT, str(pidfile)],
+                                    start_new_session=True, stdin=subprocess.DEVNULL)
+            self.addCleanup(root.wait)
+            self.addCleanup(reap_from, pidfile)
+            self.addCleanup(reap, root.pid)
+            until(self, lambda: pid_in(pidfile))
+            root_pid, child_pid = (int(word) for word in pidfile.read_text().split())
+            self.addCleanup(reap, child_pid)  # the pidfile is gone when cleanups run; a surviving child must still end
+            self.addCleanup(reap, root_pid)
+            with mock.patch.object(engine_stop, "_walk", side_effect=walk):
+                ended = engine_stop.end_tree(root_pid)
+            self.assertGreaterEqual(len(reads), 2)
+            self.assertLessEqual({root_pid, child_pid}, set(ended))
+            root.wait(10)
+            gone(self, child_pid)
+
+    def test_a_root_whose_every_read_fails_is_still_ended_after_the_retries(self):
+        root = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"],
+                                start_new_session=True, stdin=subprocess.DEVNULL)
+        self.addCleanup(root.wait)
+        self.addCleanup(reap, root.pid)
+        started = time.monotonic()
+        with mock.patch.object(engine_stop, "_walk", return_value=None):
+            ended = engine_stop.end_tree(root.pid)
+        elapsed = time.monotonic() - started
+        self.assertEqual(ended, (root.pid,))
+        self.assertLess(root.wait(10), 0)
+        self.assertLess(elapsed, engine_stop.END_SECONDS + engine_stop.WAIT_SLACK_SECONDS)
+
+
+class UnreadTableTest(unittest.TestCase):
+    def tree(self, mode: str) -> tuple[subprocess.Popen, int]:
+        """A root in a group of its own and a member of that group that traps SIGTERM; the root stays or exits."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        pidfile = Path(directory.name) / "pids"
+        root = subprocess.Popen([sys.executable, "-c", GROUP_ROOT, str(pidfile), mode],
+                                start_new_session=True, stdin=subprocess.DEVNULL)
+        self.addCleanup(reap, root.pid)
+        self.addCleanup(root.wait)
+        until(self, lambda: pid_in(pidfile))
+        root_pid, member = (int(word) for word in pidfile.read_text().split())
+        self.addCleanup(reap, member)
+        self.assertEqual(os.getpgid(member), root_pid)  # the member is in the root's group
+        return root, member
+
+    def test_a_tree_whose_process_table_cannot_be_read_still_has_its_group_ended(self):
+        with mock.patch.object(engine_stop, "_walk", return_value=None), \
+                mock.patch.object(engine_stop, "GRACE_POLLS", 2):
+            with self.subTest(root="alive"):
+                root, member = self.tree("stay")
+                engine_stop.end_tree(root.pid)
+                root.wait(10)
+                gone(self, member)
+            with self.subTest(root="exited"):
+                root, member = self.tree("exit")
+                root.wait(10)  # the root is reaped, its group lives on through the member
+                engine_stop.end_tree(root.pid)
+                gone(self, member)
+
+
+class OverflowTest(unittest.TestCase):
+    def test_a_root_past_the_cap_has_its_detached_child_ended_and_named(self):
+        """With the poller full, the root offered last is ended at once: its tree is read, not only its group."""
+        with tempfile.TemporaryDirectory() as name:
+            pidfile = Path(name) / "pids"
+            held = [subprocess.Popen(["sleep", "3600"], start_new_session=True, stdin=subprocess.DEVNULL)
+                    for _ in range(2)]
+            last = subprocess.Popen([sys.executable, "-c", FailedFirstReadTest.ROOT, str(pidfile)],
+                                    start_new_session=True, stdin=subprocess.DEVNULL)
+            for process in (*held, last):
+                self.addCleanup(process.wait)
+                self.addCleanup(reap, process.pid)
+            self.addCleanup(reap_from, pidfile)
+            until(self, lambda: pid_in(pidfile))
+            root_pid, child_pid = (int(word) for word in pidfile.read_text().split())
+            self.addCleanup(reap, child_pid)
+            self.assertNotEqual(os.getpgid(child_pid), root_pid)  # the child left the root's group
+            with mock.patch.object(engine_stop, "MAX_ROOTS", 2):
+                ended = engine_stop.end_trees([process.pid for process in (*held, last)])
+            self.assertLessEqual({root_pid, child_pid}, set(ended[last.pid]))
+            self.assertEqual(list(ended[last.pid]), sorted(ended[last.pid]))
+            gone(self, child_pid)
+            self.assertLess(last.wait(10), 0)  # killed, not left to run
+
+
+class TermHandlerForkTest(unittest.TestCase):
+    ROOT = (
+        "import os,signal,subprocess,sys,time\n"
+        "def handler(signum, frame):\n"
+        "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3600)'], start_new_session=True)\n"
+        "    open(sys.argv[1], 'w').write(str(child.pid))\n"
+        "    os._exit(0)\n"
+        "signal.signal(signal.SIGTERM, handler)\n"
+        "open(sys.argv[2], 'w').write('ready')\n"
+        "time.sleep(3600)\n")
+
+    def test_a_child_a_term_handler_starts_in_a_new_session_before_it_exits_is_ended_too(self):
+        with tempfile.TemporaryDirectory() as name:
+            childfile, ready = Path(name) / "child", Path(name) / "ready"
+            root = subprocess.Popen([sys.executable, "-c", self.ROOT, str(childfile), str(ready)],
+                                    start_new_session=True, stdin=subprocess.DEVNULL)
+            self.addCleanup(root.wait)
+            self.addCleanup(reap, root.pid)
+            self.addCleanup(reap_from, childfile)
+            until(self, lambda: pid_in(ready))
+            ended = engine_stop.end_tree(root.pid)
+            self.assertTrue(pid_in(childfile))  # the handler ran, and the root left the table before any later walk
+            child_pid = int(childfile.read_text())
+            self.addCleanup(reap, child_pid)
+            self.assertIn(root.pid, ended)
+            self.assertIn(child_pid, ended)
+            gone(self, child_pid)
+
+
+    UNLINKED = ROOT.replace("start_new_session=True",
+                            "start_new_session=True, env={k: v for k, v in os.environ.items() if k != 'ENGINE_STOP_OWNER'}")
+
+    def test_a_process_with_no_link_to_the_tree_that_appears_under_init_meanwhile_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as name:
+            childfile, ready = Path(name) / "child", Path(name) / "ready"
+            root = subprocess.Popen([sys.executable, "-c", self.UNLINKED, str(childfile), str(ready)],
+                                    start_new_session=True, stdin=subprocess.DEVNULL)
+            self.addCleanup(root.wait)
+            self.addCleanup(reap, root.pid)
+            self.addCleanup(reap_from, childfile)
+            until(self, lambda: pid_in(ready))
+            ended = engine_stop.end_tree(root.pid)
+            self.assertTrue(pid_in(childfile))  # the handler ran and left a child to init that carries no token
+            child_pid = int(childfile.read_text())
+            self.addCleanup(reap, child_pid)
+            self.assertIn(root.pid, ended)
+            self.assertNotIn(child_pid, ended)
+            os.kill(child_pid, 0)  # still alive: an unrelated process of the same user is never ended
+
+
+class ProcessEventsTest(unittest.TestCase):
+    def test_a_stop_carrying_ended_pids_is_recorded_once_and_raised_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "events.jsonl").write_bytes(b"")
+            now = lambda: "2026-01-01T00:00:00Z"
+            stopped, signalled, plain = engine_stop.Stopped(), SystemExit(143), RuntimeError()
+            stopped.ended, signalled.ended = (6, 5), (7,)
+            for error in (stopped, signalled, plain):
+                with self.assertRaises(type(error)) as caught:
+                    with engine_process_events.recording(run_dir, "a", 1, now):
+                        raise error
+                self.assertIs(caught.exception, error)
+            events = [json.loads(line) for line in
+                      (run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(e["step"], e["visit"], e["cause"], e["ended"]) for e in events
+                          if e["event"] == "process_stopped"],
+                         [("a", 1, "request", [6, 5]), ("a", 1, "signal", [7])])
+
+
+class SessionTrapEnd:
+    """The trapping-session case, run as a method of `test_engine_session.DeliverSessionTest` (its selector is the
+    one the issue names; that file is at its line budget, so the body lives here and is collected there, once)."""
+
+    def trapping_session_ends_with_neither_child_alive(self):
+        project = self.project
+        hold = project.tmp / "hold.pids"
+        install_stub(project, RESULT_NORMAL, hold=hold)
+        procedures = self.capped_procedures()
+        bounds = {**engine_session.ROLE_BOUNDS, "implementer": engine_session.Bounds(3, 300, 20.0)}
+        real, seen = engine_session.launch, []
+
+        def recording(*args, **kwargs):
+            began = time.monotonic()
+            launched = real(*args, **kwargs)
+            seen.append((launched, time.monotonic() - began, kwargs.get("timeout")))
+            return launched
+
+        with project.inside(), mock.patch.dict(os.environ, {"CLAUDE_STUB_TRAP": "1"}), \
+                mock.patch.object(engine_session, "ROLE_BOUNDS", bounds), \
+                mock.patch.object(engine_session, "launch", recording):
+            code, line = engine_shell.deliver(1520, procedures)
+        pids = [int(word) for word in hold.read_text(encoding="utf-8").split()]
+        self.assertEqual(len(pids), 2)
+        for pid in pids:
+            self.addCleanup(self.kill_quietly, pid)
+        (launched, elapsed, timeout), = seen
+        self.assertEqual((code, line["end"]), (3, "step-failed"), line)
+        self.assertTrue(launched.timed_out)
+        self.assertLess(elapsed, timeout + engine_stop.END_SECONDS + engine_session.DRAIN_SECONDS)
+        self.assertLessEqual(set(pids), set(launched.ended))
+        for pid in pids:
+            with self.assertRaises(ProcessLookupError, msg=f"process {pid} outlived the step"):
+                os.kill(pid, 0)
+        events = project.events(self.run_dir())
+        self.assertEqual([e["outcome"] for e in events if e["event"] == "outcome_graded"],
+                         ["out-of-bounds"])
+
+
+class TrappingCommandProject(EngineProject):
+    """A project whose command `standin-trap` is the trap-mode stub: it ignores the first SIGTERM and detaches a child."""
+
+    def add_standins(self, contract: dict) -> None:
+        super().add_standins(contract)
+        self.trap_hold = self.tmp / "trap.pids"
+        contract["bindings"]["commands"]["standin-trap"] = {
+            "argv": [sys.executable, str(STUB), str(self.tmp / "trap.log"), str(RESULT_NORMAL), "-", "0", "-",
+                     str(self.trap_hold)],
+            "cwd": ".", "env": []}
+
+
 class EngineStopTest(unittest.TestCase):
     stop_began: float | None = None
 
     def start(self, engine_project: EngineProject, procedures: Path, issue: int):
         argv, options = engine_project.command(
-            "deliver", str(issue), "--procedures", str(procedures),
+            "deliver", str(issue), "--procedures", str(procedures), "--plan", "blueprint",
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         process = subprocess.Popen(argv, **options)
         self.addCleanup(process.communicate)
@@ -429,7 +717,7 @@ class EngineStopTest(unittest.TestCase):
     def stop(self, engine_project: EngineProject, issue: int):
         argv, options = engine_project.command("stop", str(issue))
         self.stop_began = time.monotonic()  # the bound counts from the request, not from its answer
-        return subprocess.run(argv, capture_output=True, timeout=60, **options)
+        return subprocess.run(argv, capture_output=True, timeout=PROCESS_WAIT_SECONDS, **options)
 
     def started(self, engine_project: EngineProject, name: str) -> bool:
         runs = engine_project.runs()
@@ -448,6 +736,76 @@ class EngineStopTest(unittest.TestCase):
         self.assertEqual(result, {"end": "stopped-by-request", "need": "retry",
                                   "run": run.name})
         self.assertFalse((run / "stop-request").exists())
+
+    def trapping_project(self) -> tuple[EngineProject, Path, Path]:
+        """A project whose agent step runs the trap-mode stub: it ignores the first SIGTERM and detaches a child."""
+        project_ = EngineProject(self)
+        project_.env.pop("CLAUDE_ACCOUNT", None)
+        project_.env["CLAUDE_STUB_TRAP"] = "1"
+        copy_roles(project_, "implementer")
+        hold = project_.tmp / "hold.pids"
+        install_stub(project_, RESULT_NORMAL, hold=hold)
+        return project_, one_step(project_), hold
+
+    def assert_stopped_by(self, project_: EngineProject, hold: Path, cause: str, name: str = "draft") -> None:
+        pids = [int(word) for word in hold.read_text(encoding="utf-8").split()]
+        self.assertEqual(len(pids), 2)
+        for pid in pids:
+            self.addCleanup(reap, pid)
+            gone(self, pid)
+        (run,) = project_.runs()
+        events = project_.events(run)
+        (stopped,) = [e for e in events if e["event"] == "process_stopped"]
+        self.assertEqual((stopped["step"], stopped["visit"], stopped["cause"]), (name, 1, cause))
+        self.assertTrue(all(isinstance(pid, int) for pid in stopped["ended"]))
+        self.assertLessEqual(set(pids), set(stopped["ended"]))
+        names = [e["event"] for e in events]
+        later = {"request": "stop_reached", "bound": "result_stored"}.get(cause)
+        if later is not None:
+            self.assertLess(names.index("process_stopped"), names.index(later))
+
+    def test_each_stop_cause_ends_the_trapping_session_tree_and_names_its_pids(self):
+        with self.subTest(cause="request"):
+            project_, procedures, hold = self.trapping_project()
+            running = self.start(project_, procedures, 2224)
+            until(self, lambda: self.started(project_, "draft") and pid_in(hold))
+            stopped = self.stop(project_, 2224)
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertEqual(running.wait(60), 3)
+            self.assert_stopped_by(project_, hold, "request")
+        with self.subTest(cause="bound"):
+            project_, procedures, hold = self.trapping_project()
+            bounds = {**engine_session.ROLE_BOUNDS, "implementer": engine_session.Bounds(3, 300, 20.0)}
+            with project_.inside(), mock.patch.object(engine_session, "ROLE_BOUNDS", bounds):
+                code, line = engine_shell.deliver(2224, procedures)
+            self.assertEqual(code, 3, line)
+            self.assert_stopped_by(project_, hold, "bound")
+        with self.subTest(cause="signal"):
+            project_, procedures, hold = self.trapping_project()
+            running = self.start(project_, procedures, 2224)
+            until(self, lambda: self.started(project_, "draft") and pid_in(hold))
+            running.send_signal(signal.SIGTERM)
+            running.wait(60)
+            self.assert_stopped_by(project_, hold, "signal")
+
+    def test_a_command_step_ended_by_request_or_bound_leaves_neither_process_alive_and_names_both(self):
+        for cause in ("request", "bound"):
+            with self.subTest(cause=cause):
+                project_ = TrappingCommandProject(self)
+                project_.env["CLAUDE_STUB_TRAP"] = "1"
+                procedures = project_.procedures([step("a", "standin-trap", "done", on={"ok": "done", "failed": "done", "out-of-bounds": "done"})])
+                hold = project_.trap_hold
+                if cause == "request":
+                    running = self.start(project_, procedures, 2224)
+                    until(self, lambda: self.started(project_, "a") and pid_in(hold))
+                    stopped = self.stop(project_, 2224)
+                    self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+                    self.assertEqual(running.wait(60), 3)
+                else:
+                    with project_.inside(), mock.patch.dict(os.environ, {"CLAUDE_STUB_TRAP": "1"}), \
+                            mock.patch.object(engine_commands, "PROJECT_WALL_SECONDS", 1):
+                        engine_shell.deliver(2224, procedures)
+                self.assert_stopped_by(project_, hold, cause, "a")
 
     def test_engine_stop_ends_a_hanging_agent_step_with_the_stop_code(self):
         project_ = EngineProject(self)
@@ -758,7 +1116,7 @@ class EngineStopTest(unittest.TestCase):
             project="example/engine", issue=1512, procedure="deliver", procedures_dir=procedures,
             platform_revision="source", host="test", inputs={"issue": 1512},
             now=datetime.now(timezone.utc), root=project_.world.home / ".agents/state/engine/runs")
-        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
         self.addCleanup(sleeper.wait)
         self.addCleanup(sleeper.kill)
         holder = {"pid": sleeper.pid, "started": "2026-11-22T00:00:00Z"}

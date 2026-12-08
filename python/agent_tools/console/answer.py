@@ -86,7 +86,8 @@ issue, as the owner (`forge_api.run_gh` drops the tokens). `answer` is `passed` 
 3. The issue must carry `inbox.HELD_LABEL` and its `author_association` must be in `verify_answer.TRUSTED`,
    else `Refused(REVIEW_GONE)`.
 4. The criterion `index` of `inbox.acceptance_criteria` must exist and be `human`, else `REVIEW_GONE`.
-5. Its `inbox.criterion_version` must equal `version`, else `Refused(REVIEW_EDITED)`.
+5. Its `inbox.review_version` (its `criterion_version`, and the why, steps and pass lines under it when it has
+   any) must equal `version`, else `Refused(REVIEW_EDITED)`.
 6. A criterion already ticked: `passed` returns with no write, `note` is `Refused(REVIEW_ALREADY)`.
 7. Another unticked criterion whose kind is outside `inbox.MET_KINDS` is `Refused(REVIEW_GONE)`.
 8. The comments of the issue are read again (`forge_markers.list_comments`), because the card was built at the
@@ -116,7 +117,8 @@ and returns `(project_id, key, answer, version, note, confirm)`, where `note` an
 It accepts only a UTF-8 JSON object whose keys include `project_id`, `key` and `answer` and lie within
 those five, so a key that is a list, or any further member, is refused: no body answers more than one
 item. `project_id`, `key` and `version` are non-empty strings and `answer` is one of `CHECK_ANSWERS`. `note` is present
-exactly when `answer` is `note`, a string that is not blank and has at most
+exactly when `answer` is in `verify_answer.WORDS_ANSWERS` (`note`, or `accept` on a failure card, whose
+`fix` and `rerun` carry none), a string that is not blank and has at most
 `verify_answer.MAX_NOTE_CHARS` characters; `confirm` is optional, a string of at most `MAX_CONFIRM_CHARS`
 characters. Anything else, a repeated key included, raises `ValueError`.
 """
@@ -137,6 +139,7 @@ from agent_tools.verification import verify_answer
 NOT_OPEN = "this is not an open decision prompt"
 CHOOSE = "choose one option under each question"
 SENDING = "an answer to this prompt is already being sent"
+CARD_CHANGED = "the card changed since you read it; read it again before accepting all"
 CLOSED = "the issue or proposed change is closed"
 GONE = "the prompt is no longer open on the tracker"
 CHANGED = "the prompt changed on the tracker"
@@ -146,7 +149,7 @@ CONFIRM = "type the issue reference exactly to approve this check"
 REVIEW_GONE = "this criterion is no longer an open owner review on the tracker"
 REVIEW_EDITED = "the criterion changed on the tracker since you read it"
 REVIEW_ALREADY = "the criterion is already ticked on the tracker"
-CHECK_ANSWERS = ("passed", "failed", "note", "approve", "keep", "drop")
+CHECK_ANSWERS = ("passed", "failed", "note", "approve", "keep", "drop", "fix", "rerun", "accept")
 MAX_CONFIRM_CHARS = 200
 T = TypeVar("T")
 RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0, 10.0)
@@ -164,7 +167,7 @@ UNEXPECTED_FAILURE = "the console ran into a problem it did not expect. Try agai
 LOOK_MOVED = ("Nothing was recorded: the proposed change is now at {found}, not at {head}, the version "
               "these pictures show. The manager will send the new pictures.")
 LOOK_CLOSED = "Nothing was recorded: the proposed change is {state}."
-LOOK_APPROVES = ("Choosing \"{option}\" records your approval of {head}, proposed change #{pr}, on "
+LOOK_APPROVES = ("Choosing \"{option}\" records your approval of version {head}, proposed change #{pr}, on "
                  "task #{issue}.")
 ACTION_APPROVES = ("Choosing \"{option}\" lets the manager run exactly this command once, within 60 "
                    "minutes of your answer:")
@@ -176,6 +179,8 @@ LOOK_PICTURES_DIFFER = ("Nothing was recorded: this answer's approval is already
 LOOK_INTERRUPTED = "The console stopped before it recorded the approval. Retry to record it."
 LOOK_NO_REPOSITORY = ("The console cannot tell this project's GitHub repository, so nothing was "
                       "recorded.")
+LOOK_WORDS_REFUSED = ("Nothing was sent: the approve option takes no words beside it. Clear the words "
+                      "to approve as shown, or choose the fix or changes option to send them.")
 LOOK_ENDED_REASON = "head-moved"
 LOOK_SENDING = "this approval is already being recorded"
 LOOK_NOT_PENDING = "this approval is not waiting to be recorded"
@@ -275,8 +280,8 @@ def parse_check_request(body: bytes) -> tuple[str, str, str, str, str | None, st
     if word not in CHECK_ANSWERS:
         raise ValueError("answer is not one of " + ", ".join(CHECK_ANSWERS))
     note, confirm = value.get("note"), value.get("confirm")
-    if (word == "note") != ("note" in value):
-        raise ValueError("a note is given exactly when the answer is note")
+    if (word in verify_answer.WORDS_ANSWERS) != ("note" in value):
+        raise ValueError("a note is given exactly when the answer is note or accept")
     if "note" in value and (not isinstance(note, str) or not note.strip()
                             or len(note) > verify_answer.MAX_NOTE_CHARS):
         raise ValueError(f"note must be a non-blank string of at most {verify_answer.MAX_NOTE_CHARS} characters")
@@ -285,8 +290,24 @@ def parse_check_request(body: bytes) -> tuple[str, str, str, str, str | None, st
     return project_id, key, word, version, note, confirm
 
 
+def parse_accept_all_request(body: bytes) -> tuple[str, str, str]:
+    """`(project_id, card, shown_digest)` of an Accept all body, exactly `project_id`, `card` and `members`, each a non-empty string (#2276)."""
+    try:
+        value = json.loads(body.decode("utf-8"), object_pairs_hook=reject_duplicate_keys,
+                           parse_constant=reject_nonfinite_literal)
+    except RecursionError as error:
+        raise ValueError("the request is nested too deeply") from error
+    if not isinstance(value, dict) or set(value) != {"project_id", "card", "members"}:
+        raise ValueError("the request must be an object of project_id, card and members")
+    for name in ("project_id", "card", "members"):
+        if not isinstance(value[name], str) or not value[name]:
+            raise ValueError(f"{name} must be a non-empty string")
+    return value["project_id"], value["card"], value["members"]
+
+
 def tick_on_tracker(slug: str, issue: int, comment_id: int, questions: list[dict],
-                    choices: list[int]) -> None:
+                    choices: list[int]) -> bool:
+    """Tick the boxes; True when this call edited the comment, False when it already read those choices (#2157)."""
     parent = forge_api.api_get(f"repos/{slug}/issues/{issue}")
     if not isinstance(parent, dict) or not isinstance(parent.get("state"), str):
         raise forge_api.ForgeError("payload_invalid", f"issue {issue} has no readable state")
@@ -304,9 +325,10 @@ def tick_on_tracker(slug: str, issue: int, comment_id: int, questions: list[dict
         if len(verified) == len(choices) and all(
                 0 <= choice < len(q["options"]) and q["chosen"] == q["options"][choice]
                 for q, choice in zip(verified, choices)):
-            return
+            return False
         raise Refused(ALREADY)
     fm.edit(slug, comment_id, foa.tick_body(marker.body, choices))
+    return True
 
 
 def look_head(slug: str, pr: int) -> tuple[str, str | None]:
@@ -397,7 +419,7 @@ def answer_criterion(slug: str, issue: int, index: int, answer: str, *, version:
         criterion = next((c for c in criteria if c.index == index), None)
         if criterion is None or criterion.kind != "human":
             raise Refused(REVIEW_GONE)
-        if inbox.criterion_version(issue, criterion) != version:
+        if inbox.review_version(issue, criterion, body) != version:
             raise Refused(REVIEW_EDITED)
         if criterion.ticked:
             if answer == "passed":

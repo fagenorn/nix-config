@@ -36,12 +36,11 @@ class HeldSprintViewTest(unittest.TestCase):
             "project_id": "p00", "sprint_id": A, "title": "Ship the importer",
             "headline": "Ship the importer is holding work and has asked nobody for it",
             "last_status": "the last slice waits on the lead's go", "answered": False,
-            "waiting_since": self.since}])
+            "waiting_since": self.since, "to": None, "to_owner_at": None}])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
-        self.assertEqual(shown["statement"]["headline"], "1 thing needs you")
-        self.assertEqual(shown["statement"]["sentence"], card_entries.HELD_SENTENCE)
-        self.assertEqual(card_entries.HELD_SENTENCE,
-                         "Tell the manager what to do from its sprint, or drop the sprint.")
+        self.assertEqual(shown["statement"]["headline"], "1 card needs you")
+        self.assertEqual(shown["statement"]["sentence"],
+                         "Tell Ship the importer's manager what to do from its sprint, or drop it.")
         self.assertEqual(entry(shown)["held_since"], self.since)
         self.assertEqual((entry(shown)["state"], entry(shown)["ball"]), ("quiet", "nobody"))
 
@@ -81,7 +80,7 @@ class HeldSprintViewTest(unittest.TestCase):
                            now), ["manager"]),
             "owner check card": (line(self.held, now, {("p00", "k1"): check_item("p00", "k1", 13, [])}),
                                  None),
-            "stopped engine run": (line(self.held, now, engine_runs=[stopped_run]), None),
+            "stopped engine run": (line(self.held, now, engine_runs=[stopped_run]), []),
         }
         for name, (shown, reasons) in cases.items():
             with self.subTest(name):
@@ -104,13 +103,56 @@ class HeldSprintViewTest(unittest.TestCase):
             self.assertEqual(
                 len(self.cards(line(with_report(wait_until=iso(R + 30 * MIN)), now))), 1)
 
-    def test_a_stopped_engine_run_is_the_one_thing_that_needs_the_owner(self):
+    def test_a_stated_wait_reads_its_time_and_reason_raises_no_card_and_counts_nothing_until_its_time(self):
+        until = iso(R + 120 * MIN)
+        case = dataclasses.replace(self.held, report=dataclasses.replace(
+            self.held.report, wait_until=until, wait_reason="the daily verification workflow"))
+        shown = line(case, R + 61 * MIN)
+        got = entry(shown)
+        self.assertEqual((got["now_text"], got["now_until"], got["now_reason"]),
+                         ("waiting until", until, "the daily verification workflow"))
+        self.assertEqual(got["ball"], "waiting")
+        self.assertEqual(self.cards(shown), [])
+        self.assertEqual(shown["statement"]["inbox_items"], 0)
+        with self.subTest("after its time"):
+            shown = line(case, R + 121 * MIN)
+            self.assertIsNone(entry(shown)["now_reason"])
+            self.assertEqual(len(self.cards(shown)), 1)
+            self.assertEqual(shown["statement"]["inbox_items"], 1)
+        with self.subTest("quota outranks it"):
+            self.assertIsNone(entry(line(case, R + 61 * MIN, capacity=out()))["now_reason"])
+
+    def test_a_stopped_engine_run_counts_nothing_beside_a_held_sprint(self):
         shown = line(self.held, R + 61 * MIN, engine_runs=[engine_state("stopped.jsonl", LIVE, issue=12)])
         self.assertEqual(self.cards(shown), [])
         self.assertIsNone(entry(shown)["held_since"])
         statement = shown["statement"]
-        self.assertEqual((statement["inbox_items"], statement["headline"], statement["sentence"]),
-                         (1, "1 thing needs you", view.ENGINE_SENTENCE))
+        self.assertEqual((statement["inbox_items"], statement["headline"]), (0, "You're done for now"))
+
+    def test_a_stopped_engine_run_of_a_closed_issue_does_not_hold_back_the_card(self):
+        stopped = [engine_state("stopped.jsonl", LIVE, issue=12)]
+        for name, closed, cards in (("closed", {"p00": {12}}, 1), ("open", {"p00": set()}, 0)):
+            with self.subTest(name):
+                shown = line(self.held, R + 61 * MIN, engine_runs=stopped, closed_issues=closed)
+                self.assertEqual(len(self.cards(shown)), cards)
+
+    def test_a_session_of_a_closed_issues_stopped_run_is_still_the_engines_and_never_the_sprints_movement(self):
+        now = R + 61 * MIN
+        stopped = dataclasses.replace(engine_state("stopped.jsonl", LIVE, issue=12), sessions=("child-1",))
+        output = {"p00": view.ProjectMovement(sessions=(
+            view.SessionMovement("child-1", A, now - MIN, None, None),))}
+        for name, closed, cards in (("closed", {"p00": {12}}, 1), ("open", {"p00": set()}, 0)):
+            with self.subTest(name):
+                shown = line(self.held, now, engine_runs=[stopped], closed_issues=closed, movement=output)
+                self.assertEqual(len(self.cards(shown)), cards)
+
+    def test_a_guest_view_keeps_a_closed_issues_stopped_run_from_holding_back_the_card(self):
+        stopped = [engine_state("stopped.jsonl", LIVE, issue=12)]
+        inputs = dict(states=[state("p00", 1)], sprints={A: self.held}, now_ms=R + 61 * MIN,
+                      engine_runs=stopped, closed_issues={"p00": {12}, "p01": {3}})
+        scoped = guest.scoped(inputs, frozenset({"p00"}))
+        self.assertEqual(scoped["closed_issues"], {"p00": {12}})
+        self.assertEqual(len(self.cards(derive_view(**scoped))), 1)
 
     def test_an_owner_check_card_leaves_only_that_card_to_count(self):
         shown = line(self.held, R + 61 * MIN, {("p00", "k1"): check_item("p00", "k1", 13, [])})
@@ -151,9 +193,10 @@ class HeldSprintViewTest(unittest.TestCase):
     def test_the_held_sentence_is_used_only_when_held_cards_are_all_that_is_counted(self):
         shown = line(self.held, R + 61 * MIN, {("p00", "k9"): open_item("p00", "k9", 99)})
         self.assertEqual(shown["statement"]["inbox_items"], 2)
-        self.assertEqual(shown["statement"]["sentence"], card_entries.HELD_MIXED_SENTENCE)
-        self.assertNotEqual(card_entries.HELD_MIXED_SENTENCE, view.NEEDS_SENTENCE)
-        self.assertNotIn("links to the tracker, where", card_entries.HELD_MIXED_SENTENCE)
+        self.assertEqual(shown["statement"]["sentence"],
+                         "Answer a GitHub card on GitHub through its link, and Ship the importer in its own sprint below.")
+        self.assertNotEqual(shown["statement"]["sentence"], view.NEEDS_SENTENCE)
+        self.assertNotIn("links to the tracker, where", shown["statement"]["sentence"])
 
     def test_a_sprint_waiting_on_quota_raises_none_even_when_every_profile_is_out(self):
         now = R + 120 * MIN

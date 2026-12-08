@@ -74,6 +74,10 @@ round is
 
     {"questions": [{"question": "<the ask, at most 140 characters>",
                     "context": "<optional, at most 400 characters>", "blocks": "<one line>",
+                    "what": "<optional, one line, at most 140 characters>",
+                    "why_you": "<optional, one line, at most 200 characters>",
+                    "steps": "<optional, at most 400 characters, may span lines>",
+                    "after": "<optional, one line, at most 200 characters>",
                     "options": ["<one line, at most 80 characters>", ...],
                     "recommended": "<exact text of one option>",
                     "needs_words": ["<exact text of an option>", ...],
@@ -83,8 +87,17 @@ round is
                     "pictures": [{"file": "<path>", "line": "<one line, at most 140 characters>",
                                   "pair": "before" | "after"}, ...],
                     "look": {"issue": <n>, "pr": <n>, "head": "<40-hex>", "approve": "<exact text of one option>"},
-                    "replaces": {"round": <id>, "index": <n>}}, ...],
+                    "replaces": {"round": <id>, "index": <n>},
+                    "need": {"issue": <n>, "credential": true, "start": true}}, ...],
      "blocker": true | false}                   (blocker optional, default false)
+
+`need` is optional and marks the question as something only a person can supply for one issue: `issue` is
+a whole number of at least 1, `credential` (a key or account, given as `true`) and `start` (asked in the
+sprint's start round, as `true`) are optional, and any other member or value is refused (`NEED_SHAPE`). A
+question whose need is a `credential` may offer exactly one option and takes no `needs_words`
+(`CREDENTIAL_WORDS`); every other question offers two to four options. A round with `need` marks is an ordinary
+round: taken beside any open question and at most ten questions. The console records the mark, and the close-out
+lists a need with no `start` as missed at the start. The command sends it as given.
 
 `look` is optional and marks the question as the owner's look at a pull request before merge: the console
 checks it and records the owner's approval itself when that option is picked with no words typed beside it
@@ -102,7 +115,7 @@ spend, a permission escalation), never on a design choice.
 
 A question with an `action` must be `owner_only`: the action names one exact Bash command, one line of
 at most 4096 characters, that is no merge, rerun or release, and `approve` names the option that approves
-it (`ACTION_*` refusals). When the owner picks that option with no words, the manager's `sprint permit`
+it (`ACTION_*` refusals). When the owner, or the sprint's starter, picks that option with no words, the manager's `sprint permit`
 hook lets that exact command run once within 60 minutes of the answer
 (`agent_tools.console.permit.judge_action`); the command sends it as given.
 
@@ -126,8 +139,11 @@ each picture's id in place (the console takes at most 65536 bytes): a refusal is
 refused before sending: <reason>` and exit 1. It then reads every file before it uploads any: a file that
 cannot be read, or one over 2 MiB, is exit 2 and nothing is uploaded or sent. Whether a picture
 belongs to the sprint, and the sprint's state, stay the console's to decide: before it uploads
-anything it asks the console to check the round with its `file` members left out (`"dry_run":
-true`, which writes nothing), and a refusal there is exit 1 with nothing uploaded.
+anything it asks the console to check the round (`"dry_run": true`, which writes nothing), naming
+each held-back `file` by its content hash (the sha256 of its bytes, which is its id) and listing
+those ids in `"uploading"`, so a refusal there, an unchanged `replaces` included, is exit 1 with
+nothing uploaded. The size check runs twice: on the round with placeholder ids before any file is read, and
+on the dry-run body as sent, the larger of the two.
 
 On success it prints `sprint: round <id> sent, <n> questions` (`1 question` when n is 1) and exit
 0; a 200 answer without integer `round` and `questions` is `sprint: refused 200: unreadable
@@ -136,7 +152,14 @@ round: the console decides, in one place.
 After the console accepts it, the command prints to stderr one line `sprint: warning: rewrite
 "<sentence>" without "<word>"; write instead: <write instead>` per listed word
 (`WORD_ROWS`) that a question's ask, context or options uses, once each and in list
-order; the text is sent and stored as before and the exit stays 0.
+order; the text is sent and stored as before and the exit stays 0. After those it prints, from the
+console's final 200 answer only (never from the dry run), one more stderr line for each entry of its `no_steps` list
+(#2343), a question whose card would say "No steps given": `sprint: warning: question <n> "<ask>" has no steps;
+send it again with steps<, what, why_you as the entry lacks them> and "replaces": {"round": <id>, "index": <i>}`
+(`<n>` counts from 1, `<i>` from 0, `<id>` is the round just sent; `"<ask>"` is the ask JSON-quoted, so a newline in it
+stays on the one line). The round is stored and the exit stays 0; an answer without the member prints nothing, and a
+member that is not a list (or an entry that is not well formed, its `lacks` not `steps` then optionally `what`,
+`why_you`) is ignored.
 
 `sprint withdraw-question` reads the secret the same way and sends `POST /api/withdraw-question` with
 `{"sprint_id", "secret", "round", "index"}`, no `Origin`, for the question `--index` (an integer of at
@@ -327,6 +350,7 @@ two patterns of a row both find is one word. `WORD_SEPARATORS`, `WORD_MAIN`, `WO
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import http.client
 import json
@@ -340,7 +364,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import (manager, own_reads, permit, project_question_hook,
+from agent_tools.console import (card_parts, manager, own_reads, permit, project_question_hook,
                                  prompt_card, service, sprints)
 from agent_tools.console.console import port_number
 
@@ -359,7 +383,9 @@ REPORT_HELP = """the report's members, all required:
 
 optional:
   wait_until:  an ISO 8601 UTC time, "2027-01-15T10:00:00Z": after now and at most 24 hours
-               ahead; the console sends no idle nudge until then
+               ahead; send wait_reason with it; until then the console sends no idle nudge and
+               brings nothing back, and the page reads: waiting until <time>: <reason>
+  wait_reason: one line, what the sprint waits for, no issue number; only with wait_until
   paused:      one line, why the lead paused the sprint, no issue number; it stands until a
                report without it. Send wait_until or paused, never both
   pictures:    at most 8, [{"file": "<path to a PNG>", "line": "<one line, at most 140
@@ -739,6 +765,33 @@ def warn(texts: Iterable[str]) -> None:
         print(WARNING.format(sentence=f.sentence, word=f.word, instead=WORD_ROWS[f.row][1]), file=sys.stderr)
 
 
+NO_STEPS_WARNING = ('sprint: warning: question {n} {ask} has no steps; send it again with {lacks} '
+                    'and "replaces": {{"round": {round}, "index": {index}}}')
+LINE_BREAKS = {0x85: "\\u0085", 0x2028: "\\u2028", 0x2029: "\\u2029"}
+
+
+def warn_no_steps(round_id: int, no_steps: object, round_: dict) -> None:
+    """One stderr line per question the console's final answer says lacks steps (#2343); a bad member is ignored.
+
+    The ask is printed JSON-quoted, with the line breaks JSON leaves literal (`LINE_BREAKS`) escaped too, so no line
+    break in it splits the one line; an entry whose `lacks` is not one
+    of `card_parts.LACKS` (the names `card_parts.lacking` gives, `steps` always first) is a bad member."""
+    if not isinstance(no_steps, list):
+        return
+    asked = round_.get("questions")
+    for entry in no_steps:
+        if not (isinstance(entry, dict) and type(entry.get("index")) is int
+                and entry.get("lacks") in card_parts.LACKS):
+            continue
+        index = entry["index"]
+        question = asked[index] if isinstance(asked, list) and 0 <= index < len(asked) else None
+        ask_text = question.get("question") if isinstance(question, dict) else None
+        if not isinstance(ask_text, str):
+            continue
+        print(NO_STEPS_WARNING.format(n=index + 1, ask=json.dumps(ask_text, ensure_ascii=False).translate(LINE_BREAKS),
+                                      lacks=", ".join(entry["lacks"]), round=round_id, index=index), file=sys.stderr)
+
+
 class HookFailure(Exception):
     """A hook input or a console reply `sprint permit` cannot use; `str(error)` is the reason."""
 
@@ -1067,15 +1120,6 @@ def with_ids(round_: dict, ids: dict[int, str]) -> dict:
         for question in round_["questions"]]}
 
 
-def without_files(round_: dict) -> dict:
-    """A copy of `round_` keeping only the picture members that already name a picture id."""
-    return {**round_, "questions": [
-        {**question, "pictures": [m for m in question["pictures"]
-                                  if not (isinstance(m, dict) and isinstance(m.get("file"), str))]}
-        if isinstance(question, dict) and isinstance(question.get("pictures"), list) else question
-        for question in round_["questions"]]}
-
-
 def send_round(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     round_ = read_object(args.round_file, "round")
@@ -1086,18 +1130,25 @@ def send_round(args: argparse.Namespace, sprint: str) -> str:
             sprints.checked_round(named)
         except sprints.Refused as error:
             raise Refused(f"sprint: refused before sending: {error}") from error
-        # An id is as long as its placeholder, so the whole request's size is known before an upload.
+        # An id is as long as its placeholder, so the whole request's size is known before a file is read.
         if len(json.dumps({"sprint_id": sprint, "secret": secret, "round": named}).encode()
                ) > service.MAX_ASK_BYTES:
             raise Refused("sprint: refused before sending: the round is larger than "
                           f"{service.MAX_ASK_BYTES} bytes")
         check_header_secret(secret)
         files = [read_picture(Path(m["file"])) for m in members]
-        # The console judges the named pictures and the sprint's state now, so a refusal leaves
-        # nothing uploaded; the uploads are the first write.
-        ask(args.port, "POST", service.ASK_PATH, json.dumps(
-            {"sprint_id": sprint, "secret": secret, "round": without_files(round_),
-             "dry_run": True}).encode())
+        # A picture's id is the sha256 of its bytes, so the console judges the whole round now, an
+        # unchanged `replaces` included, and a refusal leaves nothing uploaded; the uploads are
+        # the first write. An id is as long as the one it names, so the dry run, the larger of the
+        # two bodies, is measured as sent: one id per distinct content, not per file.
+        local = {id(m): hashlib.sha256(data).hexdigest() for m, data in zip(members, files)}
+        dry_run = json.dumps(
+            {"sprint_id": sprint, "secret": secret, "round": with_ids(round_, local),
+             "dry_run": True, "uploading": sorted(set(local.values()))}).encode()
+        if len(dry_run) > service.MAX_ASK_BYTES:
+            raise Refused("sprint: refused before sending: the round is larger than "
+                          f"{service.MAX_ASK_BYTES} bytes")
+        ask(args.port, "POST", service.ASK_PATH, dry_run)
         ids = {id(m): upload(args.port, sprint, secret, data) for m, data in zip(members, files)}
         round_ = with_ids(round_, ids)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "round": round_}).encode()
@@ -1110,6 +1161,7 @@ def send_round(args: argparse.Namespace, sprint: str) -> str:
     except (ValueError, KeyError, TypeError) as error:
         raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
     warn(round_texts(round_))
+    warn_no_steps(sent, answer.get("no_steps"), round_)
     noun = "question" if questions == 1 else "questions"
     return f"sprint: round {sent} sent, {questions} {noun}"
 

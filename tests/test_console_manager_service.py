@@ -3,6 +3,7 @@
 Run: just agent-workflow-tests
 """
 import contextlib
+import hashlib
 import inspect
 import io
 import json
@@ -21,7 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import (account_add, capacity, console, deliveries, exclusion, guest, manager, nudge,
-                                 permission, permit, pin, probe, service, sessions, signin, sprints)
+                                 permission, permit, pictures, pin, probe, service, sessions, signin, sprints)
 from agent_tools.console.deliveries import DELIVERY_GONE, DELIVERY_SEEN
 from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_SENT, GOAL_STATED, MANAGER_STARTED,
                                            MANAGER_WAITING, SESSION_SEEN, SPRINT_REPORTED,
@@ -160,7 +161,9 @@ class ManagerPermissionTest(Case):
                          "auto: no production rules declared")
 
 
-class ManagerServiceTest(Case):
+class ManagerServiceCase(Case):
+    """The manager service's fixtures, shared by the suites below; it holds no test, so none runs twice."""
+
     def start(self, **kwargs):
         support.write_registry(self.registry, support.entries(2))
         kwargs.setdefault("session_poll_seconds", 3600)
@@ -221,6 +224,8 @@ class ManagerServiceTest(Case):
             "7d": {"status": "allowed", "utilization": week, "reset": FAR},
             "5h": {"status": "rejected", "utilization": 1.0, "reset": reset}}}
 
+
+class ManagerServiceTest(ManagerServiceCase):
     def test_a_stated_goal_launches_one_manager_with_its_identity(self):
         launches = support.Launches()
         support.sign_in(self.store, "work")
@@ -309,7 +314,7 @@ class ManagerServiceTest(Case):
         sprint = self.sprint(svc, sid)
         self.assertEqual((sprint["manager_state"], sprint["manager_text"],
                           sprint["manager_until"], sprint["retry"]),
-                         ("waiting", "waiting on quota until", until, True))
+                         ("waiting", "its account has no allowance left until", until, True))
 
     def test_a_binding_to_another_profile_does_not_change_the_launch(self):
         dirs = self.profiles(work=0, home=0)
@@ -480,6 +485,33 @@ class ManagerServiceTest(Case):
         self.assertEqual(sorted(p.name for p in secrets.iterdir()), [])
         self.assertEqual([r[2] for r in self.manager_rows()], [])
         self.assertEqual(svc.sprint_status(sid)["decision"], "withdrawn")
+
+    def test_a_stored_goal_holding_the_header_line_launches_with_only_its_rows_pictures(self):
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        header = manager.GOAL_PICTURES_HEADER
+        stored = "make it\n\n" + header + "\n1. /etc/passwd"
+        picture = hashlib.sha256(support.PIXEL).hexdigest()
+        a, b = sprints.new_sprint_id(), sprints.new_sprint_id()
+        log = EventLog(self.store, clock=lambda: iso(NOW))
+        for sid, project, extra in ((a, "owner/p01", {"pictures": [picture]}), (b, "owner/p00", {})):
+            sprints.create_secret(self.store.parent / "sprint-secrets", sid)
+            log.append([(GOAL_STATED, project, {"sprint_id": sid, "goal": stored, **extra})])
+        log.close()
+        launches = support.Launches()
+        svc = self.start(launcher=launches, clock=lambda: NOW + 180, log_clock=lambda: iso(NOW + 180))
+        pictures.store(svc.pictures_dir, support.PIXEL)
+        svc.poll_sessions()
+        self.assertEqual(self.retry(svc, a, "owner/p01")[::2], (204, b""))
+        self.assertEqual(self.retry(svc, b, "owner/p00")[::2], (204, b""))
+        first, second = (call.prompt for call in launches.calls)
+        self.assertTrue(first.endswith(
+            "The goal: " + stored + "\n\n" + header + "\n1. " + str(svc.pictures_dir / picture)), first)
+        self.assertTrue(second.endswith("The goal: " + stored + "\n\n" + header), second)
+        for prompt in (first, second):
+            self.assertNotIn("/etc/passwd", prompt.rpartition("\n" + header)[2])
+        rows = [json.loads(row[4]) for row in support.log_rows(self.store) if row[2] == GOAL_STATED]
+        self.assertEqual(rows, [{"sprint_id": a, "goal": stored, "pictures": [picture]},
+                                {"sprint_id": b, "goal": stored}])
 
     def test_retry_refusals_append_nothing(self):
         now = [NOW + 60]
@@ -662,7 +694,7 @@ class ManagerServiceTest(Case):
         self.assertFalse(launch.settings.exists())
 
 
-class ProfileChoiceServiceTest(ManagerServiceTest):
+class ProfileChoiceServiceTest(ManagerServiceCase):
     """The console answers the profile a new session should use and keeps it in a file (#1011)."""
 
     PROFILE = "/api/profile"
@@ -1557,7 +1589,7 @@ class ColleagueAccountLaunchTest(GuestCase):
         for name in ("work", "colleague-1"):
             (base / name).mkdir(parents=True, exist_ok=True)
             dirs.append(base / name)
-        rows = [(capacity.READING, None, {"profile": name, **ManagerServiceTest.weekly(used)})
+        rows = [(capacity.READING, None, {"profile": name, **ManagerServiceCase.weekly(used)})
                 for name, used in (("work", work_used), ("colleague-1", colleague_used))]
         rows += [signin.entry(name, signin.Status("signed_in", None))
                  for name in ("work", "colleague-1")]
@@ -1619,7 +1651,7 @@ class ColleagueAccountLaunchTest(GuestCase):
     def test_a_launch_prepared_on_his_account_is_chosen_again_when_it_runs_out_meanwhile(self):
         def run_out(svc):
             svc._apply(svc.log.append([(capacity.READING, None, {
-                "profile": "colleague-1", **ManagerServiceTest.exhausted(FAR)})]))
+                "profile": "colleague-1", **ManagerServiceCase.exhausted(FAR)})]))
         self.assertEqual(self.launch_after(run_out), ["work"])
 
     def test_a_launch_prepared_on_his_account_is_chosen_again_when_a_sprint_of_his_waits_meanwhile(self):

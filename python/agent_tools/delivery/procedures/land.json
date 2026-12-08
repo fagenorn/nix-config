@@ -2,10 +2,10 @@
   "format": 1,
   "inputs": ["holder", "issue", "repo", "repo_root"],
   "stops": {
-    "land": {"need": "owner-decision", "reenter": "attempt"},
-    "claim-lost": {"need": "owner-decision", "reenter": "attempt"},
+    "land": {"need": "owner-decision", "reenter": "attempt", "answerable": false},
+    "claim-lost": {"need": "owner-decision", "reenter": "attempt", "answerable": false},
     "claim": {"need": "retry", "reenter": "attempt"},
-    "head-moved": {"need": "owner-decision", "reenter": "attempt"},
+    "head-moved": {"need": "owner-decision", "reenter": "attempt", "answerable": false},
     "checks": {"need": "owner-decision", "reenter": "attempt"},
     "checks-fix": {"need": "owner-decision", "reenter": "attempt"},
     "checks-fix-review": {"need": "owner-decision", "reenter": "attempt"},
@@ -15,11 +15,14 @@
     "sync-review": {"need": "owner-decision", "reenter": "attempt"},
     "sync-fix": {"need": "owner-decision", "reenter": "attempt"},
     "land-contended": {"need": "retry", "reenter": "attempt"},
-    "merge": {"need": "owner-decision", "reenter": "attempt"},
-    "unreleased-lock": {"need": "owner-decision", "reenter": "attempt"}
+    "merge": {"need": "owner-decision", "reenter": "attempt", "answerable": false},
+    "unreleased-lock": {"need": "owner-decision", "reenter": "attempt", "answerable": false},
+    "awaiting-look": {"need": "owner-look", "reenter": "attempt"},
+    "main-red": {"need": "retry", "reenter": "attempt"}
   },
   "steps": [
-    {"id": "attempt", "stage": "landing", "kind": "call", "procedure": "land-attempt", "holds": "live", "on": {"done": "release", "land": "release", "claim-lost": "release", "claim": "release", "head-moved": "release", "checks": "release", "checks-fix": "release", "checks-fix-review": "release", "checks-pending": "release", "sync": "release", "sync-contention": "release", "sync-review": "release", "sync-fix": "release", "land-contended": "release", "merge": "release", "unreleased-lock": "release"}},
-    {"id": "release", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "release", "holds": "live", "in": ["run.repo_root", "run.issue", "run.repo", "run.holder", "attempt.items"], "on": {"land": "land", "claim-lost": "claim-lost", "claim": "claim", "head-moved": "head-moved", "checks": "checks", "checks-fix": "checks-fix", "checks-fix-review": "checks-fix-review", "checks-pending": "checks-pending", "sync": "sync", "sync-contention": "sync-contention", "sync-review": "sync-review", "sync-fix": "sync-fix", "land-contended": "land-contended", "merge": "merge", "unreleased-lock": "unreleased-lock", "done": "done", "unreleased": "unreleased-lock", "refused": "unreleased-lock"}}
+    {"id": "attempt", "stage": "landing", "kind": "call", "procedure": "land-attempt", "holds": "live", "on": {"done": "waited", "land": "release", "claim-lost": "release", "claim": "release", "head-moved": "release", "checks": "release", "checks-fix": "release", "checks-fix-review": "release", "checks-pending": "release", "sync": "release", "sync-contention": "release", "sync-review": "release", "sync-fix": "release", "land-contended": "release", "merge": "release", "unreleased-lock": "release", "awaiting-look": "release", "main-red": "release"}},
+    {"id": "waited", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "forced-wait", "holds": "live", "in": ["run.holder"], "on": {"forced": "release", "none": "release", "error": "release", "refused": "release"}},
+    {"id": "release", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "release", "holds": "live", "in": ["run.repo_root", "run.issue", "run.repo", "run.holder", "attempt.items"], "on": {"land": "land", "claim-lost": "claim-lost", "claim": "claim", "head-moved": "head-moved", "checks": "checks", "checks-fix": "checks-fix", "checks-fix-review": "checks-fix-review", "checks-pending": "checks-pending", "sync": "sync", "sync-contention": "sync-contention", "sync-review": "sync-review", "sync-fix": "sync-fix", "land-contended": "land-contended", "merge": "merge", "unreleased-lock": "unreleased-lock", "awaiting-look": "awaiting-look", "main-red": "main-red", "done": "done", "unreleased": "unreleased-lock", "refused": "unreleased-lock"}}
   ]
 }

@@ -58,10 +58,10 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
-from agent_tools.claims import forge_markers, owner_actions
+from agent_tools.claims import forge_markers
 from agent_tools.console import inbox
 from agent_tools.delivery import look_marker
-from agent_tools.system import forge_api
+from agent_tools.system import forge_api, github_remote
 from agent_tools.system.forge_api import ForgeError
 
 DEFAULT_URL = "http://127.0.0.1:27184"
@@ -251,6 +251,21 @@ def _read_status(project: Mapping[str, Any], after: datetime) -> str | None:
     return "not_read" if began is None or began < after else None
 
 
+def _checks(view: Mapping[str, Any]) -> list:
+    """Every check the view carries: an open item, or a member of a held-checks card (#2276) in `inbox.open` or,
+    when a colleague holds it, `inbox.coming_up`. A not-ready single item in `coming_up` is not a raised card."""
+    inbox_view = view.get("inbox") or {}
+    found = []
+    for item in inbox_view.get("open") or []:
+        members = item.get("checks") if isinstance(item, dict) else None
+        found.extend(members if isinstance(members, list) else [item])
+    for item in inbox_view.get("coming_up") or []:
+        members = item.get("checks") if isinstance(item, dict) else None
+        if isinstance(members, list):
+            found.extend(members)
+    return found
+
+
 def judge_state(view: Mapping[str, Any], repo: str, issue: int, pr: int, after: datetime,
                 looks: frozenset[int], slug_of: Callable[[str], str | None]) -> tuple[int, dict]:
     """The verdict of the console's view for the landing: `(exit code, output)`."""
@@ -261,7 +276,7 @@ def judge_state(view: Mapping[str, Any], repo: str, issue: int, pr: int, after: 
         return NOT_YET, {**who, "status": "not_registered"}
     if None not in statuses:
         return NOT_YET, {**who, "status": statuses[0]}
-    items = (view.get("inbox") or {}).get("open") or []
+    items = _checks(view)
     keys = sorted(str(item.get("key")) for item in items if isinstance(item, dict)
                   and str(item.get("repo", "")).lower() == repo.lower()
                   and item.get("issue") == issue and item.get("kind") == REVIEW_KIND
@@ -303,7 +318,7 @@ def main(argv=None, *, get=None, comments=None, state=None, activated_at=None,
     state = state or default_state
     activated_at = activated_at or default_activated_at
     fixed_activation = fixed_activation or default_fixed_activation
-    slug_of = slug_of or owner_actions.checkout_slug
+    slug_of = slug_of or github_remote.checkout_slug
     try:
         args = _parse(sys.argv[1:] if argv is None else argv)
     except Usage as error:

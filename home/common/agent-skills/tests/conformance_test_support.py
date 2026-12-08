@@ -22,11 +22,21 @@ directory, installed by the resolver family's own `install_home` (#147 D7). A
 case that needs another manifest, declaration or none of the standards runs
 under `platform_env` instead. HERMETIC_ENV's
 PYTHONPATH is the recipe's, made absolute.
+
+There are two seams. `run` starts the engine as a child process: the cases
+about the process itself use it (the CI exit code, usage errors, stdout-only
+output, the read-only checks and the validators). `run_in_process` calls
+`conformance.main` in this process under the same hermetic environment and the
+requested working directory, and answers the same (exit code, stdout, stderr):
+the cases whose subject is the report use it, through `doctor`, because a child
+costs an interpreter start-up and a full import of the engine each time. It
+restores `os.environ` and the working directory, so nothing leaks between cases.
 """
 
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import shutil
@@ -108,6 +118,30 @@ def run(*args: str, env: dict | None = None,
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def run_in_process(*args: str, env: dict | None = None,
+                   cwd: str | Path | None = None) -> tuple[int, str, str]:
+    """`run`'s answer without the child: `conformance.main` in this process.
+
+    `os.environ` is replaced by `env` (HERMETIC_ENV by default) for the call and
+    restored after it; the working directory is `cwd` for the call and restored
+    after it. A `SystemExit` (the parser's usage exit) maps to its code.
+    """
+    out, err = io.StringIO(), io.StringIO()
+    origin = os.getcwd()
+    code: object
+    with mock.patch.dict(os.environ, HERMETIC_ENV if env is None else env, clear=True), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            if cwd is not None:
+                os.chdir(cwd)
+            code = conformance.main(list(args))
+        except SystemExit as stop:
+            code = stop.code
+        finally:
+            os.chdir(origin)
+    return (0 if code is None else code if isinstance(code, int) else 1), out.getvalue(), err.getvalue()
+
+
 @contextlib.contextmanager
 def fixture():
     """A temporary directory, as a Path."""
@@ -121,8 +155,8 @@ def doctor(case, root, *extra: str, env: dict | None = None) -> tuple[dict, dict
     Tasks 2-7 read every check through this, so no case re-spells the run, the
     exit assertion or the id index.
     """
-    code, out, err = run("run", "--purpose", "doctor", "--repo-root", str(root),
-                         *extra, env=env)
+    code, out, err = run_in_process("run", "--purpose", "doctor", "--repo-root", str(root),
+                                    *extra, env=env)
     case.assertEqual(code, 0, err)
     report = json.loads(out)
     return report, {c["id"]: c for c in report["checks"]}

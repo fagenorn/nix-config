@@ -51,6 +51,7 @@ h1, h2, p, ul { margin: 0; padding: 0; }
 .top { position: sticky; top: 0; z-index: 10; background: var(--base); border-bottom: 1px solid var(--hair); }
 .top-in { max-width: 1360px; margin: 0 auto; padding: 8px 48px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; min-height: 56px; }
 .brand { font-weight: 600; color: var(--sub1); white-space: nowrap; letter-spacing: -.005em; }
+.top-who { color: var(--sub0); font-size: .8125rem; }
 .conn { color: var(--ov2); font-size: .8125rem; }
 .nav { color: var(--sub0); font-size: .8125rem; text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; min-height: 24px; }
 .nav:hover { color: var(--text); }
@@ -80,7 +81,22 @@ main.spend h1 { font: 600 1.375rem/1.3 var(--display); color: var(--text); }
 .row-name { overflow-wrap: anywhere; min-width: 0; }
 .row .usd, .row .approx { grid-column: 2; text-align: right; }
 .row .tokens { grid-column: 1 / -1; }
+.time { margin-top: 64px; padding-top: 32px; border-top: 1px solid var(--hair); scroll-margin-top: 57px; }
+.time h2 { font: 600 1.375rem/1.3 var(--display); color: var(--text); }
+.time-lead { margin-top: 8px; color: var(--text); overflow-wrap: anywhere; }
+.time-lead + .time-lead { margin-top: 2px; color: var(--sub0); }
+.time-note { margin-top: 8px; color: var(--ov2); font-size: .8125rem; }
+.time-head, .time-bucket { display: grid; grid-template-columns: minmax(0, 1fr) 6.5rem 6.5rem; gap: 0 16px; padding: 10px 0; }
+.time-head { margin-top: 20px; padding-bottom: 6px; color: var(--sub0); font-size: .8125rem; }
+.time-bucket { border-top: 1px solid var(--hair); }
+.time-head span:not(:first-child), .time-bucket span:not(:first-child) { text-align: right; }
+.time-sprints { margin-top: 24px; }
+.time-sprint { padding: 10px 0; border-top: 1px solid var(--hair); }
+.time-sprint-title { overflow-wrap: anywhere; min-width: 0; }
+.time-sprint p { color: var(--sub0); font-size: .8125rem; overflow-wrap: anywhere; }
 @media (max-width: 480px) {
+  .time { margin-top: 48px; padding-top: 24px; }
+  .time-head, .time-bucket { grid-template-columns: minmax(0, 1fr) 4.5rem 4.5rem; gap: 0 8px; }
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
   main.spend { padding: 24px 16px 48px; }
 }
@@ -90,15 +106,18 @@ main.spend h1 { font: 600 1.375rem/1.3 var(--display); color: var(--text); }
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">Console</span><a class="nav" href="/">Desk</a><span class="conn" id="conn" role="status">Reconnecting…</span></div></header>
+<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" href="/">Desk</a><a class="nav" href="#time">Time</a><span class="conn" id="conn" role="status">Reconnecting…</span></div></header>
 <main class="spend">
-<h1>Spend</h1>
-<div class="spans" id="spans" role="group" aria-label="Span"></div>
+<section id="spend" aria-labelledby="spend-heading">
+<h1 id="spend-heading">Spend</h1>
+<div class="spans" id="spans" role="group" aria-label="Spend span"></div>
 <p class="estimate-note" id="note"></p>
 <section id="item" aria-label="Opened item"></section>
 <section id="summary" aria-label="Total"></section>
 <section id="trend" aria-label="Per day"></section>
 <section id="breakdowns" aria-label="Breakdowns"></section>
+</section>
+<section class="time" id="time" aria-label="Time"></section>
 </main>
 <script>
 const SPANS = [["Today", 1], ["7 days", 7], ["30 days", 30]];
@@ -112,7 +131,8 @@ const ASPECTS = {
   managers: "Managers", deliveries: "Deliveries", outside_sprint: "Outside-sprint sessions",
   questions: "Questions", keepalive: "Keepalive pings", unattributed: "unattributed",
 };
-const state = {span: 7, view: null};
+const NOT_KNOWN = "not known";
+const state = {span: 7, view: null, opened: null};
 
 function zero() {
   return {input: 0, cache_write: 0, cache_read: 0, output: 0, dollars: 0, approximate: false};
@@ -235,6 +255,56 @@ function breakdown(heading, dimension, days, titles) {
   section.appendChild(list);
   return section;
 }
+function timeAmount(minutes) {
+  const n = Math.round(minutes);
+  if (n < 60) return n + " min";
+  return Math.floor(n / 60) + " h" + (n % 60 === 0 ? "" : " " + String(n % 60).padStart(2, "0") + " min");
+}
+function timeParts(span, key, legend) {
+  const row = span ? span.rows.find((r) => (r.sprint_id || "") === key) : null;
+  if (!row) return "nothing";
+  const parts = legend.filter((e) => row.buckets[e.bucket] >= 0.5).map((e) => e.words + " " + timeAmount(row.buckets[e.bucket]));
+  if (row.unknown >= 0.5) parts.push(NOT_KNOWN + " " + timeAmount(row.unknown));
+  return parts.length ? parts.join(" · ") : "nothing";
+}
+function timeSection(host) {
+  const section = [el("h2", "", "Time"),
+    el("p", "time-note", "Time always covers today and the last 7 days, whatever span Spend shows.")];
+  if (host === null || host === undefined) {
+    section.push(el("p", "time-lead", "Time shows once the console has read the engine's runs."));
+    return section;
+  }
+  section.push(el("p", "time-lead", host.today.text));
+  section.push(el("p", "time-lead", host.week.text));
+  section.push(el("p", "time-note", "Minutes add up across tasks, so a day can hold more than 24 hours."));
+  const head = el("div", "time-head");
+  for (const text of ["", "Today", "7 days"]) head.appendChild(el("span", "", text));
+  section.push(head);
+  const lines = host.legend.map((e) => [e.words, host.today.buckets[e.bucket], host.week.buckets[e.bucket]])
+    .concat([[NOT_KNOWN, host.today.unknown, host.week.unknown]]);
+  const list = el("ol", "rows");
+  for (const [name, today, week] of lines) {
+    if (today < 0.5 && week < 0.5) continue;
+    const item = el("li", "time-bucket");
+    item.appendChild(el("span", "", name));
+    item.appendChild(el("span", "", timeAmount(today)));
+    item.appendChild(el("span", "", timeAmount(week)));
+    list.appendChild(item);
+  }
+  section.push(list);
+  const sprints = el("ol", "rows time-sprints");
+  for (const row of host.week.rows) {
+    const key = row.sprint_id || "";
+    const item = el("li", "time-sprint");
+    item.dataset.sprint = key;
+    item.appendChild(el("span", "time-sprint-title", row.title));
+    item.appendChild(el("p", "", "Today: " + timeParts(host.today, key, host.legend)));
+    item.appendChild(el("p", "", "7 days: " + timeParts(host.week, key, host.legend)));
+    sprints.appendChild(item);
+  }
+  section.push(sprints);
+  return section;
+}
 function itemOf(hash) {
   const found = /^#(sprint|run)=(.+)$/.exec(hash || "");
   if (!found) return null;
@@ -287,13 +357,19 @@ function showPressed() {
 }
 function render(view) {
   state.view = view;
+  const who = document.getElementById("top-who");
+  who.textContent = view.host || "";
+  who.hidden = !view.host;
   showPressed();
+  document.getElementById("time").replaceChildren(...timeSection(view.host_time));
   const note = document.getElementById("note");
   const summary = document.getElementById("summary");
   const trend = document.getElementById("trend");
   const breakdowns = document.getElementById("breakdowns");
   const item = document.getElementById("item");
-  const opened = itemOf(window.location.hash);
+  // The top bar's Time link sets the fragment to #time; the item it replaced stays open.
+  if (window.location.hash !== "#time") state.opened = itemOf(window.location.hash);
+  const opened = state.opened;
   if (view.spend === null || view.spend === undefined) {
     note.textContent = "";
     item.replaceChildren();
@@ -320,6 +396,7 @@ for (const [text, span] of SPANS) {
   const button = el("button", "span btn-quiet", text);
   button.setAttribute("type", "button");
   button.dataset.span = String(span);
+  button.setAttribute("aria-controls", "spend");
   button.addEventListener("click", () => {
     state.span = span;
     if (state.view) render(state.view); else showPressed();

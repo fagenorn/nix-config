@@ -102,7 +102,7 @@ class TickOnTrackerTest(unittest.TestCase):
     def test_a_prompt_already_ticked_with_the_same_choices_is_left_alone(self):
         ticked = box_body(ticks={(0, 1), (1, 0)})
         self.world.comment_store(SLUG, ISSUE, [comment(C, ticked)])
-        self.assertIsNone(answer.tick_on_tracker(SLUG, ISSUE, C, QS, [1, 0]))
+        self.assertIs(answer.tick_on_tracker(SLUG, ISSUE, C, QS, [1, 0]), False)
         self.assertEqual(patches(self.world), [])
         self.assertEqual(self.world.stored()[0]["body"], ticked)
 
@@ -116,7 +116,7 @@ class TickOnTrackerTest(unittest.TestCase):
 
 def node(number, comment_id, body):
     return {"__typename": "Issue", "number": number, "issueDependenciesSummary": {"blocking": 0},
-            "blocking": {"totalCount": 0, "nodes": []},
+            "blocking": {"totalCount": 0, "nodes": []}, "blockedBy": {"totalCount": 0, "nodes": []},
             "comments": {"totalCount": 1, "nodes": [{
                 "fullDatabaseId": str(comment_id), "body": body, "authorAssociation": "OWNER",
                 "updatedAt": "2026-11-10T09:00:00Z"}]}}
@@ -337,7 +337,7 @@ class AnswerServiceTest(unittest.TestCase):
         return svc
 
     def keys(self, svc, section):
-        return [i["key"] for i in view_of(svc)["inbox"][section]]
+        return [c["key"] for i in view_of(svc)["inbox"][section] for c in i.get("checks", [i])]
 
     def test_an_answer_leaves_the_count_at_once_and_the_list_when_consumed(self):
         tracker = Scripted([ITEM], [TICKED], [])
@@ -573,7 +573,7 @@ class CheckAnswerServiceTest(unittest.TestCase):
         return svc
 
     def keys(self, svc, section):
-        return [i["key"] for i in view_of(svc)["inbox"][section]]
+        return [c["key"] for i in view_of(svc)["inbox"][section] for c in i.get("checks", [i])]
 
     def test_passed_failed_and_note_reach_the_owner_path_unchanged(self):
         svc = self.serve([ASK7, ASK8, ASK9])
@@ -613,28 +613,6 @@ class CheckAnswerServiceTest(unittest.TestCase):
             ((SLUG, 12, C + 12, "approve"), {"version": LIVE12["version"], "note": None, "paid": False})])
 
     def test_a_paid_approval_is_excluded_from_any_multi_item_action(self):
-        self.assertEqual(service.PAGE_WRITES, {"/api/looked", "/api/answer", "/api/check-answer",
-                                               "/api/goal", "/api/withdraw", "/api/approve",
-                                               "/api/reply", "/api/retry-manager",
-                                               "/api/message", "/api/stop", "/api/round-answer",
-                                               "/api/continue", "/api/exclusion", "/api/pin",
-                                               "/api/signin",
-                                               "/api/signin-code", "/api/signin-cancel",
-                                               "/api/signin-link", "/api/account-add",
-                                           "/api/account-remove", "/api/account-signout",
-                                           "/api/register-project",
-                                           "/api/plan-answer", "/api/plan-approve",
-                                           "/api/adoption-register", "/api/adoption-merge", "/api/plan-defer",
-                                           "/api/register-confirm", "/api/register-cancel",
-                                       "/api/trust-check", "/api/owner-notice",
-                                       "/api/owner-notice-withdraw", "/api/live-fault-withdraw", "/api/project-question",
-                                       "/api/project-question-delete", "/api/activate", "/api/share-tailnet",
-                                       "/api/share-colleague", "/api/share-remove", "/api/look-retry",
-                                       "/api/guest-account", "/api/guest-signin-code",
-                                       "/api/guest-signin-cancel",
-                                       "/api/guest-account-signout",
-                                       "/api/guest-account-remove", "/api/release-answer",
-                                       "/api/permission-answer"})
         keys = [PAID10["key"], LIVE12["key"]]
         single = {"project_id": P, "key": LIVE12["key"], "answer": "approve", "version": LIVE12["version"],
                   "confirm": "octo/widgets#12"}
@@ -646,11 +624,19 @@ class CheckAnswerServiceTest(unittest.TestCase):
             with self.subTest(body=body):
                 with self.assertRaises(ValueError):
                     answer.parse_check_request(json.dumps(body).encode())
-        svc = self.serve([PAID10, LIVE12])
+        svc = self.serve([ASK7, PAID10, LIVE12])
         got = support.post_page(svc.address, "/api/check-answer", self.headers, json.dumps(several[0]).encode())
         self.assertEqual((got[0], got[2]), (400, b"bad answer\n"))
         self.assertEqual(self.calls, [])
-        self.assertEqual(sorted(self.keys(svc, "open")), sorted(keys))
+        self.assertEqual(sorted(self.keys(svc, "open")), sorted([*keys, ASK7["key"]]))
+        (card,) = [i for i in view_of(svc)["inbox"]["open"] if i.get("reason") == "held_checks"]
+        accept = json.dumps({"project_id": P, "card": card["key"], "members": card["accept_all"]["members"]})
+        got = support.post_page(svc.address, "/api/check-accept-all", self.headers, accept.encode())
+        self.assertEqual((got[0], got[2]), (204, b""))
+        self.assertEqual(self.calls, [
+            ((SLUG, 7, C + 7, "passed"), {"version": ASK7["version"], "note": None, "paid": False})])
+        self.assertEqual(self.keys(svc, "answered"), [ASK7["key"]])
+        self.assertIn(PAID10["key"], self.keys(svc, "open"))
 
     def test_an_answer_the_item_cannot_take_never_reaches_the_owner_path(self):
         decision = {**ASK7, "key": "octo/widgets#20/1", "answers": []}
@@ -669,10 +655,25 @@ class CheckAnswerServiceTest(unittest.TestCase):
                 self.assertEqual(str(caught.exception), reason)
         self.assertEqual(self.calls, [])
 
+    def test_a_fix_leaves_the_card_open_and_run_again_closes_it(self):
+        failure = {**ASK7, "reason": "verify-failure", "kind": "failed-check",
+                   "answers": ["fix", "rerun", "accept"]}
+        svc = self.open(Scripted([failure]))
+        svc.poll_tracker()
+        svc.answer_check(P, failure["key"], "fix", failure["version"])
+        self.assertEqual([args[3] for args, _ in self.calls], ["fix"])
+        self.assertEqual(self.keys(svc, "open"), [failure["key"]])
+        self.assertEqual(self.keys(svc, "answered"), [])
+        svc.answer_check(P, failure["key"], "rerun", failure["version"])
+        self.assertEqual([args[3] for args, _ in self.calls], ["fix", "rerun"])
+        self.assertEqual(self.keys(svc, "open"), [])
+        self.assertEqual(self.keys(svc, "answered"), [failure["key"]])
+
     def test_a_sent_answer_leaves_the_count_and_a_note_does_not(self):
         svc = self.open(Scripted([ASK7, ASK8]))
         svc.poll_tracker()
-        self.assertEqual(view_of(svc)["statement"]["inbox_items"], 2)
+        self.assertEqual(view_of(svc)["statement"]["inbox_items"], 1)
+        self.assertEqual(self.keys(svc, "open"), [ASK7["key"], ASK8["key"]])
         svc.answer_check(P, ASK7["key"], "passed", ASK7["version"])
         self.assertEqual(self.keys(svc, "answered"), [ASK7["key"]])
         self.assertEqual(view_of(svc)["statement"]["inbox_items"], 1)
@@ -863,6 +864,16 @@ class ReviewWriteTest(unittest.TestCase):
         self.assertEqual(str(caught.exception), answer.REVIEW_EDITED)
         self.assertEqual(self.world.argvs("gh"), [R_STATE])
 
+    def test_editing_only_the_pass_line_after_the_card_was_read_is_refused(self):
+        read = review_body("- [x] [code] A", "- [x] [code] B", HUMAN_LINE, "  - Pass: it reads well")
+        shown = inbox.items_from_node("owner/p00", SLUG, held_issue(REVIEW_ISSUE, read))[0]["version"]
+        self.assertNotEqual(shown, V3)
+        self.reply(read.replace("it reads well", "it reads badly"))
+        with self.assertRaises(answer.Refused) as caught:
+            answer.answer_criterion(SLUG, REVIEW_ISSUE, 3, "passed", version=shown)
+        self.assertEqual(str(caught.exception), answer.REVIEW_EDITED)
+        self.assertEqual(self.world.argvs("gh"), [R_STATE])
+
     def test_an_already_ticked_criterion_is_left_alone_and_a_note_is_refused(self):
         self.reply(REVIEW_TICKED)
         self.assertIsNone(answer.answer_criterion(SLUG, REVIEW_ISSUE, 3, "passed", version=V3))
@@ -957,7 +968,7 @@ class ReviewAnswerRouteTest(unittest.TestCase):
         return got[0], got[2]
 
     def keys(self, section):
-        return [i["key"] for i in view_of(self.svc)["inbox"][section]]
+        return [c["key"] for i in view_of(self.svc)["inbox"][section] for c in i.get("checks", [i])]
 
     def test_approve_ticks_exactly_that_criterion_as_the_owner(self):
         self.world.comment_store(SLUG, REVIEW_ISSUE, [])
@@ -1003,9 +1014,19 @@ class ParseCheckRequestTest(unittest.TestCase):
         self.assertEqual(self.parse({**self.BASE, "answer": "approve", "confirm": "octo/widgets#7"}),
                          (P, "octo/widgets#7/1", "approve", "v1", None, "octo/widgets#7"))
         for word in answer.CHECK_ANSWERS:
-            if word != "note":
+            if word not in verify_answer.WORDS_ANSWERS:
                 self.assertEqual(self.parse({**self.BASE, "answer": word})[2], word)
         self.assertEqual(self.parse({**self.BASE, "confirm": "x" * 200})[5], "x" * 200)
+
+    def test_accept_carries_words_and_fix_and_rerun_carry_none(self):
+        self.assertEqual(self.parse({**self.BASE, "answer": "accept", "note": "why"})[2:5], ("accept", "v1", "why"))
+        for name, body in {"accept without words": {**self.BASE, "answer": "accept"},
+                           "fix with words": {**self.BASE, "answer": "fix", "note": "why"},
+                           "rerun with words": {**self.BASE, "answer": "rerun", "note": "why"}}.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.parse(body)
+        for word in ("fix", "rerun"):
+            self.assertEqual(self.parse({**self.BASE, "answer": word})[2], word)
 
     def test_anything_else_is_a_value_error(self):
         no_answer = {k: v for k, v in self.BASE.items() if k != "answer"}

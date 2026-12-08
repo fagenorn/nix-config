@@ -61,11 +61,14 @@ class RecordNeverRiseTest(ReportAssertions, unittest.TestCase):
         return by_id[self.CHECK_ID]["facts"]
 
     def assert_rose(self, root: Path, base: str, rule: str, base_count: int, line: int,
-                    rules: list, added: list | None = None) -> None:
+                    rules: list, added: list | None = None,
+                    findings: list | None = None) -> None:
         code, report, by_id = self.ci(root)
         self.assertEqual([code, report["outcome"]], [1, {
             "status": "failed", "primary_check_id": self.CHECK_ID}])
         listed = {"added_records": added, "added_record_count": len(added)} if added else {}
+        if findings:
+            listed = {**listed, "findings": findings, "finding_count": len(findings)}
         self.assertEqual(self.summary(by_id[self.CHECK_ID]), [
             "failed", "violation_count_rose", "violations.never_rise.reduce",
             {"merge_base": base, "rule": rule, "base_count": base_count, "branch_count": 1,
@@ -77,7 +80,10 @@ class RecordNeverRiseTest(ReportAssertions, unittest.TestCase):
             root, base = self.record_root(tmp)
             write_file(root, "notes/plain.txt")
             self.record(root, self.REC, 1, "- **Status:** accepted\n\n" + "x" * 1950 + "\n")
-            self.assert_rose(root, base, "B21", 0, 5, ["B21", "B22"], [self.REC])
+            size = len(("# ADR-demo-001 \u2014 Demo\n\n- **Status:** accepted\n\n"
+                        + "x" * 1950 + "\n").encode())
+            self.assert_rose(root, base, "B22", 0, 3, ["B22"], [self.REC],
+                             [f"B21 {self.REC}:5 0->{size}"])
 
     def test_an_added_conforming_record_passes_and_is_listed(self):
         with fixture() as tmp:
@@ -86,13 +92,17 @@ class RecordNeverRiseTest(ReportAssertions, unittest.TestCase):
             self.assertEqual(self.passed_facts(root), {
                 "merge_base": base, "added_records": [self.REC], "added_record_count": 1})
 
-    def test_an_over_cap_record_that_grows_turns_ci_red(self):
+    def test_an_over_cap_record_that_grows_passes_ci_with_a_finding(self):
         with fixture() as tmp:
             root, _ = self.record_root(tmp)
             self.record(root, self.REC, 1, "x" * 1574 + "\n")
             base = self.mark_base(root)
             self.record(root, self.REC, 1, "x" * 1575 + "\n")
-            self.assert_rose(root, base, "B21", 1, 3, ["B21"])
+            header = "# ADR-demo-001 \u2014 Demo\n\n"
+            sizes = [len((header + "x" * n + "\n").encode()) for n in (1574, 1575)]
+            self.assertEqual(self.passed_facts(root), {
+                "merge_base": base, "finding_count": 1,
+                "findings": [f"B21 {self.REC}:3 {sizes[0]}->{sizes[1]}"]})
 
     def test_a_deleted_breaching_record_does_not_cover_an_added_one(self):
         old, new = "docs/areas/demo/adr/001-old.md", "docs/areas/demo/adr/002-new.md"

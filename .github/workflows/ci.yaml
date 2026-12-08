@@ -38,15 +38,11 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@v4
       - uses: DeterminateSystems/flake-checker-action@v5
 
-  # `Nix Eval` is one of the three contexts `.github/branch-protection.json` requires on `main`
-  # (the others are `Agent Workflow Tests`, below, and `Conformance`, in `conformance.yaml`) once
-  # `just protect-main` has been applied. Renaming this job — or giving it a `strategy:` or a `uses:`, which
-  # make GitHub report it under a different name — leaves that required context
-  # unreportable and blocks every merge to `main` with no error pointing at the
-  # cause. The inverse failure is quieter: a `needs:`, a `continue-on-error:`, or an
-  # `if:` on a step lets the job report green without evaluating anything.
-  # tests/test_branch_protection.py pins all of that against
-  # .github/branch-protection.json; run that test module after editing either file.
+  # `Nix Eval` is one of the five contexts `.github/branch-protection.json` requires on `main` once
+  # `just protect-main` is applied (with `Agent Workflow Tests`, `Agent Workflow Tests .NET` and `.NET Solution`, below, and `Conformance`).
+  # Renaming it, or a `strategy:` or `uses:`, leaves that context unreportable and blocks every merge;
+  # a `needs:`, a `continue-on-error:` or a step `if:` lets it report green without evaluating anything.
+  # tests/test_branch_protection.py pins all of that against .github/branch-protection.json; run it after edits.
   nix-eval:
     name: Nix Eval
     # The daily cron is flake-checker's; flake.lock is pinned, so a scheduled
@@ -58,14 +54,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: DeterminateSystems/nix-installer-action@v4
+      - uses: nixbuild/nix-quick-install-action@v36
+      - name: Restore the .NET job's Nix store
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-dotnet-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'lib/agent-tools.nix', 'lib/agent-tools-dotnet.nix', 'dotnet/**', 'docs/guides/architecture.md') }}
+          restore-prefixes-first-match: nix-dotnet-${{ runner.os }}-
+          save: false
       - name: Evaluate nixosConfigurations.anis-desktop
         run: |
           nix eval --show-trace \
             --extra-experimental-features 'nix-command flakes' \
             --raw '.#nixosConfigurations.anis-desktop.config.system.build.toplevel.drvPath'
       - name: Build the platform package
-        run: nix build --no-link '.#packages.x86_64-linux.agent-platform'
+        run: nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-platform'
       - name: Evaluate the macOS platform package
         run: nix eval --raw '.#packages.aarch64-darwin.agent-platform.drvPath'
       - name: Check the platform package runs with no home configuration
@@ -74,6 +76,185 @@ jobs:
         run: nix build --no-link '.#checks.x86_64-linux.omlx-adapter'
       - name: Check the global agent corpus is project-agnostic
         run: nix build --no-link '.#checks.x86_64-linux.agnostic-lint'
+
+  # `.NET Solution` is a required context in `.github/branch-protection.json`, and everything the
+  # Nix Eval comment says applies to it. It builds the .NET solution and runs its tests through the
+  # flake, then proves the dotnet-format lint member fails an unformatted file with the real SDK.
+  # A push to main saves its Nix store under a key over the .NET inputs and the files that select
+  # their toolchain; every run restores the newest match, and Nix Eval restores the same key.
+  dotnet-solution:
+    name: .NET Solution
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Nix
+        uses: nixbuild/nix-quick-install-action@v36
+      - name: Restore and save the Nix store
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-dotnet-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'lib/agent-tools.nix', 'lib/agent-tools-dotnet.nix', 'dotnet/**', 'docs/guides/architecture.md') }}
+          restore-prefixes-first-match: nix-dotnet-${{ runner.os }}-
+          save: ${{ github.event_name == 'push' }}
+          gc-max-store-size-linux: 4G
+      - name: Build the .NET package
+        run: nix build --no-link '.#packages.x86_64-linux.agent-tools-dotnet'
+      - name: Run the .NET tests
+        run: nix build --no-link --print-build-logs '.#checks.x86_64-linux.agent-tools-dotnet-tests'
+      - name: Run the built executable
+        run: |
+          mkdir "$RUNNER_TEMP/dotnet-home"
+          exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
+          HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$exe" commands > "$RUNNER_TEMP/commands.txt"
+          grep -qx commands "$RUNNER_TEMP/commands.txt"
+      # The recorded claims corpus replays against the executable just built (the package path is already
+      # in the store), in two runs: the claim, usage, help, land, owner-actions and rollback verbs, then the owner-action
+      # verbs of forge-claim. A differing case, or a missing forge-claim or owner-actions row, fails the job. Each
+      # count is pinned (190 and 71) so a case removed from the corpus fails it too. The 190 are the 75 claim, usage
+      # and help cases, the 29 one-shot land cases, the 5 land/acquire-wait/ cases, the 13 land/forget/ cases, the 5
+      # land/hold/ cases, the 60 owner-actions/ cases and the 3 rollback/ cases. A rollback case writes with the
+      # executable and reads back with the previous generation's Python (`--previous-forge-claim`, on the fake clock
+      # by its launcher): the previous generation must read what this one wrote. That generation is a pinned commit
+      # of `main` (the pull request's base line, the one hosts roll back to), not the tree: the tree's Python
+      # forge-claim is deleted by this change, and a `main` sha survives any rebase of the branch. Its `python/` and
+      # `tests/claims_parity_clock.py` are fetched by sha and extracted by git archive, and the launcher runs with
+      # PYTHONPATH at the archived `python/`. Re-pin it to a newer `main` commit only if `main`'s Python Claims code
+      # or that launcher changes first. The last of the owner-actions/ cases, owner-actions/rollback/, refreshes on
+      # the built executable and then reads the cache with the previous generation's Python statusline, passed as
+      # --previous-owner-actions: the python/ of the last commit that held it (the commit before the Python
+      # owner-actions was deleted), fetched by sha and extracted by git archive into a directory of its own. It is
+      # a second pin because that commit is older than the forge-claim one, whose tree no longer holds the Python
+      # owner-actions. The owner-action prefix ends in a slash,
+      # or it would also name the 60 `owner-actions/` cases, which the first run already replays.
+      - name: Replay the claims parity corpus
+        run: |
+          exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
+          previous=90caf164289fa777eb841608b1d41a7fab337386
+          git fetch --no-tags --depth 1 origin "$previous"
+          mkdir "$RUNNER_TEMP/previous"
+          git archive --format=tar "$previous" python tests/claims_parity_clock.py | tar -x -C "$RUNNER_TEMP/previous"
+          previous_owner_actions=67eeeda7fdc792790ae4893d65f81498da08f096
+          git fetch --no-tags --depth 1 origin "$previous_owner_actions"
+          mkdir "$RUNNER_TEMP/previous-owner-actions"
+          git archive --format=tar "$previous_owner_actions" python | tar -x -C "$RUNNER_TEMP/previous-owner-actions"
+          code=0
+          python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/,rollback/ --forge-claim "$exe forge-claim" --owner-actions "$exe owner-actions" --previous-forge-claim "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous/python $(command -v python3) $RUNNER_TEMP/previous/tests/claims_parity_clock.py" --previous-owner-actions "$(command -v env) PYTHONPATH=$RUNNER_TEMP/previous-owner-actions/python $(command -v python3) -m agent_tools.claims.owner_actions" > "$RUNNER_TEMP/parity.txt" || code=$?
+          cat "$RUNNER_TEMP/parity.txt"
+          test "$code" = 0
+          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 190 cases, 0 differ"
+          code=0
+          python3 tests/claims_parity.py --only owner-action/ --forge-claim "$exe forge-claim" > "$RUNNER_TEMP/parity-owner-action.txt" || code=$?
+          cat "$RUNNER_TEMP/parity-owner-action.txt"
+          test "$code" = 0
+          test "$(tail -n 1 "$RUNNER_TEMP/parity-owner-action.txt")" = "parity: 71 cases, 0 differ"
+      # Each save starts from the entry it restored, so the cache step collects the store down to
+      # 4G first; these roots keep the outputs and every input of the builds through that collection.
+      - name: Root the build outputs and inputs
+        run: |
+          mkdir -p "$RUNNER_TEMP/gcroots"
+          nix build --out-link "$RUNNER_TEMP/gcroots/package" '.#packages.x86_64-linux.agent-tools-dotnet'
+          nix build --out-link "$RUNNER_TEMP/gcroots/package-inputs" '.#packages.x86_64-linux.agent-tools-dotnet.inputDerivation'
+          nix build --out-link "$RUNNER_TEMP/gcroots/tests" '.#checks.x86_64-linux.agent-tools-dotnet-tests'
+          nix build --out-link "$RUNNER_TEMP/gcroots/tests-inputs" '.#checks.x86_64-linux.agent-tools-dotnet-tests.inputDerivation'
+      # The first run proves the tree is formatted, so the exit 1 after planting can only be Planted.cs.
+      - name: Prove the formatter fails an unformatted file
+        run: |
+          PYTHONPATH=python python3 -m agent_tools.delivery.dotnet_format_lint --root "$GITHUB_WORKSPACE"
+          printf 'namespace AgentTools.Hosts;\n\npublic static class Planted\n{\npublic static int Value => 1;\n}\n' > dotnet/Hosts/Planted.cs
+          code=0
+          PYTHONPATH=python python3 -m agent_tools.delivery.dotnet_format_lint --root "$GITHUB_WORKSPACE" 2> "$RUNNER_TEMP/format.err" || code=$?
+          cat "$RUNNER_TEMP/format.err"
+          test "$code" = 1
+          grep -qx 'dotnet-format-lint: dotnet format would change files' "$RUNNER_TEMP/format.err"
+
+  # The suite's .NET-driven members, `tests/test_*_on_dotnet.py`, run here as shards, against the built `agent-tools`
+  # executable; the eight plain shards below exclude them and set no executable. Each shard restores the `.NET Solution`
+  # job's Nix store (same key and prefix) and never saves it, builds or reuses agent-tools-dotnet, puts the executable in
+  # AGENT_TOOLS_DOTNET and runs the members SUITE_RUNNER_SHARD assigns it from the committed timings. The matrix list is
+  # the one place this shard count is declared, and the join reads it from here. Seven shards hold the members' recorded
+  # 3070 s of member time to about 470 s each, so with the store restore and the build the job stays under the 690 s
+  # that the plain shards' slowest takes on main; a growth of the members' times revisits the count and the timeout.
+  agent-workflow-tests-dotnet-shard:
+    name: Agent Workflow Tests .NET Shard ${{ matrix.shard }}
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        # Full history, as in the plain shards: suite modules build fixtures from pinned ancestor commits.
+        with:
+          fetch-depth: 0
+      - name: Install Nix
+        uses: nixbuild/nix-quick-install-action@v36
+      - name: Restore the .NET job's Nix store
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-dotnet-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'lib/agent-tools.nix', 'lib/agent-tools-dotnet.nix', 'dotnet/**', 'docs/guides/architecture.md') }}
+          restore-prefixes-first-match: nix-dotnet-${{ runner.os }}-
+          save: false
+      - name: Build the .NET executable
+        run: |
+          exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
+          echo "AGENT_TOOLS_DOTNET=$exe" >> "$GITHUB_ENV"
+      - name: Print the executable's commands
+        run: |
+          mkdir "$RUNNER_TEMP/dotnet-home"
+          commands="$(HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$AGENT_TOOLS_DOTNET" commands)"
+          printf '%s\n' "$commands"
+          # Every command the command table maps to .NET is read from the table, never listed here.
+          rows="$(nix eval --raw '.#packages.x86_64-linux.agent-platform.dotnetCommands' --apply 'rows: builtins.concatStringsSep "\n" rows')"
+          test -n "$rows"
+          missing=0
+          for row in $rows; do
+            printf '%s\n' "$commands" | grep -qx "$row" || { echo "the executable does not list the .NET command $row" >&2; missing=1; }
+          done
+          test "$missing" = 0
+      - name: Run the .NET-driven agent workflow tests
+        # The runner writes this shard's suite time and every member's time for the next step to upload (ADR-delivery-015).
+        env:
+          SUITE_RUNNER_JOBS: "4"
+          SUITE_RUNNER_REPORT: suite-timing/suite-timing.json
+          SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests-on-dotnet
+      # The one step if: a suite job may carry (ADR-delivery-015 D8). The artifact's prefix is the .NET shards' own, so the
+      # plain join (`suite-timing-shard-*`) never reads it and this job's join reads no plain shard's.
+      - name: Upload shard timing
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-timing-dotnet-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-${{ job.status }}
+          path: suite-timing/suite-timing.json
+          if-no-files-found: error
+
+  # The required context `Agent Workflow Tests .NET`; everything the Nix Eval comment says applies here. It runs whatever
+  # its shards concluded, because a job skipped after a failed need reports success to branch protection, and it fails
+  # naming each shard that failed or wrote no report. Its joined report is for the log only: the timing comparison reads
+  # the plain shards' report.
+  agent-workflow-tests-dotnet:
+    name: Agent Workflow Tests .NET
+    needs: agent-workflow-tests-dotnet-shard
+    if: ${{ always() && github.event_name != 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Download shard timings
+        uses: actions/download-artifact@v4
+        with:
+          pattern: suite-timing-dotnet-shard-*
+          path: suite-timing/dotnet-shards
+      - name: Join the shards
+        env:
+          SHARDS_RESULT: ${{ needs.agent-workflow-tests-dotnet-shard.result }}
+        run: PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join --workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-dotnet-shard --shards-dir suite-timing/dotnet-shards --artifact-prefix suite-timing-dotnet-shard- --out suite-timing/dotnet-joined.json --needs-result "$SHARDS_RESULT"
 
   # The suite's shards: each runs the members SUITE_RUNNER_SHARD assigns it from the committed timings.
   # The matrix list is the one place the shard count is declared, and the join reads it from here.
@@ -88,7 +269,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -105,7 +286,7 @@ jobs:
           SUITE_RUNNER_JOBS: "4"
           SUITE_RUNNER_REPORT: suite-timing/suite-timing.json
           SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests
+        run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests '!tests/test_*_on_dotnet.py'
       # The one step if: a suite job may carry (ADR-delivery-015 D8): a completed red suite still uploads its times.
       # The name carries the attempt, so a rerun's report supersedes the earlier one, and the job's status here.
       - name: Upload shard timing

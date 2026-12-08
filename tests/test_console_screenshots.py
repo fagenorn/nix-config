@@ -22,19 +22,38 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from agent_tools.console import account_add, approve, event_log, pictures, register, service, sprints
+from agent_tools.console import account_add, answer, approve, event_log, pictures, register, service, sprints
+from agent_tools.delivery import engine_ledger
 
 from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
+from .console_screenshot_controls import END_FOLD, OPEN_SPRINT_FOLDS
+from .console_screenshot_desk_rows import DESK_BUSY_IDLE_STATE, DESK_BUSY_TITLE, DESK_IDLE_TITLE
+from . import console_screenshot_coming_up as coming_up
+from .console_screenshot_coming_up import CHOSEN_ROW, CHOSEN_ROW_KEY, CHOSEN_TEXT, COMING_UP_FOCUS
 from .test_console_screenshot_clock import chromium_or_skip
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 
+# What each running sprint of the desk-rows state reads: (turn, label, sentence). Three of them read as moving, so only
+# a per-title check tells them apart (#1806).
+DESK_READINGS: dict[str, tuple[str, str, str]] = {
+    "Add resumable uploads.": ("owner", "waits on you", "waiting for you: the manager failed to start"),
+    "Fix the settings page": ("lead", "waits on the lead", "merge refused: the checks failed"),
+    "Keep the importer fast": ("moving", "moving on its own", "Working on 1 issue."),
+    "Retire the old exporter": ("moving", "moving on its own", "waiting its turn to merge, position 1"),
+    "Try a new cache": ("moving", "may be stuck", "nothing is running"),
+    "Speed up the nightly build": ("paused", "paused", "paused: the lead freed its account for a release"),
+    "Tidy the release notes": ("paused", "paused until", "waiting until"),
+}
+
+
 def fixture_paths(fixture):
-    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled")
+    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled", "stopping")
              for value in ([getattr(fixture, field.name)] if field.name != "projects"
-                           else list(fixture.projects))]
+                           else list(fixture.projects))
+             if getattr(fixture, field.name) is not None]  # engine_runs is None outside the lanes state
     return paths
 
 
@@ -62,6 +81,10 @@ def fake_browser(present):
             self.clicks = []
             self.waits = []
             self.reads = 0
+            self.row_open_reads = 0
+            self.focus_reading = None
+            self.focused = []
+            self.phone_fault = False
             self.card = ()
             self.fills = []
             self.style = []
@@ -108,7 +131,12 @@ def fake_browser(present):
         def fill(self, selector, text):
             self.fills.append((selector, text))
 
+        def focus(self, selector):
+            self.focused.append(selector)
+
         def evaluate(self, expression, arg=None):
+            if expression == COMING_UP_FOCUS:
+                return self.focus_reading
             if expression == shots.STYLE_PLACE:
                 self.order.append("STYLE_PLACE")
                 self.placed.append(arg)
@@ -160,6 +188,22 @@ def fake_browser(present):
             if expression == shots.CARD_READING:
                 self.reads += 1
                 return list(self.card)
+            if expression == shots.ROW_OPEN_LINKS:
+                self.row_open_reads += 1
+                return {"links": [{"width": 30, "height": 24} for _ in range(shots.REPORT_TASKS)],
+                        "probe": {"width": 26, "height": 24}}
+            if expression == shots.ROW_OPEN_PARTS:
+                asking = page.clicks.count(shots.ROW_OPEN_STOP) > page.clicks.count(shots.ROW_OPEN_CANCEL)
+                stops = ("stop-ask", "stop-confirm", "stop-cancel", "withdraw") if asking else ("stop", "withdraw")
+                parts = {"tell": {"top": 400, "bottom": 440}, "before": {"top": 900, "bottom": 924},
+                         "more": {"top": 940, "bottom": 1100},
+                         "stops": [{"cls": cls, "top": 960 + 40 * i, "bottom": 990 + 40 * i} for i, cls in enumerate(stops)]}
+                if self.phone_fault and self.viewports and self.viewports[-1]["width"] == 390:
+                    parts["stops"][-1]["top"] = 410  # a stopping control beside Tell, at a phone's width only
+                return parts
+            if expression == shots.ROW_OPEN_FOLD:
+                shut = (page.clicks.count(shots.SPRINT_FOLD) + page.clicks.count(shots.ROW_HEAD)) % 2 == 0
+                return {"open": not shut, "tell_shown": not shut}
             if expression == shots.ACTS_ROW:
                 return []
             if expression == shots.SCROLL_Y:
@@ -376,7 +420,7 @@ _REFUSAL = (f"{GOAL}::GoalRefusalStyleTest::"
 PLACEHOLDER_VIA = "the placeholder is read through its ::placeholder pseudo-element"
 INLINE_BLOCK_PROPS = ("display", "max-width", "overflow", "text-overflow", "white-space",
                       "vertical-align")
-_FIT = "top-fit-width", "top-fit-min-width", "top-fit-flex-basis"
+_FIT = "top-fit-width", "top-fit-min-width"
 
 MOVED += (
     # The 480 rule of the top bar and the statement.
@@ -416,8 +460,8 @@ MOVED += (
     moved(_TOP_BAR, ".nav", "white-space", BOTH, "nav-nowrap"),
     *(moved(_TOP_BAR, selector, prop, NARROW, *_FIT,
             via="no top bar rule asks for more than the 480 column: its widths are read rendered")
-      for selector in (".top", ".conn", ".cap", ".goal-bar", ".nav", ".brand")
-      for prop in ("width", "min-width", "flex-basis")),
+      for selector in (".top", ".conn", ".cap", ".nav", ".brand")
+      for prop in ("width", "min-width")),
     # The notices.
     moved(_NOTICE_BLOCKS, ".notice + .notice", "margin-top", BOTH, "notice-margin-top"),
     moved(_NOTICE_BLOCKS, ".notice-head", "display", BOTH, "notice-head-display"),
@@ -559,6 +603,8 @@ MOVED += (
           "top-wrap-column-gap"),
     moved(_STRIP_NEVER, ".goal-bar", "flex", NARROW, "goal-bar-flex-480"),
     moved(_STRIP_NEVER, ".goal-bar", "max-width", NARROW, "goal-bar-max-width-480"),
+    *(moved(_STRIP_NEVER, ".goal-bar", prop, (at,), f"goal-bar-{prop}-{at}")
+      for at in (1440, 480) for prop in ("margin-inline-start", "margin-inline-end")),
     *(moved(_STRIP_THREE, ".cap", prop, WIDE, *rows)
       for prop, rows in (
           ("flex-wrap", ("cap-flex-wrap",)), ("white-space", ("cap-white-space",)),
@@ -954,7 +1000,7 @@ MOVED += (
 GUEST_PAGE = "tests/test_console_guest_page.py"
 _GUEST_HIDE = (f"{GUEST_PAGE}::GuestPageTest::"
                "test_the_guest_bytes_hide_the_owner_header_before_the_script")
-MOVED += (moved(_GUEST_HIDE, ".top-in > [hidden]", "display", BOTH, "guest-top-hidden-display"),)
+MOVED += (moved(_GUEST_HIDE, ".top-in > [hidden]", "display", BOTH, "guest-top-hidden-display"), *(moved(*a) for a in shots.COMING_UP_MOVED))
 STRIPPED: frozenset[str] = frozenset({
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled",
     f"{PAGE}::CapacityPageTest::test_every_account_out_reads_out_in_red_and_when_work_resumes",
@@ -1025,21 +1071,84 @@ def uncovered(moved, rows) -> list[str]:
     return misses
 
 
+def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
+    calls: list[tuple[str, tuple]] = []
+
+    class Page(FixedPage):
+        def goto(self, url):
+            calls.append(("goto", (url,)))
+
+        def wait_for_selector(self, selector):
+            calls.append(("wait_for_selector", (selector,)))
+
+        def query_selector(self, selector):
+            return object() if selector in present else None
+
+        def click(self, selector):
+            calls.append(("click", (selector,)))
+
+        def evaluate(self, expression, arg=None):
+            if expression == shots.SCROLL_Y:
+                return 0.0
+            if expression == "document.documentElement.scrollWidth":
+                return 480
+            if expression in (shots.SHORT_CONTROLS, shots.ACTS_ROW, shots.SMALL_TARGETS):
+                return []
+            return 0
+
+        def screenshot(self, path, full_page, **options):
+            pass
+
+        def close(self):
+            pass
+
+    class Browser:
+        def new_page(self, viewport, **options):
+            return Page()
+
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(shots, "STYLE_CHECKS", ()):
+        shots._shoot(Browser(), "http://console.test/", state, 480, Path(tmp))
+    return calls
+
+
+class ScreenshotsTest(unittest.TestCase):
+    def test_a_focus_put_back_on_the_first_option_fails_the_coming_up_shot(self) -> None:
+        for chosen, text, missed in ((False, "80", True), (True, CHOSEN_TEXT, False)):
+            with self.subTest(chosen=chosen), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser({CHOSEN_ROW})
+                page.focus_reading = {"chosen": chosen, "key": CHOSEN_ROW_KEY, "text": text}
+                shot = shots._shoot(browser, "http://console.test/", "coming-up", 1440, Path(tmp))
+                self.assertEqual(page.clicks, [CHOSEN_ROW + " > summary", CHOSEN_ROW + " button.opt >> nth=1"])
+                self.assertEqual(page.focused, [CHOSEN_ROW + " button.opt >> nth=1"])
+                self.assertEqual(bool(shot.style), missed)
+                if missed:
+                    self.assertIn("8080", shot.style[0])
+
+    def test_a_console_with_coming_up_but_no_chosen_row_fails_and_one_without_coming_up_reads_nothing(self) -> None:
+        for supported, missed in ((True, True), (False, False)):
+            with self.subTest(supported=supported), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(coming_up, "shows_coming_up", return_value=supported):
+                browser, page = fake_browser({"#inbox details.coming > summary"})  # another Coming up row, not the chosen one
+                shot = shots._shoot(browser, "http://console.test/", "coming-up", 1440, Path(tmp))
+                self.assertEqual((page.clicks, page.focused), (["#inbox details.coming > summary"], []))  # the style step's click only
+                self.assertEqual(len(shot.style), missed)
+                if missed:
+                    self.assertIn(CHOSEN_ROW_KEY, shot.style[0])
+
+
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_sixty_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 60)
+    def test_the_set_is_seventy_five_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 75)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
         self.assertEqual(shots.STATES[shots.STATES.index("notice-post-open") + 1], "live-fault")
-        self.assertEqual(shots.STATES[-8:], ("sharing-panel", "sharing-off", "sharing-unreadable",
+        self.assertEqual(shots.STATES[-9:-1], ("sharing-panel", "sharing-off", "sharing-unreadable",
                                              "sharing-reached", "guest-page", "guest-steer",
                                              "owner-actors", "owner-accounts"))
         self.assertIn("guest-steer", shots.SHARING_STATES)
         self.assertEqual(shots.STATES.index("manager-cannot-hear"),
                          shots.STATES.index("waiting-its-turn") + 1)
-        self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:3],
-                         ("permission-stale", "permission-card", "permission-long"))
         self.assertEqual(shots.STATES[shots.STATES.index("inbox-card"):][:3],
                          ("inbox-card", "question-words", "question-refused"))
         self.assertEqual(shots.STATES.index("waiting-its-turn"),
@@ -1053,20 +1162,51 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STATES[shots.STATES.index("adoption-moved") + 1],
                          "adoption-failed")
         self.assertEqual(shots.ADOPTION_STATES, ("adoption-merge", "adoption-moved", "adoption-failed"))
-        self.assertEqual(shots.STATES[-34:-8], ("goal-open", "goal-near", "goal-over", "inbox-card",
-                                              "question-words", "question-refused",
-                                              "look-card", "look-moved", "look-failed",
+        self.assertEqual(shots.STATES[-40:-9], ("goal-open", "goal-near", "goal-over", "goal-picture", "inbox-card",
+                                              "question-words", "question-refused", "action-question",
+                                              "look-card", "look-moved", "look-failed", "look-words-refused",
                                               "accounts-panel", "ask-box", "questions-closed",
                                               "questions-open", "ask-goal", "question-read",
                                               "deeper-offer", "deeper-answer",
-                                              "activation-tooling", "activation-host",
-                                              "register-apply", "register-draft",
-                                              "register-reconcile-apply",
-                                              "register-reconcile-draft",
-                                              "adoption-merge", "adoption-moved",
-                                              "adoption-failed"))
+                                              "activation-tooling", "activation-host", "activation-cards-open", "activation-cards", "register-apply",
+                                              "register-draft", "register-reconcile-apply", "register-reconcile-draft",
+                                              "adoption-merge", "adoption-moved", "adoption-failed"))
         self.assertEqual(shots.STATES.index("tell-box-open"), shots.STATES.index("held-sprint") + 1)
         self.assertEqual(shots.WIDTHS, (1440, 480))
+
+    def test_the_desk_busy_idle_state_seeds_a_busy_and_an_idle_sprint_with_manager_readings(self) -> None:
+        self.assertEqual(shots.STATES.index(DESK_BUSY_IDLE_STATE), shots.STATES.index("desk-lanes") + 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp).resolve(), DESK_BUSY_IDLE_STATE, now_s)
+            ledgers = {}
+            for run in fixture.engine_runs.iterdir():
+                events = [json.loads(line) for line in (run / "events.jsonl").read_text().splitlines()]
+                ledgers[json.loads((run / "run.json").read_text())["issue"]] = [e["event"] for e in events]
+            log = shots.EventLog(fixture.store)
+            try:
+                rows = log.events()
+            finally:
+                log.close()
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        self.assertEqual(sorted(ledgers), [31, 32, 33, 51], "three runs of the busy sprint and one of the idle one")
+        self.assertTrue(all(events[-1] == "stop_reached" for events in ledgers.values()), "every run is stopped")
+        started = [e.payload for e in rows if e.kind == "manager.started" and e.payload.get("short_id")]
+        self.assertEqual(len(started), 1, "only the busy sprint's manager is named by a launched short id")
+        manager = started[0]["short_id"]
+        working = [e.payload for e in rows if e.kind == "session.seen" and e.payload["state"] == "working"]
+        self.assertGreaterEqual(len(working), 2)
+        self.assertEqual({p["session_id"][:len(manager)] for p in working}, {manager})
+        moved = [e.payload for e in rows if e.kind == "delivery.seen"]
+        self.assertEqual([p["session_id"] for p in moved], [working[0]["session_id"]])
+        self.assertEqual([i["issue"] for i in moved[0]["issues"]], [31])
+        self.assertTrue(0 < now_s * 1000 - moved[0]["moved_ms"] < 15 * 60 * 1000, "the delivery moved lately")
+        running = [s["title"] for s in all_sprints(view) if s["ball"] is not None]
+        self.assertEqual(sorted(running), sorted([DESK_BUSY_TITLE, DESK_IDLE_TITLE]))
 
     def test_the_actor_seed_holds_a_colleague_sprint_an_answer_and_an_owner_card(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1097,6 +1237,37 @@ class ScreenshotFixtureTest(unittest.TestCase):
         steer = {i["reason"]: i["steer"] for i in guest["inbox"]["open"]}
         self.assertTrue(steer["brief"])
         self.assertFalse(steer["verify-approve"])
+
+    def test_the_activation_cards_seeds_are_the_before_and_the_after_of_one_stale_card(self) -> None:
+        def seeded(state):
+            with tempfile.TemporaryDirectory() as tmp:
+                fixture = shots.build_fixture(Path(tmp).resolve(), state, time.time())
+                log = shots.EventLog(fixture.store)
+                try:
+                    return log.events()
+                finally:
+                    log.close()
+
+        events = seeded("activation-cards")
+        asked = [(e, i, q) for e in events if e.kind == "questions.asked"
+                 for i, q in enumerate(e.payload["questions"]) if "activate" in q]
+        self.assertEqual(len(asked), 2)
+        merges = [q["activate"]["merge"] for _, _, q in asked]
+        self.assertEqual(len(set(merges)), 2)
+        self.assertEqual({e.payload["sprint_id"] for e, _, _ in asked}, {asked[0][0].payload["sprint_id"]})
+        withdrawn = [e.payload for e in events if e.kind == "question.withdrawn"]
+        closed = [w for w in withdrawn if "activated" in w]
+        self.assertEqual(len(closed), 1)
+        first = asked[0]
+        self.assertEqual((closed[0]["sprint_id"], closed[0]["question"], closed[0]["activated"]["merge"]),
+                         (first[0].payload["sprint_id"], first[2]["question"], merges[0]))
+        self.assertEqual(sorted(closed[0]["activated"]), ["merge", "revision"])
+        second = asked[1][2]["question"]
+        self.assertNotIn(second, [w["question"] for w in withdrawn])
+        before = seeded("activation-cards-open")
+        self.assertEqual([q["activate"]["merge"] for e in before if e.kind == "questions.asked"
+                          for q in e.payload["questions"] if "activate" in q], merges)
+        self.assertEqual([e for e in before if e.kind == "question.withdrawn"], [])
 
     def test_the_guest_seed_holds_a_colleagues_own_account(self) -> None:
         for state in ("guest-page", "guest-steer", "owner-actors", "owner-accounts"):
@@ -1195,6 +1366,113 @@ class ScreenshotFixtureTest(unittest.TestCase):
                             self.assertLess(order.index(selector), order.index("shot"))
                         else:
                             self.assertNotIn(selector, page.waits)
+
+    def test_the_desk_row_open_state_seeds_a_five_task_report_a_thread_and_a_problem(self) -> None:
+        self.assertIn("desk-row-open", shots.STATES)
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), "desk-row-open", now_s)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        (sprint,) = [s for s in all_sprints(view) if s["ended_at"] is None]
+        groups = sprint["report_groups"]
+        self.assertEqual([g["text"] for g in groups], ["Working now", "Next", "Done", "Waiting for proof it works"])
+        self.assertEqual([len(g["issues"]) for g in groups], [2, 1, 1, 1])
+        self.assertTrue(all(isinstance(i["title"], str) for g in groups for i in g["issues"]))
+        self.assertEqual(sprint["done_text"], "1 of 5 tasks done")
+        self.assertTrue(sprint["finished_text"].startswith("Just finished:"))
+        self.assertTrue(sprint["next_text"].startswith("Next:"))
+        self.assertGreaterEqual(len(sprint["messages"]), 2)
+        self.assertEqual(sprint["messages"][-1]["state"], "replied")
+        (fault,) = sprint["live_faults"]
+        self.assertEqual(fault["hit_text"], "Users hit: saving the settings form drops the billing address")
+        with tempfile.TemporaryDirectory() as tmp:
+            browser, page = fake_browser(set())
+            with mock.patch.object(shots, "opens_rows", return_value=True):
+                shot = shots._shoot(browser, "http://console.test/", "desk-row-open", 1440, Path(tmp))
+        self.assertEqual(page.clicks, [shots.SPRINT_FOLD, END_FOLD, shots.ROW_OPEN_STOP, shots.SPRINT_FOLD,
+                                       shots.SPRINT_FOLD, shots.ROW_HEAD, shots.ROW_HEAD, shots.ROW_OPEN_CANCEL])
+        self.assertEqual(page.row_open_reads, 2)
+        self.assertEqual([size["width"] for size in page.viewports], [390])
+        self.assertEqual(shot.row_open, ())
+
+    def test_the_desk_lanes_state_seeds_three_sprints_ledgers_and_opens_one_row(self) -> None:
+        self.assertIn("desk-lanes", shots.STATES)
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), "desk-lanes", now_s)
+            self.assertEqual(len(sorted(fixture.engine_runs.glob("*/events.jsonl"))), 3)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        sprints = {s["title"]: s for s in all_sprints(view) if s["ended_at"] is None}
+        self.assertEqual(sorted(sprints), ["Fix the settings page", "Keep the importer fast", "Try a new cache"])
+        # Each lane ends where its row's turn stands: the owner's stop, a refused merge, a usage-limit pause.
+        ends = {title: s["lane"]["stretches"][-1]["bucket"] for title, s in sprints.items()}
+        self.assertEqual(ends, {"Fix the settings page": "owner", "Keep the importer fast": "lead",
+                                "Try a new cache": "pause"})
+        self.assertIn("merge-line", [p["bucket"] for p in sprints["Keep the importer fast"]["lane"]["stretches"]])
+        self.assertRegex(view["time"]["text"], r"^7 hours went on waiting for you, mostly .*Fix the settings page$")
+        with tempfile.TemporaryDirectory() as tmp:
+            browser, page = fake_browser(set())
+            shots._shoot(browser, "http://console.test/", "desk-lanes", 1440, Path(tmp))
+        self.assertEqual(page.clicks, [shots.SPRINT_FOLD])
+
+    def test_the_spend_page_state_seeds_two_sprints_ledgers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), "spend-page", now_s)
+            ledgers = sorted(fixture.engine_runs.glob("*/run.json"))
+            issues = sorted(json.loads(path.read_text())["issue"] for path in ledgers)
+            self.assertEqual(len(ledgers), 2)
+            self.assertEqual(len(sorted(fixture.engine_runs.glob("*/events.jsonl"))), 2)
+            # A live engine is a process holding its run's lock, which a poll probes (#2328): the fixture's runs have one.
+            self.assertEqual([engine_ledger.lock_holder(path.parent)["pid"] for path in ledgers], [os.getpid()] * 2)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        sprints = {s["title"]: s for s in all_sprints(view) if s["ended_at"] is None}
+        self.assertEqual(sorted(sprints), ["Add resumable uploads", "Keep the importer fast"])
+        # Each sprint reports one of the ledgers' issues, so the Time section has a row for each.
+        self.assertEqual(sorted(next(i["issue"] for i in s["issues"] if i["issue"] in issues) for s in sprints.values()), issues)
+        week = view["host_time"]["week"]
+        self.assertEqual(sorted(r["sprint_id"] for r in week["rows"]), sorted(s["sprint_id"] for s in sprints.values()))
+        self.assertRegex(week["text"], r"^Most waiting in the last 7 days: .* across 2 sprints$")
+
+    def test_a_fault_confined_to_390_px_fails_the_desk_row_open_shot_at_every_shot_width(self) -> None:
+        for width in (1440, 480):
+            with self.subTest(width=width), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser(set())
+                page.phone_fault = True
+                with mock.patch.object(shots, "opens_rows", return_value=True):
+                    shot = shots._shoot(browser, "http://console.test/", "desk-row-open", width, Path(tmp))
+                self.assertTrue(shot.row_open)
+                self.assertTrue(all(miss.startswith("at 390 px: ") for miss in shot.row_open), shot.row_open)
+
+    def test_a_base_run_never_reads_the_opened_row_it_cannot_draw(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            browser, page = fake_browser(set())
+            with mock.patch.object(shots, "opens_rows", return_value=False):
+                shot = shots._shoot(browser, "http://console.test/", "desk-row-open", 1440, Path(tmp))
+        self.assertEqual(page.row_open_reads, 0)
+        self.assertEqual(shot.row_open, ())
+
+    def test_the_desk_spend_shot_opens_every_sprint_fold_so_the_running_sprints_figure_shows(self) -> None:
+        for state, opens in (("desk-spend", True), ("finished-list", False)):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser(set())
+                evaluated = []
+                evaluate = page.evaluate
+                page.evaluate = lambda expression, arg=None: (evaluated.append(expression), evaluate(expression, arg))[1]
+                shots._shoot(browser, "http://console.test/", state, 1440, Path(tmp))
+                self.assertEqual(OPEN_SPRINT_FOLDS in evaluated, opens)
 
     def test_the_live_fault_withdraw_is_not_jargon(self) -> None:
         self.assertIn("button.live-fault-withdraw", shots.JARGON_COUNT)
@@ -1592,8 +1870,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 self.assertIn(phrase, text)
         for thread in (shots.OPEN_THREAD, shots.BASE_THREAD, None):
             with self.subTest(thread=thread):
-                code, text = run(lambda path: shots.Shot("questions-open", 480, path, 480,
-                                                         thread=thread))
+                code, text = run(lambda path: shots.Shot("questions-open", 480, path, 480, thread=thread))
                 self.assertEqual(code, 0)
                 self.assertNotIn(phrase, text)
 
@@ -1606,8 +1883,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
         for name, present, clicks, thread in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 browser, page = fake_browser(present)
-                shot = shots._shoot(browser, "http://console.test/", "questions-open", 480,
-                                    Path(tmp))
+                shot = shots._shoot(browser, "http://console.test/", "questions-open", 480, Path(tmp))
                 self.assertEqual(page.clicks, clicks)
                 self.assertEqual(shot.thread, thread)
                 self.assertEqual(page.reads, 1)
@@ -1618,8 +1894,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             self.assertIsNone(shot.thread)
             self.assertEqual(shot.acts, ())
 
-    def test_a_question_card_shot_without_its_pick_and_words_or_its_refusal_fails_the_command(
-            self) -> None:
+    def test_a_question_card_shot_without_its_pick_and_words_or_its_refusal_fails_the_command(self) -> None:
         def run(shot):
             out = StringIO()
             with tempfile.TemporaryDirectory() as tmp, \
@@ -1629,48 +1904,56 @@ class ScreenshotFixtureTest(unittest.TestCase):
             return code, out.getvalue()
 
         phrase = "does not show the question card"
-        wrong = {"question-words": ((None, shots.LOOK_WORDS, True, None),
-                                    ("Ask for changes", "", True, None),
+        wrong = {"question-words": ((None, shots.LOOK_WORDS, True, None), ("Ask for changes", "", True, None),
                                     ("Ask for changes", shots.LOOK_WORDS, False, None),
                                     ("Ask for changes", shots.LOOK_WORDS, True, "Say what to change."),
                                     (None, None, None, None)),
-                 "question-refused": (("Ask for changes", "", True, None),
-                                      (None, "", True, "Say what to change."),
+                 "question-refused": (("Ask for changes", "", True, None), (None, "", True, "Say what to change."),
                                       ("Ask for changes", shots.LOOK_WORDS, True, "Say what to change."),
-                                      (None, None, None, None))}
+                                      (None, None, None, None)),
+                 "look-words-refused": ((shots.LOOK_APPROVE, shots.LOOK_WORDS, True, None), (None, None, None, None),
+                                        (shots.LOOK_APPROVE, "", True, answer.LOOK_WORDS_REFUSED), None)}
         right = {"question-words": ("Ask for changes", shots.LOOK_WORDS, True, None),
-                 "question-refused": ("Ask for changes", "", True, "Say what to change.")}
+                 "question-refused": ("Ask for changes", "", True, "Say what to change."),
+                 "look-words-refused": (shots.LOOK_APPROVE, shots.LOOK_WORDS, True, answer.LOOK_WORDS_REFUSED)}
         for state, readings in wrong.items():
             for card in readings:
                 with self.subTest(state=state, card=card):
                     code, text = run(lambda path: shots.Shot(state, 480, path, 480, card=card))
                     self.assertEqual(code, 1)
                     self.assertIn(phrase, text)
-            for card in (right[state], None):
+            for card in ((right[state],) if state == "look-words-refused" else (right[state], None)):
                 with self.subTest(state=state, card=card):
                     code, text = run(lambda path: shots.Shot(state, 480, path, 480, card=card))
                     self.assertEqual(code, 0)
                     self.assertNotIn(phrase, text)
-        self.assertEqual((shots.WORDS_CARD, shots.REFUSED_CARD), (right["question-words"],
-                                                                  right["question-refused"]))
+        with mock.patch.object(shots, "LOOK_REFUSED_CARD", (*shots.LOOK_REFUSED_CARD[:3], None)):
+            for card in (None, shots.LOOK_REFUSED_CARD):
+                self.assertEqual(run(lambda path: shots.Shot("look-words-refused", 480, path, 480, card=card))[0], 0)
+        self.assertEqual((shots.WORDS_CARD, shots.REFUSED_CARD, shots.LOOK_REFUSED_CARD), tuple(right.values()))
+        self.assertIn(f"startsWith('{answer.LOOK_WORDS_REFUSED[:16]}')", shots.CARD_READING)
 
-    def test_the_question_card_shots_pick_ask_for_changes_and_type_or_send_only_on_a_page_with_the_words_box(
-            self) -> None:
+    def test_the_question_card_shots_type_or_send_only_on_a_page_with_the_words_box(self) -> None:
         empty = (None, None, None, None)
-        third = ".lead ul.opts li:nth-child(3) button.opt"
-        cases = (("question-words", {shots.WORDS_BOX}, [third], [(shots.WORDS_BOX, shots.LOOK_WORDS)],
-                  shots.WORDS_CARD),
-                 ("question-refused", {shots.WORDS_BOX}, [third, ".lead button.send"], [],
-                  shots.REFUSED_CARD),
+        first, third = (f".lead ul.opts li:nth-child({n}) button.opt" for n in (1, 3))
+        typed, send = [(shots.WORDS_BOX, shots.LOOK_WORDS)], ".lead button.send"
+        cases = (("question-words", {shots.WORDS_BOX}, [third], typed, shots.WORDS_CARD),
+                 ("question-refused", {shots.WORDS_BOX}, [third, send], [], shots.REFUSED_CARD),
                  ("question-words", {shots.LOOK_OPTION}, [], [], None),
                  ("question-refused", {shots.LOOK_OPTION}, [], [], None),
                  ("question-words", set(), [], [], empty),
                  ("question-refused", set(), [], [], empty),
-                 ("inbox-card", {shots.WORDS_BOX}, [], [], None))
-        for state, present, clicks, fills, card in cases:
+                 ("inbox-card", {shots.WORDS_BOX}, [], [], None),
+                 ("look-words-refused", {shots.WORDS_BOX}, [first, send], typed, shots.LOOK_REFUSED_CARD),
+                 ("look-words-refused", {shots.WORDS_BOX}, [first, send], typed, None, True),
+                 ("look-words-refused", {shots.LOOK_OPTION}, [], [], None, True),
+                 ("look-words-refused", {shots.LOOK_OPTION}, [], [], empty),
+                 ("look-words-refused", set(), [], [], empty))
+        for state, present, clicks, fills, card, *base in cases:
+            refusal = (*shots.LOOK_REFUSED_CARD[:3], None) if base else shots.LOOK_REFUSED_CARD
             for width in shots.WIDTHS:
                 with self.subTest(state=state, present=bool(present), width=width), \
-                        tempfile.TemporaryDirectory() as tmp:
+                        tempfile.TemporaryDirectory() as tmp, mock.patch.object(shots, "LOOK_REFUSED_CARD", refusal):
                     browser, page = fake_browser(present)
                     page.card = card or ()
                     shot = shots._shoot(browser, "http://console.test/", state, width, Path(tmp))
@@ -1990,6 +2273,16 @@ class ScreenshotFixtureTest(unittest.TestCase):
             code = shots.main(["--out", tmp])
         return code, out.getvalue()
 
+    def test_the_command_fails_with_the_diagnostic_when_the_coming_up_focus_is_lost(self) -> None:
+        for chosen, code in ((False, 1), (True, 0)):
+            with self.subTest(chosen=chosen):
+                browser, page = fake_browser({CHOSEN_ROW})
+                page.focus_reading = {"chosen": chosen, "key": CHOSEN_ROW_KEY, "text": "80"}
+                got, text = self.shoot_main("coming-up", browser)
+                self.assertEqual(got, code)
+                self.assertEqual("coming-up-focus: " in text, code == 1)
+                self.assertEqual("breaks a page style" in text, code == 1)
+
     def test_a_shot_with_a_broken_page_style_fails_the_command(self) -> None:
         browser, page = fake_browser(set())
         page.style = ["held-nowrap: .held.blocks white-space is normal"]
@@ -2227,6 +2520,125 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 else:
                     self.assertNotIn(hint, calls)
 
+    @mock.patch.object(shots, "STYLE_CHECKS", ())
+    def test_the_goal_picture_states_paste_a_picture_and_seed_a_goal_with_one(self) -> None:
+        self.assertEqual(shots.STATES[shots.STATES.index("goal-over") + 1], "goal-picture")
+        self.assertEqual(shots.STATES[shots.STATES.index("sprint-fold-open") + 1], "sprint-goal-picture")
+        calls: list[tuple[str, tuple]] = []
+
+        class Page(FixedPage):
+            def goto(self, url):
+                calls.append(("goto", (url,)))
+
+            def wait_for_selector(self, selector):
+                calls.append(("wait_for_selector", (selector,)))
+
+            def focus(self, selector):
+                calls.append(("focus", (selector,)))
+
+            def click(self, selector):
+                calls.append(("click", (selector,)))
+
+            def evaluate(self, expression, arg=None):
+                calls.append(("evaluate", (expression, arg)))
+                if expression == shots.SCROLL_Y:
+                    return 0.0
+                if expression == "document.documentElement.scrollWidth":
+                    return 480
+                if expression in (shots.SHORT_CONTROLS, shots.ACTS_ROW, shots.SMALL_TARGETS):
+                    return []
+                return 0
+
+            def screenshot(self, path, full_page, **options):
+                calls.append(("screenshot", (path, full_page)))
+
+            def close(self):
+                pass
+
+        class Browser:
+            def new_page(self, viewport, **options):
+                return Page()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            shots._shoot(Browser(), "http://console.test/", "goal-picture", 480, Path(tmp))
+        before = calls[:next(i for i, c in enumerate(calls) if c[0] == "screenshot")]
+        pasted = [c for c in before if c[0] == "evaluate" and "paste" in c[1][0]]
+        self.assertEqual(len(pasted), 1)
+        expression, sent = pasted[0][1]
+        self.assertIn("textarea.goal-text", expression)
+        self.assertTrue(base64.b64decode(sent).startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIn(("focus", ("textarea.goal-text",)), before)
+        shown = ("wait_for_selector", (".goal-picture-img",))
+        self.assertIn(shown, before)
+        self.assertLess(before.index(pasted[0]), before.index(shown))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), "sprint-goal-picture", now_s)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                (sprint,) = all_sprints(json.loads(svc.view_bytes))
+                pictures_dir = svc.pictures_dir
+            finally:
+                svc.close()
+                (shown_picture,) = sprint["goal_pictures"]
+                self.assertTrue(
+                    (pictures_dir / shown_picture["id"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+        with tempfile.TemporaryDirectory() as tmp:
+            base = shots.build_fixture(Path(tmp), "sprint-fold-open", now_s)
+            again = shots.start_service(base, now_s)
+            try:
+                (plain,) = all_sprints(json.loads(again.view_bytes))
+            finally:
+                again.close()
+        self.assertEqual(plain["goal_pictures"], [])
+
+    @mock.patch.object(shots, "STYLE_CHECKS", ())
+    def test_the_goal_picture_states_wait_for_no_picture_a_base_page_cannot_render(self) -> None:
+        for state in ("goal-picture", "sprint-goal-picture"):
+            calls: list[tuple[str, tuple]] = []
+
+            class Page(FixedPage):
+                def goto(self, url):
+                    calls.append(("goto", (url,)))
+
+                def wait_for_selector(self, selector):
+                    calls.append(("wait_for_selector", (selector,)))
+
+                def focus(self, selector):
+                    calls.append(("focus", (selector,)))
+
+                def click(self, selector):
+                    calls.append(("click", (selector,)))
+
+                def evaluate(self, expression, arg=None):
+                    calls.append(("evaluate", (expression, arg)))
+                    if expression == shots.SCROLL_Y:
+                        return 0.0
+                    if expression == "document.documentElement.scrollWidth":
+                        return 480
+                    if expression in (shots.SHORT_CONTROLS, shots.ACTS_ROW, shots.SMALL_TARGETS):
+                        return []
+                    return 0
+
+                def screenshot(self, path, full_page, **options):
+                    calls.append(("screenshot", (path, full_page)))
+
+                def close(self):
+                    pass
+
+            class Browser:
+                def new_page(self, viewport, **options):
+                    return Page()
+
+            with self.subTest(state), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(shots, "shows_goal_pictures", return_value=False):
+                shots._shoot(Browser(), "http://console.test/", state, 480, Path(tmp))
+                waited = [c[1][0] for c in calls if c[0] == "wait_for_selector"]
+                self.assertNotIn(".goal-picture-img", waited)
+                self.assertNotIn('.sprint-detail img[src^="blob:"]', waited)
+                self.assertEqual(calls[-1][0], "screenshot")
+
     def test_the_guest_shot_goes_through_a_stand_in_serve(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             now_s = time.time()
@@ -2348,56 +2760,16 @@ class ScreenshotFixtureTest(unittest.TestCase):
             shots.guest_door(SimpleNamespace(guest_socket="/tmp/g.sock", guest_address=None)),
             "/tmp/g.sock")
 
-    @mock.patch.object(shots, "STYLE_CHECKS", ())
     def test_the_sharing_shot_opens_the_panel_only_where_the_page_has_one(self) -> None:
         for state in ("sharing-panel", "sharing-off", "sharing-unreadable", "sharing-reached"):
             for present, opens in (({"#sharing-open"}, True), (set(), False)):
                 with self.subTest(state=state, opens=opens):
-                    self.check_sharing_shot(state, present, opens)
-
-    def check_sharing_shot(self, state: str, present: set, opens: bool) -> None:
-        calls: list[tuple[str, tuple]] = []
-
-        class Page(FixedPage):
-            def goto(self, url):
-                calls.append(("goto", (url,)))
-
-            def wait_for_selector(self, selector):
-                calls.append(("wait_for_selector", (selector,)))
-
-            def query_selector(self, selector):
-                return object() if selector in present else None
-
-            def click(self, selector):
-                calls.append(("click", (selector,)))
-
-            def evaluate(self, expression, arg=None):
-                if expression == shots.SCROLL_Y:
-                    return 0.0
-                if expression == "document.documentElement.scrollWidth":
-                    return 480
-                if expression in (shots.SHORT_CONTROLS, shots.ACTS_ROW, shots.SMALL_TARGETS):
-                    return []
-                return 0
-
-            def screenshot(self, path, full_page, **options):
-                pass
-
-            def close(self):
-                pass
-
-        class Browser:
-            def new_page(self, viewport, **options):
-                return Page()
-
-        with tempfile.TemporaryDirectory() as tmp:
-            shots._shoot(Browser(), "http://console.test/", state, 480, Path(tmp))
-        if not opens:
-            self.assertNotIn(("click", ("#sharing-open",)), calls)
-            self.assertNotIn(("wait_for_selector", ("#sharing:not([hidden])",)), calls)
-            return
-        click = calls.index(("click", ("#sharing-open",)))
-        self.assertLess(click, calls.index(("wait_for_selector", ("#sharing:not([hidden])",))))
+                    calls = shot_calls(state, present)
+                    click, wait = ("click", ("#sharing-open",)), ("wait_for_selector", ("#sharing:not([hidden])",))
+                    if opens:
+                        self.assertLess(calls.index(click), calls.index(wait))
+                    else:
+                        self.assertFalse({click, wait} & set(calls))
 
     def test_the_guest_shot_refuses_the_owner_page(self) -> None:
         door = "#console-door"
@@ -2475,8 +2847,8 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 calls.append(kwargs)
                 return "0" * 16, "Add resumable uploads."
 
-        for state, extra in (("waiting-until", {"wait_until": shots._iso(1_800_000_000.0 + 7200)}),
-                             ("paused", {"paused": shots.PAUSE_REASON})):
+        wait = {"wait_until": shots._iso(1_800_000_000.0 + 7200), "wait_reason": shots.WAIT_REASON}
+        for state, extra in (("waiting-until", wait), ("paused", {"paused": shots.PAUSE_REASON})):
             with self.subTest(state=state):
                 calls.clear()
                 shots._seed_state(StandIn(), state)
@@ -2620,7 +2992,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             self.assertEqual([d["total"]["dollars"] for d in days if d["total"]["dollars"]], [])
 
     def test_each_look_state_carries_a_before_and_an_after_picture_the_console_serves(self) -> None:
-        for state in ("look-card", "look-moved", "look-failed"):
+        for state in ("look-card", "look-moved", "look-failed", "look-words-refused"):
             with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
                 now_s = time.time()
                 fixture = shots.build_fixture(Path(tmp), state, now_s)
@@ -2669,13 +3041,14 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 ended = [s for s in sprints if s["ended_at"] is not None]
                 self.assertEqual(launches, [])
                 for sprint in running:
-                    if state == "failed-start":
+                    if state == "failed-start" or (state == "desk-rows" and sprint["manager_state"] == "failed"):
                         continue
                     self.assertEqual(sprint["manager_state"], "started", sprint["title"])
                     self.assertIsNone(sprint["manager_text"], sprint["title"])
                     self.assertIsNone(re.search(r"#\d", sprint["now_text"]), sprint["title"])
                     self.assertNotEqual(sprint["now_text"], sprint["title"])
-                    self.assertNotEqual(sprint["now_text"], sprint["status"])
+                    if sprint["turn"] != "lead":  # a refused merge's sentence is its status, by design
+                        self.assertNotEqual(sprint["now_text"], sprint["status"])
                     self.assertEqual(
                         [m for m in sprint["messages"]
                          if m["kind"] == "approved" and m["state"] == "picked_up"], [])
@@ -2694,16 +3067,16 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 elif state == "stuck":
                     self.assertEqual([s["ball"] for s in running], ["nobody"])
                     self.assertEqual(running[0]["now_text"],
-                                     "last seen working on 1 issue.")
+                                     "nothing is running")
                 elif state == "manager-cannot-hear":
                     self.assertEqual([s["ball"] for s in running], ["owner"])
                     self.assertEqual(
                         running[0]["now_text"],
                         "the manager cannot hear the console: bring it back or drop the sprint")
                 elif state == "waiting-until":
-                    self.assertEqual(running[0]["now_text"], "waiting until")
-                    self.assertEqual((running[0]["ball"], running[0]["ball_text"]),
-                                     ("waiting", "waiting"))
+                    self.assertEqual((running[0]["now_text"], running[0]["now_reason"]),
+                                     ("waiting until", shots.WAIT_REASON))
+                    self.assertEqual((running[0]["ball"], running[0]["ball_text"]), ("waiting", "waiting"))
                     self.assertLess(
                         abs(datetime.fromisoformat(running[0]["now_until"]).timestamp()
                             - (now_s + 2 * 3600)), 1)
@@ -2738,6 +3111,14 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         [c["text"] for c in running[0]["checks"]],
                         ["Your check: Do the before and after pictures read well?"])
                     self.assertEqual(view["statement"]["inbox_items"], 1)
+                elif state == "desk-rows":
+                    self.assertEqual({s["title"]: (s["turn"], s["turn_text"], s["now_text"]) for s in running},
+                                     DESK_READINGS)
+                    self.assertEqual([s["title"] for s in running if s["turn_until"]], ["Tidy the release notes"])
+                    by_id = {s["sprint_id"]: s for s in running}
+                    self.assertEqual(sorted(view["turns"]["order"]), sorted(by_id))
+                    self.assertEqual([by_id[i]["turn"] for i in view["turns"]["order"]],
+                                     ["owner", "lead", "moving", "moving", "moving", "paused", "paused"])
                 elif state == "nothing-running":
                     self.assertEqual(running, [])
                 elif state == "failed-start":
@@ -2856,7 +3237,10 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         "proven": shots.LIVE_FAULT_PROVEN, "at": faults[0]["at"],
                         "text": "Fault users meet now in production on #12: saving the settings form "
                                 "drops the billing address, seen 12:10 UTC today, proven by a "
-                                "saved form read back from the production database"}])
+                                "saved form read back from the production database",
+                        "hit_text": "Users hit: saving the settings form drops the billing address",
+                        "evidence_text": "Seen 12:10 UTC today on #12, proven by a saved form read "
+                                         "back from the production database"}])
                     self.assertEqual(view["statement"]["inbox_items"], 0)
                 elif state in ("ask-box", "ask-goal"):
                     web = next(p for p in entries_of(view) if p["project_id"] == "owner/web")
@@ -2924,7 +3308,9 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         sum(1 for d in days[-7:] if d["total"]["dollars"] > 0), 4)
                     self.assertGreaterEqual(
                         len(set().union(*(d["phase"] for d in days[-7:]))), 2)
-                    self.assertIn(running[0]["sprint_id"],
+                    # The state seeds two running sprints (#1796); only the first has a manager session with spend.
+                    spent = next(s for s in running if s["title"] == "Add resumable uploads")
+                    self.assertIn(spent["sprint_id"],
                                   set().union(*(d["sprint"] for d in days[-7:])))
                 elif state in shots.DEEPER_STATES:
                     self.assertGreater(days[-1]["total"]["dollars"], 0)
@@ -3389,7 +3775,7 @@ class ScreenshotStyleTest(unittest.TestCase):
 
     def test_the_reading_waits_for_a_picture_that_is_still_being_fetched(self) -> None:
         import base64
-        wide = "data:image/png;base64," + base64.b64encode(shots._solid_png((9, 8, 7), 200, 100)).decode()
+        wide = "data:image/png;base64," + base64.b64encode(shots.stand_ins.solid_png((9, 8, 7), 200, 100)).decode()
         page = ('<div style="width: 300px"><img class="pic-img i" style="display: block; width: 100%; '
                 'height: auto"></div><script>setTimeout(() => '
                 f'document.querySelector(".i").src = "{wide}", 400)</script>')
@@ -3448,7 +3834,7 @@ class ScreenshotStyleTest(unittest.TestCase):
 
     def test_follows_shape_names_an_image_off_its_shape(self) -> None:
         import base64
-        wide = "data:image/png;base64," + base64.b64encode(shots._solid_png((9, 8, 7), 200, 100)).decode()
+        wide = "data:image/png;base64," + base64.b64encode(shots.stand_ins.solid_png((9, 8, 7), 200, 100)).decode()
         page = ('<div style="width: %spx"><img class="i" src="' + wide + '" style="display: block; '
                 'width: 100%%; %s"></div>')
         row = style_row("r", selector=".i", prop="height", want="follows_shape")
@@ -3523,12 +3909,16 @@ class ScreenshotStyleTest(unittest.TestCase):
         self.assertEqual(self.styled(faint, [row("4.5", selector=".f", pseudo="::placeholder")]),
                          ("c: .f::placeholder contrast is 1.94",))
 
+    def page_style(self):
+        """The text of the console page's own style block."""
+        text = (Path(shots.__file__).resolve().parents[1]
+                / "python/agent_tools/console/page.html").read_text(encoding="utf-8")
+        return re.search(r"(?s)<style>(.*?)</style>", text).group(1)
+
     def on_the_page(self, body, names, *, width=1440, change=(), extra="", mutation=None):
         """The misses of the table's rows `names` on `body` under the page's own style block, with
         each `(old, new)` of `change` replaced in it and `extra` rules after it."""
-        text = (Path(shots.__file__).resolve().parents[1]
-                / "python/agent_tools/console/page.html").read_text(encoding="utf-8")
-        style = re.search(r"(?s)<style>(.*?)</style>", text).group(1)
+        style = self.page_style()
         for old, new in change:
             self.assertIn(old, style)
             style = style.replace(old, new)
@@ -3536,6 +3926,21 @@ class ScreenshotStyleTest(unittest.TestCase):
         self.assertEqual([row.name for row in rows], list(names))
         return self.styled(f"<style>{style}\n{extra}</style>{body}", rows, width=width,
                            mutation=mutation)
+
+    def test_the_checks_list_keeps_its_inset_inside_the_sprint_fold(self) -> None:
+        body = ('<div id="projects"><ul class="sprint-blocks"><li class="sprint">'
+                '<details class="sprint-detail" open><summary>s</summary>'
+                '<ul class="sprint-checks"><li><button class="sprint-check">c</button></li></ul>'
+                '<ul class="other"><li>o</li></ul></details></li></ul></div>')
+        rows = [style_row(name, selector=selector, prop=prop, value=value,
+                          broken=f"{selector} {{ {prop}: 9px !important }}")
+                for name, selector, prop, value in (
+                    ("checks-margin-top", ".sprint-checks", "margin-top", "0px"),
+                    ("checks-padding-left", ".sprint-checks", "padding-left", "28px"),
+                    ("other-margin-top", ".sprint-detail ul.other", "margin-top", "2px"),
+                    ("other-padding-left", ".sprint-detail ul.other", "padding-left", "16px"))]
+        self.assertEqual(self.styled(f"<style>{self.page_style()}</style>{body}", rows), ())
+        self.assertEqual(self.on_the_page(body, ["check-line-list-padding"]), ())
 
     def test_the_gallery_pair_is_read_at_both_widths_between_the_two_it_is_shot_at(self) -> None:
         body = ('<div class="pics"><div class="pic-pair"><div class="pic">a</div>'
@@ -3559,6 +3964,31 @@ class ScreenshotStyleTest(unittest.TestCase):
             self.on_the_page(body, names, extra=".brief-row { padding: 12px 24px }"),
             tuple(f"row-gap-padding-{side}{kind}: .brief-row padding-{side} is 24px"
                   for kind in ("", "-same") for side in ("left", "right")))
+
+    def test_the_goal_bar_rows_read_the_centred_column_box(self) -> None:
+        body = '<main><div class="goal-bar" id="goal"></div></main>'
+        names = [f"goal-bar-{read}-{at}" for at in (1440, 480)
+                 for read in ("flex", "min-width", "max-width", "margin-inline-start",
+                              "margin-inline-end") if not (at == 480 and read == "min-width")]
+        for at in (1440, 480):
+            mine = [name for name in names if name.endswith(f"-{at}")]
+            with self.subTest(width=at):
+                self.assertEqual(self.on_the_page(body, mine, width=at), ())
+                self.assertEqual(
+                    self.on_the_page(body, [f"goal-bar-max-width-{at}"], width=at,
+                                     change=(("max-width: 720px;", "max-width: 440px;"),)),
+                    (f"goal-bar-max-width-{at}: .goal-bar max-width is 440px",))
+        top = ('<div class="top-in"><button class="cap">a</button>'
+               '<div class="goal-bar" id="goal"></div></div>')
+        fit = [row.name for row in shots.STYLE_CHECKS if row.name.startswith("top-fit-")]
+        self.assertEqual(fit, ["top-fit-width", "top-fit-min-width"])
+        for row in shots.STYLE_CHECKS:
+            if row.name.startswith("top-fit-"):
+                self.assertNotIn(".goal-bar", row.selector)
+        self.assertEqual(self.on_the_page(top, fit, width=480), ())
+        # no top-fit row names the goal box's min-width: `.cap` is the one subject that row reads
+        self.assertEqual(self.on_the_page(top, ["top-fit-min-width"], width=480,
+                                          extra=".goal-bar { min-width: 600px }"), ())
 
     def test_each_answer_list_kind_is_read_on_a_rendered_list_of_its_kind(self) -> None:
         body = '<div id="reading"><div class="ask-answer"><p>x</p></div></div>'

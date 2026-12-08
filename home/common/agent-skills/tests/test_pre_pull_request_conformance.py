@@ -54,7 +54,7 @@ QUOTED_FLAKE = '{{quote(justfile_directory() + "#agent-platform")}}'
 
 
 class PrePullRequestConformanceTest(ReportAssertions, unittest.TestCase):
-    def test_the_conformance_command_names_both_broken_rules_in_one_run(self):
+    def test_the_conformance_command_fails_the_gating_rule_and_reports_the_size_in_one_run(self):
         with fixture() as tmp:
             root = make_root(tmp)
             (root / "big.py").write_text("x = 1\n" * 1501, "utf-8")
@@ -70,7 +70,8 @@ class PrePullRequestConformanceTest(ReportAssertions, unittest.TestCase):
         check = next(c for c in report["checks"] if c["id"] == "verification.violations.never_rise")
         self.assertEqual(check["status"], "failed")
         self.assertEqual(check["reason_code"], "violation_count_rose")
-        self.assertEqual(check["facts"]["rules"], ["B17", "B23"])
+        self.assertEqual(check["facts"]["rules"], ["B23"])
+        self.assertEqual(check["facts"]["findings"], ["B17 big.py:1501 0->1501"])
         self.assert_validates(report)
 
     def test_the_recipe_runs_conformance_as_the_ci_workflow_does(self):
