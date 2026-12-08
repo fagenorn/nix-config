@@ -49,7 +49,7 @@ class StdinArgsTest(unittest.TestCase):
         fixed = self.same_as_argv(landing.main, ["fixed"], [
             ("--status", "done"), ("--start-head", "a" * 40), ("--commit", "b" * 40),
             ("--tests", json.dumps(["just test"])), ("--notes", NOTES)], ["--head", "a" * 40])
-        self.assertEqual("committed", json.loads(fixed)["verdict"])
+        self.assertEqual("not-done", json.loads(fixed)["verdict"])  # no worktree: a reply is never taken on trust
 
         posted: list[str] = []
 
