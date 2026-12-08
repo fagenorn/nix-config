@@ -299,6 +299,28 @@ class PollerTest(unittest.TestCase):
             [(entry["minute"], entry["partial"]) for entry in poller.record(at(6, 1))["minutes"]],
             [(minute(0), True), (minute(1), True), (minute(4), True), (minute(5), False)])
 
+    def test_a_gap_of_more_than_a_minute_between_polls_marks_both_minutes_partial_even_across_one_boundary(self):
+        poller = self.poller()
+        self.table = []
+        poller.poll(at(0, 40))
+        poller.poll(at(1, 5))
+        # 70 s without a poll, from 12:01:05 to 12:02:15: only one minute boundary lies between them.
+        poller.poll(at(2, 15))
+        poller.poll(at(3, 1))
+        poller.poll(at(4, 1))
+        self.assertEqual(
+            [(entry["minute"], entry["partial"]) for entry in poller.record(at(4, 1))["minutes"]],
+            [(minute(0), True), (minute(1), True), (minute(2), True), (minute(3), False)])
+
+    def test_a_first_poll_that_comes_after_a_minute_boundary_keeps_each_survivor_in_its_birth_minute(self):
+        poller = self.poller()  # started at 12:00:30
+        self.table = [python(101, at(0, 40), 50), python(102, at(1, 10), 50)]
+        self.assertTrue(poller.poll(at(1, 20)))
+        poller.poll(at(2, 1))
+        self.assertEqual(
+            [(entry["minute"], entry["partial"], entry["by_parent"]) for entry in poller.record(at(2, 1))["minutes"]],
+            [(minute(0), True, {MAKE: 1}), (minute(1), False, {MAKE: 1})])
+
     def test_a_process_born_before_a_minute_boundary_and_first_seen_after_it_counts_in_the_minute_it_started_in(self):
         poller = self.poller()
         self.table = []

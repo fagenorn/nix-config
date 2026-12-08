@@ -41,7 +41,7 @@ not seen: the count is a floor.
 Each time a minute finishes the poller atomically replaces its record (`/var/db/memory-watch/starts.json`):
 `{at, poll_ms, poller_started_at, minutes}`, `minutes` the last ten finished minutes, each `{minute, partial,
 by_parent}`, `partial` for the minute the poller started in, for a minute the poll skipped over and, when no poll succeeded for
-more than a minute, for the minute the last poll was in and the one the poll resumed in. The record is
+more than a minute (elapsed time, the poller's own start counting as a poll), for the minute the last poll was in and the one the poll resumed in. The record is
 mode 0600 owned by `--owner`, the sampler's account. A restarted poller keeps the well-formed minutes the record
 already holds that precede its own first minute, so a restart loses no finished minute; a minute passed while the
 poller was down has no entry.
@@ -257,11 +257,12 @@ class Poller:
     def __init__(self, started_at: datetime, poll_ms: int, read_table, read_executable, finished: list | None = None):
         self.started_at, self.poll_ms = started_at, poll_ms
         self._read_table, self._read_executable = read_table, read_executable
-        self._last_poll: datetime | None = None
+        # The poller's own start counts as a poll: a first reading that comes late leaves a gap like any other.
+        self._last_poll: datetime = started_at
         self._partial: set[datetime] = set()
         self._cutoff = started_at.timestamp()
         self._seen: set[tuple[int, float]] = set()
-        self._minute: datetime | None = None
+        self._minute: datetime = _minute_of(started_at)
         self._by_parent: dict[str, int] = {}
         self._finished: list[dict] = [dict(entry) for entry in (finished or [])][-STARTS_MINUTES:]
 
@@ -281,8 +282,8 @@ class Poller:
         """Take one reading of the table at `now`; True when a minute finished and the record is due."""
         table = {process.pid: process for process in self._read_table()}
         minute, finished = _minute_of(now), False
-        if self._last_poll is not None and minute - _minute_of(self._last_poll) > timedelta(minutes=1):
-            # Nothing watched the table across several minutes: both minutes the gap began and ended in are
+        if now - self._last_poll > timedelta(minutes=1):
+            # Nothing watched the table for more than a minute: both minutes the gap began and ended in are
             # only partly covered, as are the ones between (which hold only survivors).
             self._partial |= {_minute_of(self._last_poll), minute}
         self._last_poll = now
@@ -299,9 +300,7 @@ class Poller:
                 born = _minute_of(datetime.fromtimestamp(process.started, now.tzinfo))
                 started.append((born, self._parent(process.ppid, table, named)))
         self._seen = seen
-        if self._minute is None:
-            self._minute = minute
-        elif minute > self._minute:
+        if minute > self._minute:
             # A process counts in the minute it started in: one born just before the boundary and first seen
             # just after it counts in the minute that finishes here, and one born in a minute the poll skipped
             # over counts in that minute, whose entry is partial (only the survivors were seen).
