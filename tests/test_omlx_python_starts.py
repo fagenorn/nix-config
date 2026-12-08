@@ -265,6 +265,32 @@ class PollerTest(unittest.TestCase):
         # The minute the new poller started in (12:02) and anything later are not taken over; the garbage entry is dropped.
         self.assertEqual([entry["minute"] for entry in record["minutes"]], [minute(0), minute(1)])
 
+    def test_a_failed_write_is_retried_on_the_next_poll_even_after_an_earlier_write_succeeded(self):
+        written = []
+
+        class Stop(Exception):
+            pass
+
+        def write(path, document):
+            if len(written) == 1 and not failed:
+                failed.append(True)
+                raise OSError("disk full")
+            written.append(document)
+
+        failed = []
+        args = mock.Mock(poll_ms=250, record="starts.json")
+        clock_times = [datetime(2026, 11, 24, 12, 2, 30, tzinfo=UTC), at(2, 30.25), at(3, 0.25), at(3, 0.5)]
+        with mock.patch.object(omlx_cpu_watch.time, "sleep", side_effect=[None, None, Stop]), \
+                mock.patch.object(omlx_cpu_watch, "datetime", wraps=datetime) as clock, \
+                contextlib.redirect_stderr(io.StringIO()):
+            clock.now.side_effect = clock_times
+            with self.assertRaises(Stop):
+                omlx_cpu_watch.run_starts(args, write, lambda: [], lambda pid: None, lambda path: None)
+        # The first poll wrote; the 12:03 boundary's write failed; the next poll wrote the finished 12:02 again.
+        self.assertEqual(
+            [datetime.fromisoformat(entry["minute"]) for entry in written[-1]["minutes"]], [at(2, 0)])
+        self.assertEqual(len(written), 2)
+
     def test_a_nix_wrapped_python_is_counted_like_any_other(self):
         poller = self.poller()
         self.table = [python(101, at(0, 40), 50, comm=".python3.13-wrap"), python(102, at(0, 41), 50, comm=".sh")]

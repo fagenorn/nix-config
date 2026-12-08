@@ -366,20 +366,21 @@ def run_starts(args, write_record, read_table=read_process_table, read_executabl
     """The `starts` daemon: poll every `args.poll_ms`, replace the record each time a minute finishes.
 
     The minutes the record already holds (those before the poller's own first minute) are kept, so a restart
-    between a minute's publication and its sampling loses nothing."""
+    between a minute's publication and its sampling loses nothing. A write that fails is retried on every poll until
+    it succeeds, so a finished minute is never left unpublished until the next boundary."""
     started = datetime.now().astimezone()
     kept = [entry for when, entry in (_fresh_starts(read_record(args.record), started, any_age=True) or [])
             if when < _minute_of(started)]
     poller = Poller(started, args.poll_ms, read_table, read_executable, kept)
-    written, complained = False, None
+    pending, complained = True, None  # a record is owed until a write of it has succeeded
     while True:
         began = time.monotonic()
         now = datetime.now().astimezone()
         try:
-            due = poller.poll(now) or not written
-            if due:
+            pending = poller.poll(now) or pending
+            if pending:
                 write_record(args.record, poller.record(now))
-                written = True
+                pending = False
             complained = None
         except OSError as error:
             if str(error) != complained:
