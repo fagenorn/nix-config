@@ -1758,7 +1758,7 @@ whether the manager's profile is out of quota (`out`: no wake then, #929; a take
 decided again when it runs. The no-progress mark (`no_progress_at`, #929) does not hold the bring-back (#2418): a marked sprint whose manager is gone is
 woken or taken over, and after its account's reset brought back, as an unmarked one is, the owner's Continue is no longer the handoff; it
 stays bounded by `revive.LIMIT` and the stall. A successful launch with `takeover` of a sprint that is still marked (a plain takeover, a gone quota move or a listed move)
-appends the console's `sprint.continued {sprint_id, goal}` and the `manager.started` row, which carries `continued: true` (and `moved: true` for a gone manager's quota move too, which also leaves `_quota_held`), in one `log.append`, in that order
+appends the console's `sprint.continued {sprint_id, goal}` and the `manager.started` row, which carries `continued: true` (and `moved: true` for a gone manager's quota move and a sign-out or removal move too, which also leave `_quota_held`), in one `log.append`, in that order
 (`_record_launch`): the fold clears the mark and sets `idle_nudges` to 0, so the new manager is nudged from zero and a takeover never inherits a count at the limit. A wake writes no
 continued row: the woken session is the one that gave up and is nudged again only when it answers or its work moves (idle rule 9). One whose report states a wait still ahead is not brought back until then unless its account is out and another has room. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
 no job; `WAKE` reserves the sprint in `_nudging` and queues `_revive_wake`; `TAKEOVER` reserves it in
@@ -8357,8 +8357,10 @@ class ConsoleService(ActionPermit):
                     # (#2418): the fold clears the mark and the count, so the new manager is nudged from zero;
                     # a gone manager's quota move is also said moved, as the account switch it is
                     marks["continued"] = True
-                    if quota_move:
+                    if quota_move or isinstance(token, _MoveReservation):
+                        # a sign-out or removal move is an account switch too, and ends the quota hold as a quota move does
                         marks["moved"] = True
+                        self._quota_held.discard(launch.sprint_id)
                     before = ((SPRINT_CONTINUED, launch.project_id, {
                         "sprint_id": launch.sprint_id, "goal": self._sprints[launch.sprint_id].goal}),)
                 self._append_manager(MANAGER_STARTED, launch.project_id, {

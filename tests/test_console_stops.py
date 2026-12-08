@@ -916,6 +916,9 @@ class ColleagueAccountMoveTest(StopServiceTest):
             "sprint_id": sid, "goal": GOAL_TEXT, "status": None})]))
         svc.sign_out_account("colleague-1", sid)
         self.assertEqual(self.rows("signin.acted")[-1]["outcome"], "signed_out")
+        started = [row for row in self.rows("manager.started") if row["sprint_id"] == sid][-1]
+        self.assertEqual((started["profile"], started.get("moved"), started.get("continued")), ("zeta", True, True))
+        self.assertNotIn(sid, svc._quota_held)  # no quota reset is announced for a manager that left the account
 
     def test_a_sign_out_card_a_move_has_replaced_or_a_stopping_sprint_signs_no_one_out(self):
         def cancelled(svc, sid):
