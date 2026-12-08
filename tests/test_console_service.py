@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import uuid
 from datetime import datetime, timezone
@@ -1478,12 +1479,308 @@ class SigninServiceTest(Case):
         once = [("signin", "spare"), ("probe", "spare"), ("signin", "work"), ("probe", "work")]
         self.assertEqual(calls, once + once)
 
+    def test_a_probe_worker_is_listed_only_once_started_and_none_starts_after_the_stop(self):
+        listed_unstarted = []
+        start = threading.Thread.start
+
+        def checked(thread):
+            if thread.name == service.PROBE_THREAD:
+                listed_unstarted.append(thread in svc._probe_workers)
+            return start(thread)
+
+        svc = self.begin(None, dispatch=None)
+        done, ran = threading.Event(), []
+        with mock.patch.object(threading.Thread, "start", checked):
+            svc._on_probe_thread(done.set)
+            self.assertTrue(done.wait(5))
+            self.assertEqual(listed_unstarted, [False])
+            self.assertEqual(len(svc._probe_workers), 1)
+            svc._probe_workers[0].join()
+            svc._stop.set()
+            svc._on_probe_thread(lambda: ran.append(1))
+        # Still one start, one listed worker: the job after the stop ran in the caller.
+        self.assertEqual((ran, len(svc._probe_workers), listed_unstarted), ([1], 1, [False]))
+
     def test_a_reader_without_a_prober_still_has_rounds(self):
         self.answers = {"spare": signin.Status("signed_out", None),
                         "work": signin.Status("signed_out", None)}
         svc = self.begin(self.read)
         self.now[0] = NOW + 30
         self.assertEqual([p.profile for p in svc.probe_round()], ["spare", "work"])
+
+    def signin_world(self, dispatch=None, prober=True):
+        """A service whose sign-in runner is a stub: `end_run(profile, end, code)` ends `profile`'s run."""
+        runs = []
+        calls = []
+        self.reads = reads = []
+
+        def factory(on_end):
+            def start(profile):
+                runs.append(profile)
+                return types.SimpleNamespace(fresh=True, run=len(runs))
+            self.end_run = lambda profile, end="exited", code=0: on_end(
+                profile, len(runs), end, code)
+            return types.SimpleNamespace(running=lambda: frozenset(), start=start,
+                                         wait_link=lambda profile: None, close=lambda: None,
+                                         expire=lambda: [])
+
+        def reader(one):
+            reads.append(one.profile)
+            return self.read(one)
+
+        self.answers = {"spare": signin.Status("signed_out", None),
+                        "work": signin.Status("signed_out", None)}
+        if prober is True:
+            prober = lambda one: calls.append(one.profile)
+        svc = self.begin(reader, prober=prober or None, dispatch=dispatch, signin_runs=factory)
+        self.now[0] = NOW + 30
+        svc.probe_round()
+        calls.clear()
+        reads.clear()
+        return svc, calls
+
+    def test_a_sign_in_that_ends_signed_in_takes_the_allowance_at_once_and_restarts_its_round(self):
+        svc, calls = self.signin_world()
+        self.now[0] = NOW + 100
+        svc.start_signin("work")
+        self.now[0] = NOW + 400
+        self.answers["work"] = signin.Status("signed_in", None)
+        self.end_run("work")
+        self.assertEqual(calls, ["work"])
+        # The round is counted from the end of the sign-in, at +400, not from its start at +100.
+        self.now[0] = NOW + 400 + 599
+        self.assertEqual([p.profile for p in svc.probe_round()], ["spare"])
+        self.now[0] = NOW + 400 + 600
+        self.assertEqual([p.profile for p in svc.probe_round()], ["work"])
+
+    def test_the_allowance_probe_after_a_sign_in_does_not_read_the_status_again(self):
+        svc, calls = self.signin_world()
+        self.now[0] = NOW + 100
+        svc.start_signin("work")
+        self.answers["work"] = signin.Status("signed_in", None)
+        self.end_run("work")
+        self.assertEqual(calls, ["work"])
+        self.assertEqual(self.reads, ["work"])
+
+    def test_a_sign_in_that_ends_signed_in_without_a_prober_starts_no_probe(self):
+        """Guard, not a fix: a host with no prober starts no allowance probe when a sign-in ends signed in (issue 2465, second acceptance criterion)."""
+        queue = support.Queued()
+        svc, _ = self.signin_world(dispatch=queue, prober=False)
+        while queue.jobs:
+            queue.run_next()
+        svc.start_signin("work")
+        self.answers["work"] = signin.Status("signed_in", None)
+        self.end_run("work")
+        self.assertEqual(queue.jobs, [])
+
+    def test_the_probe_after_a_sign_in_is_reserved_with_the_end_row(self):
+        """Catches a probe reserved in a later lock hold than the end row, or never (issue 2465): the base reserves none, so the hold that appends the end row releases with the profile not in flight."""
+        queue = support.Queued()
+        svc, _ = self.signin_world(dispatch=queue)
+        while queue.jobs:
+            queue.run_next()
+        svc.start_signin("work")
+        ended = []
+        released = []
+        append, lock = svc.log.append, svc._ingest
+
+        class Watched:
+            def __enter__(self):
+                return lock.__enter__()
+
+            def __exit__(self, *exc):
+                if ended:
+                    released.append("work" in svc._probing)
+                return lock.__exit__(*exc)
+
+        svc._ingest = Watched()
+        svc.log.append = lambda rows: (
+            ended.extend(r for r in rows if r[0] == "signin.ended"), append(rows))[1]
+        self.answers["work"] = signin.Status("signed_in", None)
+        self.end_run("work")
+        # The lock hold that appends the end row is the first one released after it: the profile
+        # is already marked in flight then, so no other thread sees the end without the probe.
+        self.assertEqual(released[:1], [True])
+
+    def test_a_sign_in_that_does_not_end_signed_in_takes_no_allowance(self):
+        """Guard, not a fix: a sign-in that ends failed, timed out or cancelled must trigger no extra allowance probe (issue 2465, second acceptance criterion)."""
+        svc, calls = self.signin_world()
+        self.now[0] = NOW + 100
+        for end, code, state in (("exited", 1, "signed_in"), ("exited", 0, "signed_out"),
+                                 ("timed_out", None, "signed_in"), ("cancelled", None, "signed_in")):
+            with self.subTest(end=end, code=code, state=state):
+                svc.start_signin("work")
+                self.answers["work"] = signin.Status(state, None)
+                self.end_run("work", end, code)
+                self.assertEqual(calls, [])
+
+    def test_a_sign_in_that_ends_while_its_profile_is_probed_does_not_double_the_probe(self):
+        """Guard, not a fix: a sign-in that ends signed in while its profile's probe is in flight must not start a second probe (issue 2465, second acceptance criterion)."""
+        queue = support.Queued()
+        svc, calls = self.signin_world(dispatch=queue)
+        while queue.jobs:
+            queue.run_next()
+        calls.clear()
+        self.now[0] = NOW + 700
+        self.assertEqual([p.profile for p in svc.probe_round()], ["spare", "work"])
+        self.assertEqual(len(queue.jobs), 2)
+        svc.start_signin("work")
+        self.answers["work"] = signin.Status("signed_in", None)
+        self.end_run("work")
+        self.assertEqual(len(queue.jobs), 2)
+        queue.run_next()
+        queue.run_next()
+        self.assertEqual(sorted(calls), ["spare", "work"])
+
+    def test_a_probe_failing_after_a_sign_in_names_no_colleague_profile(self):
+        """Catches a probe_failed line naming a colleague's profile, after a sign-in or in a round (#1343, #2465)."""
+        def failing(one):
+            if one.profile == "work":
+                raise probe.ProbeFailed("exited")
+            raise RuntimeError("boom")
+
+        svc, _ = self.signin_world(prober=failing)
+        svc.start_signin("work")
+        svc._account_owners = {"work": "guest"}
+        self.answers["work"] = signin.Status("signed_in", None)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.end_run("work")
+            self.now[0] = NOW + 700
+            svc.probe_round()
+        self.assertEqual(sorted(err.getvalue().splitlines()),
+                         ["console: probe_failed exited", "console: probe_failed exited",
+                          "console: probe_failed spare RuntimeError"])
+
+    def test_a_failed_dispatch_after_a_sign_in_wakes_the_removal_that_waits_for_the_probe(self):
+        """Catches a reserved post-sign-in probe freed without waking `_idle`: a removal would wait out its drain (#2465)."""
+        waiting, waiters, armed, reached = threading.Event(), [], [], []
+
+        def predicate():
+            if "work" in svc._probing:
+                waiting.set()
+                return False
+            return True
+
+        def waiter():
+            with svc._ingest:
+                svc._idle.wait_for(predicate)
+
+        def refuse(job):
+            if not armed:
+                return job()
+            waiters.append(threading.Thread(target=waiter, daemon=True))
+            waiters[0].start()
+            reached.append(waiting.wait(5))
+            raise OSError("no thread")
+
+        svc, _ = self.signin_world(dispatch=refuse)
+        svc.start_signin("work")
+        self.answers["work"] = signin.Status("signed_in", None)
+        armed.append(1)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.end_run("work")
+        # The waiter has no timeout of its own: only a notification ends its wait, and the join's
+        # limit only detects a hang.
+        waiters[0].join(10)
+        stuck = waiters[0].is_alive()
+        if stuck:
+            with svc._ingest:
+                svc._idle.notify_all()
+            waiters[0].join(5)
+        # Asserted here, not in the dispatcher: the service would take an assertion raised there for a dispatch failure.
+        self.assertEqual(reached, [True])
+        self.assertFalse(stuck)
+
+    def test_a_probe_dispatch_failing_after_a_sign_in_escapes_no_thread_name(self):
+        """Catches a failed post-sign-in dispatch escaping the watcher thread: the default thread excepthook prints its name, `console-signin-<profile>`, naming a colleague's profile (#2465)."""
+        def refuse(job):
+            if armed:
+                raise OSError("no thread")
+            return job()
+
+        armed = []
+        svc, _ = self.signin_world(dispatch=refuse)
+        svc.start_signin("work")
+        svc._account_owners = {"work": "guest"}
+        self.answers["work"] = signin.Status("signed_in", None)
+        armed.append(1)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.end_run("work")
+        self.assertEqual(err.getvalue().splitlines(), ["console: probe_failed OSError"])
+        self.assertNotIn("work", svc._probing)
+
+    def test_a_failed_dispatch_after_a_sign_in_names_no_profile_a_removal_has_since_cleared(self):
+        """Catches the failure line asking, after the dispatch freed its mark, whether the profile is a colleague's: a removal that finishes in between has cleared that, and the line would name the profile (#2465)."""
+        def refuse(job):
+            if armed:
+                raise OSError("no thread")
+            return job()
+
+        armed = []
+        svc, _ = self.signin_world(dispatch=refuse)
+        svc.start_signin("work")
+        svc._account_owners = {"work": "guest"}
+        retire = svc._retire_probe
+
+        def retired_then_removed(one):
+            retire(one)
+            svc._account_owners.pop(one.profile, None)
+
+        svc._retire_probe = retired_then_removed
+        self.answers["work"] = signin.Status("signed_in", None)
+        armed.append(1)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.end_run("work")
+        self.assertEqual(err.getvalue().splitlines(), ["console: probe_failed OSError"])
+
+    def test_close_waits_for_a_probe_worker_it_started_before_the_worker_is_listed(self):
+        """Guard, not a fix: `close` already joined every probe worker it started, even one not yet listed; this pins that for the sign-in probe (issue 2465)."""
+        gate, at_lock, joined, closers = threading.Event(), threading.Event(), threading.Event(), []
+        start = threading.Thread.start
+
+        class Counted:
+            """The service's lock, noting the closer going for it, before it can hold it."""
+            def __init__(self, lock):
+                self.lock = lock
+
+            def __enter__(self):
+                if closers and threading.current_thread() is closers[0]:
+                    at_lock.set()
+                return self.lock.__enter__()
+
+            def __exit__(self, *exc):
+                return self.lock.__exit__(*exc)
+
+        def checked(thread):
+            start(thread)
+            if thread.name == service.PROBE_THREAD:
+                join = thread.join
+
+                def spied(*args, **kwargs):
+                    joined.set()
+                    return join(*args, **kwargs)
+
+                thread.join = spied
+                closer = threading.Thread(target=svc.close)
+                closers.append(closer)
+                start(closer)
+                # Held until the closer is at the lock this call holds: its read of the worker list
+                # comes after, so the worker must be listed by the time it is read.
+                self.assertTrue(at_lock.wait(5))
+
+        svc = self.begin(None, dispatch=None)
+        svc._ingest = Counted(svc._ingest)
+        self.addCleanup(gate.set)
+        with mock.patch.object(threading.Thread, "start", checked):
+            svc._on_probe_thread(gate.wait)
+        self.assertTrue(joined.wait(5))
+        self.assertTrue(closers[0].is_alive())
+        gate.set()
+        closers[0].join(5)
+        self.assertFalse(closers[0].is_alive())
 
     def test_without_a_reader_or_a_prober_nothing_is_read(self):
         svc = self.begin(None)

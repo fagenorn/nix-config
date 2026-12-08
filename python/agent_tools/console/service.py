@@ -797,7 +797,7 @@ session id, before the session rule and the account rule. A probe is never a ses
 `session_id` is a remembered probe id appends nothing, and a registry entry with such an id is dropped
 before `sessions.poll_changes`. A prober that raises `probe.ProbeFailed` is one stderr line `console:
 probe_failed <profile> <kind>`, any other exception `console: probe_failed <profile> <Type>` (never its
-message); nothing is appended, so the last reading stays, and the profile's mark is released only once
+message), without `<profile> ` for a colleague's profile; nothing is appended, so the last reading stays, and the profile's mark is released only once
 the prober has returned or raised. A round that escapes is one stderr line `console: probe_round_failed
 <Type>: <message>`. `close()` sets the stop event every `probe.Probe` carries and joins the probe loop and
 the default dispatch's workers, so a probe still running is killed and reaped (`probe.py`'s Stop) before
@@ -830,7 +830,9 @@ profile's earlier reading, its open item and its Sign in action stay. The outcom
 read says signed in, else `failed`. One `signin.ended` row, carrying the attempt of its start, is then
 appended and the view's `signin_runs` is `running` for a live run's attempt, else the folded end. A
 thread `SIGNIN_THREAD` calls `expire_signins()` every `SIGNIN_TICK_SECONDS` to enforce the run
-deadline. No row, stderr line, view or stream frame carries a link or a code; the link is in the start, add and link answers only.
+deadline. A run that ends `signed_in` then starts one allowance probe of its profile at once (#2465): the round's probe job
+with its in-flight mark and stop event, reserved with the end row and run without a second sign-in read, none while a probe of the
+profile is in flight or without a prober, and the profile's next scheduled probe is a full round after it; any other end starts none. No row, stderr line, view or stream frame carries a link or a code; the link is in the start, add and link answers only.
 
 The manager's route, `POST /api/brief`, is not a page write: it carries no token and the sprint's
 secret takes the token's place. After the loopback `Host` check it runs the hook route's body checks
@@ -5947,9 +5949,14 @@ class ConsoleService(ActionPermit):
     def _on_probe_thread(self, job: Callable[[], None]) -> None:
         worker = threading.Thread(target=job, name=PROBE_THREAD, daemon=True)
         with self._ingest:
-            self._probe_workers = [w for w in self._probe_workers if w.is_alive()]
-            self._probe_workers.append(worker)
-        worker.start()
+            # Started inside the lock and listed only once started, and none after the stop: `close`
+            # joins every listed worker; a job refused here runs below, where its checks skip the work.
+            if not self._stop.is_set():
+                self._probe_workers = [w for w in self._probe_workers if w.is_alive()]
+                worker.start()
+                self._probe_workers.append(worker)
+                return
+        job()
 
     def _on_approval_thread(self, job: Callable[[], None]) -> None:
         worker = threading.Thread(target=job, name=APPROVAL_THREAD, daemon=True)
@@ -6235,21 +6242,41 @@ class ConsoleService(ActionPermit):
             probes = []
             for profile in probe.due_profiles(
                     self._profiles - self._removing, self._probing, self._probe_started, self._probe_since, now):
-                one = probe.Probe(profile, str(uuid.uuid4()), self._stop)
-                self._probing.add(profile)
-                self._probe_started[profile] = now
-                self._probe_live[one.session_id] = profile
-                probes.append(one)
+                probes.append(self._mark_probe(profile, now))
+        self._dispatch_probes(probes)
+        return probes
+
+    def _mark_probe(self, profile: str, now: float) -> probe.Probe:
+        """Under the ingest lock: mark `profile` in flight and started at `now`, and name its probe."""
+        one = probe.Probe(profile, str(uuid.uuid4()), self._stop)
+        self._probing.add(profile)
+        self._probe_started[profile] = now
+        self._probe_live[one.session_id] = profile
+        return one
+
+    def _dispatch_probes(self, probes: list[probe.Probe], read: bool = True) -> None:
         for at, one in enumerate(probes):
             try:
-                self._probe_dispatch(lambda one=one: self._run_probe(one))
+                self._probe_dispatch(lambda one=one: self._run_probe(one, read))
             except BaseException:
                 with self._ingest:
                     for unrun in probes[at:]:
                         self._probing.discard(unrun.profile)
                         self._retire_probe(unrun)
+                    self._idle.notify_all()
                 raise
-        return probes
+
+    def _reserve_probe_after_signin(self, profile: str) -> probe.Probe | None:
+        """Under the ingest lock: the probe a sign-in that ended signed in takes at once (#2465).
+
+        It is the round's probe job with the round's marks, run without the sign-in read the end
+        already made. None when there is no prober, the profile is not listed or is being removed,
+        or a probe of it is in flight; its next scheduled probe is a full round after this one.
+        """
+        if (self._prober is None or profile not in self._profiles or profile in self._removing
+                or profile in self._probing):
+            return None
+        return self._mark_probe(profile, self._clock())
 
     def _signin_ticket(self, profile: str) -> int:
         with self._ingest:
@@ -6383,6 +6410,15 @@ class ConsoleService(ActionPermit):
             if self._signin_live.get(profile) == attempt:
                 del self._signin_live[profile]
             self._publish()
+            after = self._reserve_probe_after_signin(profile) if outcome == "signed_in" else None
+            # Asked while reserving: a failed dispatch frees the mark, and a removal waiting on it may clear the owner before the line below.
+            label = "" if profile in self._account_owners else f"{profile} "
+        if after is not None:
+            try:
+                self._dispatch_probes([after], read=False)
+            except Exception as error:
+                # Never out of the watcher thread: its default excepthook prints the thread's name, which carries the profile.
+                print(f"console: probe_failed {label}{type(error).__name__}", file=sys.stderr)
 
     def _signin_refuse_unless_listed(self, profile: str) -> signin_run.SignIns:
         if self._signin_runs is None:
@@ -7960,18 +7996,21 @@ class ConsoleService(ActionPermit):
             except Exception as error:
                 print(f"console: signin_expire_failed {type(error).__name__}", file=sys.stderr)
 
-    def _run_probe(self, one: probe.Probe) -> None:
+    def _probe_label(self, one: probe.Probe) -> str:
+        return f"{one.profile} " if self.profile_named(one.profile) else ""
+
+    def _run_probe(self, one: probe.Probe, read: bool = True) -> None:
         try:
-            if self._signin_reader is not None and not self._stop.is_set():
+            if read and self._signin_reader is not None and not self._stop.is_set():
                 self._read_signin(one)
             if self._prober is not None and not self._stop.is_set():
                 self._prober(one)
         except probe.ProbeFailed as error:
             if not self._stop.is_set():
-                print(f"console: probe_failed {one.profile} {error.kind}", file=sys.stderr)
+                print(f"console: probe_failed {self._probe_label(one)}{error.kind}", file=sys.stderr)
         except Exception as error:
             if not self._stop.is_set():
-                print(f"console: probe_failed {one.profile} {type(error).__name__}",
+                print(f"console: probe_failed {self._probe_label(one)}{type(error).__name__}",
                       file=sys.stderr)
         finally:
             with self._ingest:
