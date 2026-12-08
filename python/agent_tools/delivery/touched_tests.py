@@ -218,7 +218,7 @@ BASE_ENV = "VERIFIED_TREE_BASE"
 MEMBERS_ENV = "VERIFIED_TREE_MEMBERS"
 OVERRIDE_ENVS = (SELECTION_ENV, BASE_ENV, MEMBERS_ENV)
 SHARED_BUILD_FILES = ("Directory.Build.props", "Directory.Packages.props",
-                      "packages.lock.json", "deps.json")
+                      "packages.lock.json", "deps.json", "BannedSymbols.txt")
 
 
 class DotnetSelection(NamedTuple):
