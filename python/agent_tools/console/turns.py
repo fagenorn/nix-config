@@ -6,7 +6,12 @@ sentence. `sprint_turn` maps that rule to a turn, so the label and the sentence 
 - `owner`: an owner rule wrote the sentence (a stop is not one): a manager that cannot hear the console, an open
   permission card, a manager that failed to start, a brief waiting on the owner, an open question, a waiting item, a
   stall or no progress. When a run moves (#2303) the moving sentence ("Building 3 issues: ...") stands in the sentence
-  and the label stays.
+  and the label stays. Work finished since the sprint's oldest open card opened (#2401) stands in the sentence of an
+  open question or a waiting item the same way, after the moving sentence, and the label stays.
+- `card_wait` (#2401): a stated wait still ahead with its reason stands in the sentence of an open question or a waiting
+  item, after the moving sentence. The wait is the manager's, not the reader's, so the turn is `paused` with no time and
+  its label counts the open cards ("1 card open", "2 cards open") in the quiet paused look, never "waits on you"; a wait
+  stated without a reason leaves the card's sentence and the owner's turn.
 - `paused`: the manager's quota (its sentence, its move note or the moving sentence in their place; until the quota's
   end), and, with no run moving and no refusal shown, a stated pause (no time), a stated wait still ahead (until its
   time) or the delivery's usage-limit sentence (until its end, when it shows one).
@@ -24,7 +29,9 @@ the turn is decided in. An ended sprint has no turn.
 `sprint_id`): the count line says how many sprints wait on each turn, in rank order and leaving out an empty turn, and
 `order` lists their ids by rank, keeping the given order within a rank. A moving sprint whose `turn_text` is `STUCK_TEXT`
 is counted apart (#2270), as "<n> may be stuck" right after the moving part: the moving part counts only the sprints that
-move and is left out when none does. The sprint keeps its rank, so `order` and the row labels are unchanged.
+move and is left out when none does. The sprint keeps its rank, so `order` and the row labels are unchanged. A paused sprint whose label counts its open
+cards (`card_wait`, #2401) is counted apart too, as "<n> waiting, not on you" just before the paused part: it waits on
+something its row names, and `paused` is only for a sprint someone paused.
 """
 from collections.abc import Iterable, Mapping
 from datetime import datetime
@@ -41,10 +48,13 @@ MOVING_TEXT = "moving on its own"
 STUCK_TEXT = "may be stuck"
 PAUSED_TEXT = "paused"
 PAUSED_UNTIL_TEXT = "paused until"
+CARD_OPEN_SUFFIX = " open"  # the label of a card wait ("1 card open"); `count_line` counts it as waiting, not paused
+WAITING_TEXT = "waiting, not on you"
 
 # The rules of the now-sentence (`view.sprint_now`'s order), by the turn each gives.
 RULE_STOPPING = "stopping"
 RULE_OWNER = "owner"
+RULE_CARD_WAIT = "card_wait"
 RULE_QUOTA = "quota"
 RULE_PAUSED = "paused"
 RULE_WAIT_UNTIL = "wait_until"
@@ -73,11 +83,14 @@ def _clock_time(until: str | None) -> str | None:
         return None
 
 
-def sprint_turn(rule: str | None, ball: str | None, until: str | None = None) -> Turn:
+def sprint_turn(rule: str | None, ball: str | None, until: str | None = None, cards: int = 0) -> Turn:
     """The turn of the sprint whose now-sentence `rule` wrote (None: the sprint ended), `ball` its ball and `until` the
-    end of the pause the rule states (the quota's, the stated wait's or the usage limit's), None when it shows none."""
+    end of the pause the rule states (the quota's, the stated wait's or the usage limit's), None when it shows none;
+    `cards` the sprint's open cards, which `RULE_CARD_WAIT` counts in place of the label."""
     if rule is None:
         return NO_TURN
+    if rule == RULE_CARD_WAIT:
+        return Turn(PAUSED, f"{cards} card{'' if cards == 1 else 's'}{CARD_OPEN_SUFFIX}", None)
     until = _clock_time(until)
     if rule == RULE_OWNER:
         return Turn(OWNER, OWNER_TEXT, None)
@@ -103,6 +116,8 @@ def _count(turn: str, n: int, earliest: str | None) -> str:
     one = n == 1
     if turn == STUCK_TEXT:
         return f"{n} {STUCK_TEXT}"
+    if turn == WAITING_TEXT:
+        return f"{n} {WAITING_TEXT}"
     if turn == OWNER:
         return f"{n} {'waits' if one else 'wait'} on you"
     if turn == LEAD:
@@ -122,9 +137,14 @@ def count_line(sprints: Iterable[Mapping]) -> tuple[str, str | None] | None:
     earliest = min(times, key=datetime.fromisoformat, default=None)
 
     def kind(s: Mapping) -> str:
-        return STUCK_TEXT if s["turn"] == MOVING and s.get("turn_text") == STUCK_TEXT else s["turn"]
+        if s["turn"] == MOVING and s.get("turn_text") == STUCK_TEXT:
+            return STUCK_TEXT
+        if s["turn"] == PAUSED and str(s.get("turn_text")).endswith(CARD_OPEN_SUFFIX):
+            return WAITING_TEXT
+        return s["turn"]
     kinds = [*sorted(RANK, key=RANK.__getitem__)]
     kinds.insert(kinds.index(MOVING) + 1, STUCK_TEXT)
+    kinds.insert(kinds.index(PAUSED), WAITING_TEXT)
     parts = [_count(turn, n, earliest) for turn in kinds if (n := sum(1 for s in running if kind(s) == turn))]
     return ", ".join(parts), earliest
 

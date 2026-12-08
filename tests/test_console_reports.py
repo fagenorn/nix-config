@@ -21,6 +21,8 @@ from .test_console_briefs import GOAL_TEXT, JSON, PARTS
 from .test_console_view import (
     A, MIN, NAME, T0_MS, briefed, closed, entry, iso, line, observed, open_item, out, reported,
     session, sprint, started, with_manager, U)
+from .test_console_sprints import at
+from .test_console_work_sentence import folded
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -740,3 +742,23 @@ class MergeRefusedViewTest(unittest.TestCase):
         shown = self.shown(dataclasses.replace(s, questions=(q,)), T0_MS + MIN)
         self.assertEqual((shown["ball"], shown["now_text"]), (
             "owner", "waiting for your answer: Which store should the checkpoint use?"))
+
+
+class FinishedAtFoldTest(unittest.TestCase):
+    def test_finished_at_is_the_time_of_the_report_that_added_the_finished_issues_and_is_carried_with_them(self):
+        building = ((1, "building"), (2, "building"))
+        one = ((1, "landed"), (2, "building"))
+        both = ((1, "landed"), (2, "landed"))
+        # Reports are events 4 to 8; `at(n)` is event n's time.
+        table = (
+            ("a first report adds none", (building,), (), None),
+            ("a newly landed issue sets it", (building, one), (1,), at(5)),
+            ("a later report carries it with the issue", (building, one, one), (1,), at(5)),
+            ("another landing resets it", (building, one, one, both), (2,), at(7)),
+            ("and a carried report keeps the reset", (building, one, one, both, both), (2,), at(7)),
+            ("no finished issue left clears it", (building, one, building), (), None),
+        )
+        for name, reports, finished, finished_at in table:
+            with self.subTest(name):
+                report = folded(*reports).report
+                self.assertEqual((report.finished, report.finished_at), (finished, finished_at))
