@@ -124,7 +124,7 @@ it is a reading beside the statement, never counted in `inbox_items` (#1134).
 "earlier": [<moment>, ...], "omitted": <int>}` with a moment `{"at", "kind", "sentence"}`; it is
 null when `derive_view` is given none.
 
-The headline is "1 card needs you" or "<n> cards need you", `inbox_items` being the length of `inbox.open` (a waiting brief is one,
+The headline is "1 card needs you" or "<n> cards need you" (an optional account-out card, below, is not counted), `inbox_items` being the length of `inbox.open` (a waiting brief is one,
 and so is each open question of the registration's plan, and each retry, apply, confirm,
 failure or trust card, see below, and each open permission card, and each held sprint card (`held_sprint`);
 a run stopped with a need and a sprint whose manager cannot hear the console count nothing, #2303, ADR-console-111;
@@ -278,8 +278,10 @@ An account-out card (issue 2400) is one entry of `inbox.open`, right after the p
 waits on its account's reset (`waits_on_reset`) and that is in the `room` argument (another account has room; none on a guest's
 view), when a step holds: the first of `move` (the sprint's `moves` note offers the move), `continue` (`no_progress_at` is set)
 and `signout` (the capacity entry of the manager's profile has a colleague's `owner`), else `auto` (no `moves` note: the console moves the
-manager itself, and the card has no button); a `moves` note that offers no move gives none. It counts in `inbox_items` and the
-headline, not in the ball, and sets a sentence only when it is all that is open (`ACCOUNT_OUT_SENTENCE`). Its entry is
+manager itself, and the card has no button); a `moves` note that offers no move gives none. The card is optional: it counts
+in neither `inbox_items` nor the "needs you" headline, nor in the ball. When it is all that is open the headline is
+`OPTIONAL_HEADLINE` ("Nothing needs you; 1 optional step", "<n> optional steps"; after the all-out and stale headlines, before the
+deaf one) and the sentence `ACCOUNT_OUT_SENTENCE`. Its entry is
 
     {"type": "inbox_item", "reason": "account_out", "key": "account-out/<sprint id>", "project_id", "sprint_id", "title",
      "headline": "<title> waits for its account to reset", "action": "move" | "continue" | "signout" | "auto",
@@ -1217,6 +1219,7 @@ QUESTION_SENTENCE = "Choose an option with its number and press Enter, or answer
 MANAGER_SENTENCE = "Try again to start a new manager, or drop the sprint."
 PROGRESS_SENTENCE = "Tell the manager to continue, or drop the sprint."
 ACCOUNT_OUT_HEADLINE = "{title} waits for its account to reset"
+OPTIONAL_HEADLINE = "Nothing needs you; {n} optional {steps}"
 FAILED_START_HEADLINE = "The manager for {title} failed to start."
 SENTENCE_STOPS = " .!?"
 FAILED_START_SENTENCE = "Retry to start the manager, or drop the sprint."
@@ -3022,7 +3025,7 @@ def _shown_registration(registration: Mapping | None, states: list[ProjectState]
     return dict(registration)
 
 
-def _headline(open_count: int, stale: bool, all_out: bool, registered: int, deaf: int = 0) -> str:
+def _headline(open_count: int, stale: bool, all_out: bool, registered: int, deaf: int = 0, optional: int = 0) -> str:
     if open_count == 1:
         return "1 card needs you"
     if open_count > 1:
@@ -3031,6 +3034,8 @@ def _headline(open_count: int, stale: bool, all_out: bool, registered: int, deaf
         return ALL_OUT_HEADLINE
     if stale:
         return STALE_HEADLINE
+    if optional:
+        return OPTIONAL_HEADLINE.format(n=optional, steps="step" if optional == 1 else "steps")
     if deaf:
         return DEAF_HEADLINE if deaf == 1 else DEAF_HEADLINE_MANY.format(n=deaf)
     return inbox.DONE_HEADLINE if registered else HEADLINE
@@ -3301,11 +3306,11 @@ def derive_view(
     deaf = [sprint["sprint_id"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
             if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["sprint_id"] not in counted]
     held = card_entries.held_cards(entries, SENTENCE_STOPS)
-    open_count = (len(briefs) + len(stalls) + len(starts) + len(unprogressed) + len(account_outs) + len(signins) + len(adoptions)
+    open_count = (len(briefs) + len(stalls) + len(starts) + len(unprogressed) + len(signins) + len(adoptions)
                   + len(releases) + len(prompts) + len(asked) + len(retries) + len(registering) + len(applies) + len(confirms)
                   + len(failures) + len(trusts) + len(placed) + len(card_entries_open) + len(held))
     all_out = bool(capacity["all_out"])
-    headline = _headline(open_count, bool(stale_projects), all_out, len(states), len(deaf))
+    headline = _headline(open_count, bool(stale_projects), all_out, len(states), len(deaf), len(account_outs))
     next_expected = inbox.next_expected(entries + quiet_entries, headline)
     if all_out:
         sentence = ALL_OUT_SENTENCE
@@ -3341,7 +3346,7 @@ def derive_view(
         sentence = REGISTER_STEP_SENTENCE
     elif releases and open_count == len(releases):
         sentence = RELEASE_SENTENCE
-    elif account_outs and open_count == len(account_outs):
+    elif account_outs and not open_count:
         sentence = ACCOUNT_OUT_SENTENCE
     elif open_count:
         sentence = card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE

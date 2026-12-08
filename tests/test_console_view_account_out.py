@@ -5,7 +5,7 @@ import unittest
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from agent_tools.console import guest
 from agent_tools.console.capacity import MoveNote
-from agent_tools.console.view import derive_view
+from agent_tools.console.view import _headline, derive_view
 from agent_tools.console.sprints import NOT_PICKED_UP_AFTER_MS, WAITING, Manager, Message
 from .test_console_view import A, T0, T0_MS, MIN, U, entry, iso, line, out, sprint, started, state, with_manager
 
@@ -157,6 +157,16 @@ class AccountOutMessageTest(unittest.TestCase):
         self.assertEqual((held["state"], held["state_until"]), ("sent", None))
 
 
+class OptionalHeadlineTest(unittest.TestCase):
+    def test_optional_steps_are_counted_apart_and_never_raise_the_needs_you_headline(self):
+        for args, expected in (((0, False, False, 1, 0, 2), "Nothing needs you; 2 optional steps"),
+                               ((1, False, False, 1, 0, 1), "1 card needs you"),
+                               ((2, False, False, 1, 0, 3), "2 cards need you"),
+                               ((0, True, False, 1, 0, 1), "The tracker cannot be read")):
+            with self.subTest(args=args):
+                self.assertEqual(_headline(*args), expected)
+
+
 class AccountOutCardTest(unittest.TestCase):
     sprint = with_manager(started(A))
     marked = dataclasses.replace(sprint, no_progress_at=iso(T0_MS + MIN))
@@ -194,7 +204,9 @@ class AccountOutCardTest(unittest.TestCase):
                 self.assertEqual([a for a, text in STEP.items() if text in parts["steps"]], [action])
                 self.assertTrue(view["statement"]["sentence"].startswith("Optional"))
                 self.assertNotIn("GitHub", view["statement"]["sentence"])
-                self.assertEqual(view["statement"]["inbox_items"], 1)
+                # the card is optional: it raises no "needs you" and counts for no one (owner's fix on #2416)
+                self.assertEqual((view["statement"]["inbox_items"], view["statement"]["headline"]),
+                                 (0, "Nothing needs you; 1 optional step"))
                 self.assertNotEqual(entry(view)["ball"], "owner")
                 self.assertEqual(entry(view)["manager_text"], KNOWN)
         card = self.cards(self.shown(self.sprint, owner="colleague"))[0]
