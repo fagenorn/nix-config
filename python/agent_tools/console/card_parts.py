@@ -16,7 +16,7 @@ out:
 - any other question gets its after only (the answer goes to the sprint's manager);
 - a permission card gets all four.
 
-An account-out card (issue 2400, `account_out_parts`) gets all four, by the step it names: `move`, `signout`, or `auto` (no step is the owner's: the console moves the manager itself). Its why says
+An account-out card (issue 2400, `account_out_parts`) gets all four, by the step it names: `move` or `signout` (a manager the console moves itself gets no card, #2418). Its why says
 the step is optional, and its after says the sprint resumes by itself when the account resets.
 
 A card with no steps gets the steps line `NO_STEPS` (its text under the label `Your steps: `) and
@@ -82,7 +82,6 @@ ACCOUNT_OUT = {
         "move": "Press Move to another account: the manager goes on under an account that has room",
         "signout": ("Sign out {profile}, the account {owner} added: the manager then moves to an account that has room, "
                     "and {owner} has to sign in again to use it"),
-        "auto": "Nothing to press: the console moves the manager to an account that has room by itself",
     },
     "after": {
         True: "If you do nothing, the sprint resumes by itself when its account resets, at the time shown",
@@ -168,7 +167,7 @@ def permission_parts(prompt: object, title: str) -> dict:
 
 
 def account_out_parts(title: str, action: str, profile: str | None, owner: str | None, until: str | None) -> dict:
-    """The four parts of an account-out card (issue 2400): `action` is the step it names (`move`, `signout` or `auto`), `profile` the manager's account and `owner` the colleague who added it; `until` is the reset time, None
+    """The four parts of an account-out card (issue 2400): `action` is the step it names (`move` or `signout`), `profile` the manager's account and `owner` the colleague who added it; `until` is the reset time, None
     when unknown."""
     return _result({"what": ACCOUNT_OUT["what"].format(title=title), "why": ACCOUNT_OUT["why"],
                     "steps": ACCOUNT_OUT["steps"][action].format(profile=profile, owner=owner),

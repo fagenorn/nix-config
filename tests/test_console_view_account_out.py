@@ -17,7 +17,8 @@ TIER = "fast"
 KNOWN = "its account has no allowance left until"
 UNKNOWN = "its account has no allowance left, reset time unknown"
 NO_ACCOUNT_TEXT = "no account is signed in and included to run it"
-STEP = {"move": "Press Move to another account", "signout": "Sign out work", "auto": "Nothing to press"}
+STEP = {"move": "Press Move to another account", "signout": "Sign out work"}
+MOVING = "its account has no allowance left; the console is moving the manager to an account with room"
 
 
 def out_until(until):
@@ -177,7 +178,7 @@ class OptionalHeadlineTest(unittest.TestCase):
         shown = derive_view(
             [state("p00", 1)], None, sprints={A: deaf, B: out_sprint},
             sessions=[session("s1", "idle", name=NAME)], now_ms=R + 2 * MIN, managers=True,
-            capacity=out(), room=[B],
+            capacity={**out(), "profiles": [{**out()["profiles"][0], "owner": "colleague"}]}, room=[B],
             movement=moving(sessions=(SessionMovement("s1", A, None, None, None, R + MIN, True),)))
         self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["account_out"])
         self.assertEqual((shown["statement"]["inbox_items"], shown["statement"]["headline"], shown["statement"]["sentence"]),
@@ -205,8 +206,6 @@ class AccountOutCardTest(unittest.TestCase):
             ("signout", self.sprint, None, "colleague"),
             ("signout", self.sprint, False, "colleague"),
             ("signout", self.marked, False, "colleague"),
-            ("auto", self.sprint, None, None),
-            ("auto", self.marked, None, None),
         )
         for action, sprint, offer, owner in cases:
             with self.subTest(action=action, offer=offer):
@@ -230,7 +229,7 @@ class AccountOutCardTest(unittest.TestCase):
         self.assertIn("colleague", " ".join(p["text"] for p in card["card_parts"]))
 
     def test_a_marked_sprint_gets_the_card_an_unmarked_one_gets_and_none_names_continue(self):
-        cases = (("auto", None, None), ("signout", False, "colleague"), (None, False, None))
+        cases = ((None, None, None), ("signout", False, "colleague"), (None, False, None))
         for action, offer, owner in cases:
             with self.subTest(action=action):
                 view = self.shown(self.marked, offer=offer, owner=owner)
@@ -241,16 +240,34 @@ class AccountOutCardTest(unittest.TestCase):
                 for card in cards:
                     self.assertNotIn("Continue", " ".join(p["text"] for p in card["card_parts"]))
 
-    def test_a_sprint_in_unmoved_gets_no_card_promising_the_console_moves_it(self):
+    def test_a_sprint_the_console_moves_itself_gets_no_card_a_calm_headline_and_a_row_saying_it_is_being_moved(self):
         for label, sprint in (("marked", self.marked), ("unmarked", self.sprint)):
             with self.subTest(label):
-                shown = line(sprint, self.NOW, capacity=out(), room=[A], unmoved=[A])
+                shown = self.shown(sprint)
                 self.assertEqual(self.cards(shown), [])
-                self.assertEqual([c["action"] for c in self.cards(self.shown(sprint))], ["auto"])
+                self.assertEqual((shown["statement"]["inbox_items"], shown["statement"]["headline"]),
+                                 (0, "You're done for now"))
+                row = entry(shown)
+                self.assertEqual((row["now_text"], row["state_text"], row["manager_text"]), (MOVING,) * 3)
+                self.assertEqual((row["now_until"], row["state_until"], row["manager_until"]), (None,) * 3)
+                self.assertNotEqual(row["turn_text"], "paused until")
+
+    def test_the_row_reads_the_reset_not_a_move_when_the_console_will_not_move_the_manager(self):
+        for label, sprint in (("marked", self.marked), ("unmarked", self.sprint)):
+            with self.subTest(label):
+                unmoved = line(sprint, self.NOW, capacity=out(), room=[A], unmoved=[A])
+                self.assertEqual(self.cards(unmoved), [])
+                self.assertEqual(entry(unmoved)["manager_text"], KNOWN)
                 owned = out()
                 owned["profiles"][0]["owner"] = "colleague"
                 self.assertEqual([c["action"] for c in self.cards(
                     line(sprint, self.NOW, capacity=owned, room=[A], unmoved=[A]))], ["signout"])
+
+    def test_once_moved_the_manager_is_on_an_account_with_room_and_the_row_no_longer_speaks_of_the_account(self):
+        moved = dataclasses.replace(self.marked, manager=with_manager(self.marked, "home").manager)
+        row = entry(line(moved, self.NOW, capacity=out(), room=[]))
+        for words in ("now_text", "state_text", "manager_text"):
+            self.assertNotIn("allowance", row[words] or "", words)
 
     def test_a_stalled_sprint_gets_no_card_saying_nothing_is_to_press_since_the_console_will_not_move_it(self):
         for label, sprint in (("marked", self.marked), ("unmarked", self.sprint)):

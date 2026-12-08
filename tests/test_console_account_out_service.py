@@ -225,14 +225,15 @@ class AccountOutServiceTest(IdleCase):
                 self.poll(svc, 300)
                 self.assertIs(self.entry(svc, sid)["room"], True)
                 self.assertEqual(self.cards(svc), [])
-        with self.subTest("with a stopper, a manager that still works is moved once idle and the card says so"):
+        with self.subTest("with a stopper, a manager that still works is moved once idle and the row says so, no card"):
             self.setUp()
             svc, sid = self.listed_out()
             self.append(svc, [("manager.no_progress", "owner/p01", {"sprint_id": sid, "goal": GOAL, "status": None})])
             self.seen_row(svc, sid, state="working")
             self.poll(svc, 200)
             self.assertEqual(self.stops, [])
-            self.assertEqual(self.cards(svc), ["auto"])
+            self.assertEqual(self.cards(svc), [])
+            self.assertIn("moving the manager to an account with room", self.entry(svc, sid)["now_text"])
 
     def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
         svc, sid, _ = self.arrived()
