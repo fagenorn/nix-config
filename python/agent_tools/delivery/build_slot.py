@@ -5,7 +5,8 @@ host that declares none, or has no declaration, has no build bound (None). The s
 host, `$BUILD_SLOT_DIR` when set (a seam for tests) else `DEFAULT_SLOT_DIR`, made with mode 1777 with files of mode
 0666, so every account shares them. A slot is an exclusive non-blocking `flock` on `slot-<i>.lock` taken on a
 descriptor that is never inherited, so the kernel frees it when its holder dies, SIGKILL included. The files are
-never cleared: the next holder overwrites the token.
+never removed: the next holder clears and overwrites the token, and opens each file as `verify_queue.open_shared` does (no
+link followed, one regular file, no `O_CREAT` on an existing file).
 
 `hold` takes a slot for a block, writes a fresh random token into the file and exports `AGENT_BUILD_SLOT=<file>:<token>`
 to its descendants while it holds. A descendant counts as already holding the slot (`inherited`) only while that file
@@ -19,18 +20,21 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import os
+import re
 import secrets
 import stat
 import time
 from pathlib import Path
 from typing import Callable, Iterator, Mapping
 
-from agent_tools.delivery import host_admission
+from agent_tools.delivery import host_admission, verify_history, verify_queue
 
 DEFAULT_SLOT_DIR = "/tmp/agent-build-slots"
 DIR_ENV = "BUILD_SLOT_DIR"
 ENV = "AGENT_BUILD_SLOT"
 POLL_SECONDS = 0.2
+_SLOT_NAME = re.compile(r"slot-\d+\.lock")
+_OPEN_FLAGS = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
 class NoBuildSlot(Exception):
@@ -63,38 +67,44 @@ def declared() -> int | None:
 
 
 def inherited(environ: Mapping[str, str]) -> bool:
-    """True when `environ` carries the token of a live holder: its file is still locked and still holds the token."""
+    """True when `environ` carries the token of a live holder: a slot file of the configured directory that is still
+    locked and still holds the token.
+
+    The probe takes a shared lock, so two probes never mistake each other for a holder, and it never follows a link."""
     value = environ.get(ENV)
     if not value or ":" not in value:
         return False
     name, token = value.rsplit(":", 1)
+    directory = os.environ.get(DIR_ENV) or DEFAULT_SLOT_DIR
+    path = Path(name)
+    if not token or str(path.parent) != str(Path(directory)) or not _SLOT_NAME.fullmatch(path.name):
+        return False
     try:
-        descriptor = os.open(name, os.O_RDWR)
+        descriptor = verify_history.regular_descriptor(os.open(path, _OPEN_FLAGS), path)
     except OSError:
         return False
     try:
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             pass
         else:
-            return False  # the probe got the lock, so no holder has it; the next line frees it
-        return bool(token) and os.pread(descriptor, 256, 0).decode("utf-8", "replace") == token
+            return False  # the probe got the lock, so no holder has it; closing frees it
+        return os.pread(descriptor, 256, 0).decode("utf-8", "replace") == token
     finally:
         os.close(descriptor)
 
 
 def _take(directory: Path, count: int) -> tuple[Path, int] | None:
-    """`(file, descriptor)` of the first slot of `count` that is free, else None."""
+    """`(file, descriptor)` of the first slot of `count` that is free, else None.
+
+    The slot's previous token is cleared at once, so a dead holder's token stops matching as soon as the slot is ours."""
     for index in range(count):
         path = directory / f"slot-{index}.lock"
-        old = os.umask(0)
-        try:
-            descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
-        finally:
-            os.umask(old)
+        descriptor = verify_queue.open_shared(path)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.ftruncate(descriptor, 0)
         except BlockingIOError:
             os.close(descriptor)
         except BaseException:
@@ -136,7 +146,6 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     previous = os.environ.get(ENV)
     try:
         token = secrets.token_hex(16)
-        os.ftruncate(descriptor, 0)
         os.pwrite(descriptor, token.encode("ascii"), 0)
         os.environ[ENV] = f"{path}:{token}"
         if waited:

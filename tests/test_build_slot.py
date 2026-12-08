@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import signal
 import stat
@@ -142,6 +143,46 @@ class BuildSlotTest(unittest.TestCase):
         thread.join(30)
         self.assertEqual(seen["after"], "")
         self.assertFalse(build_slot.inherited({build_slot.ENV: seen["value"]}))
+
+    def test_a_slot_file_that_is_a_symlink_is_never_written_through(self) -> None:
+        self.slots.mkdir(mode=0o1777)
+        victim = self.tmp / "victim"
+        victim.write_text("victim-original", encoding="utf-8")
+        (self.slots / "slot-0.lock").symlink_to(victim)
+        with self.assertRaises(OSError):
+            with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0.3):
+                self.fail("a symlinked slot was taken")
+        self.assertEqual(victim.read_text(encoding="utf-8"), "victim-original")
+
+    def test_a_token_is_inherited_only_from_a_slot_file_of_the_configured_directory_that_is_locked(self) -> None:
+        self.slots.mkdir(mode=0o1777)
+        outside = self.tmp / "slot-0.lock"
+        descriptor = os.open(outside, os.O_RDWR | os.O_CREAT, 0o666)
+        self.addCleanup(os.close, descriptor)
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.pwrite(descriptor, b"tok", 0)
+        self.assertFalse(build_slot.inherited({build_slot.ENV: f"{outside}:tok"}))
+        inside = self.slots / "slot-0.lock"
+        taken = os.open(inside, os.O_RDWR | os.O_CREAT, 0o666)
+        self.addCleanup(os.close, taken)
+        os.pwrite(taken, b"tok", 0)
+        # A dead holder's token is refused even while another probe holds a lock on the file.
+        probe = os.open(inside, os.O_RDWR)
+        self.addCleanup(os.close, probe)
+        fcntl.flock(probe, fcntl.LOCK_SH)
+        self.assertFalse(build_slot.inherited({build_slot.ENV: f"{inside}:tok"}))
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        fcntl.flock(taken, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertTrue(build_slot.inherited({build_slot.ENV: f"{inside}:tok"}))
+
+    def test_a_new_holder_clears_the_dead_holders_token_as_it_takes_the_slot(self) -> None:
+        self.slots.mkdir(mode=0o1777)
+        (self.slots / "slot-0.lock").write_text("dead-token", encoding="utf-8")
+        taken = build_slot._take(self.slots, 1)
+        self.assertIsNotNone(taken)
+        path, descriptor = taken
+        self.addCleanup(os.close, descriptor)
+        self.assertEqual(path.read_text(encoding="utf-8"), "")
 
 
 if __name__ == "__main__":
