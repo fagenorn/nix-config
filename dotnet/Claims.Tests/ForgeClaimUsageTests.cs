@@ -16,25 +16,12 @@ public sealed class ForgeClaimUsageTests
     public static TheoryData<string> CorpusCases()
     {
         var data = new TheoryData<string>();
-        foreach (var name in Corpus().Keys.Where(name => name.StartsWith("usage/", StringComparison.Ordinal) || name.StartsWith("help/", StringComparison.Ordinal)))
+        foreach (var name in ClaimsParityCorpus.Cases().Keys.Where(name => name.StartsWith("usage/", StringComparison.Ordinal) || name.StartsWith("help/", StringComparison.Ordinal)))
         {
             data.Add(name);
         }
 
         return data;
-    }
-
-    private static Dictionary<string, JsonNode> Corpus()
-    {
-        var root = AppContext.BaseDirectory;
-        while (!File.Exists(Path.Combine(root, "AgentTools.slnx")))
-        {
-            root = Path.GetDirectoryName(root.TrimEnd(Path.DirectorySeparatorChar))
-                ?? throw new DirectoryNotFoundException("no AgentTools.slnx above " + AppContext.BaseDirectory);
-        }
-
-        var path = Path.GetFullPath(Path.Combine(root, "..", "tests", "fixtures", "claims-parity", "forge-claim.json"));
-        return JsonNode.Parse(File.ReadAllText(path))!["cases"]!.AsArray().ToDictionary(node => node!["name"]!.GetValue<string>(), node => node!);
     }
 
     private static async Task<(int Exit, string Output, InMemoryGh Gh)> Run(IEnumerable<string> argv)
@@ -73,7 +60,7 @@ public sealed class ForgeClaimUsageTests
     [MemberData(nameof(CorpusCases))]
     public async Task TheCorpusUsageAndHelpCasesPrintAsThePythonPrintedThem(string name)
     {
-        var recorded = Corpus()[name];
+        var recorded = ClaimsParityCorpus.Cases()[name];
         var argv = recorded["argv"]!.AsArray().Select(node => node!.GetValue<string>());
 
         var (exit, output, gh) = await Run(argv);

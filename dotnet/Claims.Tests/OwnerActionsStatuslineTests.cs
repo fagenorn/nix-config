@@ -1,5 +1,6 @@
 using global::System.Diagnostics;
 using global::System.Globalization;
+using global::System.Text;
 using global::System.Text.Json;
 using AgentTools.ProjectContract;
 using AgentTools.System;
@@ -48,13 +49,13 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
     public void Dispose() => world.Dispose();
 
     /// <summary>The statusline's stdout for <paramref name="payload"/> (a string is sent as written, anything else as JSON); its stderr in <see cref="err"/>.</summary>
-    private string Line(object payload, int code = 0)
+    private async Task<string> Line(object payload, int code = 0)
     {
         var text = payload as string ?? JsonSerializer.Serialize(payload);
         var output = new StringWriter();
         var error = new StringWriter();
 
-        var exit = new OwnerActionsCommand(world.Forge, starter, new StringReader(text)).RunAsync(["statusline"], output, error, Token).GetAwaiter().GetResult();
+        var exit = await new OwnerActionsCommand(world.Forge, starter, new StringReader(text)).RunAsync(["statusline"], output, error, Token);
 
         Assert.Equal(code, exit);
         Assert.Empty(world.Gh.Calls);
@@ -79,14 +80,14 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
     {
         var path = OwnerActions.ClaimPath(slug);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, at.ToString("F3", CultureInfo.InvariantCulture) + "\n");
+        FileBytes.Write(path, at.ToString("F3", CultureInfo.InvariantCulture) + "\n");
     }
 
     private static bool ClaimFree(string slug)
     {
         try
         {
-            using var _ = new FileStream(OwnerActions.ClaimPath(slug), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            using var _ = File.OpenHandle(OwnerActions.ClaimPath(slug), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             return true;
         }
         catch (IOException)
@@ -140,41 +141,41 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
     }
 
     [Fact]
-    public void PrintsCountAndAgeForTheCwdRepoOnly()
+    public async Task PrintsCountAndAgeForTheCwdRepoOnly()
     {
         Directory.CreateDirectory(Path.Combine(widgets, "src"));
 
-        Assert.Equal(Printed, Line(new { cwd = Path.Combine(widgets, "src") }));
-        Assert.Equal(Printed, Line(new { workspace = new { current_dir = widgets } }));
+        Assert.Equal(Printed, await Line(new { cwd = Path.Combine(widgets, "src") }));
+        Assert.Equal(Printed, await Line(new { workspace = new { current_dir = widgets } }));
         Assert.Equal("", err);
         Assert.Empty(starter.Starts);
     }
 
     [Fact]
-    public void PrintsAnsweredApartFromNeedsYou()
+    public async Task PrintsAnsweredApartFromNeedsYou()
     {
         OwnerActions.WriteEntry(Slug, 2, Iso((3 * Day) + 3600), 1);
-        Assert.Equal("owner 2 (oldest 3d), answered 1\n", Line(new { cwd = widgets }));
+        Assert.Equal("owner 2 (oldest 3d), answered 1\n", await Line(new { cwd = widgets }));
 
         OwnerActions.WriteEntry(Slug, 0, null, 2);
-        Assert.Equal("answered 2\n", Line(new { cwd = widgets }));
+        Assert.Equal("answered 2\n", await Line(new { cwd = widgets }));
     }
 
     [Fact]
-    public void CountWithoutALabelTime()
+    public async Task CountWithoutALabelTime()
     {
         OwnerActions.WriteEntry(Slug, 1, null);
 
-        Assert.Equal("owner 1\n", Line(new { cwd = widgets }));
+        Assert.Equal("owner 1\n", await Line(new { cwd = widgets }));
     }
 
     [Fact]
-    public void BlankForZeroNonFleetNonGitAndBadInput()
+    public async Task BlankForZeroNonFleetNonGitAndBadInput()
     {
         var plain = Directory.CreateDirectory(Path.Combine(world.Root, "plain")).FullName;
         foreach (var payload in new object[] { new { cwd = gadgets }, new { cwd = stranger }, new { cwd = plain }, "not json", "[]", new { cwd = 7 }, new { } })
         {
-            Assert.Equal("", Line(payload));
+            Assert.Equal("", await Line(payload));
             Assert.Equal("", err);
         }
 
@@ -182,46 +183,46 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
     }
 
     [Fact]
-    public void ACorruptRegistryIsBlankAndReported()
+    public async Task ACorruptRegistryIsBlankAndReported()
     {
         File.WriteAllText(AgentPlatform.RegistryPath(), "{");
 
-        Assert.Equal("", Line(new { cwd = widgets }, code: 1));
+        Assert.Equal("", await Line(new { cwd = widgets }, code: 1));
         Assert.Contains("PlatformRefusal", err);
         Assert.Empty(starter.Starts);
     }
 
     [Fact]
-    public void AnUnexpectedFailureIsBlankAndReported()
+    public async Task AnUnexpectedFailureIsBlankAndReported()
     {
         Age(OwnerActions.CachePath(Slug), 16 * 60);
         starter.Fails = new InvalidOperationException("boom");
 
-        Assert.Equal("", Line(new { cwd = widgets }, code: 1));
+        Assert.Equal("", await Line(new { cwd = widgets }, code: 1));
         Assert.Contains("InvalidOperationException: boom", err);
     }
 
     [Fact]
-    public void AFreshEntryStartsNothing()
+    public async Task AFreshEntryStartsNothing()
     {
         Age(OwnerActions.CachePath(Slug), 14 * 60);
 
-        Line(new { cwd = widgets });
+        await Line(new { cwd = widgets });
 
         Assert.Empty(starter.Starts);
     }
 
     [Fact]
-    public void StaleEntrySpawnsOneDetachedRefreshAndPrintsFast()
+    public async Task StaleEntrySpawnsOneDetachedRefreshAndPrintsFast()
     {
         // A first stale call of the other repository warms the code paths, as the Python's first call has its imports done.
         File.Delete(OwnerActions.CachePath(Other));
-        Line(new { cwd = gadgets });
+        await Line(new { cwd = gadgets });
         starter.Clear();
         Age(OwnerActions.CachePath(Slug), 16 * 60);
 
         var watch = Stopwatch.StartNew();
-        var printed = Line(new { cwd = widgets });
+        var printed = await Line(new { cwd = widgets });
         watch.Stop();
 
         Assert.Equal(Printed, printed);
@@ -235,88 +236,89 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
     }
 
     [Fact]
-    public void AFailedAttemptSpacesRetries()
+    public async Task AFailedAttemptSpacesRetries()
     {
         Age(OwnerActions.CachePath(Slug), 16 * 60);
-        Line(new { cwd = widgets });
+        await Line(new { cwd = widgets });
         Assert.Single(starter.Starts);
 
         // The fake child refreshed nothing: the entry is still stale and the claim is free.
         for (var i = 0; i < 3; i++)
         {
-            Assert.Equal(Printed, Line(new { cwd = widgets }));
+            Assert.Equal(Printed, await Line(new { cwd = widgets }));
         }
 
         Assert.Single(starter.Starts);
         Attempted(Slug, 120 + 1);
-        Line(new { cwd = widgets });
+        await Line(new { cwd = widgets });
         Assert.Equal(2, starter.Starts.Count);
     }
 
     [Fact]
-    public void AHeldClaimBlocksTheStart()
+    public async Task AHeldClaimBlocksTheStart()
     {
         Age(OwnerActions.CachePath(Slug), 16 * 60);
         Attempted(Slug, 10 * 60);
         using (new FileStream(OwnerActions.ClaimPath(Slug), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            Assert.Equal(Printed, Line(new { cwd = widgets }));
+            Assert.Equal(Printed, await Line(new { cwd = widgets }));
             Assert.Equal("", err);
             Assert.Empty(starter.Starts);
         }
 
-        Line(new { cwd = widgets });
+        await Line(new { cwd = widgets });
         Assert.Single(starter.Starts);
     }
 
     [Fact]
-    public void GarbageOrFutureAttemptTimesExpire()
+    public async Task GarbageOrFutureAttemptTimesExpire()
     {
         Age(OwnerActions.CachePath(Slug), 16 * 60);
         Directory.CreateDirectory(Path.GetDirectoryName(OwnerActions.ClaimPath(Slug))!);
         File.WriteAllText(OwnerActions.ClaimPath(Slug), "not a time\n");
-        Line(new { cwd = widgets });
+        await Line(new { cwd = widgets });
 
         Attempted(Slug, -3600);
-        Line(new { cwd = widgets });
+        await Line(new { cwd = widgets });
 
         Assert.Equal(2, starter.Starts.Count);
     }
 
     [Fact]
-    public void EightConcurrentCallsStartOnce()
+    public async Task EightConcurrentCallsStartOnce()
     {
         Age(OwnerActions.CachePath(Slug), 16 * 60);
-        starter.Meanwhile = () => Thread.Sleep(50);
-        using var barrier = new Barrier(8);
+        using var rivalsReturned = new ManualResetEventSlim();
+        var returned = 0;
+        // The winner's start holds the claim until seven calls have returned, which only rivals can do while it is held.
+        starter.Meanwhile = () => Assert.True(rivalsReturned.Wait(TimeSpan.FromSeconds(10), Token), "the other calls did not return while the first start held the claim");
         var payload = JsonSerializer.Serialize(new { cwd = widgets });
-        var printed = new global::System.Collections.Concurrent.ConcurrentBag<string>();
-        var errors = new global::System.Collections.Concurrent.ConcurrentBag<Exception>();
         var reported = new StringWriter();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var threads = Enumerable.Range(0, 8).Select(_ => new Thread(() =>
-        {
-            try
+        var calls = Enumerable.Range(0, 8).Select(_ => Task.Run(
+            async () =>
             {
-                barrier.SignalAndWait();
-                printed.Add(OwnerActions.Statusline(payload, starter, TextWriter.Synchronized(reported)));
-            }
-            catch (Exception error)
-            {
-                errors.Add(error);
-            }
-        })).ToList();
-        threads.ForEach(thread => thread.Start());
-        threads.ForEach(thread => Assert.True(thread.Join(TimeSpan.FromSeconds(10))));
+                await gate.Task;
+                var line = await OwnerActions.StatuslineAsync(payload, starter, TextWriter.Synchronized(reported), cancellationToken: Token);
+                if (Interlocked.Increment(ref returned) == 7)
+                {
+                    rivalsReturned.Set();
+                }
 
-        Assert.Empty(errors);
+                return line;
+            },
+            Token)).ToList();
+        gate.SetResult();
+        var printed = await Task.WhenAll(calls).WaitAsync(TimeSpan.FromSeconds(20), Token);
+
         Assert.Equal("", reported.ToString());
         Assert.Equal(Enumerable.Repeat(Printed, 8), printed);
         Assert.Single(starter.Starts);
     }
 
     [Fact]
-    public void ACallThatSampledItsClockBeforeAnAttemptWasRecordedStartsNothing()
+    public async Task ACallThatSampledItsClockBeforeAnAttemptWasRecordedStartsNothing()
     {
         // The rival's clock was read before the winner recorded its attempt, then the rival got the claim the winner had released
         // while its child had not yet taken it: the recorded time must not look like a future one that has expired.
@@ -324,101 +326,141 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
         Attempted(Slug, 0);
         var reads = 0;
 
-        var printed = OwnerActions.Statusline(
+        var printed = await OwnerActions.StatuslineAsync(
             JsonSerializer.Serialize(new { cwd = widgets }),
             starter,
             TextWriter.Null,
-            () => reads++ == 0 ? Now() - 5 : Now());
+            () => reads++ == 0 ? Now() - 5 : Now(),
+            Token);
 
         Assert.Equal(Printed, printed);
         Assert.Empty(starter.Starts);
     }
 
     [Fact]
-    public void AnAttemptRecordedRoundedUpPastTheClockThatTookItReadsAsTheFutureAndExpires()
+    public async Task AnAttemptRecordedRoundedUpPastTheClockThatTookItReadsAsTheFutureAndExpires()
     {
         // The fault the test above must not have: the instant's 0.6 ms rounded to the nearest millisecond is later than the instant.
         Age(OwnerActions.CachePath(Slug), 16 * 60);
         Recorded(Slug, Math.Round(Now() * 1000) / 1000);
         var reads = 0;
 
-        OwnerActions.Statusline(
+        await OwnerActions.StatuslineAsync(
             JsonSerializer.Serialize(new { cwd = widgets }),
             starter,
             TextWriter.Null,
-            () => reads++ == 0 ? Now() - 5 : Now());
+            () => reads++ == 0 ? Now() - 5 : Now(),
+            Token);
 
         Assert.Single(starter.Starts);
     }
 
     [Fact]
-    public void TheRecordedAttemptTimeIsNeverLaterThanTheClockThatTookIt()
+    public async Task TheRecordedAttemptTimeIsNeverLaterThanTheClockThatTookIt()
     {
         // Rounded to the millisecond, 0.0006 would be written as .001, a time later than the call itself, which a call
         // arriving within that millisecond reads as an attempt from the future that has expired.
         Age(OwnerActions.CachePath(Slug), 16 * 60);
         var taken = Math.Floor(Now()) + 0.0006;
 
-        OwnerActions.Statusline(JsonSerializer.Serialize(new { cwd = widgets }), starter, TextWriter.Null, () => taken);
+        await OwnerActions.StatuslineAsync(JsonSerializer.Serialize(new { cwd = widgets }), starter, TextWriter.Null, () => taken, Token);
 
-        var recorded = double.Parse(File.ReadAllText(OwnerActions.ClaimPath(Slug)), CultureInfo.InvariantCulture);
+        var recorded = double.Parse(Encoding.UTF8.GetString(FileBytes.Read(OwnerActions.ClaimPath(Slug))), CultureInfo.InvariantCulture);
         Assert.True(recorded <= taken, $"{recorded} is later than {taken}");
     }
 
     [Fact]
-    public void AMissingEntryOfAFleetRepoStartsAndPrintsNothing()
+    public async Task AMissingEntryOfAFleetRepoStartsAndPrintsNothing()
     {
         File.Delete(OwnerActions.CachePath(Other));
 
-        Assert.Equal("", Line(new { cwd = gadgets }));
+        Assert.Equal("", await Line(new { cwd = gadgets }));
 
         var start = Assert.Single(starter.Starts);
         Assert.Equal(["refresh", "--repo", Other], start.Arguments);
     }
 
     [Fact]
-    public void ASpawnFailureStillPrintsAndIsReported()
+    public async Task ASpawnFailureStillPrintsAndIsReported()
     {
         Age(OwnerActions.CachePath(Slug), 16 * 60);
         starter.Fails = new ProcessNotStarted("exec format error");
 
-        Assert.Equal(Printed, Line(new { cwd = widgets }));
+        Assert.Equal(Printed, await Line(new { cwd = widgets }));
 
         Assert.Equal($"owner-actions: refresh spawn for {Slug} failed: exec format error\n", err);
         Assert.True(ClaimFree(Slug));
     }
 
+    /// <summary>A writer that keeps the token of each line it was asked to write.</summary>
+    private sealed class TokenRecordingWriter : StringWriter
+    {
+        public List<CancellationToken> Tokens { get; } = [];
+
+        public override Task WriteLineAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            Tokens.Add(cancellationToken);
+            return base.WriteLineAsync(buffer, cancellationToken);
+        }
+    }
+
     [Fact]
-    public void AnUnreadableFreshEntryCountsAsMissing()
+    public async Task ASpawnFailureIsReportedUnderTheCallersToken()
+    {
+        Age(OwnerActions.CachePath(Slug), 16 * 60);
+        starter.Fails = new ProcessNotStarted("exec format error");
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var error = new TokenRecordingWriter();
+
+        await OwnerActions.StatuslineAsync(JsonSerializer.Serialize(new { cwd = widgets }), starter, error, cancellationToken: source.Token);
+
+        Assert.Equal([source.Token], error.Tokens);
+    }
+
+    [Fact]
+    public async Task AClaimFailureIsReportedUnderTheCallersToken()
+    {
+        Age(OwnerActions.CachePath(Slug), 16 * 60);
+        Directory.CreateDirectory(OwnerActions.ClaimPath(Slug));
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var error = new TokenRecordingWriter();
+
+        await OwnerActions.StatuslineAsync(JsonSerializer.Serialize(new { cwd = widgets }), starter, error, cancellationToken: source.Token);
+
+        Assert.Equal([source.Token], error.Tokens);
+    }
+
+    [Fact]
+    public async Task AnUnreadableFreshEntryCountsAsMissing()
     {
         world.WriteEntryText("{");
 
-        Assert.Equal("", Line(new { cwd = widgets }));
+        Assert.Equal("", await Line(new { cwd = widgets }));
 
         Assert.Single(starter.Starts);
     }
 
     [Fact]
-    public void AMalformedCachedTimestampCountsAsMissingAndSchedulesARefresh()
+    public async Task AMalformedCachedTimestampCountsAsMissingAndSchedulesARefresh()
     {
         foreach (var (oldest, round) in new[] { "not a date", "2026-11-01T00:00:00" }.Select((oldest, i) => (oldest, i)))
         {
             Attempted(Slug, 600);
             world.WriteEntryText($"{{\"answered\": 0, \"count\": 2, \"oldest\": \"{oldest}\", \"repo\": \"{Slug}\", \"schema_version\": 2}}\n");
 
-            Assert.Equal("", Line(new { cwd = widgets }));
+            Assert.Equal("", await Line(new { cwd = widgets }));
             Assert.Equal("", err);
             Assert.Equal(round + 1, starter.Starts.Count);
         }
     }
 
     [Fact]
-    public void AClaimFailureStillPrintsAndIsReported()
+    public async Task AClaimFailureStillPrintsAndIsReported()
     {
         Age(OwnerActions.CachePath(Slug), 16 * 60);
         Directory.CreateDirectory(OwnerActions.ClaimPath(Slug)); // a directory where the claim file goes: it cannot be opened
 
-        Assert.Equal(Printed, Line(new { cwd = widgets }));
+        Assert.Equal(Printed, await Line(new { cwd = widgets }));
 
         Assert.StartsWith($"owner-actions: refresh claim for {Slug} failed: ", err);
         Assert.Single(err.TrimEnd('\n').Split('\n'));

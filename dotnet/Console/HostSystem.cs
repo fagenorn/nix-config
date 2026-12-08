@@ -1,5 +1,6 @@
 using global::System.Diagnostics;
 using AgentTools.Claims;
+using Microsoft.Win32.SafeHandles;
 
 namespace AgentTools.Console;
 
@@ -32,7 +33,7 @@ public sealed record HostSystem
 
     /// <summary>Opens a registry record for reading; null for a name that vanished, an exception for anything but a readable
     /// regular file.</summary>
-    public Func<string, Stream?> OpenRecord { get; init; } = RegistryRecord.Open;
+    public Func<string, SafeFileHandle?> OpenRecord { get; init; } = RegistryRecord.Open;
 
     private static ProcessState Probing(int pid)
     {

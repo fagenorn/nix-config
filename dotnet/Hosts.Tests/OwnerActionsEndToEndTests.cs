@@ -1,5 +1,7 @@
 using global::System.Diagnostics;
 using global::System.Globalization;
+using global::System.Text;
+using AgentTools.System;
 using Xunit;
 
 namespace AgentTools.Hosts.Tests;
@@ -74,8 +76,8 @@ public sealed class OwnerActionsEndToEndTests : IDisposable
     {
         await process.StandardInput.WriteAsync($"{{\"cwd\": \"{cwd}\"}}");
         process.StandardInput.Close();
-        var output = process.StandardOutput.ReadToEndAsync();
-        var error = process.StandardError.ReadToEndAsync();
+        var output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        var error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await process.WaitForExitAsync(timeout.Token);
         var result = (process.ExitCode, await output, await error);
@@ -87,7 +89,7 @@ public sealed class OwnerActionsEndToEndTests : IDisposable
     {
         try
         {
-            using var _ = new FileStream(Claim, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            using var _ = File.OpenHandle(Claim, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             return true;
         }
         catch (IOException)
@@ -124,7 +126,7 @@ public sealed class OwnerActionsEndToEndTests : IDisposable
         Assert.Empty(gh.GitCalls);
     }
 
-    private bool Refreshed() => File.ReadAllText(Entry).Contains("\"count\": 2", StringComparison.Ordinal) && ClaimFree();
+    private bool Refreshed() => Encoding.UTF8.GetString(FileBytes.Read(Entry)).Contains("\"count\": 2", StringComparison.Ordinal) && ClaimFree();
 
     [Fact]
     public async Task ReturnsBeforeTheRefreshFinishes()

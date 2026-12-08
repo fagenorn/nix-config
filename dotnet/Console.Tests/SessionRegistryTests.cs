@@ -1,3 +1,4 @@
+using AgentTools.System;
 using AgentTools.Claims;
 using Xunit;
 
@@ -26,9 +27,9 @@ public sealed class SessionRegistryTests : IDisposable
     public SessionRegistryTests()
     {
         Directory.CreateDirectory(Path.Combine(Proc, "self", "ns"));
-        File.WriteAllText(Path.Combine(Proc, "self", "stat"), "1 (self) S");
+        FileBytes.Write(Path.Combine(Proc, "self", "stat"), "1 (self) S");
         File.CreateSymbolicLink(Path.Combine(Proc, "self", "ns", "pid"), "pid:[4026531836]");
-        File.WriteAllText(MachineId, "abc123\n");
+        FileBytes.Write(MachineId, "abc123\n");
         Register("caller", Caller, "/w/caller", CallerPid, "1000");
         Process(CallerPid, 1, 1000);
     }
@@ -61,14 +62,14 @@ public sealed class SessionRegistryTests : IDisposable
             fields.Add($"\"pidDomain\":\"{domain}\"");
         }
 
-        File.WriteAllText(Path.Combine(folder, file + ".json"), "{" + string.Join(",", fields) + "}");
+        FileBytes.Write(Path.Combine(folder, file + ".json"), "{" + string.Join(",", fields) + "}");
     }
 
     // /proc/<pid>/stat: the fields after the name are the state, the parent, then fifteen zeros and the start time at index 19.
     private void Process(int pid, int parent, long start)
     {
         Directory.CreateDirectory(Path.Combine(Proc, pid.ToString()));
-        File.WriteAllText(Path.Combine(Proc, pid.ToString(), "stat"), $"{pid} (a b) c) S {parent} {string.Join(" ", Enumerable.Repeat("0", 17))} {start} 0 0");
+        FileBytes.Write(Path.Combine(Proc, pid.ToString(), "stat"), $"{pid} (a b) c) S {parent} {string.Join(" ", Enumerable.Repeat("0", 17))} {start} 0 0");
     }
 
     [Fact]
@@ -81,6 +82,17 @@ public sealed class SessionRegistryTests : IDisposable
     public void AHolderWhoseRecordedProcessStillRunsReadsRunning()
     {
         Process(4242, 1, 99);
+
+        Assert.Equal(SessionReading.Running, Registry().SessionReading("other-1", Caller, 4242, "99"));
+    }
+
+    [Fact]
+    public void ARecordThatStartsWithAByteOrderMarkIsStillRead()
+    {
+        Register("other", "other-1", "/w/other", 4300, "7");
+        var record = Path.Combine(Home, ".claude", "sessions", "other.json");
+        FileBytes.Write(record, [.. global::System.Text.Encoding.UTF8.Preamble, .. FileBytes.Read(record)]);
+        Process(4300, 1, 7);
 
         Assert.Equal(SessionReading.Running, Registry().SessionReading("other-1", Caller, 4242, "99"));
     }
@@ -117,7 +129,7 @@ public sealed class SessionRegistryTests : IDisposable
     [InlineData("{\"sessionId\":\"x\",\"cwd\":\"\",\"pid\":1}")]
     public void ARegistryThatCannotBeReadWholeProvesNothing(string record)
     {
-        File.WriteAllText(Path.Combine(Home, ".claude", "sessions", "broken.json"), record);
+        FileBytes.Write(Path.Combine(Home, ".claude", "sessions", "broken.json"), record);
 
         Assert.Equal(SessionReading.Unreadable, Registry().SessionReading("other-1", Caller, 4242, "99"));
     }
@@ -126,7 +138,7 @@ public sealed class SessionRegistryTests : IDisposable
     public void ARegistryEntryThatIsASymlinkProvesNothing()
     {
         var target = Path.Combine(root, "target.json");
-        File.WriteAllText(target, "{}");
+        FileBytes.Write(target, "{}");
         File.CreateSymbolicLink(Path.Combine(Home, ".claude", "sessions", "link.json"), target);
 
         Assert.Equal(SessionReading.Unreadable, Registry().SessionReading("other-1", Caller, 4242, "99"));
@@ -145,7 +157,7 @@ public sealed class SessionRegistryTests : IDisposable
     {
         environment["CLAUDE_ACCOUNTS_DIR"] = Path.Combine(root, "accounts");
         Directory.CreateDirectory(Path.Combine(root, "accounts", "profiles", "p1", "sessions"));
-        File.WriteAllText(
+        FileBytes.Write(
             Path.Combine(root, "accounts", "profiles", "p1", "sessions", "o.json"),
             $"{{\"sessionId\":\"other-1\",\"cwd\":\"/w/o\",\"pid\":4300,\"procStart\":\"7\",\"pidDomain\":\"{Domain}\"}}");
         Process(4300, 1, 7);
@@ -256,7 +268,7 @@ public sealed class SessionRegistryTests : IDisposable
     [Fact]
     public void AnUnreadableRegistryHoldsEveryWorktree()
     {
-        File.WriteAllText(Path.Combine(Home, ".claude", "sessions", "broken.json"), "nope");
+        FileBytes.Write(Path.Combine(Home, ".claude", "sessions", "broken.json"), "nope");
 
         Assert.True(Registry().WorktreeHeld("/w/topic", Caller));
     }

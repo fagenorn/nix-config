@@ -13,9 +13,9 @@ public static class RegistryRecord
     private const int RegularFile = 0x8000; // S_IFREG
     private const int StatusBytes = 512; // room for the runtime's FileStatus, whose first two fields are the flags and the mode
 
-    /// <summary>The record at <paramref name="path"/> opened for reading; null for a name that vanished.</summary>
+    /// <summary>The record at <paramref name="path"/> opened for reading, read from its start; null for a name that vanished.</summary>
     /// <exception cref="IOException">The entry is a symlink, a directory, a FIFO or anything but a readable regular file.</exception>
-    public static Stream? Open(string path)
+    public static SafeFileHandle? Open(string path)
     {
         var descriptor = OpenDescriptor(path, Flags());
         if (descriptor < 0)
@@ -38,7 +38,7 @@ public static class RegistryRecord
                 throw new IOException($"not a regular file: {path}");
             }
 
-            return new FileStream(handle, FileAccess.Read, bufferSize: 1);
+            return handle;
         }
         catch
         {

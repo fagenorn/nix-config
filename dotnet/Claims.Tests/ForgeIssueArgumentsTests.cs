@@ -42,7 +42,7 @@ public sealed class ForgeIssueArgumentsTests : IDisposable
     private ParsedArguments Parse(params string[] argv)
     {
         var spaced = Path.Combine(world.Folder, "x y");
-        File.WriteAllText(spaced, "hi");
+        FileBytes.Write(spaced, "hi");
         return ForgeIssueArguments.Parse([.. argv.Select(token => token.Replace("{B}", world.BodyFile, StringComparison.Ordinal).Replace("{X}", spaced, StringComparison.Ordinal))]);
     }
 
