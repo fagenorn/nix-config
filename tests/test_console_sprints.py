@@ -516,6 +516,11 @@ class ManagerFoldTest(unittest.TestCase):
         self.assertEqual(folded(started, failed, waiting, open_ended),
                          sprints.Manager("waiting", at(5), until=None))
         self.assertIsNone(sprints.sprint_states([goal])[SID].manager)
+        unready = managed(6, SID, MANAGER_WAITING, until=None, reason="no_account")
+        self.assertEqual(folded(started, unready), sprints.Manager("waiting", at(6), reason="no_account"))
+        self.assertEqual(folded(started, unready, open_ended), sprints.Manager("waiting", at(5), until=None))
+        self.assertEqual(folded(started, managed(7, SID, MANAGER_WAITING, until=None, reason=3)),
+                         sprints.Manager("waiting", at(7), until=None))
 
     def test_malformed_manager_rows_change_nothing(self):
         name = "p00 sprint " + SID

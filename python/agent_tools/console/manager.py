@@ -320,6 +320,8 @@ FAILED_TEXT = "could not start a manager"
 ACCOUNT_OUT_PREFIX = "its account has no allowance left"
 ACCOUNT_OUT_TEXT = ACCOUNT_OUT_PREFIX + " until"
 ACCOUNT_OUT_UNKNOWN_TEXT = ACCOUNT_OUT_PREFIX + ", reset time unknown"
+NO_ACCOUNT_REASON = "no_account"
+NO_ACCOUNT_TEXT = "no account is signed in and included to run it"
 MISSING_TEXT = "the manager is not running"
 
 # The plain words a failed launch is shown with (ADR-console-042: never "stalled", which
@@ -406,7 +408,10 @@ class Launch:
 
 @dataclass(frozen=True)
 class Wait:
+    """Where a manager waits: until `until` (None: no reset known); `reason` is `NO_ACCOUNT_REASON` when it waits for an
+    account that is signed in and included, not for one to come back from out of allowance."""
     until: str | None
+    reason: str | None = None
 
 
 def session_name(project_id: str, sprint_id: str) -> str:
@@ -505,7 +510,7 @@ def choose_profile(capacity: Mapping, last_use: Mapping[str, str], starter: str 
         until = [entry["out_until"] for entry in considered if entry["out_until"] is not None]
         return Wait(min(until) if until else None)
     chosen = session_profile(capacity, last_use, starter, waiting)
-    return Wait(None) if chosen is None else chosen
+    return Wait(None, NO_ACCOUNT_REASON) if chosen is None else chosen
 
 
 @dataclass(frozen=True)
@@ -645,10 +650,12 @@ def read_choice(path: Path) -> str | None:
     return (lines[0].strip() or None) if lines else None
 
 
-def account_out_text(until: str | None) -> str:
+def account_out_text(until: str | None, reason: str | None = None) -> str:
     """The row's words for a manager waiting on its account's reset (issue 2400): `ACCOUNT_OUT_TEXT`, which ends at
     "until" and so is shown only with its time beside it, when the reset time `until` is known, else
-    `ACCOUNT_OUT_UNKNOWN_TEXT`."""
+    `ACCOUNT_OUT_UNKNOWN_TEXT`; `NO_ACCOUNT_TEXT` when the `reason` of the wait is `NO_ACCOUNT_REASON`."""
+    if reason == NO_ACCOUNT_REASON:
+        return NO_ACCOUNT_TEXT
     return ACCOUNT_OUT_TEXT if until is not None else ACCOUNT_OUT_UNKNOWN_TEXT
 
 

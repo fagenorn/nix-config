@@ -6,8 +6,9 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from agent_tools.console import guest
 from agent_tools.console.capacity import MoveNote
 from agent_tools.console.view import derive_view
-from agent_tools.console.sprints import NOT_PICKED_UP_AFTER_MS, Message
-from .test_console_view import A, T0, T0_MS, MIN, U, entry, iso, line, out, started, state, with_manager
+from agent_tools.console.manager import NO_ACCOUNT_TEXT
+from agent_tools.console.sprints import NOT_PICKED_UP_AFTER_MS, WAITING, Manager, Message
+from .test_console_view import A, T0, T0_MS, MIN, U, entry, iso, line, out, sprint, started, state, with_manager
 
 TIER = "fast"
 
@@ -39,6 +40,23 @@ class AccountOutRowTest(unittest.TestCase):
         self.assertEqual((shown["now_until"], shown["state_until"], shown["manager_until"]), (None,) * 3)
         for words in ("now_text", "state_text", "manager_text"):
             self.assertFalse(shown[words].endswith("until"), words)
+
+
+class NoAccountRowTest(unittest.TestCase):
+    """A manager waiting because no account is signed in and included is not out of allowance."""
+    unready = dataclasses.replace(started(A), manager=Manager(WAITING, T0, reason="no_account"))
+
+    def test_the_row_says_no_account_can_run_it_not_that_its_allowance_is_gone(self):
+        first = dataclasses.replace(sprint(A), manager=self.unready.manager)
+        shown = entry(line(first, T0_MS + 5 * MIN))
+        self.assertEqual((shown["now_text"], shown["manager_text"]), (NO_ACCOUNT_TEXT,) * 2)
+        self.assertNotIn("allowance", shown["manager_text"])
+
+    def test_a_mark_on_it_is_not_a_wait_on_a_reset(self):
+        marked = dataclasses.replace(self.unready, no_progress_at=iso(T0_MS + MIN))
+        shown = line(marked, T0_MS + 5 * MIN)
+        self.assertEqual(entry(shown)["ball"], "owner")
+        self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["progress"])
 
 
 class AccountOutOwnerTest(unittest.TestCase):

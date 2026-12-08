@@ -2055,6 +2055,12 @@ def _by(actor: "guest.GuestActor | None") -> dict:
     return {} if actor is None else {"by": actor.login}
 
 
+def _wait_reason(wait: "manager.Wait") -> dict:
+    """The `reason` member of a `manager.waiting` row for `wait`: only a wait for an account that is signed in and included
+    carries one (issue 2400), so the row never says its account is out of allowance."""
+    return {"reason": wait.reason} if wait.reason is not None else {}
+
+
 def _epoch_ms(at: str) -> int:
     return int(datetime.fromisoformat(at).timestamp() * 1000)
 
@@ -8159,7 +8165,7 @@ class ConsoleService(ActionPermit):
                 view, self._use.last, sprint.started_by, self._waiting_logins())
         if isinstance(choice, manager.Wait):
             self._append_manager(MANAGER_WAITING, project_id, {
-                "sprint_id": sprint_id, "until": choice.until, **marks}, token)
+                "sprint_id": sprint_id, "until": choice.until, **_wait_reason(choice), **marks}, token)
             return None
         notices = sprints.notice_block(
             sprints.project_notices(self._sprints.values(), project_id,
@@ -8215,7 +8221,7 @@ class ConsoleService(ActionPermit):
         if isinstance(choice, manager.Wait):
             marks = {"takeover": True, "goal": sprint.goal} if launch.takeover else {}
             self._append_manager(MANAGER_WAITING, launch.project_id, {
-                "sprint_id": launch.sprint_id, "until": choice.until, **marks}, token)
+                "sprint_id": launch.sprint_id, "until": choice.until, **_wait_reason(choice), **marks}, token)
             return None
         return dataclasses.replace(launch, profile=choice)
 

@@ -25,7 +25,7 @@ its bring-back (#893; `event_log.MANAGER_WOKEN`, `MANAGER_STALLED`, not kept eit
                       "takeover"?: true, "moved"?: true, "permission"?: {"mode", "reason"},
                       "short_id"?: <8 hex>}
     manager.failed   {"sprint_id", "reason": <str>, "takeover"?: true}
-    manager.waiting  {"sprint_id", "until": <str> | null, "takeover"?: true}
+    manager.waiting  {"sprint_id", "until": <str> | null, "takeover"?: true, "reason"?: "no_account"}
     manager.woken    {"sprint_id", "session_id": <str>, "ok": <bool>, "reason"?: <str>,
                       "back"?: <bool>, "listing_failed"?: <str>, "permission"?: {"mode", "reason"}}
     manager.stalled  {"sprint_id", "reason": <str>}
@@ -142,7 +142,7 @@ The fold also keeps each open sprint's `Manager(state, at, profile, session_name
 sprint that is not folded changes nothing) and the latest valid row wins, whatever the earlier one
 was; `Manager.at` is that row's `at`. `manager.started` is valid only with a string `profile` and a
 string `session_name` (state `started`); `manager.failed` only with a string `reason` (`failed`);
-`manager.waiting` only with an `until` key whose value is a string or null (`waiting`). A row that
+`manager.waiting` only with an `until` key whose value is a string or null (`waiting`), and then `Manager.reason` is its `reason` when that is the string `no_account` (no account is signed in and included to run the manager, not out of allowance), else None. A row that
 is not valid changes nothing.
 
 The bring-back rows (#893) add to the same state. `Manager.takeover` is true when a valid started,
@@ -777,7 +777,7 @@ from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_
                                            SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_READ,
                                            SPRINT_REPORTED, SPRINT_STOP_REQUESTED, Event)
 from agent_tools.console.manager import FAILED_TEXT, MISSING_TEXT, UNAVAILABLE_TEXT, plain_reason
-from agent_tools.console.manager import account_out_text, is_manager_session, launched_short_id
+from agent_tools.console.manager import NO_ACCOUNT_REASON, account_out_text, is_manager_session, launched_short_id
 from agent_tools.console.permission import Permission, from_payload
 from agent_tools.console.pictures import PICTURE_ID
 from agent_tools.console.sprint_time import PAUSED, REFUSED, Hold
@@ -3169,7 +3169,10 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
     elif event.kind == MANAGER_WAITING and "until" in payload:
         until = payload["until"]
         if until is None or isinstance(until, str):
-            return replace(state, manager=Manager(WAITING, event.at, until=until, takeover=takeover))
+            reason = payload.get("reason")
+            return replace(state, manager=Manager(
+                WAITING, event.at, until=until, takeover=takeover,
+                reason=reason if reason == NO_ACCOUNT_REASON else None))
     elif event.kind == MANAGER_WOKEN:
         ok, back = payload.get("ok"), payload.get("back", False)
         if isinstance(payload.get("session_id"), str) and isinstance(ok, bool) \
@@ -3553,7 +3556,7 @@ def manager_status(state: SprintState, listed: bool, now_ms: int | None,
     - No manager row: `none`, with `NO_MANAGER_TEXT` and retry when overdue, else no text, no retry.
     - `started`: `missing`, `MISSING_TEXT` and retry when overdue, else `started`, no text, no retry.
     - `failed`: `failed` and `"<FAILED_TEXT>: <plain_reason(reason)>"`.
-    - `waiting`: `waiting` and `manager.account_out_text(manager.until)`.
+    - `waiting`: `waiting` and `manager.account_out_text(manager.until, manager.reason)`.
 
     A `failed` or `waiting` manager of a first launch offers retry only while the sprint has no
     listed session and no brief: a launch can fail after its detached session was already handed
@@ -3582,7 +3585,7 @@ def manager_status(state: SprintState, listed: bool, now_ms: int | None,
     free = not listed and (state.brief is None or manager.takeover) and not stopping
     if manager.state == FAILED:
         return FAILED, f"{FAILED_TEXT}: {plain_reason(manager.reason)}", free
-    return WAITING, account_out_text(manager.until), free
+    return WAITING, account_out_text(manager.until, manager.reason), free
 
 
 def failed_start(state: SprintState, listed: bool, managers: bool) -> bool:

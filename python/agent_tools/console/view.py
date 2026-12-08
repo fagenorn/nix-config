@@ -996,7 +996,7 @@ from agent_tools.console.event_log import (
     PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED, PROJECT_QUESTION_KEYED,
     PROJECT_UNREGISTERED as UNREGISTERED)
 from agent_tools.console.manager import (
-    ACCOUNT_OUT_TEXT, Wait, account_out_text, is_manager_session, plain_reason, quota_wait, session_name)
+    ACCOUNT_OUT_TEXT, NO_ACCOUNT_REASON, Wait, account_out_text, is_manager_session, plain_reason, quota_wait, session_name)
 from agent_tools.console.movement import NUDGE_REPLY_MS, ProjectMovement, SessionMovement
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import sprint_time
@@ -1942,9 +1942,11 @@ def brief_pending(state: SprintState) -> bool:
 
 def waits_on_reset(state: SprintState, quota: Wait | None) -> bool:
     """Whether the sprint's manager waits on its account's reset (issue 2400): a started manager whose profile is out (`quota`,
-    `manager.quota_wait`) or a manager row in the waiting state. The no-progress mark then makes neither the owner's ball nor
+    `manager.quota_wait`) or a manager row in the waiting state whose `reason` is not `NO_ACCOUNT_REASON` (a wait for an account that is signed in and
+    included, which reads `NO_ACCOUNT_TEXT` and is no wait on a reset). The no-progress mark then makes neither the owner's ball nor
     the no-progress card."""
-    return quota is not None or (state.manager is not None and state.manager.state == WAITING)
+    return quota is not None or (state.manager is not None and state.manager.state == WAITING
+                                 and state.manager.reason != NO_ACCOUNT_REASON)
 
 
 def started_quota(state: SprintState, capacity: Mapping) -> Wait | None:
@@ -2026,7 +2028,7 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     if failed_start:
         return RULE_OWNER, NOW_FAILED_START_TEXT
     if brief is None and state.manager is not None and state.manager.state == WAITING:
-        return RULE_QUOTA, account_out_text(state.manager.until)
+        return RULE_QUOTA, account_out_text(state.manager.until, state.manager.reason)
     if brief is None or brief.decision not in (APPROVED, NONE):
         return RULE_OTHER, NOW_DRAFTING_TEXT
     if brief.decision == NONE:
