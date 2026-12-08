@@ -22,6 +22,10 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
 
     private static readonly CancellationToken Token = TestContext.Current.CancellationToken;
 
+    // The one instant every time of a test comes from, fixed when the test starts. Its fraction is 0.6 ms, the worst case for a
+    // time rounded to the millisecond: rounded to the nearest it is later than the instant, truncated it is not.
+    private readonly double instant = Math.Floor(WallClock()) + 0.0006;
+
     private readonly OwnerActionsWorld world = new();
     private readonly RecordingStarter starter = new();
     private readonly string widgets;
@@ -58,19 +62,24 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
         return output.ToString();
     }
 
-    private static string Iso(double secondsAgo) =>
+    private string Iso(double secondsAgo) =>
         DateTimeOffset.FromUnixTimeSeconds((long)Math.Floor(Now() - secondsAgo)).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
-    private static double Now() => (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds;
+    private static double WallClock() => (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds;
 
-    private static void Age(string path, double seconds) => File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(-seconds));
+    private double Now() => instant;
 
-    /// <summary>Records a refresh attempt <paramref name="secondsAgo"/> in the claim file, as the claim would.</summary>
-    private static void Attempted(string slug, double secondsAgo)
+    private void Age(string path, double seconds) => File.SetLastWriteTimeUtc(path, DateTime.UnixEpoch.AddSeconds(Now() - seconds));
+
+    /// <summary>Records a refresh attempt <paramref name="secondsAgo"/> in the claim file, as the claim would: truncated to the
+    /// millisecond, so never later than the clock that took it.</summary>
+    private void Attempted(string slug, double secondsAgo) => Recorded(slug, Math.Floor((Now() - secondsAgo) * 1000) / 1000);
+
+    private static void Recorded(string slug, double at)
     {
         var path = OwnerActions.ClaimPath(slug);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, (Now() - secondsAgo).ToString("F3", CultureInfo.InvariantCulture) + "\n");
+        File.WriteAllText(path, at.ToString("F3", CultureInfo.InvariantCulture) + "\n");
     }
 
     private static bool ClaimFree(string slug)
@@ -323,6 +332,23 @@ public sealed class OwnerActionsStatuslineTests : IDisposable
 
         Assert.Equal(Printed, printed);
         Assert.Empty(starter.Starts);
+    }
+
+    [Fact]
+    public void AnAttemptRecordedRoundedUpPastTheClockThatTookItReadsAsTheFutureAndExpires()
+    {
+        // The fault the test above must not have: the instant's 0.6 ms rounded to the nearest millisecond is later than the instant.
+        Age(OwnerActions.CachePath(Slug), 16 * 60);
+        Recorded(Slug, Math.Round(Now() * 1000) / 1000);
+        var reads = 0;
+
+        OwnerActions.Statusline(
+            JsonSerializer.Serialize(new { cwd = widgets }),
+            starter,
+            TextWriter.Null,
+            () => reads++ == 0 ? Now() - 5 : Now());
+
+        Assert.Single(starter.Starts);
     }
 
     [Fact]

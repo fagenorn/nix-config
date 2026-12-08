@@ -925,7 +925,7 @@ class ReadingsRouteTest(Case):
         self.addCleanup(CREDENTIAL_ARMED.clear)
         svc = self.begin([self.spare, self.work])
         support.post_reading(svc.address, reading_body(REFUSED))
-        wait_rows(self.store, "capacity.reading", 1)
+        self.assertTrue(wait_until(lambda: self.entry(svc, "work")["state"] == "out"))  # the row lands before the fold
         capacity = self.capacity(svc)
         self.assertEqual({e["profile"]: e["state"] for e in capacity["profiles"]},
                          {"spare": "unknown", "work": "out"})

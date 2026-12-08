@@ -3,7 +3,7 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 Contract:
-- `STATES` names the seventy-three screens the sprint block, the finished list, the message life, the
+- `STATES` names the seventy-five screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
   the sprint block with its fold opened (`SPRINT_FOLD`, where Tell now sits) and its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
@@ -113,6 +113,14 @@ Contract:
   each clicks the fold and its thread's summary (`DEEPER_BASE_THREAD`), which is the before
   picture, its `deeper` None; `main` prints `does not show` for a shot for which `deeper_shows`
   is false (`DEEPER_SAID`), a None reading passing only when `serves_reading_panel` is false.
+  `activation-cards-open` is the same sprint with both questions open (the stale card shown beside the live one, the
+  state before the console closes it) and `activation-cards` the one with the stale card closed, so the two are the
+  before and after pictures of the console card, each also drawn at 1440 and 390 px by `just console-screenshots`.
+  `activation-cards` (#2403, ADR-console-115) is one sprint of `owner/web` with two questions that each name a
+  merge to switch on (`activate`), one per merge, and one `question.withdrawn` row with `activated {merge,
+  revision}` for the first: the page draws the first only as the digest line (this computer runs it) and the
+  second as a live card; `just console-screenshots` also draws it at 1440 and 390 px. It starts no activation
+  reading: the seed writes the closure the service would have appended.
   `activation-tooling` and `activation-host` are the desk with no sprint and an
   activation reading of merged changes this host is built from, none a console file: the first
   changes only agent tooling (a `python/` file and a skill), so its one line reads the
@@ -309,6 +317,11 @@ from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnect
 from .console_test_support import hook_body, write_registry
 
 STOPPED_RUNS_STATE = "stopped-runs"
+ACTIVATION_CARDS_STATE = "activation-cards"
+ACTIVATION_OPEN_STATE = "activation-cards-open"
+# The two merges the activation-cards state's questions ask to switch on, and the revision this host runs: the first is its ancestor.
+ACTIVATION_MERGES = ("1258125812581258125812581258125812581258", "3690369036903690369036903690369036903690")
+ACTIVATION_REVISION = "1258125812581258125812581258125812581258"
 STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-open", "sprint-fold-open", "sprint-goal-picture",
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
@@ -317,7 +330,7 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "notice-post-open", "live-fault", STOPPED_RUNS_STATE, "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
-          "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", "register-apply",
+          "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", ACTIVATION_OPEN_STATE, ACTIVATION_CARDS_STATE, "register-apply",
           "register-draft", "register-reconcile-apply", "register-reconcile-draft", "adoption-merge", "adoption-moved", "adoption-failed", "sharing-panel",
           "sharing-off", "sharing-unreadable", "sharing-reached", "guest-page", "guest-steer", "owner-actors",
           "owner-accounts", "host-alerts-panel")
@@ -2458,6 +2471,23 @@ def _seed_adoption(seed: _Seed, state: str, root: str) -> None:
         "base": "main"})
 
 
+def seed_activation_cards(seed: _Seed, web: str, closed: bool = True) -> None:
+    """One sprint of `web` with two questions that name the merge they ask the owner to switch on: the first closed
+    by the console because this host runs it (`question.withdrawn` with `activated`) when `closed`, the second still
+    open; without `closed` both stay open, the stale card the console has not yet closed."""
+    sid, goal = seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE)
+    base = {"sprint_id": sid, "goal": goal}
+    asks = [f"Switch on the {name} change?" for name in ("upload-row", "settings-form")]
+    asked = seed.put(MINUTE * 4, "questions.asked", web, {**base, "blocker": False, "questions": [
+        {"question": ask, "blocks": "the next slice", "options": ["Switched it on", "Later"],
+         "recommended": "Switched it on", "activate": {"merge": merge}}
+        for ask, merge in zip(asks, ACTIVATION_MERGES)]})
+    if closed:
+        seed.put(MINUTE * 2, "question.withdrawn", web, {
+            **base, "round": asked.seq, "index": 0, "question": asks[0],
+            "activated": {"merge": ACTIVATION_MERGES[0], "revision": ACTIVATION_REVISION}})
+
+
 def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, str] = (READ_QUESTION, READ_ANSWER), colleague_identity: str | None = None) -> tuple[str, ...]:
     """Seed the events of `state`; returns the sprint ids whose transcripts the state writes.
 
@@ -2573,6 +2603,8 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
         seed_desk_lanes(seed, web)
     elif state == DESK_BUSY_IDLE_STATE:
         seed_desk_busy_idle(seed, web, web_root)
+    elif state in (ACTIVATION_OPEN_STATE, ACTIVATION_CARDS_STATE):
+        seed_activation_cards(seed, web, closed=state == ACTIVATION_CARDS_STATE)
     elif state == "inbox-card":
         seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE, asks=True)
         seed.check(web, 11, 3 * MINUTE)
