@@ -47,6 +47,7 @@ let
 in
 {
   imports = [
+    ./background-load.nix
     ./omlx.nix
     ./docker.nix
     ./github-runners.nix

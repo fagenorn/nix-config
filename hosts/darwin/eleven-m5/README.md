@@ -569,6 +569,27 @@ indexed or logged, not fseventsd's buffering for each client. The trim's
 record and `peak_fseventsd_gib` date the next growth, which is what to compare
 with the clients running then.
 
+## Background load
+
+`background-load.nix` quiets load that nothing on this host uses (issue 1790).
+
+### Spotlight is off
+
+Spotlight's `mds` and `mds_stores` index `~/Projects`, every worktree, the build directories and the CI runners'
+work trees, which change by the thousand per delivery, and nothing here searches with Spotlight. The activation
+(`postActivation`) runs `/usr/bin/mdutil -a -i off`, which turns indexing off on every volume mounted at that
+moment, and `/usr/bin/mdutil -i off /nix`, because the Nix store volume is mounted `nobrowse` and `-a` skips it.
+Each runs with `|| true`, so a volume that refuses does not fail the switch.
+
+It is off, not excluded: no supported declarative switch excludes arbitrary directories on current macOS (the
+Privacy list lives in each volume's protected `.Spotlight-V100` store, and `.metadata_never_index` is no longer
+honoured). A volume attached after activation, such as a RAM disk a verify run mounts, is indexed by default;
+check it with `mdutil -s <mount point>`.
+
+Measured on 2026-12-08 in a quiet minute (four `ps` `%cpu` readings 20 s apart, a share of one core): `mds` 0.0-0.2,
+`mds_stores` 0.0-0.1. The share under a delivery's file churn comes from the CPU reader (see "CPU use" above) and is
+recorded on the pull request.
+
 ## Daily proof run
 
 `proof-run.nix` declares the `org.nixos.proof-run` daemon. At 06:00 each day, as the owner, it runs

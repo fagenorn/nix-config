@@ -192,6 +192,10 @@ PARTS: dict[str, Part] = {
           post = c.system.activationScripts.postActivation.text;
           activate = c.system.activationScripts.script.text;
         }""", DARWIN_HOSTS, needs="darwin-machine"),
+    # The text eleven-m5 runs after activation, where background-load.nix turns Spotlight indexing off.
+    "background-load": Part("""c: u: {
+          post = c.system.activationScripts.postActivation.text;
+        }""", ("eleven-m5",), needs="darwin-machine"),
     "console": Part("""c: u: {
       command = u.agentConsole.command;
       lockBump = u.agentConsole.lockBump;
