@@ -8,7 +8,7 @@ from datetime import datetime
 from agent_tools.console import event_log, manager, view
 from agent_tools.console.event_log import Event
 from agent_tools.console.sprints import APPROVED, NOW_FAILED_START_TEXT, Manager, sprint_states
-from agent_tools.console.view import InboxRecord, MANAGER_SENTENCE, derive_view, encode_view
+from agent_tools.console.view import InboxRecord, derive_view, encode_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .test_console_view import T0, T0_MS, briefed, item, session, sprint, state
@@ -115,12 +115,10 @@ class FailedStartCardTest(unittest.TestCase):
             "type": "inbox_item", "reason": "failed_start", "key": "failed-start/" + SID,
             "project_id": "p00", "sprint_id": SID, "title": GOAL,
             "headline": "The manager for " + GOAL + " failed to start.", "last_reason": PLAIN,
-            "answered": False, "waiting_since": T0}])
+            "answered": False, "waiting_since": T0, "to": None, "to_owner_at": None}])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
         self.assertEqual(shown["statement"]["headline"], "1 card needs you")
-        self.assertEqual(shown["statement"]["sentence"], view.FAILED_START_SENTENCE)
-        self.assertEqual(view.FAILED_START_SENTENCE,
-                         "Retry to start the manager, or drop the sprint.")
+        self.assertEqual(shown["statement"]["sentence"], "Retry to start a manager for " + GOAL + ", or drop it.")
 
     def test_the_headline_is_one_sentence_whatever_stop_the_title_ends_in(self):
         for goal in ("Add resumable uploads. Keep the old route.", "Add resumable uploads!",
@@ -223,10 +221,11 @@ class FailedStartCardTest(unittest.TestCase):
         self.assertEqual(keys(shown), ["manager/" + a, "failed-start/" + d, "failed-start/" + b,
                                        "progress/" + c, "k1"])
         self.assertEqual(shown["statement"]["inbox_items"], 5)
-        self.assertEqual(shown["statement"]["sentence"], MANAGER_SENTENCE)
+        self.assertEqual(shown["statement"]["sentence"],
+                         "Try again to start a new manager for " + GOAL + ", or drop it.")
         del sprints[a]
         shown = derive_view([state("p00", 1)], records, sprints=sprints, now_ms=T0_MS + 60_000)
-        self.assertEqual(shown["statement"]["sentence"], view.FAILED_START_SENTENCE)
+        self.assertEqual(shown["statement"]["sentence"], "Retry to start a manager, or drop it, in each of 2 sprints.")
 
 
 if __name__ == "__main__":

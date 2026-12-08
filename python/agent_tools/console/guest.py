@@ -233,6 +233,7 @@ gains `steer` (started by that login) and every `inbox.open` and `inbox.answered
 (a brief or a question of a sprint in `own_sprints`, the ones that login started: a look and an `owner_only`
 question included; a tracker item in `own_tracker`, the ones of a sprint that login started). The marks are the server's and
 are applied to a scrubbed guest view only; it adds the login nowhere and never mutates its argument.
+A sprint whose `turn_to` is `login` reads `turns.OWNER_TEXT` ("waits on you") in `turn_text` in the copy (#2402).
 A message's `action_text` that is `NUDGE_ACTION_TEXT` reads `NUDGE_ACTION_TEXT_GUEST` ("Tell the
 manager again.") in the copy: a colleague cannot drop a sprint, so the line offers no drop.
 
@@ -265,7 +266,7 @@ from agent_tools.console.event_log import (
 from agent_tools.console.sprints import (
     NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)  # noqa: F401 -- `guest.is_look` is the view's predicate
 from agent_tools.console.inbox import NOT_READY_ELSEWHERE_TEXT
-from agent_tools.console import held_checks
+from agent_tools.console import held_checks, turns
 from agent_tools.console.view import project_for, tracker_sprint  # noqa: F401 -- `guest.tracker_sprint` is the service's reader
 
 OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
@@ -965,7 +966,8 @@ def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
     A `held_checks` card (#2276), in `open` or `coming_up`, is marked member by member: a member's `steer` is its
     `(project_id, key)` in `own_tracker`; the card's `steer` is any member's, `waits_on_you` is any member's `to` being
     `login`, `waits_on_owner` any member's `to` being None, and `accept_all` covers the members addressed to `login`
-    that it may steer (the digest of their `(key, version)` pairs, `held_checks.membership`), None with none."""
+    that it may steer (the digest of their `(key, version)` pairs, `held_checks.membership`), None with none. Every other
+    item also gains `waits_on_you`, true when its `to` (a sprint card's addressee, #2402) is `login`."""
     def steers(item: Mapping) -> bool:
         if item.get("reason") in SPRINT_REASONS:
             return item.get("sprint_id") in own_sprints
@@ -985,7 +987,7 @@ def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
         copied = copy(item)
         if copied.get("reason") == held_checks.REASON:
             return held(copied)
-        return {**copied, "steer": steers(item)}
+        return {**copied, "steer": steers(item), "waits_on_you": copied.get("to") == login}
 
     def copy(node: object) -> object:
         if isinstance(node, Mapping):
@@ -994,6 +996,8 @@ def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
                 result["action_text"] = NUDGE_ACTION_TEXT_GUEST
             if node.get("type") == "sprint":
                 result["steer"] = node.get("started_by") == login
+                if node.get("turn_to") == login:
+                    result["turn_text"] = turns.OWNER_TEXT
             return result
         if isinstance(node, list):
             return [copy(member) for member in node]

@@ -182,7 +182,7 @@ class OptionalHeadlineTest(unittest.TestCase):
             movement=moving(sessions=(SessionMovement("s1", A, None, None, None, R + MIN, True),)))
         self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["account_out"])
         self.assertEqual((shown["statement"]["inbox_items"], shown["statement"]["headline"], shown["statement"]["sentence"]),
-                         (0, view.DEAF_HEADLINE, view.DEAF_SENTENCE))
+                         (0, view.DEAF_HEADLINE, "Bring Ship the importer's manager back, or drop it."))
 
 
 class AccountOutCardTest(unittest.TestCase):

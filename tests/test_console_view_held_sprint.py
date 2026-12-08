@@ -36,12 +36,11 @@ class HeldSprintViewTest(unittest.TestCase):
             "project_id": "p00", "sprint_id": A, "title": "Ship the importer",
             "headline": "Ship the importer is holding work and has asked nobody for it",
             "last_status": "the last slice waits on the lead's go", "answered": False,
-            "waiting_since": self.since}])
+            "waiting_since": self.since, "to": None, "to_owner_at": None}])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
         self.assertEqual(shown["statement"]["headline"], "1 card needs you")
-        self.assertEqual(shown["statement"]["sentence"], card_entries.HELD_SENTENCE)
-        self.assertEqual(card_entries.HELD_SENTENCE,
-                         "Tell the manager what to do from its sprint, or drop the sprint.")
+        self.assertEqual(shown["statement"]["sentence"],
+                         "Tell Ship the importer's manager what to do from its sprint, or drop it.")
         self.assertEqual(entry(shown)["held_since"], self.since)
         self.assertEqual((entry(shown)["state"], entry(shown)["ball"]), ("quiet", "nobody"))
 
@@ -194,9 +193,10 @@ class HeldSprintViewTest(unittest.TestCase):
     def test_the_held_sentence_is_used_only_when_held_cards_are_all_that_is_counted(self):
         shown = line(self.held, R + 61 * MIN, {("p00", "k9"): open_item("p00", "k9", 99)})
         self.assertEqual(shown["statement"]["inbox_items"], 2)
-        self.assertEqual(shown["statement"]["sentence"], card_entries.HELD_MIXED_SENTENCE)
-        self.assertNotEqual(card_entries.HELD_MIXED_SENTENCE, view.NEEDS_SENTENCE)
-        self.assertNotIn("links to the tracker, where", card_entries.HELD_MIXED_SENTENCE)
+        self.assertEqual(shown["statement"]["sentence"],
+                         "Answer a GitHub card on GitHub through its link, and Ship the importer in its own sprint below.")
+        self.assertNotEqual(shown["statement"]["sentence"], view.NEEDS_SENTENCE)
+        self.assertNotIn("links to the tracker, where", shown["statement"]["sentence"])
 
     def test_a_sprint_waiting_on_quota_raises_none_even_when_every_profile_is_out(self):
         now = R + 120 * MIN

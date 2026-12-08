@@ -2,16 +2,17 @@
 import dataclasses
 import unittest
 
+from agent_tools.console import guest
 from agent_tools.console.movement import PullMovement
-from agent_tools.console.sprints import LiveFault, Manager
-from agent_tools.console.turns import RULE_CARD_WAIT, sprint_turn
+from agent_tools.console.sprints import LiveFault, Manager, Question
+from agent_tools.console.turns import RULE_CARD_WAIT, count_line, sprint_turn
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_sprint_engine import LIVE, engine_state
 from agent_tools.console.view import derive_view
 
 from .test_console_view import (
-    A, MIN, R, U, entry, idle_session, iso, line, moving, open_item, out, reported, sprint, started, state,
+    A, MIN, R, U, asked, entry, idle_session, iso, line, moving, open_item, out, reported, sprint, started, state,
     with_manager)
 
 TIER = "fast"
@@ -32,14 +33,25 @@ def shown(sprint_state, **extra):
     return entry(line(sprint_state, extra.pop("now", NOW), sessions=[idle_session], **extra))
 
 
+DAY = 86_400_000
+LOGIN = "c1@example.com"
+
+
+def asked_at(sprint_state, at_ms):
+    """`sprint_state` started by a colleague, with its two questions asked at `at_ms`."""
+    waiting = asked(sprint_state)
+    return dataclasses.replace(waiting, started_by=LOGIN, questions=tuple(
+        dataclasses.replace(q, at=iso(at_ms)) for q in waiting.questions))
+
+
 def reading(got):
     return got["turn"], got["turn_text"], got["turn_until"]
 
 
 class SprintTurnTest(unittest.TestCase):
     def test_a_stated_wait_beside_open_cards_is_a_pause_that_counts_the_cards(self):
-        self.assertEqual(sprint_turn(RULE_CARD_WAIT, "owner", None, cards=1), ("paused", "1 card open", None))
-        self.assertEqual(sprint_turn(RULE_CARD_WAIT, "owner", None, cards=3), ("paused", "3 cards open", None))
+        self.assertEqual(sprint_turn(RULE_CARD_WAIT, "owner", None, cards=1), ("paused", "1 card open", None, None))
+        self.assertEqual(sprint_turn(RULE_CARD_WAIT, "owner", None, cards=3), ("paused", "3 cards open", None, None))
 
     def test_each_reading_gives_one_turn_and_a_refused_merge_under_a_usage_limit_follows_the_sentence(self):
         ci = moving(pulls=(PullMovement(40, frozenset({4}), NOW - MIN, None),), read_ms=NOW - MIN)
@@ -112,6 +124,30 @@ class SprintTurnTest(unittest.TestCase):
                 if sentence is not None:
                     self.assertEqual(got["now_text"], sentence)
 
+    def test_a_sprint_whose_open_card_is_the_colleagues_waits_on_the_colleague_and_on_you_on_their_view(self):
+        theirs = asked_at(BASE, NOW - DAY)
+        ours = lambda got: (got["turn"], got["turn_text"], got["turn_until"], got["turn_to"])
+        got = shown(theirs)
+        self.assertEqual(ours(got), ("owner", "waits on " + LOGIN, None, LOGIN))
+        mine = guest.mark_steer(line(theirs, NOW, sessions=[idle_session]), LOGIN, frozenset({A}))
+        self.assertEqual(ours(entry(mine)), ("owner", "waits on you", None, LOGIN))
+        other = guest.mark_steer(line(theirs, NOW, sessions=[idle_session]), "c2@example.com", frozenset())
+        self.assertEqual(entry(other)["turn_text"], "waits on " + LOGIN)
+        self.assertEqual(ours(shown(theirs, records=OPEN_QUESTION)), ("owner", "waits on you", None, None))
+        past = asked_at(BASE, NOW - 3 * DAY)
+        self.assertEqual(ours(shown(past)), ("owner", "waits on you", None, None))
+        self.assertIsNone(shown(BASE, records=OPEN_QUESTION)["turn_to"])
+        self.assertIsNone(shown(BASE)["turn_to"])
+
+    def test_a_colleagues_failed_look_approval_is_their_card_so_the_row_waits_on_them(self):
+        """The sole card of the sprint is the retry card of an answered look: a card, not a tracker item that waits on you."""
+        look = dataclasses.replace(
+            Question(41, 0, iso(NOW - DAY), False, "Approve the card?", "the card", ("Approve", "Change"), "Approve"),
+            answer="Approve", chosen="Approve", answered_at=iso(NOW - DAY), look_state="failed")
+        theirs = dataclasses.replace(BASE, started_by=LOGIN, questions=(look,))
+        got = shown(theirs)
+        self.assertEqual((got["turn"], got["turn_text"], got["turn_to"]), ("owner", "waits on " + LOGIN, LOGIN))
+
     def test_the_turn_and_the_faults_line_of_an_ended_sprint_are_null(self):
         ended = dataclasses.replace(BASE, stopped_at=iso(R + MIN))
         got = shown(ended)
@@ -164,6 +200,16 @@ class DeskCountTest(unittest.TestCase):
                 got = self.desk([waiting])
                 self.assertEqual(got["turns"], {"text": "1 paused", "until": None, "order": [A]})
                 self.assertEqual(reading(got["entries"][0]["sprints"][0]), ("paused", "paused", None))
+
+    def test_a_row_waiting_on_a_colleague_is_counted_as_waiting_not_on_you_where_the_view_knows_its_reader(self):
+        rows = [{"sprint_id": "a", "turn": "owner", "turn_text": "waits on you", "turn_to": None},
+                {"sprint_id": "b", "turn": "owner", "turn_text": "waits on " + LOGIN, "turn_to": LOGIN},
+                {"sprint_id": "c", "turn": "paused", "turn_text": "1 card open", "turn_to": None},
+                {"sprint_id": "d", "turn": "paused", "turn_text": "paused", "turn_to": None}]
+        self.assertEqual(count_line(rows, elsewhere=True), ("1 waits on you, 2 waiting, not on you, 1 paused", None))
+        self.assertEqual(count_line(rows), ("2 wait on you, 1 waiting, not on you, 1 paused", None),
+                         "a colleague's view does not know its reader, so its page splits the owner-turn rows")
+        self.assertEqual(count_line(rows[1:2], elsewhere=True), ("1 waiting, not on you", None))
 
     def test_a_sprint_that_may_be_stuck_is_counted_apart_from_the_moving_ones(self):
         ids = self.IDS

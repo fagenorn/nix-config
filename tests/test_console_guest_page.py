@@ -566,7 +566,7 @@ class GuestPageTest(unittest.TestCase):
 
     def test_a_guest_sprint_check_opens_its_card(self) -> None:
         snap = harness([START, {"frame": with_check([CHECK_ITEM])}, {"click": "sprint-check"}, SNAP], GUEST)[-1]
-        self.assertEqual(snap["active"], "card lead")
+        self.assertEqual(snap["active"], "row")
 
     def test_the_guest_bytes_hide_the_owner_header_before_the_script(self) -> None:
         markup = GUEST[:GUEST.index(b"<script>")].decode()
@@ -613,11 +613,16 @@ class GuestPageTest(unittest.TestCase):
         self.assertIn("The owner's check: " + question, shown)
 
     def test_a_sprint_whose_manager_cannot_hear_the_console_never_reads_as_nothing_waiting(self) -> None:
-        self.assertIn(consoleview.DEAF_SENTENCE, GUEST.decode(), "the page mirrors the server's sentence")
-        snap = page_of(GUEST, [START, {"frame": deaf_only()}])
-        (h1,) = [n for n in snap["statement"]["children"] if n["tag"] == "h1"]
-        self.assertEqual(full(h1), consoleview.DEAF_HEADLINE)
-        self.assertIn("waits on the owner", full(snap["projects"]))
+        self.assertNotIn("Bring the manager back", GUEST.decode(), "the page keeps no copy of the sentence")
+        frame = deaf_only()
+        many = {**frame, "statement": {**frame["statement"], "headline": consoleview.DEAF_HEADLINE_MANY.format(n=2)}}
+        for name, shown, headline in (("one", frame, consoleview.DEAF_HEADLINE),
+                                      ("several", many, consoleview.DEAF_HEADLINE_MANY.format(n=2))):
+            with self.subTest(name):
+                snap = page_of(GUEST, [START, {"frame": shown}])
+                (h1,) = [n for n in snap["statement"]["children"] if n["tag"] == "h1"]
+                self.assertEqual(full(h1), headline)
+                self.assertIn("waits on the owner", full(snap["projects"]))
 
     def test_a_failed_tracker_read_never_reads_as_an_empty_inbox(self) -> None:
         def headline(frame: dict) -> str:
@@ -634,11 +639,12 @@ class GuestPageTest(unittest.TestCase):
         self.assertEqual(headline(base), "Nothing waits on the owner")
         read_at = "2026-11-12T10:00:00+00:00"
         cached = page_of(GUEST, [START, {"frame": with_check([{**CHECK_ITEM, "stale": True, "read_at": read_at, "holds_text": 'holds back "Importer"'}])}])
-        (card,) = named(cached["inbox"], "lead")
+        (card,) = [n for n in named(cached["inbox"], "row") if n["tag"] == "li"]
         (shown,) = named(card, "read-at")
         self.assertTrue(full(shown).startswith("read "), full(shown))
         fresh = page_of(GUEST, [START, {"frame": with_check([{**CHECK_ITEM, "stale": False}])}])
-        self.assertEqual(named(named(fresh["inbox"], "lead")[0], "read-at"), [])
+        (fresh_card,) = [n for n in named(fresh["inbox"], "row") if n["tag"] == "li"]
+        self.assertEqual(named(fresh_card, "read-at"), [])
 
 
 COLLEAGUE_SID, ROUND_SID = "s-mine", "s-round"
@@ -1041,8 +1047,8 @@ class GuestSteerPageTest(unittest.TestCase):
                           "order": [s["sprint_id"] for s in (mine, theirs, terminal)]}
         snap = page_of(GUEST, [START, {"frame": frame}])
         (count,) = named(snap["projects"], "turn-count")
-        self.assertEqual(full(count), "1 waits on you, 2 wait on the owner, 1 moving on its own",
-                         "the count line says what each row says")
+        self.assertEqual(full(count), "1 waits on you, 1 moving on its own, 2 waiting, not on you",
+                         "the rows that do not wait on the reader are counted as waiting, not on you")
         text = full(sprint_of(snap, "Mine"))
         self.assertIn("waits on you", text)
         self.assertIn("waiting for your answer: Which store?", text)
@@ -1055,7 +1061,7 @@ class GuestSteerPageTest(unittest.TestCase):
         keys = [n for n in nodes(snap["page"]) if n["tag"] == "kbd" or (n["tag"] == "p" and has_class(n, "keys"))]
         self.assertEqual(keys, [])
 
-    def test_a_guest_count_line_with_no_row_of_theirs_names_only_the_owner(self) -> None:
+    def test_a_guest_count_line_with_no_row_of_theirs_counts_the_owners_rows_as_waiting_not_on_you(self) -> None:
         first = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "First", "steer": False}
         second = {**OWNER_SPRINT, "sprint_id": "b" * 16, "title": "Second", "steer": False}
         frame = owner_frame_with([first, second])
@@ -1063,7 +1069,17 @@ class GuestSteerPageTest(unittest.TestCase):
                           "order": [first["sprint_id"], second["sprint_id"]]}
         snap = page_of(GUEST, [START, {"frame": frame}])
         (count,) = named(snap["projects"], "turn-count")
-        self.assertEqual(full(count), "2 wait on the owner, 1 paused")
+        self.assertEqual(full(count), "2 waiting, not on you, 1 paused")
+        frame["turns"] = {"text": "2 wait on you, 1 may be stuck, 1 waiting, not on you, 1 paused", "until": None,
+                          "order": [first["sprint_id"], second["sprint_id"]]}
+        snap = page_of(GUEST, [START, {"frame": frame}])
+        (count,) = named(snap["projects"], "turn-count")
+        self.assertEqual(full(count), "1 may be stuck, 3 waiting, not on you, 1 paused",
+                         "the rows added join the sprints already waiting, and no \"you\" is read as the owner")
+        frame["turns"] = {"text": "1 waiting, not on you", "until": None, "order": []}
+        snap = page_of(GUEST, [START, {"frame": frame}])
+        (count,) = named(snap["projects"], "turn-count")
+        self.assertEqual(full(count), "1 waiting, not on you")
 
     def test_a_guest_who_steers_every_waiting_row_reads_no_owner_part(self) -> None:
         mine = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "Mine", "steer": True,
@@ -1092,7 +1108,7 @@ class GuestSteerPageTest(unittest.TestCase):
         self.assertIn("waits on you", full(sprint_of(snap, "Mine")))
         self.assertIn("waits on the owner", full(sprint_of(snap, "Other")))
         (count,) = named(snap["projects"], "turn-count")
-        self.assertEqual(full(count), "1 waits on you, 1 waits on the owner")
+        self.assertEqual(full(count), "1 waits on you, 1 waiting, not on you")
 
     def test_a_mixed_round_names_the_owner_for_an_owner_only_first_question(self) -> None:
         mine = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "Mine", "steer": True,
