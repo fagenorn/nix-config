@@ -154,6 +154,7 @@ can answer it), else
 `ANSWER_SENTENCE` when an open item has answers (a verification prompt the page can answer), else
 `REGISTER_STEP_SENTENCE` when only plan questions with no offered answer are open, else
 `RELEASE_SENTENCE` when only release cards are open (their buttons answer here, no GitHub link), else
+`ACCOUNT_OUT_SENTENCE` when only account-out cards are open (optional, answered on the card, no GitHub link, #2400), else
 `NEEDS_SENTENCE` when something is open (`card_entries.HELD_MIXED_SENTENCE` beside a held card), else, with no project registered, `ADOPTING_SENTENCE` ("An adoption is
 under way; nothing is waiting on you.") when the view's `registration` (below) is running or holds
 an adoption, else `inbox.done_sentence` (how many sprints are working). The
@@ -277,7 +278,7 @@ An account-out card (issue 2400) is one entry of `inbox.open`, right after the p
 waits on its account's reset (`waits_on_reset`) and that is in the `room` argument (another account has room; none on a guest's
 view), when a step holds: the first of `move` (the sprint's `moves` note offers the move), `continue` (`no_progress_at` is set)
 and `signout` (the capacity entry of the manager's profile has a colleague's `owner`). It counts in `inbox_items` and the
-headline, not in the ball, and sets no sentence. Its entry is
+headline, not in the ball, and sets a sentence only when it is all that is open (`ACCOUNT_OUT_SENTENCE`). Its entry is
 
     {"type": "inbox_item", "reason": "account_out", "key": "account-out/<sprint id>", "project_id", "sprint_id", "title",
      "headline": "<title> waits for its account to reset", "action": "move" | "continue" | "signout",
@@ -1209,6 +1210,7 @@ ALL_OUT_HEADLINE = "No account has allowance left"
 ALL_OUT_SENTENCE = "Everything resumes when the first account's allowance comes back; nothing is asked of you."
 NEEDS_SENTENCE = "Answer each one on GitHub: its card has the link."
 RELEASE_SENTENCE = "Approve or decline the release on its card."
+ACCOUNT_OUT_SENTENCE = "Optional: its card has a step that gets the sprint going sooner; otherwise it resumes by itself."
 BRIEF_SENTENCE = "Press Enter to approve the brief, or write a reply to ask for changes."
 QUESTION_SENTENCE = "Choose an option with its number and press Enter, or answer in your own words."
 MANAGER_SENTENCE = "Try again to start a new manager, or drop the sprint."
@@ -3328,6 +3330,8 @@ def derive_view(
         sentence = REGISTER_STEP_SENTENCE
     elif releases and open_count == len(releases):
         sentence = RELEASE_SENTENCE
+    elif account_outs and open_count == len(account_outs):
+        sentence = ACCOUNT_OUT_SENTENCE
     elif open_count:
         sentence = card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE
     elif deaf:

@@ -6,7 +6,6 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from agent_tools.console import guest
 from agent_tools.console.capacity import MoveNote
 from agent_tools.console.view import derive_view
-from agent_tools.console.manager import NO_ACCOUNT_TEXT
 from agent_tools.console.sprints import NOT_PICKED_UP_AFTER_MS, WAITING, Manager, Message
 from .test_console_view import A, T0, T0_MS, MIN, U, entry, iso, line, out, sprint, started, state, with_manager
 
@@ -14,6 +13,8 @@ TIER = "fast"
 
 KNOWN = "its account has no allowance left until"
 UNKNOWN = "its account has no allowance left, reset time unknown"
+NO_ACCOUNT_TEXT = "no account is signed in and included to run it"
+STEP = {"move": "Press Move to another account", "continue": "Press Continue", "signout": "Sign out work"}
 
 
 def out_until(until):
@@ -167,6 +168,10 @@ class AccountOutCardTest(unittest.TestCase):
                 parts = {p["part"]: p["text"] for p in card["card_parts"]}
                 self.assertEqual(list(parts), ["what", "why", "steps", "after"])
                 self.assertIn("resumes by itself", parts["after"])
+                self.assertIn(STEP[action], parts["steps"])
+                self.assertEqual([a for a, text in STEP.items() if text in parts["steps"]], [action])
+                self.assertTrue(view["statement"]["sentence"].startswith("Optional"))
+                self.assertNotIn("GitHub", view["statement"]["sentence"])
                 self.assertEqual(view["statement"]["inbox_items"], 1)
                 self.assertNotEqual(entry(view)["ball"], "owner")
                 self.assertEqual(entry(view)["manager_text"], KNOWN)
