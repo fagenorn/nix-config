@@ -35,8 +35,8 @@ profile then holds only its last reading.
 (its event's `at`), reads it out; a later out reading replaces the stretch (`through`: its `out_until`, or `math.inf` while
 none is known; `seq`: that reading's) and clears its `closers`. A reading of the profile that is not out ends a stretch
 still open, or with a reset ahead, at its own time (`through`). A room reading of any other profile that finds a stretch
-still open or with a reset ahead is kept beside it, its first only, as a closer `profile: (seq, at)`: the profile may
-share the account, and the first such reading is the moment the account had room, whatever it reads later.
+still open or with a reset ahead is kept beside it as a closer, the first of each run of one proxy account id: the
+profile may share the account, and the first such reading that belongs to it is the moment the account had room.
 `account_out_through` folds the stretches that belong to one account (below). The service reads it to clear a no-progress
 mark at the reset.
 
@@ -170,15 +170,19 @@ class Reading:
     at: str
 
 
+MAX_CLOSERS = 32
+
+
 @dataclass(frozen=True)
 class OutStretch:
     """A profile's latest out stretch (`CapacityState.out_through`): it counts through `through` (epoch seconds, `math.inf`
-    while open); `seq` is the seq of its latest out reading; `closers` the first room reading of each other profile found
-    after it, `profile: (seq, at seconds)`."""
+    while open); `seq` is the seq of its latest out reading; `closers` the room readings of each other profile found
+    after it, `profile: ((seq, at seconds, proxy account id), ...)` oldest first, one per run of the same account id
+    (a reading of the id None is always kept), at most `MAX_CLOSERS` (the first and the newest ones)."""
 
     through: float
     seq: int
-    closers: Mapping[str, tuple[int, float]] = field(default_factory=dict)
+    closers: Mapping[str, tuple[tuple[int, float, str | None], ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -286,7 +290,7 @@ def report_entries(report: dict, profile: str) -> list[tuple[str, None, dict]]:
 def _fold_out(held: dict[str, OutStretch], reading: Reading) -> None:
     """Fold `reading` into `held` (`CapacityState.out_through`): an out reading starts or replaces its profile's stretch;
     one that is not out shortens its own profile's stretch to its time when that is open or has a reset ahead, and is
-    kept as the first closer of every other profile's such stretch."""
+    kept as a closer of every other profile's such stretch (see `OutStretch`)."""
     at = datetime.fromisoformat(reading.at).timestamp()
     entry = profile_capacity(reading.profile, reading, at)
     if entry["state"] == "out":
@@ -298,8 +302,14 @@ def _fold_out(held: dict[str, OutStretch], reading: Reading) -> None:
             continue
         if name == reading.profile:
             held[name] = replace(stretch, through=at)
-        elif reading.profile not in stretch.closers:
-            held[name] = replace(stretch, closers={**stretch.closers, reading.profile: (reading.seq, at)})
+        else:
+            kept = stretch.closers.get(reading.profile, ())
+            if kept and reading.account is not None and kept[-1][2] == reading.account:
+                continue
+            kept = (*kept, (reading.seq, at, reading.account))
+            if len(kept) > MAX_CLOSERS:
+                kept = (kept[0], *kept[-(MAX_CLOSERS - 1):])
+            held[name] = replace(stretch, closers={**stretch.closers, reading.profile: kept})
 
 
 def capacity_state(events: Iterable[Event], state: CapacityState | None = None) -> CapacityState:
@@ -544,8 +554,9 @@ def account_out_through(view: Mapping, state: CapacityState, signins: Mapping[st
     for name in current | left:
         stretch = state.out_through.get(name)
         if stretch is not None and belongs(name, stretch.seq):
-            through.append(min([stretch.through, *(at for closer, (seq, at) in stretch.closers.items()
-                                                    if belongs(closer, seq))]))
+            firsts = (next((at for seq, at, _ in kept if belongs(closer, seq)), None)
+                      for closer, kept in stretch.closers.items())
+            through.append(min([stretch.through, *(at for at in firsts if at is not None)]))
     return max(through, default=None)
 
 

@@ -341,6 +341,14 @@ class AccountOutThroughTest(unittest.TestCase):
         self.assertEqual(self.through(readings[:2], signins), T + 100)
         self.assertEqual(self.through(readings[:1], signins), math.inf)
 
+    def test_a_room_reading_taken_before_the_profile_joined_the_account_does_not_hide_its_later_one(self):
+        """b read room on another account (seq 60), joined `acct` (account_seq 70) and read room again (seq 100):
+        the reading at 100 is the first that belongs to `acct`, so it closes a's stretch."""
+        joined = SignIn("signed_in", None, "t", True, "acct", 70, "other", None)
+        signins = {"a": S("acct"), "b": joined}
+        readings = [(50, "a", self.OUT), (60, "b", self.ROOM), (100, "b", self.ROOM), (200, "b", self.ROOM)]
+        self.assertEqual(self.through(readings, signins), T + 100)
+
     def test_an_out_reading_of_the_account_a_profile_left_still_counts_for_that_account(self):
         left = SignIn("signed_in", None, "t", True, "acct-new", 50, "acct", None)
         signins = {"a": left, "b": S("acct")}
