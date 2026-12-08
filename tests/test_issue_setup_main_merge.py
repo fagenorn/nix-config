@@ -873,6 +873,23 @@ class MergeStandingTest(unittest.TestCase):
 
                 self.assertIsNone(self.standing(holder))
 
+    def test_a_settled_range_whose_fix_the_head_does_not_hold_credits_nothing(self):
+        w = self.w
+        self.conflicting()
+        merge = self.settle()
+        w.commit("first.txt", "first\n", "the first commit")
+        fix = w.commit("fix.txt", "fix\n", "the fix")  # two commits on the read head
+        holder = self.fixed_range(w, merge, fix)
+        self.assertEqual(land_tally.merge_reviews(holder).accepted, [(merge, fix)])
+
+        with self.subTest("a head that dropped the fix"):
+            self.assertEqual(self.standing(holder, head=merge), main_merge.Standing("unreviewed", merge, "unreviewed"))
+        with self.subTest("a head that holds the fix"):
+            self.assertIsNone(self.standing(holder, head=fix))
+        with self.subTest("a fix commit the repository does not hold"):
+            gone = self.fixed_range(w, merge, "f" * 40)
+            self.assertEqual(self.standing(gone, head=merge), main_merge.Standing("unreviewed", merge, "unreviewed"))
+
     def main_merges(self, branch: str) -> None:
         """Origin's main merges the local branch `branch`, with `--no-ff`."""
         w = self.w
