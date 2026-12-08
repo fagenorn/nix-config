@@ -1684,7 +1684,7 @@ class SigninServiceTest(Case):
         self.assertEqual(woken, [True])
 
     def test_close_waits_for_a_probe_worker_it_started_before_the_worker_is_listed(self):
-        """Catches `close` snapshotting the workers between a worker's start and its listing (#2465)."""
+        """Guard, not a fix: `close` already joined every probe worker it started, even one not yet listed; this pins that for the sign-in probe (issue 2465)."""
         gate, closers = threading.Event(), []
         start = threading.Thread.start
 
