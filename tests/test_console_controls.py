@@ -53,7 +53,7 @@ DESK_CONTROLS: dict = {
     **_roles(PRIMARY_OR_QUIET, "approve", "send", "try-again", "signin-start", ANS_ROLE),
     **_roles(PRIMARY_ONLY, "continue", "answer", "start-retry", "look-retry", "adoption-merge",
              "release-approve", "permission-allow"),
-    **_roles(DANGER_ONLY, "withdraw", "stall-withdraw", "start-withdraw", "progress-withdraw",
+    **_roles(DANGER_ONLY, "withdraw", "stall-withdraw", "unwakeable-withdraw", "start-withdraw", "progress-withdraw",
              "acct-remove", "acct-remove-send", "share-off", "share-remove", "reading-delete-send",
              "alerts-off"),
     **_roles(OPTION_ONLY, "opt"),
@@ -214,7 +214,7 @@ def desk_scenarios() -> list:
         # a permission card with Allow once and Refuse (#1424)
         [START, {"frame": frame([PERMISSION_ITEM])}, snapshot],
         # a stall and a progress card
-        [START, {"frame": frame([STALL, PROGRESS])}, snapshot],
+        [START, {"frame": frame([STALL, PROGRESS, UNWAKEABLE])}, snapshot],
         [START, {"frame": frame([FAILED_START])}, snapshot],
         # the raised decision card with its Detail fold, and a brief
         [START, {"frame": frame([DECISION_ITEM])}, snapshot],
@@ -446,6 +446,12 @@ def summary_literals(script: str) -> list:
 
 
 SNAP = {"snapshot": True}
+UNWAKEABLE = {
+    "type": "inbox_item", "reason": "unwakeable", "key": "unwakeable/" + "a" * 16,
+    "project_id": "owner/p00", "sprint_id": "a" * 16, "headline": "The manager of the sprint cannot be woken",
+    "what": "its turns ended early", "steps": "Send the message again, or drop the sprint.",
+    "answered": False, "waiting_since": "2026-11-10T08:00:00+00:00",
+}
 ADOPTION_REFUSED = {"respond": {"status": 409, "text": "the pull request was merged elsewhere\n"}}
 NO_REPLY = {"status": 204, "text": ""}
 BUSY_ROLES = frozenset({
@@ -453,7 +459,7 @@ BUSY_ROLES = frozenset({
     "acct-toggle", "acct-pin", "acct-remove-send", "acct-remove-cancel", "acct-signin",
     "account-link-get", "account-code-send", "account-signin-cancel", "draft-option", "draft-send",
     "register-withdraw", "send", "retry", "withdraw", "stop-confirm", "stop-cancel", "try-again",
-    "stall-withdraw", "start-retry", "start-withdraw", "continue", "progress-withdraw",
+    "stall-withdraw", "unwakeable-withdraw", "start-retry", "start-withdraw", "continue", "progress-withdraw",
     "signin-start", "signin-send", "look-retry",
     "signin-cancel", "notice-withdraw", "ans-draft", "opt", "words-text", "draft-text",
     "share-on", "share-off", "share-add", "share-remove", "adoption-merge"})
@@ -572,6 +578,8 @@ BUSY_SCENARIOS = [
     busy_row("try-again", [START, {"frame": frame([STALL])}], held("try-again"),
              refusal("this sprint has a manager")),
     busy_row("stall-withdraw", [START, {"frame": frame([STALL])}], held("stall-withdraw"),
+             refusal("this sprint is not open")),
+    busy_row("unwakeable-withdraw", [START, {"frame": frame([UNWAKEABLE])}], held("unwakeable-withdraw"),
              refusal("this sprint is not open")),
     busy_row("start-retry", [START, {"frame": frame([FAILED_START])}], held("start-retry"),
              refusal("this sprint has a manager")),

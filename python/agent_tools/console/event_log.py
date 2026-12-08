@@ -24,6 +24,12 @@ Three kinds record what the owner says to a sprint and what comes of it (#889): 
 `KEPT_KINDS`; `SPRINT_NUDGED` (`sprint.nudged`, the record of an attempt to reach the manager) is
 not, and retention removes it like any other row.
 
+Two kinds record a manager turn that ended early on an API error and the console's tries to wake the
+manager again (#2398, ADR-console-116): `SPRINT_TURN_LOST` (`sprint.turn_lost`, `{sprint_id, covers, error}`)
+and `SPRINT_RETRIED` (`sprint.retried`, `{sprint_id, covers, route, ok[, reason]}`), both in `KEPT_KINDS`, so
+a restart or a retention pass never resets the count of tries. The delete trigger of a store created before
+them does not name them (the schema stays 13); retention still keeps them, as it reads `KEPT_KINDS`.
+
 A guest's goal, approval, reply, message and answer rows carry `by`, the guest's normal login
 (#1263); an owner's row carries none.
 
@@ -278,6 +284,8 @@ SPRINT_MESSAGED = "sprint.messaged"
 SPRINT_READ = "sprint.read"
 SPRINT_ANSWERED = "sprint.answered"
 SPRINT_NUDGED = "sprint.nudged"
+SPRINT_TURN_LOST = "sprint.turn_lost"
+SPRINT_RETRIED = "sprint.retried"
 QUESTIONS_ASKED = "questions.asked"
 QUESTION_ANSWERED = "question.answered"
 QUESTION_WITHDRAWN = "question.withdrawn"
@@ -346,6 +354,7 @@ KEPT_KINDS = frozenset({GOAL_STATED, GOAL_WITHDRAWN,
                         BRIEF_SENT, BRIEF_APPROVED, BRIEF_REPLIED,
                         SPRINT_REPORTED,
                         SPRINT_MESSAGED, SPRINT_READ, SPRINT_ANSWERED,
+                        SPRINT_TURN_LOST, SPRINT_RETRIED,
                         QUESTIONS_ASKED, QUESTION_ANSWERED, QUESTION_WITHDRAWN, LOOK_RECORDED,
                         INBOX_ACTIVATED,
                         NOTICE_POSTED, NOTICE_WITHDRAWN,

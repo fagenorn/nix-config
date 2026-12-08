@@ -1,6 +1,7 @@
 """The moments the desk's rows are read against (#2303): one derived view for each, shared by the view and page tests."""
 import dataclasses
 
+from agent_tools.console import sprints
 from agent_tools.console.event_log import BRIEF_APPROVED, BRIEF_SENT, GOAL_STATED, SPRINT_REPORTED, Event
 from agent_tools.console.movement import SessionMovement
 from agent_tools.console.sprints import SprintState, sprint_states
@@ -102,6 +103,27 @@ def moment_6(opened=R + MIN, finished=R + 2 * MIN, later=None, **extra) -> dict:
         reports.append((later, landed, {}))
     return derive_view([state("p00", 1)], sprints={A: folded_sprint(*reports)}, now_ms=R + 5 * MIN, issue_titles=TITLES,
                        records=_card(opened), **extra)
+
+
+UNWAKEABLE_FIRST = R + 5 * MIN
+UNWAKEABLE_NOW = R + 40 * MIN
+
+
+def moment_7(**extra) -> dict:
+    """A manager that could not be woken (#2398): its message lost with its turn, the three tries used up, one card open.
+
+    A base run (the integration branch's package first on the path, `console_screenshot_desk_moments`) has no lost-turn members on
+    `Message`, so they are given only where the package has them; the base's message is then the one the manager read and never
+    answered, which is what the before picture shows. The tries are the literal 3 of ADR-console-116, not read off the package.
+    """
+    lost = {"lost_at": iso(R + 30 * MIN), "first_lost_at": iso(UNWAKEABLE_FIRST), "lost_turns": 4, "retries": 3,
+            "retried_at": iso(R + 25 * MIN), "retry_ok": True}
+    known = {field.name for field in dataclasses.fields(sprints.Message)}
+    given = {name: value for name, value in lost.items() if name in known}
+    read = {} if "lost_at" in known else {"read_at": iso(UNWAKEABLE_FIRST)}
+    message = sprints.Message(2, sprints.MESSAGE_TEXT, iso(R), None, "keep the importer's schema", **given, **read)
+    stuck = dataclasses.replace(reported(with_manager(started(A)), R, issues=()), messages=(message,))
+    return derive_view([state("p00", 1)], sprints={A: stuck}, now_ms=UNWAKEABLE_NOW, issue_titles=TITLES, **extra)
 
 
 def deaf_only(**extra) -> dict:

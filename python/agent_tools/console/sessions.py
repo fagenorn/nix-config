@@ -45,6 +45,10 @@ other type keeps the state (idle for a session not yet seen) and the time of
 that state, so it never makes a newer registry reading look older than the
 hook. SessionEnd gives ended.
 
+`turn_ms` (#2398) is the `hook_ms` of the session's latest Stop or StopFailure hook, the end of its previous
+turn; every other row (another hook, a `session.seen`, a `session.profile`) keeps the known one, and a session
+that never sent either has None.
+
 `state_ms` (#980) is the epoch milliseconds of the session's current state: a hook gives its `hook_ms`
 (the time it was received, so a hook ingested late carries its early time) and a `session.seen` row
 the time of the row, except that a hook that keeps the state and a row that leaves the state as it
@@ -144,6 +148,7 @@ GONE = "session.gone"
 PROFILE = SESSION_PROFILE
 DEFAULT_PROFILE = "default"
 
+TURN_ENDS = ("Stop", "StopFailure")
 HOOK_EVENTS = ("SessionStart", "Stop", "StopFailure", "PermissionRequest",
                "Notification", "SessionEnd")
 
@@ -183,6 +188,7 @@ class SessionState:
     profile: str | None = None
     state_ms: int | None = None
     cleared_ms: int | None = None
+    turn_ms: int | None = None
 
 
 def _text(value: object) -> bool:
@@ -485,7 +491,8 @@ def session_states(
             result[session_id] = SessionState(
                 session_id, payload["repo"], cwd, hook_transition(kind, payload, previous),
                 known.name if known else None, event.seq, event.at, hook_ms,
-                known.profile if known else None, state_ms, known.cleared_ms if known else None)
+                known.profile if known else None, state_ms, known.cleared_ms if known else None,
+                hook_ms if kind in TURN_ENDS else known.turn_ms if known else None)
         elif event.kind == SEEN:
             cwd, state = payload.get("cwd"), payload.get("state")
             if not isinstance(cwd, str) or not _repo_member(payload) or state not in STATES:
@@ -501,7 +508,8 @@ def session_states(
             cleared = turn if _integer(turn) else known.cleared_ms if known else None
             result[session_id] = SessionState(
                 session_id, payload["repo"], cwd, state, name, event.seq, event.at,
-                known.hook_ms if known else None, profile, state_ms, cleared)
+                known.hook_ms if known else None, profile, state_ms, cleared,
+                known.turn_ms if known else None)
         elif event.kind == PROFILE:
             profile = payload.get("profile")
             if known is not None and isinstance(profile, str):
