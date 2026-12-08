@@ -797,13 +797,14 @@ sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START
 one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner, `NOW_BRIEF_TEXT`; an open question,
 `NOW_QUESTION_TEXT` with the first one's text; a waiting item (`waiting` above 0) while an answered look card's approval failed
 to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT`; any other waiting item,
-`NOW_DECISION_TEXT`; a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; with a run
+`NOW_DECISION_TEXT` (for those three card waits, a stated wait still ahead with its `wait_reason`, #2401, stands in their sentence, `NOW_WAIT_TEXT`
+with `now_until` and `now_reason`, after the moving sentence and before `NOW_IDLE_TEXT`, and the rule is `RULE_CARD_WAIT`, whose turn is `paused` and whose label counts the sprint's open cards ("1 card open", quiet; the wait is the manager's, not the reader's); below the stated wait and above `NOW_IDLE_TEXT`, work finished since the sprint's oldest open owner card opened, `Report.finished_at` later than that card's age, a question's `first_asked` else its `at` (an answered look card not yet posted counts) or a record's `waiting_since`, compared as instants, stands in the same sentences as the just-finished clause, `deliveries.work_parts`' second part, the rule still `owner`); a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; with a run
 that reads `moving` (`SprintEngine.moving_issues`, #2303), the moving sentence (`deliveries.moving_sentence`, "Building 3 issues:
 \u201cA\u201d, \u201cB\u201d and 1 more") in place of every sentence above it that is not a stop, a draft or the brief's, and of every
 one below it, followed by `; ` and the refusal when the merge was refused; else a shown merge refusal (`sprints.merge_refused`),
 `NOW_REFUSED_TEXT` with its reason, below the quota and above every stated hold (#2303; `NOW_QUIET_TEXT` prefixes it when the ball is `nobody`); a stated pause (`sprints.stated_hold`, #1380), `NOW_PAUSED_TEXT` with its reason; a stated wait whose time is ahead
 (or with no clock), `NOW_WAIT_TEXT`, with `now_until` its time and `now_reason` its reason (null for a wait stated without one, and
-under the moving sentence; `stated_until` is the time of that wait whatever sentence shows, which `inbox.next_expected` reads); an unread message the console delivered
+under the moving sentence; beside an open card it stands in the card's sentence only with its reason, above; `stated_until` is the time of that wait whatever sentence shows, which `inbox.next_expected` reads); an unread message the console delivered
 (`sprints.unread`, `delivered_at` set, #1379), `NOW_UNREAD_TEXT`; a wait signal that alone moves
 the sprint (`sprint_wait`), the first of `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` and `NOW_LOCK_TEXT` whose
 signal is inside the window (`NOW_LOCK_POSITION_TEXT`, the place in the queue, in place of `NOW_LOCK_TEXT` when the sprint's
@@ -818,7 +819,7 @@ move note, or the moving sentence in their place; `turn_until` is the quota's en
 ahead (`turn_until` is its time) when no run moves, and the usage-limit sentence (`turn_until` is its end, `SprintEngine.later_until`),
 `lead` ("waits on the lead") for a shown merge refusal (`sprints.merge_refused`; ranked above a stated pause, a stated wait and a usage limit, below the manager's quota,
 which a refusal does not change: it reads paused until its end), else `moving`; a moving run keeps a stated wait, a stated pause and a usage limit from labelling it. `turn_text` is "waits on you", "waits on the lead", "moving on its own" ("may be stuck" when the ball is `nobody`),
-"paused" or, with a `turn_until`, "paused until". A host-slot wait, CI, the land lock and an idle sprint are all moving.
+"paused" or, with a `turn_until`, "paused until"; "<n> card(s) open" (turn `paused`, no time, #2401) when a stated wait with its reason stands in the sentence of an open card. A host-slot wait, CI, the land lock and an idle sprint are all moving.
 `sign` (#2399, `sprint_sign`) is what the row's icon shows, null for an ended sprint: `paused` for a paused turn, and for a moving turn
 that a stated pause or stated wait is labelling (a moving run keeps the label, not the sign); else `moving` when work moves, that is the
 manager session works now, `SprintEngine.moving_issues` is not empty, or a delivery of its sessions (`sprint_delivery_moves`) moved within
@@ -827,7 +828,7 @@ manager session works now, `SprintEngine.moving_issues` is not empty, or a deliv
 draws the pause icon only for `paused`, `owner` and `lead` (`turnLook`).
 `turns` (#1806) is null with no running sprint; else over the running sprints of every project entry, quiet groups included,
 `text` is the count line (`turns.count_line`: the sprints by turn in rank order, an empty turn left out, "1 waits on you",
-"2 wait on you", "1 on the lead", "4 moving on their own", "<n> may be stuck" (#2270: the moving sprints whose `turn_text` is "may be stuck", counted apart right after the moving part, which counts only the rest and is left out when none is left), "1 paused until", "<n> paused, the first until" when several are
+"2 wait on you", "1 on the lead", "4 moving on their own", "<n> may be stuck" (#2270: the moving sprints whose `turn_text` is "may be stuck", counted apart right after the moving part, which counts only the rest and is left out when none is left), "<n> waiting, not on you" (#2401: the paused sprints whose `turn_text` counts open cards, counted apart right before the paused part, which counts only the sprints someone paused), "1 paused until", "<n> paused, the first until" when several are
 paused and one has a time, else "<n> paused"), `until` the earliest pause time the line names (the page writes it in weekday form)
 and `order` the running sprints' ids by rank owner, lead, moving, paused, in the view's order within a rank (`turns.order`).
 `faults_text` is "1 problem users are hitting" or "<n> problems users are hitting" for the sprint's open live faults, null with none.
@@ -1010,6 +1011,7 @@ from agent_tools.console.turns import (
     PAUSED as TURN_PAUSED,
     RULE_LATER,
     RULE_OTHER,
+    RULE_CARD_WAIT,
     RULE_OWNER,
     RULE_PAUSED,
     RULE_QUOTA,
@@ -2063,6 +2065,7 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
                    deaf: bool = False, prompted: bool = False,
                    hold: tuple[str, str] | None = None, work: str | None = None,
                    moving: str | None = None, idle: bool = False,
+                   finished: str | None = None,
                    signals: tuple[int | None, int | None] = NO_SIGNALS) -> tuple[str | None, str | None]:
     """The rule that wrote a running sprint's now-sentence and the sentence, `(None, None)` once it has ended. The one
     place the order of the rules lives (the view docstring gives it); `turns.sprint_turn` maps the rule to whose turn it
@@ -2072,7 +2075,12 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     moving sentence (`deliveries.moving_sentence`): once the sprint is not stopping, drafting or waiting on its brief it
     stands in every sentence below the brief's, whatever rule's label it keeps. `idle` (work queued, no run moving, the
     sprint quiet, #2303, a working session tied to it by a delivery counting as moving) writes `NOW_IDLE_TEXT` for a card
-    wait (a stalled or unprogressed manager's included) and for the last quiet fallback, the rule unchanged."""
+    wait (a stalled or unprogressed manager's included) and for the last quiet fallback, the rule unchanged. A stated wait
+    still ahead with its reason (`hold` a WAIT_UNTIL and the report's `wait_reason`, #2401) stands in the sentence of the
+    open-question and waiting-item rules after `moving` and before `idle`, the rule `RULE_CARD_WAIT` (the manager's wait, not the
+    reader's, so the turn counts the open cards instead of reading "waits on you"). `finished` (the
+    just-finished clause, passed only when the report's `finished_at` is later than the sprint's oldest open owner card, #2401)
+    stands in the same sentences after the stated wait and before `idle`."""
     if ended_at(state) is not None:
         return None, None
     brief, report = state.brief, state.report
@@ -2091,16 +2099,20 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
         return RULE_OTHER, NOW_DRAFTING_TEXT
     if brief.decision == NONE:
         return RULE_OWNER, NOW_BRIEF_TEXT
+    stated_wait = (hold is not None and hold[0] == WAIT_UNTIL and report is not None
+                   and report.wait_reason is not None)
+    standing = moving or (NOW_WAIT_TEXT if stated_wait else None) or finished
+    card_rule = RULE_CARD_WAIT if standing == NOW_WAIT_TEXT else RULE_OWNER
     if questions := open_questions(state):
-        return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_QUESTION_TEXT.format(question=questions[0].question))
+        return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_QUESTION_TEXT.format(question=questions[0].question))
     if waiting > 0:
         # An approval the console holds is the owner's Retry on the page (#1260), never an answer on the tracker.
         looks = pending_looks(state)
         if any(question.look_state == LOOK_FAILED for question in looks):
-            return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_LOOK_RETRY_TEXT)
+            return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_LOOK_RETRY_TEXT)
         if looks:
-            return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_LOOK_RECORDING_TEXT)
-        return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
+            return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_LOOK_RECORDING_TEXT)
+        return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
     if state.stalled is not None:
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_STALLED_TEXT)
     if no_progress_shown(state, *signals):
@@ -2490,23 +2502,32 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
             else work_words.work_sentence(groups, report.finished, titles, sprint_title(state)))
     idle = (any(group in ("delivery", QUEUED) for _, group in groups) and not engine.moving_issues
             and quiet is not None)
+    parts = (None, None, None) if report is None else work_words.work_parts(
+        groups, report.finished, titles, sprint_title(state))
+    finished_since_card = None
+    if report is not None and report.finished_at is not None:
+        # The card's age as the card shows it: a replacing question keeps the first one's, and an answered look
+        # card whose approval is not yet posted still waits (the cards `sprint_waiting` counts).
+        opened = [datetime.fromisoformat(q.first_asked or q.at) for q in (*open_questions(state), *pending_looks(state))]
+        opened += [datetime.fromisoformat(r.waiting_since) for r in _sprint_named(state, mine)
+                   if r not in checks and not r.item.get("answered")]
+        if opened and datetime.fromisoformat(report.finished_at) > min(opened):
+            finished_since_card = parts[1]
     building = (work_words.moving_sentence(engine.moving_issues, titles, sprint_title(state))
                 if engine.moving_issues else None)
     rule, now_text = ((RULE_QUOTA, with_refusal(state, building) if building and shows_moving(state) else move.text)
                       if move is not None else sprint_reading(
         state, quota, listed, waiting, stages, ball, wait,
         failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building, idle=idle,
-        signals=signals))
+        finished=finished_since_card, signals=signals))
     limit = rule == RULE_OTHER and "usage-limit" in engine.waits and now_text == engine.later
     first_wait = state.brief is None and state.manager is not None and state.manager.state == WAITING
     until = (quota.until if quota is not None else state.manager.until if first_wait else None) if rule == RULE_QUOTA else (
         hold[1] if rule == RULE_WAIT_UNTIL and hold is not None else engine.later_until if limit else None)
-    turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until)
+    turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until, waiting)
     sign = (None if ended is not None else
             sprint_sign(turn.turn, ball, hold is not None, manager_working or bool(engine.moving_issues)
                         or (delivered_ms is not None and now_ms is not None and now_ms - delivered_ms < QUIET_AFTER_MS)))
-    parts = (None, None, None) if report is None else work_words.work_parts(
-        groups, report.finished, titles, sprint_title(state))
     now_titled = (progressing and work is not None and now_text is not None and now_text in (
         work, NOW_QUIET_TEXT.format(phrase=work[0].lower() + work[1:])))
     minute = nudges and state.manager is not None and state.manager.state == STARTED

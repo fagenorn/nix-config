@@ -1,7 +1,8 @@
-"""The picture run's desk moments: the desk page drawn from the derived views of the moments of #2303 and #2398.
+"""The picture run's desk moments: the desk page drawn from the derived views of the seven moments of #2303, #2401 and #2398.
 
 `tests/console_desk_moments.py` derives one view for each moment (a manager that stated a wait while three runs move; two open
-cards while the same three move; a stalled sprint with one card open; five cards and six stopped runs; a manager that could not be woken, #2398). `shoot_desk_moments`
+cards while the same three move; a stalled sprint with one card open; five cards and six stopped runs; an old open card beside a
+newer stated wait with its reason; an open card beside work finished since it opened; a manager that could not be woken, #2398). `shoot_desk_moments`
 serves the `page.html` of the `agent_tools.console` package it imports over a loopback server whose update stream sends each view
 as its one frame, draws it at `MOMENT_WIDTHS` (1440 and 390 px) and writes `desk-moment-<n>-<width>.png` under the output
 directory; the pictures are rewritten on each run and never committed. Each page is then read: the headline and the label and
@@ -31,7 +32,7 @@ import agent_tools.console
 from agent_tools.console import pictures
 
 from . import console_screenshot_clock as shot_clock
-from .console_desk_moments import NOW, UNWAKEABLE_NOW, moment_1, moment_2, moment_3, moment_4, moment_5
+from .console_desk_moments import NOW, UNWAKEABLE_NOW, WAIT_REASON, moment_1, moment_2, moment_3, moment_4, moment_5, moment_6, moment_7
 from .test_console_view import MIN, R
 
 TIER = "nightly"  # drawn by the console-screenshots recipe; launches a browser
@@ -45,7 +46,9 @@ MOMENTS = (
     (2, moment_2, NOW, "2 cards need you", [("waits on you", BUILDING)]),
     (3, moment_3, R + 120 * MIN, "1 card needs you", [("waits on you", "nothing is running")]),
     (4, moment_4, NOW, "5 cards need you", []),
-    (5, moment_5, UNWAKEABLE_NOW, "1 card needs you", [("waits on you", "waiting for you: the manager cannot be woken")]),
+    (5, moment_5, R + 5 * MIN, "1 card needs you", [("1 card open", f"waiting until Thu 12:01: {WAIT_REASON}")]),
+    (6, moment_6, R + 5 * MIN, "1 card needs you", [("waits on you", "Just finished: “Resume the import”")]),
+    (7, moment_7, UNWAKEABLE_NOW, "1 card needs you", [("waits on you", "waiting for you: the manager cannot be woken")]),
 )
 
 # The drawn headline and each running row's label and sentence, as the page holds them.

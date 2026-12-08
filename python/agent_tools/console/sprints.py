@@ -236,10 +236,10 @@ one more than `MAX_WAIT_HOURS` hours (24) ahead is `WAIT_TOO_FAR`, both compared
 After those checks, in this order: a report stating both `wait_until` and `paused` is `WAIT_AND_PAUSE`; a `wait_reason` with no `wait_until` is `WAIT_REASON_ALONE`, clock or not; a `wait_until` with no `wait_reason` is `WAIT_NO_REASON` only when `now_ms` is given, so the fold keeps a stored wait without one. The returned dict carries `"wait_until"` (as `isoformat()` of the UTC time rounded up to the
 microsecond, so `Z` reads `+00:00`), `"paused"` and `"wait_reason"` (stripped) only when given, so a report without any is exactly the dict above.
 
-The fold keeps each open sprint's `Report(at, status, phase, milestone, tracker_url, issues, inbox, next_step, pictures, wait_until, paused, finished, wait_reason)`.
+The fold keeps each open sprint's `Report(at, status, phase, milestone, tracker_url, issues, inbox, next_step, pictures, wait_until, paused, finished, wait_reason, finished_at)`.
 `sprint.reported` changes an open sprint only when its brief is approved (`STARTING`) and `checked_report` accepts the dict `report` without its `pictures` key; the report
 is then replaced (`at` is the event's `at`, `issues` a tuple of `(issue, stage)`, `inbox` a tuple, `next_step` the `next` member, `pictures` the read-back below, `wait_until`, `paused` and `wait_reason` the checked
-members or None; the fold checks without a clock, so a stored wait whose time has passed folds; `finished` is the issues the new report lists as `landed` that the previous report listed with another stage, in issue order, else the previous `finished` issues the new report still lists as landed: a first report or an issue first listed already landed adds none, and a run movement never changes it) and the sprint's observations are
+members or None; the fold checks without a clock, so a stored wait whose time has passed folds; `finished` is the issues the new report lists as `landed` that the previous report listed with another stage, in issue order, else the previous `finished` issues the new report still lists as landed: a first report or an issue first listed already landed adds none, and a run movement never changes it; `finished_at` (#2401) is the `at` of the report that added newly finished issues, carried over with the previous `finished` issues, else None, folded from the event log on every load and never stored) and the sprint's observations are
 cleared; its movement (`moved_ms`) is kept (#1109). Every other report row changes nothing.
 
 An accepted report also keeps the sprint's hold history in `holds` (#1795), a tuple of `sprint_time.Hold(kind, at, until)`: a stated `paused` (`PAUSED`, `until` None while it shows), a stated `wait_until` (`PAUSED`, `until` its time) and a shown merge refusal
@@ -1196,6 +1196,7 @@ class Report:
     paused: str | None = None
     finished: tuple[int, ...] = ()
     wait_reason: str | None = None
+    finished_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -3365,14 +3366,16 @@ def _folded_report(state: SprintState, event: Event) -> SprintState:
     landed = {issue for issue, stage in rows if stage == LANDED}
     before = {} if state.report is None else dict(state.report.issues)
     finished = tuple(sorted(issue for issue in landed if issue in before and before[issue] != LANDED))
+    finished_at = event.at if finished else None
     if not finished and state.report is not None:
         finished = tuple(issue for issue in state.report.finished if issue in landed)
+        finished_at = state.report.finished_at if finished else None
     folded = Report(event.at, checked["status"], checked["phase"],
                     checked["milestone"], checked["tracker_url"], rows,
                     tuple(checked["inbox"]), checked["next"],
                     _read_back_pictures("report", report),
                     checked.get("wait_until"), checked.get("paused"), finished,
-                    checked.get("wait_reason"))
+                    checked.get("wait_reason"), finished_at)
     return replace(state, observed=(), idle_nudges=0, no_progress_at=None, report=folded,
                    holds=_stated_holds(state, folded, event.at))
 

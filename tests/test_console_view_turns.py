@@ -4,6 +4,7 @@ import unittest
 
 from agent_tools.console.movement import PullMovement
 from agent_tools.console.sprints import LiveFault, Manager
+from agent_tools.console.turns import RULE_CARD_WAIT, sprint_turn
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_sprint_engine import LIVE, engine_state
@@ -36,6 +37,10 @@ def reading(got):
 
 
 class SprintTurnTest(unittest.TestCase):
+    def test_a_stated_wait_beside_open_cards_is_a_pause_that_counts_the_cards(self):
+        self.assertEqual(sprint_turn(RULE_CARD_WAIT, "owner", None, cards=1), ("paused", "1 card open", None))
+        self.assertEqual(sprint_turn(RULE_CARD_WAIT, "owner", None, cards=3), ("paused", "3 cards open", None))
+
     def test_each_reading_gives_one_turn_and_a_refused_merge_under_a_usage_limit_follows_the_sentence(self):
         ci = moving(pulls=(PullMovement(40, frozenset({4}), NOW - MIN, None),), read_ms=NOW - MIN)
         cases = (
