@@ -86,12 +86,13 @@ class IdleStepTest(unittest.TestCase):
                 state = replace(ON, idle_nudges=1, idle_nudged_at=iso(at_ms))
                 self.assertEqual(step(state, now=now), expected)
 
-    def test_a_fourth_due_nudge_is_a_give_up_and_an_open_item_holds_everything(self):
+    def test_a_fourth_due_nudge_is_a_give_up_and_a_marked_sprint_gives_none_at_the_limit_and_a_nudge_below_it(self):
         now = IDLE_AT + 30 * MIN
         self.assertEqual(step(replace(ON, idle_nudges=2), now=now), idle.NUDGE)
         self.assertEqual(step(replace(ON, idle_nudges=3), now=now), idle.GIVE_UP)
-        held = replace(ON, idle_nudges=3, no_progress_at=iso(R))
-        self.assertIsNone(step(held, now=now))
+        marked = replace(ON, idle_nudges=3, no_progress_at=iso(R))
+        self.assertIsNone(step(marked, now=now))
+        self.assertEqual(step(replace(marked, idle_nudges=2), now=now), idle.NUDGE)
 
     def test_a_manager_that_answered_the_last_nudge_is_nudged_again_not_given_up(self):
         now = IDLE_AT + 60 * MIN

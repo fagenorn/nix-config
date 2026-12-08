@@ -2,9 +2,9 @@
 for its account's reset, with and without another account having room, at 1440 and 390 px.
 
 The sprint is approved and its manager is started on `work`, whose week allowance is used up until `U`; the no-progress mark was set
-before that. With room, `home` has allowance left (`room=[A]` as the service would send it): the desk shows the one card that names
-the step (Continue) and the sprint's row says when it resumes. Without, `home` is out too: the desk shows no card and the row alone
-says when it resumes. `shoot_account_out` serves the `page.html` of the `agent_tools.console` package it imports over a loopback
+before that. With room, `home` has allowance left (`room=[A]` as the service would send it): the desk shows no card
+(the console moves the manager itself, #2418: the mark gates nothing) and the sprint's row says the manager is being moved to an account with room.
+Without, `home` is out too: the desk shows no card and the row says when it resumes. `shoot_account_out` serves the `page.html` of the `agent_tools.console` package it imports over a loopback
 server whose update stream sends each view as its one frame (`console_screenshot_desk_moments`) and writes
 `account-out-<case>-<width>.png` under the output directory; the pictures are rewritten on each run and never committed.
 
@@ -33,6 +33,7 @@ from .test_console_view import A, MIN, T0_MS, U, iso, out, started, state, with_
 TIER = "nightly"  # drawn by hand with a Chromium; the recipe does not run it
 NOW = T0_MS + 5 * MIN
 KNOWN = "its account has no allowance left until"
+MOVING = "its account has no allowance left; the console is moving the manager to an account with room"
 READING = """() => ({
   cards: [...document.querySelectorAll('#inbox article.card.account-out')].map((n) => n.innerText.replace(/\\s+/g, ' ').trim()),
   buttons: [...document.querySelectorAll('#inbox article.card.account-out button')].map((n) => n.textContent.trim()),
@@ -56,15 +57,14 @@ def derived(room: bool) -> dict:
 
 
 def case_misses(label: str, reading: dict, room: bool, width: int, branch: bool) -> list[str]:
-    """What a drawn desk gets wrong: a card or its button missing or drawn without room, a row that does not say when it resumes, a sideways scroll."""
+    """What a drawn desk gets wrong: a card drawn, a row that does not say what the manager is doing about its account, a sideways scroll."""
     misses = []
     if branch:
-        if room != (len(reading["cards"]) == 1):
+        if reading["cards"]:
             misses.append(f"{label}: {len(reading['cards'])} account-out cards are drawn, room is {room}")
-        if room and reading["buttons"] != ["Continue"]:
-            misses.append(f"{label}: the card's buttons read {reading['buttons']}, not ['Continue']")
-        if not any(row.startswith(KNOWN) for row in reading["rows"]):
-            misses.append(f"{label}: no row reads {KNOWN!r}; the page draws {reading['rows']}")
+        said = MOVING if room else KNOWN
+        if not any(row.startswith(said) for row in reading["rows"]):
+            misses.append(f"{label}: no row reads {said!r}; the page draws {reading['rows']}")
     if reading["scroll_width"] > width:
         misses.append(f"{label}: scrolls sideways ({reading['scroll_width']} > {width})")
     return misses

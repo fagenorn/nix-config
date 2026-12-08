@@ -31,7 +31,9 @@ the turn is decided in. An ended sprint has no turn.
 
 `count_line` and `order` read the running sprints' entries (each with its `turn`, `turn_text`, `turn_until` and
 `sprint_id`): the count line says how many sprints wait on each turn, in rank order and leaving out an empty turn, and
-`order` lists their ids by rank, keeping the given order within a rank. A moving sprint whose `turn_text` is `STUCK_TEXT`
+`order` lists their ids by rank, keeping the given order within a rank. A moving sprint whose `turn_text` is `MOVED_TEXT`
+is counted apart too (#2418), as "<n> moving to another account" right after the moving part: the console is moving its manager
+to an account with room, which is not a pause (`RULE_MOVED`, given by `view` for a quota wait the console moves itself). A moving sprint whose `turn_text` is `STUCK_TEXT`
 is counted apart (#2270), as "<n> may be stuck" right after the moving part: the moving part counts only the sprints that
 move and is left out when none does. The sprint keeps its rank, so `order` and the row labels are unchanged. A paused sprint whose label counts its open
 cards (`card_wait`, #2401) is counted apart too, as "<n> waiting, not on you" just before the paused part: it waits on
@@ -55,6 +57,7 @@ COLLEAGUE_TEXT = "waits on {login}"
 LEAD_TEXT = "waits on the lead"
 MOVING_TEXT = "moving on its own"
 STUCK_TEXT = "may be stuck"
+MOVED_TEXT = "moving to another account"  # the console is moving the manager to an account with room (#2418)
 PAUSED_TEXT = "paused"
 PAUSED_UNTIL_TEXT = "paused until"
 CARD_OPEN_SUFFIX = " open"  # the label of a card wait ("1 card open"); `count_line` counts it as waiting, not paused
@@ -65,6 +68,7 @@ RULE_STOPPING = "stopping"
 RULE_OWNER = "owner"
 RULE_CARD_WAIT = "card_wait"
 RULE_QUOTA = "quota"
+RULE_MOVED = "moved"
 RULE_PAUSED = "paused"
 RULE_WAIT_UNTIL = "wait_until"
 RULE_LATER = "later"
@@ -103,6 +107,8 @@ def sprint_turn(rule: str | None, ball: str | None, until: str | None = None, to
     place of the label (#2401)."""
     if rule is None:
         return NO_TURN
+    if rule == RULE_MOVED:
+        return Turn(MOVING, MOVED_TEXT, None)
     if rule == RULE_CARD_WAIT:
         return Turn(PAUSED, f"{cards} card{'' if cards == 1 else 's'}{CARD_OPEN_SUFFIX}", None)
     until = _clock_time(until)
@@ -130,6 +136,8 @@ def _count(turn: str, n: int, earliest: str | None) -> str:
     one = n == 1
     if turn == STUCK_TEXT:
         return f"{n} {STUCK_TEXT}"
+    if turn == MOVED_TEXT:
+        return f"{n} {MOVED_TEXT}"
     if turn == WAITING_TEXT:
         return f"{n} {WAITING_TEXT}"
     if turn == OWNER:
@@ -154,13 +162,16 @@ def count_line(sprints: Iterable[Mapping], elsewhere: bool = False) -> tuple[str
     def kind(s: Mapping) -> str:
         if s["turn"] == MOVING and s.get("turn_text") == STUCK_TEXT:
             return STUCK_TEXT
+        if s["turn"] == MOVING and s.get("turn_text") == MOVED_TEXT:
+            return MOVED_TEXT
         if s["turn"] == PAUSED and str(s.get("turn_text")).endswith(CARD_OPEN_SUFFIX):
             return WAITING_TEXT
         if elsewhere and s["turn"] == OWNER and s.get("turn_to") is not None:
             return WAITING_TEXT
         return s["turn"]
     kinds = [*sorted(RANK, key=RANK.__getitem__)]
-    kinds.insert(kinds.index(MOVING) + 1, STUCK_TEXT)
+    kinds.insert(kinds.index(MOVING) + 1, MOVED_TEXT)
+    kinds.insert(kinds.index(MOVED_TEXT) + 1, STUCK_TEXT)
     kinds.insert(kinds.index(PAUSED), WAITING_TEXT)
     parts = [_count(turn, n, earliest) for turn in kinds if (n := sum(1 for s in running if kind(s) == turn))]
     return ", ".join(parts), earliest

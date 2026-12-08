@@ -3,7 +3,10 @@ fixtures are those of `test_console_idle_service`.
 
 Run: just agent-workflow-tests
 """
+import sqlite3
+
 from agent_tools.console import signin, sprints
+from . import console_test_support as support
 from .test_console_idle_service import RESET, IdleCase
 from .test_console_revive_service import GOAL, T0
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -180,6 +183,57 @@ class AccountOutServiceTest(IdleCase):
         self.assertIsNone(sprints.ended_at(svc._sprints[sid]))
         self.poll(svc, 400)
         self.assertIs(self.entry(svc, sid)["room"], False)
+
+    def test_a_marked_sprint_out_of_allowance_is_moved_to_the_account_with_room_and_recorded_continued(self):
+        svc, sid = self.listed_out()
+        self.append(svc, [("manager.no_progress", "owner/p01", {"sprint_id": sid, "goal": GOAL, "status": None})])
+        self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+        self.assertEqual((self.stops, [c.profile for c in self.launches.calls]), ([], ["work"]))
+        self.poll(svc, 300)
+        self.assertEqual(len(self.stops), 1)
+        self.assertEqual([c.profile for c in self.launches.calls], ["work", "home"])
+        kinds = [row[2] for row in support.log_rows(self.store) if row[2] in ("sprint.continued", "manager.started")]
+        self.assertEqual(kinds, ["manager.started", "sprint.continued", "manager.started"])
+        self.assertEqual(self.continued(), [{"sprint_id": sid, "goal": GOAL}])
+        started = self.rows("manager.started")[-1]
+        self.assertEqual((started["profile"], started["moved"], started["continued"]), ("home", True, True))
+        self.assertIsNone(svc._sprints[sid].no_progress_at)
+
+    def test_a_takeover_whose_start_row_cannot_be_written_records_no_continued_row_and_keeps_the_mark(self):
+        svc, sid = self.listed_out()
+        self.append(svc, [("manager.no_progress", "owner/p01", {"sprint_id": sid, "goal": GOAL, "status": None})])
+        svc.log._connection.execute(
+            "CREATE TRIGGER no_start BEFORE INSERT ON events WHEN NEW.kind = 'manager.started' "
+            "BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "injected"):
+            self.poll(svc, 300)
+        self.assertEqual([c.profile for c in self.launches.calls], ["work", "home"])
+        self.assertEqual((self.continued(), len(self.rows("manager.started"))), ([], 1))
+        self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+
+    def cards(self, svc):
+        return [i["action"] for i in self.live(svc)["inbox"]["open"] if i["reason"] == "account_out"]
+
+    def test_a_listed_manager_the_console_has_no_stopper_to_move_gets_no_card_promising_a_move(self):
+        for label, marked in (("marked", True), ("unmarked", False)):
+            with self.subTest(label):
+                self.setUp()
+                svc, sid, _ = self.arrived()
+                if marked:
+                    self.mark(svc, sid, 100)
+                self.report(svc, 100, self.exhausted(RESET))
+                self.poll(svc, 300)
+                self.assertIs(self.entry(svc, sid)["room"], True)
+                self.assertEqual(self.cards(svc), [])
+        with self.subTest("with a stopper, a manager that still works is moved once idle and the row says so, no card"):
+            self.setUp()
+            svc, sid = self.listed_out()
+            self.append(svc, [("manager.no_progress", "owner/p01", {"sprint_id": sid, "goal": GOAL, "status": None})])
+            self.seen_row(svc, sid, state="working")
+            self.poll(svc, 200)
+            self.assertEqual(self.stops, [])
+            self.assertEqual(self.cards(svc), [])
+            self.assertIn("moving the manager to an account with room", self.entry(svc, sid)["now_text"])
 
     def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
         svc, sid, _ = self.arrived()

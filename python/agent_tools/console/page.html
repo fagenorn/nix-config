@@ -1925,10 +1925,9 @@ function progressCard(item) {
 }
 function isAccountOut(item) { return item.reason === "account_out"; }
 // The account-out card (issue 2400): its card parts, the reset and one button for the step it names, which posts to the
-// endpoint that step already has: the move and Continue by sprint, Sign out by profile.
+// endpoint that step already has: the move by sprint, Sign out by profile.
 const ACCOUNT_OUT_STEPS = {
   move: ["Move to another account", "Could not move: ", postRetryManager],
-  continue: ["Continue", "Could not continue: ", postContinue],
   signout: ["Sign out", "Could not sign out: ", (item) => postAccountSignout(item.profile, item.sprint_id)],
 };
 function accountOutCard(item) {

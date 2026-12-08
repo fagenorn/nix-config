@@ -1755,8 +1755,12 @@ inbox records (`_waiting`), the time the manager was last listed (in memory, sta
 construction, so a restarted console waits two minutes first), `now`, whether there is a nudger and
 whether the manager's profile is out of quota (`out`: no wake then, #929; a takeover is unchanged);
 `revive()`, `_revive_wake` and a takeover's `_prepared_launch` all call it, so a queued job is
-decided again when it runs. A sprint whose `no_progress_at` is set (#929) is never brought back: the
-owner's Continue or Withdraw is the handoff; one whose report states a wait still ahead is not brought back until then unless its account is out and another has room. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
+decided again when it runs. The no-progress mark (`no_progress_at`, #929) does not hold the bring-back (#2418): a marked sprint whose manager is gone is
+woken or taken over, and after its account's reset brought back, as an unmarked one is, the owner's Continue is no longer the handoff; it
+stays bounded by `revive.LIMIT` and the stall. A successful launch with `takeover` of a sprint that is still marked (a plain takeover, a gone quota move or a listed move)
+appends the console's `sprint.continued {sprint_id, goal}` and the `manager.started` row, which carries `continued: true` (and `moved: true` for a gone manager's quota move and a sign-out or removal move too, which also leave `_quota_held`), in one `log.append`, in that order
+(`_record_launch`): the fold clears the mark and sets `idle_nudges` to 0, so the new manager is nudged from zero and a takeover never inherits a count at the limit. A wake writes no
+continued row: the woken session is the one that gave up and is nudged again only when it answers or its work moves (idle rule 9). One whose report states a wait still ahead is not brought back until then unless its account is out and another has room. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
 no job; `WAKE` reserves the sprint in `_nudging` and queues `_revive_wake`; `TAKEOVER` reserves it in
 `_launching` with a `_TakeoverReservation` and queues the launch. A wake dispatch that raises frees
 the reservation and appends one failed `manager.woken` row ("the wake could not start: ..."). The
@@ -1788,7 +1792,8 @@ still be scanned and not being removed. Otherwise the reservation ends, nothing 
 sprint is marked in `_move_cancelled` until the manager's account has room: no later poll decides a
 move again. The started manager row stays, and the sprint waits to wake its session after the reset
 (#1279). A listed manager waiting on quota is moved too (#1378, ADR-console-020): when it is idle
-or at its limit, the sprint is open, not stalled, with no open no-progress item and work to do, fewer than
+or at its limit, the sprint is open, not stalled and has work to do (the no-progress mark does not hold the move, #2418:
+a marked sprint is moved as an unmarked one is, with no Continue, and the launch records it continued), fewer than
 `revive.LIMIT` counted revivals sit in the window, a launcher and a stopper exist, the move was not
 cancelled and `_move_target` finds an account with room, `revive()` reserves a `_ListedMoveReservation`
 (a `_TakeoverReservation` that remembers the sessions it stopped). Its job reads the conclusive listing, and just before the stop checks again under the lock that the
@@ -1808,6 +1813,7 @@ out reading after it, stays.
 `revive()` also keeps in `_room` the ids of the open, not stopping sprints whose manager's account is out and for which `_move_target` finds another
 account with room, whatever the no-progress mark (issue 2400): recomputed on every poll from the live capacity view, replaced and
 published when it differs, so a restart loses nothing; the view reads it as each sprint's `room`.
+`_unmoved` holds those of them whose manager is listed and not due a listed move (no stopper, the revival limit reached, no work): the view words such a sprint's row as a wait on the reset, not as the console moving it (#2418).
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
 no other account has room (no move offered), its session is unmatched (`_unmatched`) or its move was called off (a move is offered). The sprint line shows the note and, with a move offered, `POST /api/retry-manager` moves the manager, not retries it: it clears the marks and reserves a
 `_ListedMoveReservation` with `asked` set on `_move_target`, refusing with `capacity.NO_ROOM_REFUSAL` when none is left.
@@ -1850,7 +1856,8 @@ waiting count and its quota; a sprint not out whose manager row is not `started`
 nothing while the report's stated wait or pause holds, `sprints.stated_hold`, #1380: no nudge and
 no `manager.no_progress` row are made then, while message, answer, brief and stop sends do not
 read it): `GIVE_UP` appends one `manager.no_progress {sprint_id, goal, status}` (the report's status line or
-null), `NUDGE` reserves the sprint in `_nudging` and dispatches `_idle_nudge` after the lock. `idle.next_step` also gets
+null; a sprint already marked gets `None` there, so no second row, and the mark never holds a nudge: a marked sprint below
+`idle.LIMIT`, or whose manager answered or whose work moved since the last nudge, is nudged as an unmarked one is, #2418), `NUDGE` reserves the sprint in `_nudging` and dispatches `_idle_nudge` after the lock. `idle.next_step` also gets
 `answered_ms` and `moved_ms` (#2399), `view.sprint_progress`'s two readings (the manager session's latest working moment from `_worked`; the latest
 movement of any delivery or engine run of the sprint, whichever session runs it), here and in `_idle_due`, so a manager that answered its last nudge,
 or a sprint whose work moved since it, is nudged again, not given up on. Before it decides, a sprint whose `no_progress_at` is set
@@ -4824,6 +4831,7 @@ class ConsoleService(ActionPermit):
         self._unmatched: set[str] = set()
         self._move_notes: dict[str, capacity.MoveNote] = {}
         self._room: frozenset[str] = frozenset()
+        self._unmoved: frozenset[str] = frozenset()
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
         self._listing = (
@@ -5340,7 +5348,7 @@ class ConsoleService(ActionPermit):
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
-            moves=self._move_notes, room=self._room, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
+            moves=self._move_notes, room=self._room, unmoved=self._unmoved, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
             closed_issues=self._closed_numbers(),
             owner_view=True)
         return inputs
@@ -7478,11 +7486,10 @@ class ConsoleService(ActionPermit):
     def _card_current(self, sprint_id: str, profile: str) -> None:
         """Under the ingest lock: refuse unless the card still names Sign out: the sprint is open and not stopping, its
         manager is on `profile`, it waits on its account's reset, another account has room for it, and neither a move
-        is offered nor the sprint marked (the card would then name Move or Continue)."""
+        is offered (the card would then name Move). The no-progress mark does not change it (#2418)."""
         sprint = self._sprints.get(sprint_id)
         if (sprint is None or sprint.manager is None or sprint.manager.profile != profile
-                or not self._awaits_reset(sprint) or self._move_target(sprint) is None
-                or sprint.no_progress_at is not None):
+                or not self._awaits_reset(sprint) or self._move_target(sprint) is None):
             raise sprints.Refused(account_remove.CARD_STALE)
         note = self._move_note(sprint, int(self._clock() * 1000))
         if note is not None and note.offer:
@@ -8321,10 +8328,12 @@ class ConsoleService(ActionPermit):
             return None
         return dataclasses.replace(launch, profile=choice)
 
-    def _append_manager(self, kind: str, project_id: str, payload: dict, token: object) -> None:
-        """Under the ingest lock: append one manager row, release the attempt's hold, publish."""
+    def _append_manager(self, kind: str, project_id: str, payload: dict, token: object,
+                        before: tuple = ()) -> None:
+        """Under the ingest lock: append one manager row, release the attempt's hold, publish. `before` rows
+        go in the same `log.append`, ahead of it."""
         self._release(payload["sprint_id"], token)
-        self._apply(self.log.append([(kind, project_id, {**payload, **getattr(token, "by", {})})]))
+        self._apply(self.log.append([*before, (kind, project_id, {**payload, **getattr(token, "by", {})})]))
 
     def _record_launch(self, launch: manager.Launch, reason: str | None, token: object, printed: object = None) -> None:
         secret = launch.env[manager.SECRET_ENV]
@@ -8339,13 +8348,28 @@ class ConsoleService(ActionPermit):
             marks = ({"takeover": True, "goal": self._sprints[launch.sprint_id].goal}
                      if launch.takeover else {})
             if reason is None:
+                quota_move = isinstance(token, _TakeoverReservation) and token.target is not None
                 if isinstance(token, _ListedMoveReservation):
                     marks["moved"] = True
+                if quota_move:
                     self._quota_held.discard(launch.sprint_id)
+                before = ()
+                if launch.takeover and self._sprints[launch.sprint_id].no_progress_at is not None:
+                    # a takeover of a marked sprint records it continued in the same append as the new manager
+                    # (#2418): the fold clears the mark and the count, so the new manager is nudged from zero;
+                    # a gone manager's quota move is also said moved, as the account switch it is
+                    marks["continued"] = True
+                    if quota_move or isinstance(token, _MoveReservation):
+                        # a sign-out or removal move is an account switch too, and ends the quota hold as a quota move does
+                        marks["moved"] = True
+                        self._quota_held.discard(launch.sprint_id)
+                    before = ((SPRINT_CONTINUED, launch.project_id, {
+                        "sprint_id": launch.sprint_id, "goal": self._sprints[launch.sprint_id].goal}),)
                 self._append_manager(MANAGER_STARTED, launch.project_id, {
                     "sprint_id": launch.sprint_id, "profile": launch.profile,
                     "session_name": launch.session_name, "seen_after": launch.seen_after,
-                    "permission": launch.permission.payload(), **marks, **manager.short_id_mark(printed)}, token)
+                    "permission": launch.permission.payload(), **marks, **manager.short_id_mark(printed)},
+                    token, before)
                 return
             if secret:
                 reason = reason.replace(secret, "<secret>")
@@ -9232,15 +9256,15 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: whether a listed manager of the sprint waits on quota and may be moved (#1378).
 
         Everything the move needs but the session's own state: a launcher and a stopper, a started
-        manager on an open sprint that is not stalled and has no open no-progress item, work to do,
-        fewer than `revive.LIMIT` counted revivals in the window, an account that is out and no
-        cancelled move for it (`cancelled=True` does not read that mark).
+        manager on an open sprint that is not stalled, work to do, fewer than `revive.LIMIT` counted
+        revivals in the window, an account that is out and no cancelled move for it (`cancelled=True`
+        does not read that mark). The no-progress mark does not hold the move (#2418): a marked sprint
+        is moved as an unmarked one is, and `_record_launch` records it continued.
         """
         return (self._launcher is not None and self._stopper is not None
                 and sprint.manager is not None and sprint.manager.state == sprints.STARTED
                 and sprint.stop_at is None and sprint.stopped_at is None
                 and sprint.closing is None and sprint.stalled is None
-                and sprint.no_progress_at is None
                 and revive.has_work(sprint, self._waiting(sprint))
                 and revive.counted(sprint, now) < revive.LIMIT
                 and self._quota_wait(sprint) is not None
@@ -9440,9 +9464,12 @@ class ConsoleService(ActionPermit):
             self._continue_at_reset()
             notes = {}
             room = set()
+            unmoved = set()
             for sprint_id, sprint in list(self._sprints.items()):
                 if self._awaits_reset(sprint) and self._move_target(sprint) is not None:
                     room.add(sprint_id)
+                    if self._manager_listed(sprint) and not self._listed_move_due(sprint, now, cancelled=True):
+                        unmoved.add(sprint_id)  # a listed manager moves only through `_listed_move_due`: no card promises a move
                 if (note := self._move_note(sprint, now)) is not None:
                     notes[sprint_id] = note
                 if self._manager_listed(sprint):
@@ -9468,8 +9495,8 @@ class ConsoleService(ActionPermit):
                 elif step == sprints.TAKEOVER:
                     self._launching[sprint_id] = self._takeover_reservation(sprint, now)
                     jobs.append((step, sprint_id))
-            if notes != self._move_notes or room != self._room:
-                self._move_notes, self._room = notes, frozenset(room)
+            if notes != self._move_notes or room != self._room or unmoved != self._unmoved:
+                self._move_notes, self._room, self._unmoved = notes, frozenset(room), frozenset(unmoved)
                 self._publish()
         for step, sprint_id in jobs:
             try:

@@ -105,7 +105,8 @@ one pair of short rows per registration is all that is kept.
 Three more rows record an idle manager's nudges (#929): `MANAGER_NUDGED` (`manager.nudged`, one
 nudge to a manager session that sat idle), `MANAGER_NO_PROGRESS` (`manager.no_progress`, the
 console's give-up that opens an item for the owner) and `SPRINT_CONTINUED` (`sprint.continued`, the
-owner's answer to it). Like the other manager rows they are not in `KEPT_KINDS`. `MANAGER_HELD`
+owner's answer to it; the console also writes it, #2400 and #2418). Like the other manager rows they are not in `KEPT_KINDS`. `MANAGER_STARTED` carries `continued: true` (#2418)
+when it is a takeover of a marked sprint: the console's `sprint.continued` row is right before it in the same append, and the digest says so in one line. `MANAGER_HELD`
 (`manager.held`, `{sprint_id, goal, reason}`) says why a takeover was dropped when only the fresh
 registry listing, and no session the console holds, carries the manager's name; the digest and the
 sprint fold ignore it. `MANAGER_PROGRESSED` (`manager.progressed`, `{sprint_id}`, #2399) is the console's

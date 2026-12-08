@@ -22,15 +22,16 @@ Three more kinds record the sprint's manager (#888), none of them kept (`event_l
 its bring-back (#893; `event_log.MANAGER_WOKEN`, `MANAGER_STALLED`, not kept either):
 
     manager.started  {"sprint_id", "profile": <str>, "session_name": <str>, "seen_after"?: <int>,
-                      "takeover"?: true, "moved"?: true, "permission"?: {"mode", "reason"},
-                      "short_id"?: <8 hex>}
+                      "takeover"?: true, "moved"?: true, "continued"?: true,
+                      "permission"?: {"mode", "reason"}, "short_id"?: <8 hex>}
     manager.failed   {"sprint_id", "reason": <str>, "takeover"?: true}
     manager.waiting  {"sprint_id", "until": <str> | null, "takeover"?: true, "reason"?: "no_account"}
     manager.woken    {"sprint_id", "session_id": <str>, "ok": <bool>, "reason"?: <str>,
                       "back"?: <bool>, "listing_failed"?: <str>, "permission"?: {"mode", "reason"}}
     manager.stalled  {"sprint_id", "reason": <str>}
 
-The fold does not read `moved` (a listed manager moved to another account, #1378); the digest does.
+The fold does not read `moved` (a listed manager moved to another account, #1378) or `continued` (#2418, the takeover of a marked
+sprint: the console wrote a `sprint.continued` row right before it in the same append); the digest does.
 
 A sprint id is `secrets.token_hex(8)`: 16 lowercase hex characters (`SPRINT_ID`), the only form a
 request may name and the file name of the sprint's secret.
@@ -175,7 +176,9 @@ changes only an open sprint. A `manager.nudged` with a bool `ok` and a string `s
 to `idle_nudges` and sets `idle_nudged_at` to the row's `at`; any other such row changes nothing. A
 `manager.no_progress` sets `no_progress_at` to the row's `at` when it is `None` (a repeat keeps the
 first). A `sprint.continued` with `no_progress_at` set clears it and sets `idle_nudges` to 0, and
-changes nothing otherwise. A `manager.progressed` (#2399, the console's own row for a card that is no longer
+changes nothing otherwise. Besides the owner's Continue, the console writes it at the reset of the manager's account (#2400) and, right
+before the `manager.started` of every takeover of a marked sprint in the same append (#2418), so the new manager is nudged from zero.
+A later mark starts a new stretch. A `manager.progressed` (#2399, the console's own row for a card that is no longer
 true: the manager answered or a delivery moved since the card's window start) folds the same way, but it is
 not the owner's Continue: a separate kind, so the digest and the thread, which read `sprint.continued` as the
 owner's, never name the owner for it. It is never invalidated, the log being append-only. A `sprint.reported` row that is accepted also sets `idle_nudges` to 0 and

@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from agent_tools.console import capacity, manager, movement, nudge, permission, service, sessions, signin, sprints
+from agent_tools.console import capacity, idle, manager, movement, nudge, permission, service, sessions, signin, sprints
 
 from . import console_test_support as support
 from .test_console_messages import PARTS
@@ -381,6 +381,26 @@ class IdleServiceTest(IdleCase):
         self.assertEqual(len(self.continues()), 4)
         self.assertEqual(self.rows("manager.no_progress"), [])
 
+    def test_a_marked_sprint_whose_manager_sits_idle_is_nudged_as_an_unmarked_one_is(self):
+        svc, sid = self.idle_service()
+        self.append(svc, [("manager.no_progress", "owner/p01", {
+            "sprint_id": sid, "goal": GOAL, "status": REPORT["status"]})])
+        self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+        self.assertLess(svc._sprints[sid].idle_nudges, idle.LIMIT)
+        self.poll(svc, 300)
+        self.assertEqual(self.continues(), [
+            nudge.Nudge(sid, "continue", self.name(sid), "s-1", "work", "/srv/p01")])
+        self.assertEqual(self.rows("manager.nudged"), [
+            {"sprint_id": sid, "goal": GOAL, "session_id": "s-1", "ok": True}])
+        for seconds in (900, 1500):
+            self.poll(svc, seconds)
+        self.assertEqual(svc._sprints[sid].idle_nudges, idle.LIMIT)
+        self.assertEqual(len(self.continues()), idle.LIMIT)
+        for seconds in (2100, 2700):
+            self.poll(svc, seconds)
+        self.assertEqual(len(self.continues()), idle.LIMIT)
+        self.assertEqual(len(self.rows("manager.no_progress")), 1, "no second give-up row is written")
+
     def test_a_manager_answering_after_the_card_clears_it_and_is_nudged_again(self):
         svc, sid = self.idle_service()
         self.reach_no_progress(svc, sid)
@@ -537,18 +557,74 @@ class IdleServiceTest(IdleCase):
         self.poll(svc, 300)
         self.assertEqual(len(self.continues()), 1)
 
-    def test_a_manager_gone_while_the_no_progress_item_is_open_is_not_brought_back(self):
+    def test_a_manager_gone_while_the_no_progress_item_is_open_is_brought_back(self):
         svc, sid = self.idle_service()
         self.reach_no_progress(svc, sid)
         self.assertEqual(len(self.rows("manager.no_progress")), 1)
         self.listed = {}
         self.gone(svc)
-        for seconds in (2220, 2400, 3600, 7200):
+        self.readings(svc, lambda p: self.exhausted(RESET))
+        for seconds in (2220, 2260):
             self.poll(svc, seconds)
-        self.assertEqual(self.revives(), [])
-        self.assertEqual(self.rows("manager.woken"), [])
+        self.assertEqual((self.revives(), self.rows("manager.woken")), ([], []))
+        self.readings(svc, lambda p: self.weekly(0.1))
+        self.during = lambda: self.seen(svc, sid)
+        self.poll(svc, 2300)
+        self.assertEqual(self.revives(), [
+            nudge.Nudge(sid, "revive", self.name(sid), "s-1", "work", "/srv/p01")])
+        (woken,) = self.rows("manager.woken")
+        self.assertEqual((woken["ok"], woken["back"]), (True, True))
+        self.assertTrue(svc._sprints[sid].revivals[-1].back)
         self.assertEqual(self.rows("manager.stalled"), [])
         self.assertEqual(len(self.launches.calls), 1)
+
+    def test_a_manager_gone_from_a_marked_sprint_whose_account_never_ran_out_is_woken_and_the_mark_stays(self):
+        svc, sid = self.idle_service()
+        self.reach_no_progress(svc, sid)
+        self.listed = {}
+        self.gone(svc)
+        self.assertEqual(self.revives(), [])
+        self.during = lambda: self.seen(svc, sid)
+        self.poll(svc, 2300)
+        self.assertEqual(self.revives(), [
+            nudge.Nudge(sid, "revive", self.name(sid), "s-1", "work", "/srv/p01")])
+        (woken,) = self.rows("manager.woken")
+        self.assertEqual((woken["ok"], woken["back"]), (True, True))
+        self.assertEqual(self.rows("sprint.continued"), [])
+        self.assertIsNotNone(svc._sprints[sid].no_progress_at)  # no reset cleared it: the wake went through the mark
+
+    def test_a_marked_sprint_whose_manager_is_taken_over_is_continued_and_its_new_manager_nudged(self):
+        svc = self.begin()
+        sid = self.on_track(svc, seen=False)
+        self.nudges.clear()
+        rows = [("manager.nudged", "owner/p01", {
+            "sprint_id": sid, "goal": GOAL, "session_id": "s-1", "ok": True})] * idle.LIMIT
+        self.append(svc, [*rows, ("manager.no_progress", "owner/p01", {
+            "sprint_id": sid, "goal": GOAL, "status": REPORT["status"]})])
+        before = svc._sprints[sid]
+        self.assertEqual((before.idle_nudges, before.no_progress_at is None), (idle.LIMIT, False))
+        for seconds in (120, 130):
+            self.poll(svc, seconds)
+        self.assertEqual(self.revives(), [])
+        self.assertEqual(len(self.launches.calls), 2)
+        self.assertIs(self.launches.calls[-1].takeover, True)
+        kinds = [row[2] for row in support.log_rows(self.store) if row[2] in ("sprint.continued", "manager.started")]
+        self.assertEqual(kinds, ["manager.started", "sprint.continued", "manager.started"])
+        self.assertEqual(self.rows("sprint.continued"), [{"sprint_id": sid, "goal": GOAL}])
+        first, started = self.rows("manager.started")
+        self.assertNotIn("continued", first)
+        self.assertEqual((started["takeover"], started["continued"]), (True, True))
+        after = svc._sprints[sid]
+        self.assertEqual((after.no_progress_at, after.idle_nudges), (None, 0))
+        self.assertEqual(self.continues(), [])
+        self.listed["s-2"] = sessions.Observation(
+            "s-2", "/srv/p01", 1, "idle", None, self.name(sid), None)
+        self.append(svc, [("session.seen", "owner/p01", {
+            "session_id": "s-2", "cwd": "/srv/p01", "repo": "/srv/p01", "state": "idle",
+            "name": self.name(sid)})])
+        self.poll(svc, 700)
+        self.assertEqual(self.continues(), [
+            nudge.Nudge(sid, "continue", self.name(sid), "s-2", "work", "/srv/p01")])
 
     def test_the_idle_nudge_never_holds_the_ingest_lock(self):
         held = []
@@ -920,7 +996,7 @@ class IdleQuotaTest(IdleCase):
         self.assertEqual(self.stops, [])
         self.assert_move_ended(svc, sid)
 
-    def test_a_listed_manager_is_not_moved_while_it_works_without_a_stopper_while_handed_to_the_owner_or_after_three_bring_backs(self):
+    def test_a_listed_manager_is_not_moved_while_it_works_without_a_stopper_or_after_three_bring_backs_and_a_marked_one_is(self):
         with self.subTest("working"):
             svc, sid = self.listed_out()
             self.seen_row(svc, sid, state="working")
@@ -938,14 +1014,6 @@ class IdleQuotaTest(IdleCase):
             self.assertEqual([c.profile for c in self.launches.calls], ["work"])
             self.assertNotIn("quota_move_failed", self.stderr.getvalue())
             self.assertEqual(self.entry(svc, sid)["state"], "quota")
-        with self.subTest("the no-progress item is open"):
-            self.setUp()
-            svc, sid = self.listed_out()
-            self.append(svc, [("manager.no_progress", "owner/p01", {
-                "sprint_id": sid, "goal": GOAL, "status": None})])
-            self.poll(svc, 300)
-            self.assertEqual(self.stops, [])
-            self.assertEqual([c.profile for c in self.launches.calls], ["work"])
         with self.subTest("three bring-backs within the hour"):
             self.setUp()
             svc, sid = self.listed_out()
@@ -955,6 +1023,15 @@ class IdleQuotaTest(IdleCase):
             self.poll(svc, 300)
             self.assertEqual(self.stops, [])
             self.assertEqual([c.profile for c in self.launches.calls], ["work"])
+        with self.subTest("the no-progress item is open (#2418: the mark holds nothing)"):
+            self.setUp()
+            svc, sid = self.listed_out()
+            self.append(svc, [("manager.no_progress", "owner/p01", {
+                "sprint_id": sid, "goal": GOAL, "status": None})])
+            self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+            self.poll(svc, 300)
+            self.assertEqual(len(self.stops), 1)
+            self.assertEqual([c.profile for c in self.launches.calls], ["work", "home"])
 
     def test_a_listed_move_whose_manager_left_the_listing_before_the_stop_is_left_to_the_bring_back(self):
         svc, sid = self.listed_out()
@@ -1009,6 +1086,18 @@ class IdleQuotaTest(IdleCase):
         self.assertEqual(self.revives(), [])
         self.assertEqual([call.profile for call in self.launches.calls], ["work", "home"])
         self.assertIs(self.launches.calls[-1].takeover, True)
+
+    def test_a_gone_marked_manager_moved_to_an_account_with_room_is_recorded_moved_and_continued_and_leaves_the_quota_mark(self):
+        svc, sid = self.start_out(listed=False)
+        self.append(svc, [("manager.no_progress", "owner/p01", {"sprint_id": sid, "goal": GOAL, "status": None})])
+        self.gone(svc)
+        self.poll(svc, 600)
+        self.assertEqual([call.profile for call in self.launches.calls], ["work", "home"])
+        started = self.rows("manager.started")[-1]
+        self.assertEqual((started["moved"], started["continued"]), (True, True))
+        self.assertNotIn(sid, svc._quota_held)
+        self.assertEqual(self.said(svc).count(PARTS["title"] + " continued on another account"), 1)
+        self.assertEqual(self.said(svc).count(RESUMED), 0)
 
     def test_a_gone_manager_whose_stated_wait_is_ahead_still_moves_to_an_account_with_room(self):
         svc, sid = self.start_out(listed=False)
