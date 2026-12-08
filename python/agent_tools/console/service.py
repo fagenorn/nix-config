@@ -474,8 +474,10 @@ sign-out alone and appends one `signin.acted` row of action `signout`, outcome `
 `POST /api/account-signout` (#1345, ADR-console-087) is the owner's sign-out of a colleague's
 account alone, the account staying in the pool and his. After the page-write guard the body is JSON
 read with `MAX_REMOVE_BYTES` and `account_remove.parse_signout_request` (exactly one member,
-`profile`, a non-empty string; else 400 `bad sign-out`), then `sign_out_account(profile)` runs with
-no lock held. Refusals are 409 with the text and one fixed stderr line `console:
+`profile`, a non-empty string, and optionally `sprint_id`, the account-out card's sprint, #2400, `account_remove.parse_card_signout`;
+else 400 `bad sign-out`), then `sign_out_account(profile, sprint_id)` runs with no lock held; with a `sprint_id` it also refuses (409
+`account_remove.CARD_STALE`, nothing appended, checked again after the drain) unless that sprint is open with its manager on the profile,
+waiting on its reset, and `_move_target` still finds another account with room. Refusals are 409 with the text and one fixed stderr line `console:
 account_signout_refused` (the text can name the profile, so it stays out of the line), appending
 nothing: `account_remove.SIGNOUT_UNAVAILABLE` without a signer-out, `no such
 profile` for a profile not listed, `account_remove.NOT_COLLEAGUE` for one no colleague added (the
@@ -2793,12 +2795,12 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         if body is None:
             return False
         try:
-            profile = account_remove.parse_signout_request(body)
+            profile, sprint_id = account_remove.parse_card_signout(body)
         except ValueError:
             self._refuse(400, "bad sign-out")
             return False
         try:
-            console.sign_out_account(profile)
+            console.sign_out_account(profile, sprint_id)
         except sprints.Refused as error:
             print("console: account_signout_refused", file=sys.stderr)
             self._refuse(409, str(error))
@@ -7406,11 +7408,28 @@ class ConsoleService(ActionPermit):
             raise sprints.Refused(account_remove.MISMATCH)
         self._remove_profiles([profile], "owner", lambda _: None)
 
-    def sign_out_account(self, profile: str) -> None:
-        """The owner signs a colleague's account out and keeps it his; refusals are `sprints.Refused`."""
+    def sign_out_account(self, profile: str, sprint_id: str | None = None) -> None:
+        """The owner signs a colleague's account out and keeps it his; refusals are `sprints.Refused`.
+
+        With `sprint_id` (the account-out card's, #2400) the sprint must still wait on `profile`'s reset with another
+        account having room, else `account_remove.CARD_STALE`, so a stale click signs no one out."""
         if self._signer_out is None:
             raise sprints.Refused(account_remove.SIGNOUT_UNAVAILABLE)
-        self._sign_out_profiles([profile], "owner", self._colleague_only)
+
+        def check(name: str) -> None:
+            self._colleague_only(name)
+            if sprint_id is not None:
+                self._card_current(sprint_id, name)
+        self._sign_out_profiles([profile], "owner", check)
+
+    def _card_current(self, sprint_id: str, profile: str) -> None:
+        """Under the ingest lock: refuse unless the sprint is open, its manager is on `profile`, it waits on its account's
+        reset and another account has room for it (the account-out card still holds)."""
+        sprint = self._sprints.get(sprint_id)
+        if (sprint is None or sprint.manager is None or sprint.manager.profile != profile
+                or sprints.ended_at(sprint) is not None or self._quota_wait(sprint) is None
+                or self._move_target(sprint) is None):
+            raise sprints.Refused(account_remove.CARD_STALE)
 
     def profile_named(self, profile: str) -> bool:
         """Whether a stderr line may name `profile`: never a colleague's (#1343, #1345)."""

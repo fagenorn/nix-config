@@ -72,7 +72,7 @@ class PageMoveTest(unittest.TestCase):
     def test_the_account_out_card_posts_the_move_and_the_sign_out_to_their_endpoints(self) -> None:
         for action, label, url, body in (
                 ("move", "Move to another account", "/api/retry-manager", {"project_id": "owner/p00", "sprint_id": "a" * 16}),
-                ("signout", "Sign out", "/api/account-signout", {"profile": "work"})):
+                ("signout", "Sign out", "/api/account-signout", {"profile": "work", "sprint_id": "a" * 16})):
             with self.subTest(action=action):
                 (snap,) = render([START, {"frame": frame([self.account_out(action)])},
                                   {"click": "account-out-step"}, {"snapshot": True}])

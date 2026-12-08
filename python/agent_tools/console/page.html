@@ -1664,8 +1664,9 @@ function postRetryManager(item) {
 function postContinue(item) {
   return fetch("/api/continue", { method: "POST", headers: stallHeaders(), body: stallBody(item) });
 }
-function postAccountSignout(profile) {
-  return fetch("/api/account-signout", { method: "POST", headers: stallHeaders(), body: JSON.stringify({ profile }) });
+function postAccountSignout(profile, sprintId) {
+  const body = sprintId === undefined ? { profile } : { profile, sprint_id: sprintId };
+  return fetch("/api/account-signout", { method: "POST", headers: stallHeaders(), body: JSON.stringify(body) });
 }
 function stallAct(pairs) {
   const act = el("div", "act");
@@ -1919,7 +1920,7 @@ function isAccountOut(item) { return item.reason === "account_out"; }
 const ACCOUNT_OUT_STEPS = {
   move: ["Move to another account", "Could not move: ", postRetryManager],
   continue: ["Continue", "Could not continue: ", postContinue],
-  signout: ["Sign out", "Could not sign out: ", (item) => postAccountSignout(item.profile)],
+  signout: ["Sign out", "Could not sign out: ", (item) => postAccountSignout(item.profile, item.sprint_id)],
 };
 function accountOutCard(item) {
   const card = el("article", "card account-out");
