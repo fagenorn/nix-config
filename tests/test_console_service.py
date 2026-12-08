@@ -1652,7 +1652,7 @@ class SigninServiceTest(Case):
 
     def test_a_failed_dispatch_after_a_sign_in_wakes_the_removal_that_waits_for_the_probe(self):
         """Catches a reserved post-sign-in probe freed without waking `_idle`: a removal would wait out its drain (#2465)."""
-        waiting, woken, waiters, armed = threading.Event(), [], [], []
+        waiting, waiters, armed = threading.Event(), [], []
 
         def predicate():
             if "work" in svc._probing:
@@ -1662,14 +1662,12 @@ class SigninServiceTest(Case):
 
         def waiter():
             with svc._ingest:
-                began = time.monotonic()
-                svc._idle.wait_for(predicate, timeout=3)
-                woken.append(time.monotonic() - began < 2)
+                svc._idle.wait_for(predicate)
 
         def refuse(job):
             if not armed:
                 return job()
-            waiters.append(threading.Thread(target=waiter))
+            waiters.append(threading.Thread(target=waiter, daemon=True))
             waiters[0].start()
             self.assertTrue(waiting.wait(5))
             raise OSError("no thread")
@@ -1678,10 +1676,36 @@ class SigninServiceTest(Case):
         svc.start_signin("work")
         self.answers["work"] = signin.Status("signed_in", None)
         armed.append(1)
-        with self.assertRaises(OSError):
+        with contextlib.redirect_stderr(io.StringIO()):
             self.end_run("work")
+        # The waiter has no timeout of its own: only a notification ends its wait, and the join's
+        # limit only detects a hang.
         waiters[0].join(10)
-        self.assertEqual(woken, [True])
+        stuck = waiters[0].is_alive()
+        if stuck:
+            with svc._ingest:
+                svc._idle.notify_all()
+            waiters[0].join(5)
+        self.assertFalse(stuck)
+
+    def test_a_probe_dispatch_failing_after_a_sign_in_escapes_no_thread_name(self):
+        """Catches a failed post-sign-in dispatch escaping the watcher thread: the default thread excepthook prints its name, `console-signin-<profile>`, naming a colleague's profile (#2465)."""
+        def refuse(job):
+            if armed:
+                raise OSError("no thread")
+            return job()
+
+        armed = []
+        svc, _ = self.signin_world(dispatch=refuse)
+        svc.start_signin("work")
+        svc._account_owners = {"work": "guest"}
+        self.answers["work"] = signin.Status("signed_in", None)
+        armed.append(1)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.end_run("work")
+        self.assertEqual(err.getvalue().splitlines(), ["console: probe_failed OSError"])
+        self.assertNotIn("work", svc._probing)
 
     def test_close_waits_for_a_probe_worker_it_started_before_the_worker_is_listed(self):
         """Guard, not a fix: `close` already joined every probe worker it started, even one not yet listed; this pins that for the sign-in probe (issue 2465)."""
