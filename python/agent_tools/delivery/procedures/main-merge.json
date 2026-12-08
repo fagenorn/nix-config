@@ -25,7 +25,7 @@
     {"id": "sides", "stage": "verifying", "kind": "command", "command": "issue-setup", "subcommand": "merge-sides", "holds": "live", "in": ["preflight.worktree_path", "preflight.integration_branch", "merge-of.merge_commit"],
      "on": {"kept": "merge-review", "one-sided": "merge-review", "error": "out-of-date", "refused": "out-of-date"}},
     {"id": "merge-review", "stage": "verifying", "kind": "agent", "role": "reviewer", "prompt": "main-merge-review.md", "reply": "direct-rereview.reply.json", "outcome_from": "verdict", "holds": "run", "max_visits": 2,
-     "in": ["run.issue", "run.repo", "prepare.worktree_path", "prepare.integration_branch", "prepare.intent", "merge-of.merge_commit", "merge-of.head", "sides.named"],
+     "in": ["run.issue", "run.repo", "prepare.worktree_path", "prepare.integration_branch", "prepare.intent", "prepare.unrecorded", "merge-of.merge_commit", "merge-of.head", "sides.named"],
      "on": {"pass": "held", "findings": "merge-fix", "no-reply": "sync-review", "out-of-bounds": "sync-review", "exhausted": "sync-review"}},
     {"id": "merge-fix", "stage": "verifying", "kind": "agent", "role": "implementer", "prompt": "land-sync-fix.md", "reply": "direct-fix.reply.json", "outcome_from": "status", "holds": "run", "mutates": true, "max_visits": 1,
      "in": ["prepare.worktree_path", "prepare.integration_branch", "merge-of.merge_commit", "merge-of.head", "merge-review.findings"],

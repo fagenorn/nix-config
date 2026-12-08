@@ -70,7 +70,8 @@ merge review (`sync-review`, `sync-fix`): first, before the stacked read and any
 by `main_merge.judge` against the local `origin/<integration>` with no fetch, over the delivery's record of the `--holder`
 (`land_tally.merge_reviews`). A refused merge, or one that came in only through a branch the run merged (`imported`), is
 `unreviewed` with `merge_commit` and one `named` entry, merging and fetching nothing (issues 2389, 2368); a merge no review
-of the run accepted (and the run did not itself make as a plain merge) is `held`, with `merge_commit`, `since` (its first
+of the run accepted (and the run did not itself make as a plain merge), or a commit the run's record lacks (`unrecorded`: not a
+commit a session of the run made, issue 2415), is `held`, with `merge_commit`, `since` (its first
 parent), `tip` (the local `origin/<integration>`), one `named` entry and `detail`, so the run reads it through `main-merge`. A reading that cannot be made (no run, an
 unreadable or short record, a git failure) is `error` whose code is the judge's reason. A stacked run is `stacked`, with its
 `blocker`, read after that and before any fetch and left to `stack-sync`. A worktree not on `<b>` is `error`, before any
@@ -92,7 +93,9 @@ any branch, what merging the integration branch into the branch would conflict i
 `worktree_path`, `branch`, `integration_branch`, `head`, `since` (`head`, but for `resolved`, and for a `current`, `resolved` or
 `conflict` while HEAD holds a merge of the integration branch no review of the run accepted, the first parent of the oldest such
 merge: the commit `landing merge-of` reads merges from, so the review covers every held merge and every merge on top of them),
-`tip`, `files`, `intent`, `named` and `detail`. Only with `--holder <h>` is the branch's standing read (`main_merge.judge` against the
+`tip`, `files`, `intent`, `unrecorded` (`main_merge.unrecorded`: the commits the run did not record that no review accepted and
+main does not hold, oldest first, whatever the standing's reason (an older unreviewed merge of main does not hide a later
+commit), `[]` with no holder or no standing; the `main-merge` review reads each one as a change to accept), `named` and `detail`. Only with `--holder <h>` is the branch's standing read (`main_merge.judge` against the
 local `origin/<integration>`, no fetch, over the record of the run `<h>` names); with no holder nothing is read and `since`
 is `head`. A refused merge, or one that came in only through a branch the run merged (`imported`), is the verdict `unreviewed`
 (`named` one entry for it), whatever the tip; a reading that cannot be made is `error`. Else: `current` (the tip is
@@ -117,7 +120,7 @@ holder included, is `error` with one `named` entry, as in `main-conflict`.
 `merge-sides --worktree-path <p> --integration-branch <i> --merge-commit <m>` reads a merge commit's resolution
 (`main_merge.one_sided`): `one-sided` with `files` and one `named` entry per file, `restates` "a resolution that keeps the
 branch's whole version of the file" or "... keeps origin/<i>'s whole version of the file", when a file the two parents conflict
-in, of that merge or of a later first-parent merge on HEAD, equals one parent's version at HEAD; else `kept` (`files` and `named` empty). A file git merges cleanly is never judged.
+in, of that merge or of a later first-parent merge on HEAD, equals one parent's version at HEAD; else `kept` (`files` and `named` empty). A file git merges cleanly is never judged. A `<m>` that is no merge (the first commit of a range of commits the run did not record) holds no resolution, so only the merges after it are read.
 
 `merge-unsettled --worktree-path <p> --head <h> --files <json list> [--notes <n>] [--tip <t>]` reads the state a builder left when it
 gave up a merge, first aborting a merge it left open when it is the builder's (`main_merge.builders_merge`: `MERGE_HEAD` is the
@@ -181,7 +184,9 @@ approved record's, never derived again.
 `lanes` each lane's first slice number in order, after it made, or found, a worktree and a branch for each lane. It also
 carries `synced`, the merge commit (the issue worktree's new HEAD), when the step committed a `--no-ff` merge of main, and no
 `synced` after a fast-forward or when nothing was merged; the delivery's merge-review record reads it as the run's own merge
-(`land_tally.MADE`). The
+(`land_tally.MADE`). It carries `forwarded`, the issue worktree's new HEAD, only when the step fast-forwarded the branch,
+and an error that follows the fast-forward (a lane that fails to be made) carries it too; the record reads it as a move of
+the branch's own base (`land_tally`). The
 worktree `<worktree>-lane-<digest8>-<k>` (a sibling of the issue worktree) on the branch `<branch>-lane-<digest8>-<k>`,
 `<digest8>` the first eight characters of the approved digest and `k` the lane's place from 1, both made from the issue
 branch head. A lane whose slices are all built under the approved digest gets none made. Before it makes any lane,
@@ -209,12 +214,13 @@ lane whose first slice is `k`, in order; a `k` that starts no lane is `error` `l
 `outline-merge --holder <h> --issue <n>` merges the built slices into the issue branch in slice order: each slice
 whose built commit is not yet an ancestor of the issue worktree's HEAD gets `git merge --no-ff <commit>`, with the
 message `Merge slice <k> of issue <n>`. Once every slice's commit is in HEAD it removes the lane worktrees and deletes
-the lane branches (`git branch -d`). It prints `{verdict: "merged", merged}`, `merged` the slices it merged now, none on a
+the lane branches (`git branch -d`). It prints `{verdict: "merged", merged, merges}`, `merged` the slices it merged now and
+`merges` the merge commits it made for them, in order (the merge-review record counts them as the run's own), both empty on a
 repeat. A slice without a done build is `error` `slice_unbuilt`; a merge that fails without an unmerged path (the signing of
 its commit failed, for one) is aborted too when it left a MERGE_HEAD, and is `error` `merge_failed` with git's stderr, every
 lane kept: the build ends at the `task` stop, which re-enters `lanes`. A merge
 that leaves unmerged paths (`git diff --name-only --diff-filter=U`) is aborted (`git merge --abort`), so the issue worktree
-is clean at its pre-merge head, and prints `{verdict: "conflict", slice, lane, files}`: the slice, its lane's slices and the
+is clean at its pre-merge head, and prints `{verdict: "conflict", slice, lane, files, merges}`: the slice, its lane's slices and the
 conflicting files. Every lane worktree and branch is kept; a later visit, after the owner's resolution, merges only the
 slices not yet in HEAD and removes them.
 
@@ -336,12 +342,14 @@ REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"
 class Failure(Exception):
     """A closed failure: the code, its detail and whether a retry may succeed."""
 
-    def __init__(self, code: str, detail: object, transient: bool = False, named: list[dict] | None = None) -> None:
+    def __init__(self, code: str, detail: object, transient: bool = False, named: list[dict] | None = None,
+                 extra: dict | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.detail = detail
         self.transient = transient
         self.named = named  # restated findings the failure's answer carries, for a stop's card (None: it carries none)
+        self.extra = extra  # members the failure's answer carries as they are (None: it carries none)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -602,9 +610,10 @@ def _since(path: Path | str, found: main_merge.Standing) -> str:
 
 def _sync_standing(found: main_merge.Standing, path: str, integration: str) -> dict:
     """The `integration-sync` answer for a standing: `unreviewed` for a refused or imported merge (nothing a review of the
-    run can settle), `held` for a merge no review accepted yet, which the `main-merge` child reads."""
+    run can settle), `held` for a merge, or a commit the run did not record, that no review accepted yet, which the
+    `main-merge` child reads."""
     named = main_merge.standing_named(found, integration)
-    if found.reason == "unreviewed":
+    if found.reason in main_merge.REVIEWABLE:
         tip = _git(path, "rev-parse", "--verify", f"origin/{integration}^{{commit}}").stdout.strip()
         return {"verdict": "held", "merge_commit": found.merge, "since": _since(path, found), "tip": tip, "named": named,
                 "detail": f"{named[0]['finding']}; the main-merge review reads it"}
@@ -650,7 +659,7 @@ def _main_held(args: argparse.Namespace) -> dict:
         return {**out, "verdict": "none", "named": [],
                 "detail": f"HEAD holds no merge of origin/{integration} that no review of the run accepted"}
     named = main_merge.standing_named(found, integration)
-    if found.reason != "unreviewed":  # a refused or imported merge: no review of the run can settle it
+    if found.reason not in main_merge.REVIEWABLE:  # a refused or imported merge: no review of the run can settle it
         return {**out, "verdict": "unreviewed", "merge_commit": found.merge, "named": named,
                 "detail": f"{named[0]['finding']}; no review of the run can accept it"}
     return {**out, "verdict": "held", "merge_commit": found.merge, "since": _since(path, found), "named": named,
@@ -678,12 +687,14 @@ def _conflict_tip(args: argparse.Namespace) -> tuple[Path, str, str, str]:
 def _main_conflict(args: argparse.Namespace) -> dict:
     path, integration, tip, head = _conflict_tip(args)
     out = {"worktree_path": args.worktree_path, "branch": args.branch, "integration_branch": integration, "head": head,
-           "since": head, "tip": tip, "files": [], "intent": [], "named": []}
+           "since": head, "tip": tip, "files": [], "intent": [], "unrecorded": [], "named": []}
     # with no holder nothing is read: `since` stays HEAD (the guarantee lives at landing)
     found = _standing(args.holder, path, head, integration, False) if args.holder else None
-    if found and found.reason != "unreviewed":  # a refused or imported merge: no builder or review of this run settles it
+    if found and found.reason not in main_merge.REVIEWABLE:  # a refused or imported merge: no builder or review settles it
         return {**out, "verdict": "unreviewed", "named": main_merge.standing_named(found, integration),
                 "detail": f"HEAD holds merge {found.merge} of origin/{integration} that no review of the run can accept"}
+    if found:  # the commits the review reads as changes to accept, not as a merge, whichever flagged commit is oldest
+        out["unrecorded"] = main_merge.unrecorded(path, args.holder, head, integration, fetch=False)
     held = _since(path, found) if found else None  # a merge no review of the run accepted
     held_named = main_merge.standing_named(found, integration) if found else []
     if _git(args.worktree_path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
@@ -1277,10 +1288,12 @@ def _issue_head(record: Mapping) -> str:
     return _git(record["worktree_path"], "rev-parse", "HEAD").stdout.strip()
 
 
-def _sync_issue_branch(record: Mapping) -> tuple[dict | None, str | None]:
-    """Bring the issue branch up to origin/<integration>: `(conflict verdict or None, the new HEAD or None)`.
+def _sync_issue_branch(record: Mapping) -> tuple[dict | None, str | None, str | None]:
+    """Bring the issue branch up to origin/<integration>: `(conflict verdict or None, the merge or None, the fast-forward
+    or None)`.
 
-    The second member is the HEAD only when a `--no-ff` merge was committed; a fast-forward or no change gives None.
+    The second member is the HEAD only when a `--no-ff` merge was committed; the third is the HEAD only when the branch
+    was fast-forwarded. No change gives `(None, None, None)`.
 
     The issue worktree must be on the approved branch (else `error` `branch_mismatch`, nothing merged). A branch that
     already contains origin/<integration> is left alone; one that holds no commit of its own is fast-forwarded to it,
@@ -1297,17 +1310,17 @@ def _sync_issue_branch(record: Mapping) -> tuple[dict | None, str | None]:
     except Failure as failure:
         raise Failure(failure.code, failure.detail, True) from None
     if _rev(path, remote) is None or _contains(path, remote):
-        return None, None
+        return None, None, None
     ahead = _git(path, "merge-base", "--is-ancestor", "HEAD", remote, check=False)
     if ahead.returncode > 1:
         raise Failure("git_failed", ahead.stderr.strip())
     if ahead.returncode == 0:
         _git(path, "merge", "--ff-only", "--quiet", remote)
-        return None, None
+        return None, None, _issue_head(record)
     conflicting = _merge(path, "-m", f"Merge {remote} into {record['branch']}", remote)
     if conflicting:
-        return {"verdict": "conflict", "against": remote, "files": conflicting}, None
-    return None, _issue_head(record)
+        return {"verdict": "conflict", "against": remote, "files": conflicting}, None, None
+    return None, _issue_head(record), None
 
 
 def outline_lane_worktrees(args: argparse.Namespace) -> dict:
@@ -1320,13 +1333,19 @@ def outline_lane_worktrees(args: argparse.Namespace) -> dict:
     built = outline_record.built(run, record["digest"])
     unbuilt = [k for k, lane in enumerate(lanes, 1) if not all(_is_built(record, built, s["n"]) for s in lane)]
     # a lane that already exists is reused at its own head, so main is taken in only for a lane still to be made
-    conflict, synced = (_sync_issue_branch(record) if any(not _lane_present(record, k) for k in unbuilt)
-                        else (None, None))
+    conflict, synced, forwarded = (_sync_issue_branch(record) if any(not _lane_present(record, k) for k in unbuilt)
+                                   else (None, None, None))
     if conflict:
         return conflict
-    for k in unbuilt:
-        _lane_worktree(record, k)
-    return {"verdict": "several", "lanes": [lane[0]["n"] for lane in lanes], **({} if synced is None else {"synced": synced})}
+    try:
+        for k in unbuilt:
+            _lane_worktree(record, k)
+    except Failure as failure:  # the branch already moved: the failure's answer carries the fast-forward, a retry has none
+        if forwarded is not None:
+            failure.extra = {"forwarded": forwarded}
+        raise
+    return {"verdict": "several", "lanes": [lane[0]["n"] for lane in lanes],
+            **({} if synced is None else {"synced": synced}), **({} if forwarded is None else {"forwarded": forwarded})}
 
 
 def outline_lane(args: argparse.Namespace) -> dict:
@@ -1443,11 +1462,12 @@ def _merge(path: str, *args: str) -> list[str]:
 
 
 def outline_merge(args: argparse.Namespace) -> dict:
-    """Merge the built slices into the issue branch in slice order, then remove the lanes."""
+    """Merge the built slices into the issue branch in slice order, then remove the lanes. `merges` names each merge commit
+    it made, in order, which the merge-review record counts as the run's own (`land_tally.MADE`)."""
     run = outline_record.root_run(args.holder, args.issue)
     record = outline_record.approved(run)
     built = outline_record.built(run, record["digest"])
-    path, merged = record["worktree_path"], []
+    path, merged, merges = record["worktree_path"], [], []
     lanes = outline_lanes.lanes(record["outline"]["slices"])
     for item in sorted(s["n"] for s in record["outline"]["slices"]):
         if item not in built:
@@ -1458,10 +1478,12 @@ def outline_merge(args: argparse.Namespace) -> dict:
         conflicting = _merge(path, "-m", f"Merge slice {item} of issue {args.issue}", commit)
         if conflicting:
             lane = next(found for found in lanes if any(s["n"] == item for s in found))
-            return {"verdict": "conflict", "slice": item, "lane": [s["n"] for s in lane], "files": conflicting}
+            return {"verdict": "conflict", "slice": item, "lane": [s["n"] for s in lane], "files": conflicting,
+                    "merges": merges}
         merged.append(item)
+        merges.append(_git(path, "rev-parse", "HEAD").stdout.strip())
     _remove_lanes(record, lanes)
-    return {"verdict": "merged", "merged": merged}
+    return {"verdict": "merged", "merged": merged, "merges": merges}
 
 
 def outline_built(args: argparse.Namespace) -> dict:
@@ -1792,7 +1814,7 @@ def main(argv: list[str] | None = None) -> int:
         emit(COMMANDS[args.command](args))
     except Failure as failure:
         emit({"verdict": "error", "error": failure.code, "transient": failure.transient,
-              "detail": failure.detail, **({"named": failure.named} if failure.named else {})})
+              "detail": failure.detail, **({"named": failure.named} if failure.named else {}), **(failure.extra or {})})
         return 1
     except outline_record.RecordError as error:
         emit({"verdict": "error", "error": error.code, "transient": False, "detail": error.detail})

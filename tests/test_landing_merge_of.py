@@ -170,6 +170,18 @@ class MergeOfTest(SharedLandingWorld, unittest.TestCase):
         head = self.head(land, worktree)
         self.assertEqual(self.shipped(land, worktree, since), (0, {"verdict": "none", "merge_commit": "", "head": head}))
 
+    def test_a_range_whose_oldest_commit_is_no_merge_answers_review_from_that_commit(self):
+        """Commits the run's record lacks (issue 2415): the range a review accepts starts at the oldest of them, so a
+        merge later in the range never leaves them outside it."""
+        land = self.shared
+        worktree = self.moved(land)
+        since = self.head(land, worktree)
+        first = commit_text(land, worktree, "person.txt", "person\n")
+        self.assertEqual(self.shipped(land, worktree, since), (0, {"verdict": "review", "merge_commit": first, "head": first}))
+        land.world.git(worktree, "merge", "--quiet", "--no-edit", "origin/main")
+        head = self.head(land, worktree)
+        self.assertEqual(self.shipped(land, worktree, since), (0, {"verdict": "review", "merge_commit": first, "head": head}))
+
     def test_a_clean_merge_on_a_conflicted_merge_since_the_start_answers_review(self):
         land, worktree = self.shared, self.shared_worktree
         since, conflicted = self.conflicted_merge(land, worktree)

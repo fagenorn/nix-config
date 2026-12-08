@@ -30,6 +30,7 @@ class SyncWorld:
 
     def __init__(self, case: unittest.TestCase) -> None:
         self.case = case
+        self.started: dict[str, int] = {}  # holder -> the `start` visits `_child` has called
         self.world = GuardPolicyWorld(case)
         self.runs = RunTree(case, Path(self.world.home) / ".agents" / "state" / "engine" / "runs")
         run = self.runs.run("default", [{"id": "start", "kind": "command"}], issue=ISSUE, inputs={})
@@ -38,7 +39,7 @@ class SyncWorld:
         self.base = self.git("rev-parse", "origin/main")
         self.worktree = Path(self.world.home) / "change"
         self.git("worktree", "add", "--no-track", "-b", BRANCH, str(self.worktree), self.base)
-        self.commit("own.txt", "own\n", "own commit")
+        self.own = self.commit("own.txt", "own\n", "own commit")
 
     @property
     def env(self) -> dict[str, str]:
@@ -121,6 +122,44 @@ class SyncWorld:
             for kind, extra in (("outcome_graded", {}), ("transition_taken", {"to": "next"})):
                 engine_ledger.append_event(target, {"event": kind, "at": "2026-11-27T12:00:00Z", "step": step,
                                                     "visit": visit, "outcome": outcome, **extra})
+
+    def _child(self, holder: str, procedure: str, *steps: tuple[str, int, str, dict]) -> None:
+        """A `procedure` child of the holder's root run, called at its next free `start` visit, that recorded `steps`."""
+        root = self.runs.root / holder.rsplit("/", 1)[-1]
+        child = self.runs.run(procedure, [{"id": "start", "kind": "command"}], issue=ISSUE, inputs={})
+        visit = self.started[holder] = self.started.get(holder, 0) + 1
+        self.runs.call(root, "start", visit, child, 0, 1)
+        self.recorded(holder, *steps, run=procedure)
+
+    def based(self, holder: str, base: str, verdict: str = "made") -> None:
+        """Record on the holder's root a `setup` child whose `worktree` step answered `verdict` with the merge-base `base`."""
+        self._child(holder, "setup", ("worktree", 1, verdict, {
+            "verdict": verdict, "worktree": str(self.worktree), "branch": self.BRANCH, "head": base, "base_sha": base,
+            "status": "", "detail": ""}))
+
+    def built(self, holder: str, commit: str, start: str = "", step: str = "implement", procedure: str = "direct",
+              outcome: str = "done") -> None:
+        """Record on the holder's root a `procedure` child whose agent step `step` answered `outcome` and reported `commit`
+        made from `start` (a commit the run's own session made)."""
+        self._child(holder, procedure, (step, 1, outcome, {"status": "done", "start_head": start, "commit": commit,
+                                                           "notes": "", "tests": []}))
+
+    def cut(self, holder: str, commit: str, step: str = "implement", procedure: str = "direct") -> None:
+        """Record on the holder's root a `procedure` child whose session in `step` the engine cut at a bound, saving its
+        loose work as `commit`."""
+        self._child(holder, procedure, (step, 1, "out-of-bounds", {"bound": "wall_time", "saved": commit}))
+
+    def sliced(self, holder: str, *merges: str, verdict: str = "merged") -> None:
+        """Record on the holder's root an `outline-build` child whose `merge` step made the slice `merges` and answered
+        `verdict`."""
+        self._child(holder, "outline-build", ("merge", 1, verdict, {"verdict": verdict, "merged": list(range(len(merges))),
+                                                                    "merges": list(merges)}))
+
+    def forwarded(self, holder: str, head: str, verdict: str = "several") -> None:
+        """Record on the holder's root an `outline-build` child whose `lanes` step fast-forwarded the branch to `head` and
+        answered `verdict` (`error` for a lane it then failed to make)."""
+        self._child(holder, "outline-build", ("lanes", 1, verdict, {"verdict": verdict, "lanes": [1, 2],
+                                                                    "forwarded": head}))
 
     def merged_main(self) -> str:
         """Advance `origin/main` once and merge it into the worktree's branch (`--no-ff`); the merge commit."""

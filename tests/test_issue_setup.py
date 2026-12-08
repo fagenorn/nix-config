@@ -1069,14 +1069,55 @@ class OutlineCommandsTest(unittest.TestCase):
 
         code, report = self.command("outline-lanes", *self.holder_issue())
 
-        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
         head = git(path, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2], "forwarded": head}))
         self.assertEqual(head, git(path, "rev-parse", "origin/main").strip())
         self.assertNotEqual(head, old)
         for k in (1, 2):
             self.assertEqual(git(path, "rev-parse", f"{branch}-lane-d-{k}").strip(), head, k)
-        self.assertEqual(self.command("outline-lanes", *self.holder_issue()), (0, report))
+        self.assertEqual(self.command("outline-lanes", *self.holder_issue()),
+                         (0, {"verdict": "several", "lanes": [1, 2]}))
         self.assertEqual(git(path, "rev-parse", "HEAD").strip(), head)
+
+    def built_slices(self, *files):
+        """Each `(file, text)` committed on a branch of its own off the issue worktree's base, as a slice's build leaves
+        its commit (the issue branch holds none of them), and recorded as the done build of slice 1, 2, ..."""
+        self.with_git_identity()
+        self.store_note()
+        git = self.world.git
+        base = git(self.worktree, "rev-parse", "origin/main").strip()
+        self.built_parents = []
+        for n, (name, text) in enumerate(files, start=1):
+            git(self.worktree, "switch", "--quiet", "-c", f"slice-{n}", base)
+            (self.worktree / name).write_text(text, encoding="utf-8")
+            git(self.worktree, "add", name)
+            git(self.worktree, "commit", "--quiet", "-m", f"slice {n}")
+            commit = git(self.worktree, "rev-parse", "HEAD").strip()
+            git(self.worktree, "switch", "--quiet", OUTLINE_BRANCH)
+            self.build_slice(n, {"status": "done", "start_head": base, "commit": commit, "acceptance": [],
+                                 "sensitive": False, "notes": "n", "tests": []})
+
+    def test_outline_merge_names_every_merge_commit_it_made_in_order_and_none_on_a_repeat(self):
+        self.built_slices(("a.py", "one\n"), ("b.py", "two\n"))
+        git = self.world.git
+
+        code, report = self.command("outline-merge", *self.holder_issue())
+
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report), (0, {"verdict": "merged", "merged": [1, 2],
+                                              "merges": [git(self.worktree, "rev-parse", "HEAD^").strip(), head]}))
+        self.assertEqual(self.command("outline-merge", *self.holder_issue()),
+                         (0, {"verdict": "merged", "merged": [], "merges": []}))
+
+    def test_outline_merge_that_conflicts_still_names_the_merges_it_made_before_the_conflict(self):
+        self.built_slices(("a.py", "one\n"), ("a.py", "two\n"))
+        git = self.world.git
+
+        code, report = self.command("outline-merge", *self.holder_issue())
+
+        first = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report["verdict"], report["slice"], report["merges"]), (0, "conflict", 2, [first]), report)
+        self.assertEqual(git(self.worktree, "log", "-1", "--format=%s").strip(), "Merge slice 1 of issue 7")
 
     def push_main_file(self, name, text):
         """One new commit on origin's main that writes `name`, pushed from another clone."""
@@ -1287,6 +1328,23 @@ class OutlineCommandsTest(unittest.TestCase):
 
         self.assertEqual((code, report["verdict"], report["files"]), (0, "conflict", ["a b.txt"]), report)
 
+    def test_outline_lanes_reports_its_fast_forward_with_the_error_of_a_lane_it_could_not_make(self):
+        git = self.world.git
+        branch, path = "issue-7-lane-fails-after-forward", self.world.tmp / "failing-issue-worktree"
+        git(self.root, "worktree", "add", "--no-track", "-b", branch, str(path), "origin/main")
+        self.push_main_commits(2)
+        slices = [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]
+        self.record = {**self.record, "branch": branch, "worktree_path": str(path),
+                       "outline": {**REPLY, "slices": slices}}
+        self.store_note()
+        Path(issue_setup._lane_names(self.record, 1)[0]).mkdir()  # a lane path that is no worktree: the lane is refused
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        head = git(path, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report["verdict"], report["error"], report["forwarded"]), (1, "error", "lane_mismatch", head))
+        self.assertEqual(head, git(path, "rev-parse", "origin/main").strip())
+
     def test_outline_lanes_fetches_main_into_its_tracking_ref_whatever_the_remotes_fetch_refspec(self):
         git = self.world.git
         branch, path = "issue-7-restricted-refspec", self.world.tmp / "restricted-issue-worktree"
@@ -1299,8 +1357,8 @@ class OutlineCommandsTest(unittest.TestCase):
 
         code, report = self.command("outline-lanes", *self.holder_issue())
 
-        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
         head = git(path, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2], "forwarded": head}))
         self.assertEqual(head, git(self.root, "ls-remote", "origin", "refs/heads/main").split()[0])
 
     def test_outline_lanes_marks_a_failed_fetch_transient(self):
