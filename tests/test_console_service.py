@@ -1560,6 +1560,7 @@ class SigninServiceTest(Case):
         self.assertEqual(self.reads, ["work"])
 
     def test_a_sign_in_that_ends_signed_in_without_a_prober_starts_no_probe(self):
+        """Guard, not a fix: a host with no prober starts no allowance probe when a sign-in ends signed in (issue 2465, second acceptance criterion)."""
         queue = support.Queued()
         svc, _ = self.signin_world(dispatch=queue, prober=False)
         while queue.jobs:
@@ -1570,15 +1571,32 @@ class SigninServiceTest(Case):
         self.assertEqual(queue.jobs, [])
 
     def test_the_probe_after_a_sign_in_is_reserved_with_the_end_row(self):
-        svc, _ = self.signin_world(dispatch=support.Queued())
-        reserved = []
-        publish = svc._publish
-        svc._publish = lambda: (reserved.append("work" in svc._probing), publish())[1]
+        queue = support.Queued()
+        svc, _ = self.signin_world(dispatch=queue)
+        while queue.jobs:
+            queue.run_next()
         svc.start_signin("work")
-        reserved.clear()
+        ended = []
+        released = []
+        append, lock = svc.log.append, svc._ingest
+
+        class Watched:
+            def __enter__(self):
+                return lock.__enter__()
+
+            def __exit__(self, *exc):
+                if ended:
+                    released.append("work" in svc._probing)
+                return lock.__exit__(*exc)
+
+        svc._ingest = Watched()
+        svc.log.append = lambda rows: (
+            ended.extend(r for r in rows if r[0] == "signin.ended"), append(rows))[1]
         self.answers["work"] = signin.Status("signed_in", None)
         self.end_run("work")
-        self.assertEqual(reserved[-1:], [True])
+        # The lock hold that appends the end row is the first one released after it: the profile
+        # is already marked in flight then, so no other thread sees the end without the probe.
+        self.assertEqual(released[:1], [True])
 
     def test_a_sign_in_that_does_not_end_signed_in_takes_no_allowance(self):
         """Guard, not a fix: a sign-in that ends failed, timed out or cancelled must trigger no extra allowance probe (issue 2465, second acceptance criterion)."""
