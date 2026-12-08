@@ -999,6 +999,7 @@ function messageList(messages) {
     const row = el("li", "message");
     row.appendChild(el("span", "message-text", messageSays(message)));
     row.appendChild(el("span", "message-state", message.state_text));
+    if (typeof message.state_until === "string") row.appendChild(timeEl("weekday", message.state_until, "message-until"));
     if (message.new === true) row.appendChild(el("span", "message-new", "new"));
     if (typeof message.action_text === "string") {
       row.appendChild(el("p", "message-action", message.action_text));
@@ -1900,6 +1901,29 @@ function progressCard(item) {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
   card.appendChild(stallAct(guestDoor ? [[onward, going]] : [[onward, going], [withdrawn, away]]));
+  return card;
+}
+function isAccountOut(item) { return item.reason === "account_out"; }
+// The account-out card (issue 2400): its card parts, the reset and one button for the step it names, which posts to the
+// endpoint that step already has: the move and Continue by sprint, Sign out by profile.
+const ACCOUNT_OUT_STEPS = {
+  move: ["Move to another account", "Could not move: ", "/api/retry-manager", stallBody],
+  continue: ["Continue", "Could not continue: ", "/api/continue", stallBody],
+  signout: ["Sign out", "Could not sign out: ", "/api/account-signout", (item) => JSON.stringify({ profile: item.profile })],
+};
+function accountOutCard(item) {
+  const card = el("article", "card account-out");
+  card.appendChild(el("p", "q", item.headline));
+  partLines(card, item.card_parts, item.steps_missing === true);
+  if (typeof item.until === "string") card.appendChild(phrase("p", "meta", "resets ", timeEl("weekday", item.until, "until")));
+  const step = ACCOUNT_OUT_STEPS[item.action];
+  if (step === undefined) return card;
+  const state = stallPosts.get("account-out\n" + item.sprint_id);
+  const button = actionButton("account-out-step btn-primary", step[0],
+    () => stallPost(item, "account-out", step[1], () => fetch(step[2], {
+      method: "POST", headers: stallHeaders(), body: step[3](item),
+    })));
+  card.appendChild(stallAct([[button, state]]));
   return card;
 }
 function isHeldSprint(item) { return item.reason === "held_sprint"; }
@@ -5688,6 +5712,7 @@ function drawInbox(view, guest = null) {
   const stalls = open.filter(isStall);
   const starts = open.filter(isFailedStart);
   const progress = open.filter(isProgress);
+  const accountOuts = open.filter(isAccountOut);
   const heldSprints = open.filter(isHeldSprint);
   // A sign-in stays the owner's: the colleague's page draws none.
   const signins = guest === null ? open.filter(isSignin) : [];
@@ -5700,11 +5725,12 @@ function drawInbox(view, guest = null) {
     signins.push({ type: "inbox_item", reason: "signin", key: "signin/" + profile, project_id: null, profile,
       headline: "Sign in to " + profile, action: "signin", run, signin: null, answered: false, waiting_since: null });
   }
-  const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isHeldSprint(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
+  const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isAccountOut(item) && !isHeldSprint(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
   const looks = open.filter(isLookCard);
   for (const [key, state] of [...stallPosts]) {
     const id = key.split("\n")[1];
     const shown = key.startsWith("look-retry\n") ? looks : key.startsWith("continue\n") || key.startsWith("progress-withdraw\n") ? progress
+      : key.startsWith("account-out\n") ? accountOuts
       : key.startsWith("start-retry\n") || key.startsWith("start-withdraw\n") ? starts : stalls;
     if (state.phase !== "sending" && !shown.some((item) => item.sprint_id === id || itemId(item) === id)) stallPosts.delete(key);
   }
@@ -5801,6 +5827,7 @@ function drawInbox(view, guest = null) {
   for (const item of stalls) seat(item, stallCard(item));
   for (const item of starts) seat(item, failedStartCard(item));
   for (const item of progress) seat(item, progressCard(item));
+  for (const item of accountOuts) seat(item, accountOutCard(item));
   for (const item of heldSprints) seat(item, heldSprintCard(item));
   for (const item of signins) section.appendChild(signinCard(item));
   for (const [id, state] of answers) {
