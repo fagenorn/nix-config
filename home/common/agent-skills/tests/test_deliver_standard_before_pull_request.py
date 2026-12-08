@@ -284,6 +284,7 @@ FORBIDS = ("not the pre-pull-request commands", "no command the project declares
            "no other command the project declares", "run none the project declares")
 FMT_FLAGGED = ("Before committing, run the fast pre-commit checks of that verification: each of "
                + program.PreCommitFocusTest.NAMED)
+SLOTTED_LABELS = ("sync-", "fix-ci", "fix-sync-", "look-fix", "fix-retest")
 MARK = "pre-pull-request commands"
 PASSED_CHECKS = program.PreCommitFocusTest.PASSED
 ABSENT = object()
@@ -338,7 +339,8 @@ class SetBindingPromptsTest(unittest.TestCase):
             with self.subTest(expected=sorted(expected)):
                 self.assertLessEqual(expected, set(program.labels(calls)))
                 for label in expected:
-                    sentence = LCS if label.startswith("sync-") else LC  # a sync runs its commands through verify-slot
+                    # a sync, a CI or sync fix, the owner-look fix and the fix retest run their commands through verify-slot
+                    sentence = LCS if label.startswith(SLOTTED_LABELS) else LC
                     self.assertIn(sentence, program.prompt(calls, label), label)
                 for call in calls:
                     if call["agentType"] in ("reviewer", "reviewer-lite"):

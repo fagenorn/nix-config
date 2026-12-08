@@ -85,16 +85,17 @@ class SetBindingLandingTest(unittest.TestCase):
     def test_with_the_binding_set_every_landing_step_that_runs_tests_names_its_commands(self):
         for want, _, calls, _ in sweep(SET):
             for label in want:
-                self.assertIn(standard.LC, batch.prompt(calls, label), label)
+                # a step that runs the commands runs them through verify-slot; a reviewer only names them as run later
+                self.assertIn(standard.LC if "review" in label else standard.LCS, batch.prompt(calls, label), label)
             for call in calls:
                 if call.get("agentType") == "reviewer":
                     self.assertEqual(call["prompt"].count(standard.REVIEW_TESTS), 1, call["label"])
             if "land-sync-resolve-1-1" in want:
-                self.assertIn(standard.whole_set("the files you resolved by hand"),
+                self.assertIn(standard.whole_set("the files you resolved by hand", standard.LCS),
                               batch.prompt(calls, "land-sync-resolve-1-1"))
-                self.assertIn(standard.PUSH_SET, batch.prompt(calls, "land-sync-fix-1-1"))
+                self.assertIn(standard.PUSH_SET_SLOTTED, batch.prompt(calls, "land-sync-fix-1-1"))
             else:
-                self.assertIn(standard.PUSH_SET, batch.prompt(calls, "land-fix-1"))
+                self.assertIn(standard.PUSH_SET_SLOTTED, batch.prompt(calls, "land-fix-1"))
 
     def test_with_the_binding_set_no_landing_prompt_names_the_suite(self):
         for _, _, calls, _ in sweep(SET):
@@ -110,7 +111,7 @@ class SetBindingLandingTest(unittest.TestCase):
                          ["id", "argv", "cwd"])
 
     def test_a_clean_landing_sync_that_changes_no_pull_request_file_runs_no_tests(self):
-        sentence = standard.sync_tests("/r/.wt/w-issue-1-x", "dev", batch.SHA)
+        sentence = standard.sync_tests("/r/.wt/w-issue-1-x", "dev", batch.SHA, standard.LCS)
         result, calls, _ = batch.run(patch={**batch.BEHIND, **SET}, replies={"land-sync-1-1": CLEAN})
         self.assertIn(sentence, batch.prompt(calls, "land-sync-1-1"))
         self.assertEqual(batch.row(result, 1)["outcome"], "landed")
