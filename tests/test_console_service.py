@@ -1489,17 +1489,17 @@ class SigninServiceTest(Case):
             return start(thread)
 
         svc = self.begin(None, dispatch=None)
-        done = threading.Event()
+        done, ran = threading.Event(), []
         with mock.patch.object(threading.Thread, "start", checked):
             svc._on_probe_thread(done.set)
-        self.assertTrue(done.wait(5))
-        self.assertEqual(listed_unstarted, [False])
-        self.assertEqual(len(svc._probe_workers), 1)
-        svc._probe_workers[0].join()
-        svc._stop.set()
-        ran = []
-        svc._on_probe_thread(lambda: ran.append(1))
-        self.assertEqual((ran, len(svc._probe_workers)), ([1], 1))
+            self.assertTrue(done.wait(5))
+            self.assertEqual(listed_unstarted, [False])
+            self.assertEqual(len(svc._probe_workers), 1)
+            svc._probe_workers[0].join()
+            svc._stop.set()
+            svc._on_probe_thread(lambda: ran.append(1))
+        # Still one start, one listed worker: the job after the stop ran in the caller.
+        self.assertEqual((ran, len(svc._probe_workers), listed_unstarted), ([1], 1, [False]))
 
     def test_a_reader_without_a_prober_still_has_rounds(self):
         self.answers = {"spare": signin.Status("signed_out", None),
@@ -1654,7 +1654,7 @@ class SigninServiceTest(Case):
 
     def test_a_failed_dispatch_after_a_sign_in_wakes_the_removal_that_waits_for_the_probe(self):
         """Catches a reserved post-sign-in probe freed without waking `_idle`: a removal would wait out its drain (#2465)."""
-        waiting, waiters, armed = threading.Event(), [], []
+        waiting, waiters, armed, reached = threading.Event(), [], [], []
 
         def predicate():
             if "work" in svc._probing:
@@ -1671,7 +1671,7 @@ class SigninServiceTest(Case):
                 return job()
             waiters.append(threading.Thread(target=waiter, daemon=True))
             waiters[0].start()
-            self.assertTrue(waiting.wait(5))
+            reached.append(waiting.wait(5))
             raise OSError("no thread")
 
         svc, _ = self.signin_world(dispatch=refuse)
@@ -1688,6 +1688,8 @@ class SigninServiceTest(Case):
             with svc._ingest:
                 svc._idle.notify_all()
             waiters[0].join(5)
+        # Asserted here, not in the dispatcher: the service would take an assertion raised there for a dispatch failure.
+        self.assertEqual(reached, [True])
         self.assertFalse(stuck)
 
     def test_a_probe_dispatch_failing_after_a_sign_in_escapes_no_thread_name(self):
@@ -1708,6 +1710,31 @@ class SigninServiceTest(Case):
             self.end_run("work")
         self.assertEqual(err.getvalue().splitlines(), ["console: probe_failed OSError"])
         self.assertNotIn("work", svc._probing)
+
+    def test_a_failed_dispatch_after_a_sign_in_names_no_profile_a_removal_has_since_cleared(self):
+        """Catches the failure line asking, after the dispatch freed its mark, whether the profile is a colleague's: a removal that finishes in between has cleared that, and the line would name the profile (#2465)."""
+        def refuse(job):
+            if armed:
+                raise OSError("no thread")
+            return job()
+
+        armed = []
+        svc, _ = self.signin_world(dispatch=refuse)
+        svc.start_signin("work")
+        svc._account_owners = {"work": "guest"}
+        retire = svc._retire_probe
+
+        def retired_then_removed(one):
+            retire(one)
+            svc._account_owners.pop(one.profile, None)
+
+        svc._retire_probe = retired_then_removed
+        self.answers["work"] = signin.Status("signed_in", None)
+        armed.append(1)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.end_run("work")
+        self.assertEqual(err.getvalue().splitlines(), ["console: probe_failed OSError"])
 
     def test_close_waits_for_a_probe_worker_it_started_before_the_worker_is_listed(self):
         """Guard, not a fix: `close` already joined every probe worker it started, even one not yet listed; this pins that for the sign-in probe (issue 2465)."""

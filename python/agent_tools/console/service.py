@@ -6411,12 +6411,14 @@ class ConsoleService(ActionPermit):
                 del self._signin_live[profile]
             self._publish()
             after = self._reserve_probe_after_signin(profile) if outcome == "signed_in" else None
+            # Asked while reserving: a failed dispatch frees the mark, and a removal waiting on it may clear the owner before the line below.
+            label = "" if profile in self._account_owners else f"{profile} "
         if after is not None:
             try:
                 self._dispatch_probes([after], read=False)
             except Exception as error:
                 # Never out of the watcher thread: its default excepthook prints the thread's name, which carries the profile.
-                print(f"console: probe_failed {self._probe_label(after)}{type(error).__name__}", file=sys.stderr)
+                print(f"console: probe_failed {label}{type(error).__name__}", file=sys.stderr)
 
     def _signin_refuse_unless_listed(self, profile: str) -> signin_run.SignIns:
         if self._signin_runs is None:
