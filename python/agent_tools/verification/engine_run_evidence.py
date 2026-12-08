@@ -64,7 +64,7 @@ EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"),
 
 
 ROLES = ("planner", "implementer", "reviewer", "reviewer-lite")
-WAITS = ("usage-limit", "host-slot", "lock", "checks")
+WAITS = ("usage-limit", "host-slot", "host-build", "lock", "checks")
 TOKEN_COUNTS = frozenset(("input", "cache_write", "cache_read", "output"))
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 

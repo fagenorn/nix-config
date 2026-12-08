@@ -679,6 +679,16 @@ class FoldTableTest(unittest.TestCase):
         self.assertIs(folded.done, False)
         self.assertIs(folded.alive, False)
 
+    def test_a_host_build_wait_after_an_engine_fault_keeps_the_stop(self):
+        def at(kind, **members):
+            return engine_ledger.validate_event({**EXAMPLES[kind], **members})
+        faulted = [at("step_entered", step="scope", visit=1, stage="setup"),
+                   at("stop_reached", step="scope", stop="engine-fault", need="retry")]
+        waited = [*faulted, at("wait_started", wait="host-build", until=None), at("wait_ended", wait="host-build")]
+        walked = [*faulted, at("step_entered", step="draft", visit=1, stage="building")]
+        self.assertEqual(engine_ledger.fold(RUN, waited, never).stop["name"], "engine-fault")
+        self.assertIsNone(engine_ledger.fold(RUN, walked, never).stop)
+
     def test_the_fold_reads_no_file_and_no_clock(self):
         events = engine_ledger.replay(FIXTURES / "orphan.jsonl")
 

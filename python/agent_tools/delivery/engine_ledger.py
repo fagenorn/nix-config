@@ -76,7 +76,7 @@ from typing import Callable, Mapping, Sequence
 
 from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.delivery.procedure_terms import (
-    ENGINE_FAULT, INPUT_RE, NAME_RE, NEEDS, NO_RECORD, ROLES, STAGES, WAITS, _inside)
+    BUILD_WAIT, ENGINE_FAULT, INPUT_RE, NAME_RE, NEEDS, NO_RECORD, ROLES, STAGES, WAITS, _inside)
 from agent_tools.project_contract import agent_platform
 
 RUN_ID_RE = re.compile(r"^([1-9][0-9]*)-([0-9]{8}T[0-9]{6}Z)-([a-z0-9]{4})$")
@@ -93,8 +93,8 @@ NOT_DECISIVE = frozenset(("procedure_migrated", "procedure_reentered", "process_
 
 
 def last_decisive(events: Sequence[Mapping]) -> Mapping | None:
-    """The last of `events` that is not in `NOT_DECISIVE`, or None."""
-    return next((e for e in reversed(events) if e["event"] not in NOT_DECISIVE), None)
+    """The last of `events` not in `NOT_DECISIVE` and not a `host-build` wait, or None."""
+    return next((e for e in reversed(events) if e["event"] not in NOT_DECISIVE and e.get("wait") != BUILD_WAIT), None)
 
 # The members of each event type besides `event` and `at`.
 EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
@@ -911,7 +911,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     for event in events:
         kind = event["event"]
         last_event = event["at"]
-        if kind not in NOT_DECISIVE and stop and stop["name"] == ENGINE_FAULT:
+        if kind not in NOT_DECISIVE and event.get("wait") != BUILD_WAIT and stop and stop["name"] == ENGINE_FAULT:
             stop = None  # an engine fault is walked on: the next decisive event ends it
         visit = (event["step"], event["visit"]) if "visit" in event else None
         if kind in ("step_entered", "transition_taken") and visit not in entries:

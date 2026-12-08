@@ -98,6 +98,7 @@ PROVE = "prove"
 READINGS = ("moving", "waiting", "stopped", "not_running", "done")
 WAIT_TEXT = {"usage-limit": "waiting out a usage limit",
              "host-slot": "waiting for a free session slot on this host",
+             "host-build": "waiting for a free build slot on this host",
              "lock": sprints.NOW_LOCK_TEXT, "checks": sprints.NOW_CI_TEXT}
 # What follows the stop's name. A stop for the owner's decision is the manager's to answer, so it reads that and
 # never asks the owner, whose heading says they are done for now.
@@ -166,7 +167,7 @@ def _line_reading(state: RunState) -> str:
     if kind == "not_running":
         return f"{stage_text(state)}, {NOT_RUNNING_TEXT}"
     if kind == "waiting":
-        return f"{stage_text(state)}, {wait_text(state)}"
+        return wait_text(state) if state.stage is None else f"{stage_text(state)}, {wait_text(state)}"
     return f"{stage_text(state)}, moving"
 
 
@@ -182,16 +183,19 @@ def stop_awaited(state: RunState) -> bool:
             and state.stop["name"] != procedure_terms.ENGINE_UPDATED)  # type: ignore[index]
 
 
+def _decisive(event: Mapping) -> bool:
+    return event["event"] not in engine_ledger.NOT_DECISIVE and event.get("wait") != procedure_terms.BUILD_WAIT
+
+
 def stop_key(state: RunState, events: Sequence[Mapping] = ()) -> str:
     """The identity of one stop of a run: the run, the stop's name, and the time and ledger position of the run's last
     decisive event.
 
     `events` are the run's own events. A housekeeping event (`engine_ledger.NOT_DECISIVE`, such as a stray sweep's
-    `process_stopped`) can land on a stopped run and leaves its stop in place, so it does not move the key. The position
-    tells two stops of one name that fall in one second apart.
+    `process_stopped`) can land on a stopped run and leaves its stop in place, so it does not move the key; nor does a
+    `host-build` wait. The position tells two stops of one name that fall in one second apart.
     """
-    position = next((i for i in range(len(events) - 1, -1, -1) if events[i]["event"] not in engine_ledger.NOT_DECISIVE),
-                    None)
+    position = next((i for i in range(len(events) - 1, -1, -1) if _decisive(events[i])), None)
     at = events[position]["at"] if position is not None else state.last_event
     return f"{state.run} {state.stop['name']} {at} {position}"  # type: ignore[index]
 
@@ -224,14 +228,14 @@ def _ended(state: RunState, kind: str) -> bool:
 
 
 def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = None) -> dict | None:
-    """The run's entry for the page; None before its first step unless it stopped there (a claim lost),
-    or a day after it ended.
+    """The run's entry for the page; None before its first step unless it stopped there (a claim lost) or waits there
+    (for a host build slot, ADR-delivery-042), or a day after it ended.
 
     Its `spend` is the run's figure over the days of the spend view (`spend.run_figure`), null without one.
     """
-    if state.stage is None and not state.stop:
-        return None
     kind = reading(state)
+    if state.stage is None and not state.stop and kind != "waiting":
+        return None
     if now_ms is not None and _ended(state, kind):
         last_ms = parse_rfc3339_utc(state.last_event).timestamp() * 1000  # type: ignore[arg-type]
         if now_ms - last_ms >= ENDED_SHOWN_MS:
@@ -308,8 +312,8 @@ class SprintEngine:
 
     @property
     def later(self) -> str | None:
-        """The wait that ends by itself, a usage limit before a free host slot."""
-        for wait in ("usage-limit", "host-slot"):
+        """The wait that ends by itself, a usage limit before a free host slot, a session slot before a build slot."""
+        for wait in ("usage-limit", "host-slot", "host-build"):
             if wait in self.waits:
                 return WAIT_TEXT[wait]
         return None
@@ -361,7 +365,7 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
         if kind == "stopped" and state.issue in closed:
             continue
         shown.add(state.issue)
-        if kind in ("moving", "waiting"):
+        if kind in ("moving", "waiting") and state.stage is not None:
             stages.append((state.issue, state.stage, stage_text(state)))
         moving = moving or kind == "moving"
         if kind == "moving":

@@ -30,6 +30,8 @@ path that exists and is not a stack record file (only an absent one means unstac
 whichever entry continues it, and a run created without the file is unstacked. A stop at `blocker-dropped` ends its detail
 with a sentence naming the run's blocker.
 
+A run holds one of the host's build slots for its whole walk, waiting as the `host-build` wait, which a stop request ends (`agent_tools.hosts.build_slot`, ADR-delivery-042).
+
 An agent step runs as one headless session (`engine_session`) in the project root: its role body, rendered prompt and a
 session record are stored under the run's `sessions/`, the session holds one of the engine route's agent slots
 (`engine_slots`; the slots of the root run's directory, or of the batch directory `deliver` was given, ADR-delivery-031)
@@ -214,6 +216,7 @@ from agent_tools.delivery.engine_ledger import (
     creation_lock_path, lock_creation as _lock_creation, lock_holder, now as _now, release as _release, take_run_lock as _take_run_lock)
 from agent_tools.delivery.engine_runs import Refused, load as _load
 from agent_tools.project_contract import agent_platform, resolve_project
+from agent_tools.hosts import build_slot
 
 EXIT_DONE = 0
 EXIT_FAULT = 1
@@ -535,29 +538,33 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         _release(held)
         raise
     try:
-        if moved is not None:
-            return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock, answer))
-        if continued:
-            origin = _reload_origin(run_dir)
-            parked = _parked_stop(run_dir)
-            try:
-                _continue(run_dir, table, inputs, answer)
-            except (engine_session.EngineStop, engine_stop.Stopped):
-                raise
-            except Exception as error:  # a recovery grading that raises ends the run at the stop, as a walk's error does
-                if not engine_session.ending():
-                    engine_ledger.record_fault(run_dir, error)
-                raise Fault(str(error) or type(error).__name__) from error
-            if origin is not None:
-                engine_ledger.append_event(run_dir, {"event": "run_reloaded", "at": _now(),
-                                                     "from": origin, "to": dict(installed)})
-        engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
-                                      tracker=tracker_factory, identity=identity)
-        return _parked(table, guard, run_dir, supplied["repo"], issue,
-                       _walk_recorded(run_dir, table,
-                                      _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch),
-                                              tuple(snapshot["bindings"]["paths"]["standards"])),
-                                      clock, renew_first=continued and parked))
+        with build_slot.hold(build_slot.declared(), on_wait=lambda: _record(run_dir, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
+                             on_waited=lambda: _record(run_dir, "wait_ended", wait=procedure_terms.BUILD_WAIT), stop=lambda: engine_stop.requested(run_dir, holder)):
+            if moved is not None:
+                return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock, answer))
+            if continued:
+                origin = engine_resume.reload_origin(run_dir)
+                parked = _parked_stop(run_dir)
+                try:
+                    _continue(run_dir, table, inputs, answer)
+                except (engine_session.EngineStop, engine_stop.Stopped):
+                    raise
+                except Exception as error:  # a recovery grading that raises ends the run at the stop, as a walk's error does
+                    if not engine_session.ending():
+                        engine_ledger.record_fault(run_dir, error)
+                    raise Fault(str(error) or type(error).__name__) from error
+                if origin is not None:
+                    engine_ledger.append_event(run_dir, {"event": "run_reloaded", "at": _now(),
+                                                         "from": origin, "to": dict(installed)})
+            engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
+                                          tracker=tracker_factory, identity=identity)
+            return _parked(table, guard, run_dir, supplied["repo"], issue,
+                           _walk_recorded(run_dir, table,
+                                          _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch),
+                                                  tuple(snapshot["bindings"]["paths"]["standards"])),
+                                          clock, renew_first=continued and parked))
+    except build_slot.WaitStopped:  # a request ended the wait for a build slot
+        return _parked(table, guard, run_dir, supplied["repo"], issue, _stopped(run_dir, _last_entered(run_dir)))
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
     finally:
@@ -577,31 +584,6 @@ def _parked_stop(run_dir: Path) -> bool:
     """Whether the run's last stop is one for the owner's decision, which `_parked` left its claim marked `stopped` at."""
     stops = [e for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] == "stop_reached"]
     return bool(stops) and stops[-1]["need"] == OWNER_DECISION
-
-
-def _reload_origin(run_dir: Path) -> dict | None:
-    """The `from` fingerprint of the `engine_reloading` behind the run's last stop when that stop is `engine-updated`.
-
-    None when the last of its `stop_reached`, `run_continued` and `run_reloaded` is not that stop, or no
-    `engine_reloading` is found: the one in the run's own ledger, else the latest in a child run a `call` names
-    (a call's stop is the child's)."""
-    ledger = engine_ledger.replay(run_dir / "events.jsonl")
-    last = next((e for e in reversed(ledger) if e["event"] in ("stop_reached", "run_continued", "run_reloaded")), None)
-    if last is None or last["event"] != "stop_reached" or last["stop"] != procedure_terms.ENGINE_UPDATED:
-        return None
-    return _reloading_from(run_dir, set())
-
-
-def _reloading_from(run_dir: Path, seen: set[str]) -> dict | None:
-    seen.add(run_dir.name)
-    for event in reversed(engine_ledger.replay(run_dir / "events.jsonl")):
-        if event["event"] == "engine_reloading":
-            return dict(event["from"])
-        if event["event"] == "call" and event["child"] not in seen:
-            found = _reloading_from(engine_ledger.runs_root() / event["child"], seen)
-            if found is not None:
-                return found
-    return None
 
 
 def _adopt_started(run_dir: Path, holder: dict[str, object]) -> None:

@@ -114,7 +114,8 @@ class GuardPolicyWorld:
         self.env = {**os.environ, "HOME": str(self.home), "GITHUB_TOKEN": "harness-token",
                     "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                     "PYTHONPATH": str(REPO_ROOT / "python"),
-                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+                    "BUILD_SLOT_DIR": str(self.tmp / "build-slots")}  # never the host's directory (#2447)
 
     def _save(self) -> None:
         (self.state / "identities.json").write_text(json.dumps(self.identities), "utf-8")
