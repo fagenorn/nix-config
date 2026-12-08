@@ -3,6 +3,7 @@ fixtures are those of `test_console_idle_service`.
 
 Run: just agent-workflow-tests
 """
+from agent_tools.console import signin
 from .test_console_idle_service import RESET, IdleCase
 from .test_console_revive_service import GOAL, T0
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -89,6 +90,43 @@ class AccountOutServiceTest(IdleCase):
             self.poll(svc, 400)
             self.assertEqual(self.continued(), [])
             self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+
+    def test_a_mark_set_after_a_room_reading_is_not_cleared_by_an_earlier_out_readings_reset(self):
+        svc, sid, _ = self.arrived()
+        self.report(svc, 50, self.exhausted(RESET))
+        self.report(svc, 50, self.weekly(0.1))
+        self.mark(svc, sid, 100)
+        for seconds in (400, 900, 1500):
+            self.poll(svc, seconds)
+        self.assertEqual(self.continued(), [])
+        self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+
+    def test_the_reset_of_an_account_read_out_through_another_profile_clears_the_mark(self):
+        svc, sid, _ = self.arrived()
+        self.append(svc, [signin.entry(name, signin.Status("signed_in", None, "acct-1"))
+                          for name in ("work", "home")])
+        self.report(svc, 50, self.weekly(0.1))
+        self.mark(svc, sid, 50)
+        self.now[0] += 50
+        self.append(svc, [("capacity.reading", None, {"profile": "home", **self.exhausted(RESET)})])
+        self.poll(svc, 300)
+        self.assertEqual(self.continued(), [])
+        self.assertIn("no allowance left", self.entry(svc, sid)["now_text"])
+        self.poll(svc, 4000)
+        self.assertEqual(self.continued(), [{"sprint_id": sid, "goal": GOAL}])
+        self.assertIsNone(svc._sprints[sid].no_progress_at)
+
+    def test_a_manager_whose_profile_is_gone_is_not_recorded_continued_without_a_reading_of_room(self):
+        svc, sid, dirs = self.arrived()
+        self.mark(svc, sid, 100)
+        self.report(svc, 100, self.exhausted(RESET))
+        svc.close()
+        self.now[0] = T0 + 4200
+        second = self.begin(profile_dirs=[d for d in dirs if d.name != "work"])
+        self.poll(second, 4200)
+        self.poll(second, 4300)
+        self.assertEqual(self.continued(), [])
+        self.assertIsNotNone(second._sprints[sid].no_progress_at)
 
     def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
         svc, sid, _ = self.arrived()

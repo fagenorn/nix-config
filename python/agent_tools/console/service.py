@@ -1798,8 +1798,9 @@ conclusive listing again. It launches only when that listing shows neither the n
 stopped, no folded session of that name is left unstopped, and the move still holds; the same is checked
 again after the permission read, with a fresh conclusive listing. Nothing listed to stop only releases it, unless the owner asked for the move.
 On each poll `revive()` first records `sprint.continued {sprint_id, goal}` by the console for each open sprint whose
-`no_progress_at` is set, whose manager's account has room (`_quota_wait` is None) and whose profile's
-`capacity.CapacityState.out_through` is open or at or after the mark (`_continue_at_reset`, issue 2400, ADR-console-115): the
+`no_progress_at` is set, whose manager's account is read as having room now (`_quota_wait` is None and a reading of it, so a profile the
+console lacks never counts) and whose `capacity.account_out_through` (the `out_through` of the newest reading among the
+profiles on the manager's account) is open or at or after the mark (`_continue_at_reset`, issue 2400, ADR-console-115): the
 reset clears the mark, so the return and the idle nudge are no longer blocked. A mark set while the account had room, with no
 out reading after it, stays.
 `revive()` also keeps in `_room` the ids of the open sprints whose manager's account is out and for which `_move_target` finds another
@@ -9282,13 +9283,19 @@ class ConsoleService(ActionPermit):
 
     def _continue_at_reset(self) -> None:
         """Under the ingest lock: record `sprint.continued` by the console for each open sprint whose no-progress mark the
-        reset of its manager's account clears (issue 2400, ADR-console-115): marked, its manager's account has room
-        (`_quota_wait` is None) and its profile's `out_through` is open or at or after the mark. The fold is persisted, so
-        a reset that came while the console was down is recorded on the first poll after start."""
+        reset of its manager's account clears (issue 2400, ADR-console-115): marked, its manager's account read as having
+        room now (a reading of it, not a profile the console lacks) and `capacity.account_out_through` open or at or after
+        the mark. The fold is persisted, so a reset that came while the console was down is recorded on the first poll
+        after start."""
+        view = capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins)
         for sprint_id, sprint in list(self._sprints.items()):
-            if sprint.no_progress_at is None or sprint.manager is None or self._quota_wait(sprint) is not None:
+            if (sprint.no_progress_at is None or sprint.manager is None or sprints.ended_at(sprint) is not None
+                    or self._quota_wait(sprint) is not None):
                 continue
-            through = self._capacity.out_through.get(sprint.manager.profile)
+            room = next((e for e in view["profiles"] if e["profile"] == sprint.manager.profile), None)
+            if room is None or room["state"] not in ("ok", "reset") or room["signin"]["state"] == "signed_out":
+                continue
+            through = capacity.account_out_through(view, self._capacity, sprint.manager.profile)
             if through is not None and through >= datetime.fromisoformat(sprint.no_progress_at).timestamp():
                 self._apply(self.log.append([(SPRINT_CONTINUED, sprint.project_id, {
                     "sprint_id": sprint_id, "goal": sprint.goal})]))

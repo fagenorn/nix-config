@@ -295,6 +295,21 @@ class CapacityStateTest(unittest.TestCase):
         self.assertEqual(capacity_state(events[2:], step), whole)
         self.assertEqual(step.readings["work"].reset, T + 2)
 
+    def test_a_reading_that_is_not_out_ends_an_out_stretch_that_had_a_reset_ahead(self):
+        out = {**report(http_status=429, status="rejected", binding="7d",
+                        windows={"7d": window("rejected", 1.0, T + 3600)}), "profile": "work"}
+        room = {**report(windows={"7d": window("allowed", 0.1, T + 3600)}), "profile": "work"}
+        table = [
+            ("out, then room before its reset", [event(50, READING, out), event(100, READING, room)], T + 100),
+            ("out, room, then out again", [event(50, READING, out), event(100, READING, room),
+                                           event(150, READING, out)], T + 3600),
+            ("out through a reset that has passed, then room", [event(50, READING, out),
+                                                                 event(4000, READING, room)], T + 3600),
+        ]
+        for name, events, through in table:
+            with self.subTest(name):
+                self.assertEqual(capacity_state(events).out_through, {"work": through})
+
 
 class CapacityViewTest(unittest.TestCase):
     def state_of(self, kinds, now=T):
