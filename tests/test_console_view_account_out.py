@@ -204,7 +204,9 @@ class AccountOutCardTest(unittest.TestCase):
             ("move", self.marked, True, "colleague"),
             ("signout", self.sprint, None, "colleague"),
             ("signout", self.sprint, False, "colleague"),
+            ("signout", self.marked, False, "colleague"),
             ("auto", self.sprint, None, None),
+            ("auto", self.marked, None, None),
         )
         for action, sprint, offer, owner in cases:
             with self.subTest(action=action, offer=offer):

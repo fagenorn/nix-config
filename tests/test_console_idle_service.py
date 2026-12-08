@@ -975,7 +975,7 @@ class IdleQuotaTest(IdleCase):
         self.assertEqual(self.stops, [])
         self.assert_move_ended(svc, sid)
 
-    def test_a_listed_manager_is_not_moved_while_it_works_without_a_stopper_or_after_three_bring_backs(self):
+    def test_a_listed_manager_is_not_moved_while_it_works_without_a_stopper_or_after_three_bring_backs_and_a_marked_one_is(self):
         with self.subTest("working"):
             svc, sid = self.listed_out()
             self.seen_row(svc, sid, state="working")
@@ -1002,6 +1002,15 @@ class IdleQuotaTest(IdleCase):
             self.poll(svc, 300)
             self.assertEqual(self.stops, [])
             self.assertEqual([c.profile for c in self.launches.calls], ["work"])
+        with self.subTest("the no-progress item is open (#2418: the mark holds nothing)"):
+            self.setUp()
+            svc, sid = self.listed_out()
+            self.append(svc, [("manager.no_progress", "owner/p01", {
+                "sprint_id": sid, "goal": GOAL, "status": None})])
+            self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+            self.poll(svc, 300)
+            self.assertEqual(len(self.stops), 1)
+            self.assertEqual([c.profile for c in self.launches.calls], ["work", "home"])
 
     def test_a_listed_move_whose_manager_left_the_listing_before_the_stop_is_left_to_the_bring_back(self):
         svc, sid = self.listed_out()
