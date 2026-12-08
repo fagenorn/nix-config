@@ -865,7 +865,7 @@ that login ("waiting for <login>'s approval of the brief"; the login's own page 
 it is counted in the part "<n> waiting, not on you" (#2401), the part that counts a sprint waiting beside open cards. The owner's view counts such a
 sprint there (`turns.count_line` with `elsewhere`), because it waits on its colleague. A colleague view's `turns` counts it as it counts every owner-turn sprint, because the view does not know its reader; the page
 then rewrites the line by whom each row waits on: "<n> waits on you" for the rows that wait on the reader (`turn_to` is the reader's login), and every other owner-turn row, the owner's with no
-`turn_to` and another colleague's with theirs, in "<n> waiting, not on you" with the rows already counted there; no visible row is counted nowhere. A host-slot wait, CI, the land lock and an idle sprint are all moving.
+`turn_to` and another colleague's with theirs, in "<n> waiting, not on you" with the rows already counted there; no visible row is counted nowhere. A host-slot wait, CI, the land lock and an idle sprint are all moving. A manager's quota wait the console moves itself (`MOVING_TO_ROOM_TEXT`) is moving too, `turn_text` "moving to another account" and `sign` `moving`, never paused: `paused` is only for a sprint someone paused (#2418).
 `sign` (#2399, `sprint_sign`) is what the row's icon shows, null for an ended sprint: `paused` for a paused turn, and for a moving turn
 that a stated pause or stated wait is labelling (a moving run keeps the label, not the sign); else `moving` when work moves, that is the
 manager session works now, `SprintEngine.moving_issues` is not empty, or a delivery of its sessions (`sprint_delivery_moves`) moved within
@@ -874,7 +874,7 @@ manager session works now, `SprintEngine.moving_issues` is not empty, or a deliv
 draws the pause icon only for `paused`, `owner` and `lead` (`turnLook`).
 `turns` (#1806) is null with no running sprint; else over the running sprints of every project entry, quiet groups included,
 `text` is the count line (`turns.count_line`: the sprints by turn in rank order, an empty turn left out, "1 waits on you",
-"2 wait on you", "1 on the lead", "4 moving on their own", "<n> may be stuck" (#2270: the moving sprints whose `turn_text` is "may be stuck", counted apart right after the moving part, which counts only the rest and is left out when none is left), "<n> waiting, not on you" (#2401: the paused sprints whose `turn_text` counts open cards, counted apart right before the paused part, which counts only the sprints someone paused), "1 paused until", "<n> paused, the first until" when several are
+"2 wait on you", "1 on the lead", "4 moving on their own", "<n> moving to another account" (#2418: the moving sprints whose `turn_text` is "moving to another account", the console moving the manager itself, counted apart right after the moving part), "<n> may be stuck" (#2270: the moving sprints whose `turn_text` is "may be stuck", counted apart right after the moving part, which counts only the rest and is left out when none is left), "<n> waiting, not on you" (#2401: the paused sprints whose `turn_text` counts open cards, counted apart right before the paused part, which counts only the sprints someone paused), "1 paused until", "<n> paused, the first until" when several are
 paused and one has a time, else "<n> paused"), `until` the earliest pause time the line names (the page writes it in weekday form)
 and `order` the running sprints' ids by rank owner, lead, moving, paused, in the view's order within a rank (`turns.order`).
 `faults_text` is "1 problem users are hitting" or "<n> problems users are hitting" for the sprint's open live faults, null with none.
@@ -1062,6 +1062,7 @@ from agent_tools.console.turns import (
     MOVING as TURN_MOVING,
     PAUSED as TURN_PAUSED,
     RULE_LATER,
+    RULE_MOVED,
     RULE_OTHER,
     RULE_CARD_WAIT,
     RULE_OWNER,
@@ -2644,8 +2645,10 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     # it (`waiting` less its own open questions and pending looks, which are cards): the owner's turn is read as the colleague's.
     theirs = (colleague if rule == RULE_OWNER and not deaf
               and waiting - len(open_questions(state)) - len(pending_looks(state)) == 0 else None)
-    turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until, theirs, waiting)
-    sign = (None if ended is not None else
+    moved = self_moved and rule == RULE_QUOTA
+    turn = sprint_turn(None if ended is not None else RULE_LATER if limit else RULE_MOVED if moved else rule,
+                       ball, until, theirs, waiting)
+    sign = (None if ended is not None else TURN_MOVING if moved else
             sprint_sign(turn.turn, ball, hold is not None, manager_working or bool(engine.moving_issues)
                         or (delivered_ms is not None and now_ms is not None and now_ms - delivered_ms < QUIET_AFTER_MS)))
     now_titled = (progressing and work is not None and now_text is not None and now_text in (

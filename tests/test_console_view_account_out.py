@@ -250,7 +250,9 @@ class AccountOutCardTest(unittest.TestCase):
                 row = entry(shown)
                 self.assertEqual((row["now_text"], row["state_text"], row["manager_text"]), (MOVING,) * 3)
                 self.assertEqual((row["now_until"], row["state_until"], row["manager_until"]), (None,) * 3)
-                self.assertNotEqual(row["turn_text"], "paused until")
+                self.assertEqual((row["turn"], row["turn_text"], row["turn_until"], row["sign"]),
+                                 ("moving", "moving to another account", None, "moving"))
+                self.assertEqual(shown["turns"]["text"], "1 moving to another account")
 
     def test_the_row_reads_the_reset_not_a_move_when_the_console_will_not_move_the_manager(self):
         for label, sprint in (("marked", self.marked), ("unmarked", self.sprint)):
@@ -258,6 +260,7 @@ class AccountOutCardTest(unittest.TestCase):
                 unmoved = line(sprint, self.NOW, capacity=out(), room=[A], unmoved=[A])
                 self.assertEqual(self.cards(unmoved), [])
                 self.assertEqual(entry(unmoved)["manager_text"], KNOWN)
+                self.assertEqual((entry(unmoved)["turn"], entry(unmoved)["turn_text"]), ("paused", "paused until"))
                 owned = out()
                 owned["profiles"][0]["owner"] = "colleague"
                 self.assertEqual([c["action"] for c in self.cards(

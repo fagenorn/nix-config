@@ -211,6 +211,15 @@ class DeskCountTest(unittest.TestCase):
                          "a colleague's view does not know its reader, so its page splits the owner-turn rows")
         self.assertEqual(count_line(rows[1:2], elsewhere=True), ("1 waiting, not on you", None))
 
+    def test_a_sprint_moved_to_another_account_is_counted_apart_from_the_moving_ones(self):
+        rows = [{"sprint_id": "a", "turn": "moving", "turn_text": "moving on its own"},
+                {"sprint_id": "b", "turn": "moving", "turn_text": "moving to another account"},
+                {"sprint_id": "c", "turn": "moving", "turn_text": "may be stuck"},
+                {"sprint_id": "d", "turn": "paused", "turn_text": "paused"}]
+        self.assertEqual(count_line(rows), (
+            "1 moving on its own, 1 moving to another account, 1 may be stuck, 1 paused", None))
+        self.assertEqual(count_line(rows[1:2]), ("1 moving to another account", None))
+
     def test_a_sprint_that_may_be_stuck_is_counted_apart_from_the_moving_ones(self):
         ids = self.IDS
         sprints = [reported(s, NOW - MIN, issues=s.report.issues) if s.sprint_id in (ids["b"], ids["c"], ids["f"])
