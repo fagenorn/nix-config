@@ -309,6 +309,9 @@ class CapacityStateTest(unittest.TestCase):
                                            event(150, READING, out)], T + 3600),
             ("out through a reset that has passed, then room", [event(50, READING, out),
                                                                  event(4000, READING, room)], T + 3600),
+            ("out until later, then out again until an earlier reset", [
+                event(50, READING, {**out, "windows": {"7d": window("rejected", 1.0, T + 7200)}}),
+                event(100, READING, out)], T + 3600),
         ]
         for name, events, through in table:
             with self.subTest(name):

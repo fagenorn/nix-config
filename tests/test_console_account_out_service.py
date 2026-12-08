@@ -116,6 +116,22 @@ class AccountOutServiceTest(IdleCase):
         self.assertEqual(self.continued(), [{"sprint_id": sid, "goal": GOAL}])
         self.assertIsNone(svc._sprints[sid].no_progress_at)
 
+    def test_the_reset_of_an_account_read_out_through_one_profile_and_room_through_another_clears_the_mark(self):
+        svc, sid, _ = self.arrived()
+        self.append(svc, [signin.entry(name, signin.Status("signed_in", None, "acct-1"))
+                          for name in ("work", "home")])
+        self.report(svc, 50, self.weekly(0.1))
+        self.mark(svc, sid, 50)
+        self.now[0] += 50
+        self.append(svc, [("capacity.reading", None, {"profile": "home", **self.exhausted(RESET)})])
+        self.poll(svc, 300)
+        self.assertEqual(self.continued(), [])
+        self.now[0] += 100
+        self.append(svc, [("capacity.reading", None, {"profile": "work", **self.weekly(0.1)})])
+        self.poll(svc, 400)
+        self.assertEqual(self.continued(), [{"sprint_id": sid, "goal": GOAL}])
+        self.assertIsNone(svc._sprints[sid].no_progress_at)
+
     def test_an_ended_sprint_is_not_recorded_continued_at_the_reset(self):
         svc, sid, _ = self.arrived()
         self.mark(svc, sid, 100)

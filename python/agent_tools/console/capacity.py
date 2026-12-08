@@ -35,8 +35,9 @@ profile's readings show it out, absent for a profile never read out. A reading i
 reading's own time (its event's `at`), reads it out; it then counts through its `out_until`, and with none known it
 counts through the next reading of that profile that is not out, and stays open (`math.inf`) while none has come. A
 reading that is not out ends an entry still open, or with a reset ahead of that reading, at its own time: the profile
-then has room, so a mark set after it is not one the reset clears. A later reading changes an entry only for its own
-profile, and an entry already ended is never moved earlier. The service reads it to clear a no-progress mark at the
+then has room, so a mark set after it is not one the reset clears. A later out reading replaces the reset of an entry
+(it may revise it earlier); an entry already ended is never moved earlier. `account_out_through` folds the profiles of
+one account: each other profile's entry is closed by the account's newest reading as above, and the latest counts. The service reads it to clear a no-progress mark at the
 reset (`account_out_through`).
 
 `profile_capacity` returns `{"profile", "state", "week_left", "five_hour_left", "week_reset",
@@ -272,9 +273,9 @@ def report_entries(report: dict, profile: str) -> list[tuple[str, None, dict]]:
 
 
 def _out_through(held: float | None, reading: Reading) -> float | None:
-    """The profile's `out_through` after `reading`: an out reading counts through its known reset, else stays open
-    (`math.inf`); a reading that is not out ends a stretch still open or with a reset ahead at its own time and changes
-    nothing else."""
+    """The profile's `out_through` after `reading`: an out reading counts through its own known reset (a later reading
+    that revises the reset earlier wins), else stays open (`math.inf`); a reading that is not out ends a stretch still open
+    or with a reset ahead at its own time and changes nothing else."""
     at = datetime.fromisoformat(reading.at).timestamp()
     entry = profile_capacity(reading.profile, reading, at)
     if entry["state"] != "out":
@@ -282,7 +283,7 @@ def _out_through(held: float | None, reading: Reading) -> float | None:
     if entry["out_until"] is None:
         return math.inf
     reset = datetime.fromisoformat(entry["out_until"]).timestamp()
-    return reset if held is None or held == math.inf else max(held, reset)
+    return reset
 
 
 def capacity_state(events: Iterable[Event], state: CapacityState | None = None) -> CapacityState:
@@ -507,14 +508,20 @@ EMPTY = capacity_view((), CapacityState({}, {}), 0.0)
 
 
 def account_out_through(view: Mapping, state: CapacityState, profile: str) -> float | None:
-    """The `out_through` of `profile`'s account (issue 2400, ADR-console-116): that of the profile, among it and the
-    profiles on the same account, whose reading is the newest, the reading the view shows for all of them; None when
-    none holds a reading or that one was never out."""
+    """The `out_through` of `profile`'s account (issue 2400, ADR-console-116): the latest of the `out_through` of it and of the
+    profiles on the same account, each first closed by the account's newest reading (the one the view shows for all of
+    them) as a reading of the profile itself would close it, so a profile whose last reading was out is not left open when
+    another profile of the account has read room since; None when none holds a reading or none was ever out."""
     for entry in view["profiles"]:
         if entry["profile"] == profile:
             held = [state.readings[name] for name in (profile, *entry["same_account_as"]) if name in state.readings]
             newest = max(held, key=lambda reading: reading.seq, default=None)
-            return None if newest is None else state.out_through.get(newest.profile)
+            if newest is None:
+                return None
+            through = [state.out_through.get(newest.profile)]
+            through += [_out_through(state.out_through.get(reading.profile), newest)
+                        for reading in held if reading is not newest]
+            return max((t for t in through if t is not None), default=None)
     return None
 
 
