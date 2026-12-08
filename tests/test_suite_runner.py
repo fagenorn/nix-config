@@ -34,6 +34,7 @@ from pathlib import Path
 
 from agent_tools.delivery import engine_stop, suite_runner
 from agent_tools.delivery.suite_runner import MemberResult
+from agent_tools.hosts import build_slot
 from tests.process_liveness import process_alive
 from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 
@@ -375,6 +376,33 @@ CACHE_MEMBER = textwrap.dedent('''\
                 "cached": Path(importlib.util.cache_from_source(__file__)).is_file(),
                 "writing": not sys.dont_write_bytecode,
                 "beside": (Path(__file__).parent / "__pycache__").exists()}))
+''')
+
+# A member that reports the build slot directory it is given, whether it inherited a slot, and whether it can take
+# one of a single slot at once (issue 2492).
+SLOT_PROBE_MEMBER = textwrap.dedent('''\
+    import json
+    import os
+    import unittest
+    from pathlib import Path
+
+    from agent_tools.hosts import build_slot
+
+    BARRIER = Path(os.environ["SUITE_RUNNER_TEST_BARRIER"])
+    NAME = Path(__file__).name
+
+
+    class Member(unittest.TestCase):
+        def test_member(self):
+            record = {"dir": os.environ.get(build_slot.DIR_ENV),
+                      "inherited_slot": os.environ.get(build_slot.ENV)}
+            try:
+                with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+                    record["held"] = True
+            except build_slot.NoBuildSlot:
+                record["held"] = False
+            record["dir_exists"] = Path(record["dir"]).is_dir()
+            (BARRIER / "seen" / NAME).write_text(json.dumps(record))
 ''')
 
 RUNNER_LINE = re.compile(r"^suite-runner: ")
@@ -1455,6 +1483,31 @@ class BytecodeCacheTest(RunnerCase):
 
     def test_parallel_members_share_one_cache_the_run_removes(self):
         self.assert_members_share_one_removed_cache("2")
+
+
+class BuildSlotDirectoryTest(RunnerCase):
+    """Every member gets a throwaway build slot directory the run removes, never the host's (issue 2492)."""
+
+    def test_every_member_takes_a_build_slot_from_a_throwaway_directory_while_every_slot_of_the_inherited_one_is_held(self):
+        held_dir = self.work.parent / "held-slots"
+        for jobs in ("1", "2"):
+            with self.subTest(jobs=jobs), mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(held_dir)}):
+                os.environ.pop(build_slot.ENV, None)
+                for old in (self.barrier / "seen").iterdir():
+                    old.unlink()
+                member = self.member("test_slot_probe.py", SLOT_PROBE_MEMBER)
+                with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None):
+                    result = self.run_suite(
+                        "--jobs", jobs, member,
+                        env={build_slot.DIR_ENV: str(held_dir),
+                             build_slot.ENV: f"{held_dir / 'slot-0.lock'}:99"})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                seen = json.loads((self.barrier / "seen" / member).read_text(encoding="utf-8"))
+                self.assertNotIn(seen["dir"], (str(held_dir), build_slot.DEFAULT_SLOT_DIR))
+                self.assertTrue(seen["held"], seen)
+                self.assertTrue(seen["dir_exists"], seen)
+                self.assertIsNone(seen["inherited_slot"], seen)
+                self.assertFalse(Path(seen["dir"]).exists(), seen)
 
 
 class RecipeWiringTest(unittest.TestCase):
