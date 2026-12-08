@@ -578,6 +578,21 @@ class IdleServiceTest(IdleCase):
         self.assertEqual(self.rows("manager.stalled"), [])
         self.assertEqual(len(self.launches.calls), 1)
 
+    def test_a_manager_gone_from_a_marked_sprint_whose_account_never_ran_out_is_woken_and_the_mark_stays(self):
+        svc, sid = self.idle_service()
+        self.reach_no_progress(svc, sid)
+        self.listed = {}
+        self.gone(svc)
+        self.assertEqual(self.revives(), [])
+        self.during = lambda: self.seen(svc, sid)
+        self.poll(svc, 2300)
+        self.assertEqual(self.revives(), [
+            nudge.Nudge(sid, "revive", self.name(sid), "s-1", "work", "/srv/p01")])
+        (woken,) = self.rows("manager.woken")
+        self.assertEqual((woken["ok"], woken["back"]), (True, True))
+        self.assertEqual(self.rows("sprint.continued"), [])
+        self.assertIsNotNone(svc._sprints[sid].no_progress_at)  # no reset cleared it: the wake went through the mark
+
     def test_a_marked_sprint_whose_manager_is_taken_over_is_continued_and_its_new_manager_nudged(self):
         svc = self.begin()
         sid = self.on_track(svc, seen=False)
