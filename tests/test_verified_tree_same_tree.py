@@ -45,7 +45,7 @@ class SameTreeSkipTest(base.RunCase):
                 during()
             return {"id": verification_id, "status": "pass", "exit": 0, "summary": "passed"}
 
-        with mock.patch.dict(os.environ, {**self.env, **(environ or {})}), \
+        with mock.patch.dict(os.environ, {**self.env, **(environ or {})}, clear=True), \
                 mock.patch.object(base.verified_tree, "_resolved", resolved), \
                 mock.patch.object(base.verified_tree, "_run_command", passes):
             code, answer = base.verified_tree.run(self.worktree)
@@ -101,7 +101,9 @@ class SameTreeSkipTest(base.RunCase):
 
     def test_a_pass_is_not_stored_while_a_test_selection_variable_is_set(self):
         self.declare({"lint": "", "test": ""})
-        for name, value in (("SUITE_RUNNER_SHARD", "1/4"), ("PYTEST_ADDOPTS", "-k one")):
+        for name, value in (("SUITE_RUNNER_SHARD", "1/4"), ("SUITE_RUNNER_PART", "1/2"),
+                            ("PYTEST_ADDOPTS", "-k one"),
+                            ("SUITE_RUNNER_MEMBER_ENV", "*=MISSING_TOOL=false")):
             with self.subTest(name):
                 self.ledger_path().unlink(missing_ok=True)
                 answer, calls = self.run_stubbed(environ={name: value})
@@ -112,6 +114,32 @@ class SameTreeSkipTest(base.RunCase):
                 answer, calls = self.run_stubbed()
                 self.assertEqual([call[0] for call in calls], ["lint", "test"])
                 self.assertNotIn("pass_not_stored", answer)
+
+    def test_a_stored_pass_does_not_skip_a_run_that_sets_a_test_selection_variable(self):
+        self.declare({"lint": "", "test": ""})
+        self.run_stubbed()
+        answer, calls = self.run_stubbed(environ={"PYTEST_ADDOPTS": "--strict-markers"})
+        self.assertEqual([call[0] for call in calls], ["lint", "test"])
+        self.assertEqual([r["status"] for r in answer["results"]], ["pass", "pass"])
+
+    def test_a_selection_run_records_no_pass_for_the_before_pull_request_skips(self):
+        self.declare({"lint": "", "test": ""}, before=["lint", "test"])
+        self.env["SUITE_RUNNER_SHARD"] = "1/4"
+        first = self.answer(self.run_verified())
+        self.assertEqual(first["verdict"], "passed")
+        self.assertIn("SUITE_RUNNER_SHARD", first["pass_not_stored"])
+        self.assertFalse(base.verified_tree.record_path(self.worktree).exists())
+        self.assertFalse(base.verified_tree.run_record_path(self.worktree).exists())
+        (self.repo / "main.txt").write_text("main\n")
+        self.commit_all("main change")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("merge", "-q", "--no-edit", "origin/main", cwd=self.worktree)
+        del self.env["SUITE_RUNNER_SHARD"]
+        logged = len(self.logged())
+        second = self.answer(self.run_verified())
+        self.assertNotIn("synced_since", second)
+        self.assertEqual([r["status"] for r in second["results"]], ["pass", "pass"])
+        self.assertEqual(len(self.logged()), logged + 2)
 
     def test_a_variable_that_selects_no_tests_does_not_withhold_the_pass(self):
         self.declare({"lint": "", "test": ""})

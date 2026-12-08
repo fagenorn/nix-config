@@ -259,9 +259,11 @@ loop, the skipped ids run in order until it exists, whichever check writes it. A
 `flock` on `verified-tree-passes.lock` beside it from the read to the replace, so concurrent runs
 keep each other's passes. The record `verified-tree.json` then lists every id
 that passed or was skipped this way. A run stores no pass while a variable of `SELECTION_ENVIRONMENT`
-(`SUITE_RUNNER_SHARD`, `SUITE_RUNNER_PART`, `PYTEST_ADDOPTS`) is set and non-empty, since it may have run only part of the
-tests: its commands run and are graded as usual, the answer carries `"pass_not_stored"` with the reason and stderr
-prints `verified-tree: <reason>`; it still drops the passes its own failures refute. A ledger that cannot be read or
+(`SUITE_RUNNER_SHARD`, `SUITE_RUNNER_PART`, `SUITE_RUNNER_MEMBER_ENV`, `PYTEST_ADDOPTS`) is set and non-empty, since
+it may have run only part of the tests: it reads no stored pass and no sync record, so every command runs and is
+graded as usual; it writes no ledger entry, no `verified-tree.json` and no run record, the answer carries
+`"pass_not_stored"` with the reason and stderr prints `verified-tree: <reason>`; it still drops the passes its own
+failures refute. A ledger that cannot be read or
 parsed counts as empty and is
 replaced by the next write; one that cannot be written prints `verified-tree: cannot record the
 passes: <error>` on stderr and changes no verdict.
@@ -348,8 +350,9 @@ WS_INSENSITIVE = re.compile(
 SYNC_SKIP_REASON = "passed at {head}; the sync since changed none of the pull request's files"
 SAME_TREE_REASON = "passed at {head} at this same tree {tree}; same command and contract, not rerun"
 # Variables that change which tests a command runs: a run with one set is no full pass, so it stores none.
-# `suite_runner.py` reads SUITE_RUNNER_SHARD and SUITE_RUNNER_PART as a selection; no other SUITE_RUNNER_* narrows.
-SELECTION_ENVIRONMENT = ("SUITE_RUNNER_SHARD", "SUITE_RUNNER_PART", "PYTEST_ADDOPTS")
+# `suite_runner.py` reads SUITE_RUNNER_SHARD and SUITE_RUNNER_PART as a selection, and SUITE_RUNNER_MEMBER_ENV can
+# skip every member it matches; no other SUITE_RUNNER_* narrows.
+SELECTION_ENVIRONMENT = ("SUITE_RUNNER_SHARD", "SUITE_RUNNER_PART", "SUITE_RUNNER_MEMBER_ENV", "PYTEST_ADDOPTS")
 PASS_NOT_STORED_REASON = "no same-tree pass stored: {names} set, so the run may not have selected every test"
 ERROR_EXIT = 2
 NOT_STARTED_EXIT = 127
@@ -1186,8 +1189,9 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
         planned = _plan_of(root, tree, {**policy, "verification": ids})
         reasons = {entry["id"]: entry["reason"] for entry in planned["skipped"]}
         bound = isinstance(policy["before_pull_request"], list)
+        selecting = [name for name in SELECTION_ENVIRONMENT if os.environ.get(name)]
         earlier = (_synced_since(root, tree, planned, policy)
-                   if bound and narrowing is None else None)
+                   if bound and narrowing is None and not selecting else None)
         if earlier is not None:
             if planned["run"]:  # the synced tree is the verified one, so landing can ready it
                 _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
@@ -1222,7 +1226,7 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
             else _unaffected_by(root, narrowing.head, conditions))
         # a narrowed run whose evidence did not bind runs every id: no stored pass stands in for one
         passes = (_read_passes(record_path(root).with_name(PASSES_NAME))
-                  if narrowing is None or phase is not None else [])
+                  if (narrowing is None or phase is not None) and not selecting else [])
         contract = _contract_digest(root, snapshot)
         changed_digest = _changed_digest(changed, base_tree)
         results = []
@@ -1285,10 +1289,9 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                 verdict = "dirty" if moved or not clean else verdict
         passed = [entry["id"] for entry in results
                   if entry["status"] == "pass" or entry["id"] in repeated]
-        if verdict == "passed" and passed:
+        if verdict == "passed" and passed and not selecting:
             _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
                                                   "verification": passed})
-        selecting = [name for name in SELECTION_ENVIRONMENT if os.environ.get(name)]
         if selecting:
             print(f"verified-tree: {PASS_NOT_STORED_REASON.format(names=', '.join(selecting))}", file=sys.stderr)
         _record_passes(root, ran_head, ran_tree, contract, changed_digest, commands, results,
@@ -1302,7 +1305,7 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                 print(f"verified-tree: cannot record the results: {error}", file=sys.stderr)
     except (VerifiedTreeError, OSError) as error:
         return 1, {"detail": str(error), "verdict": "error"}
-    if bound and verdict == "passed":
+    if bound and verdict == "passed" and not selecting:
         _record_pass(root, head, planned["run"])
     return 0, {"clean": clean, "head": head, "results": results, "tree": tree,
                "verdict": verdict, **({"timings": timings} if timings is not None else {}),

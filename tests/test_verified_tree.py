@@ -54,7 +54,9 @@ class ProjectCase(unittest.TestCase):
         shutil.copy(MANIFEST, home / ".agents" / "share" / "platform-manifest.json")
         self.repo = self.scratch / "repo"
         shutil.copytree(FIXTURE, self.repo)
-        self.env = {k: v for k, v in os.environ.items() if k not in SCRUBBED}
+        # the caller's test selection never reaches a case: each case sets the variables it means to
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in SCRUBBED and k not in verified_tree.SELECTION_ENVIRONMENT}
         self.env.update(HERMETIC_GIT, HOME=str(home))
         self.set_conditions(CONDITIONS)
         self.git("init", "-q", "-b", "main")
