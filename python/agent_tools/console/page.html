@@ -7546,7 +7546,7 @@ function renderPool(view) {
       if (row.in_use !== true) item.appendChild(el("span", "pool-status", "not in use"));
       else if (row.state === "out") item.appendChild(outWords(row, "pool-status", pool.words));
       else if (row.state === "reset") item.appendChild(el("span", "pool-status", "reset, not yet used"));
-      else if (row.state === "unknown") item.appendChild(el("span", "pool-status", "no reading yet"));
+      else if (row.state === "unknown") item.appendChild(readWords(row.read, pool.words, "pool-status"));
       if (row.state !== "unknown") {
         item.appendChild(poolWindow("pool-week", row.week_left, "week", row.week_reset));
         item.appendChild(poolWindow("pool-session", row.five_hour_left, "session", row.five_hour_reset));
