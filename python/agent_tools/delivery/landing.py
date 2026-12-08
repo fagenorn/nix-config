@@ -230,6 +230,7 @@ empty and not H, and `T` is not a JSON list with at least one non-blank string),
 S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` (C is H with blank N) or `committed`.
 With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEAD` with H as its one parent (a second
 commit, a merge or another tip is `not-done`), so a fix review sees, and a push publishes, exactly one commit on H.
+Without it a C that is not H is `not-done`: a fix the check cannot see to be one commit on H is never `committed`.
 
 `answer-place --repo-root <path> --issue <n> --holder <h>` places an owner answer's fix: `placed` with `worktree_path`,
 `branch`, `integration_branch`, `head` (the worktree's `HEAD`), `base` (the head the delivery published, else `head`) and
@@ -1359,6 +1360,8 @@ def _fix_verdict(status: str, start_head: str, commit: str, tests: object, notes
         return "untested"
     if status != "done" or start_head != head or not commit:
         return "not-done"
+    if not worktree and commit != head:
+        return "not-done"  # a fix the check cannot see to be one commit on the head is never `committed`
     if worktree and commit != head and not _one_commit(worktree, commit, head):
         return "not-done"
     if worktree and commit == head and not _tip_is(worktree, head):

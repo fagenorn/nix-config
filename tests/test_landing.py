@@ -2490,14 +2490,15 @@ class ProbeTest(SharedLandingWorld, unittest.TestCase):
 class FixedTest(unittest.TestCase):
     def test_each_reply_reads_its_verdict(self):
         tests = json.dumps(["python3 -m unittest"])
-        rows = (("committed", "done", SHA, OTHER, tests, "", "committed"),
+        # with no `--worktree-path` a fix that is not the head cannot be seen to be one commit on it: never `committed`
+        rows = (("committed", "done", SHA, OTHER, tests, "", "not-done"),
                 ("committed with no test", "done", SHA, OTHER, "[]", "", "untested"),
                 ("committed with tests not json", "done", SHA, OTHER, "not json", "", "untested"),
                 ("committed with tests not strings", "done", SHA, OTHER, "[1]", "", "untested"),
                 ("committed with a blank test", "done", SHA, OTHER, '[""]', "", "untested"),
                 ("committed with only blank tests", "done", SHA, OTHER, '["  ", "\\t"]', "", "untested"),
-                ("committed with one test among others", "done", SHA, OTHER, '["cmd", 1]', "", "committed"),
-                ("committed with a blank and a real test", "done", SHA, OTHER, '["", "cmd"]', "", "committed"),
+                ("committed with one test among others", "done", SHA, OTHER, '["cmd", 1]', "", "not-done"),
+                ("committed with a blank and a real test", "done", SHA, OTHER, '["", "cmd"]', "", "not-done"),
                 ("untested before not-done", "blocked", SHA, OTHER, "[]", "", "untested"),
                 ("blocked", "blocked", SHA, OTHER, tests, "", "not-done"),
                 ("started elsewhere", "done", OTHER, SHA, tests, "", "not-done"),

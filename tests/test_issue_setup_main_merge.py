@@ -839,6 +839,40 @@ class MergeStandingTest(unittest.TestCase):
         self.assertEqual(found.accepted, [(first, second)])
         self.assertEqual(list(found.fixes), [(second, first)])
 
+    @staticmethod
+    def fixed_range(w: SyncWorld, merge: str, fix: str) -> str:
+        """The holder of a delivery whose review read `merge` at the head `merge`, whose fix `fix` was recorded
+        `committed` and whose hold was kept: the way an old run, or a retained procedure copy, settled it."""
+        holder = w.delivery()
+        w.recorded(holder, ("merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge}),
+                   ("merge-fix", 1, "done", {"status": "done", "start_head": merge, "commit": fix, "tests": ["t"],
+                                             "notes": "n"}),
+                   ("merge-fixed", 1, "committed", {"verdict": "committed"}),
+                   ("held", 1, "kept", {"verdict": "kept", "files": [], "named": []}))
+        return holder
+
+    def test_a_settled_fix_that_is_not_one_commit_on_the_read_head_credits_only_what_the_review_read(self):
+        w = self.w
+        with self.subTest("a hand merge under the fix"):
+            self.conflicting()
+            merge = self.settle()
+            hand = self.plain()
+            fix = w.commit("fix.txt", "fix\n", "the fix")
+
+            holder = self.fixed_range(w, merge, fix)
+
+            self.assertEqual(land_tally.merge_reviews(holder).accepted, [(merge, fix)])
+            self.assertEqual(self.standing(holder), main_merge.Standing("unreviewed", hand, "unreviewed"))
+        with self.subTest("one commit on the read head that restores main's line"):
+            with self.world() as w:
+                self.conflicting(w)
+                merge = self.settle("A\nb\n", w=w)  # main's B is dropped
+                fix = w.commit("shared.txt", "A\nB\n", "the fix restores main's line")
+
+                holder = self.fixed_range(w, merge, fix)
+
+                self.assertIsNone(self.standing(holder))
+
     def main_merges(self, branch: str) -> None:
         """Origin's main merges the local branch `branch`, with `--no-ff`."""
         w = self.w

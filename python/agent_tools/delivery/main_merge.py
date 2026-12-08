@@ -40,7 +40,9 @@ reaches through any parent and stops at that line and at the ancestry of the fen
 and the blocker tips its syncs read, `fence`) and of the first commit of `head`'s first-parent sequence (the chain) that is on
 it, so a head main already holds keeps its merges in view. A commit reached only off the chain (a lane merged into the issue
 branch) that brings main is `imported`: nothing clears it. A chain commit is cleared by an accepted range whose both ends are
-on the chain with it between them (a range ends at the reviewed fix, so it covers nothing in a head that lacks the fix), or
+on the chain with it between them (a range ends at the reviewed fix, so it covers nothing in a head that lacks the fix; one
+whose fix is not one commit on the head its review read, as an old record or a retained procedure copy can hold, ends at
+that head), or
 when it is a plain merge (`_plain`) the delivery's own sync recorded as made (a merge another delivery recorded is no credit;
 one only a sync agent's reply named, `land_tally.Reported`, also needs the agent's sign in its subject, `_signed`); a commit
 that is not a merge has no such exemption. A walked commit that is a shallow boundary has parents this repository cannot
@@ -443,7 +445,8 @@ def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence
     the first does not); a walked commit with at most one parent, not in the main set, carries main when `_carries` says so
     by the lines it changes. One off `head`'s first-parent sequence (the chain) came in through a merged branch and is
     `imported`: no range and no made record clears it. One on the chain is cleared by an accepted range that holds both
-    its ends on the chain with it between them, or, a merge, when the delivery recorded it as its own plain sync merge; else
+    its ends on the chain with it between them (a fix that is not one commit on the head its review read, `reviews.fixes`,
+    ends its range at that head), or, a merge, when the delivery recorded it as its own plain sync merge; else
     a commit that carries main or that the rebase rule marks is `brought`, and a merge of main `unreviewed`. Raises
     `MergeError` for any git failure."""
     try:
@@ -491,7 +494,10 @@ def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence
     if imported:
         return Standing("unreviewed", imported[0], "imported")
     covered: set[str] = set()
+    fixed = dict(reviews.fixes)
     for start, end in reviews.accepted:
+        if end in fixed and _lines(path, "rev-list", "--parents", "-n", "1", end)[1:] != [fixed[end]]:
+            end = fixed[end]  # a fix that is not one commit on the head its review read: its range stops at that head
         if start in on_chain and end in on_chain:
             covered.update(chain[chain.index(end):chain.index(start) + 1])
     for commit in reversed(chain):

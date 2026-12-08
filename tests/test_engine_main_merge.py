@@ -1124,8 +1124,8 @@ class LandAttemptRouteTest(LedgerMaker, unittest.TestCase):
             status, verified = verified_tree.run(worktree)
         self.assertEqual((status, verified["verdict"]), (0, "passed"), verified)
         self.use_home(Path(land.env["HOME"]))
-        root, *_ = self.delivery()
-        return land, worktree, merge, f"host-a/{root.name}"
+        self.runs = self.delivery()  # a case records into the first attempt, `self.runs[2]`
+        return land, worktree, merge, f"host-a/{self.runs[0].name}"
 
     @staticmethod
     def values(land: LandingWorld, holder: str, worktree: Path) -> dict:
@@ -1138,6 +1138,83 @@ class LandAttemptRouteTest(LedgerMaker, unittest.TestCase):
         self.assertFalse(isinstance(replay.action, (Done, RunCommand)) and
                          getattr(replay.action, "step", "") == "merge-pr")
         return replay
+
+    def fix_over(self, land: LandingWorld, worktree: Path, merge: str, shape: str) -> str:
+        """The fix commit a merge fix reports over the reviewed `merge`: `hand` a hand merge of main's new commit and then
+        one commit, `two` two commits."""
+        git = land.world.git
+        if shape == "hand":
+            publish(land, "other.txt", "later\n")
+            git(worktree, "fetch", "--quiet", "origin")
+            git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "--quiet", "--no-ff",
+                "--no-edit", "origin/main")
+            self.hand = git(worktree, "rev-parse", "HEAD").strip()
+        else:
+            land.commit_files(worktree, {"first.txt": "first\n"}, "the first commit")
+        land.commit_files(worktree, {"fix.txt": "fix\n"}, "the fix")
+        return git(worktree, "rev-parse", "HEAD").strip()
+
+    @staticmethod
+    def judged(land: LandingWorld, worktree: Path, holder: str, runs_root: Path):
+        """The merge judge's standing of the worktree's HEAD, under the world's environment (its git, not the caller's)."""
+        with mock.patch.dict(os.environ, land.env):
+            return main_merge.judge(worktree, holder, "HEAD", "main", fetch=False, root=runs_root)
+
+    def record_fix(self, merge: str, fix: str, verdict: str, document_name: str = "land-attempt") -> str:
+        """The first attempt's record of a review of `merge`, its one finding, its fix `fix` and the answered `verdict`;
+        for the shipped land attempt the step the verdict routes to, with the re-review recorded when it is reached."""
+        attempt = self.runs[2]
+        finding = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
+        self.visit(attempt, "merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge})
+        self.visit(attempt, "merge-review", 1, "findings", {"verdict": "findings", "findings": [finding]})
+        self.visit(attempt, "merge-fixes", 1, "fix", {"verdict": "fix"})
+        self.visit(attempt, "merge-fix", 1, "done", {"status": "done", "start_head": merge, "commit": fix,
+                                                     "tests": ["t"], "notes": "n", "declines": []})
+        self.visit(attempt, "merge-fixed", 1, verdict, {"verdict": verdict})
+        by_id = {each["id"]: each for each in document(document_name)["steps"]}
+        target = by_id["merge-fixed"]["on"][verdict]
+        if target == "merge-rereview":
+            self.visit(attempt, "merge-rereview", 1, "pass", {"verdict": "pass", "findings": []})
+        return target
+
+    def test_a_merge_fix_over_a_hand_merge_of_main_is_refused_at_merge_fixed_and_accepts_no_range(self):
+        runs_root = Path()
+        for name in ("land-attempt", "look"):
+            for listing in ("shipped", "retained"):
+                for shape in ("hand", "two"):
+                    with self.subTest(name, listing=listing, shape=shape):
+                        land, worktree, merge, holder = self.landing_world()
+                        runs_root = Path(land.env["HOME"]) / ".agents" / "state" / "engine" / "runs"
+                        fix = self.fix_over(land, worktree, merge, shape)
+                        procedure = copy.deepcopy(document(name))
+                        if listing == "retained":  # the copy a continued run keeps, whose list names no worktree
+                            step = next(each for each in procedure["steps"] if each["id"] == "merge-fixed")
+                            step["in"] = [path for path in step["in"] if path != "prepare.worktree_path"]
+                        values = {**self.values(land, holder, worktree), "merge-fix.status": "done",
+                                  "merge-fix.start_head": merge, "merge-fix.commit": fix,
+                                  "merge-fix.tests": ["python3 -m unittest"], "merge-fix.notes": "n",
+                                  "merge-of.head": merge}
+
+                        code, answer = land.call(*step_argv(procedure, "merge-fixed", values))
+
+                        self.assertEqual((code, answer["verdict"]), (0, "not-done"))
+                        if (name, listing, shape) != ("land-attempt", "shipped", "hand"):
+                            continue
+                        target = self.record_fix(merge, fix, answer["verdict"])
+                        self.assertEqual(target, "sync-fix")
+                        self.assertIn("sync-fix", document("land-attempt")["stops"])
+                        self.assertEqual(land_tally.merge_reviews(holder, runs_root).accepted, [])
+                        self.assertEqual(self.judged(land, worktree, holder, runs_root),
+                                         main_merge.Standing("refused", merge, "refused"))
+        with self.subTest("already settled"):
+            land, worktree, merge, holder = self.landing_world()
+            runs_root = Path(land.env["HOME"]) / ".agents" / "state" / "engine" / "runs"
+            fix = self.fix_over(land, worktree, merge, "hand")
+            self.assertEqual(self.record_fix(merge, fix, "committed"), "merge-rereview")  # as an old run recorded it
+
+            self.assertEqual(land_tally.merge_reviews(holder, runs_root).accepted, [(merge, fix)])
+            self.assertEqual(self.judged(land, worktree, holder, runs_root),
+                             main_merge.Standing("unreviewed", self.hand, "unreviewed"))
 
     def test_the_land_attempt_stops_sync_review_at_prepare_for_a_merge_of_main_in_a_hidden_shape(self):
         for shape, reason in (("side", "unreviewed"), ("squash", "brought")):
