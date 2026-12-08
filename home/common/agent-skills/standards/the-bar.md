@@ -50,7 +50,7 @@ The agent-facing surface is scarce: design for that. Few tools and few parameter
 
 ### B14. Tests that can fail
 
-A test fails for one reason and asserts observable behaviour, such as the row written, never that a method was called; fixtures look like the values production carries. A guard redundant with an upstream filter is deleted, and if no test turns red it was untested.
+A test fails for one reason and asserts observable behaviour, such as the row written, never that a method was called; fixtures look like the values production carries. To check a guard that looks redundant with an upstream filter, remove it for the run and restore it: if no test turns red it was untested, and a guard B1 requires at a trust boundary stays.
 
 At review three tests are findings: one whose subject is a mock or fake, one that pins wording no caller or person parses as a contract, and one that stays green with its behaviour broken. Break that behaviour and watch which assertion turns red; if none does, the test is cut or rewritten.
 
@@ -64,7 +64,7 @@ A test run creates what it uses, removes it when it ends, takes no fixed port an
 
 ### B17. Files stay under 1,500 lines
 
-No source file but a declared test is over 1,500 lines; one that crosses or grows over it reports a finding with its merge-base trend. ([decision](https://github.com/fagenorn/nix-config/issues/1422))
+No source file but a declared test is over 1,500 lines; one that crosses or grows over it reports a finding with its merge-base trend, and the console page gzip bytes report beside its lines. ([decision](https://github.com/fagenorn/nix-config/issues/1422))
 
 ### B18. Comments say why the code is as it is
 
@@ -80,7 +80,7 @@ Committed code carries no `TODO` and no `FIXME` comment: unfinished work is an i
 
 ### B21. Decision records stay under 1,500 bytes
 
-A decision record is at most 1,500 bytes; one over it reports a finding against the merge base. ([decision](https://github.com/fagenorn/nix-config/issues/1428))
+A decision record is at most 1,500 bytes; one that is added or grows over it reports a finding against the merge base. ([decision](https://github.com/fagenorn/nix-config/issues/1428))
 
 ### B22. A decision record is a title and one paragraph
 

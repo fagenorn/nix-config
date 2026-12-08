@@ -28,7 +28,7 @@ Never wrap a sync method in `Task.Run` to fake async.
 
 ### NET5. Testing (xUnit v3, RichardSzalay.MockHttp 7.x)
 
-- `MockHttpMessageHandler.VerifyNoOutstandingExpectation()` only proves each `Expect` was met: an extra call is served by any `When` backend, else throws an opaque `MockHttpMatchException`. When the count is the contract, assert `GetMatchCount(request)`.
+- `MockHttpMessageHandler.VerifyNoOutstandingExpectation()` only proves each `Expect` was met: an extra call is served by any `When` backend, else throws an opaque `MockHttpMatchException`. When the count is the contract, register a `When` matcher that covers every attempt (a one-shot `Expect` is consumed by the first call) and assert `GetMatchCount` on the `MockedRequest` it returns.
 - Register test doubles with `TryAdd*` so a changed production registration does not collide.
 - `NullLogger<T>.Instance` for `ILogger<T>` — don't mock the logger.
 

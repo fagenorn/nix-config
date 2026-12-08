@@ -311,8 +311,10 @@ class LiveStandardsTest(unittest.TestCase):
         rules = sections(BAR.read_text())
         wanted = {
             "B13": ("check what fraction of it is signal rather than plumbing",),
-            "B14": ("watch which assertion turns red", "cut or rewritten"),
-            "B21": ("reports a finding against the merge base",),
+            "B14": ("watch which assertion turns red", "cut or rewritten",
+                    "remove it for the run and restore it"),
+            "B17": ("console page gzip bytes",),
+            "B21": ("reports a finding against the merge base", "grows over it"),
             "B22": ("which carries the records written before the rule",),
             "B23": ("skips, disables, focuses away or excludes",),
         }
@@ -320,6 +322,12 @@ class LiveStandardsTest(unittest.TestCase):
             for clause in clauses:
                 with self.subTest(rule=name, clause=clause):
                     self.assertIn(clause, rules[name])
+
+    def test_the_dotnet_stack_counts_retries_with_a_matcher_that_covers_every_attempt(self):
+        net5 = sections((GLOBAL / "stacks/dotnet.md").read_text())["NET5"]
+        for clause in ("`When` matcher", "every attempt", "`GetMatchCount`"):
+            with self.subTest(clause=clause):
+                self.assertIn(clause, net5)
 
 
 class RuleReaderTest(unittest.TestCase):
