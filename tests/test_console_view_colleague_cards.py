@@ -2,11 +2,14 @@
 import dataclasses
 import unittest
 
-from agent_tools.console import inbox
+from agent_tools.console import inbox, view
+from agent_tools.console.movement import SessionMovement
 from agent_tools.console.view import derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_view import RELEASE_ITEM, T0_MS, briefed, iso, open_item, sprint, state
+from .test_console_view import (
+    A, MIN, NAME, R, RELEASE_ITEM, T0_MS, briefed, iso, moving, open_item, permission_item, reported, session, sprint,
+    started, state, with_manager)
 
 TIER = "fast"
 
@@ -51,6 +54,17 @@ class ColleagueCardTest(unittest.TestCase):
         release = shown(self.now - DAY, self.now, release_items=[RELEASE_ITEM])
         self.assertEqual([i["reason"] for i in release["inbox"]["open"]], ["release", "brief"])
         self.assertEqual(release["statement"]["inbox_items"], 1)
+
+    def test_a_colleagues_permission_card_does_not_hide_a_manager_that_cannot_hear_the_console(self):
+        now = R + 2 * MIN
+        held = moving(sessions=(SessionMovement("s1", A, None, None, None, R + MIN, True),))
+        deaf = dataclasses.replace(reported(with_manager(started(A)), R), started_by=LOGIN)
+        card = {**permission_item(), "waiting_since": iso(now - DAY // 2)}
+        got = derive_view([state("p00", 1)], sprints={A: deaf}, now_ms=now, managers=True,
+                          sessions=[session("s1", "idle", name=NAME)], movement=held, prompt_items=[card])
+        self.assertEqual([i["to"] for i in got["inbox"]["open"]], [LOGIN])
+        self.assertEqual((got["statement"]["inbox_items"], got["statement"]["headline"]), (0, view.DEAF_HEADLINE))
+        self.assertEqual(got["statement"]["sentence"], "Bring Ship the importer's manager back, or drop it.")
 
 
 if __name__ == "__main__":

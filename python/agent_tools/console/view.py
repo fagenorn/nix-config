@@ -3271,11 +3271,6 @@ def derive_view(
                                     suite_time=(suite_time or {}).get(s.project_id),
                                     working_managers=working_managers, colleague_of=colleague_of)
                      for s in quiet]
-    counted = {s.sprint_id for s in (*briefs, *stalls, *starts, *unprogressed)}
-    counted.update(s.sprint_id for s, _ in asked)
-    counted.update(prompted)
-    deaf = {sprint["sprint_id"]: sprint["title"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
-            if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["sprint_id"] not in counted}
     held = [address(card) for card in card_entries.held_cards(entries, SENTENCE_STOPS)]
     sprint_cards = (*brief_cards, *stall_cards, *start_cards, *progress_cards, *held, *prompt_cards, *question_cards)
     colleague_cards = [{**card, "waits_on": WAITS_ON_TEXT.format(login=card["to"]),
@@ -3284,6 +3279,13 @@ def derive_view(
     brief_cards, stall_cards, start_cards, progress_cards, held, prompt_cards, question_cards = (
         [card for card in group if not theirs(card)]
         for group in (brief_cards, stall_cards, start_cards, progress_cards, held, prompt_cards, question_cards))
+    # A sprint with a card counted on the owner's desk is not left alone, nor is one whose cards are all a colleague's
+    # (`turn_to`, set only for a manager that can hear); a deaf manager under a colleague's card still is.
+    counted = {card["sprint_id"] for group in (brief_cards, stall_cards, start_cards, progress_cards, prompt_cards, question_cards)
+               for card in group}
+    deaf = {sprint["sprint_id"]: sprint["title"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
+            if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["turn_to"] is None
+            and sprint["sprint_id"] not in counted}
     open_count = (len(brief_cards) + len(stall_cards) + len(start_cards) + len(progress_cards) + len(signins)
                   + len(adoptions) + len(releases) + len(prompt_cards) + len(question_cards) + len(retries)
                   + len(registering) + len(applies) + len(confirms)
