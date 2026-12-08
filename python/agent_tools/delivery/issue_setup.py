@@ -66,15 +66,68 @@ aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dr
 
 `integration-sync --holder <h> --issue <n> --branch <b> --worktree-path <p>` is the re-entry sync of a continued verification
 (issue 2301): it takes `origin/<integration>` into the branch when the branch is behind it. It is also the re-entry sync of a refused
-merge review (`sync-review`, `sync-fix`): first, before the stacked read and any fetch, a branch that holds the merge
-`land_tally.held_refusal` names is `unreviewed` with `merge_commit` and one `named` entry, merging and fetching nothing
-(issue 2389); a ledger it cannot read, or a holder naming no run, is `error`. A stacked run is `stacked`, with its
-`blocker`, read before any fetch and left to `stack-sync`. A worktree not on `<b>` is `error`, before any fetch. Else the
-integration branch is fetched by an explicit refspec (a failed fetch is `error`, never `current`); HEAD already holding
+merge review (`sync-review`, `sync-fix`): first, before the stacked read and any fetch, the branch (`refs/heads/<b>`) is read
+by `main_merge.judge` against the local `origin/<integration>` with no fetch, over the delivery's record of the `--holder`
+(`land_tally.merge_reviews`). A refused merge, or one that came in only through a branch the run merged (`imported`), is
+`unreviewed` with `merge_commit` and one `named` entry, merging and fetching nothing (issues 2389, 2368); a merge no review
+of the run accepted (and the run did not itself make as a plain merge) is `held`, with `merge_commit`, `since` (its first
+parent), `tip` (the local `origin/<integration>`), one `named` entry and `detail`, so the run reads it through `main-merge`. A reading that cannot be made (no run, an
+unreadable or short record, a git failure) is `error` whose code is the judge's reason. A stacked run is `stacked`, with its
+`blocker`, read after that and before any fetch and left to `stack-sync`. A worktree not on `<b>` is `error`, before any
+fetch. Else the integration branch is fetched by an explicit refspec (a failed fetch is `error`, never `current`) and the
+branch is judged again, with no fetch, against the tip just fetched (a merge of a main tip the local tracking ref did not
+yet hold), answering as above; HEAD already holding
 `origin/<integration>` is `current`; else `fail_proof.sync_branch` merges it in (`--no-ff --commit`, its result checked):
 `merged` with `head`, and `behind`, the commits the branch was behind. A conflict is aborted, leaving HEAD, the index and the
-tree as they were; a merge in progress is left untouched; an ignored local file at a path main adds is never overwritten; each
-is `behind`, with `files` (empty unless a conflict) and one `named` entry (`finding` the gap, `restates` the reason).
+tree as they were, and is `conflict` (issue 2368), with `behind`, the unmerged `files`, the `tip` merged and one `named` entry
+(`finding` the gap, `restates` the reason); a merge in progress is left untouched and an ignored local file at a path main
+adds is never overwritten; each is `behind`, with `files` `[]` and the same one `named` entry. Both readings are made before
+the command's own merge, so the merge the command makes is the run's own and is never judged by it: the engine records it as
+the continue's `merged` answer with its `head`.
+
+`main-conflict --worktree-path <p> --branch <b> [--tip <t>] [--holder <h>]` (issue 2368) reads, without changing the worktree, the index, HEAD or
+any branch, what merging the integration branch into the branch would conflict in (`main_merge.conflicted`). A worktree not on
+`<b>` is `error`, before any fetch. Without `--tip` the integration branch is fetched by the explicit refspec and `<t>` is
+`origin/<integration>`; with `--tip` that commit is read and nothing is fetched. Every non-error answer carries
+`worktree_path`, `branch`, `integration_branch`, `head`, `since` (`head`, but for `resolved`, and for a `current`, `resolved` or
+`conflict` while HEAD holds a merge of the integration branch no review of the run accepted, the first parent of the oldest such
+merge: the commit `landing merge-of` reads merges from, so the review covers every held merge and every merge on top of them),
+`tip`, `files`, `intent`, `named` and `detail`. Only with `--holder <h>` is the branch's standing read (`main_merge.judge` against the
+local `origin/<integration>`, no fetch, over the record of the run `<h>` names); with no holder nothing is read and `since`
+is `head`. A refused merge, or one that came in only through a branch the run merged (`imported`), is the verdict `unreviewed`
+(`named` one entry for it), whatever the tip; a reading that cannot be made is `error`. Else: `current` (the tip is
+already in HEAD; `files` is `[]`), `clean` (no conflict; `files` is `[]`), `resolved` (no conflict, but HEAD holds a merge no
+review of the run accepted: to be reviewed before the branch goes on; `files` is `[]`) or `conflict` (`files` the conflicted paths,
+`intent` the pull requests that changed each on main since the merge base, `main_merge.intent`, and `named` one
+`{finding: <file>, restates: "a file that conflicts with origin/<integration> at <tip[:12]>"}` per file; `named` is `[]`
+otherwise). Whenever `since` starts before such a merge, `named` also ends with its entry (`main_merge.standing_named`), so a
+stop that reads it names the merge.
+A merge already in progress, or an ignored local file at a path the tip adds (`fail_proof.ignored_at_added_paths`, which reads
+the disk's spelling where git ignores case), is `error` (`merge_in_progress`, `ignored_file`) before the builder can merge; every
+`error` of this command carries `named`, one entry for what could not be read or one per ignored file.
+
+`main-held --worktree-path <p> --branch <b> [--tip <t>] [--holder <h>]` (issue 2368) reads, as `main-conflict` does and changing
+nothing, only whether HEAD holds a merge of the integration branch that the record of the run `<h>` does not clear
+(`main_merge.judge`, any standing). It is the landing gate: the run lands only on `none` (`named` `[]`). `held` is a merge
+no review accepted yet (`merge_commit`, `since` the commit `landing merge-of --since` reads from, `named` one entry,
+`main_merge.standing_named`), which the `main-merge` child reviews; `unreviewed` is a merge no review of the run can accept,
+refused or imported (`merge_commit`, `named` one entry). Every answer carries `head`, `tip` and `detail`. A failure, a missing
+holder included, is `error` with one `named` entry, as in `main-conflict`.
+
+`merge-sides --worktree-path <p> --integration-branch <i> --merge-commit <m>` reads a merge commit's resolution
+(`main_merge.one_sided`): `one-sided` with `files` and one `named` entry per file, `restates` "a resolution that keeps the
+branch's whole version of the file" or "... keeps origin/<i>'s whole version of the file", when a file the two parents conflict
+in, of that merge or of a later first-parent merge on HEAD, equals one parent's version at HEAD; else `kept` (`files` and `named` empty). A file git merges cleanly is never judged.
+
+`merge-unsettled --worktree-path <p> --head <h> --files <json list> [--notes <n>] [--tip <t>]` reads the state a builder left when it
+gave up a merge, first aborting a merge it left open when it is the builder's (`main_merge.builders_merge`: `MERGE_HEAD` is the
+tip `<t>` and the message opens with `main_merge.RESOLVE_MESSAGE`, which `prove-resolve.md` has the builder's merge carry); a
+merge open without that evidence, an owner's begun after `main-conflict` refused none, is left as it is and is `left`, as is a
+failed abort: `aborted` (no `MERGE_HEAD`, HEAD is `<h>`, `git status --porcelain --untracked-files=no` empty) with `named` one
+`{finding: <file>, restates: <n>}` per file (a blank `<n>` is "the builder gave no reason", no `--notes` "the builder gave no reply or made no merge"; with no `--files` the per-file entries are one "no resolved merge of the integration branch was found"), or `left` with `named` one entry
+naming the state ("a merge is in progress in <p> and git merge --abort failed", "the branch moved from <h[:12]> to <head[:12]>" or "the worktree <p> has
+uncommitted changes", restating `<n>`) followed by the per-file entries. Both carry `files` and `detail`; `--files` that is not
+a JSON list of strings is `error` `usage`.
 
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
@@ -125,7 +178,10 @@ approved record's, never derived again.
 
 `outline-lanes --holder <h> --issue <n>` splits the approved slices into lanes (`outline_lanes.lanes`). One lane is
 `{verdict: "one"}`: the slices build one after another in the issue worktree. Several are `{verdict: "several", lanes}`,
-`lanes` each lane's first slice number in order, after it made, or found, a worktree and a branch for each lane: the
+`lanes` each lane's first slice number in order, after it made, or found, a worktree and a branch for each lane. It also
+carries `synced`, the merge commit (the issue worktree's new HEAD), when the step committed a `--no-ff` merge of main, and no
+`synced` after a fast-forward or when nothing was merged; the delivery's merge-review record reads it as the run's own merge
+(`land_tally.MADE`). The
 worktree `<worktree>-lane-<digest8>-<k>` (a sibling of the issue worktree) on the branch `<branch>-lane-<digest8>-<k>`,
 `<digest8>` the first eight characters of the approved digest and `k` the lane's place from 1, both made from the issue
 branch head. A lane whose slices are all built under the approved digest gets none made. Before it makes any lane,
@@ -250,7 +306,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (engine_graders, engine_ledger, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
+from agent_tools.delivery import (engine_graders, engine_ledger, holding, issue_branch,issue_reads, lane_rule, look_marker, main_merge, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -280,11 +336,12 @@ REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"
 class Failure(Exception):
     """A closed failure: the code, its detail and whether a retry may succeed."""
 
-    def __init__(self, code: str, detail: object, transient: bool = False) -> None:
+    def __init__(self, code: str, detail: object, transient: bool = False, named: list[dict] | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.detail = detail
         self.transient = transient
+        self.named = named  # restated findings the failure's answer carries, for a stop's card (None: it carries none)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -484,25 +541,16 @@ def stack_landed(args: argparse.Namespace) -> dict:
 def integration_sync(args: argparse.Namespace) -> dict:
     """Take `origin/<integration>` into the worktree's branch when it is behind (see `integration-sync`)."""
     path = args.worktree_path
-
-    def git(*git_args: str) -> tuple[int, str]:
-        done = _git(path, *git_args, check=False)
-        return done.returncode, done.stderr.strip()
-
-    try:
-        merge = land_tally.held_refusal(args.holder, git, f"refs/heads/{args.branch}")
-    except land_tally.TallyError as error:
-        raise Failure(error.code, error.detail) from None
-    if merge is not None:
-        named = land_tally.refusal_named(merge)
-        return {"verdict": "unreviewed", "merge_commit": merge,
-                "detail": f"{named[0]['finding']}; reset the branch off it or resolve the merge again, then continue",
-                "named": named}
+    integration = _resolve(path)["bindings"]["vcs"]["integration_branch"]
+    ref = f"refs/heads/{args.branch}"
+    # the head the run has is judged before the stacked read and any fetch, and never after the command's own merge
+    found = _standing(args.holder, Path(path), ref, integration, False)
+    if found:
+        return _sync_standing(found, path, integration)
     stack = run_stack(args.holder)
     if stack is not None:
         return {"verdict": "stacked", "blocker": stack.blocker,
                 "detail": f"the run is stacked on #{stack.blocker}: its blocker sync takes the integration branch in"}
-    integration = _resolve(path)["bindings"]["vcs"]["integration_branch"]
     if _git(path, "branch", "--show-current").stdout.strip() != args.branch:
         raise Failure("git_failed", f"{path} is not checked out on the branch {args.branch}")
     target = f"origin/{integration}"
@@ -510,21 +558,212 @@ def integration_sync(args: argparse.Namespace) -> dict:
         proof.fetch_integration(Path(path), integration)
     except proof.ProofError as error:
         raise Failure("git_failed", str(error)) from None
+    found = _standing(args.holder, Path(path), ref, integration, False)  # against the tip just fetched
+    if found:
+        return _sync_standing(found, path, integration)
     behind = int(_git(path, "rev-list", "--count", f"HEAD..{target}").stdout.strip())
     if behind == 0:
         return {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
     gap = f"the branch is {behind} {'commit' if behind == 1 else 'commits'} behind {target}"
-    files: list[str] = []
     try:
         head = proof.sync_branch(Path(path), args.branch, integration)
     except proof.SyncConflict as conflict:
-        files, reason = conflict.files, f"merging {target} conflicts in {', '.join(conflict.files)}"
+        reason = f"merging {target} conflicts in {', '.join(conflict.files)}"
+        return {"verdict": "conflict", "behind": behind, "files": conflict.files, "tip": conflict.tip,
+                "detail": f"{gap}; {reason}", "named": [{"finding": gap, "restates": reason}]}
     except proof.ProofError as error:
         reason = str(error)
     else:
+        if head is None:  # another process took the tip in after the count: this command made no merge, so judge what it left
+            found = _standing(args.holder, Path(path), ref, integration, False)
+            if found:
+                return _sync_standing(found, path, integration)
+            return {"verdict": "current", "behind": 0, "detail": f"HEAD holds {target}"}
         return {"verdict": "merged", "head": head, "behind": behind, "detail": f"merged {target}"}
-    return {"verdict": "behind", "behind": behind, "files": files, "detail": f"{gap}; {reason}",
+    return {"verdict": "behind", "behind": behind, "files": [], "detail": f"{gap}; {reason}",
             "named": [{"finding": gap, "restates": reason}]}
+
+
+def _standing(holder: str | None, path: Path, ref: str, integration: str,
+              fetch: bool) -> main_merge.Standing | None:
+    """`main_merge.judge` of `ref` against `origin/<integration>`: None, or the standing of the first merge of the
+    integration branch the delivery's record does not clear. A reading that failed (`merge` empty) is a `Failure` whose
+    code is the standing's reason."""
+    found = main_merge.judge(path, holder or None, ref, integration, fetch=fetch)
+    if found is not None and not found.merge:
+        raise Failure(found.reason, main_merge.standing_named(found, integration)[0]["finding"])
+    return found
+
+
+def _since(path: Path | str, found: main_merge.Standing) -> str:
+    """The first parent of the merge `found` names: the commit `landing merge-of --since` reads from."""
+    return _git(path, "rev-parse", f"{found.merge}^1").stdout.strip()
+
+
+def _sync_standing(found: main_merge.Standing, path: str, integration: str) -> dict:
+    """The `integration-sync` answer for a standing: `unreviewed` for a refused or imported merge (nothing a review of the
+    run can settle), `held` for a merge no review accepted yet, which the `main-merge` child reads."""
+    named = main_merge.standing_named(found, integration)
+    if found.reason == "unreviewed":
+        tip = _git(path, "rev-parse", "--verify", f"origin/{integration}^{{commit}}").stdout.strip()
+        return {"verdict": "held", "merge_commit": found.merge, "since": _since(path, found), "tip": tip, "named": named,
+                "detail": f"{named[0]['finding']}; the main-merge review reads it"}
+    return {"verdict": "unreviewed", "merge_commit": found.merge, "named": named,
+            "detail": f"{named[0]['finding']}; reset the branch off it or resolve the merge again, then continue"}
+
+
+def _main_merge(read, *args):
+    """`main_merge`'s reading, its git failure a `Failure`."""
+    try:
+        return read(*args)
+    except (main_merge.MergeError, proof.ProofError) as error:
+        raise Failure("git_failed", str(error)) from None
+
+
+def main_conflict(args: argparse.Namespace) -> dict:
+    """What merging `origin/<integration>` (or `--tip`) into the worktree's branch would conflict in (see `main-conflict`);
+    a failure carries one `named` entry, so the stop it leads to names what could not be read."""
+    return _named_failure(_main_conflict, args)
+
+
+def main_held(args: argparse.Namespace) -> dict:
+    """Whether HEAD holds a hand-settled merge of the integration branch no review has passed (see `main-held`)."""
+    return _named_failure(_main_held, args)
+
+
+def _named_failure(read, args: argparse.Namespace) -> dict:
+    try:
+        return read(args)
+    except Failure as failure:
+        if failure.named is None:
+            failure.named = [{"finding": "the conflict with the integration branch could not be read",
+                              "restates": str(failure.detail)}]
+        raise
+
+
+def _main_held(args: argparse.Namespace) -> dict:
+    path, integration, tip, head = _conflict_tip(args)
+    found = _standing(args.holder, path, head, integration, False)
+    out = {"worktree_path": args.worktree_path, "branch": args.branch, "integration_branch": integration, "head": head,
+           "since": head, "tip": tip}
+    if not found:
+        return {**out, "verdict": "none", "named": [],
+                "detail": f"HEAD holds no merge of origin/{integration} that no review of the run accepted"}
+    named = main_merge.standing_named(found, integration)
+    if found.reason != "unreviewed":  # a refused or imported merge: no review of the run can settle it
+        return {**out, "verdict": "unreviewed", "merge_commit": found.merge, "named": named,
+                "detail": f"{named[0]['finding']}; no review of the run can accept it"}
+    return {**out, "verdict": "held", "merge_commit": found.merge, "since": _since(path, found), "named": named,
+            "detail": f"HEAD holds a merge of origin/{integration} that no review of the run accepted"}
+
+
+def _conflict_tip(args: argparse.Namespace) -> tuple[Path, str, str, str]:
+    """The worktree, its integration branch, the tip to merge (`--tip`, else the freshly fetched integration branch) and
+    HEAD, once the worktree is checked out on the branch."""
+    path = Path(args.worktree_path)
+    integration = _resolve(args.worktree_path)["bindings"]["vcs"]["integration_branch"]
+    if _git(args.worktree_path, "branch", "--show-current").stdout.strip() != args.branch:
+        raise Failure("git_failed", f"{path} is not checked out on the branch {args.branch}")
+    if args.tip:
+        tip = _git(args.worktree_path, "rev-parse", "--verify", f"{args.tip}^{{commit}}").stdout.strip()
+    else:
+        try:  # an explicit refspec: a restricted `remote.origin.fetch` leaves the tracking ref stale
+            proof.fetch_integration(path, integration)
+        except proof.ProofError as error:
+            raise Failure("git_failed", str(error)) from None
+        tip = _git(args.worktree_path, "rev-parse", "--verify", f"origin/{integration}^{{commit}}").stdout.strip()
+    return path, integration, tip, _git(args.worktree_path, "rev-parse", "HEAD").stdout.strip()
+
+
+def _main_conflict(args: argparse.Namespace) -> dict:
+    path, integration, tip, head = _conflict_tip(args)
+    out = {"worktree_path": args.worktree_path, "branch": args.branch, "integration_branch": integration, "head": head,
+           "since": head, "tip": tip, "files": [], "intent": [], "named": []}
+    # with no holder nothing is read: `since` stays HEAD (the guarantee lives at landing)
+    found = _standing(args.holder, path, head, integration, False) if args.holder else None
+    if found and found.reason != "unreviewed":  # a refused or imported merge: no builder or review of this run settles it
+        return {**out, "verdict": "unreviewed", "named": main_merge.standing_named(found, integration),
+                "detail": f"HEAD holds merge {found.merge} of origin/{integration} that no review of the run can accept"}
+    held = _since(path, found) if found else None  # a merge no review of the run accepted
+    held_named = main_merge.standing_named(found, integration) if found else []
+    if _git(args.worktree_path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
+        return {**out, "verdict": "current", "since": held or head, "named": held_named, "detail": f"HEAD holds {tip[:12]}"}
+    files = _main_merge(main_merge.conflicted, path, head, tip)
+    if not files:
+        since = held
+        if since:
+            return {**out, "verdict": "resolved", "since": since, "named": held_named,
+                    "detail": f"merging {tip[:12]} conflicts in no file, but HEAD holds a merge of origin/{integration} "
+                              "that settled a conflict"}
+        return {**out, "verdict": "clean", "detail": f"merging {tip[:12]} conflicts in no file"}
+    target = f"origin/{integration} at {tip[:12]}"
+    if _git(args.worktree_path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+        raise Failure("merge_in_progress", f"a merge is already in progress in {path}: conclude or abort it first",
+                      named=[{"finding": f"a merge is in progress in {path}", "restates": f"merging {target} cannot start"}])
+    overwritten = _main_merge(proof.ignored_at_added_paths, path, tip)  # the builder's merge would destroy them
+    if overwritten:
+        raise Failure("ignored_file", f"merging {target} would overwrite the ignored local file {', '.join(overwritten)} "
+                      f"in {path}: move it away first",
+                      named=[{"finding": name, "restates": f"an ignored local file that merging {target} would overwrite"}
+                             for name in overwritten])
+    base = _git(args.worktree_path, "merge-base", head, tip).stdout.strip()
+    restates = f"a file that conflicts with origin/{integration} at {tip[:12]}"
+    # the builder's merge goes on top of a held resolution, so the review reads from before that resolution too
+    return {**out, "verdict": "conflict", "since": held or head, "files": files,
+            "intent": _main_merge(main_merge.intent, path, base, tip, files),
+            "named": [{"finding": name, "restates": restates} for name in files] + held_named,
+            "detail": f"merging origin/{integration} at {tip[:12]} conflicts in {', '.join(files)}"}
+
+
+def merge_sides(args: argparse.Namespace) -> dict:
+    """The conflicted files of a merge commit whose resolution keeps one side whole (see `merge-sides`)."""
+    sides = _main_merge(main_merge.one_sided, Path(args.worktree_path), args.merge_commit, args.integration_branch)
+    if not sides:
+        return {"verdict": "kept", "files": [], "named": [], "detail": "every conflicted file keeps both sides' changes"}
+    whole = {"branch": "a resolution that keeps the branch's whole version of the file",
+             "main": f"a resolution that keeps origin/{args.integration_branch}'s whole version of the file"}
+    return {"verdict": "one-sided", "files": [name for name, _ in sides],
+            "named": [{"finding": name, "restates": whole[side]} for name, side in sides],
+            "detail": f"{', '.join(name for name, _ in sides)} keeps one side's whole version"}
+
+
+def merge_unsettled(args: argparse.Namespace) -> dict:
+    """Whether a merge the builder gave up on was aborted, or left a state behind (see `merge-unsettled`)."""
+    try:
+        files = json.loads(args.files)
+    except ValueError:
+        files = None
+    if not isinstance(files, list) or not all(isinstance(name, str) for name in files):
+        raise Failure("usage", f"--files is not a JSON list of strings: {args.files!r}")
+    path = args.worktree_path
+    reason = ("the builder gave no reply or made no merge" if args.notes is None
+              else args.notes.strip() or "the builder gave no reason")
+    per_file = [{"finding": name, "restates": reason} for name in files] \
+        or [{"finding": "no resolved merge of the integration branch was found", "restates": reason}]
+    note = ""
+    if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+        if not _main_merge(main_merge.builders_merge, path, args.tip):
+            # `main-conflict` refused a worktree with a merge in progress, so one that is not the builder's merge of the
+            # tip began after it: the owner's work, which an abort would discard
+            state = f"a merge is in progress in {path} that the builder did not start: it is left as it is"
+            return {"verdict": "left", "files": files, "named": [{"finding": state, "restates": reason}, *per_file],
+                    "detail": state}
+        undone = _git(path, "merge", "--abort", check=False)
+        if undone.returncode != 0:
+            state = f"a merge is in progress in {path} and git merge --abort failed: {undone.stderr.strip()}"
+            return {"verdict": "left", "files": files, "named": [{"finding": state, "restates": reason}, *per_file],
+                    "detail": state}
+        note = "; the merge the builder left open was aborted"
+    head = _git(path, "rev-parse", "HEAD").stdout.strip()
+    if head != args.head:
+        state = f"the branch moved from {args.head[:12]} to {head[:12]}"
+    elif _git(path, "status", "--porcelain", "--untracked-files=no").stdout.strip():
+        state = f"the worktree {path} has uncommitted changes"
+    else:
+        return {"verdict": "aborted", "files": files, "named": per_file,
+                "detail": f"the merge was aborted: HEAD is {head[:12]} and the worktree is clean{note}"}
+    return {"verdict": "left", "files": files, "named": [{"finding": state, "restates": reason}, *per_file],
+            "detail": state}
 
 
 def own_base(holder: str | None, repo_root: str, integration: str) -> str:
@@ -1038,8 +1277,10 @@ def _issue_head(record: Mapping) -> str:
     return _git(record["worktree_path"], "rev-parse", "HEAD").stdout.strip()
 
 
-def _sync_issue_branch(record: Mapping) -> dict | None:
-    """Bring the issue branch up to origin/<integration>: a conflict verdict when the merge of main clashes, else None.
+def _sync_issue_branch(record: Mapping) -> tuple[dict | None, str | None]:
+    """Bring the issue branch up to origin/<integration>: `(conflict verdict or None, the new HEAD or None)`.
+
+    The second member is the HEAD only when a `--no-ff` merge was committed; a fast-forward or no change gives None.
 
     The issue worktree must be on the approved branch (else `error` `branch_mismatch`, nothing merged). A branch that
     already contains origin/<integration> is left alone; one that holds no commit of its own is fast-forwarded to it,
@@ -1056,15 +1297,17 @@ def _sync_issue_branch(record: Mapping) -> dict | None:
     except Failure as failure:
         raise Failure(failure.code, failure.detail, True) from None
     if _rev(path, remote) is None or _contains(path, remote):
-        return None
+        return None, None
     ahead = _git(path, "merge-base", "--is-ancestor", "HEAD", remote, check=False)
     if ahead.returncode > 1:
         raise Failure("git_failed", ahead.stderr.strip())
     if ahead.returncode == 0:
         _git(path, "merge", "--ff-only", "--quiet", remote)
-        return None
+        return None, None
     conflicting = _merge(path, "-m", f"Merge {remote} into {record['branch']}", remote)
-    return {"verdict": "conflict", "against": remote, "files": conflicting} if conflicting else None
+    if conflicting:
+        return {"verdict": "conflict", "against": remote, "files": conflicting}, None
+    return None, _issue_head(record)
 
 
 def outline_lane_worktrees(args: argparse.Namespace) -> dict:
@@ -1077,11 +1320,13 @@ def outline_lane_worktrees(args: argparse.Namespace) -> dict:
     built = outline_record.built(run, record["digest"])
     unbuilt = [k for k, lane in enumerate(lanes, 1) if not all(_is_built(record, built, s["n"]) for s in lane)]
     # a lane that already exists is reused at its own head, so main is taken in only for a lane still to be made
-    if any(not _lane_present(record, k) for k in unbuilt) and (conflict := _sync_issue_branch(record)):
+    conflict, synced = (_sync_issue_branch(record) if any(not _lane_present(record, k) for k in unbuilt)
+                        else (None, None))
+    if conflict:
         return conflict
     for k in unbuilt:
         _lane_worktree(record, k)
-    return {"verdict": "several", "lanes": [lane[0]["n"] for lane in lanes]}
+    return {"verdict": "several", "lanes": [lane[0]["n"] for lane in lanes], **({} if synced is None else {"synced": synced})}
 
 
 def outline_lane(args: argparse.Namespace) -> dict:
@@ -1455,6 +1700,24 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--worktree-path", required=True)
         if name == "integration-sync":
             sub.add_argument("--branch", required=True)
+    sub = commands.add_parser("main-conflict")
+    for option in ("--worktree-path", "--branch"):
+        sub.add_argument(option, required=True)
+    sub.add_argument("--tip", default="")
+    sub.add_argument("--holder", default="")
+    sub = commands.add_parser("main-held")
+    for option in ("--worktree-path", "--branch"):
+        sub.add_argument(option, required=True)
+    sub.add_argument("--tip", default="")
+    sub.add_argument("--holder", default="")
+    sub = commands.add_parser("merge-sides")
+    for option in ("--worktree-path", "--integration-branch", "--merge-commit"):
+        sub.add_argument(option, required=True)
+    sub = commands.add_parser("merge-unsettled")
+    for option in ("--worktree-path", "--head", "--files"):
+        sub.add_argument(option, required=True)
+    sub.add_argument("--notes")
+    sub.add_argument("--tip", default="")
     for name in ("worktree", "worktree-check"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo-root", required=True)
@@ -1511,6 +1774,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-sync": stack_sync, "stack-landed": stack_landed, "integration-sync": integration_sync,
+            "main-conflict": main_conflict, "main-held": main_held, "merge-sides": merge_sides, "merge-unsettled": merge_unsettled,
             "worktree": worktree,
             "worktree-check": worktree_check, "note": note, "plan-read": plan_read,
             "plan-note": plan_note, "read": read, "lane": lane, "criteria-form": criteria_form, "outline-read": outline_read,
@@ -1528,7 +1792,7 @@ def main(argv: list[str] | None = None) -> int:
         emit(COMMANDS[args.command](args))
     except Failure as failure:
         emit({"verdict": "error", "error": failure.code, "transient": failure.transient,
-              "detail": failure.detail})
+              "detail": failure.detail, **({"named": failure.named} if failure.named else {})})
         return 1
     except outline_record.RecordError as error:
         emit({"verdict": "error", "error": error.code, "transient": False, "detail": error.detail})

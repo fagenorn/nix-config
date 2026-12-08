@@ -37,6 +37,9 @@ Two kinds record a manager's questions and the owner's answers (#891): `QUESTION
 (`questions.asked`) and `QUESTION_ANSWERED` (`question.answered`), both in `KEPT_KINDS`.
 `QUESTION_WITHDRAWN` (`question.withdrawn`, #1099, kept) records a manager taking back an
 open question.
+`INBOX_ACTIVATED` (`inbox.activated`, #2403, ADR-console-115, kept) records the console closing a tracker
+act card because this host runs the merge it asks to switch on; payload `{"key", "comment_id", "merge",
+"revision"}`.
 
 One kind records what the console did about a look card's approval (#1260): `LOOK_RECORDED`
 (`look.recorded`, kept, payload `sprint_id`, `round`, `index` and `outcome`, `moved`, `posted` or
@@ -209,6 +212,10 @@ superseded row and every other inbox row go like any other, except (#2276) that 
 `project.unregistered` row of its project is newer: the first row that made it answerable (`ready_since`) is what its three-day
 handoff to the owner counts from, so a fold after a pass or a restart gives the same time.
 
+A closed act card is kept too (#2403): for each `INBOX_ACTIVATED` row (itself kept) the pass leaves the newest `seen` or
+`changed` row of its item (the project and the payload's `key`) with the row's `comment_id` that is older than it, so a fold
+after a pass still has the record the row marks and a later tracker read does not open the closed prompt again.
+
 Another is kept in part (#1011): a session's profile is assigned by its `SESSION_SEEN` and
 `SESSION_PROFILE` rows, and a profile's last use is read from the session's later `SESSION_HOOK` rows
 (`manager.profile_use`). The pass therefore leaves, for a session with a `SESSION_HOOK` row inside the
@@ -309,6 +316,7 @@ REGISTRATION_CANCELLED = "registration.cancelled"
 INBOX_SEEN = "inbox.seen"
 INBOX_CHANGED = "inbox.changed"
 INBOX_GONE = "inbox.gone"
+INBOX_ACTIVATED = "inbox.activated"
 PROJECT_REGISTERED = "project.registered"
 PROJECT_UNREGISTERED = "project.unregistered"
 SESSION_HOOK = "session.hook"
@@ -343,6 +351,7 @@ KEPT_KINDS = frozenset({GOAL_STATED, GOAL_WITHDRAWN,
                         SPRINT_MESSAGED, SPRINT_READ, SPRINT_ANSWERED,
                         SPRINT_TURN_LOST, SPRINT_RETRIED,
                         QUESTIONS_ASKED, QUESTION_ANSWERED, QUESTION_WITHDRAWN, LOOK_RECORDED,
+                        INBOX_ACTIVATED,
                         NOTICE_POSTED, NOTICE_WITHDRAWN,
                         SPRINT_CLOSED, SPRINT_STOP_REQUESTED, MANAGER_STOPPED,
                         PROJECT_QUESTION_DELETED,
@@ -667,7 +676,17 @@ class EventLog:
                     "AND kind NOT IN (?, ?) "
                     "AND NOT (kind = ? AND EXISTS (SELECT 1 FROM events AS began "
                     "WHERE began.kind = ? AND began.project IS events.project "
-                    "AND began.seq < events.seq))",
+                    "AND began.seq < events.seq)) "
+                    "AND NOT (kind IN (?, ?) AND EXISTS (SELECT 1 FROM events AS closed "
+                    "WHERE closed.kind = ? AND closed.project IS events.project "
+                    "AND json_extract(closed.payload, '$.key') IS json_extract(events.payload, '$.key') "
+                    "AND json_extract(closed.payload, '$.comment_id') "
+                    "IS json_extract(events.payload, '$.comment_id') AND closed.seq > events.seq "
+                    "AND events.seq = (SELECT MAX(prior.seq) FROM events AS prior "
+                    "WHERE prior.kind IN (?, ?) AND prior.project IS closed.project "
+                    "AND json_extract(prior.payload, '$.key') IS json_extract(closed.payload, '$.key') "
+                    "AND json_extract(prior.payload, '$.comment_id') "
+                    "IS json_extract(closed.payload, '$.comment_id') AND prior.seq < closed.seq)))",
                     (cutoff, *sorted(KEPT_KINDS), SIGNIN_READING, SIGNIN_READING, PROFILE_EXCLUSION,
                      PROFILE_PIN,
                      INBOX_SEEN, INBOX_CHANGED, INBOX_SEEN, INBOX_CHANGED, INBOX_GONE, PROJECT_UNREGISTERED,
@@ -677,7 +696,8 @@ class EventLog:
                      SHARING_COLLEAGUE, SHARING_COLLEAGUE, SHARING_REMOVED,
                      ACCOUNT_ADDED, ACCOUNT_ADDED, ACCOUNT_REMOVAL, *ACCOUNT_GONE_OUTCOMES,
                      PROJECT_QUESTION_KEYED, PROJECT_REGISTERED, PROJECT_UNREGISTERED,
-                     PROJECT_REGISTERED)).rowcount
+                     PROJECT_REGISTERED, INBOX_SEEN, INBOX_CHANGED, INBOX_ACTIVATED,
+                     INBOX_SEEN, INBOX_CHANGED)).rowcount
                 self._connection.execute("DROP TABLE temp.held_person")
                 return removed
 

@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
+  "inputs": ["holder", "issue", "repo", "repo_root"],
+  "stops": {
+    "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "out-of-date": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
+    "sync-review": {"need": "owner-decision", "reenter": "merge-review"}
+  },
+  "steps": [
+    {"id": "preflight", "stage": "verifying", "kind": "command", "command": "issue-setup", "subcommand": "preflight", "holds": "live", "in": ["run.repo_root", "run.issue"],
+     "on": {"clear": "prepare", "closed": "setup", "parked": "setup", "duplicate": "setup", "open-pr": "setup", "error": "setup", "refused": "setup"}},
+    {"id": "prepare", "stage": "verifying", "kind": "command", "command": "issue-setup", "subcommand": "main-conflict", "holds": "run", "in": ["preflight.worktree_path", "preflight.branch", "run.holder"],
+     "on": {"conflict": "resolve", "clean": "done", "resolved": "merge-of", "current": "merge-of", "unreviewed": "out-of-date", "error": "out-of-date", "refused": "out-of-date"}},
+    {"id": "resolve", "stage": "verifying", "kind": "agent", "role": "implementer", "prompt": "prove-resolve.md", "reply": "restack-resolve.reply.json", "outcome_from": "status", "worktree": {"path": "preflight.worktree_path", "branch": "preflight.branch"}, "holds": "run", "mutates": true, "max_visits": 1,
+     "in": ["run.issue", "run.repo", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "prepare.files", "prepare.tip", "prepare.intent"],
+     "on": {"done": "merge-of", "blocked": "unsettled", "no-reply": "unanswered", "out-of-bounds": "unanswered", "exhausted": "unanswered"}},
+    {"id": "unanswered", "stage": "verifying", "kind": "command", "command": "issue-setup", "subcommand": "merge-unsettled", "holds": "live", "in": ["preflight.worktree_path", "prepare.head", "prepare.files", "prepare.tip"],
+     "on": {"aborted": "out-of-date", "left": "out-of-date", "error": "out-of-date", "refused": "out-of-date"}},
+    {"id": "unsettled", "stage": "verifying", "kind": "command", "command": "issue-setup", "subcommand": "merge-unsettled", "holds": "live", "in": ["preflight.worktree_path", "prepare.head", "prepare.files", "prepare.tip", "resolve.notes"],
+     "on": {"aborted": "out-of-date", "left": "out-of-date", "error": "out-of-date", "refused": "out-of-date"}},
+    {"id": "merge-of", "stage": "verifying", "kind": "command", "command": "landing", "subcommand": "merge-of", "holds": "live", "in": ["preflight.worktree_path", "preflight.integration_branch", "prepare.since"],
+     "on": {"clean": "sides", "review": "sides", "moved": "sides", "none": "unanswered", "error": "out-of-date", "refused": "out-of-date"}},
+    {"id": "sides", "stage": "verifying", "kind": "command", "command": "issue-setup", "subcommand": "merge-sides", "holds": "live", "in": ["preflight.worktree_path", "preflight.integration_branch", "merge-of.merge_commit"],
+     "on": {"kept": "merge-review", "one-sided": "merge-review", "error": "out-of-date", "refused": "out-of-date"}},
+    {"id": "merge-review", "stage": "verifying", "kind": "agent", "role": "reviewer", "prompt": "main-merge-review.md", "reply": "direct-rereview.reply.json", "outcome_from": "verdict", "holds": "run", "max_visits": 2,
+     "in": ["run.issue", "run.repo", "prepare.worktree_path", "prepare.integration_branch", "prepare.intent", "merge-of.merge_commit", "merge-of.head", "sides.named"],
+     "on": {"pass": "held", "findings": "merge-fix", "no-reply": "sync-review", "out-of-bounds": "sync-review", "exhausted": "sync-review"}},
+    {"id": "merge-fix", "stage": "verifying", "kind": "agent", "role": "implementer", "prompt": "land-sync-fix.md", "reply": "direct-fix.reply.json", "outcome_from": "status", "holds": "run", "mutates": true, "max_visits": 1,
+     "in": ["prepare.worktree_path", "prepare.integration_branch", "merge-of.merge_commit", "merge-of.head", "merge-review.findings"],
+     "on": {"done": "merge-fixed", "blocked": "merge-fixed", "no-reply": "sync-review", "out-of-bounds": "sync-review", "exhausted": "sync-review"}},
+    {"id": "merge-fixed", "stage": "verifying", "kind": "command", "command": "landing", "subcommand": "fixed", "holds": "live", "max_visits": 1,
+     "in": ["merge-fix.status", "merge-fix.start_head", "merge-fix.commit", "merge-fix.tests", "merge-fix.notes", "merge-of.head", "preflight.worktree_path"],
+     "on": {"committed": "merge-rereview", "unchanged": "merge-rereview", "untested": "sync-review", "silent": "sync-review", "not-done": "sync-review", "exhausted": "sync-review", "refused": "sync-review", "error": "sync-review"}},
+    {"id": "merge-rereview", "stage": "verifying", "kind": "agent", "role": "reviewer", "prompt": "land-sync-rereview.md", "reply": "direct-rereview.reply.json", "outcome_from": "verdict", "holds": "run", "max_visits": 1,
+     "in": ["prepare.worktree_path", "merge-of.merge_commit", "merge-of.head", "merge-review.findings", "merge-fix.start_head", "merge-fix.commit", "merge-fix.notes", "merge-fix.declines"],
+     "on": {"pass": "held", "findings": "sync-review", "no-reply": "sync-review", "out-of-bounds": "sync-review", "exhausted": "sync-review"}},
+    {"id": "held", "stage": "verifying", "kind": "command", "command": "issue-setup", "subcommand": "merge-sides", "holds": "live", "max_visits": 2, "in": ["preflight.worktree_path", "preflight.integration_branch", "merge-of.merge_commit"],
+     "on": {"kept": "done", "one-sided": "sync-review", "error": "sync-review", "refused": "sync-review", "exhausted": "sync-review"}}
+  ]
+}
