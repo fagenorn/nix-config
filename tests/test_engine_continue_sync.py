@@ -290,9 +290,7 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
         """A branch whose HEAD holds a merge M1 of main that kept the branch's whole file and that a review refused: the
         world, M1 and the holder of the run that recorded the refusal; main then moves to `main_moves_to` when given."""
         world = SyncWorld(self)
-        world.advance_main("shared.txt", "a\nb\n")  # the base file is main's, so no commit of the branch adds a line main adds
-        world.worktree_git("fetch", "origin")
-        world.worktree_git("rebase", "origin/main")
+        world.commit("shared.txt", "a\nb\n", "base")
         world.advance_main("shared.txt", "a\nB\n", message="Merge pull request #41 from o/teach-b\n\nTeach b")
         world.commit("shared.txt", "A\nb\n", "own change")
         world.worktree_git("fetch", "origin")

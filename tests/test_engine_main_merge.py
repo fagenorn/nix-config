@@ -126,11 +126,9 @@ def guard_breaches(documents: Mapping[str, dict]) -> list[str]:
     `attempt`, with the edge of that outcome and every edge of its own failures. A start is every step and every stop's
     `reenter` and `again` step. Rules: (1) an entry's Done only through its landing's done; (2) `land`'s Done only through
     the attempt's done; (3) `land-attempt`'s Done only through `prepare` and `merge-pr` only through `expect`, for
-    every start before the guard and every unconditional start of a stop reached from its first step (the step the engine
-    enters); (4) both guards hold `live` and `merge-pr` holds `expect.head`; (5) every re-entry names a step and every
-    called procedure is present; (6) an entry's `landing` only through `land-held` `none`; (7) `land-held` `held` runs
-    the real sync; (8) a re-entry at an entry's `landing` skips `land-held`, so `landing` calls `land`, whose `attempt`
-    calls `land-attempt`, whose `prepare` is `landing prepare` and `expect` is `landing head`."""
+    every start before the guard and every unconditional start of a stop reached from `renew`; (4) both guards hold
+    `live` and `merge-pr` holds `expect.head`; (5) every re-entry names a step and every called procedure is
+    present; (6) an entry's `landing` only through `land-held` `none`; (7) `land-held` `held` runs the real sync."""
     found: list[str] = []
     graphs = {name: _graph(name, document) for name, document in documents.items()}
     for name, document in documents.items():
@@ -169,39 +167,26 @@ def guard_breaches(documents: Mapping[str, dict]) -> list[str]:
             found.append(f"{name}: land-held held does not go to continue-sync")
         if by_id.get("continue-sync", {}).get("on", {}).get("held") != "main-merge":
             found.append(f"{name}: continue-sync held does not go to main-merge")
-        landing_step = by_id.get("landing", {})
-        if landing_step.get("kind") != "call" or landing_step.get("procedure") != "land":
-            found.append(f"{name}: a re-entry at landing does not run land, so no landing prepare or landing head "
-                         "guards it")
     if "land" in documents:
-        by_id = {each["id"]: each for each in documents["land"]["steps"]}
         graph, none = graphs["land"], lambda source, label: (source, label) == ("attempt", "done")
-        reached = _reach(graph, documents["land"]["steps"][0]["id"], none)
+        reached = _reach(graph, "attempt", none)
         found += [f"land: a re-entry at {start} reaches done without the attempt's done"
                   for start in _starts("land", documents["land"], graph)
                   if start in reached and "done" in _reach(graph, start, none)]
-        attempt = by_id.get("attempt", {})
-        if attempt.get("kind") != "call" or attempt.get("procedure") != "land-attempt":
-            found.append("land: a re-entry at landing runs no land-attempt at attempt")
     if "land-attempt" in documents:
         document, graph = documents["land-attempt"], graphs["land-attempt"]
         starts, by_id = _starts("land-attempt", document, graph), {each["id"]: each for each in document["steps"]}
-        first = document["steps"][0]["id"]
-        reached = _reach(graph, first)
-        for guard, subcommand in (("prepare", "prepare"), ("expect", "head")):
-            each = by_id.get(guard, {})
-            if (each.get("command"), each.get("subcommand")) != ("landing", subcommand):
-                found.append(f"land-attempt: a re-entry at landing meets no landing {subcommand} at {guard}")
+        reached = _reach(graph, "renew")
         unconditional = {step for stop in document["stops"] if stop in reached for step in
                          (*document["stops"][stop].get("again", ()),
                           *((document["stops"][stop]["reenter"],) if document["stops"][stop].get("pinned") else ()))}
         for guard, goal, passes in (("prepare", "done", ("ready", "synced")), ("expect", "merge-pr", ("clean",))):
             # only the guard's passing outcomes are cut: a refusal edge of the guard that routes on to the goal is a breach
             passed = lambda source, label, guard=guard, passes=passes: source == guard and label in passes
-            before = _reach(graph, first, passed)
+            before = _reach(graph, "renew", passed)
             found += [f"land-attempt: a re-entry at {start} reaches {goal} without {guard}" for start in starts
                       if (start in before or start in unconditional) and goal in _reach(graph, start, passed)]
-            if by_id.get(guard, {}).get("holds") != "live":
+            if by_id[guard].get("holds") != "live":
                 found.append(f"land-attempt: {guard} does not hold live, so a re-entry after it does not run it again")
         if "expect.head" not in by_id["merge-pr"]["in"]:
             found.append("land-attempt: merge-pr does not hold expect.head")
@@ -556,42 +541,6 @@ class ChildCases:
         self.assertIn("prepare.tip", SPECS["unsettled"]["in"])
         self.assertIn("prepare.tip", SPECS["unanswered"]["in"])
 
-    def test_commits_the_run_did_not_record_reach_the_review_by_name_to_be_read_as_changes_to_accept(self):
-        for shape in ("a person's commit", "a hand squash of main"):
-            with self.subTest(shape):
-                world = SyncWorld(self)
-                holder = world.holder = world.delivery()
-                world.based(holder, world.base)
-                world.built(holder, world.own)
-                if shape == "a person's commit":
-                    unrecorded = world.commit("person.txt", "by hand\n", "a person's commit")
-                else:
-                    world.advance_main("other.txt", "x\n")
-                    world.worktree_git("fetch", "origin")
-                    world.worktree_git("merge", "--squash", "origin/main")
-                    world.worktree_git("commit", "-m", "a hand squash of main")
-                    unrecorded = world.head()
-                route = Route(self, world)
-                route.cleared()
-
-                prepared = route.real("prepare")
-                self.assertEqual(prepared["unrecorded"], [unrecorded])
-                self.assertEqual(route.real("merge-of")["merge_commit"], unrecorded)
-                route.real("sides")
-                action = route.replay().action
-                prompt = engine_session.render_prompt((PROCEDURES / action.prompt).read_text(encoding="utf-8"), action.args)
-
-                self.assertEqual((type(action), action.step), (StartSession, "merge-review"))
-                self.assertIn(f"are [\"{unrecorded}\"]", prompt)
-                self.assertIn("git -C <worktree> show <commit>", prompt)  # each one read as a change, not as a merge
-                route.report("merge-review", "pass", {"verdict": "pass", "findings": []})
-                self.assertEqual(route.real("held")["verdict"], "kept")
-                world.recorded(holder, ("merge-of", 1, "review", route.results["merge-of"]),
-                               ("merge-review", 1, "pass", {"verdict": "pass", "findings": []}),
-                               ("held", 1, "kept", route.results["held"]))
-                self.assertIsNone(main_merge.judge(world.worktree, holder, "HEAD", "main", fetch=False))
-                self.assertEqual(main_merge.unrecorded(world.worktree, holder, "HEAD", "main", fetch=False), [])
-
     def test_a_rejected_merge_stays_rejected_when_the_run_is_continued_on_the_unchanged_branch(self):
         world, route, _ = self.to_the_review(settle=None)
         route.report("merge-review", "pass", {"verdict": "pass", "findings": []})
@@ -739,7 +688,6 @@ class ChildCases:
         self.assertIn("preflight.worktree_path", SPECS["merge-fixed"]["in"])  # the fix must be the worktree's own HEAD
         text = (PROCEDURES / "main-merge-review.md").read_text(encoding="utf-8")
         for needle in ("git -C <worktree> show --cc {{merge-of.merge_commit}}", "{{sides.named}}", "{{prepare.intent}}",
-                       "{{prepare.unrecorded}}", "git -C <worktree> show <commit>",
                        "gh issue view {{run.issue}} --repo {{run.repo}} --comments", "one side's whole version",
                        "diff {{merge-of.merge_commit}}^1 {{merge-of.merge_commit}} -- <file>",  # a hunk --cc omits
                        "diff {{merge-of.merge_commit}}^2 {{merge-of.merge_commit}} -- <file>", "Edit nothing."):
@@ -773,29 +721,7 @@ class ChildCases:
         def unknown(document: dict) -> None:
             document["stops"]["w"] = {"need": "retry", "reenter": "nowhere"}
 
-        def retargeted(name: str, step: str, member: str, value: str) -> dict[str, dict]:
-            return mutated(name, lambda document: step_of(document, step).update({member: value}))
-
-        def entered_at(name: str, step: str) -> dict[str, dict]:
-            """The engine enters a procedure at its first step: move `step` to the front, every name and edge unchanged."""
-            def change(document: dict) -> None:
-                first = step_of(document, step)
-                document["steps"] = [first, *(each for each in document["steps"] if each is not first)]
-            return mutated(name, change)
-
         cases = {
-            "landing runs another procedure": (retargeted("deliver", "landing", "procedure", "verify"), "deliver",
-                                               "landing"),
-            "the attempt runs another procedure": (retargeted("land", "attempt", "procedure", "verify"), "land",
-                                                   "attempt"),
-            "expect is not landing head": (retargeted("land-attempt", "expect", "subcommand", "pr-head"),
-                                           "land-attempt", "landing head"),
-            "prepare is not landing prepare": (retargeted("land-attempt", "prepare", "subcommand", "probe"),
-                                               "land-attempt", "landing prepare"),
-            "the attempt enters at settled": (entered_at("land-attempt", "settled"), "land-attempt",
-                                              "at settled reaches done without prepare"),
-            "land enters at waited": (entered_at("land", "waited"), "land",
-                                      "at waited reaches done without the attempt's done"),
             "closing before landing": (route("deliver", "land-gate", "waiting", "x",
                                              {"need": "retry", "reenter": "closing"}), "deliver", "closing"),
             "release done": (route("land", "release", "land", "done"), "land", "release@land"),
@@ -1054,7 +980,7 @@ class LandHeldCases:
             world.world.git(clone, "merge", "--no-ff", "-m", "Merge blocker", "blocker")
             world.world.git(clone, "push", "origin", "HEAD:refs/heads/main")  # the blocker lands
             world.worktree_git("fetch", "origin")
-            holder = world.stacked(world.worktree_git("rev-parse", "blocker").stdout.strip())  # the head it stacked on
+            holder = world.stacked()
             parent = Parent(self, world, holder)
             parent.forward("landed")
 
@@ -1171,52 +1097,25 @@ class MainMergeTest(ChildCases, LandHeldCases, Replayed):
 class LandAttemptRouteTest(LedgerMaker, unittest.TestCase):
     """The land attempt stops `sync-review` on a merge of main no review accepted, at `prepare` and at `expect`."""
 
-    def landing_world(self, shape: str = "tip", based: bool = False) -> tuple[LandingWorld, Path, str, str]:
-        """The branch and main change one file; the branch's HEAD then settles a conflict with main by hand: `tip` a merge
-        of main's tip, `side` a merge of a branch made from main's tip, `squash` a squash of main (its line kept), `person`
-        no merge at all but a commit the run did not make. With `based` the delivery's setup recorded its base and a
-        session of the run recorded the branch's own commit, so the judge proves every commit from the ledger."""
+    def landing_world(self) -> tuple[LandingWorld, Path, str, str]:
         land = LandingWorld(self, fixtures=FIXTURES)
         worktree = land.worktree()
         git = land.world.git
-        start = git(worktree, "rev-parse", "HEAD").strip()
         land.commit_files(worktree, {"shared.txt": "branch\n"}, "the branch's side")
-        own = git(worktree, "rev-parse", "HEAD").strip()
-        if shape == "person":
-            land.commit_files(worktree, {"person.txt": "by hand\n"}, "a person's commit")
-        else:
-            publish(land, "shared.txt", "main\n")
-            git(worktree, "fetch", "--quiet", "origin")
-            if shape == "side":
-                git(worktree, "switch", "--quiet", "-c", "side", "origin/main")
-                land.commit_files(worktree, {"side.txt": "side\n"}, "a side commit")
-                git(worktree, "switch", "--quiet", land.issue_branch)
-            with self.assertRaises(subprocess.CalledProcessError):
-                git(worktree, *(("merge", "--squash", "origin/main") if shape == "squash" else
-                                ("merge", "--no-edit", "side" if shape == "side" else "origin/main")))
-            (worktree / "shared.txt").write_text("branch\nmain\n" if shape == "squash" else "both\n", encoding="utf-8")
-            git(worktree, "add", "shared.txt")
-            if shape == "squash":
-                land.commit_files(worktree, {}, "squash")
-            else:
-                git(worktree, "commit", "--quiet", "--no-edit")
+        publish(land, "shared.txt", "main\n")
+        git(worktree, "fetch", "--quiet", "origin")
+        with self.assertRaises(subprocess.CalledProcessError):
+            git(worktree, "merge", "--no-edit", "origin/main")
+        (worktree / "shared.txt").write_text("both\n", encoding="utf-8")
+        git(worktree, "add", "shared.txt")
+        git(worktree, "commit", "--quiet", "--no-edit")
         merge = git(worktree, "rev-parse", "HEAD").strip()
         with mock.patch.dict(os.environ, land.env):  # the verified tree of HEAD, so `prepare` is `ready` but for the merge
             status, verified = verified_tree.run(worktree)
         self.assertEqual((status, verified["verdict"]), (0, "passed"), verified)
         self.use_home(Path(land.env["HOME"]))
-        self.runs = self.delivery()  # a case records into the first attempt, `self.runs[2]`
-        if based:
-            root = self.runs[0]
-            setup = self.run_of("setup", parent=root)
-            self.call(root, setup, 3)
-            self.visit(setup, "worktree", 1, "made", {"verdict": "made", "worktree": str(worktree), "base_sha": start,
-                                                      "head": start, "branch": land.issue_branch, "status": "", "detail": ""})
-            built = self.run_of("direct", parent=root)
-            self.call(root, built, 4)
-            self.visit(built, "implement", 1, "done", {"status": "done", "start_head": start, "commit": own, "notes": "",
-                                                       "tests": []})
-        return land, worktree, merge, f"host-a/{self.runs[0].name}"
+        root, *_ = self.delivery()
+        return land, worktree, merge, f"host-a/{root.name}"
 
     @staticmethod
     def values(land: LandingWorld, holder: str, worktree: Path) -> dict:
@@ -1229,114 +1128,6 @@ class LandAttemptRouteTest(LedgerMaker, unittest.TestCase):
         self.assertFalse(isinstance(replay.action, (Done, RunCommand)) and
                          getattr(replay.action, "step", "") == "merge-pr")
         return replay
-
-    def fix_over(self, land: LandingWorld, worktree: Path, merge: str, shape: str) -> str:
-        """The fix commit a merge fix reports over the reviewed `merge`: `hand` a hand merge of main's new commit and then
-        one commit, `two` two commits."""
-        git = land.world.git
-        if shape == "hand":
-            publish(land, "other.txt", "later\n")
-            git(worktree, "fetch", "--quiet", "origin")
-            git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "--quiet", "--no-ff",
-                "--no-edit", "origin/main")
-            self.hand = git(worktree, "rev-parse", "HEAD").strip()
-        else:
-            land.commit_files(worktree, {"first.txt": "first\n"}, "the first commit")
-        land.commit_files(worktree, {"fix.txt": "fix\n"}, "the fix")
-        return git(worktree, "rev-parse", "HEAD").strip()
-
-    @staticmethod
-    def judged(land: LandingWorld, worktree: Path, holder: str, runs_root: Path):
-        """The merge judge's standing of the worktree's HEAD, under the world's environment (its git, not the caller's)."""
-        with mock.patch.dict(os.environ, land.env):
-            return main_merge.judge(worktree, holder, "HEAD", "main", fetch=False, root=runs_root)
-
-    def record_fix(self, merge: str, fix: str, verdict: str, document_name: str = "land-attempt") -> str:
-        """The first attempt's record of a review of `merge`, its one finding, its fix `fix` and the answered `verdict`;
-        for the shipped land attempt the step the verdict routes to, with the re-review recorded when it is reached."""
-        attempt = self.runs[2]
-        finding = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
-        self.visit(attempt, "merge-of", 1, "review", {"verdict": "review", "merge_commit": merge, "head": merge})
-        self.visit(attempt, "merge-review", 1, "findings", {"verdict": "findings", "findings": [finding]})
-        self.visit(attempt, "merge-fixes", 1, "fix", {"verdict": "fix"})
-        self.visit(attempt, "merge-fix", 1, "done", {"status": "done", "start_head": merge, "commit": fix,
-                                                     "tests": ["t"], "notes": "n", "declines": []})
-        self.visit(attempt, "merge-fixed", 1, verdict, {"verdict": verdict})
-        by_id = {each["id"]: each for each in document(document_name)["steps"]}
-        target = by_id["merge-fixed"]["on"][verdict]
-        if target == "merge-rereview":
-            self.visit(attempt, "merge-rereview", 1, "pass", {"verdict": "pass", "findings": []})
-        return target
-
-    def test_a_merge_fix_over_a_hand_merge_of_main_is_refused_at_merge_fixed_and_accepts_no_range(self):
-        runs_root = Path()
-        for name in ("land-attempt", "look"):
-            for listing in ("shipped", "retained"):
-                for shape in ("hand", "two"):
-                    with self.subTest(name, listing=listing, shape=shape):
-                        land, worktree, merge, holder = self.landing_world()
-                        runs_root = Path(land.env["HOME"]) / ".agents" / "state" / "engine" / "runs"
-                        fix = self.fix_over(land, worktree, merge, shape)
-                        procedure = copy.deepcopy(document(name))
-                        if listing == "retained":  # the copy a continued run keeps, whose list names no worktree
-                            step = next(each for each in procedure["steps"] if each["id"] == "merge-fixed")
-                            step["in"] = [path for path in step["in"] if path != "prepare.worktree_path"]
-                        values = {**self.values(land, holder, worktree), "merge-fix.status": "done",
-                                  "merge-fix.start_head": merge, "merge-fix.commit": fix,
-                                  "merge-fix.tests": ["python3 -m unittest"], "merge-fix.notes": "n",
-                                  "merge-of.head": merge}
-
-                        code, answer = land.call(*step_argv(procedure, "merge-fixed", values))
-
-                        self.assertEqual((code, answer["verdict"]), (0, "not-done"))
-                        if (name, listing, shape) != ("land-attempt", "shipped", "hand"):
-                            continue
-                        target = self.record_fix(merge, fix, answer["verdict"])
-                        self.assertEqual(target, "sync-fix")
-                        self.assertIn("sync-fix", document("land-attempt")["stops"])
-                        self.assertEqual(land_tally.merge_reviews(holder, runs_root).accepted, [])
-                        self.assertEqual(self.judged(land, worktree, holder, runs_root),
-                                         main_merge.Standing("refused", merge, "refused"))
-        with self.subTest("already settled"):
-            land, worktree, merge, holder = self.landing_world()
-            runs_root = Path(land.env["HOME"]) / ".agents" / "state" / "engine" / "runs"
-            fix = self.fix_over(land, worktree, merge, "hand")
-            self.assertEqual(self.record_fix(merge, fix, "committed"), "merge-rereview")  # as an old run recorded it
-
-            self.assertEqual(land_tally.merge_reviews(holder, runs_root).accepted, [(merge, fix)])
-            self.assertEqual(self.judged(land, worktree, holder, runs_root),
-                             main_merge.Standing("unreviewed", self.hand, "unreviewed"))
-
-    def test_the_land_attempt_stops_sync_review_at_prepare_for_a_merge_of_main_in_a_hidden_shape(self):
-        for shape, reason in (("side", "unrecorded"), ("squash", "unrecorded"), ("person", "unrecorded")):
-            with self.subTest(shape):
-                land, worktree, head, holder = self.landing_world(shape, based=True)
-                code, prepared = land.call(*step_argv(document("land-attempt"), "prepare",
-                                                      self.values(land, holder, worktree)))
-
-                self.assertEqual((code, prepared["verdict"], prepared.get("merge_commit"), prepared.get("reason")),
-                                 (0, "unreviewed", head, reason))
-                self.assertEqual(self.walked(("renew", "renewed"), ("prepare", "unreviewed", prepared)).action,
-                                 Stop("sync-review", "owner-decision", "renew"))
-
-    def test_a_commit_the_run_did_not_record_lands_only_after_a_main_merge_review_accepted_it(self):
-        for shape in ("person", "squash"):  # a person's commit, a hand squash of main
-            with self.subTest(shape):
-                land, worktree, head, holder = self.landing_world(shape, based=True)
-                values = self.values(land, holder, worktree)
-                for step in ("prepare", "expect"):
-                    code, answer = land.call(*step_argv(document("land-attempt"), step, values))
-                    self.assertEqual((code, answer["verdict"], answer["merge_commit"], answer["reason"]),
-                                     (0, "unreviewed", head, "unrecorded"), step)
-
-                review = self.run_of("main-merge", parent=self.runs[0])  # the child `integration-sync`'s `held` calls
-                self.call(self.runs[0], review, 5)
-                self.visit(review, "merge-of", 1, "review", {"verdict": "review", "merge_commit": head, "head": head})
-                self.visit(review, "held", 1, "kept", {"verdict": "kept", "files": [], "named": []})
-
-                for step, verdict in (("prepare", "ready"), ("expect", "clean")):
-                    code, answer = land.call(*step_argv(document("land-attempt"), step, values))
-                    self.assertEqual((code, answer["verdict"]), (0, verdict), step)
 
     def test_the_land_attempt_stops_sync_review_at_prepare_and_at_expect_for_a_merge_no_review_accepted(self):
         stop = Stop("sync-review", "owner-decision", "renew")

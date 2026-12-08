@@ -77,11 +77,7 @@ Rules, each with the program line it ports:
   outline lanes, the `merge` member of a landing sync agent's reply, a `Reported` entry that `main_merge` credits only when the
   merge carries the sign the agent's own merge wrote, `SYNC_SIGN`), `blockers` the `tip` of every `BLOCKER_TIPS` result; a
   `merge-of` is in neither, as it reads history that may hold a merge made outside the run. A carried child with fewer events
-  than the `seen` its continue recorded is `ledger_short`. `unpassed_merges(holder)` is the `refused` of it. The record also
-  carries `base` (the `base_sha` of the earliest graded `made`, `adopted` or `dirty` `worktree` result of a `setup` run: `""`
-  when that result names none, None when there is none; a value that is neither is `ledger_unreadable`), `forwarded` (the
-  `forwarded` head of each `several` or `error` `lanes` result of an `outline-build` run that names one, a fast-forward of
-  the branch's own base, in walk order: a lane that fails to be made after the fast-forward reports it with its error), `fixes` (the `(first merge, fix commit, read head)` of each accepted range that ends at a merge fix) and `tasks` (the `(start head, commit)` of each commit a session of the run made, written when the run made it: the `commit` a `TASKS` step reported with its `start_head`, and the `saved` commit of a session the engine cut; the slice merges of `outline-build`'s `merge` step are `made` through their `merges` member).
+  than the `seen` its continue recorded is `ledger_short`. `unpassed_merges(holder)` is the `refused` of it.
   `held_refusal(holder, git, target)` is the first refused merge that `target` holds (`git` runs one git command and answers
   its exit status and text): a merge missing from the object store is held by nothing, and any exit other than 0 or 1 of the
   ancestry check is `git_failed`. `merge_commit` or `head` missing from a read is `ledger_unreadable`. `issue-setup
@@ -150,24 +146,8 @@ MADE: Mapping[tuple[str, str], tuple[frozenset[str] | None, str]] = {
     **{("restack", step): (frozenset({"merged"}), "head") for step in ("sync", "resynced")},
     **{(procedure, step): (None, "synced") for procedure in ("direct", "outline-build") for step in _REPROVES},
     ("outline-build", "lanes"): (frozenset({"several"}), "synced"),
-    ("outline-build", "merge"): (frozenset({"merged", "conflict"}), "merges"),
     **{(procedure, step): (frozenset({"done"}), "merge") for procedure, steps in (
         (ATTEMPT, ("resync", "lock-sync", "remerge", "presync")), (LOOK, ("presync",))) for step in steps}}
-# The `setup` run's step whose result names the delivery's base (`base_sha`), and the outcomes that carry one.
-SETUP = "setup"
-WORKTREE = "worktree"
-BASED = frozenset({"made", "adopted", "dirty"})
-# The commits the run's own sessions made (issue 2415): `procedure` -> the agent steps whose result names `start_head` and `commit`
-# (the first-parent commits between them that are no merge are the run's), and the outcomes of a session the engine cut, whose
-# result names the `saved` commit the engine made of its loose work.
-TASKS: Mapping[str, frozenset[str]] = {
-    "direct": frozenset({"implement", "answer-apply", "prove-answer", "lite-fix", "escalated-fix", "full-fix"}),
-    "outline-build": frozenset({"answer-apply", "prove-answer", "prove-fix", "lite-fix", "escalated-fix", "full-fix"}),
-    "outline-slice": frozenset({"build"}), "verify": frozenset({"fix"}), MAIN_MERGE: frozenset({"merge-fix"}),
-    ATTEMPT: frozenset({"ci-fix", SYNC_FIX}), LOOK: frozenset({"answer-fix", "owner-fix", "ci-fix", SYNC_FIX})}
-CUT = frozenset({"out-of-bounds", "no-reply"})
-# `(procedure, step)` -> the outcomes whose result's `forwarded` member is the head the step fast-forwarded the branch to.
-FORWARDS: Mapping[tuple[str, str], frozenset[str]] = {("outline-build", "lanes"): frozenset({"several", "error"})}
 # Every `(procedure, step)` whose command is `issue-setup stack-sync` or `stack-landed`: its result's `tip` is a blocker tip.
 BLOCKER_TIPS: frozenset[tuple[str, str]] = frozenset(
     [(procedure, step) for procedure, syncs in _STACK_SYNCS.items() for step in ("land-gate", *syncs)]
@@ -607,21 +587,12 @@ def result(run_dir: Path, step: str, visit: int) -> dict:
 class Reviews(NamedTuple):
     """What a delivery's ledger records of its merges of the integration branch: `refused` the merges a review read and no
     settle of their own run accepted (sticky), `accepted` the `(first merge, end)` ranges a review accepted, `made` the merge
-    commits its own sync operations recorded, `blockers` the blocker tips its stack syncs read, `base` the `base_sha` of the
-    first `worktree` result (`made`, `adopted` or `dirty`) of a `setup` run, in `delivery_runs` order (`""` when that result
-    names none, None when there is no such result), `forwarded` the head each `lanes` result (`several` or `error`) of an
-    `outline-build` run fast-forwarded the branch to, `fixes` the `(first merge, fix commit, read head)` of each accepted range that
-    ends at a merge fix, and `tasks` the `(start head, commit)` of each commit the run's sessions made (`TASKS`: a session's
-    reported range, its `start_head` "" when it names none; `CUT`: the `saved` commit the engine made of a cut session's work)."""
+    commits its own sync operations recorded, `blockers` the blocker tips its stack syncs read."""
 
     refused: list[str]
     accepted: list[tuple[str, str]]
     made: list[str]
     blockers: list[str]
-    base: str | None = None
-    forwarded: Sequence[str] = ()
-    fixes: Sequence[tuple[str, str, str]] = ()
-    tasks: Sequence[tuple[str, str]] = ()
 
 
 class Reported(str):
@@ -682,8 +653,6 @@ def _reads(run: Path, procedure: str, graded: Sequence[tuple[str, int, str]], fo
             if read[0] in own:
                 own.remove(read[0])
             found.accepted.append((read[0], fix or read[1]))
-            if fix:
-                found.fixes.append((read[0], fix, read[1]))
             read, fix = None, None
     found.refused.extend(merge for merge in own if merge not in found.refused)
 
@@ -701,10 +670,6 @@ def _made(run: Path, procedure: str, step: str, visit: int, outcome: str, found:
             if not (isinstance(value, str) and value):
                 raise _unreadable(run, step, visit, "names no head")
             found.made.append(value)
-        elif made[1] == "merges":  # a result written before the member existed names none: its merges read as unrecorded
-            if value is not None and not (isinstance(value, list) and all(_is_sha(each) for each in value)):
-                raise _unreadable(run, step, visit, "names merges that are no commits")
-            found.made.extend(value or [])
         elif made[1] == "synced":
             if value not in (None, ""):
                 if not _is_sha(value):
@@ -718,26 +683,13 @@ def _made(run: Path, procedure: str, step: str, visit: int, outcome: str, found:
         found.blockers.append(document["tip"])
 
 
-def _tasked(run: Path, step: str, visit: int, cut: bool, found: Reviews) -> None:
-    """The commit a session of the run made, as `(start head, commit)` (`TASKS`, `CUT`): a result that names none records
-    nothing (such a commit reads as unrecorded, which a review settles), never an error."""
-    document = stored(run, step, visit)
-    if cut:
-        if _is_sha(document.get("saved")):
-            found.tasks.append(("", document["saved"]))
-    elif _is_sha(document.get("commit")):
-        start = document.get("start_head")
-        found.tasks.append((start if _is_sha(start) else "", document["commit"]))
-
-
 def merge_reviews(holder: str, root: Path | None = None) -> Reviews:
     """The delivery's record of its merges of the integration branch, in one walk over `delivery_runs` (see the module
     docstring). It reads every result strictly and raises `TallyError`: `no_run`, `ledger_unreadable` (a missing child, a bad
     event line, a missing or malformed result or member) or `ledger_short` (a carried child with fewer events than the
     continue that carried it recorded)."""
     base = engine_ledger.runs_root() if root is None else Path(root)
-    found = Reviews([], [], [], [], None, [], [], [])
-    based: str | None = None
+    found = Reviews([], [], [], [])
     for run in delivery_runs(holder, root):
         events = _events(run)
         _carried(base, events)
@@ -747,19 +699,7 @@ def merge_reviews(holder: str, root: Path | None = None) -> Reviews:
         _reads(run, procedure, graded, found)
         for step, visit, outcome in graded:
             _made(run, procedure, step, visit, outcome, found)
-            if procedure == SETUP and step == WORKTREE and outcome in BASED and based is None:
-                based = result(run, step, visit).get("base_sha") or ""
-                if based and not _is_sha(based):
-                    raise _unreadable(run, step, visit, "names a base that is no commit")
-            if step in TASKS.get(procedure, ()) or outcome in CUT:
-                _tasked(run, step, visit, outcome in CUT, found)
-            if outcome in FORWARDS.get((procedure, step), ()):
-                head = result(run, step, visit).get("forwarded")  # an `error` result of the step may carry it too
-                if head is not None:
-                    if not _is_sha(head):
-                        raise _unreadable(run, step, visit, "names a forwarded head that is no commit")
-                    found.forwarded.append(head)
-    return found._replace(base=based, forwarded=tuple(found.forwarded), fixes=tuple(found.fixes), tasks=tuple(found.tasks))
+    return found
 
 
 def unpassed_merges(holder: str, root: Path | None = None) -> list[str]:

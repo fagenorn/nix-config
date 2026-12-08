@@ -202,8 +202,7 @@ or `review` (a conflicted merge, an evil merge, or commits on top of M); `merge_
 in `<sha>..HEAD`, so a merge the branch inherited is no move, and widens `clean` and `review` to every first-parent
 commit there: `clean` only when `HEAD` is a merge and each commit there is a merge a fresh merge of its parents
 reproduces, else `review` with `merge_commit` the oldest merge in that range (a range with no merge, or no `--since`,
-grades the newest merge alone), but a range whose oldest commit is no merge (commits the run's record lacks, issue 2415:
-`main_merge.Standing` `unrecorded`) is `review` with `merge_commit` that commit, so the accepted range starts at it.
+grades the newest merge alone).
 
 `fresh --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --holder <h> [--repo-root <p> --head <sha>]`
 is `probe` for the lock-time reading, after one reading of `main` when `--repo-root` and `--head` are given (issue 1999: main
@@ -231,8 +230,6 @@ empty and not H, and `T` is not a JSON list with at least one non-blank string),
 S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` (C is H with blank N) or `committed`.
 With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEAD` with H as its one parent (a second
 commit, a merge or another tip is `not-done`), so a fix review sees, and a push publishes, exactly one commit on H.
-Without it every `done` reply that is tested enough is `not-done`: a fix the check cannot see to be one commit on H, or
-an unchanged reply it cannot see to leave the worktree at H, is never accepted.
 
 `answer-place --repo-root <path> --issue <n> --holder <h>` places an owner answer's fix: `placed` with `worktree_path`,
 `branch`, `integration_branch`, `head` (the worktree's `HEAD`), `base` (the head the delivery published, else `head`) and
@@ -771,8 +768,6 @@ def _standing_detail(standing: main_merge.Standing) -> str:
         return f"the merge-review record could not be read: {standing.reason}"
     if standing.state == "refused":
         return f"HEAD holds merge {standing.merge}, which no landing review passed"
-    if standing.reason == "unrecorded":
-        return f"HEAD holds commit {standing.merge}, which this run did not record making and no review of it accepted"
     return f"HEAD holds merge {standing.merge} of the integration branch, which no review of this run accepted"
 
 
@@ -1303,10 +1298,6 @@ def merge_of(args: argparse.Namespace) -> dict:
     path = args.worktree_path
     _git(path, "fetch", "origin")  # main may have moved since the resolver's own fetch
     sha = _git(path, "rev-parse", "HEAD").strip()
-    if args.since:  # a range that starts at a commit that is no merge (one the run did not record) is read from that commit
-        oldest = _git(path, "rev-list", "--first-parent", f"{args.since}..HEAD").split()[-1:]
-        if oldest and len(_git(path, "rev-list", "--parents", "--max-count=1", oldest[0]).split()) < 3:
-            return {"verdict": "review", "merge_commit": oldest[0], "head": sha}
     merge = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--max-count=1", "HEAD").strip()
     if not merge:
         return {"verdict": "none", "merge_commit": "", "head": sha}
@@ -1368,11 +1359,9 @@ def _fix_verdict(status: str, start_head: str, commit: str, tests: object, notes
         return "untested"
     if status != "done" or start_head != head or not commit:
         return "not-done"
-    if not worktree:
-        return "not-done"  # a reply the check cannot hold to the worktree (one commit on the head, or none) is never accepted
-    if commit != head and not _one_commit(worktree, commit, head):
+    if worktree and commit != head and not _one_commit(worktree, commit, head):
         return "not-done"
-    if commit == head and not _tip_is(worktree, head):
+    if worktree and commit == head and not _tip_is(worktree, head):
         return "not-done"  # an unchanged reply while the worktree's tip moved: a commit the reply does not report
     if commit == head:
         return "unchanged" if notes.strip() else "silent"
