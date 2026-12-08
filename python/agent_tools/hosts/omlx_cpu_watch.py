@@ -23,19 +23,64 @@ Each sample line gains `user_pct`, `system_pct`, `idle_pct` and `top_cpu`. The s
 `peak_cpu_processes` (each `(name, pid)` at its largest `pct`, earliest on a tie, the ten largest kept,
 `{name, pid, pct, at}`), both reset at the day rollover. The day line gains `peak_user_pct` and `peak_user_at`
 (likewise `system` and `idle`; null where no sample had a share) and `peak_cpu_processes`.
+
+Python start-ups are counted by the `starts` subcommand of `omlx-memory-watch`, a root KeepAlive daemon
+(`run_starts`) that polls the kernel process table (sysctl `KERN_PROC_ALL`, so no process starts) every
+`--poll-ms` (default 250). `Poller` finds the python processes (`comm` beginning `python`) whose
+`(pid, start time)` it has not seen, so a pid seen twice counts once and a reused pid counts again. It counts
+only a process whose start time is at or after the poller's own start (`poller_started_at`), so a restart
+after a switch or a crash never counts the live table as new starts; the seen set is in memory only, pruned to
+the processes still alive. Each one is counted under its parent's command line (`KERN_PROCARGS2`), the first
+three words redacted by `omlx_census_unread.shown_words`, or `(comm)` of a parent whose arguments cannot be read
+and `(exited)` of one that is gone. A python that lives less than one poll is not seen.
+
+Each time a minute finishes the poller atomically replaces its record (`/var/db/memory-watch/starts.json`):
+`{at, poll_ms, poller_started_at, minutes}`, `minutes` the last ten finished minutes, each `{minute, partial,
+by_parent}`, `partial` for the minute the poller started in. A minute passed while the poller was down, or one the
+poll skipped over, has no entry.
+
+`sample --starts-record FILE` reads that record once per run and folds every finished minute newer than
+`starts_minute_seen` (the newest minute folded, carried across days), so a minute counts once however often the
+record is read. A missing record, a record that is not JSON or does not hold `minutes`, and one whose `at` is more than
+150 s from the sample is stale: the sample's `python_starts` and `python_starts_by_parent` are null, nothing is
+folded and the day's `starts_stale_samples` rises. Otherwise they are the folded minutes' total and counts by parent
+(0 and `{}` when no new minute). The state holds, reset each day, `starts_peak` (`{count, minute, by_parent}` of the
+busiest minute, the earliest on a tie), `starts_minutes_covered` (the folded minutes that are not `partial`) and
+`starts_stale_samples`; the day line gains `peak_python_starts`, `peak_python_starts_minute`, `top_start_parents` (the
+peak minute's five largest `{parent, count}`), `starts_minutes_covered` and `starts_stale_samples`. Without
+`--starts-record` nothing is read and the sample's figures are null.
 """
 
 import ctypes
+import os
 import re
+import struct
+import sys
+import time
+from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
+
+from agent_tools.hosts import omlx_census_unread
 
 TOP_PROCESSES = 10
 NAME_CHARS = 60
 STATES = ("user", "system", "idle", "nice")
 SHARES = ("user", "system", "idle")
-DEFAULTS = {"cpu_ticks_seen": None, "cpu_peaks": {}, "peak_cpu_processes": []}
+DEFAULTS = {
+    "cpu_ticks_seen": None, "cpu_peaks": {}, "peak_cpu_processes": [],
+    "starts_minute_seen": None, "starts_peak": None, "starts_minutes_covered": 0, "starts_stale_samples": 0,
+}
 HOST_CPU_LOAD_INFO = 3
 CPU_STATE_COUNT = 4
+STARTS_RECORD = "/var/db/memory-watch/starts.json"
+STARTS_POLL_MS = 250
+STARTS_MINUTES = 10
+STARTS_FRESH_SECONDS = 150
+TOP_PARENTS = 5
+CTL_KERN, KERN_PROC, KERN_PROC_ALL, KERN_PROCARGS2 = 1, 14, 0, 49
+# `struct kinfo_proc` on macOS: its size, and the offsets of the start time (a timeval), pid, comm and parent pid.
+KINFO_SIZE, START_AT, PID_AT, COMM_AT, COMM_SIZE, PPID_AT = 648, 0, 40, 243, 17, 560
 PS_LINE = re.compile(r"\s*(\d+)\s+(\d+(?:\.\d+)?)\s+(\S.*?)\s*")
 
 
@@ -127,4 +172,211 @@ def day_figures(state: dict) -> dict:
         figures[f"peak_{name}_pct"] = None if held is None else held["pct"]
         figures[f"peak_{name}_at"] = None if held is None else held["at"]
     figures["peak_cpu_processes"] = [dict(process) for process in state["peak_cpu_processes"]]
-    return figures
+    return {**figures, **starts_figures(state)}
+
+
+@dataclass(frozen=True)
+class Process:
+    """One row of the kernel process table: `started` is the start time in epoch seconds."""
+    pid: int
+    started: float
+    ppid: int
+    comm: str
+
+
+def _sysctl(name: list[int], retries: int = 4) -> bytes:
+    """The bytes `sysctl` returns for `name`; `OSError` when it fails."""
+    library = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    mib = (ctypes.c_int * len(name))(*name)
+    for _ in range(retries):
+        size = ctypes.c_size_t(0)
+        if library.sysctl(mib, len(name), None, ctypes.byref(size), None, 0) != 0:
+            raise OSError(ctypes.get_errno(), f"sysctl {name} failed")
+        buffer = ctypes.create_string_buffer(size.value + 32 * KINFO_SIZE)
+        size = ctypes.c_size_t(len(buffer))
+        if library.sysctl(mib, len(name), buffer, ctypes.byref(size), None, 0) == 0:
+            return buffer.raw[:size.value]
+        if ctypes.get_errno() != 12:  # ENOMEM: the table grew between the two calls
+            break
+    raise OSError(ctypes.get_errno(), f"sysctl {name} failed")
+
+
+def read_process_table() -> list[Process]:
+    """Every process of the host through `KERN_PROC_ALL`; `OSError` when the table cannot be read."""
+    raw = _sysctl([CTL_KERN, KERN_PROC, KERN_PROC_ALL])
+    found = []
+    for offset in range(0, len(raw) - KINFO_SIZE + 1, KINFO_SIZE):
+        seconds, microseconds = struct.unpack_from("<qi", raw, offset + START_AT)
+        pid = struct.unpack_from("<i", raw, offset + PID_AT)[0]
+        ppid = struct.unpack_from("<i", raw, offset + PPID_AT)[0]
+        comm = raw[offset + COMM_AT:offset + COMM_AT + COMM_SIZE].split(b"\0")[0].decode(errors="replace")
+        found.append(Process(pid, seconds + microseconds / 1e6, ppid, comm))
+    return found
+
+
+def parse_procargs(raw: bytes) -> str | None:
+    """The command line of a `KERN_PROCARGS2` buffer (argc, the executable path, then the arguments), or None."""
+    if len(raw) < 4:
+        return None
+    argc = struct.unpack_from("=i", raw)[0]
+    rest = raw[4:].split(b"\0")
+    # The executable path is the first field; the padding after it is empty fields.
+    arguments = [field for field in rest[1:] if field != b""] if len(rest) > 1 else []
+    words = [field.decode(errors="replace") for field in arguments[:argc]]
+    return " ".join(words) or None
+
+
+def read_process_arguments(pid: int) -> str | None:
+    """The command line of process `pid`, None when it is gone or its arguments cannot be read."""
+    try:
+        return parse_procargs(_sysctl([CTL_KERN, KERN_PROCARGS2, pid]))
+    except OSError:
+        return None
+
+
+def _minute_of(when: datetime) -> datetime:
+    return when.replace(second=0, microsecond=0)
+
+
+class Poller:
+    """Counts the python processes that start while it polls, by minute and by parent command.
+
+    `read_table` answers the `Process` rows, `read_arguments` a pid's command line (None when unreadable)."""
+
+    def __init__(self, started_at: datetime, poll_ms: int, read_table, read_arguments):
+        self.started_at, self.poll_ms = started_at, poll_ms
+        self._read_table, self._read_arguments = read_table, read_arguments
+        self._cutoff = started_at.timestamp()
+        self._seen: set[tuple[int, float]] = set()
+        self._minute: datetime | None = None
+        self._by_parent: dict[str, int] = {}
+        self._finished: list[dict] = []
+
+    def _parent(self, pid: int, table: dict[int, Process], named: dict[int, str]) -> str:
+        if pid not in named:
+            line = self._read_arguments(pid)
+            words = omlx_census_unread.shown_words(line.split()[:3]) if line else []
+            if words:
+                named[pid] = " ".join(words)
+            else:
+                named[pid] = f"({table[pid].comm})" if pid in table else "(exited)"
+        return named[pid]
+
+    def poll(self, now: datetime) -> bool:
+        """Take one reading of the table at `now`; True when a minute finished and the record is due."""
+        table = {process.pid: process for process in self._read_table()}
+        minute, finished = _minute_of(now), False
+        if self._minute is None:
+            self._minute = minute
+        elif minute > self._minute:
+            self._finished.append({
+                "minute": self._minute.isoformat(), "partial": self._minute == _minute_of(self.started_at),
+                "by_parent": self._by_parent})
+            self._finished = self._finished[-STARTS_MINUTES:]
+            self._minute, self._by_parent, finished = minute, {}, True
+        seen, named = set(), {}
+        for process in table.values():
+            key = (process.pid, process.started)
+            if not process.comm.lower().startswith("python"):
+                continue
+            if key in self._seen:
+                seen.add(key)
+            elif process.started >= self._cutoff:
+                seen.add(key)
+                parent = self._parent(process.ppid, table, named)
+                self._by_parent[parent] = self._by_parent.get(parent, 0) + 1
+        self._seen = seen
+        return finished
+
+    def record(self, now: datetime) -> dict:
+        return {
+            "at": now.isoformat(), "poll_ms": self.poll_ms, "poller_started_at": self.started_at.isoformat(),
+            "minutes": [dict(entry) for entry in self._finished],
+        }
+
+
+def run_starts(args, write_record, read_table=read_process_table, read_arguments=read_process_arguments) -> int:
+    """The `starts` daemon: poll every `args.poll_ms`, replace the record each time a minute finishes."""
+    poller = Poller(datetime.now().astimezone(), args.poll_ms, read_table, read_arguments)
+    written, complained = False, None
+    while True:
+        began = time.monotonic()
+        now = datetime.now().astimezone()
+        try:
+            due = poller.poll(now) or not written
+            if due:
+                write_record(args.record, poller.record(now))
+                written = True
+            complained = None
+        except OSError as error:
+            if str(error) != complained:
+                print(f"omlx-memory-watch: starts: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+            complained = str(error)
+        time.sleep(max(0.0, args.poll_ms / 1000 - (time.monotonic() - began)))
+
+
+def _fresh_starts(found, now: datetime) -> list[tuple[datetime, dict]] | None:
+    """The record's well-formed minutes, oldest first, or None when it is stale."""
+    try:
+        if not isinstance(found, dict) or abs((now - datetime.fromisoformat(found["at"])).total_seconds()) > STARTS_FRESH_SECONDS:
+            return None
+        entries = found["minutes"]
+        if not isinstance(entries, list):
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    minutes = []
+    for entry in entries:
+        try:
+            counts = entry["by_parent"]
+            if (isinstance(entry["partial"], bool) and isinstance(counts, dict) and all(
+                    isinstance(parent, str) and isinstance(count, int) and not isinstance(count, bool) and count >= 0
+                    for parent, count in counts.items())):
+                minutes.append((datetime.fromisoformat(entry["minute"]), entry))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sorted(minutes, key=lambda held: held[0])
+
+
+def fold_starts(state: dict, found, asked: bool, now: datetime) -> dict:
+    """Fold the starts record into the state; answer the sample line's `python_starts` and
+    `python_starts_by_parent` (null without a fresh record, or when `asked` is False)."""
+    nothing = {"python_starts": None, "python_starts_by_parent": None}
+    if not asked:
+        return nothing
+    minutes = _fresh_starts(found, now)
+    if minutes is None:
+        state["starts_stale_samples"] += 1
+        return nothing
+    seen = state["starts_minute_seen"]
+    total, by_parent = 0, {}
+    for when, entry in minutes:
+        if seen is not None and when <= datetime.fromisoformat(seen):
+            continue
+        seen = when.isoformat()
+        count = sum(entry["by_parent"].values())
+        total += count
+        for parent, number in entry["by_parent"].items():
+            by_parent[parent] = by_parent.get(parent, 0) + number
+        if not entry["partial"]:
+            state["starts_minutes_covered"] += 1
+        held = state["starts_peak"]
+        if count > 0 and (held is None or count > held["count"]):
+            state["starts_peak"] = {"count": count, "minute": entry["minute"], "by_parent": dict(entry["by_parent"])}
+    state["starts_minute_seen"] = seen
+    return {"python_starts": total, "python_starts_by_parent": by_parent}
+
+
+def starts_figures(state: dict) -> dict:
+    """The day line's start keys: the busiest minute with its parents, the minutes covered and the stale samples."""
+    held = state["starts_peak"]
+    parents = [] if held is None else [
+        {"parent": parent, "count": count}
+        for parent, count in sorted(held["by_parent"].items(), key=lambda item: (-item[1], item[0]))[:TOP_PARENTS]]
+    return {
+        "peak_python_starts": None if held is None else held["count"],
+        "peak_python_starts_minute": None if held is None else held["minute"],
+        "top_start_parents": parents,
+        "starts_minutes_covered": state["starts_minutes_covered"],
+        "starts_stale_samples": state["starts_stale_samples"],
+    }

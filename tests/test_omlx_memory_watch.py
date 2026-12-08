@@ -103,6 +103,8 @@ DAY_LINE = {
     "peak_verify_gib": None, "peak_verify_at": None, "verify_runs": 0,
     "peak_user_pct": None, "peak_user_at": None, "peak_system_pct": None, "peak_system_at": None,
     "peak_idle_pct": None, "peak_idle_at": None, "peak_cpu_processes": [],
+    "peak_python_starts": None, "peak_python_starts_minute": None, "top_start_parents": [],
+    "starts_minutes_covered": 0, "starts_stale_samples": 0,
 }
 
 

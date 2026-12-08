@@ -3,7 +3,7 @@
 `omlx-memory-watch sample --state-dir DIR --floor-gib N --others-budget-gib N
 --unowned-alert-gib N --verify-alert-gib N --omlx-jetsam-priority N --host NAME [--label org.nixos.omlx]
 [--health-url URL] [--vm-stat PATH] [--sysctl PATH] [--launchctl PATH] [--ps PATH] [--cpu-ps PATH] [--footprint PATH]
-[--hdiutil PATH] [--slot-history FILE] [--colima-pid-file FILE] [--alert-settings FILE] [--alert-log FILE] [--telegram-api URL] [--census-record FILE]
+[--hdiutil PATH] [--slot-history FILE] [--colima-pid-file FILE] [--alert-settings FILE] [--alert-log FILE] [--telegram-api URL] [--census-record FILE] [--starts-record FILE]
 [--now ISO8601]` takes one reading of the host and
 records it. Used memory is (anonymous pages - purgeable pages + wired pages + compressor pages)
 x the page size of `vm_stat`; available is `hw.memsize` minus used. A model is loaded when the
@@ -37,8 +37,9 @@ day into that day's line, where it counts as one of its `verify_runs`; a run rea
 was on another day is in its event and alert only and counts in no `verify_runs`), `peak_owners` (the day's five
 largest `{name, pid, gib, at}`), `census_samples`, `records_since` and `verify_runs` (the verify runs
 read that day), then `peak_user_pct` and `peak_user_at` (likewise `system` and `idle`: the highest share and the
-first sample that held it, null where no sample had a share) and `peak_cpu_processes` (the day's ten largest
-`{name, pid, pct, at}`). The state keeps them in `cpu_peaks` and `peak_cpu_processes`, reset each day, and the last
+first sample that held it, null where no sample had a share), `peak_cpu_processes` (the day's ten largest
+`{name, pid, pct, at}`), then `peak_python_starts`, `peak_python_starts_minute`, `top_start_parents`,
+`starts_minutes_covered` and `starts_stale_samples` (the python start-ups; see `agent_tools.hosts.omlx_cpu_watch`). The state keeps them in `cpu_peaks` and `peak_cpu_processes`, reset each day, and the last
 tick counts in `cpu_ticks_seen`, carried across days and replaced by every sample that read the ticks.
 
 Each successful sample also appends one line to `DIR/samples/<day>.jsonl` (directory 0700, file 0600):
@@ -51,6 +52,7 @@ events were collected), then
 `top_cpu` (the host's CPU split over the minute since the last sample and its ten busiest processes, `{name, pid, pct}`;
 the shares are null on a first sample, after a reboot or when the ticks cannot be read, and the list is null when
 `--cpu-ps` (default `/bin/ps`, `-axwwo pid=,%cpu=,comm=`) fails: neither is a failed reading; see `agent_tools.hosts.omlx_cpu_watch`),
+then `python_starts` and `python_starts_by_parent` (the python start-ups of the minutes newly folded from `--starts-record`, null without a fresh record),
 and last `events`, the list of changes since the previous
 sample (RAM disks from `hdiutil info -plist`, the Colima VM from the pid in `--colima-pid-file`, default
 `~/.colima/_lima/colima/vz.pid`, CI jobs and live `verify-slot run` processes from the ps listing, finished
@@ -135,6 +137,10 @@ to stderr and exits 1: `footprint timed out after <N> s`, `footprint could not r
 `footprint output not parseable (exit <code>)`.
 
 `sample [--census-record FILE]` (default `/var/db/memory-watch/census.json`) reads the census record once per run.
+
+`starts [--record FILE] [--poll-ms N]` runs as a root KeepAlive daemon and counts the python processes that start, by
+parent command, replacing FILE (default `/var/db/memory-watch/starts.json`) each minute; `sample --starts-record FILE`
+folds it into the sample line and the day line. The rules are in `agent_tools.hosts.omlx_cpu_watch`.
 
 `sample [--floor-record FILE]` (default `/var/db/memory-watch/floor.json`, written by the root memory
 floor daemon, which never writes this watcher's log or alerts) reads the floor record once per run
@@ -725,7 +731,7 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
                         "floor_kills_seen", "floor_unmet_seen", "priority_unset_open", "priority_mismatch_open",
                         "floor_log", "records_since", "records_since_at", "unowned_open", "last_sample",
                         "census_unread_streak", "census_unread_open", "census_unread_at",
-                        "verify_records_since", "cpu_ticks_seen", *omlx_memory_events.EVENT_DEFAULTS):
+                        "verify_records_since", "cpu_ticks_seen", "starts_minute_seen", *omlx_memory_events.EVENT_DEFAULTS):
                 carried[key] = state[key]
             state = carried
     if state["records_since"] is None:
@@ -748,7 +754,8 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
         for name in ("sys_footprint", "process_footprint", "unowned"):
             _fold_peak(state, name, census[f"{name}_bytes"], at)
         _fold_owners(state, census.get("top_owners"), at)
-    cpu = omlx_cpu_watch.fold(state, reading["cpu_ticks"], reading["cpu_top"], now)
+    cpu = {**omlx_cpu_watch.fold(state, reading["cpu_ticks"], reading["cpu_top"], now),
+           **omlx_cpu_watch.fold_starts(state, reading["starts"], reading["starts_asked"], now)}
     state["samples"] += 1
     state["peak_used_bytes"] = max(state["peak_used_bytes"], used)
     state["min_available_bytes"] = _lower(state["min_available_bytes"], available)
@@ -1051,6 +1058,8 @@ def take_reading(args, previous: dict | None = None, read_ticks=omlx_cpu_watch.r
         "unread_listing": _unread_listing(args),
         "observed": _observe(args, processes, (previous or {}).get("history_seen")),
         "cpu_ticks": cpu_ticks, "cpu_top": cpu_top,
+        "starts": read_fseventsd_record(args.starts_record) if args.starts_record else None,
+        "starts_asked": args.starts_record is not None,
     }
 
 
@@ -1333,6 +1342,7 @@ def build_parser() -> argparse.ArgumentParser:
     one.add_argument("--fseventsd-record", type=Path, default=Path(FSEVENTSD_RECORD))
     one.add_argument("--floor-record", type=Path, default=Path(FLOOR_RECORD))
     one.add_argument("--census-record", type=Path, default=Path(CENSUS_RECORD))
+    one.add_argument("--starts-record", type=Path, default=None)
     one.add_argument("--restart-command", type=Path, default=None)
     for name in ("trigger-gib", "samples", "room-gib", "min-minutes"):
         one.add_argument(f"--restart-{name}", type=int, default=None)
@@ -1352,12 +1362,19 @@ def build_parser() -> argparse.ArgumentParser:
     count.add_argument("--footprint", default="/usr/bin/footprint")
     count.add_argument("--timeout-seconds", type=int, default=CENSUS_TIMEOUT)
     count.add_argument("--now", type=datetime.fromisoformat, default=None)
+    poll = commands.add_parser("starts", help="count the python processes that start, by parent, until stopped")
+    poll.add_argument("--record", type=Path, default=Path(omlx_cpu_watch.STARTS_RECORD))
+    poll.add_argument("--poll-ms", type=int, default=omlx_cpu_watch.STARTS_POLL_MS)
     return parser
+
+
+def starts(args) -> int:
+    return omlx_cpu_watch.run_starts(args, write_record)
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    return {"fseventsd": fseventsd, "census": census}.get(args.command, sample)(args)
+    return {"fseventsd": fseventsd, "census": census, "starts": starts}.get(args.command, sample)(args)
 
 
 if __name__ == "__main__":

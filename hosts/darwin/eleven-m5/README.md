@@ -54,7 +54,7 @@ root. A pending reload with a model loaded waits for an idle server, and
 
 oMLX is the only held daemon. Every other daemon still reloads when its plist
 changes: `omlx-models`, `iogpu-wired-limit` (which re-runs the sysctl),
-`colima` and `docker-socket`, the GitHub runners, `fseventsd-trim`, `memory-floor`, `memory-census`, and the owner's
+`colima` and `docker-socket`, the GitHub runners, `fseventsd-trim`, `memory-floor`, `memory-census`, `python-starts`, and the owner's
 `agent-console`, `verify-pending`, `claude-cache-proxy`, `omlx-memory-watch` and
 `sops-nix` daemons. The serve script carries the relaunch gate, so a changed
 `floorGiB` or `fastSampleSeconds` becomes a pending oMLX reload at the next
@@ -532,6 +532,28 @@ The day line (`memory-peaks.jsonl`) gains `peak_user_pct`, `peak_system_pct` and
 its `_at`, the first sample that held it (the idle peak is the day's highest idle share, its quietest minute),
 and `peak_cpu_processes`, the day's ten largest `{name, pid, pct, at}`, each `(name, pid)` at its largest.
 The peaks and the list reset at the day rollover.
+
+### Python start-ups
+
+The `python-starts` daemon (`omlx-memory-watch starts`) runs as root and counts the python processes that start,
+under the command line of each one's parent (the first three words, credential values redacted). Every 250 ms it
+reads the kernel process table (sysctl `KERN_PROC_ALL`, so no process starts) and counts each python (a `comm`
+beginning `python`) whose pid and start time it has not seen: a pid seen twice counts once, and a pid reused with
+a new start time counts again. It counts only a process that started at or after the poller's own start, so a
+restart (a switch or a crash) never counts the live table as new starts; it keeps no state on disk. Each minute it
+replaces `/var/db/memory-watch/starts.json` with the last ten finished minutes, each `{minute, partial, by_parent}`
+(`partial` for the minute the poller started in), and logs to `/var/log/python-starts.log`.
+
+The watch's sampler (`--starts-record`) folds each finished minute newer than the last one it folded, so a minute
+counts once. The sample line gains `python_starts` and `python_starts_by_parent`; the day line gains
+`peak_python_starts` with `peak_python_starts_minute` and `top_start_parents` (that minute's five largest parents),
+and `starts_minutes_covered` (the folded minutes that are not `partial`: how much of an hour the poller saw).
+A record more than 150 s old, a missing one and one that is not JSON are stale: the sample's figures are null,
+nothing is folded and the day's `starts_stale_samples` rises.
+
+The count is a floor. A python that lives less than one poll (250 ms) is never seen. A minute in which the poller
+was down, including the restart gap of a switch, has no entry: it shows as uncovered in `starts_minutes_covered`,
+not as zero starts. The poller's own CPU share shows in `top_cpu`.
 
 ### What makes fseventsd grow
 
