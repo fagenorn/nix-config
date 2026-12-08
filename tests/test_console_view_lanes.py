@@ -4,6 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from agent_tools.console import sprint_time
+from agent_tools.console.activity import Fold
 from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_SENT, GOAL_STATED, INBOX_CHANGED, INBOX_GONE, INBOX_SEEN, SPRINT_CLOSED, SPRINT_REPORTED, Event)
 from agent_tools.console.sprints import sprint_states
@@ -138,6 +139,68 @@ class ViewLanesTest(unittest.TestCase):
                     [state("p00", 1)], RECORDS, sprints=SPRINTS, now_ms=NOW, engine_runs=RUNS)
                 self.assertIsNone(bare["time"])
                 self.assertEqual([s["lane"] for s in sprints_of(bare).values()], [None] * 4)
+
+    def test_a_busy_sprint_draws_no_idle_where_its_manager_works_and_the_idle_sentence_names_the_truly_idle_sprint(self):
+        busy = dataclasses.replace(titled(reported(started(IDS["a"]), R, issues=((20, "building"), (21, "building"),
+                                                                              (22, "building"))), "Busy one"),
+                                   manager_session="m1")
+        quiet = titled(running(IDS["b"], 1, 23), "Quiet one")
+        stops = [dataclasses.replace(run_of(issue, "landing"), stop={"name": "claim-lost", "need": "retry"})
+                 for issue in (20, 21, 22, 23)]
+        events = {stop.run: (entered(6, "landing"), ev("stop_reached", 3, step="land", stop="claim-lost", need="retry"))
+                  for stop in stops}
+        sprints = {IDS["a"]: busy, IDS["b"]: quiet}
+
+        def view(activity=None):
+            kept = {} if activity is None else {"activity": activity}
+            return derive_view([state("p00", 1)], {}, sprints=sprints, now_ms=NOW, engine_runs=stops,
+                               engine_events=events, **kept)
+
+        before = view()
+        self.assertTrue(before["time"]["text"].startswith("6 hours went on sitting idle, mostly p00's "),
+                        "without activity both sprints are idle, each counted once whatever its run count")
+        self.assertIn("idle", {s["bucket"] for s in sprints_of(before)[IDS["a"]]["lane"]["stretches"]})
+
+        hour = 60 * MIN
+        working = Fold(working={"m1": ((NOW - 25 * hour, None),)})
+        got = sprints_of(view(working))
+        self.assertNotIn("idle", {s["bucket"] for s in got[IDS["a"]]["lane"]["stretches"]},
+                         "no idle stretch while the manager works")
+        self.assertEqual(got[IDS["a"]]["lane"]["stretches"][-1]["bucket"], "working-build")
+        self.assertEqual(lane_of(got[IDS["b"]])[-1][0], "idle")
+        self.assertEqual(view(working)["time"]["text"], "3 hours went on sitting idle, mostly p00's Quiet one")
+
+        delivery = Fold(delivery={"m1": ((NOW - 4 * hour, NOW),)})
+        self.assertEqual({s["bucket"] for s in sprints_of(view(delivery))[IDS["a"]]["lane"]["stretches"]},
+                         {"working-checks", "working-build"}, "a delivery the manager's session moves is working time too")
+        other = Fold(working={"m2": ((NOW - 25 * hour, None),)})
+        self.assertEqual(view(other)["time"]["text"], before["time"]["text"], "another session's work is not the sprint's")
+
+        alone = derive_view([state("p00", 1)], {}, sprints={IDS["a"]: busy}, now_ms=NOW, engine_runs=[],
+                            engine_events={}, activity=Fold(working={"m1": ((NOW - 2 * hour, NOW - hour),)}))
+        self.assertEqual(lane_of(sprints_of(alone)[IDS["a"]]), [
+            ("working-build", shown(2), shown(1), "building", "building 1 h 00")], "activity alone gives a lane")
+
+    def test_a_workers_delivery_of_the_sprints_issue_and_an_earlier_manager_are_the_sprints_working_time(self):
+        busy = dataclasses.replace(titled(reported(started(IDS["a"]), R, issues=((20, "building"),)), "Busy one"),
+                                   project_id="p00", manager_session="m2", manager_short_id=None)
+        stop = dataclasses.replace(run_of(20, "landing"), stop={"name": "claim-lost", "need": "retry"})
+        events = {stop.run: (entered(6, "landing"), ev("stop_reached", 3, step="land", stop="claim-lost", need="retry"))}
+        hour = 60 * MIN
+
+        def buckets(activity):
+            got = sprints_of(derive_view([state("p00", 1)], {}, sprints={IDS["a"]: busy}, now_ms=NOW, engine_runs=[stop],
+                                         engine_events=events, activity=activity))
+            return [s["bucket"] for s in got[IDS["a"]]["lane"]["stretches"]]
+
+        self.assertEqual(buckets(Fold())[-1], "idle")
+        worker = Fold(issues={("p00", 20): ((NOW - 2 * hour, NOW),)})
+        self.assertEqual(buckets(worker)[-1], "working-build", "a worker delivering issue 20 is the sprint's time")
+        self.assertEqual(buckets(Fold(issues={("p00", 21): ((NOW - 2 * hour, NOW),)}))[-1], "idle", "another issue is not")
+        self.assertEqual(buckets(Fold(issues={("p01", 20): ((NOW - 2 * hour, NOW),)}))[-1], "idle", "nor is another project's")
+        earlier = Fold(working={"m1": ((NOW - 2 * hour, NOW - hour),)}, managed={"m1": ("p00", IDS["a"])})
+        self.assertEqual(buckets(earlier)[-2:], ["working-build", "idle"], "an earlier manager's working time stays after a takeover")
+        self.assertEqual(buckets(Fold(working={"m1": ((NOW - 2 * hour, NOW - hour),)}))[-1], "idle")
 
     def test_a_stopped_run_with_no_card_draws_idle_and_the_one_with_a_card_draws_owner(self):
         sprints = {IDS["a"]: running(IDS["a"], 2, 20), IDS["b"]: running(IDS["b"], 1, 21)}

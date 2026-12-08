@@ -161,20 +161,24 @@ which no other row changes (`manager.is_manager_session` reads it). A `manager.s
 reads these fields to decide the next step.
 
 The idle rows (#929) record the nudges of a manager that sat idle with work left
-(`event_log.MANAGER_NUDGED`, `MANAGER_NO_PROGRESS`, `SPRINT_CONTINUED`, none kept, each with the
+(`event_log.MANAGER_NUDGED`, `MANAGER_NO_PROGRESS`, `SPRINT_CONTINUED`, `MANAGER_PROGRESSED`, none kept, each with the
 project in its project column):
 
     manager.nudged      {"sprint_id", "goal": <str>, "session_id": <str>, "ok": <bool>,
                          "reason"?: <str>, "resumed"?: true}
     manager.no_progress {"sprint_id", "goal": <str>, "status": <str> | null}
     sprint.continued    {"sprint_id", "goal": <str>}
+    manager.progressed  {"sprint_id"}
 
 `SprintState` keeps `idle_nudges` (0), `idle_nudged_at` and `no_progress_at` (both `None`). Each row
 changes only an open sprint. A `manager.nudged` with a bool `ok` and a string `session_id` adds one
 to `idle_nudges` and sets `idle_nudged_at` to the row's `at`; any other such row changes nothing. A
 `manager.no_progress` sets `no_progress_at` to the row's `at` when it is `None` (a repeat keeps the
 first). A `sprint.continued` with `no_progress_at` set clears it and sets `idle_nudges` to 0, and
-changes nothing otherwise. A `sprint.reported` row that is accepted also sets `idle_nudges` to 0 and
+changes nothing otherwise. A `manager.progressed` (#2399, the console's own row for a card that is no longer
+true: the manager answered or a delivery moved since the card's window start) folds the same way, but it is
+not the owner's Continue: a separate kind, so the digest and the thread, which read `sprint.continued` as the
+owner's, never name the owner for it. It is never invalidated, the log being append-only. A `sprint.reported` row that is accepted also sets `idle_nudges` to 0 and
 `no_progress_at` to `None` and keeps `idle_nudged_at`: the spacing is about nudges. The new
 constants are `QUOTA` (a view state), `QUOTA_TEXT` (the manager's waiting text, `waiting on quota
 until`), `NO_PROGRESS_TEXT` (`the manager has stopped making progress on {title}`) and `NOT_STUCK`
@@ -793,7 +797,7 @@ from agent_tools.console.deliveries import DELIVERY_SEEN
 from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED,
                                            FAULT_WITHDRAWN, GOAL_STATED,
                                            GOAL_WITHDRAWN, LOOK_RECORDED, MANAGER_FAILED, MANAGER_NO_PROGRESS,
-                                           MANAGER_NUDGED, MANAGER_STALLED, MANAGER_STARTED,
+                                           MANAGER_NUDGED, MANAGER_PROGRESSED, MANAGER_STALLED, MANAGER_STARTED,
                                            MANAGER_STOP_FAILED, MANAGER_STOPPED, MANAGER_WAITING,
                                            MANAGER_WOKEN, NOTICE_NUDGED, NOTICE_POSTED,
                                            normal_login,
@@ -3484,7 +3488,7 @@ def sprint_states(events: Iterable[Event],
             folded[sprint_id] = _folded_manager(folded[sprint_id], event)
             if event.kind == MANAGER_WOKEN:
                 folded[sprint_id] = _folded_permission(folded[sprint_id], event)
-        elif event.kind in (MANAGER_NUDGED, MANAGER_NO_PROGRESS, SPRINT_CONTINUED) \
+        elif event.kind in (MANAGER_NUDGED, MANAGER_NO_PROGRESS, SPRINT_CONTINUED, MANAGER_PROGRESSED) \
                 and sprint_id in folded:
             folded[sprint_id] = _folded_idle(folded[sprint_id], event)
         elif event.kind == SPRINT_REPORTED and sprint_id in folded:

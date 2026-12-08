@@ -28,6 +28,14 @@ enlarged lane is drawn beside two closed lanes. A base console draws the same th
 `spend-page` (#1796) seeds two running sprints on `owner/web` the same way (`SPEND_RUNS`, times in minutes), each with a run that waited on
 checks, so the Spend page's Time section reads "Most waiting ...: checking ... across 2 sprints" and a base console draws the page without it.
 
+`desk-busy-idle` (#2399) is a busy sprint beside a truly idle one on `owner/web`, the look the lane, the idle-hours sentences, the no-progress card
+and the row's sign are judged on. The busy sprint ("Keep the importer fast") has three runs stopped with no card (`BUSY_IDLE_RUNS`, issues 31 to 33,
+which a base console draws as idle), a manager session (`BUSY_MANAGER`, named by the launched short id of its `manager.started` row) read working in
+two `session.seen` rows and never read idle after, a `delivery.seen` row of that session that moved ten minutes ago, and an open question card. The
+idle sprint ("Try a new cache") has one stopped run (issue 51) and no session row or delivery. The event log holds the rows `console/activity.py`
+folds into the busy sprint's working and delivery-moving time; each run's ledger sits under the fixture's engine runs root, as `desk-lanes`'.
+The scene is shot on the desk page; its fixture also holds the spend page's rows, which one state's shot does not draw (a state is one page).
+
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
 from __future__ import annotations
@@ -37,6 +45,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from agent_tools.console import manager
 from agent_tools.delivery import engine_ledger
 
 from .console_screenshot_controls import END_FOLD, END_OPEN, PHONE_WIDTH, SPRINT_FOLD
@@ -49,6 +58,10 @@ DESK_ROWS_STATE = "desk-rows"
 DESK_ROW_OPEN_STATE = "desk-row-open"
 SPEND_PAGE_STATE = "spend-page"
 DESK_LANES_STATE = "desk-lanes"
+DESK_BUSY_IDLE_STATE = "desk-busy-idle"
+DESK_BUSY_TITLE = "Keep the importer fast"
+DESK_IDLE_TITLE = "Try a new cache"
+BUSY_MANAGER = "5a1b2c3d-0000-4000-8000-0000000000b1"
 SPRINT_COUNT = 7
 WAIT_AHEAD = 2 * 3600.0
 DESK_MILESTONES = {"Speed up the nightly build": "the cached build",
@@ -283,6 +296,14 @@ LANE_RUNS = {
 }
 
 
+_STOP = {"event": "stop_reached", "need": "retry", "step": "build", "stop": "claim-lost"}
+_BUILD = {"event": "step_entered", "stage": "building", "step": "build", "visit": 1}
+# The `desk-busy-idle` runs, by issue, in hours before now: each one stopped with a retry need and no card, so a console that reads
+# only the runs draws every one of them idle from its stop to now.
+BUSY_IDLE_RUNS = {31: [(10, _BUILD), (8, _STOP)], 32: [(9, _BUILD), (7, _STOP)], 33: [(8, _BUILD), (6, _STOP)],
+                  51: [(9, _BUILD), (5, _STOP)]}
+
+
 def _stamp(at: float) -> str:
     return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -342,3 +363,17 @@ def seed_spend_page_sprint(seed: _Seed, web: str) -> tuple[str, ...]:
     """The `spend-page` state's second sprint, reporting issue 22 whose ledger `SPEND_RUNS` writes."""
     return (seed.sprint(web, "Keep the importer fast", started=19 * MINUTE, report=2 * MINUTE,
                         issues=[{"issue": 22, "stage": "building"}])[0],)
+
+
+def seed_desk_busy_idle(seed: _Seed, web: str, web_root: str) -> None:
+    """The busy sprint (issues 31 to 33, an open question card, its manager's working readings and a delivery that moved ten minutes
+    ago) and the idle one (issue 51), whose ledgers `write_lane_runs` writes from `BUSY_IDLE_RUNS`."""
+    sid, _ = seed.sprint(web, DESK_BUSY_TITLE, started=11 * HOUR, report=30 * MINUTE, asks=True,
+                         issues=[{"issue": issue, "stage": "building"} for issue in (31, 32, 33)], short_id=BUSY_MANAGER[:8])
+    seed.sprint(web, DESK_IDLE_TITLE, started=10 * HOUR, report=3 * HOUR, issues=[{"issue": 51, "stage": "building"}])
+    for ago in (6 * HOUR, 2 * HOUR):
+        seed.put(ago, "session.seen", web, {"session_id": BUSY_MANAGER, "cwd": web_root, "repo": web_root,
+                                            "state": "working", "name": manager.session_name(web, sid)})
+    seed.put(10 * MINUTE, "delivery.seen", web, {
+        "session_id": BUSY_MANAGER, "run_id": "wf_busy", "moved_ms": int((seed.now_s - 10 * MINUTE) * 1000),
+        "issues": [{"issue": 31, "stage": "building", "task": None, "tasks": None, "locking": False}]})
