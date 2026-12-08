@@ -26,20 +26,22 @@ Each sample line gains `user_pct`, `system_pct`, `idle_pct` and `top_cpu`. The s
 
 Python start-ups are counted by the `starts` subcommand of `omlx-memory-watch`, a root KeepAlive daemon
 (`run_starts`) that polls the kernel process table (sysctl `KERN_PROC_ALL`, so no process starts) every
-`--poll-ms` (default 250). `Poller` finds the python processes (`comm` beginning `python`) whose
+`--poll-ms` (default 250). `Poller` finds the python processes (`comm` beginning `python`, a leading dot such as a nix wrapper's
+`.python3.13-wrapped` ignored) whose
 `(pid, start time)` it has not seen, so a pid seen twice counts once and a reused pid counts again. It counts
 only a process whose start time is at or after the poller's own start (`poller_started_at`), so a restart
 after a switch or a crash never counts the live table as new starts; the seen set is in memory only, pruned to
 the processes still alive. Each one is counted in the minute it started in (so one born just before a boundary and
 first seen just after it counts before it; one born in a minute the poll skipped over counts in that minute, whose
-entry is `partial`), under the name of its parent's executable (`argv[0]`'s last path component, from
-`KERN_PROCARGS2`; no argument is ever published, so `sh -c 'python job.py --token X'` is `sh`), or `(comm)` of a
+entry is `partial`), under the name of its parent's executable (the last component of the executable path `KERN_PROCARGS2` starts
+with, never `argv[0]` or any later argument, so an empty `argv[0]` publishes nothing; no argument is ever published, so `sh -c 'python job.py --token X'` is `sh`), or `(comm)` of a
 parent whose arguments cannot be read and `(exited)` of one that is gone. A python that lives less than one poll is
 not seen: the count is a floor.
 
 Each time a minute finishes the poller atomically replaces its record (`/var/db/memory-watch/starts.json`):
 `{at, poll_ms, poller_started_at, minutes}`, `minutes` the last ten finished minutes, each `{minute, partial,
-by_parent}`, `partial` for the minute the poller started in and for a minute the poll skipped over. The record is
+by_parent}`, `partial` for the minute the poller started in, for a minute the poll skipped over and, when no poll succeeded for
+more than a minute, for the minute the last poll was in and the one the poll resumed in. The record is
 mode 0600 owned by `--owner`, the sampler's account. A restarted poller keeps the well-formed minutes the record
 already holds that precede its own first minute, so a restart loses no finished minute; a minute passed while the
 poller was down has no entry.
@@ -51,10 +53,12 @@ record is read. A missing record, a record that is not JSON or does not hold `mi
 folded and the day's `starts_stale_samples` rises. A minute whose time carries no timezone is skipped. At the day
 rollover the minutes that finished before midnight are folded into the finished day before its line is written
 (`fold_starts(before=...)`), so they never reach the new day's peak; one that reaches the sampler only after the
-rollover is in the sample's figures but in no peak and no coverage of the new day. `--poll-ms` must be above zero.
+rollover, or from a day after the one being summarized (sampling resumed days later), is in the sample's figures but
+in no peak and no coverage of the day it is not of. `--poll-ms` must be above zero.
 Otherwise the sample's figures are the folded minutes' total and counts by parent
 (0 and `{}` when no new minute). The state holds, reset each day, `starts_peak` (`{count, minute, by_parent}` of the
-busiest minute, the earliest on a tie), `starts_minutes_covered` (the folded minutes that are not `partial`) and
+busiest minute, the earliest on a tie; a minute that is not `partial` sets it even at 0, so a fully observed quiet day
+has a peak of 0 and a day with no covered minute none), `starts_minutes_covered` (the folded minutes that are not `partial`) and
 `starts_stale_samples`; the day line gains `peak_python_starts`, `peak_python_starts_minute`, `top_start_parents` (the
 peak minute's five largest `{parent, count}`), `starts_minutes_covered` and `starts_stale_samples`. Without
 `--starts-record` nothing is read and the sample's figures are null.
@@ -69,7 +73,7 @@ import struct
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 TOP_PROCESSES = 10
 NAME_CHARS = 60
@@ -222,24 +226,21 @@ def read_process_table() -> list[Process]:
     return found
 
 
-def parse_procargs(raw: bytes) -> list[str] | None:
-    """The arguments of a `KERN_PROCARGS2` buffer (argc, the executable path, padding, then `argc` arguments), one
-    string each so a word holding spaces stays one word and an empty argument keeps its place, or None."""
+def parse_executable(raw: bytes) -> str | None:
+    """The executable path of a `KERN_PROCARGS2` buffer (argc, then the path, padding and the arguments), or None.
+
+    Only the path is read: the arguments, `argv[0]` included, may be empty or hold a credential, and nothing
+    after the path's own terminator is decoded."""
     if len(raw) < 4:
         return None
-    argc = struct.unpack_from("=i", raw)[0]
-    rest = raw[4:].split(b"\0")
-    start = 1
-    while start < len(rest) and rest[start] == b"":  # the padding after the executable path
-        start += 1
-    words = [field.decode(errors="replace") for field in rest[start:start + max(argc, 0)]]
-    return words or None
+    path = raw[4:].split(b"\0", 1)[0].decode(errors="replace")
+    return path or None
 
 
-def read_process_arguments(pid: int) -> list[str] | None:
-    """The arguments of process `pid`, None when it is gone or its arguments cannot be read."""
+def read_process_executable(pid: int) -> str | None:
+    """The executable path of process `pid`, None when it is gone or cannot be read."""
     try:
-        return parse_procargs(_sysctl([CTL_KERN, KERN_PROCARGS2, pid]))
+        return parse_executable(_sysctl([CTL_KERN, KERN_PROCARGS2, pid]))
     except OSError:
         return None
 
@@ -251,12 +252,13 @@ def _minute_of(when: datetime) -> datetime:
 class Poller:
     """Counts the python processes that start while it polls, by minute and by parent command.
 
-    `read_table` answers the `Process` rows, `read_arguments` a pid's arguments as a list of strings, one per
-    argument (None when unreadable)."""
+    `read_table` answers the `Process` rows, `read_executable` a pid's executable path (None when unreadable)."""
 
-    def __init__(self, started_at: datetime, poll_ms: int, read_table, read_arguments, finished: list | None = None):
+    def __init__(self, started_at: datetime, poll_ms: int, read_table, read_executable, finished: list | None = None):
         self.started_at, self.poll_ms = started_at, poll_ms
-        self._read_table, self._read_arguments = read_table, read_arguments
+        self._read_table, self._read_executable = read_table, read_executable
+        self._last_poll: datetime | None = None
+        self._partial: set[datetime] = set()
         self._cutoff = started_at.timestamp()
         self._seen: set[tuple[int, float]] = set()
         self._minute: datetime | None = None
@@ -264,11 +266,11 @@ class Poller:
         self._finished: list[dict] = [dict(entry) for entry in (finished or [])][-STARTS_MINUTES:]
 
     def _parent(self, pid: int, table: dict[int, Process], named: dict[int, str]) -> str:
-        """The label of parent `pid`: the name of its executable and nothing else, so no argument (a script
-        handed to `sh -c`, a credential option) is ever published; `(comm)` when its arguments cannot be read."""
+        """The label of parent `pid`: the name of its executable path and nothing else, so no argument (a script
+        handed to `sh -c`, a credential option) is ever published; `(comm)` when its path cannot be read."""
         if pid not in named:
-            arguments = self._read_arguments(pid)
-            name = os.path.basename(arguments[0])[:NAME_CHARS] if arguments else ""
+            executable = self._read_executable(pid)
+            name = os.path.basename(executable)[:NAME_CHARS] if executable else ""
             if name:
                 named[pid] = name
             else:
@@ -279,10 +281,16 @@ class Poller:
         """Take one reading of the table at `now`; True when a minute finished and the record is due."""
         table = {process.pid: process for process in self._read_table()}
         minute, finished = _minute_of(now), False
+        if self._last_poll is not None and minute - _minute_of(self._last_poll) > timedelta(minutes=1):
+            # Nothing watched the table across several minutes: both minutes the gap began and ended in are
+            # only partly covered, as are the ones between (which hold only survivors).
+            self._partial |= {_minute_of(self._last_poll), minute}
+        self._last_poll = now
         seen, named, started = set(), {}, []
         for process in table.values():
             key = (process.pid, process.started)
-            if not process.comm.lower().startswith("python"):
+            # A nix wrapper runs as `.python3.13-wrapped`: the leading dot is no part of the program's name.
+            if not process.comm.lower().lstrip(".").startswith("python"):
                 continue
             if key in self._seen:
                 seen.add(key)
@@ -299,7 +307,7 @@ class Poller:
             # over counts in that minute, whose entry is partial (only the survivors were seen).
             self._count([parent for born, parent in started if born <= self._minute])
             self._finished.append({
-                "minute": self._minute.isoformat(), "partial": self._minute == _minute_of(self.started_at),
+                "minute": self._minute.isoformat(), "partial": self._minute == _minute_of(self.started_at) or self._minute in self._partial,
                 "by_parent": self._by_parent})
             skipped: dict[datetime, dict[str, int]] = {}
             for born, parent in started:
@@ -310,6 +318,7 @@ class Poller:
                 self._finished.append({"minute": born.isoformat(), "partial": True, "by_parent": skipped[born]})
             started = [(born, parent) for born, parent in started if born >= minute]
             self._finished = self._finished[-STARTS_MINUTES:]
+            self._partial = {held for held in self._partial if held >= minute}
             self._minute, self._by_parent, finished = minute, {}, True
         self._count([parent for _, parent in started])
         return finished
@@ -352,7 +361,7 @@ def write_private(path, document: dict, owner: str) -> None:
         raise
 
 
-def run_starts(args, write_record, read_table=read_process_table, read_arguments=read_process_arguments,
+def run_starts(args, write_record, read_table=read_process_table, read_executable=read_process_executable,
                read_record=read_previous) -> int:
     """The `starts` daemon: poll every `args.poll_ms`, replace the record each time a minute finishes.
 
@@ -361,7 +370,7 @@ def run_starts(args, write_record, read_table=read_process_table, read_arguments
     started = datetime.now().astimezone()
     kept = [entry for when, entry in (_fresh_starts(read_record(args.record), started, any_age=True) or [])
             if when < _minute_of(started)]
-    poller = Poller(started, args.poll_ms, read_table, read_arguments, kept)
+    poller = Poller(started, args.poll_ms, read_table, read_executable, kept)
     written, complained = False, None
     while True:
         began = time.monotonic()
@@ -429,12 +438,12 @@ def fold_starts(state: dict, found, asked: bool, now: datetime, before: datetime
         total += count
         for parent, number in entry["by_parent"].items():
             by_parent[parent] = by_parent.get(parent, 0) + number
-        if (when.astimezone(now.tzinfo) if now.tzinfo else when).date().isoformat() < state["day"]:
-            continue  # a minute of an earlier day read late is in the sample's figures, in no peak or coverage
+        if (when.astimezone(now.tzinfo) if now.tzinfo else when).date().isoformat() != state["day"]:
+            continue  # a minute of another day (read late, or after an outage) is in the sample's figures only
         if not entry["partial"]:
             state["starts_minutes_covered"] += 1
         held = state["starts_peak"]
-        if count > 0 and (held is None or count > held["count"]):
+        if (count > 0 or not entry["partial"]) and (held is None or count > held["count"]):
             state["starts_peak"] = {"count": count, "minute": entry["minute"], "by_parent": dict(entry["by_parent"])}
     state["starts_minute_seen"] = seen
     return {"python_starts": total, "python_starts_by_parent": by_parent}

@@ -54,6 +54,10 @@ class SpotlightShareTest(unittest.TestCase):
                 self.assertNotRegex(text, r"(?i)spotlight is off")
         self.assertRegex(readme_section(), r"(?m)^### Spotlight$")
 
+    def test_no_part_of_the_readme_states_a_share_for_spotlight(self):
+        # The CPU use and Python start-ups sections are no place for a measured mds figure either.
+        self.assertEqual(MEASURED_SHARE.findall((HOST / "README.md").read_text()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

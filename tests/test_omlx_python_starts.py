@@ -31,7 +31,7 @@ FIRST_POLLER = datetime(2026, 11, 24, 12, 0, 30, tzinfo=UTC)
 SECOND_POLLER = datetime(2026, 11, 24, 12, 2, 30, tzinfo=UTC)
 MAKE = "make"
 NODE = "node"
-COMMANDS = {50: ["make", "-C", "/repo", "build", "all"], 51: ["node", "run.js", "--token=s3cret", "now"]}
+COMMANDS = {50: "/usr/bin/make", 51: "/usr/local/bin/node"}
 
 
 def at(minute, second):
@@ -182,16 +182,31 @@ class PythonStartsTest(WatchCase):
         self.assertEqual(saved["starts_minutes_covered"], 1)
         self.assertEqual(saved["starts_minute_seen"], "2026-11-25T00:00:00+00:00")
 
+    def test_a_minute_of_a_day_after_the_one_being_summarized_is_in_none_of_its_figures(self):
+        # Sampling stopped on the 24th and resumed just after midnight on the 26th: the 25th's 23:59 is the
+        # sample's figure, but neither the peak nor the coverage of the 24th, whose line is written first.
+        def write(now, minutes):
+            self.record.write_text(json.dumps({
+                "at": now, "poll_ms": 250, "poller_started_at": "2026-11-24T00:00:00+00:00",
+                "minutes": [{"minute": when, "partial": False, "by_parent": {MAKE: count}} for when, count in minutes]}))
+        write("2026-11-24T23:59:30+00:00", [])
+        self.starts("2026-11-24T23:59:30+00:00")
+        write("2026-11-26T00:00:10+00:00", [("2026-11-25T23:59:00+00:00", 7)])
+        line = self.starts("2026-11-26T00:00:10+00:00")
+        self.assertEqual((line["python_starts"], line["python_starts_by_parent"]), (7, {MAKE: 7}))
+        [day] = [json.loads(text) for text in self.peaks_file.read_text().splitlines()]
+        self.assertEqual(
+            (day["day"], day["peak_python_starts"], day["peak_python_starts_minute"], day["starts_minutes_covered"]),
+            ("2026-11-24", None, None, 0))
+
 
 class PollerTest(unittest.TestCase):
-    def poller(self, arguments=None, started=FIRST_POLLER):
-        return omlx_cpu_watch.Poller(started, 250, lambda: self.table, lambda pid: (arguments or COMMANDS).get(pid))
+    def poller(self, executables=None, started=FIRST_POLLER):
+        return omlx_cpu_watch.Poller(started, 250, lambda: self.table, lambda pid: (executables or COMMANDS).get(pid))
 
     def test_a_parent_label_is_the_executable_name_alone_so_no_argument_reaches_the_record(self):
         # `sh -c 'python job.py --token VALUE; wait'` is one script argument: it must not be published.
-        poller = self.poller({
-            50: ["/bin/sh", "-c", "python job.py --token VALUE; wait"],
-            51: ["/usr/local/bin/tool", "--password", "two words"], 52: []})
+        poller = self.poller({50: "/bin/sh", 51: "/usr/local/bin/tool", 52: ""})
         shell = omlx_cpu_watch.Process(pid=50, started=at(0, -600).timestamp(), ppid=1, comm="sh")
         self.table = [shell, python(101, at(0, 40), 50), python(102, at(0, 41), 51), python(103, at(0, 42), 52)]
         poller.poll(at(0, 45))
@@ -210,9 +225,22 @@ class PollerTest(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), {"minutes": []})
             self.assertEqual([item.name for item in Path(directory).iterdir()], ["starts.json"])
 
-    def test_empty_arguments_stay_in_place_and_only_the_executable_padding_is_skipped(self):
-        raw = struct.pack("=i", 3) + b"/usr/bin/tool\0\0\0\0" + b"tool\0\0x\0" + b"HOME=/root\0PATH=/bin\0"
-        self.assertEqual(omlx_cpu_watch.parse_procargs(raw), ["tool", "", "x"])
+    def test_an_empty_argv0_never_lets_a_later_argument_name_the_parent(self):
+        # A process started with an empty argv[0] and `--token=VALUE` after it: the label is the executable path's.
+        raw = {
+            50: struct.pack("=i", 3) + b"/usr/bin/tool\0\0\0\0" + b"\0--token=VALUE\0x\0" + b"HOME=/root\0",
+            51: struct.pack("=i", 2) + b"/usr/bin/other\0\0" + b"other\0--password=SECRET\0" + b"PATH=/bin\0",
+            52: b"\0\0"}
+        poller = self.poller({pid: omlx_cpu_watch.parse_executable(buffer) for pid, buffer in raw.items()})
+        shell = omlx_cpu_watch.Process(pid=50, started=at(0, -600).timestamp(), ppid=1, comm="tool")
+        self.table = [shell, python(101, at(0, 40), 50), python(102, at(0, 41), 51), python(103, at(0, 42), 52)]
+        poller.poll(at(0, 45))
+        poller.poll(at(1, 1))
+        [entry] = poller.record(at(1, 1))["minutes"]
+        self.assertEqual(entry["by_parent"], {"tool": 1, "other": 1, "(exited)": 1})
+        self.assertNotIn("VALUE", json.dumps(poller.record(at(1, 1))))
+        self.assertNotIn("SECRET", json.dumps(poller.record(at(1, 1))))
+        self.assertIsNone(omlx_cpu_watch.parse_executable(b"\x01"))
 
     def test_a_restarted_poller_keeps_the_minutes_the_record_already_holds(self):
         # The daemon's first record after a restart holds the finished minutes of the one before it.
@@ -237,6 +265,14 @@ class PollerTest(unittest.TestCase):
         # The minute the new poller started in (12:02) and anything later are not taken over; the garbage entry is dropped.
         self.assertEqual([entry["minute"] for entry in record["minutes"]], [minute(0), minute(1)])
 
+    def test_a_nix_wrapped_python_is_counted_like_any_other(self):
+        poller = self.poller()
+        self.table = [python(101, at(0, 40), 50, comm=".python3.13-wrap"), python(102, at(0, 41), 50, comm=".sh")]
+        poller.poll(at(0, 45))
+        poller.poll(at(1, 1))
+        [entry] = poller.record(at(1, 1))["minutes"]
+        self.assertEqual(entry["by_parent"], {MAKE: 1})
+
     def test_a_poll_gap_keeps_each_survivor_in_the_minute_it_started_in_and_marks_those_minutes_partial(self):
         poller = self.poller()
         self.table = []
@@ -248,7 +284,20 @@ class PollerTest(unittest.TestCase):
         self.assertEqual(
             [(entry["minute"], entry["partial"], entry["by_parent"]) for entry in poller.record(at(4, 1))["minutes"]],
             [(minute(0), True, {}), (minute(1), True, {MAKE: 1}), (minute(2), True, {MAKE: 1}),
-             (minute(3), False, {MAKE: 1})])
+             (minute(3), True, {MAKE: 1})])
+
+    def test_a_multi_minute_gap_marks_the_minute_before_it_and_the_minute_after_it_partial(self):
+        poller = self.poller()
+        self.table = []
+        poller.poll(at(0, 40))
+        poller.poll(at(1, 5))
+        # No poll between 12:01:05 and 12:04:20: the rest of 12:01 and the start of 12:04 were never watched.
+        poller.poll(at(4, 20))
+        poller.poll(at(5, 1))
+        poller.poll(at(6, 1))
+        self.assertEqual(
+            [(entry["minute"], entry["partial"]) for entry in poller.record(at(6, 1))["minutes"]],
+            [(minute(0), True), (minute(1), True), (minute(4), True), (minute(5), False)])
 
     def test_a_process_born_before_a_minute_boundary_and_first_seen_after_it_counts_in_the_minute_it_started_in(self):
         poller = self.poller()
@@ -270,6 +319,20 @@ class PollerTest(unittest.TestCase):
         figures = omlx_cpu_watch.fold_starts(state, found, True, now)
         self.assertEqual(figures, {"python_starts": 2, "python_starts_by_parent": {MAKE: 2}})
         self.assertEqual(state["starts_minute_seen"], minute(2))
+
+    def test_a_day_of_fully_observed_quiet_minutes_keeps_a_peak_of_zero_and_a_partial_quiet_minute_does_not(self):
+        now = at(3, 10)
+        state = {**copy.deepcopy(omlx_cpu_watch.DEFAULTS), "day": "2026-11-24"}
+        found = {"at": now.isoformat(), "minutes": [{"minute": minute(1), "partial": True, "by_parent": {}}]}
+        omlx_cpu_watch.fold_starts(state, found, True, now)
+        self.assertIsNone(state["starts_peak"])
+        found["minutes"] += [{"minute": minute(2), "partial": False, "by_parent": {}}]
+        omlx_cpu_watch.fold_starts(state, found, True, now)
+        self.assertEqual(state["starts_peak"], {"count": 0, "minute": minute(2), "by_parent": {}})
+        self.assertEqual(omlx_cpu_watch.starts_figures(state)["peak_python_starts"], 0)
+        found["minutes"] += [{"minute": minute(3), "partial": False, "by_parent": {MAKE: 2}}]
+        omlx_cpu_watch.fold_starts(state, found, True, now)
+        self.assertEqual(state["starts_peak"]["count"], 2)
 
     def test_poll_ms_must_be_above_zero(self):
         for text in ("0", "-5"):
