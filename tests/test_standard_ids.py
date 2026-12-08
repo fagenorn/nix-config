@@ -244,7 +244,7 @@ class LiveStandardsTest(unittest.TestCase):
             {"the-bar.md", "docs/standards/"}
             | {f"stacks/{path.name}" for path in (GLOBAL / "stacks").glob("*.md")})
         counts = collections.Counter(table.values())
-        self.assertEqual(counts["NET"], 3)
+        self.assertEqual(counts["NET"], 5)
         self.assertEqual({prefix for prefix, n in counts.items() if n > 1}, {"NET"})
         self.assertEqual(table["the-bar.md"], "B")
         self.assertEqual(table["docs/standards/"], "P")
@@ -252,16 +252,19 @@ class LiveStandardsTest(unittest.TestCase):
         self.assertEqual(table["stacks/dotnet.md"], "NET")
         self.assertEqual(table["stacks/dotnet-data.md"], "NET")
         self.assertEqual(table["stacks/dotnet-ai.md"], "NET")
+        self.assertEqual(table["stacks/dotnet-mockhttp.md"], "NET")
+        self.assertEqual(table["stacks/dotnet-mcp.md"], "NET")
 
     def test_the_dotnet_shards_keep_every_net_id(self):
         paths = [GLOBAL / "stacks" / name
-                 for name in ("dotnet.md", "dotnet-data.md", "dotnet-ai.md")]
+                 for name in ("dotnet.md", "dotnet-data.md", "dotnet-ai.md",
+                              "dotnet-mockhttp.md", "dotnet-mcp.md")]
         counts = collections.Counter()
         for path in paths:
             ids, problems = rule_headings(path.read_text())
             self.assertEqual(problems, [], path.name)
             counts.update(f"{p}{n}" for p, n, _ in ids)
-        for n in range(1, 12):
+        for n in range(1, 14):
             with self.subTest(id=f"NET{n}"):
                 self.assertEqual(counts[f"NET{n}"], 1)
         self.assertEqual(max(counts.values()), 1)
@@ -324,10 +327,12 @@ class LiveStandardsTest(unittest.TestCase):
                     self.assertIn(clause, rules[name])
 
     def test_the_dotnet_stack_counts_retries_with_a_matcher_that_covers_every_attempt(self):
+        net12 = sections((GLOBAL / "stacks/dotnet-mockhttp.md").read_text())["NET12"]
         net5 = sections((GLOBAL / "stacks/dotnet.md").read_text())["NET5"]
         for clause in ("`When` matcher", "every attempt", "`GetMatchCount`"):
             with self.subTest(clause=clause):
-                self.assertIn(clause, net5)
+                self.assertIn(clause, net12)
+                self.assertNotIn(clause, net5)
 
 
 class RuleReaderTest(unittest.TestCase):
