@@ -201,11 +201,26 @@ class NarrowedRunTest(verified.RunTest):
         lint = self.answer(self.narrowed({**first, "results": document["results"]}))["results"][0]
         self.assertEqual(lint["carried_from"], "c" * 40)
 
+    def test_a_narrowed_runs_results_are_not_stored_as_passes_of_its_tree(self):
+        first = self.first_failed()
+        self.branch_change({"data.json": self.indented(2)})
+        narrowed = self.answer(self.narrowed(first))
+        self.assertEqual(narrowed["verdict"], "passed")
+        ledger = verified_tree.last_path(self.worktree).with_name(verified_tree.PASSES_NAME)
+        stored = json.loads(ledger.read_text())["passes"]
+        self.assertEqual({entry["tree"] for entry in stored}, {first["tree"]})  # the first run's lint pass only
+        logged = self.logged()
+        plain = self.answer(self.run_verified())
+        self.assertEqual(plain["tree"], narrowed["tree"])
+        self.assertEqual([entry["status"] for entry in plain["results"]], ["pass", "pass"])
+        self.assertEqual(len(self.logged()), len(logged) + 2)
+
     def test_a_narrowed_run_whose_evidence_does_not_bind_runs_every_id_plainly(self):
         first = self.first_failed()
         last = verified_tree.last_path(self.worktree)
         stored = last.read_text()
         where = str(self.worktree.resolve())
+        passes = last.with_name(verified_tree.PASSES_NAME)
 
         def other_head():
             self.branch_change({"data.json": self.indented(2)})
@@ -228,6 +243,7 @@ class NarrowedRunTest(verified.RunTest):
                 self.git("reset", "-q", "--hard", first["head"], cwd=self.worktree)
                 last.write_text(stored)
                 self.log.unlink(missing_ok=True)
+                passes.unlink(missing_ok=True)  # each case starts from no earlier pass at its tree
                 head = arrange()
                 stored_results = json.loads(last.read_text())["results"] if last.exists() else []
                 done = self.run_verified("--head", head or first["head"], "--commit",
@@ -238,6 +254,22 @@ class NarrowedRunTest(verified.RunTest):
                 for entry in answer["results"]:
                     self.assertNotIn("carried_from", entry)
                     self.assertNotIn("narrowed", entry)
+
+    def test_a_narrowed_run_whose_evidence_does_not_bind_runs_every_id_despite_a_pass_stored_at_its_tree(self):
+        """Pins that a narrowed run whose evidence does not bind runs every id plainly, even when a pass is stored at
+        its tree. Main has no stored passes to skip on, so it passes before and after; it fails if the skip
+        short-cuts an unbound narrowed run."""
+        self.declare({"lint": "", "test": ""})
+        first = self.answer(self.run_verified())
+        self.assertEqual([entry["status"] for entry in first["results"]], ["pass", "pass"])
+        self.git("commit", "-q", "--allow-empty", "-m", "same tree", cwd=self.worktree)
+        logged = self.logged()
+        answer = self.answer(self.run_verified(
+            "--head", first["head"], "--commit", self.git("rev-parse", "HEAD", cwd=self.worktree),
+            "--digest", verified_tree.results_digest([])))
+        where = str(self.worktree.resolve())
+        self.assertEqual(self.logged(), logged + [f"{where} lint", f"{where} test"])
+        self.assertEqual([entry["status"] for entry in answer["results"]], ["pass", "pass"])
 
     def test_a_narrowed_run_carries_nothing_when_the_stored_results_are_not_the_ones_graded(self):
         first = self.first_failed()
