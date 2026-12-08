@@ -8,7 +8,7 @@ from agent_tools.console.view import derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_view import (
-    MIN, PARTS, R, T0, asked, iso, moving, permission_item, reported, session, sprint, started, state)
+    MIN, PARTS, R, T0, asked, iso, moving, out, permission_item, reported, session, sprint, started, state)
 
 TIER = "fast"
 
@@ -51,6 +51,14 @@ def _deaf(sids):
             "sessions": [session(f"s{n}", "idle", name="p00 sprint " + sid) for n, sid in enumerate(sids)]}
 
 
+def _account_out(sids):
+    """Used-up account, colleague-owned (its card's step is signout, no move note), room for each sprint."""
+    capacity = out()
+    capacity["profiles"] = [{**capacity["profiles"][0], "owner": "colleague"}]
+    return {"sprints": {sid: titled(sid, title) for sid, title in zip(sids, TITLES)},
+            "capacity": capacity, "room": list(sids)}
+
+
 def _permission(sids):
     return {"sprints": {sid: titled(sid, title) for sid, title in zip(sids, TITLES)},
             "prompt_items": [permission_item(sid, 7 + n, title) for n, (sid, title) in enumerate(zip(sids, TITLES))]}
@@ -69,6 +77,7 @@ KINDS = {
     "held sprint": _sprints(titled),
     "deaf": _deaf,
     "unwakeable": _sprints(lambda sid, title: unwakeable(titled(sid, title))),
+    "account out": _account_out,
 }
 
 

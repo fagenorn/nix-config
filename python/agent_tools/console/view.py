@@ -169,7 +169,7 @@ can answer it), else
 `ANSWER_SENTENCE` when an open item has answers (a verification prompt the page can answer), else
 `REGISTER_STEP_SENTENCE` when only plan questions with no offered answer are open, else
 `RELEASE_SENTENCE` when only release cards are open (their buttons answer here, no GitHub link), else
-`ACCOUNT_OUT_SENTENCE` when only account-out cards are open (optional, answered on the card, no GitHub link, #2400), else
+`ACCOUNT_OUT_SENTENCE` (`ACCOUNT_OUT_SENTENCE_MANY` for several sprints) when only account-out cards are open (optional, answered on the card, no GitHub link, #2400), else
 `NEEDS_SENTENCE` when something is open (`card_entries.HELD_MIXED_SENTENCE` beside a held card), else, with no project registered, `ADOPTING_SENTENCE` ("An adoption is
 under way; nothing is waiting on you.") when the view's `registration` (below) is running or holds
 an adoption, else `inbox.done_sentence` (how many sprints are working). The
@@ -300,7 +300,7 @@ with room; once moved, the manager's account has room and the row reads as any w
 gets the card an unmarked one gets, and no card names Continue. The card is optional: it counts
 in neither `inbox_items` nor the "needs you" headline, nor in the ball. When it is all that is open the headline is
 `OPTIONAL_HEADLINE` ("Nothing needs you; 1 optional step", "<n> optional steps"; after the all-out, stale and deaf headlines, so a
-sprint whose manager cannot hear the console still reads its own headline and sentence beside it) and the sentence `ACCOUNT_OUT_SENTENCE`. Its entry is
+sprint whose manager cannot hear the console still reads its own headline and sentence beside it) and the sentence `ACCOUNT_OUT_SENTENCE` (`ACCOUNT_OUT_SENTENCE_MANY` for several sprints). Its entry is
 
     {"type": "inbox_item", "reason": "account_out", "key": "account-out/<sprint id>", "project_id", "sprint_id", "title",
      "headline": "<title> waits for its account to reset", "action": "move" | "signout",
@@ -1281,7 +1281,9 @@ PROGRESS_SENTENCE = "Tell {title}'s manager to continue, or drop it."
 PROGRESS_SENTENCE_MANY = "Tell a manager to continue, or drop it, in each of {n} sprints."
 UNWAKEABLE_SENTENCE = "Send the message to {title} again, or drop it."
 UNWAKEABLE_SENTENCE_MANY = "Send the message again, or drop it, in each of {n} sprints."
-ACCOUNT_OUT_SENTENCE = "Optional: its card has a step that gets the sprint going sooner; otherwise it resumes by itself."
+ACCOUNT_OUT_SENTENCE = "Optional: {title}'s card has a step that gets it going sooner; otherwise it resumes by itself."
+ACCOUNT_OUT_SENTENCE_MANY = ("Optional: each of {n} sprints has a card with a step that gets it going sooner; "
+                             "otherwise each resumes by itself.")
 MOVING_TO_ROOM_TEXT = f"{ACCOUNT_OUT_PREFIX}; the console is moving the manager to an account with room"
 ACCOUNT_OUT_HEADLINE = "{title} waits for its account to reset"
 OPTIONAL_HEADLINE = "Nothing needs you; {n} optional {steps}"
@@ -3536,7 +3538,8 @@ def derive_view(
     elif releases and open_count == len(releases):
         sentence = RELEASE_SENTENCE
     elif account_outs and not open_count and not deaf:
-        sentence = ACCOUNT_OUT_SENTENCE
+        sentence = named_sentence(ACCOUNT_OUT_SENTENCE, ACCOUNT_OUT_SENTENCE_MANY,
+                                  (titles[card["sprint_id"]] for card in account_outs))
     elif open_count:
         sentence = (named_sentence(card_entries.HELD_MIXED_SENTENCE, card_entries.HELD_MIXED_SENTENCE_MANY,
                                    (card["title"] for card in held)) if held else NEEDS_SENTENCE)
