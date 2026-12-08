@@ -307,23 +307,27 @@ class LiveTreeTest(unittest.TestCase):
             "plain": project_text("xunit.v3"),
             "ef": project_text("Microsoft.EntityFrameworkCore"),
             "mockhttp": project_text("RichardSzalay.MockHttp"),
-            "mcp": project_text("ModelContextProtocol.AspNetCore")}
+            "mcp": project_text("ModelContextProtocol.AspNetCore"),
+            "mcp-exact": project_text("ModelContextProtocol")}
         project = routing.read_project(
             {f"{name}/App.csproj": text.encode() for name, text in projects.items()})
-        mcp_trap = "bare `JsonStringEnumConverter`"
+        mcp_trap = "ModelContextProtocol"
 
         def carried(path: str) -> str:
             return "".join(platform.files[f"stacks/{shard}"].decode()
                            for shard in routing.routed_stacks(project, path))
 
         for name, (mockhttp, mcp) in {"plain": (False, False), "ef": (False, False),
-                                      "mockhttp": (True, False), "mcp": (False, True)}.items():
+                                      "mockhttp": (True, False), "mcp": (False, True),
+                                      "mcp-exact": (False, True)}.items():
             with self.subTest(project=name):
                 text = carried(f"{name}/Widget.cs")
                 self.assertEqual("VerifyNoOutstandingExpectation" in text, mockhttp)
                 self.assertEqual(mcp_trap in text, mcp)
-        solution = f"{SOLUTION_ROOT}/Delivery/Widget.cs"
-        solution_project = routing.read_project(router.project_files(REPO_ROOT, [solution]))
+        solution = f"{SOLUTION_ROOT}/ProjectContract/AgentPlatform.cs"
+        manifests = router.project_files(REPO_ROOT, [solution])
+        self.assertIn(f"{SOLUTION_ROOT}/ProjectContract/ProjectContract.csproj", manifests)
+        solution_project = routing.read_project(manifests)
         text = "".join(platform.files[f"stacks/{shard}"].decode()
                        for shard in routing.routed_stacks(solution_project, solution))
         self.assertNotIn("VerifyNoOutstandingExpectation", text)
