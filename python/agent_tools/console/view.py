@@ -255,8 +255,9 @@ is one entry of `inbox.open`, after the stalls and before the progress entries, 
 briefs, stalls, failed starts, then the progress ones below. A later `manager.started`, a
 withdrawal, a brief, a listed own session or a takeover removes the card.
 
-A shown sprint whose `no_progress_at` is set (#929, a manager that stopped making progress) is
-one entry of `inbox.open`, after the stalls and the failed starts and before the questions, ordered by
+A shown sprint whose `no_progress_at` is set (#929, a manager that stopped making progress), unless its manager
+waits on its account's reset (`waits_on_reset`, issue 2400: while the wait lasts the mark makes neither the card nor the
+owner's ball), is one entry of `inbox.open`, after the stalls and the failed starts and before the questions, ordered by
 `(no_progress_at, sprint_id)`, and counts in `inbox_items` and the headline. Its entry is
 
     {"type": "inbox_item", "reason": "progress", "key": "progress/<sprint id>", "project_id",
@@ -759,7 +760,7 @@ phase is `closing`, `closing`; no report, `starting`; else `on_track` ("on track
 `ball`, `ball_text` and `now_text` (#1086) are null for an ended sprint (`ended_at` set); a running sprint has exactly one ball
 and a non-empty now-sentence, and `state` and `state_text` are unchanged. `ball` (`sprint_ball`) is the first that holds:
 `owner` ("waiting on you") when `waiting` is above 0, the brief waits on the owner (decision none), the sprint is stalled,
-`no_progress_at` is set, its manager failed to start with no brief (`sprints.failed_start`), the sprint has an open permission
+`no_progress_at` is set (not while its manager waits on its account's reset, which reads `paused` until the reset), its manager failed to start with no brief (`sprints.failed_start`), the sprint has an open permission
 card (`prompted`, #1424; a listed session waiting for an answer or a permission is no longer read here), or its manager cannot
 hear the console (below); `manager` ("manager working") while the movement reading moves; else `nobody` ("nothing running, may
 be stuck"), except that a stated pause (`paused`, "paused") or a stated wait whose time is ahead (`waiting`, "waiting";
@@ -1902,10 +1903,23 @@ def brief_pending(state: SprintState) -> bool:
             and takes_questions(state))
 
 
+def waits_on_reset(state: SprintState, quota: Wait | None) -> bool:
+    """Whether the sprint's manager waits on its account's reset (issue 2400): a started manager whose profile is out (`quota`,
+    `manager.quota_wait`) or a manager row in the waiting state. The no-progress mark then makes neither the owner's ball nor
+    the no-progress card."""
+    return quota is not None or (state.manager is not None and state.manager.state == WAITING)
+
+
+def started_quota(state: SprintState, capacity: Mapping) -> Wait | None:
+    """The wait of a started manager whose profile `capacity` reads out (`manager.quota_wait`), else None."""
+    return (quota_wait(capacity, state.manager.profile)
+            if state.manager is not None and state.manager.state == STARTED else None)
+
+
 def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
                 listed: Collection[str], waits: WaitSignals = NO_WAITS,
                 failed_start: bool = False, deaf: bool = False,
-                prompted: bool = False) -> str | None:
+                prompted: bool = False, account_out: bool = False) -> str | None:
     """Who holds a running sprint's ball (#1086), or None once it has ended. `listed` is the
     `state` of each of the sprint's own listed sessions. The owner when anything waits on them: an
     open item (`waiting`), a brief awaiting a decision, a stall, no progress, an open permission
@@ -1918,11 +1932,12 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
     (`sprints.stated_hold`, #1380) reads `paused` or `waiting`, not the manager's: nothing is
     running, and the manager has said so, so the nothing-running line returns only once the stated
     time has passed with nothing running. `waits` are the sprint's wait signals. A `deaf` manager (its transcript
-    shows a held, undelivered peer message, #1229) waits on the owner too."""
+    shows a held, undelivered peer message, #1229) waits on the owner too. `account_out` (`waits_on_reset`, issue 2400): the
+    no-progress mark alone is not the owner's ball while the manager waits on its account's reset."""
     if ended_at(state) is not None:
         return None
     if (waiting or deaf or prompted or brief_pending(state) or state.stalled is not None
-            or state.no_progress_at is not None or failed_start):
+            or (state.no_progress_at is not None and not account_out) or failed_start):
         return BALL_OWNER
     hold = stated_hold(state, now_ms)
     if hold is not None:
@@ -1948,7 +1963,8 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
                    wait: str | None = None, failed_start: bool = False,
                    deaf: bool = False, prompted: bool = False,
                    hold: tuple[str, str] | None = None, work: str | None = None,
-                   moving: str | None = None, idle: bool = False) -> tuple[str | None, str | None]:
+                   moving: str | None = None, idle: bool = False,
+                   account_out: bool = False) -> tuple[str | None, str | None]:
     """The rule that wrote a running sprint's now-sentence and the sentence, `(None, None)` once it has ended. The one
     place the order of the rules lives (the view docstring gives it); `turns.sprint_turn` maps the rule to whose turn it
     is, so the label and the sentence never disagree. The rule is a `turns.RULE_*` name: the owner's rules `owner`, a
@@ -1957,7 +1973,9 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     moving sentence (`deliveries.moving_sentence`): once the sprint is not stopping, drafting or waiting on its brief it
     stands in every sentence below the brief's, whatever rule's label it keeps. `idle` (work queued, no run moving, the
     sprint quiet, #2303, a working session tied to it by a delivery counting as moving) writes `NOW_IDLE_TEXT` for a card
-    wait (a stalled or unprogressed manager's included) and for the last quiet fallback, the rule unchanged."""
+    wait (a stalled or unprogressed manager's included) and for the last quiet fallback, the rule unchanged. `account_out`
+    (`waits_on_reset`, issue 2400): the no-progress mark does not write its sentence, the quota rule does, with the wait's
+    reset (the manager row's own `until` when no profile reads out)."""
     if ended_at(state) is not None:
         return None, None
     brief, report = state.brief, state.report
@@ -1988,10 +2006,11 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
     if state.stalled is not None:
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_STALLED_TEXT)
-    if state.no_progress_at is not None:
+    if state.no_progress_at is not None and not account_out:
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_NO_PROGRESS_TEXT)
-    if quota is not None:
-        return RULE_QUOTA, moving or account_out_text(quota.until)
+    if quota is not None or account_out:
+        until = quota.until if quota is not None else state.manager.until
+        return RULE_QUOTA, moving or account_out_text(until)
     reason = merge_refused(state)
     if moving is not None:
         return (RULE_OTHER if reason is None else RULE_REFUSED), moving
@@ -2305,8 +2324,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     }
     progressing = report is not None and closing is None
     manager_state, manager_text, retry = manager_status(state, bool(sessions), now_ms, managers)
-    quota = (quota_wait(capacity, state.manager.profile)
-             if state.manager is not None and state.manager.state == STARTED else None)
+    quota = started_quota(state, capacity)
     account_out = quota is not None and manager_state == STARTED
     listed = [s.state for s in sessions]
     manager_ids = {s.session_id for s in sessions}
@@ -2319,8 +2337,9 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     own = sorted((m for m in (() if movement is None else movement.sessions)
                   if m.sprint_id == state.sprint_id), key=lambda m: m.session_id)
     deaf = any(m.held and m.session_id in manager_ids for m in own)
+    reset_wait = waits_on_reset(state, quota)
     ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
-                       prompted=prompted)
+                       prompted=prompted, account_out=reset_wait)
     wait = sprint_wait(state, now_ms, listed, waits)
     manager_working = manager_known_working or any(
         s.state == WORKING and s.session_id in manager_ids for s in sessions)
@@ -2343,10 +2362,10 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     rule, now_text = ((RULE_QUOTA, with_refusal(state, building) if building and shows_moving(state) else move.text)
                       if move is not None else sprint_reading(
         state, quota, listed, waiting, stages, ball, wait,
-        failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building, idle=idle))
+        failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building, idle=idle,
+        account_out=reset_wait))
     limit = rule == RULE_OTHER and "usage-limit" in engine.waits and now_text == engine.later
-    first_wait = state.brief is None and state.manager is not None and state.manager.state == WAITING
-    until = (quota.until if quota is not None else state.manager.until if first_wait else None) if rule == RULE_QUOTA else (
+    until = (quota.until if quota is not None else state.manager.until if reset_wait else None) if rule == RULE_QUOTA else (
         hold[1] if rule == RULE_WAIT_UNTIL and hold is not None else engine.later_until if limit else None)
     turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until)
     parts = (None, None, None) if report is None else work_words.work_parts(
@@ -2906,7 +2925,8 @@ def derive_view(
                                      pair[1].round_id, pair[1].index))
     stalls = sorted((s for group in drafted.values() for s in group if s.stalled is not None),
                     key=lambda s: (s.stalled_at, s.sprint_id))
-    unprogressed = sorted((s for group in drafted.values() for s in group if s.no_progress_at is not None),
+    unprogressed = sorted((s for group in drafted.values() for s in group if s.no_progress_at is not None
+                           and not waits_on_reset(s, started_quota(s, capacity))),
                           key=lambda s: (s.no_progress_at, s.sprint_id))
     signins = sorted((e for e in capacity["profiles"] if isinstance(e.get("signin"), Mapping)
                       and e["signin"].get("ask") and not e.get("owner")), key=lambda e: e["profile"])
