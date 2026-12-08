@@ -52,8 +52,9 @@ merge that brought it in (`_attached`), cleared with it. A chain commit is clear
 on the chain with it between them (a range ends at the reviewed fix, so it covers nothing in a head that lacks the fix; one
 whose fix is not one commit on the head its review read, as an old record or a retained procedure copy can hold, ends at
 that head, but only once the fix is on the chain: a head that lacks the fix gets no credit), or
-when it is a plain merge (`_plain`) the delivery's own sync recorded as made and brought in no commit the record lacks (a
-merge another delivery recorded is no credit;
+when it is a plain merge (`_plain`) the delivery's own sync recorded as made and carries no commit the record lacks that
+main does not hold (a merge that brings main and carries one, a lane's person commit or a commit made on top of main, is
+no exception: the run recorded the merge, never the commit it carried; a merge another delivery recorded is no credit;
 one only a sync agent's reply named, `land_tally.Reported`, also needs the agent's sign in its subject, `_signed`); a commit
 that is not a merge has no such exemption. A walked commit that is a shallow boundary has parents this repository cannot
 show, so it is a `MergeError` that starts `shallow_history:`; any git failure is one too.
@@ -61,7 +62,9 @@ show, so it is a `MergeError` that starts `shallow_history:`; any git failure is
 `judge(path, holder, ref, integration, fetch=, root=)` is the one entry that fails closed: it reads the record, fetches the
 integration branch (with `fetch`), resolves `ref` and `origin/<integration>` and answers `standing`; a holder it cannot read
 the record of or a history it cannot walk is never None but `Standing("unreviewed", "", <reason>)`, with the reasons of
-`Standing`. `standing_named(standing, integration)` is the `named` entry of a stop that refuses the head.
+`Standing`. `standing_named(standing, integration)` is the `named` entry of a stop that refuses the head. `unrecorded(path, holder, ref,
+integration, fetch=, root=)` is the commits behind the reason `unrecorded`, oldest first: those no review accepted that the
+run never recorded by sha and main does not hold, which the `main-merge` review reads one by one as changes to accept.
 
 `one_sided(path, merge_commit, integration)` (a `merge_commit` that is no merge, the start of a range a review reads for
 commits the record lacks, is read only through the merges after it) is `(file, side)` for each file the merge of `merge_commit`'s parents, or of any
@@ -303,19 +306,20 @@ def _tasks(path: Path, reviews: land_tally.Reviews) -> set[str]:
     return found
 
 
-def _attached(path: Path, chain: Sequence[str], parents_of: Mapping[str, list[str]], loose: set[str]) -> tuple[set[str], set[str]]:
-    """`(chain commits, loose commits left)`: the chain merge, oldest first, that brought in each of the `loose` commits off
-    the chain (what its later parents reach that its first parent does not), and the loose commits no chain merge reaches."""
-    found: set[str] = set()
+def _attached(path: Path, chain: Sequence[str], parents_of: Mapping[str, list[str]],
+              loose: set[str]) -> tuple[dict[str, str], set[str]]:
+    """`({loose commit: the chain merge that brought it in}, loose commits left)`: the chain merge, oldest first, that
+    brought in each of the `loose` commits off the chain (what its later parents reach that its first parent does not), and
+    the loose commits no chain merge reaches."""
+    found: dict[str, str] = {}
     left = set(loose)
     for commit in reversed(chain):
         parents = parents_of[commit]
         if not left or len(parents) < 2:
             continue
-        reached = set(_lines(path, "rev-list", *parents[1:], "--not", parents[0]))
-        if reached & left:
-            found.add(commit)
-            left -= reached
+        reached = set(_lines(path, "rev-list", *parents[1:], "--not", parents[0])) & left
+        found.update(dict.fromkeys(reached, commit))
+        left -= reached
     return found, left
 
 
@@ -354,7 +358,14 @@ def _brings(path: Path, parents: list[str], tip_line: set[str], main_set: Mappin
 
 
 def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence: Sequence[str] = ()) -> Standing | None:
-    """The first commit of `head`'s history that the record does not clear, else None (D7, D16, D22, D23; 2415).
+    """The first commit of `head`'s history that the record does not clear, else None: `_assess`'s standing."""
+    return _assess(path, reviews, head, tip, fence)[0]
+
+
+def _assess(path: Path, reviews: land_tally.Reviews, head: str, tip: str,
+            fence: Sequence[str]) -> tuple[Standing | None, list[str]]:
+    """`(standing, unrecorded)`: the first commit of `head`'s history that the record does not clear, else None (D7, D16, D22,
+    D23; 2415), and the commits no review of the run accepted that are neither recorded nor main's, oldest first.
 
     A merge the record refused (`reviews.refused`) that `head` holds is `refused`. Else a first-parent line that never
     meets `tip`'s is `unproven`, and, with a recorded base (`reviews.base` not None), so is a `head` that does not hold it
@@ -371,21 +382,23 @@ def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence
     cleared by an accepted range that holds both its ends on the chain with it between them (a fix that is not one commit on
     the head its review read, `reviews.fixes`, ends its range at that head once the fix is on the chain; each review's
     range is read with its own head, so two reviews that record one fix each keep their own), or, a merge, when the
-    delivery recorded it as its own plain sync merge (never one that brought in a commit the record lacks, `_attached`: the
-    merge was the run's, the commit it carried was not); else a merge of main is `unreviewed`, and any other flagged commit,
-    or the one the rebase rule marks, `unrecorded`. Raises `MergeError` for any git failure."""
+    delivery recorded it as its own plain sync merge (never one that carries a commit the record lacks that is not main's,
+    `_attached`, whether that merge brings main or not and however the run recorded it: the merge was the run's, the commit
+    it carried was not, and only a review accepts it); else a merge of main that carries nothing the record lacks is
+    `unreviewed`, and any other flagged commit, a chain merge that carries such a commit, or the one the rebase rule marks,
+    `unrecorded`. Raises `MergeError` for any git failure."""
     try:
         refused = land_tally.held_refusal(None, lambda *args: _exit(path, *args), head, merges=reviews.refused)
     except land_tally.TallyError as error:
         raise MergeError(f"{error.code}: {error.detail}") from None
     if refused:
-        return Standing("refused", refused, "refused")
+        return Standing("refused", refused, "refused"), []
     tip_line = set(_lines(path, "rev-list", "--first-parent", tip))
     fences = [rev for rev in fence if rev not in tip_line]
     walked, chain, cut = _walk(path, head, tip_line, fences)
     bases: list[str] = []
     marked = None
-    unproven = Standing("unreviewed", head, "unproven")
+    unproven = (Standing("unreviewed", head, "unproven"), [])
     if cut is None:
         return unproven  # a first-parent line that never meets main's has no fork point to prove its commits from
     if reviews.base is not None:
@@ -414,18 +427,20 @@ def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence
     on_chain = set(chain)
     flagged = set(bearing)
     loose: set[str] = set()
-    attached: set[str] = set()
+    owner: dict[str, str] = {}
+    lacking: set[str] = set()  # the commits that are neither recorded, nor main's, nor a merge of main
     if reviews.base is not None and walked:
         made = {commit for commit, parents in walked if len(parents) >= 2 and commit in reviews.made
                 and _own_sync(path, reviews, commit)}
         recorded = _tasks(path, reviews) | made
-        loose = {commit for commit, _ in walked if commit not in recorded and commit not in bearing}
-        attached, loose = _attached(path, chain, parents_of, loose - on_chain)
-        flagged |= attached | {commit for commit in chain if commit not in recorded}
-    carriers = attached - bearing  # chain merges that brought in a commit the record lacks
+        lacking = {commit for commit, _ in walked if commit not in recorded and commit not in bearing
+                   and commit not in main_set}
+        owner, loose = _attached(path, chain, parents_of, lacking - on_chain)
+        flagged |= set(owner.values()) | {commit for commit in chain if commit not in recorded}
+    carriers = set(owner.values())  # a chain merge that brought in a commit the record lacks is exempt for no reason
     imported = [commit for commit, _ in reversed(walked) if (commit in bearing or commit in loose) and commit not in on_chain]
     if imported:
-        return Standing("unreviewed", imported[0], "imported")
+        return Standing("unreviewed", imported[0], "imported"), []
     covered: set[str] = set()
     reads: dict[tuple[str, str], list[str]] = {}
     for start, fix, read in reviews.fixes:
@@ -439,13 +454,16 @@ def standing(path: Path, reviews: land_tally.Reviews, head: str, tip: str, fence
         for stop in ends:
             if start in on_chain and stop in on_chain:
                 covered.update(chain[chain.index(stop):chain.index(start) + 1])
+    unrecorded = [commit for commit, _ in reversed(walked)
+                  if (commit in lacking or commit == marked) and owner.get(commit, commit) not in covered]
     for commit in reversed(chain):
         if commit in covered or (commit != marked and commit not in flagged):
             continue
         if commit not in carriers and len(parents_of[commit]) >= 2 and _own_sync(path, reviews, commit):
             continue
-        return Standing("unreviewed", commit, "unreviewed" if commit in bearing and commit != marked else "unrecorded")
-    return None
+        plain = commit in bearing and commit != marked and commit not in carriers
+        return Standing("unreviewed", commit, "unreviewed" if plain else "unrecorded"), unrecorded
+    return None, []
 
 
 def fence(holder: str | None, reviews: land_tally.Reviews, root: Path | None = None) -> list[str]:
@@ -461,35 +479,48 @@ def fence(holder: str | None, reviews: land_tally.Reviews, root: Path | None = N
     return [] if stack is None else [stack.head, *reviews.blockers]
 
 
+def _judged(path: Path, holder: str | None, ref: str, integration: str, fetch: bool,
+            root: Path | None) -> tuple[Standing | None, list[str]]:
+    if not holder:
+        return Standing("unreviewed", "", "no_holder"), []
+    try:
+        reviews = land_tally.merge_reviews(holder, root)
+    except land_tally.TallyError as error:
+        return Standing("unreviewed", "", error.code if error.code in ("no_run", "ledger_short") else "ledger_unreadable"), []
+    if fetch:
+        try:
+            proof.fetch_integration(path, integration)
+        except proof.ProofError:
+            return Standing("unreviewed", "", "fetch_failed"), []
+    try:
+        revisions = [_git(path, "rev-parse", "--verify", f"{name}^{{commit}}", check=False) for name in
+                     (ref, f"origin/{integration}")]
+        if any(done.returncode != 0 for done in revisions):
+            return Standing("unreviewed", "", "git_failed"), []
+        head, tip = (done.stdout.strip() for done in revisions)
+        try:
+            revs = fence(holder, reviews, root)
+        except MergeError:
+            return Standing("unreviewed", "", "stack_unreadable"), []
+        return _assess(path, reviews, head, tip, revs)
+    except MergeError as error:
+        return Standing("unreviewed", "", "shallow_history" if str(error).startswith("shallow_history:") else "git_failed"), []
+
+
 def judge(path: Path, holder: str | None, ref: str, integration: str, *, fetch: bool = True,
           root: Path | None = None) -> Standing | None:
     """`standing` of `ref` in `path` against `origin/<integration>`, fetched first with `fetch`. It never answers None
     when it cannot read: no holder, no run, an unreadable or short record, a failed fetch, a ref or tip it cannot resolve,
     a shallow boundary and an unreadable stack record are each `Standing("unreviewed", "", <reason>)`; it never raises."""
-    if not holder:
-        return Standing("unreviewed", "", "no_holder")
-    try:
-        reviews = land_tally.merge_reviews(holder, root)
-    except land_tally.TallyError as error:
-        return Standing("unreviewed", "", error.code if error.code in ("no_run", "ledger_short") else "ledger_unreadable")
-    if fetch:
-        try:
-            proof.fetch_integration(path, integration)
-        except proof.ProofError:
-            return Standing("unreviewed", "", "fetch_failed")
-    try:
-        revisions = [_git(path, "rev-parse", "--verify", f"{name}^{{commit}}", check=False) for name in
-                     (ref, f"origin/{integration}")]
-        if any(done.returncode != 0 for done in revisions):
-            return Standing("unreviewed", "", "git_failed")
-        head, tip = (done.stdout.strip() for done in revisions)
-        try:
-            revs = fence(holder, reviews, root)
-        except MergeError:
-            return Standing("unreviewed", "", "stack_unreadable")
-        return standing(path, reviews, head, tip, revs)
-    except MergeError as error:
-        return Standing("unreviewed", "", "shallow_history" if str(error).startswith("shallow_history:") else "git_failed")
+    return _judged(path, holder, ref, integration, fetch, root)[0]
+
+
+def unrecorded(path: Path, holder: str | None, ref: str, integration: str, *, fetch: bool = True,
+               root: Path | None = None) -> list[str]:
+    """The commits `ref` holds, oldest first, that the run did not record by sha, that are not main's and that no review of
+    the run accepted: the commits a review of the cause `unrecorded` reads one by one (`[]` for any reading `judge` cannot
+    make). A merge of main no review accepted is not among them, for it is read as a merge."""
+    return _judged(path, holder, ref, integration, fetch, root)[1]
 
 
 def standing_named(found: Standing, integration: str) -> list[dict]:

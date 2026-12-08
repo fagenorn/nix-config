@@ -556,6 +556,42 @@ class ChildCases:
         self.assertIn("prepare.tip", SPECS["unsettled"]["in"])
         self.assertIn("prepare.tip", SPECS["unanswered"]["in"])
 
+    def test_commits_the_run_did_not_record_reach_the_review_by_name_to_be_read_as_changes_to_accept(self):
+        for shape in ("a person's commit", "a hand squash of main"):
+            with self.subTest(shape):
+                world = SyncWorld(self)
+                holder = world.holder = world.delivery()
+                world.based(holder, world.base)
+                world.built(holder, world.own)
+                if shape == "a person's commit":
+                    unrecorded = world.commit("person.txt", "by hand\n", "a person's commit")
+                else:
+                    world.advance_main("other.txt", "x\n")
+                    world.worktree_git("fetch", "origin")
+                    world.worktree_git("merge", "--squash", "origin/main")
+                    world.worktree_git("commit", "-m", "a hand squash of main")
+                    unrecorded = world.head()
+                route = Route(self, world)
+                route.cleared()
+
+                prepared = route.real("prepare")
+                self.assertEqual(prepared["unrecorded"], [unrecorded])
+                self.assertEqual(route.real("merge-of")["merge_commit"], unrecorded)
+                route.real("sides")
+                action = route.replay().action
+                prompt = engine_session.render_prompt((PROCEDURES / action.prompt).read_text(encoding="utf-8"), action.args)
+
+                self.assertEqual((type(action), action.step), (StartSession, "merge-review"))
+                self.assertIn(f"are [\"{unrecorded}\"]", prompt)
+                self.assertIn("git -C <worktree> show <commit>", prompt)  # each one read as a change, not as a merge
+                route.report("merge-review", "pass", {"verdict": "pass", "findings": []})
+                self.assertEqual(route.real("held")["verdict"], "kept")
+                world.recorded(holder, ("merge-of", 1, "review", route.results["merge-of"]),
+                               ("merge-review", 1, "pass", {"verdict": "pass", "findings": []}),
+                               ("held", 1, "kept", route.results["held"]))
+                self.assertIsNone(main_merge.judge(world.worktree, holder, "HEAD", "main", fetch=False))
+                self.assertEqual(main_merge.unrecorded(world.worktree, holder, "HEAD", "main", fetch=False), [])
+
     def test_a_rejected_merge_stays_rejected_when_the_run_is_continued_on_the_unchanged_branch(self):
         world, route, _ = self.to_the_review(settle=None)
         route.report("merge-review", "pass", {"verdict": "pass", "findings": []})
@@ -703,6 +739,7 @@ class ChildCases:
         self.assertIn("preflight.worktree_path", SPECS["merge-fixed"]["in"])  # the fix must be the worktree's own HEAD
         text = (PROCEDURES / "main-merge-review.md").read_text(encoding="utf-8")
         for needle in ("git -C <worktree> show --cc {{merge-of.merge_commit}}", "{{sides.named}}", "{{prepare.intent}}",
+                       "{{prepare.unrecorded}}", "git -C <worktree> show <commit>",
                        "gh issue view {{run.issue}} --repo {{run.repo}} --comments", "one side's whole version",
                        "diff {{merge-of.merge_commit}}^1 {{merge-of.merge_commit}} -- <file>",  # a hunk --cc omits
                        "diff {{merge-of.merge_commit}}^2 {{merge-of.merge_commit}} -- <file>", "Edit nothing."):
@@ -1271,7 +1308,7 @@ class LandAttemptRouteTest(LedgerMaker, unittest.TestCase):
                              main_merge.Standing("unreviewed", self.hand, "unreviewed"))
 
     def test_the_land_attempt_stops_sync_review_at_prepare_for_a_merge_of_main_in_a_hidden_shape(self):
-        for shape, reason in (("side", "unreviewed"), ("squash", "unrecorded"), ("person", "unrecorded")):
+        for shape, reason in (("side", "unrecorded"), ("squash", "unrecorded"), ("person", "unrecorded")):
             with self.subTest(shape):
                 land, worktree, head, holder = self.landing_world(shape, based=True)
                 code, prepared = land.call(*step_argv(document("land-attempt"), "prepare",
@@ -1283,21 +1320,23 @@ class LandAttemptRouteTest(LedgerMaker, unittest.TestCase):
                                  Stop("sync-review", "owner-decision", "renew"))
 
     def test_a_commit_the_run_did_not_record_lands_only_after_a_main_merge_review_accepted_it(self):
-        land, worktree, head, holder = self.landing_world("person", based=True)
-        values = self.values(land, holder, worktree)
-        for step in ("prepare", "expect"):
-            code, answer = land.call(*step_argv(document("land-attempt"), step, values))
-            self.assertEqual((code, answer["verdict"], answer["merge_commit"], answer["reason"]),
-                             (0, "unreviewed", head, "unrecorded"), step)
+        for shape in ("person", "squash"):  # a person's commit, a hand squash of main
+            with self.subTest(shape):
+                land, worktree, head, holder = self.landing_world(shape, based=True)
+                values = self.values(land, holder, worktree)
+                for step in ("prepare", "expect"):
+                    code, answer = land.call(*step_argv(document("land-attempt"), step, values))
+                    self.assertEqual((code, answer["verdict"], answer["merge_commit"], answer["reason"]),
+                                     (0, "unreviewed", head, "unrecorded"), step)
 
-        review = self.run_of("main-merge", parent=self.runs[0])  # the child `integration-sync`'s `held` calls
-        self.call(self.runs[0], review, 5)
-        self.visit(review, "merge-of", 1, "review", {"verdict": "review", "merge_commit": head, "head": head})
-        self.visit(review, "held", 1, "kept", {"verdict": "kept", "files": [], "named": []})
+                review = self.run_of("main-merge", parent=self.runs[0])  # the child `integration-sync`'s `held` calls
+                self.call(self.runs[0], review, 5)
+                self.visit(review, "merge-of", 1, "review", {"verdict": "review", "merge_commit": head, "head": head})
+                self.visit(review, "held", 1, "kept", {"verdict": "kept", "files": [], "named": []})
 
-        for step, verdict in (("prepare", "ready"), ("expect", "clean")):
-            code, answer = land.call(*step_argv(document("land-attempt"), step, values))
-            self.assertEqual((code, answer["verdict"]), (0, verdict), step)
+                for step, verdict in (("prepare", "ready"), ("expect", "clean")):
+                    code, answer = land.call(*step_argv(document("land-attempt"), step, values))
+                    self.assertEqual((code, answer["verdict"]), (0, verdict), step)
 
     def test_the_land_attempt_stops_sync_review_at_prepare_and_at_expect_for_a_merge_no_review_accepted(self):
         stop = Stop("sync-review", "owner-decision", "renew")

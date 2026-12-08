@@ -1093,7 +1093,7 @@ class MergeStandingTest(unittest.TestCase):
             w.worktree_git("switch", w.BRANCH)
             w.worktree_git("merge", "--no-ff", "--no-edit", "side", check=False)
             self.settled(w)
-            check(w, base, own, w.head(), "unreviewed")
+            check(w, base, own, w.head(), "unrecorded")  # the merge carries the side commit no session of the run made
 
         with self.subTest("a merge of a main commit off the first-parent line"), self.world() as w:
             w.advance_main("shared.txt", "a\nb\n")
@@ -1168,6 +1168,79 @@ class MergeStandingTest(unittest.TestCase):
             self.assertEqual(self.verdict(w, holder), main_merge.Standing("unreviewed", merged, "unrecorded"))
             w.sliced(holder, merged)
             self.assertIsNone(self.verdict(w, holder))
+
+    def test_a_merge_that_carries_a_commit_the_run_never_recorded_is_unrecorded_however_the_run_recorded_the_merge(self):
+        """A commit reachable from the head, not from the base, that no session recorded by sha and main does not hold clears
+        only through a review that accepts it: no recorded merge of main that carries it is exempt (issue 2415)."""
+        def carried(w: SyncWorld) -> tuple[str, str]:
+            """Main moves; a commit `extra` is made on top of main's new tip on a side branch; the issue branch merges it
+            under a landing sync agent's sign. The merge brings main's commit and carries `extra`, which is not main's."""
+            w.advance_main("main.txt", "main change\n")
+            w.worktree_git("fetch", "origin")
+            before = w.head()
+            w.worktree_git("switch", "-c", "xbranch", "origin/main")
+            extra = w.commit("evil.txt", "not reviewed\n", "extra commit on top of main")
+            w.worktree_git("switch", w.BRANCH)
+            sign = land_tally.SYNC_SIGN.format(head=before)
+            w.worktree_git("merge", "--no-ff", "-m", "Merge origin/main into b" + sign, "xbranch")
+            return extra, w.head()
+
+        with self.subTest("a lane from main's new tip, its merge recorded as a slice merge the run made"), self.world() as w:
+            w.advance_main("main.txt", "main change\n")
+            w.worktree_git("fetch", "origin")
+            w.worktree_git("switch", "-c", "lane", "origin/main")
+            person = w.commit("evil.txt", "not reviewed\n", "person's lane commit")
+            w.worktree_git("switch", w.BRANCH)
+            w.worktree_git("merge", "--no-ff", "--no-edit", "lane")
+            merged = w.head()
+            holder = self.based_holder(w, w.base, own=(w.own,))
+            w.sliced(holder, merged)
+            flagged = main_merge.Standing("unreviewed", merged, "unrecorded")
+
+            self.assertEqual(self.verdict(w, holder), flagged)
+            self.assertEqual(main_merge.unrecorded(w.worktree, holder, "HEAD", "main", fetch=False), [person])
+            read = self.based_holder(w, w.base, (merged, merged, "kept"), own=(w.own,))
+            w.sliced(read, merged)
+            self.assertIsNone(self.verdict(w, read))
+            self.assertEqual(main_merge.unrecorded(w.worktree, read, "HEAD", "main", fetch=False), [])
+
+        for name, made in (("a sync agent's reply naming the merge", land_tally.Reported), ("a command recording it", str)):
+            with self.subTest(f"a merge of a commit made on top of main, {name}"), self.world() as w:
+                _, merge = carried(w)
+                tip = self.tip(w)
+                tasks = ((w.base, w.own),)
+
+                reviews = land_tally.Reviews([], [], [made(merge)], [], base=w.base, tasks=tasks)
+                self.assertEqual(main_merge.standing(w.worktree, reviews, merge, tip),
+                                 main_merge.Standing("unreviewed", merge, "unrecorded"))
+
+                accepted = land_tally.Reviews([], [(merge, merge)], [made(merge)], [], base=w.base, tasks=tasks)
+                self.assertIsNone(main_merge.standing(w.worktree, accepted, merge, tip))
+
+        with self.subTest("a merge of main alone, recorded as made, stays the run's own"), self.world() as w:
+            w.advance_main("main.txt", "main change\n")
+            w.worktree_git("fetch", "origin")
+            before = w.head()
+            sign = land_tally.SYNC_SIGN.format(head=before)
+            w.worktree_git("merge", "--no-ff", "-m", "Merge origin/main into b" + sign, "origin/main")
+            reviews = land_tally.Reviews([], [], [land_tally.Reported(w.head())], [], base=w.base, tasks=((w.base, w.own),))
+            self.assertIsNone(main_merge.standing(w.worktree, reviews, w.head(), self.tip(w)))
+
+    def test_a_person_commit_or_a_hand_squash_is_listed_for_the_review_to_read_as_a_change_to_accept(self):
+        with self.world() as w:
+            holder = self.based_holder(w, w.base, own=(w.own,))
+            self.assertEqual(main_merge.unrecorded(w.worktree, holder, "HEAD", "main", fetch=False), [])
+            person = w.commit("person.txt", "by hand\n", "a person's commit")
+            w.advance_main("other.txt", "x\n")
+            w.worktree_git("fetch", "origin")
+            w.worktree_git("merge", "--squash", "origin/main")
+            w.worktree_git("commit", "-m", "a hand squash of main")
+            squash = w.head()
+
+            self.assertEqual(main_merge.unrecorded(w.worktree, holder, "HEAD", "main", fetch=False), [person, squash])
+            read = self.based_holder(w, w.base, (person, squash, "kept"), own=(w.own,))
+            self.assertIsNone(self.verdict(w, read))
+            self.assertEqual(main_merge.unrecorded(w.worktree, read, "HEAD", "main", fetch=False), [])
 
     def test_a_head_that_does_not_hold_its_recorded_base_is_unproven(self):
         with self.subTest("setup recorded no base"), self.world() as w:

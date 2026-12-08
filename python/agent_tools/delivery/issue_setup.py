@@ -93,7 +93,9 @@ any branch, what merging the integration branch into the branch would conflict i
 `worktree_path`, `branch`, `integration_branch`, `head`, `since` (`head`, but for `resolved`, and for a `current`, `resolved` or
 `conflict` while HEAD holds a merge of the integration branch no review of the run accepted, the first parent of the oldest such
 merge: the commit `landing merge-of` reads merges from, so the review covers every held merge and every merge on top of them),
-`tip`, `files`, `intent`, `named` and `detail`. Only with `--holder <h>` is the branch's standing read (`main_merge.judge` against the
+`tip`, `files`, `intent`, `unrecorded` (`main_merge.unrecorded`: the commits the run did not record that no review accepted and
+main does not hold, oldest first, when the standing's reason is `unrecorded`, else `[]`; the `main-merge` review reads each one
+as a change to accept), `named` and `detail`. Only with `--holder <h>` is the branch's standing read (`main_merge.judge` against the
 local `origin/<integration>`, no fetch, over the record of the run `<h>` names); with no holder nothing is read and `since`
 is `head`. A refused merge, or one that came in only through a branch the run merged (`imported`), is the verdict `unreviewed`
 (`named` one entry for it), whatever the tip; a reading that cannot be made is `error`. Else: `current` (the tip is
@@ -685,12 +687,14 @@ def _conflict_tip(args: argparse.Namespace) -> tuple[Path, str, str, str]:
 def _main_conflict(args: argparse.Namespace) -> dict:
     path, integration, tip, head = _conflict_tip(args)
     out = {"worktree_path": args.worktree_path, "branch": args.branch, "integration_branch": integration, "head": head,
-           "since": head, "tip": tip, "files": [], "intent": [], "named": []}
+           "since": head, "tip": tip, "files": [], "intent": [], "unrecorded": [], "named": []}
     # with no holder nothing is read: `since` stays HEAD (the guarantee lives at landing)
     found = _standing(args.holder, path, head, integration, False) if args.holder else None
     if found and found.reason not in main_merge.REVIEWABLE:  # a refused or imported merge: no builder or review settles it
         return {**out, "verdict": "unreviewed", "named": main_merge.standing_named(found, integration),
                 "detail": f"HEAD holds merge {found.merge} of origin/{integration} that no review of the run can accept"}
+    if found and found.reason == "unrecorded":  # the commits the review reads as changes to accept, not as a merge
+        out["unrecorded"] = main_merge.unrecorded(path, args.holder, head, integration, fetch=False)
     held = _since(path, found) if found else None  # a merge no review of the run accepted
     held_named = main_merge.standing_named(found, integration) if found else []
     if _git(args.worktree_path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
