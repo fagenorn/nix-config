@@ -539,8 +539,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise
     try:
         with build_slot.hold(build_slot.declared(), on_wait=lambda: _record(run_dir, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
-                             on_waited=lambda: _record(run_dir, "wait_ended", wait=procedure_terms.BUILD_WAIT),
-                             stop=lambda: engine_stop.requested(run_dir, holder)):
+                             on_waited=lambda: _record(run_dir, "wait_ended", wait=procedure_terms.BUILD_WAIT), stop=lambda: engine_stop.requested(run_dir, holder)):
             if moved is not None:
                 return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock, answer))
             if continued:

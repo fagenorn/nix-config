@@ -54,11 +54,11 @@ step reported is model text, which never rides this command's line.
    registration that names a path there, with `git worktree remove --force --force` and the deletion of only that
    registration's administrative directory, never `git worktree prune`, which would take every registration whose
    directory is missing.
-   The checkout runs are heavy, so a call that reaches them holds one of the host's build slots
+   The checkout runs are heavy, so a call with a tests declaration holds one of the host's build slots
    (`build_slot`, issue 2447, ADR-delivery-042) or uses the one its environment inherits, as the engine's run does for its
-   steps. A host that declares no `build_slots` has no bound. When every slot is held the call is not waited for: it
+   steps, before it changes anything. A host that declares no `build_slots` has no bound. When every slot is held the call is not waited for: it
    prints the `fail-proof: no build slot of this host's N came free; nothing ran` line on stderr, the `error` result
-   on stdout, makes no checkout and exits 75.
+   on stdout, clears no checkout, merges nothing, makes no checkout and exits 75.
 4. Run one is the declared command with its argv, then the base sha, then the changed test paths,
    its `cwd` moved from the project root onto the checkout, stdin closed, only the environment
    variable names its entry declares (and `PATH`, `HOME`, `LANG`, `TMPDIR`) passed through. It gives
@@ -373,7 +373,7 @@ def clear_leftovers(root: Path, fail_proof_dir: Path) -> None:
 
 
 def command_env(entry: dict) -> dict[str, str]:
-    # The build slot the call holds rides along, so a verify run the adapter starts takes no second one (ADR-delivery-042).
+    # The build slot the call holds rides along with its descriptor (`run_command` passes it), so a verify run the adapter starts takes no second one (ADR-delivery-042).
     names = (*KEPT_ENV, build_slot.ENV, build_slot.DIR_ENV, *entry.get("env", ()))
     return {name: os.environ[name] for name in names if name in os.environ}
 
@@ -385,7 +385,7 @@ def run_command(checkout: Path, root: Path, entry: dict, extra: list[str],
     try:
         done = subprocess.run([*entry["argv"], *extra], cwd=cwd, env=command_env(entry),
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds,
-                              check=False)
+                              check=False, pass_fds=build_slot.fds())
     except subprocess.TimeoutExpired:
         raise ProofError(f"{what} timed out after {seconds} s") from None
     except OSError as error:
@@ -490,9 +490,18 @@ def proof_path(root: Path, branch: str) -> Path:
 def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: str,
           branch: str | None = None, documents: object = None) -> dict:
     snapshot = resolve_project.resolve(repo_root)
-    declared = snapshot["bindings"]["workflow"].get("tests")
-    if declared is None:
+    if snapshot["bindings"]["workflow"].get("tests") is None:
         return unmeasured(NO_DECLARATION)
+    # The call is heavy: it holds one of the host's build slots, or uses the inherited one, and is refused with
+    # `NoBuildSlot`, not waited for, when every slot is held. That comes before its first change: the clearing of
+    # another call's checkouts and the merge of the integration branch (ADR-delivery-042).
+    with build_slot.hold(build_slot.declared(), on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+        return _prove(snapshot, integration_branch, head, run_dir, branch, documents)
+
+
+def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: str,
+           branch: str | None, documents: object) -> dict:
+    declared = snapshot["bindings"]["workflow"]["tests"]
     root = Path(snapshot["project"]["root"])
     fail_proof_dir = Path(os.path.abspath(run_dir)) / "fail-proof"
     clear_leftovers(root, fail_proof_dir)
@@ -522,46 +531,42 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     documented = read_documents([] if documents is None else documents)
     entry = snapshot["bindings"]["commands"][declared["run"]]
     checkout = fail_proof_dir / f"checkout-{head}"
-    count = build_slot.declared()
-    # The checkout runs are heavy: they take one of the host's build slots, or use the inherited one, and are
-    # refused with `NoBuildSlot`, not waited for, when every slot is held (ADR-delivery-042).
-    with build_slot.hold(count, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
-        fail_proof_dir.mkdir(parents=True, exist_ok=True)
+    fail_proof_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        add_checkout(root, checkout, head)
+        clear_results_file(checkout, declared, "the run with the change")
+        _out, code = run_command(checkout, root, entry, [base, *test_paths],
+                                 "the run with the change", seconds=limit)
         try:
-            add_checkout(root, checkout, head)
-            clear_results_file(checkout, declared, "the run with the change")
-            _out, code = run_command(checkout, root, entry, [base, *test_paths],
-                                     "the run with the change", seconds=limit)
-            try:
-                with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code, test_paths)
-            except NoTestsSelected:
-                return unmeasured(f"{NO_CHANGED_TEST} case: the run selected none of {', '.join(test_paths)}")
-            failing = sorted(name for name, row in with_change.items() if row["ran"] and not row["passed"])
-            if failing:
-                idle = sorted(name for name, row in with_change.items() if not row["ran"])
-                reason = f"{', '.join(failing)} does not pass with the change"
-                error = ProofError(f"{reason}; {NO_TEST_RAN} {', '.join(idle)}" if idle else reason)
-                error.unmeasured = idle
-                raise error
-            # The run without the change starts from a clean checkout: what the first run built or edited must not reach it.
-            remove_checkout(root, checkout)
-            add_checkout(root, checkout, head)
-            remove_change(checkout, base, non_test)
-            clear_results_file(checkout, declared, "the run without the change")
-            _out, code = run_command(checkout, root, entry, [base, *test_paths],
-                                     "the run without the change", seconds=limit)
-            without = results_of(checkout, root, snapshot, declared, "the run without the change", code, test_paths)
-            unreported = sorted(set(with_change) - set(without))
-            if unreported:
-                raise ProofError(f"the run without the change did not report {', '.join(unreported)}")
-            ran_nothing = sorted(name for name, row in with_change.items()
-                                 if not row["ran"] or not without[name]["ran"])
-        finally:
-            remove_checkout(root, checkout)
-            try:
-                fail_proof_dir.rmdir()
-            except OSError:
-                pass
+            with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code, test_paths)
+        except NoTestsSelected:
+            return unmeasured(f"{NO_CHANGED_TEST} case: the run selected none of {', '.join(test_paths)}")
+        failing = sorted(name for name, row in with_change.items() if row["ran"] and not row["passed"])
+        if failing:
+            idle = sorted(name for name, row in with_change.items() if not row["ran"])
+            reason = f"{', '.join(failing)} does not pass with the change"
+            error = ProofError(f"{reason}; {NO_TEST_RAN} {', '.join(idle)}" if idle else reason)
+            error.unmeasured = idle
+            raise error
+        # The run without the change starts from a clean checkout: what the first run built or edited must not reach it.
+        remove_checkout(root, checkout)
+        add_checkout(root, checkout, head)
+        remove_change(checkout, base, non_test)
+        clear_results_file(checkout, declared, "the run without the change")
+        _out, code = run_command(checkout, root, entry, [base, *test_paths],
+                                 "the run without the change", seconds=limit)
+        without = results_of(checkout, root, snapshot, declared, "the run without the change", code, test_paths)
+        unreported = sorted(set(with_change) - set(without))
+        if unreported:
+            raise ProofError(f"the run without the change did not report {', '.join(unreported)}")
+        ran_nothing = sorted(name for name, row in with_change.items()
+                             if not row["ran"] or not without[name]["ran"])
+    finally:
+        remove_checkout(root, checkout)
+        try:
+            fail_proof_dir.rmdir()
+        except OSError:
+            pass
     tests = [{"name": name, "passes_with_change": True,
               "fails_without_change": not without[name]["passed"],
               "seconds": row["seconds"],

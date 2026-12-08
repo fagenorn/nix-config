@@ -614,20 +614,93 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         self.assertIn(NO_SLOT_LINE.format(limit=1), err.splitlines())
         self.assertFalse(self.mark("a", "start").exists())
 
-        # Carrying the holder's token, the run uses that slot and runs.
-        self.release("b")
+        # Carrying the holder's exported value is not carrying its descriptor: another process is refused as any other.
         carried = subprocess.Popen(
             [sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--build", "--wait-limit", "1",
              "--", sys.executable, "-c", CHILD, str(self.marks), "b"],
             env={**self.env(), build_slot.ENV: token}, cwd=self.home, stderr=subprocess.PIPE, text=True)
         self.procs.append(carried)
-        self.assertEqual(self.finish(carried)[0], 0)
+        code, err = self.finish(carried)
+        self.assertEqual(code, NO_SLOT_EXIT)
+        self.assertIn(NO_SLOT_LINE.format(limit=1), err.splitlines())
+        self.assertFalse(self.mark("b", "start").exists())
+
+        # A descendant of a holder, which keeps the slot's descriptor as a spawn that passes it does, uses that slot and runs.
+        holder.kill()
+        holder.wait()
+        self.release("b")
+        descendant = subprocess.Popen(
+            [sys.executable, str(BUILD_HOLDER), "1", str(Path(self.home) / "holder-two-ready"),
+             sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--build", "--wait-limit", "1",
+             "--", sys.executable, "-c", CHILD, str(self.marks), "b"],
+            env=self.env(home=str(other)), cwd=self.home, stderr=subprocess.PIPE, text=True)
+        self.procs.append(descendant)
+        self.assertEqual(self.finish(descendant)[0], 0)
         self.assertTrue(self.mark("b", "start").exists())
 
         # Without --build the run takes no build slot, so it runs while every slot is held.
         self.release("c")
         self.assertEqual(self.finish(self.start("c", "--wait-limit", "1"))[0], 0)
         self.assertTrue(self.mark("c", "start").exists())
+
+    def hold_build_slot(self, count=1):
+        """A holder process of another account, its ready file written once it holds the slot."""
+        other = Path(self.home) / "other-account"
+        other.mkdir(exist_ok=True)
+        ready = Path(self.home) / "holder-ready"
+        holder = subprocess.Popen([sys.executable, str(BUILD_HOLDER), str(count), str(ready)],
+                                  env=self.env(home=str(other)))
+        self.procs.append(holder)
+        self.assertTrue(wait_for(ready))
+        return holder
+
+    def test_a_build_run_that_gets_no_build_slot_is_recorded_and_reported_with_its_wait(self):
+        self.declare(build_slots=1)
+        self.hold_build_slot()
+        report = Path(self.home) / "report.json"
+        code, _ = self.finish(self.start("a", "--build", "--wait-limit", "1", "--report", str(report)))
+        self.assertEqual(code, NO_SLOT_EXIT)
+        reported = json.loads(report.read_text())
+        self.assertIsNone(reported["held_seconds"])
+        self.assertGreaterEqual(reported["waited_seconds"], 0.9)
+        self.assertEqual(reported, {entry["exit"]: entry for entry in self.history()}[NO_SLOT_EXIT])
+
+    def test_a_build_run_that_got_its_slot_counts_the_build_wait_in_its_wait(self):
+        self.declare(build_slots=1)
+        holder = self.hold_build_slot()
+        report = Path(self.home) / "report.json"
+        self.release("a")
+        run = self.start("a", "--build", "--wait-limit", "30", "--report", str(report))
+        time.sleep(1.5)
+        holder.kill()
+        holder.wait()
+        self.assertEqual(self.finish(run)[0], 0)
+        self.assertGreaterEqual(json.loads(report.read_text())["waited_seconds"], 1.4)
+
+    def test_a_sigterm_during_the_wait_for_a_build_slot_ends_the_run_with_143_and_a_history_entry(self):
+        self.declare(build_slots=1)
+        self.hold_build_slot()
+        run = self.start("a", "--build", "--wait-limit", "30")
+        read_until(run, lambda line: line == verify_slot.BUILD_WAITING_LINE.format(count=1))
+        run.send_signal(signal.SIGTERM)
+        self.assertEqual(self.finish(run)[0], 143)
+        self.assertFalse(self.mark("a", "start").exists())
+        self.assertEqual([entry["exit"] for entry in self.history()], [143])
+
+    def test_a_live_build_run_is_next_for_a_freed_build_slot_ahead_of_an_ordinary_one_that_queued_first(self):
+        self.declare(build_slots=1)
+        holder = self.hold_build_slot()
+        self.release("ordinary")
+        self.release("live")
+        ordinary = self.start("ordinary", "--build", "--wait-limit", "30")
+        read_until(ordinary, lambda line: line == verify_slot.BUILD_WAITING_LINE.format(count=1))
+        live = self.start("live", "--build", "--live", "--wait-limit", "30")
+        read_until(live, lambda line: line == verify_slot.BUILD_WAITING_LINE.format(count=1))
+        holder.kill()
+        holder.wait()
+        self.assertEqual(self.finish(live)[0], 0)
+        self.assertEqual(self.finish(ordinary)[0], 0)
+        self.assertLess(float(self.mark("live", "start").read_text()), float(self.mark("ordinary", "start").read_text()))
 
     def test_the_default_slot_directory_does_not_depend_on_home(self):
         homes = [Path(self.home) / "one", Path(self.home) / "two"]

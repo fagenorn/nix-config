@@ -394,10 +394,14 @@ class HostBuildSlotsTest(unittest.TestCase):
         launched = logs[2].exists()
         processes[0].send_signal(signal.SIGKILL)
         processes[0].wait()
-        # SIGKILL frees the slot but leaves the engine's session running: end it too, as a build dies with its run.
-        kill_quietly(int(Path(f"{logs[0]}.pid").read_text(encoding="utf-8")))
+        # SIGKILL ends the engine and leaves its session running: the session is a build still, so its slot stays held.
+        pids = [int(Path(f"{log}.pid").read_text(encoding="utf-8")) for log in logs[:2]]
+        time.sleep(2.0)
+        self.assertTrue(alive(pids[0]))
+        self.assertFalse(logs[2].exists(), "the third delivery launched while the killed one's session still built")
+        kill_quietly(pids[0])  # only now does the killed delivery's work end
         wait_for(self, logs[2].exists, "the third delivery did not launch on the freed slot", 60)
-        pids = [int(Path(f"{log}.pid").read_text(encoding="utf-8")) for log in logs]
+        pids.append(int(Path(f"{logs[2]}.pid").read_text(encoding="utf-8")))
         wait_for(self, lambda: not alive(pids[0]), "the killed delivery's session is still alive", 30)
         self.assertEqual([alive(pid) for pid in pids], [False, True, True])  # never three builds at once
         for log in logs:

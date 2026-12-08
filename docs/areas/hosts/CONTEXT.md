@@ -18,7 +18,7 @@ A directory under `~/.claude-accounts/profiles/` used as the Claude config direc
 _Avoid_: account
 
 **Build slot**:
-One of the host's `build_slots` (the host declaration's count; none declared means no bound), a `flock` on `slot-<i>.lock` in the host directory `/tmp/agent-build-slots` that every account shares. A heavy start (an engine run's whole walk, `verify-slot run --build`, `fail-proof`) holds one and exports `AGENT_BUILD_SLOT=<file>:<token>`, which its descendants use only while that file stays locked under that token; the kernel frees a dead holder's slot (issue 2447, ADR-delivery-042).
+One of the host's `build_slots` (the host declaration's count; none declared means no bound), a `flock` on `slot-<i>.lock` in the host directory `/tmp/agent-build-slots` that every account shares. A heavy start (an engine run's whole walk, `verify-slot run --build`, `fail-proof`) holds one and exports `AGENT_BUILD_SLOT=<file>:<descriptor>`, which only a descendant that kept the locked descriptor can use, so another process that reads the value gains nothing; the kernel frees the slot when the holder and every descendant that kept the descriptor have ended, so a killed holder's surviving work keeps it (issue 2447, ADR-delivery-042).
 _Avoid_: agent slot (a session's slot in one run's directory), verify slot (one command's slot)
 
 **Cache proxy**:

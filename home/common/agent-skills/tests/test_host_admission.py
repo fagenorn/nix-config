@@ -62,6 +62,8 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertEqual(host_admission.verify_slots(eleven), 4)
         self.assertEqual(host_admission.verify_budget_seconds(eleven), 600)
         self.assertEqual(host_admission.suite_jobs(eleven), 9)
+        self.assertEqual(build_slot.count(eleven), 2)
+        self.assertIsNone(build_slot.count(shared))
         self.assertEqual(eleven["verify_repository_slots"],
                          {"fagenorn/nix-config": 4, "elevenyellow/jarbird": 2})
         self.assertEqual(host_admission.repository_verify_slots(eleven, "fagenorn/nix-config"), 4)

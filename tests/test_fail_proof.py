@@ -176,18 +176,30 @@ class ProveTest(unittest.TestCase):
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         token = ready.read_text(encoding="utf-8")
+        self.move_main("src/other.txt", "other\n")  # the integration branch is ahead, so a call for the branch would merge it
+        leftover = self.run_dir / "fail-proof" / "checkout-leftover"  # what a killed call left, or another call's checkout
+        leftover.mkdir(parents=True)
 
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors):
-            refused = self.prove(self.declared(), expect=75)
+            refused = self.prove(self.declared(), which=["--branch", "issue"], expect=75)
         self.assertEqual((refused["verdict"], refused["measured"]), ("error", False))
         self.assertIn("no build slot", refused["reason"])
         self.assertIn(refused["reason"], errors.getvalue())
         self.assertFalse(self.log.exists())  # the adapter never ran
-        self.assertEqual(list(self.run_dir.rglob("checkout-*")), [])
+        self.assertEqual(list(self.run_dir.rglob("checkout-*")), [leftover])  # nothing was cleared
+        self.assertEqual(git(self.root, "rev-parse", "issue"), self.head)  # nothing was merged
         self.assertEqual(git(self.root, "worktree", "list", "--porcelain").count("worktree "), 1)
 
-        with mock.patch.dict(os.environ, {build_slot.ENV: token}):
+        # Another process that carries the holder's value names no descriptor that holds the lock, so it is refused too.
+        with mock.patch.dict(os.environ, {build_slot.ENV: token}), contextlib.redirect_stderr(io.StringIO()):
+            self.prove(self.declared(), expect=75)
+        self.assertFalse(self.log.exists())
+
+        # A process that holds the slot itself, as a descendant of the holder does, is admitted.
+        holder.kill()
+        holder.wait()
+        with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=30):
             measured = self.prove(self.declared())
         self.assertEqual((measured["verdict"], measured["measured"], measured["passing"]),
                          ("passing", True, ["tests/indep.sh"]))
