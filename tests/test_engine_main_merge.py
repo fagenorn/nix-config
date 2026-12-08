@@ -980,7 +980,7 @@ class LandHeldCases:
             world.world.git(clone, "merge", "--no-ff", "-m", "Merge blocker", "blocker")
             world.world.git(clone, "push", "origin", "HEAD:refs/heads/main")  # the blocker lands
             world.worktree_git("fetch", "origin")
-            holder = world.stacked()
+            holder = world.stacked(world.worktree_git("rev-parse", "blocker").stdout.strip())  # the head it stacked on
             parent = Parent(self, world, holder)
             parent.forward("landed")
 
@@ -1097,18 +1097,28 @@ class MainMergeTest(ChildCases, LandHeldCases, Replayed):
 class LandAttemptRouteTest(LedgerMaker, unittest.TestCase):
     """The land attempt stops `sync-review` on a merge of main no review accepted, at `prepare` and at `expect`."""
 
-    def landing_world(self) -> tuple[LandingWorld, Path, str, str]:
+    def landing_world(self, shape: str = "tip") -> tuple[LandingWorld, Path, str, str]:
+        """The branch and main change one file; the branch's HEAD then settles a conflict with main by hand: `tip` a merge
+        of main's tip, `side` a merge of a branch made from main's tip, `squash` a squash of main (its line kept)."""
         land = LandingWorld(self, fixtures=FIXTURES)
         worktree = land.worktree()
         git = land.world.git
         land.commit_files(worktree, {"shared.txt": "branch\n"}, "the branch's side")
         publish(land, "shared.txt", "main\n")
         git(worktree, "fetch", "--quiet", "origin")
+        if shape == "side":
+            git(worktree, "switch", "--quiet", "-c", "side", "origin/main")
+            land.commit_files(worktree, {"side.txt": "side\n"}, "a side commit")
+            git(worktree, "switch", "--quiet", land.issue_branch)
         with self.assertRaises(subprocess.CalledProcessError):
-            git(worktree, "merge", "--no-edit", "origin/main")
-        (worktree / "shared.txt").write_text("both\n", encoding="utf-8")
+            git(worktree, *(("merge", "--squash", "origin/main") if shape == "squash" else
+                            ("merge", "--no-edit", "side" if shape == "side" else "origin/main")))
+        (worktree / "shared.txt").write_text("branch\nmain\n" if shape == "squash" else "both\n", encoding="utf-8")
         git(worktree, "add", "shared.txt")
-        git(worktree, "commit", "--quiet", "--no-edit")
+        if shape == "squash":
+            land.commit_files(worktree, {}, "squash")
+        else:
+            git(worktree, "commit", "--quiet", "--no-edit")
         merge = git(worktree, "rev-parse", "HEAD").strip()
         with mock.patch.dict(os.environ, land.env):  # the verified tree of HEAD, so `prepare` is `ready` but for the merge
             status, verified = verified_tree.run(worktree)
@@ -1128,6 +1138,18 @@ class LandAttemptRouteTest(LedgerMaker, unittest.TestCase):
         self.assertFalse(isinstance(replay.action, (Done, RunCommand)) and
                          getattr(replay.action, "step", "") == "merge-pr")
         return replay
+
+    def test_the_land_attempt_stops_sync_review_at_prepare_for_a_merge_of_main_in_a_hidden_shape(self):
+        for shape, reason in (("side", "unreviewed"), ("squash", "brought")):
+            with self.subTest(shape):
+                land, worktree, head, holder = self.landing_world(shape)
+                code, prepared = land.call(*step_argv(document("land-attempt"), "prepare",
+                                                      self.values(land, holder, worktree)))
+
+                self.assertEqual((code, prepared["verdict"], prepared.get("merge_commit"), prepared.get("reason")),
+                                 (0, "unreviewed", head, reason))
+                self.assertEqual(self.walked(("renew", "renewed"), ("prepare", "unreviewed", prepared)).action,
+                                 Stop("sync-review", "owner-decision", "renew"))
 
     def test_the_land_attempt_stops_sync_review_at_prepare_and_at_expect_for_a_merge_no_review_accepted(self):
         stop = Stop("sync-review", "owner-decision", "renew")
