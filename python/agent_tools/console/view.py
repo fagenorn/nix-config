@@ -802,14 +802,17 @@ smallest `ProjectMovement.positions` is known), where an open engine wait of CI 
 with the same words, then a usage limit and a free session slot on this host in the words of the run line
 (`engine_runs.wait_text`), a usage limit with `now_until` the earliest end time its runs' lines show (`SprintEngine.later_until`); no report, `NOW_STARTING_TEXT`; else the work sentence (`deliveries.work_sentence`, see the report rules above); prefixed by `NOW_QUIET_TEXT` when the
 ball is `nobody`. With work queued, no run moving and the sprint quiet (#2303, `sprint_quiet_for`), `NOW_IDLE_TEXT` writes an open question, a waiting item and the quiet work sentence (the card-wait rules keep `owner`). The sentence is never the status line but for a merge refusal, and never shortened (the page holds it to two lines).
-`turn`, `turn_text`, `turn_until` and `faults_text` (#1806) are null for an ended sprint. `turn` is whose turn it is, decided
+`turn`, `turn_text`, `turn_until`, `turn_to` and `faults_text` (#1806) are null for an ended sprint. `turn` is whose turn it is, decided
 by the rule that wrote `now_text` (`sprint_reading` returns the rule beside the sentence; `turns.sprint_turn` maps it, so the label
 and the sentence never disagree): `owner` ("waits on you") for an owner rule, `paused` for the manager's quota (its sentence or
 move note, or the moving sentence in their place; `turn_until` is the quota's end), a stated pause (no time) or a stated wait still
 ahead (`turn_until` is its time) when no run moves, and the usage-limit sentence (`turn_until` is its end, `SprintEngine.later_until`),
 `lead` ("waits on the lead") for a shown merge refusal (`sprints.merge_refused`; ranked above a stated pause, a stated wait and a usage limit, below the manager's quota,
 which a refusal does not change: it reads paused until its end), else `moving`; a moving run keeps a stated wait, a stated pause and a usage limit from labelling it. `turn_text` is "waits on you", "waits on the lead", "moving on its own" ("may be stuck" when the ball is `nobody`),
-"paused" or, with a `turn_until`, "paused until". A host-slot wait, CI, the land lock and an idle sprint are all moving.
+"paused" or, with a `turn_until`, "paused until". An `owner` sprint whose cards are all addressed to the colleague who started it
+(each within `held_checks.TO_OWNER_AFTER_MS`, and no open tracker item of the owner's among its waiting items; #2402, ADR-console-116) keeps `owner`
+and the count line's "waits on you" but reads `turn_text` "waits on <login>" with `turn_to` that login (null otherwise); `guest.mark_steer`
+rewrites it to "waits on you" for that login. A host-slot wait, CI, the land lock and an idle sprint are all moving.
 `turns` (#1806) is null with no running sprint; else over the running sprints of every project entry, quiet groups included,
 `text` is the count line (`turns.count_line`: the sprints by turn in rank order, an empty turn left out, "1 waits on you",
 "2 wait on you", "1 on the lead", "4 moving on their own", "<n> may be stuck" (#2270: the moving sprints whose `turn_text` is "may be stuck", counted apart right after the moving part, which counts only the rest and is left out when none is left), "1 paused until", "<n> paused, the first until" when several are
@@ -2310,7 +2313,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   move: MoveNote | None = None, titles: Mapping[int, str] = EMPTY,
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
                   lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = (),
-                  manager_known_working: bool = False) -> dict:
+                  manager_known_working: bool = False, colleague: str | None = None) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
@@ -2377,7 +2380,10 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     first_wait = state.brief is None and state.manager is not None and state.manager.state == WAITING
     until = (quota.until if quota is not None else state.manager.until if first_wait else None) if rule == RULE_QUOTA else (
         hold[1] if rule == RULE_WAIT_UNTIL and hold is not None else engine.later_until if limit else None)
-    turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until)
+    # Every card of the sprint is addressed to its starter (`colleague`) and no open tracker item of the owner's waits on
+    # it (`waiting` less its own open questions, which are cards): the owner's turn is read as the colleague's.
+    theirs = (colleague if rule == RULE_OWNER and not deaf and waiting - len(open_questions(state)) == 0 else None)
+    turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until, theirs)
     parts = (None, None, None) if report is None else work_words.work_parts(
         groups, report.finished, titles, sprint_title(state))
     now_titled = (progressing and work is not None and now_text is not None and now_text in (
@@ -2401,7 +2407,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "now_until": hold[1] if stated else (engine.later_until if now_text == engine.later else None),
         "now_reason": report.wait_reason if stated else None,
         "stated_until": stated_until,
-        "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until,
+        "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until, "turn_to": turn.to,
         "faults_text": None if ended is not None else faults_text(len(open_faults(state))),
         "lane": lane,
         "stated_at": state.stated_at,
@@ -2491,7 +2497,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    permission_held: Collection[str] = (), suite_time: SuiteTime | None = None,
                    lane_of: Mapping[str, Mapping] | None = None,
                    held_away: Collection[tuple[str, str]] = (),
-                   working_managers: Collection[str] = ()) -> dict:
+                   working_managers: Collection[str] = (),
+                   colleague_of: Mapping[str, str] | None = None) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2519,7 +2526,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held, repo=repo,
                               lane=(lane_of or {}).get(s.sprint_id), held_away=held_away,
-                              manager_known_working=s.sprint_id in working_managers)
+                              manager_known_working=s.sprint_id in working_managers,
+                              colleague=(colleague_of or {}).get(s.sprint_id))
                 for s in group]
 
     return {
@@ -3068,35 +3076,6 @@ def derive_view(
     open_by_project: dict[str, list[InboxRecord]] = {}
     for record in open_items:
         open_by_project.setdefault(record.item["project_id"], []).append(record)
-    entries = [_project_entry(s, owned.get(s.project_id, ()), runs, now_ms, drafted.get(s.project_id, ()), managers, in_sprint,
-                              open_by_project.get(s.project_id, ()), finished.get(s.project_id, ()), capacity, nudges, looked,
-                              (movement or {}).get(s.project_id), notices=notices[s.project_id],
-                              notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
-                              sprint_waits=sprint_waits, waits=project_waits.get(s.project_id, ()),
-                              read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
-                              engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves,
-                              closed_issues=(closed_issues or {}).get(s.project_id, ()),
-                              titles=(issue_titles or {}).get(s.project_id, EMPTY),
-                              repo=(issue_repos or {}).get(s.project_id),
-                              associated=associated, permission_held=permission_held,
-                              suite_time=(suite_time or {}).get(s.project_id), lane_of=sprint_lanes,
-                              held_away=held_away, working_managers=working_managers)
-               for s in active]
-    quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
-                                    finished=finished.get(s.project_id, ()), capacity=capacity,
-                                    nudges=nudges, looked=looked, notices=notices[s.project_id],
-                                    notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
-                                    read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
-                                    titles=(issue_titles or {}).get(s.project_id, EMPTY),
-                                    repo=(issue_repos or {}).get(s.project_id),
-                                    suite_time=(suite_time or {}).get(s.project_id),
-                                    working_managers=working_managers)
-                     for s in quiet]
-    counted = {s.sprint_id for s in (*briefs, *stalls, *starts, *unprogressed)}
-    counted.update(s.sprint_id for s, _ in asked)
-    counted.update(prompted)
-    deaf = {sprint["sprint_id"]: sprint["title"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
-            if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["sprint_id"] not in counted}
     # Each sprint card is addressed to the colleague who started its sprint for three days from when it began to wait
     # (`held_checks.card_address`, #2402); on the owner's view such a card is open, uncounted and last (`waits_on`).
     def address(card: dict) -> dict:
@@ -3112,9 +3091,45 @@ def derive_view(
     stall_cards = [address(_stall_entry(s)) for s in stalls]
     start_cards = [address(_failed_start_entry(s)) for s in starts]
     progress_cards = [address(_progress_entry(s)) for s in unprogressed]
-    held = [address(card) for card in card_entries.held_cards(entries, SENTENCE_STOPS)]
     prompt_cards = [address(card) for card in prompts]
     question_cards = [address(_question_entry(s, q)) for s, q in asked]
+    # A sprint whose every card is addressed to its starter reads "waits on <login>" (`turns.sprint_turn`, #2402); the
+    # held sprint is quiet, nobody's turn, so it is no part of the row.
+    addressees: dict[str, set[str | None]] = {}
+    for card in (*brief_cards, *stall_cards, *start_cards, *progress_cards, *prompt_cards, *question_cards):
+        addressees.setdefault(card["sprint_id"], set()).add(card["to"])
+    colleague_of = {sprint_id: next(iter(found)) for sprint_id, found in addressees.items()
+                    if len(found) == 1 and None not in found}
+    entries = [_project_entry(s, owned.get(s.project_id, ()), runs, now_ms, drafted.get(s.project_id, ()), managers, in_sprint,
+                              open_by_project.get(s.project_id, ()), finished.get(s.project_id, ()), capacity, nudges, looked,
+                              (movement or {}).get(s.project_id), notices=notices[s.project_id],
+                              notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
+                              sprint_waits=sprint_waits, waits=project_waits.get(s.project_id, ()),
+                              read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
+                              engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves,
+                              closed_issues=(closed_issues or {}).get(s.project_id, ()),
+                              titles=(issue_titles or {}).get(s.project_id, EMPTY),
+                              repo=(issue_repos or {}).get(s.project_id),
+                              associated=associated, permission_held=permission_held,
+                              suite_time=(suite_time or {}).get(s.project_id), lane_of=sprint_lanes,
+                              held_away=held_away, working_managers=working_managers, colleague_of=colleague_of)
+               for s in active]
+    quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
+                                    finished=finished.get(s.project_id, ()), capacity=capacity,
+                                    nudges=nudges, looked=looked, notices=notices[s.project_id],
+                                    notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
+                                    read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
+                                    titles=(issue_titles or {}).get(s.project_id, EMPTY),
+                                    repo=(issue_repos or {}).get(s.project_id),
+                                    suite_time=(suite_time or {}).get(s.project_id),
+                                    working_managers=working_managers, colleague_of=colleague_of)
+                     for s in quiet]
+    counted = {s.sprint_id for s in (*briefs, *stalls, *starts, *unprogressed)}
+    counted.update(s.sprint_id for s, _ in asked)
+    counted.update(prompted)
+    deaf = {sprint["sprint_id"]: sprint["title"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
+            if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["sprint_id"] not in counted}
+    held = [address(card) for card in card_entries.held_cards(entries, SENTENCE_STOPS)]
     sprint_cards = (*brief_cards, *stall_cards, *start_cards, *progress_cards, *held, *prompt_cards, *question_cards)
     colleague_cards = [{**card, "waits_on": WAITS_ON_TEXT.format(login=card["to"]),
                         **({"card_parts": [p for p in card["card_parts"] if p["part"] != "why"]}

@@ -2,6 +2,7 @@
 import dataclasses
 import unittest
 
+from agent_tools.console import guest
 from agent_tools.console.movement import PullMovement
 from agent_tools.console.sprints import LiveFault, Manager
 
@@ -10,7 +11,7 @@ from .test_console_sprint_engine import LIVE, engine_state
 from agent_tools.console.view import derive_view
 
 from .test_console_view import (
-    A, MIN, R, U, entry, idle_session, iso, line, moving, open_item, out, reported, sprint, started, state,
+    A, MIN, R, U, asked, entry, idle_session, iso, line, moving, open_item, out, reported, sprint, started, state,
     with_manager)
 
 TIER = "fast"
@@ -29,6 +30,17 @@ AWAITING_FIRST_MANAGER = dataclasses.replace(
 
 def shown(sprint_state, **extra):
     return entry(line(sprint_state, extra.pop("now", NOW), sessions=[idle_session], **extra))
+
+
+DAY = 86_400_000
+LOGIN = "c1@example.com"
+
+
+def asked_at(sprint_state, at_ms):
+    """`sprint_state` started by a colleague, with its two questions asked at `at_ms`."""
+    waiting = asked(sprint_state)
+    return dataclasses.replace(waiting, started_by=LOGIN, questions=tuple(
+        dataclasses.replace(q, at=iso(at_ms)) for q in waiting.questions))
 
 
 def reading(got):
@@ -106,6 +118,21 @@ class SprintTurnTest(unittest.TestCase):
                 self.assertEqual(reading(got), expected)
                 if sentence is not None:
                     self.assertEqual(got["now_text"], sentence)
+
+    def test_a_sprint_whose_open_card_is_the_colleagues_waits_on_the_colleague_and_on_you_on_their_view(self):
+        theirs = asked_at(BASE, NOW - DAY)
+        ours = lambda got: (got["turn"], got["turn_text"], got["turn_until"], got["turn_to"])
+        got = shown(theirs)
+        self.assertEqual(ours(got), ("owner", "waits on " + LOGIN, None, LOGIN))
+        mine = guest.mark_steer(line(theirs, NOW, sessions=[idle_session]), LOGIN, frozenset({A}))
+        self.assertEqual(ours(entry(mine)), ("owner", "waits on you", None, LOGIN))
+        other = guest.mark_steer(line(theirs, NOW, sessions=[idle_session]), "c2@example.com", frozenset())
+        self.assertEqual(entry(other)["turn_text"], "waits on " + LOGIN)
+        self.assertEqual(ours(shown(theirs, records=OPEN_QUESTION)), ("owner", "waits on you", None, None))
+        past = asked_at(BASE, NOW - 3 * DAY)
+        self.assertEqual(ours(shown(past)), ("owner", "waits on you", None, None))
+        self.assertIsNone(shown(BASE, records=OPEN_QUESTION)["turn_to"])
+        self.assertIsNone(shown(BASE)["turn_to"])
 
     def test_the_turn_and_the_faults_line_of_an_ended_sprint_are_null(self):
         ended = dataclasses.replace(BASE, stopped_at=iso(R + MIN))

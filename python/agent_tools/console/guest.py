@@ -232,6 +232,7 @@ gains `steer` (started by that login) and every `inbox.open` and `inbox.answered
 (a brief or a question of a sprint in `own_sprints`, the ones that login started: a look and an `owner_only`
 question included; a tracker item in `own_tracker`, the ones of a sprint that login started). The marks are the server's and
 are applied to a scrubbed guest view only; it adds the login nowhere and never mutates its argument.
+A sprint whose `turn_to` is `login` reads `turns.OWNER_TEXT` ("waits on you") in `turn_text` in the copy (#2402).
 A message's `action_text` that is `NUDGE_ACTION_TEXT` reads `NUDGE_ACTION_TEXT_GUEST` ("Tell the
 manager again.") in the copy: a colleague cannot drop a sprint, so the line offers no drop.
 
@@ -263,7 +264,7 @@ from agent_tools.console.event_log import (
 from agent_tools.console.sprints import (
     NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)  # noqa: F401 -- `guest.is_look` is the view's predicate
 from agent_tools.console.inbox import NOT_READY_ELSEWHERE_TEXT
-from agent_tools.console import held_checks
+from agent_tools.console import held_checks, turns
 from agent_tools.console.view import project_for, tracker_sprint  # noqa: F401 -- `guest.tracker_sprint` is the service's reader
 
 OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
@@ -976,6 +977,8 @@ def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
                 result["action_text"] = NUDGE_ACTION_TEXT_GUEST
             if node.get("type") == "sprint":
                 result["steer"] = node.get("started_by") == login
+                if node.get("turn_to") == login:
+                    result["turn_text"] = turns.OWNER_TEXT
             return result
         if isinstance(node, list):
             return [copy(member) for member in node]

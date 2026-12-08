@@ -17,6 +17,10 @@ sentence. `sprint_turn` maps that rule to a turn, so the label and the sentence 
   wait, a stated pause or a usage limit says), a free host slot, CI, the land lock and a sprint that is idle with no
   stated reason are all moving.
 
+A sprint whose owner-turn cards are all addressed to the colleague who started it (#2402, ADR-console-116) keeps the
+`owner` turn, so `RANK`, `order` and `count_line` are unchanged, but reads `COLLEAGUE_TEXT` ("waits on <login>") and its
+entry carries `turn_to`, the login (null otherwise); `guest.mark_steer` reads "waits on you" to that login.
+
 The turns rank owner, lead, moving, paused (`RANK`), the order the desk lists them in; that order is separate from the order
 the turn is decided in. An ended sprint has no turn.
 
@@ -36,6 +40,7 @@ OWNER, LEAD, MOVING, PAUSED = "owner", "lead", "moving", "paused"
 RANK = {OWNER: 0, LEAD: 1, MOVING: 2, PAUSED: 3}
 
 OWNER_TEXT = "waits on you"
+COLLEAGUE_TEXT = "waits on {login}"
 LEAD_TEXT = "waits on the lead"
 MOVING_TEXT = "moving on its own"
 STUCK_TEXT = "may be stuck"
@@ -54,11 +59,13 @@ RULE_OTHER = "other"
 
 
 class Turn(NamedTuple):
-    """A sprint's turn (`OWNER`..`PAUSED`), its label and the time its pause ends, each None for an ended sprint."""
+    """A sprint's turn (`OWNER`..`PAUSED`), its label and the time its pause ends, each None for an ended sprint, and
+    `to`, the colleague an owner turn is addressed to (None for every other)."""
 
     turn: str | None
     text: str | None
     until: str | None
+    to: str | None = None
 
 
 NO_TURN = Turn(None, None, None)
@@ -73,14 +80,16 @@ def _clock_time(until: str | None) -> str | None:
         return None
 
 
-def sprint_turn(rule: str | None, ball: str | None, until: str | None = None) -> Turn:
+def sprint_turn(rule: str | None, ball: str | None, until: str | None = None, to: str | None = None) -> Turn:
     """The turn of the sprint whose now-sentence `rule` wrote (None: the sprint ended), `ball` its ball and `until` the
-    end of the pause the rule states (the quota's, the stated wait's or the usage limit's), None when it shows none."""
+    end of the pause the rule states (the quota's, the stated wait's or the usage limit's), None when it shows none.
+    `to` is the login every card of an owner-rule sprint is addressed to: the turn stays `OWNER` and reads
+    `COLLEAGUE_TEXT`, with `to` on the turn (#2402)."""
     if rule is None:
         return NO_TURN
     until = _clock_time(until)
     if rule == RULE_OWNER:
-        return Turn(OWNER, OWNER_TEXT, None)
+        return Turn(OWNER, OWNER_TEXT if to is None else COLLEAGUE_TEXT.format(login=to), None, to)
     if rule in (RULE_QUOTA, RULE_WAIT_UNTIL, RULE_LATER):
         return Turn(PAUSED, PAUSED_TEXT if until is None else PAUSED_UNTIL_TEXT, until)
     if rule == RULE_PAUSED:
