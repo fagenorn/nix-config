@@ -350,7 +350,8 @@ launcher was still returning, so it names the new manager and is kept.
 
 `message_state(message, now_ms, reset_wait)` is the first that holds of: `REPLIED` when `reply` is set,
 `NOT_ANSWERED` (`NOT_ANSWERED_TEXT`, #2398: a lost turn gave the message back and it has no reply) when `lost_at` is set,
-`PICKED_UP` when `read_at` is set, `MESSAGE_WAITING` (`MESSAGE_WAITING_TEXT`, issue 2400) when `reset_wait` (the
+`PICKED_UP` when `read_at` is set, `NOT_CONFIRMED` (`NOT_CONFIRMED_TEXT`, #2462, ADR-console-119: the message was fetched and the
+manager's read never confirmed; no action text, the console nudges again by itself) when `fetched_at` is set, `MESSAGE_WAITING` (`MESSAGE_WAITING_TEXT`, issue 2400) when `reset_wait` (the
 sprint's manager waits on its account's reset) and the message is not held, `NOT_PICKED_UP` when `now_ms` is not None and at least
 `NOT_PICKED_UP_AFTER_MS` have passed since the message's `at`, else `SENT`; `delivered_at` never
 changes the shown state, it only feeds the service's re-nudge, and `relays`, `relayed_at` and
@@ -1152,6 +1153,7 @@ REPLIED = "replied"
 NOT_PICKED_UP = "not_picked_up"
 MESSAGE_WAITING = "waiting"
 NOT_ANSWERED = "not_answered"
+NOT_CONFIRMED = "not_confirmed"
 NOT_PICKED_UP_AFTER_MS = 300_000
 PICKUP_MINUTE_TEXT = "the manager picks it up within a minute"
 PICKUP_TURN_TEXT = "the manager picks it up at its next turn"
@@ -1163,6 +1165,7 @@ REPLIED_TEXT = "replied"
 NOT_PICKED_UP_TEXT = "not picked up after 5 min"
 MESSAGE_WAITING_TEXT = "waiting for the manager's return"
 NOT_ANSWERED_TEXT = "not answered: the manager's turn ended early"
+NOT_CONFIRMED_TEXT = "not picked up yet: the manager's read did not finish"
 RETRY_ACTION_TEXT = "Press Retry to start a new manager."
 NUDGE_ACTION_TEXT = "Tell the manager again, or drop the sprint."
 TURN_ACTION_TEXT = ("It waits for the manager's next turn; "
@@ -2273,6 +2276,8 @@ def message_state(message: Message, now_ms: int | None, reset_wait: bool = False
         return NOT_ANSWERED
     if message.read_at is not None:
         return PICKED_UP
+    if message.fetched_at is not None:
+        return NOT_CONFIRMED
     if reset_wait and not message.held:
         return MESSAGE_WAITING
     if now_ms is not None and now_ms - _ms(message.at) >= NOT_PICKED_UP_AFTER_MS:

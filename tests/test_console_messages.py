@@ -1434,6 +1434,18 @@ class MessageLifeViewTest(unittest.TestCase):
         self.assertEqual((replied["state"], replied["state_text"], replied["reply"]),
                          ("replied", "replied", ANSWER))
 
+    def test_a_fetched_unconfirmed_message_reads_not_yet_picked_up(self):
+        rows = message_rows(messaged_row(3, TEXT))
+        rows.append(message_row(4, event_log.SPRINT_FETCHED,
+                                {"through": 3, "covers": [3], "confirms": True}))
+        for now_ms in (AT + 60_000, AT + FIVE_MIN):
+            (fetched,) = life(rows, now_ms)["messages"]
+            self.assertEqual((fetched["state"], fetched["state_text"], fetched["action_text"]),
+                             ("not_confirmed", "not picked up yet: the manager's read did not finish", None))
+        rows.append(message_row(5, event_log.SPRINT_READ, {"through": 3, "covers": [3]}))
+        (read,) = life(rows, AT + FIVE_MIN)["messages"]
+        self.assertEqual((read["state"], read["state_text"]), ("picked_up", "picked up"))
+
     def test_without_a_nudger_or_a_started_manager_the_pickup_is_the_next_turn(self):
         rows = message_rows(messaged_row(3, TEXT))
         turn = life(rows, AT + 60_000, nudges=False)
