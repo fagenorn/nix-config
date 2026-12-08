@@ -21,15 +21,14 @@ from agent_tools.delivery.dotnet_format_lint import child_env
 
 try:
     from . import accounts_sandbox
-    from .dotnet_solution_copy import copy_solution
+    from .dotnet_solution_copy import copy_solution, tools_directory
 except ImportError:  # run directly: no parent package, and tests/ is sys.path[0]
     import accounts_sandbox
-    from dotnet_solution_copy import copy_solution
+    from dotnet_solution_copy import copy_solution, tools_directory
 
 TIER = "nightly"  # one `nix build` of the tools directory and one `dotnet build` of the probe
 
 ROOT = Path(__file__).resolve().parent.parent
-NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
 PROBE = "dotnet/AnalyzerProbe"
 # One Nix build and one `dotnet build`, each under its own limit.
 BUILD_TIMEOUT = 600
@@ -42,7 +41,8 @@ PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
 </Project>
 """
 
-# (id, planted file, its source): each file is a violation of its own id and of no other.
+# (id, planted file, its source): each file is a violation of its own id and of no other, except
+# that an unsealed internal class is both CA1852 and MA0053, so the MA0053 row names that file and has no source.
 ROWS = (
     ("RS0030", "PlantedDateTimeNow.cs", """namespace Probe;
 
@@ -72,6 +72,7 @@ internal class PlantedUnsealed
     public int Value => 1;
 }
 """),
+    ("MA0053", "PlantedUnsealed.cs", None),
     ("IDE0161", "PlantedBlockNamespace.cs", """namespace Probe
 {
     public static class PlantedBlockNamespace
@@ -187,24 +188,20 @@ def reported_errors(output):
             for found in ERROR_LINE.finditer(output)}
 
 
-class DotnetAnalyzerPolicyTest(unittest.TestCase):
-    def tools_directory(self):
-        system = subprocess.run(
-            [*NIX, "eval", "--impure", "--raw", "--expr", "builtins.currentSystem"],
-            cwd=ROOT, capture_output=True, text=True, timeout=BUILD_TIMEOUT,
-            env=accounts_sandbox.unsandboxed_environment(),
-        ).stdout
-        built = subprocess.run(
-            [*NIX, "build", "--no-link", "--print-out-paths",
-             f"{ROOT}#packages.{system}.agent-platform.dotnet-tools"],
-            cwd=ROOT, capture_output=True, text=True, timeout=BUILD_TIMEOUT,
-            env=accounts_sandbox.unsandboxed_environment(),
-        )
-        self.assertEqual(0, built.returncode, built.stderr[-4000:])
-        return f"{built.stdout.strip()}/bin"
+def evidence_lines(output):
+    """One compiler line per (id, file name) pair, the scratch path and the project suffix cut off, in id order."""
+    first = {}
+    for line in output.splitlines():
+        found = ERROR_LINE.search(line)
+        if found and found["file"]:
+            text = re.sub(r"\s*\[[^\]]*\]$", "", line.strip()).replace(found["file"], Path(found["file"]).name)
+            first.setdefault((found["id"], Path(found["file"]).name), text)
+    return [first[key] for key in sorted(first)]
 
+
+class DotnetAnalyzerPolicyTest(unittest.TestCase):
     def test_each_planted_violation_fails_the_build_with_its_id_and_nothing_else(self):
-        tools = self.tools_directory()
+        tools = tools_directory(ROOT, BUILD_TIMEOUT)
         with tempfile.TemporaryDirectory() as scratch:
             copy = Path(scratch)
             env = {**child_env(tools), **(copy_solution(ROOT, copy) or {})}
@@ -212,7 +209,8 @@ class DotnetAnalyzerPolicyTest(unittest.TestCase):
             probe.mkdir()
             (probe / "AnalyzerProbe.csproj").write_text(PROJECT)
             for _, name, source in ROWS:
-                (probe / name).write_text(source)
+                if source is not None:
+                    (probe / name).write_text(source)
             done = subprocess.run(
                 [f"{tools}/dotnet", "build", f"{PROBE}/AnalyzerProbe.csproj"],
                 cwd=copy, capture_output=True, text=True, timeout=DOTNET_BUILD_TIMEOUT, env=env,
@@ -220,6 +218,9 @@ class DotnetAnalyzerPolicyTest(unittest.TestCase):
         output = done.stdout + done.stderr
         self.assertNotEqual(0, done.returncode, output[-4000:])
         self.assertEqual({(found, name) for found, name, _ in ROWS}, reported_errors(output), output[-4000:])
+        lines = evidence_lines(output)
+        self.assertEqual(len(ROWS), len(lines), lines)
+        print("\n".join(lines))  # the planted failing lines a pull request states
 
 
 if __name__ == "__main__":

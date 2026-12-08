@@ -17,6 +17,7 @@ dotnet_diagnostic.RS0030.severity = error        # NET4.b: do not use a symbol B
 # Rule NET11: seal what nothing derives from, and name a parameter with nameof.
 dotnet_diagnostic.CA1852.severity = error        # NET11: seal an internal type that nothing derives from
 dotnet_diagnostic.CA1507.severity = error        # NET11: use nameof, not a string literal, for a parameter name
+dotnet_diagnostic.MA0053.severity = error        # NET11: seal a class that nothing derives from
 
 # Rule NET11: a file-scoped namespace, and a coalesce expression for a null check (EnforceCodeStyleInBuild puts these IDE ids in the build).
 csharp_style_namespace_declarations = file_scoped
