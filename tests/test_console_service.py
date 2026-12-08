@@ -1543,12 +1543,14 @@ class SigninServiceTest(Case):
         svc, calls = self.signin_world()
         self.now[0] = NOW + 100
         svc.start_signin("work")
+        self.now[0] = NOW + 400
         self.answers["work"] = signin.Status("signed_in", None)
         self.end_run("work")
         self.assertEqual(calls, ["work"])
-        self.now[0] = NOW + 100 + 599
+        # The round is counted from the end of the sign-in, at +400, not from its start at +100.
+        self.now[0] = NOW + 400 + 599
         self.assertEqual([p.profile for p in svc.probe_round()], ["spare"])
-        self.now[0] = NOW + 100 + 600
+        self.now[0] = NOW + 400 + 600
         self.assertEqual([p.profile for p in svc.probe_round()], ["work"])
 
     def test_the_allowance_probe_after_a_sign_in_does_not_read_the_status_again(self):
@@ -1709,22 +1711,45 @@ class SigninServiceTest(Case):
 
     def test_close_waits_for_a_probe_worker_it_started_before_the_worker_is_listed(self):
         """Guard, not a fix: `close` already joined every probe worker it started, even one not yet listed; this pins that for the sign-in probe (issue 2465)."""
-        gate, closers = threading.Event(), []
+        gate, at_lock, joined, closers = threading.Event(), threading.Event(), threading.Event(), []
         start = threading.Thread.start
+
+        class Counted:
+            """The service's lock, noting the closer going for it, before it can hold it."""
+            def __init__(self, lock):
+                self.lock = lock
+
+            def __enter__(self):
+                if closers and threading.current_thread() is closers[0]:
+                    at_lock.set()
+                return self.lock.__enter__()
+
+            def __exit__(self, *exc):
+                return self.lock.__exit__(*exc)
 
         def checked(thread):
             start(thread)
             if thread.name == service.PROBE_THREAD:
+                join = thread.join
+
+                def spied(*args, **kwargs):
+                    joined.set()
+                    return join(*args, **kwargs)
+
+                thread.join = spied
                 closer = threading.Thread(target=svc.close)
                 closers.append(closer)
                 start(closer)
-                time.sleep(0.3)
+                # Held until the closer is at the lock this call holds: its read of the worker list
+                # comes after, so the worker must be listed by the time it is read.
+                self.assertTrue(at_lock.wait(5))
 
         svc = self.begin(None, dispatch=None)
+        svc._ingest = Counted(svc._ingest)
         self.addCleanup(gate.set)
         with mock.patch.object(threading.Thread, "start", checked):
             svc._on_probe_thread(gate.wait)
-        closers[0].join(0.5)
+        self.assertTrue(joined.wait(5))
         self.assertTrue(closers[0].is_alive())
         gate.set()
         closers[0].join(5)
