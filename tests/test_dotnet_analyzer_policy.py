@@ -1,0 +1,122 @@
+"""Each NET11 analyzer id the solution turns on fails a real build as an error.
+
+Only a real C# compile with the solution's analyzers and policy files shows that an id fires.
+This test builds the platform's .NET tools directory, copies the solution into a scratch
+directory and adds a reference-free probe project under the copied `dotnet/`, so the probe
+inherits the real `Directory.Build.props`, `.editorconfig` and `BannedSymbols.txt`. The probe
+holds one planted file per table row and is built once. The build must fail, and the set of
+`error <id>` lines must equal the table's (id, file) pairs with no other error: an id that is
+not an error, or one that never fires for want of an option, is missing from the set, and a
+planted file that trips a second id shows as an extra.
+Run: just dotnet-analyzer-probe (nightly; `agent-workflow-tests` and `just test-touched` leave it out)
+"""
+
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from agent_tools.delivery.dotnet_format_lint import child_env
+
+try:
+    from . import accounts_sandbox
+    from .dotnet_solution_copy import copy_solution
+except ImportError:  # run directly: no parent package, and tests/ is sys.path[0]
+    import accounts_sandbox
+    from dotnet_solution_copy import copy_solution
+
+TIER = "nightly"  # one `nix build` of the tools directory and one `dotnet build` of the probe
+
+ROOT = Path(__file__).resolve().parent.parent
+NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
+PROBE = "dotnet/AnalyzerProbe"
+# One Nix build and one `dotnet build`, each under its own limit.
+BUILD_TIMEOUT = 600
+DOTNET_BUILD_TIMEOUT = 600
+
+PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+  </PropertyGroup>
+</Project>
+"""
+
+# (id, planted file, its source): each file is a violation of its own id and of no other.
+ROWS = (
+    ("RS0030", "PlantedDateTimeNow.cs", """namespace Probe;
+
+public static class PlantedDateTimeNow
+{
+    public static DateTime Read() => DateTime.Now;
+}
+"""),
+    ("CA1507", "PlantedParameterName.cs", """namespace Probe;
+
+public static class PlantedParameterName
+{
+    public static string Check(string value)
+    {
+        if (value.Length == 0)
+        {
+            throw new ArgumentNullException("value");
+        }
+        return value;
+    }
+}
+"""),
+    ("CA1852", "PlantedUnsealed.cs", """namespace Probe;
+
+internal class PlantedUnsealed
+{
+    public int Value => 1;
+}
+"""),
+)
+
+ERROR_LINE = re.compile(r"(?:(?P<file>[^\s()]+\.cs)\(\d+,\d+\): )?error (?P<id>[A-Za-z]+\d+)\b")
+
+
+def reported_errors(output):
+    """The set of (id, file name) pairs of the `error <id>` lines; the file name is "" when the line has none."""
+    return {(found["id"], Path(found["file"]).name if found["file"] else "")
+            for found in ERROR_LINE.finditer(output)}
+
+
+class DotnetAnalyzerPolicyTest(unittest.TestCase):
+    def tools_directory(self):
+        system = subprocess.run(
+            [*NIX, "eval", "--impure", "--raw", "--expr", "builtins.currentSystem"],
+            cwd=ROOT, capture_output=True, text=True, timeout=BUILD_TIMEOUT,
+            env=accounts_sandbox.unsandboxed_environment(),
+        ).stdout
+        built = subprocess.run(
+            [*NIX, "build", "--no-link", "--print-out-paths",
+             f"{ROOT}#packages.{system}.agent-platform.dotnet-tools"],
+            cwd=ROOT, capture_output=True, text=True, timeout=BUILD_TIMEOUT,
+            env=accounts_sandbox.unsandboxed_environment(),
+        )
+        self.assertEqual(0, built.returncode, built.stderr[-4000:])
+        return f"{built.stdout.strip()}/bin"
+
+    def test_each_planted_violation_fails_the_build_with_its_id_and_nothing_else(self):
+        tools = self.tools_directory()
+        with tempfile.TemporaryDirectory() as scratch:
+            copy = Path(scratch)
+            env = {**child_env(tools), **(copy_solution(ROOT, copy) or {})}
+            probe = copy / PROBE
+            probe.mkdir()
+            (probe / "AnalyzerProbe.csproj").write_text(PROJECT)
+            for _, name, source in ROWS:
+                (probe / name).write_text(source)
+            done = subprocess.run(
+                [f"{tools}/dotnet", "build", f"{PROBE}/AnalyzerProbe.csproj"],
+                cwd=copy, capture_output=True, text=True, timeout=DOTNET_BUILD_TIMEOUT, env=env,
+            )
+        output = done.stdout + done.stderr
+        self.assertNotEqual(0, done.returncode, output[-4000:])
+        self.assertEqual({(found, name) for found, name, _ in ROWS}, reported_errors(output), output[-4000:])
+
+
+if __name__ == "__main__":
+    unittest.main()

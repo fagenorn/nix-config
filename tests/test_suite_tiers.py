@@ -37,6 +37,7 @@ NIGHTLY_RECIPES = (
     "evals",
     "console-screenshots",
     "engine-cut-sweep",
+    "dotnet-analyzer-probe",
     "agent-installed-skill-tests",
     "agent-activated-skill-tests",
 )
@@ -368,6 +369,7 @@ class CandidatesTest(unittest.TestCase):
             "evals skill id:\n  run it\n"
             "console-screenshots out=\"\":\n  run it\n"
             "engine-cut-sweep:\n  run it\n"
+            "dotnet-analyzer-probe:\n  run it\n"
             "agent-installed-skill-tests: build\n  python3 n/test_n.py\n"
             "agent-activated-skill-tests:\n  run it\n"
         )

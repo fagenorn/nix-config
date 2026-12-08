@@ -14,6 +14,10 @@ dotnet_diagnostic.MA0045.severity = error        # Do not use a blocking call in
 dotnet_diagnostic.MA0155.severity = error        # Do not use async void methods
 dotnet_diagnostic.RS0030.severity = error        # NET4.b: do not use a symbol BannedSymbols.txt lists
 
+# Rule NET11: seal what nothing derives from, and name a parameter with nameof.
+dotnet_diagnostic.CA1852.severity = error        # NET11: seal an internal type that nothing derives from
+dotnet_diagnostic.CA1507.severity = error        # NET11: use nameof, not a string literal, for a parameter name
+
 # Meziantou.Analyzer rules the solution does not take up (this slice turns on the ones above only).
 dotnet_diagnostic.MA0004.severity = none         # ConfigureAwait(false) - an executable has no SynchronizationContext
 dotnet_diagnostic.MA0006.severity = none         # string.Equals over == - == on strings is already ordinal
