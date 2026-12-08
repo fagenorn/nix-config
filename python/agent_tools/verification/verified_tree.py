@@ -239,7 +239,9 @@ that ran and passed to `<git rev-parse --absolute-git-dir>/verified-tree-passes.
 more, so no id of the run just made is dropped), a carried or narrowed result never stored and a pass
 stored at the tree the commands ran at, not the one a timings commit then makes. `contract`
 is the SHA-256 of the canonical JSON of the snapshot's `bindings.commands` (each `cwd` relative to
-the root) and `bindings.workflow`. `changed` is the SHA-256 of the canonical JSON of {"base": <the tree of the merge
+the root), `bindings.workflow` and the current value (null when unset) of each environment variable
+any command's `env` declares, since a command receives those as they are, so the same tree with another
+`TARGET` is not the same input. `changed` is the SHA-256 of the canonical JSON of {"base": <the tree of the merge
 base with the integration branch>, "paths": <the paths the tree changes against it>} (the SHA-256 of JSON
 null when either cannot be read, e.g. no integration ref), because a command may select its work from that diff: the same tree with
 another merge base is not the same input, even when the changed names are the same (a modified file
@@ -247,11 +249,13 @@ that the new base lacks is an added one). Before running a planned id when no na
 decides its ids as above), `run` looks for a stored pass with the same `id`, `tree`, `command`, `contract` and `changed`; found, the id is
 `skipped` with the summary and reason `passed at <head> at this same tree <tree>; same command and
 contract, not rerun`, one stderr line `verified-tree: <id> skipped: <reason>` and no `verify-slot`.
-A failed id is never stored, so it runs again, and an id that ran and failed (a narrowed run's too; not a
+A run whose `changed` is the unknown digest never finds a pass, whatever is stored (a pass stored then
+is kept for the record, never matched). A failed id is never stored, so it runs again, and an id that ran and failed (a narrowed run's too; not a
 carried failure, not a `no_slot` one) removes the stored passes of the same `id`, `tree`, `command`,
 `contract` and `changed`, so a later plain run runs it. The id `bindings.workflow.tests.run` names always
 runs when the contract declares `tests.record` and `results.file`, since a skipped one would leave the
-report deleted above unwritten and its timings uncollected. A write of the ledger holds an exclusive
+report deleted above unwritten and its timings uncollected; when that report is still absent after the
+loop, the skipped ids run in order until it exists, whichever check writes it. A write of the ledger holds an exclusive
 `flock` on `verified-tree-passes.lock` beside it from the read to the replace, so concurrent runs
 keep each other's passes. The record `verified-tree.json` then lists every id
 that passed or was skipped this way. A ledger that cannot be read or parsed counts as empty and is
@@ -314,6 +318,9 @@ from agent_tools.project_contract import resolve_project
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.system.siblings import sibling_argv
 from agent_tools.verification import suite_record
+from agent_tools.verification.pass_ledger import (
+    MAX_PASSES, PASSES_NAME, PASSES_SCHEMA, TREE_PATTERN, changed_digest as _changed_digest,
+    passes_lock as _passes_lock, read_passes as _read_passes, same_tree_pass as _same_tree_pass)
 
 SCHEMA = "verified-tree/v1"
 RECORD_NAME = "verified-tree.json"
@@ -335,12 +342,7 @@ WS_INSENSITIVE = re.compile(
     r"\.(c|cc|cpp|cxx|h|hh|hpp|cs|css|scss|less|dart|go|java|js|jsx|mjs|cjs|ts|tsx|mts|cts|json|kt|kts"
     r"|rs|scala|swift|php|html|xml|vue|svelte|sql|proto)$", re.I)
 SYNC_SKIP_REASON = "passed at {head}; the sync since changed none of the pull request's files"
-PASSES_SCHEMA = "verified-tree-passes/v1"
-PASSES_NAME = "verified-tree-passes.json"
-PASSES_LOCK_NAME = "verified-tree-passes.lock"
-MAX_PASSES = 64
 SAME_TREE_REASON = "passed at {head} at this same tree {tree}; same command and contract, not rerun"
-TREE_PATTERN = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 ERROR_EXIT = 2
 NOT_STARTED_EXIT = 127
 REFUSED_EXIT = 3
@@ -961,74 +963,15 @@ def _command_key(root: Path, command: Mapping) -> dict:
 
 
 def _contract_digest(root: Path, snapshot: Mapping) -> str:
-    """SHA-256 of the snapshot's commands, cwds relative to the root, and workflow."""
+    """SHA-256 of the snapshot's commands, cwds relative to the root, workflow, and the current value (null
+    when unset) of every environment variable a command declares: a command receives them as they are now."""
     bindings = snapshot["bindings"]
     commands = {name: {**command, "cwd": _relative(root, command["cwd"])}
                 for name, command in bindings["commands"].items()}
-    document = {"commands": commands, "workflow": bindings["workflow"]}
+    declared = sorted({name for command in commands.values() for name in command.get("env", [])})
+    document = {"commands": commands, "environment": {name: os.environ.get(name) for name in declared},
+                "workflow": bindings["workflow"]}
     return hashlib.sha256(_canonical(document).encode("utf-8")).hexdigest()
-
-
-def _changed_digest(changed: Sequence[str] | None, base: str | None = None) -> str:
-    """SHA-256 of the canonical JSON of the merge base's tree and the paths the tree changes against it.
-
-    Unknown (the digest of JSON null) when either is unknown. A command that selects its work from that diff gives a different answer when
-    the diff differs, and when the base moves a modified path can become an added one with the same names."""
-    if changed is None or base is None:  # no merge base, so the changed paths are unknown, whatever else is read
-        return hashlib.sha256(b"null").hexdigest()
-    document = {"base": base, "paths": list(changed)}
-    return hashlib.sha256(_canonical(document).encode("utf-8")).hexdigest()
-
-
-def _is_pass(entry: object) -> bool:
-    """True for a stored pass that has exactly the documented members and types."""
-    if (not isinstance(entry, dict)
-            or set(entry) != {"changed", "command", "contract", "head", "id", "tree"}):
-        return False
-    command = entry["command"]
-    return (isinstance(command, dict) and set(command) == {"argv", "cwd"}
-            and isinstance(entry["changed"], str)
-            and isinstance(command["argv"], list) and all(isinstance(a, str) for a in command["argv"])
-            and isinstance(command["cwd"], str) and isinstance(entry["contract"], str)
-            and isinstance(entry["id"], str) and isinstance(entry["head"], str)
-            and re.fullmatch(TREE_PATTERN, entry["head"]) is not None
-            and isinstance(entry["tree"], str) and re.fullmatch(TREE_PATTERN, entry["tree"]) is not None)
-
-
-def _read_passes(path: Path) -> list[dict]:
-    """The stored passes; empty when the file is absent or unreadable, a malformed entry dropped."""
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"),
-                              object_pairs_hook=reject_duplicate_keys,
-                              parse_constant=reject_nonfinite_literal)
-    except (OSError, ValueError):
-        return []
-    if (not isinstance(document, dict) or set(document) != {"passes", "schema"}
-            or document["schema"] != PASSES_SCHEMA or not isinstance(document["passes"], list)):
-        return []
-    return [entry for entry in document["passes"] if _is_pass(entry)]
-
-
-def _same_tree_pass(passes: Sequence[Mapping], verification_id: str, tree: str,
-                    command: Mapping, contract: str, changed: str) -> Mapping | None:
-    """The newest stored pass of this id, tree, command, contract and changed-path digest, else None."""
-    for entry in reversed(passes):
-        if (entry["id"] == verification_id and entry["tree"] == tree
-                and entry["command"] == command and entry["contract"] == contract
-                and entry["changed"] == changed):
-            return entry
-    return None
-
-
-@contextmanager
-def _passes_lock(path: Path) -> Iterator[None]:
-    """Hold an exclusive lock beside the ledger `path` while the body reads, merges and replaces it."""
-    descriptor = os.open(path.with_name(PASSES_LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(descriptor)  # closing the descriptor releases the lock
 
 
 def _record_passes(root: Path, head: str, tree: str, contract: str, changed: str,
@@ -1256,8 +1199,9 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
         results = []
         repeated: set[str] = set()
         # the id that writes the results file always runs: a skipped one leaves the deleted file unwritten
-        writes_report = ({tests["run"]} if not_collected is None and tests is not None
-                         and "record" in tests and "file" in tests["results"] else set())
+        report_file = (_declared(root, tests["results"]["file"]) if not_collected is None and tests is not None
+                       and "record" in tests and "file" in tests["results"] else None)
+        writes_report = set() if report_file is None else {tests["run"]}
         for verification_id in ids:
             if verification_id in reasons:
                 reason = reasons[verification_id]
@@ -1279,6 +1223,13 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                 repeated.add(verification_id)
                 results.append({"id": verification_id, "status": "skipped",
                                 "summary": reason, "reason": reason})
+        if report_file is not None and not report_file.exists():  # a skipped check may be the one that writes it
+            for position, entry in enumerate(results):
+                if entry["id"] in repeated:
+                    results[position] = _run_command(entry["id"], commands[entry["id"]], changed, root)
+                    repeated.discard(entry["id"])
+                    if report_file.exists():
+                        break
         if phase is None:
             results = _rerun_outside(root, head, commands, results, changed)
         clean = _clean(root)

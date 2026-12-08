@@ -23,12 +23,12 @@ class SameTreeSkipTest(base.RunCase):
         git_dir = self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree)
         return Path(git_dir) / "verified-tree-passes.json"
 
-    def run_stubbed(self, mutate=None):
+    def run_stubbed(self, mutate=None, environ=None):
         """`verified_tree.run` over the worktree with every command stubbed to pass.
 
         `mutate(snapshot)` changes the resolved contract before it is read, as another command or
         contract would, while the tree and the stored ledger stay as they are. Returns the answer
-        and the (id, argv) of each command the stub was asked to run."""
+        and the (id, argv) of each command the stub was asked to run; `environ` is set around the run."""
         real = base.verified_tree._resolved
         calls = []
 
@@ -42,7 +42,7 @@ class SameTreeSkipTest(base.RunCase):
             calls.append((verification_id, list(command["argv"])))
             return {"id": verification_id, "status": "pass", "exit": 0, "summary": "passed"}
 
-        with mock.patch.dict(os.environ, self.env), \
+        with mock.patch.dict(os.environ, {**self.env, **(environ or {})}), \
                 mock.patch.object(base.verified_tree, "_resolved", resolved), \
                 mock.patch.object(base.verified_tree, "_run_command", passes):
             code, answer = base.verified_tree.run(self.worktree)
@@ -159,6 +159,21 @@ class SameTreeSkipTest(base.RunCase):
         _, calls = self.run_stubbed(another_workflow_member)
         self.assertEqual([call[0] for call in calls], ["lint", "test"])
 
+    def test_a_declared_environment_variable_with_another_value_runs_again_at_the_same_tree(self):
+        self.declare({"lint": "", "test": ""})
+
+        def declares_target(snapshot):
+            snapshot["bindings"]["commands"]["lint"]["env"] = ["TARGET"]
+
+        _, calls = self.run_stubbed(declares_target, {"TARGET": "linux"})
+        self.assertEqual([call[0] for call in calls], ["lint", "test"])
+        _, calls = self.run_stubbed(declares_target, {"TARGET": "linux"})
+        self.assertEqual(calls, [])
+        _, calls = self.run_stubbed(declares_target, {"TARGET": "darwin"})
+        self.assertIn("lint", [call[0] for call in calls])
+        _, calls = self.run_stubbed(declares_target)
+        self.assertIn("lint", [call[0] for call in calls])
+
     def test_more_passing_ids_than_the_ledger_cap_are_all_skipped_next_time(self):
         ids = {f"check{number:03d}": "" for number in range(base.verified_tree.MAX_PASSES + 1)}
         self.declare(ids)
@@ -194,6 +209,14 @@ class SameTreeSkipTest(base.RunCase):
         self.assertEqual(answer["verdict"], "passed")
         self.assertNotIn("synced_since", answer)
         self.assertEqual(len(self.logged()), 4)
+
+    def test_runs_with_no_integration_ref_never_skip_one_another(self):
+        self.declare({"lint": "", "test": ""})
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        for _ in range(3):
+            answer = self.answer(self.run_verified())
+            self.assertEqual([r["status"] for r in answer["results"]], ["pass", "pass"])
+        self.assertEqual(len(self.logged()), 6)
 
     def test_a_modified_file_that_becomes_an_added_one_with_the_same_changed_paths_is_not_reused(self):
         self.declare({"lint": "", "test": ""})

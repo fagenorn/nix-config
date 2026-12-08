@@ -1557,6 +1557,18 @@ class RunTimingsTest(RunCase):
         self.assertIsNotNone(answer["timings"]["commit"], answer["timings"])
         self.assertEqual(self.git("log", "-1", "--format=%s", cwd=self.worktree), self.SUBJECT)
 
+    def test_a_retry_runs_the_check_that_writes_the_report_even_when_it_is_not_the_declared_suite(self):
+        failing_twice = (f"n=sum(1 for l in open({str(self.log)!r}) if l.endswith(' lint'+chr(10)));"
+                         "sys.exit(3 if n<=2 else 0)")
+        self.declare_record("", commands={"lint": failing_twice, "writer": self.WRITES},
+                            before=["lint", "test", "writer"])
+        self.assertEqual(self.answer(self.run_verified())["verdict"], "failed")
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "passed")
+        ran = [line.split()[-1] for line in self.logged()]
+        self.assertEqual(ran.count("writer"), 2)
+        self.assertIsNotNone(answer["timings"]["commit"], answer["timings"])
+
     def test_a_pass_is_stored_at_the_tree_the_commands_ran_at_not_the_timings_commit_tree(self):
         self.declare_record(self.WRITES)
         self.keep_proof()
