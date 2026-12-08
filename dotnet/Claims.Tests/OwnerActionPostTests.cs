@@ -55,7 +55,7 @@ public sealed class OwnerActionPostTests : IDisposable
     private string File(string text)
     {
         var path = Path.Combine(directory, $"file-{files++}.json");
-        global::System.IO.File.WriteAllText(path, text);
+        FileBytes.Write(path, text);
         return path;
     }
 

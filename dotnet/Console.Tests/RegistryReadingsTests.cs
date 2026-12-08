@@ -1,3 +1,4 @@
+using AgentTools.System;
 using AgentTools.Claims;
 using Xunit;
 
@@ -22,9 +23,9 @@ public sealed class RegistryReadingsTests : IDisposable
     {
         var proc = Path.Combine(root, "proc");
         Directory.CreateDirectory(Path.Combine(proc, "self", "ns"));
-        File.WriteAllText(Path.Combine(proc, "self", "stat"), "1 (x) S");
+        FileBytes.Write(Path.Combine(proc, "self", "stat"), "1 (x) S");
         File.CreateSymbolicLink(Path.Combine(proc, "self", "ns", "pid"), "pid:[4026532224]");
-        File.WriteAllText(Path.Combine(root, "machine-id"), "21b1c3eb3a554a8792391e610443b8b8\n");
+        FileBytes.Write(Path.Combine(root, "machine-id"), "21b1c3eb3a554a8792391e610443b8b8\n");
         Running(proc, 2164);
         Running(proc, 2166);
 
@@ -36,8 +37,8 @@ public sealed class RegistryReadingsTests : IDisposable
         record = Path.Combine(profile, "2166.json");
         Directory.CreateDirectory(defaultSessions);
         Directory.CreateDirectory(profile);
-        File.WriteAllText(Path.Combine(defaultSessions, "2164.json"), Json(Taker, 2164));
-        File.WriteAllText(record, Json(Dead, 2166));
+        FileBytes.Write(Path.Combine(defaultSessions, "2164.json"), Json(Taker, 2164));
+        FileBytes.Write(record, Json(Dead, 2166));
     }
 
     public void Dispose() => Directory.Delete(root, recursive: true);
@@ -49,7 +50,7 @@ public sealed class RegistryReadingsTests : IDisposable
     private static void Running(string proc, int pid)
     {
         Directory.CreateDirectory(Path.Combine(proc, pid.ToString()));
-        File.WriteAllText(Path.Combine(proc, pid.ToString(), "stat"), $"{pid} (a) S {string.Join(" ", Enumerable.Repeat("0", 18))} 976 0 0\n");
+        FileBytes.Write(Path.Combine(proc, pid.ToString(), "stat"), $"{pid} (a) S {string.Join(" ", Enumerable.Repeat("0", 18))} 976 0 0\n");
     }
 
     private HostSystem Machine() => new()
@@ -109,18 +110,18 @@ public sealed class RegistryReadingsTests : IDisposable
 
         var blocker = Path.Combine(profiles, "c", "sessions"); // a sessions path that is a file
         Directory.CreateDirectory(Path.GetDirectoryName(blocker)!);
-        File.WriteAllText(blocker, "");
+        FileBytes.Write(blocker, "");
         Assert.Equal(SessionReading.Unreadable, Reading());
         File.Delete(blocker);
 
         var third = Path.Combine(profile, "2170.json"); // a third session's malformed record
-        File.WriteAllText(third, "{\"pid\": \"bad\", \"sessionId\": \"0c0c0c0c-third\", \"cwd\": \"/x\"}");
+        FileBytes.Write(third, "{\"pid\": \"bad\", \"sessionId\": \"0c0c0c0c-third\", \"cwd\": \"/x\"}");
         Assert.Equal(SessionReading.Unreadable, Reading());
         File.Delete(third);
 
         var other = Path.Combine(root, "accounts2"); // profiles is a file
         Directory.CreateDirectory(other);
-        File.WriteAllText(Path.Combine(other, "profiles"), "");
+        FileBytes.Write(Path.Combine(other, "profiles"), "");
         environment["CLAUDE_ACCOUNTS_DIR"] = other;
         Assert.Equal(SessionReading.Unreadable, Reading());
     }

@@ -23,7 +23,7 @@ public sealed class OwnerActionUsageTests
 
     public static TheoryData<string> CorpusCases()
     {
-        var corpus = Corpus();
+        var corpus = ClaimsParityCorpus.Cases();
         var data = new TheoryData<string>();
         foreach (var name in ArgparseUsage.Select(name => "owner-action/usage/" + name))
         {
@@ -39,24 +39,11 @@ public sealed class OwnerActionUsageTests
         return data;
     }
 
-    private static Dictionary<string, JsonNode> Corpus()
-    {
-        var root = AppContext.BaseDirectory;
-        while (!File.Exists(Path.Combine(root, "AgentTools.slnx")))
-        {
-            root = Path.GetDirectoryName(root.TrimEnd(Path.DirectorySeparatorChar))
-                ?? throw new DirectoryNotFoundException("no AgentTools.slnx above " + AppContext.BaseDirectory);
-        }
-
-        var path = Path.GetFullPath(Path.Combine(root, "..", "tests", "fixtures", "claims-parity", "forge-claim.json"));
-        return JsonNode.Parse(File.ReadAllText(path))!["cases"]!.AsArray().ToDictionary(node => node!["name"]!.GetValue<string>(), node => node!);
-    }
-
     [Theory]
     [MemberData(nameof(CorpusCases))]
     public async Task TheCorpusOwnerActionHelpAndArgparseUsageCasesPrintAsThePythonPrintedThem(string name)
     {
-        var recorded = Corpus()[name];
+        var recorded = ClaimsParityCorpus.Cases()[name];
         var argv = recorded["argv"]!.AsArray().Select(node => node!.GetValue<string>()).ToList();
         var gh = new InMemoryGh();
         var command = new ForgeClaimCommand(new ForgeClaim(new Forge(gh, NullLogger<Forge>.Instance), new ClaimHost(_ => null, new StubLiveness())), NullLogger<ForgeClaimCommand>.Instance);

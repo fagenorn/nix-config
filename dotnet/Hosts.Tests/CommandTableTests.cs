@@ -187,7 +187,7 @@ public sealed class CommandTableTests
         public Folder()
         {
             BodyFile = Path.Combine(directory, "body.md");
-            File.WriteAllText(BodyFile, Body);
+            FileBytes.Write(BodyFile, Body);
         }
 
         public string Body => "## Blocked by\n\n- #555\n";

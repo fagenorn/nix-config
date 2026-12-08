@@ -3,6 +3,7 @@ using global::System.Text;
 using global::System.Text.Json;
 using global::System.Text.RegularExpressions;
 using AgentTools.Claims;
+using AgentTools.System;
 using Verdict = AgentTools.Claims.SessionReading;
 
 namespace AgentTools.Console;
@@ -172,7 +173,7 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
         {
             try
             {
-                var fields = AfterName(File.ReadAllBytes(Path.Combine(system.Proc, pid.ToString(), "stat")));
+                var fields = AfterName(FileBytes.Read(Path.Combine(system.Proc, pid.ToString(), "stat")));
                 return int.Parse(fields[1], global::System.Globalization.CultureInfo.InvariantCulture);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or IndexOutOfRangeException or FormatException or OverflowException)
@@ -199,10 +200,13 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
         return (procfs, procfs ? OwnPidDomain() : null);
     }
 
+    // The text of UTF-8 bytes without a leading byte order mark, as File.ReadAllText reads them.
+    private static string Utf8Text(byte[] bytes) => Encoding.UTF8.GetString(bytes.AsSpan(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? Encoding.UTF8.Preamble.Length : 0));
+
     // This process's pid domain; throws when it cannot be read.
     private string OwnPidDomain()
     {
-        var identity = File.ReadAllText(system.MachineId).Trim();
+        var identity = Utf8Text(FileBytes.Read(system.MachineId)).Trim();
         var namespaceLink = new FileInfo(Path.Combine(system.Proc, "self", "ns", "pid")).LinkTarget
             ?? throw new IOException("the pid namespace is not a link");
         return identity.Length == 0 ? throw new IOException("the machine id is empty") : $"linux:{identity}:{namespaceLink}";
@@ -234,7 +238,7 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
     {
         try
         {
-            return AfterName(File.ReadAllBytes(Path.Combine(system.Proc, pid.ToString(), "stat")));
+            return AfterName(FileBytes.Read(Path.Combine(system.Proc, pid.ToString(), "stat")));
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -317,8 +321,16 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
     // The record at `path`; null for a name that vanished, an exception for anything but a readable regular file.
     private JsonDocument? ReadRecord(string path)
     {
-        using var stream = system.OpenRecord(path);
-        return stream is null ? null : JsonDocument.Parse(stream, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        using var handle = system.OpenRecord(path);
+        if (handle is null)
+        {
+            return null;
+        }
+
+        // The byte-memory parser rejects the byte order mark the stream parser consumed.
+        var bytes = FileBytes.Read(handle);
+        var body = bytes.AsMemory(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? Encoding.UTF8.Preamble.Length : 0);
+        return JsonDocument.Parse(body, new JsonDocumentOptions { AllowDuplicateProperties = false });
     }
 
     // The `*.json` entries of `directory`, hidden ones left out; a missing directory holds none, an unreadable one throws.

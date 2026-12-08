@@ -1,3 +1,4 @@
+using AgentTools.System;
 using AgentTools.Claims;
 using Xunit;
 
@@ -21,9 +22,9 @@ public sealed class SessionRunnerTests : IDisposable
     public SessionRunnerTests()
     {
         Directory.CreateDirectory(Path.Combine(Proc, "self", "ns"));
-        File.WriteAllText(Path.Combine(Proc, "self", "stat"), "1 (self) S");
+        FileBytes.Write(Path.Combine(Proc, "self", "stat"), "1 (self) S");
         File.CreateSymbolicLink(Path.Combine(Proc, "self", "ns", "pid"), "pid:[4026531836]");
-        File.WriteAllText(MachineId, "abc123\n");
+        FileBytes.Write(MachineId, "abc123\n");
     }
 
     public void Dispose() => Directory.Delete(root, recursive: true);
@@ -39,7 +40,7 @@ public sealed class SessionRunnerTests : IDisposable
     {
         var folder = Path.Combine(Home, ".claude", "sessions");
         Directory.CreateDirectory(folder);
-        File.WriteAllText(
+        FileBytes.Write(
             Path.Combine(folder, pid + ".json"),
             $"{{\"sessionId\":\"s-{pid}\",\"cwd\":\"/w\",\"pid\":{pid},\"procStart\":\"976\",\"pidDomain\":\"{Domain}\"}}");
     }
@@ -48,7 +49,7 @@ public sealed class SessionRunnerTests : IDisposable
     private void Process(int pid, int parent)
     {
         Directory.CreateDirectory(Path.Combine(Proc, pid.ToString()));
-        File.WriteAllText(Path.Combine(Proc, pid.ToString(), "stat"), $"{pid} (a b) c) S {parent} {string.Join(" ", Enumerable.Repeat("0", 17))} 976 0 0\n");
+        FileBytes.Write(Path.Combine(Proc, pid.ToString(), "stat"), $"{pid} (a b) c) S {parent} {string.Join(" ", Enumerable.Repeat("0", 17))} 976 0 0\n");
     }
 
     private IReadOnlyDictionary<string, string> Fields(HostSystem system) =>
