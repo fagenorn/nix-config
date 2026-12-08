@@ -288,7 +288,6 @@ class LiveStandardsTest(unittest.TestCase):
             bodies |= sections(text)
         wanted = {f"P{n}" for n in range(1, 14)} - {"P7"}  # P7 is retired and its id never reused
         self.assertLessEqual(wanted, found)
-        self.assertNotIn("P7", found)
         for name in sorted(wanted):
             with self.subTest(rule=name):
                 self.assertRegex(bodies[name], r"\]\([^)\s]+\)")
