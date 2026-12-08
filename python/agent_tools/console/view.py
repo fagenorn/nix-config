@@ -152,7 +152,7 @@ pass. On the owner's view (`owner_view` True) a card with `to` set goes after ev
 (`WAITS_ON_TEXT`, "Waits on <login>; you may answer too") and loses its `why` card part; it is left out of `inbox_items` and of every branch of the
 sentence ladder, and with `inbox_items` 0 the headline follows `_headline`'s order (done when nothing else applies) and the sentence, after the
 deaf one, is `COLLEAGUE_SENTENCE` ("1 card waits on <login>") or `COLLEAGUE_SENTENCE_MANY` ("<n> cards wait on <login>", logins sorted and joined
-with " and "). A colleague view (`owner_view` False) leaves every card where it is, counted, with `to`. Tracker items (release confirmations, paid
+with " and "). A colleague view (`owner_view` False) leaves every card where it is, counted, with `to`; the page draws, for every reader, every card addressed to someone but that reader after all of the reader's own cards, whatever its kind, and never as the lead card or the card Enter answers (with none of the reader's own, nothing leads). Tracker items (release confirmations, paid
 approvals, production holds) and the held-check daily card keep their routing.
 The sentence is `ALL_OUT_SENTENCE` when every profile is out of usage, else `STALE_SENTENCE` naming those projects when any is
 stale, else `BRIEF_SENTENCE` when any brief is open, else `MANAGER_SENTENCE` when a sprint is
@@ -824,8 +824,11 @@ which a refusal does not change: it reads paused until its end), else `moving`; 
 "paused" or, with a `turn_until`, "paused until". An `owner` sprint whose cards are all addressed to the colleague who started it
 (each within `held_checks.TO_OWNER_AFTER_MS`, and no open tracker item of the owner's among its waiting items; #2402, ADR-console-116) keeps `owner`
 and its rank but reads `turn_text` "waits on <login>" with `turn_to` that login (null otherwise); `guest.mark_steer`
-rewrites it to "waits on you" for that login, and the page reads its now-sentence's "you" and "your" as that login's. The owner's view leaves such a
-sprint out of the count line (the line counts what waits on its reader); a colleague view counts it, the page counting by whom each row waits on. A host-slot wait, CI, the land lock and an idle sprint are all moving.
+rewrites it to "waits on you" for that login, and the page reads the row's now-sentence's "you" and "your" as that login's for every reader but
+that login ("waiting for <login>'s approval of the brief"; the login's own page keeps "your"), so no reader sees the owner's approval under a tag naming another person. The owner's view leaves such a
+sprint out of the count line (the line counts what waits on its reader). A colleague view's `turns` counts it, as it counts every owner-turn sprint, because the view does not know its reader; the page
+then counts the line by whom each row waits on: "<n> waits on you" for the rows that wait on the reader (`turn_to` is the reader's login), "<n> waits on the owner" for the other owner-turn rows with no `turn_to`, and
+no part for a row whose `turn_to` is another colleague, which waits on neither (a line left with nothing is not drawn). A host-slot wait, CI, the land lock and an idle sprint are all moving.
 `sign` (#2399, `sprint_sign`) is what the row's icon shows, null for an ended sprint: `paused` for a paused turn, and for a moving turn
 that a stated pause or stated wait is labelling (a moving run keeps the label, not the sign); else `moving` when work moves, that is the
 manager session works now, `SprintEngine.moving_issues` is not empty, or a delivery of its sessions (`sprint_delivery_moves`) moved within

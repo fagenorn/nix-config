@@ -1140,7 +1140,7 @@ function nowSteers(sprint) {
   return cards.length > 0 && cards[0].steer === true;
 }
 const YOURS_NOW = ["waiting for your approval of the brief", "waiting for your answer: "];
-// A row that reads "waits on <login>" (#2402) names that login in its sentence where the sentence says "you" or "your".
+// A row that reads "waits on <login>" (#2402) names that login in its sentence where the sentence says "you" or "your": it is read before `ownerWords`, which would turn the same words into the owner's.
 function toWords(sprint, text) {
   if (typeof sprint.turn_to !== "string" || sprint.turn_text !== "waits on " + sprint.turn_to || typeof text !== "string") return text;
   const [lead, ...rest] = text.split(": ");
@@ -1268,7 +1268,7 @@ function drawSprint(item, entry, sprint) {
     ? phrase("span", "sprint-ball " + look.tone, turnText + " ", timeEl("weekday", sprint.turn_until, "until"))
     : el("span", "sprint-ball " + look.tone, turnText));
   const titled = sprint.now_titled === true;
-  const nowText = toWords(sprint, nowWords(titled ? String(sprint.now_text).split("\n")[0] : sprint.now_text, nowSteers(sprint)));
+  const nowText = nowWords(toWords(sprint, titled ? String(sprint.now_text).split("\n")[0] : sprint.now_text), nowSteers(sprint));
   const nowWhy = typeof sprint.now_reason === "string" ? ": " + sprint.now_reason : null;
   const now = typeof sprint.now_until === "string"
     ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"), nowWhy)
@@ -4667,8 +4667,8 @@ function briefState(item) {
   }
   return state;
 }
-// On the owner's desk a card addressed to a colleague (`to`, #2402) is drawn after every card of the owner's, and is never the lead card, the one the key hint sits on or the one Enter answers.
-const toColleague = (item) => !guestDoor && typeof item.to === "string";
+// A card addressed to a colleague (`to`, #2402) is drawn after every card of its reader's own, whatever its kind, and is never the lead card, the one the key hint sits on or the one Enter answers. On the owner's desk it is any addressed card; on a colleague's page, any but the reader's own (`waits_on_you`).
+const toColleague = (item) => typeof item.to === "string" && (!guestDoor || item.waits_on_you !== true);
 function currentEntry(open) {
   return pickEntry(open.filter((item) => !toColleague(item)));
 }
@@ -5116,10 +5116,7 @@ function placeBriefCards(section, briefs, later) {
     if (!open.has(id) && !busy) briefCards.delete(id);
   }
   // Moving a focused node blurs it in a browser, so the field is put back.
-  const active = document.activeElement;
-  const field = [...briefCards.values()].some((rec) => rec.field === active) ? active : null;
-  const from = field === null ? 0 : field.selectionStart;
-  const to = field === null ? 0 : field.selectionEnd;
+  const [field, from, to] = typingBrief();
   const wanted = briefs.map((item, i) => {
     const rec = briefRecord(item.sprint_id);
     drawBrief(rec, item, i === 0);
@@ -5145,14 +5142,22 @@ function placeBriefCards(section, briefs, later) {
   } else {
     for (const node of wanted) section.appendChild(node);
   }
-  if (field !== null && field !== document.activeElement) {
-    for (const rec of briefCards.values()) {
-      if (rec.field === field && rec.card.parentNode === rec.row) rec.row.open = true;
-    }
-    field.focus();
-    field.setSelectionRange(from, to);
-  }
+  refocusBrief(field, from, to);
   return after;
+}
+// The reply field of a brief card that holds the focus, with its selection, else `[null, 0, 0]`.
+function typingBrief() {
+  const active = document.activeElement;
+  const field = [...briefCards.values()].some((rec) => rec.field === active) ? active : null;
+  return [field, field === null ? 0 : field.selectionStart, field === null ? 0 : field.selectionEnd];
+}
+function refocusBrief(field, from, to) {
+  if (field === null || field === document.activeElement) return;
+  for (const rec of briefCards.values()) {
+    if (rec.field === field && rec.card.parentNode === rec.row) rec.row.open = true;
+  }
+  field.focus();
+  field.setSelectionRange(from, to);
 }
 function actionButton(cls, label, onClick) {
   const button = el("button", cls, label);
@@ -5834,6 +5839,7 @@ function drawInbox(view, guest = null) {
   // The element that holds each open item's card, so the key hint lands on the card it acts on.
   const cardOf = new Map();
   rowSink = cardOf;
+  const [typing, typedFrom, typedTo] = typingBrief();
   const after = placeBriefCards(section, briefs, colleagueBriefs);
   for (const item of allBriefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
   const seat = (item, card) => {
@@ -5841,10 +5847,16 @@ function drawInbox(view, guest = null) {
     else if (guest !== null) card.dataset.steer = "1";
     section.appendChild(card);
   };
-  for (const item of stalls) seat(item, stallCard(item));
-  for (const item of starts) seat(item, failedStartCard(item));
-  for (const item of progress) seat(item, progressCard(item));
-  for (const item of heldSprints) seat(item, heldSprintCard(item));
+  // The reader's own cards are drawn first, then each kind again for the colleagues' (`toColleague`).
+  const ownFirst = (items) => items.filter((item) => !toColleague(item));
+  const lastly = (items) => items.filter(toColleague);
+  const seatKinds = (pick) => {
+    for (const item of pick(stalls)) seat(item, stallCard(item));
+    for (const item of pick(starts)) seat(item, failedStartCard(item));
+    for (const item of pick(progress)) seat(item, progressCard(item));
+    for (const item of pick(heldSprints)) seat(item, heldSprintCard(item));
+  };
+  seatKinds(ownFirst);
   for (const item of signins) section.appendChild(signinCard(item));
   for (const [id, state] of answers) {
     if (present.has(id) || !keptWords(state)) continue;
@@ -5863,26 +5875,33 @@ function drawInbox(view, guest = null) {
     if (!releases.some((item) => item.key === key)) releaseAnswers.delete(key);
   }
   const permissions = open.filter(isPermission);
-  for (const item of permissions) seat(item, permissionCard(item));
+  for (const item of ownFirst(permissions)) seat(item, permissionCard(item));
   for (const key of [...permissionAnswers.keys()]) {
     if (!permissions.some((item) => item.key === key)) permissionAnswers.delete(key);
   }
-  for (const item of looks) seat(item, lookCard(item));
-  if (briefs.length === 0 && tracked.length > 0) {
-    const lead = leadItem(tracked[0]);
-    cardOf.set(stateId(tracked[0]), lead);
+  for (const item of ownFirst(looks)) seat(item, lookCard(item));
+  const trackedOwn = ownFirst(tracked);
+  if (briefs.length === 0 && trackedOwn.length > 0) {
+    const lead = leadItem(trackedOwn[0]);
+    cardOf.set(stateId(trackedOwn[0]), lead);
     section.appendChild(lead);
   }
-  const rows = briefs.length === 0 ? tracked.slice(1) : tracked;
-  if (rows.length > 0) {
+  const seatRows = (items) => {
+    if (items.length === 0) return;
     const rest = el("ul", "rest");
-    for (const item of rows) {
+    for (const item of items) {
       cardOf.set(stateId(item), rest.appendChild(itemLine(item)));
     }
     section.appendChild(rest);
-  }
-  // A colleague's brief goes after every card of the owner's; a row already last is not moved, which would blur a field in it.
+  };
+  seatRows(briefs.length === 0 ? trackedOwn.slice(1) : trackedOwn);
+  seatKinds(lastly);
+  for (const item of lastly(permissions)) seat(item, permissionCard(item));
+  for (const item of lastly(looks)) seat(item, lookCard(item));
+  seatRows(lastly(tracked));
+  // A colleague's brief goes after every card of the reader's own; a row already last is not moved, and a field the move blurred is focused again.
   for (const node of after) if (section.lastChild !== node) section.appendChild(node);
+  refocusBrief(typing, typedFrom, typedTo);
   inboxCards = cardOf; comingLines(section, coming, false);
   // Only a steerable item's card is stamped: a brief card outlives a render, so a stamp an earlier frame left is taken off.
   if (guest !== null) {
@@ -6255,7 +6274,8 @@ function drawProjects(view) {
     // The rows follow whose turn it is (view.turns.order); a sprint the order misses comes last, in view order.
     const rank = new Map(((view.turns || {}).order || []).map((id, i) => [id, i]));
     running.sort((x, y) => (rank.has(x.sprint.sprint_id) ? rank.get(x.sprint.sprint_id) : rank.size) - (rank.has(y.sprint.sprint_id) ? rank.get(y.sprint.sprint_id) : rank.size));
-    if (view.turns) section.appendChild(phrase("p", "turn-count", turnCountText(view.turns.text, running) + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
+    const countLine = view.turns ? turnCountText(view.turns.text, running) : "";
+    if (countLine !== "") section.appendChild(phrase("p", "turn-count", countLine + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
     if (laneFigures !== null) section.appendChild(drawLaneTop(laneFigures, Date.now()));
     const blocks = el("ul", "sprint-blocks");
     const position = new Map(running.map(({ sprint }, i) => [sprint.sprint_id, i]));
@@ -7345,10 +7365,14 @@ function turnCountText(text, running) {
   const found = /^(\d+) waits? on you(.*)$/.exec(text);
   if (!guestDoor || found === null) return ownerWords(text);
   const total = Number(found[1]);
-  const mine = Math.min(total, running.filter(({ entry, sprint }) => sprint.turn === "owner" && steersHere(sprint, entry.project_id)).length);
+  const owners = running.filter(({ sprint }) => sprint.turn === "owner");
+  const mine = Math.min(total, owners.filter(({ entry, sprint }) => steersHere(sprint, entry.project_id)).length);
+  // A row addressed to another colleague (`turn_to`, #2402) waits on neither the owner nor the reader: the line leaves it out.
+  const others = Math.min(total - mine, owners.filter(({ entry, sprint }) => typeof sprint.turn_to === "string" && !steersHere(sprint, entry.project_id)).length);
   const part = (n, who) => n + (n === 1 ? " waits on " : " wait on ") + who;
-  const parts = [mine > 0 ? part(mine, "you") : null, total - mine > 0 ? part(total - mine, "the owner") : null].filter((p) => p !== null);
-  return parts.join(", ") + ownerWords(found[2]);
+  const parts = [mine > 0 ? part(mine, "you") : null, total - mine - others > 0 ? part(total - mine - others, "the owner") : null].filter((p) => p !== null);
+  const rest = ownerWords(found[2]);
+  return parts.join(", ") + (parts.length > 0 ? rest : rest.replace(/^, /, ""));
 }
 function ownerWords(text, whole) {
   if (!guestDoor) return text;

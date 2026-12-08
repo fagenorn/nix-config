@@ -1,4 +1,5 @@
 """The page draws a colleague's card with "Waits on <login>" in place of its why-you line, and the guest counts by addressee (#2402)."""
+import dataclasses
 import unittest
 
 from agent_tools.console import guest
@@ -8,7 +9,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from .console_desk_moments import moment_5
 from .test_console_guest_page import GUEST, named, page_of
 from .test_console_page import START, approvals, brief_cards, frame, full, has_class, nodes, render, sprint_lines
-from .test_console_view import T0_MS, state
+from .test_console_view import A, T0_MS, asked, briefed, iso, permission_item, sprint, started, state
 from .test_console_view_colleague_cards import DAY, LOGIN, THEIRS, WAITS_ON, colleague_brief
 
 TIER = "integration"  # the renderer is a Node harness
@@ -85,6 +86,90 @@ class ColleagueCardPageTest(unittest.TestCase):
         (label,) = [full(n) for n in nodes(line) if has_class(n, "sprint-ball")]
         (sentence,) = [full(n) for n in nodes(line) if has_class(n, "sp-now")]
         self.assertEqual((label, sentence), ("waits on " + LOGIN, "waiting for " + LOGIN + "'s approval of the brief"))
+
+
+PERMITTING, ASKING = "d" * 16, "e" * 16
+
+
+def desk(own_question: bool, **extra) -> dict:
+    """A colleague's brief and permission card, sent a day ago, and with `own_question` an owner's question beside them."""
+    first, _ = asked(started(ASKING)).questions
+    sprints = {PERMITTING: dataclasses.replace(started(PERMITTING), started_by=LOGIN), THEIRS: colleague_brief(NOW - DAY)}
+    if own_question:
+        sprints[ASKING] = dataclasses.replace(started(ASKING), questions=(first,))
+    card = {**permission_item(PERMITTING), "waiting_since": iso(NOW - DAY)}
+    return derive_view([state("p00", 1)], None, sprints=sprints, now_ms=NOW, prompt_items=[card], **extra)
+
+
+def seen_by(login: str, **extra) -> dict:
+    """The page `login` reads of a colleague's brief beside the owner's own sprint `A`, whose brief waits on the owner."""
+    mine = briefed(sprint(A), at=iso(NOW - DAY))
+    shown = derive_view([state("p00", 1)], sprints={THEIRS: colleague_brief(NOW - DAY), A: mine}, now_ms=NOW,
+                        owner_view=False, **extra)
+    marked = guest.mark_steer(guest.scrub(shown), login, frozenset({THEIRS} if login == LOGIN else ()))
+    return page_of(GUEST, [START, {"frame": marked}])
+
+
+class ColleagueCardOrderTest(unittest.TestCase):
+    def test_every_card_of_a_colleague_is_drawn_after_the_owners_and_the_first_is_the_owners(self) -> None:
+        shown = desk(True)
+        self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["question", "brief", "permission"])
+        (snap,) = render([START, {"frame": shown}, {"snapshot": True}])
+        kinds = [("question" if has_class(c, "lead") else "brief" if has_class(c, "brief-row") else "permission")
+                 for c in snap["inbox"]["children"]]
+        self.assertEqual(kinds, ["question", "permission", "brief"])
+
+    def test_another_colleague_reads_the_cards_that_wait_on_the_first_after_the_owners(self) -> None:
+        shown = guest.mark_steer(guest.scrub(desk(True, owner_view=False)), OTHER, frozenset())
+        snap = page_of(GUEST, [START, {"frame": shown}])
+        kinds = [("question" if has_class(c, "lead") else "brief" if has_class(c, "brief-row") else "permission")
+                 for c in snap["inbox"]["children"]]
+        self.assertEqual(kinds, ["question", "permission", "brief"])
+
+    def test_a_colleagues_card_is_never_the_lead_and_with_no_card_of_the_owners_nothing_leads(self) -> None:
+        shown = desk(False)
+        self.assertEqual((shown["statement"]["inbox_items"], shown["statement"]["sentence"]),
+                         (0, "2 cards wait on " + LOGIN))
+        (snap,) = render([START, {"frame": shown}, {"snapshot": True}])
+        self.assertEqual([n["cls"] for n in nodes(snap["inbox"]) if has_class(n, "lead")], [])
+        first, _ = asked(started(ASKING)).questions
+        theirs = dataclasses.replace(
+            started(ASKING), started_by=LOGIN, questions=(dataclasses.replace(first, at=iso(NOW - DAY)),))
+        asking = derive_view([state("p00", 1)], None, sprints={ASKING: theirs}, now_ms=NOW)
+        self.assertEqual([(i["reason"], i["to"]) for i in asking["inbox"]["open"]], [("question", LOGIN)])
+        (only,) = render([START, {"frame": asking}, {"snapshot": True}])
+        self.assertEqual([n["cls"] for n in nodes(only["inbox"]) if has_class(n, "lead")], [])
+        self.assertIn("Which store", full(only["inbox"]))
+
+
+class ColleagueBriefTypingTest(unittest.TestCase):
+    def test_words_typed_in_a_colleagues_brief_and_their_focus_survive_a_redraw(self) -> None:
+        shown = moment_5()
+        steps = [START, {"frame": shown}, {"type": {"class": "reply-text", "text": "split it"}}, {"frame": shown},
+                 {"snapshot": True}]
+        (snap,) = render(steps)
+        (field,) = [n for n in nodes(snap["inbox"]) if has_class(n, "reply-text")]
+        self.assertEqual((field["value"], field["focused"], field["selection"]), ("split it", True, [8, 8]))
+
+
+def rows(login: str) -> list[tuple[str, str]]:
+    """The tag and the sentence of each sprint row `login` reads, the owner's sprint first."""
+    page = seen_by(login)
+    return [(full(next(n for n in nodes(line) if has_class(n, "sprint-ball"))),
+             full(next(n for n in nodes(line) if has_class(n, "sp-now")))) for line in sprint_lines(page)]
+
+
+class ColleagueRowTest(unittest.TestCase):
+    def test_a_row_waiting_on_a_colleague_names_them_in_its_sentence_for_every_reader(self) -> None:
+        owners = ("waits on the owner", "waiting for the owner's approval of the brief")
+        self.assertEqual(rows(LOGIN), [owners, ("waits on you", "waiting for your approval of the brief")])
+        self.assertEqual(rows(OTHER), [owners, ("waits on " + LOGIN, "waiting for " + LOGIN + "'s approval of the brief")])
+
+    def test_the_line_above_the_rows_counts_each_row_by_whom_it_waits_on_for_every_reader(self) -> None:
+        def count(login: str) -> list[str]:
+            return [full(n) for n in nodes(seen_by(login)["projects"]) if has_class(n, "turn-count")]
+        self.assertEqual(count(LOGIN), ["1 waits on you, 1 waits on the owner"])
+        self.assertEqual(count(OTHER), ["1 waits on the owner"])
 
 
 if __name__ == "__main__":
