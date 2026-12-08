@@ -277,11 +277,12 @@ owner's ball), is one entry of `inbox.open`, after the stalls and the failed sta
 An account-out card (issue 2400) is one entry of `inbox.open`, right after the progress entries, for a sprint whose manager
 waits on its account's reset (`waits_on_reset`) and that is in the `room` argument (another account has room; none on a guest's
 view), when a step holds: the first of `move` (the sprint's `moves` note offers the move), `continue` (`no_progress_at` is set)
-and `signout` (the capacity entry of the manager's profile has a colleague's `owner`). It counts in `inbox_items` and the
+and `signout` (the capacity entry of the manager's profile has a colleague's `owner`), else `auto` (no `moves` note: the console moves the
+manager itself, and the card has no button); a `moves` note that offers no move gives none. It counts in `inbox_items` and the
 headline, not in the ball, and sets a sentence only when it is all that is open (`ACCOUNT_OUT_SENTENCE`). Its entry is
 
     {"type": "inbox_item", "reason": "account_out", "key": "account-out/<sprint id>", "project_id", "sprint_id", "title",
-     "headline": "<title> waits for its account to reset", "action": "move" | "continue" | "signout",
+     "headline": "<title> waits for its account to reset", "action": "move" | "continue" | "signout" | "auto",
      "profile": "<the manager's profile>" | null, "until": "<ISO time>" | null, "card_parts": [...],
      "steps_missing": false, "answered": false, "waiting_since": "<time the manager's wait began>"}
 
@@ -1954,13 +1955,18 @@ def brief_pending(state: SprintState) -> bool:
             and takes_questions(state))
 
 
-def waits_on_reset(state: SprintState, quota: Wait | None) -> bool:
+def waits_on_reset(state: SprintState, quota: Wait | None, now_ms: int | None = None) -> bool:
     """Whether the sprint's manager waits on its account's reset (issue 2400): a started manager whose profile is out (`quota`,
     `manager.quota_wait`) or a manager row in the waiting state whose `reason` is not `NO_ACCOUNT_REASON` (a wait for an account that is signed in and
-    included, which reads `NO_ACCOUNT_TEXT` and is no wait on a reset). The no-progress mark then makes neither the owner's ball nor
-    the no-progress card."""
-    return quota is not None or (state.manager is not None and state.manager.state == WAITING
-                                 and state.manager.reason != NO_ACCOUNT_REASON)
+    included, which reads `NO_ACCOUNT_TEXT` and is no wait on a reset) and whose `until`, when known, is not behind `now_ms`: a launch
+    that waited is not retried by itself, so a row whose reset has passed waits on no reset any more. The no-progress mark then
+    makes neither the owner's ball nor the no-progress card."""
+    if quota is not None:
+        return True
+    manager = state.manager
+    if manager is None or manager.state != WAITING or manager.reason == NO_ACCOUNT_REASON:
+        return False
+    return manager.until is None or now_ms is None or now_ms < _millis(manager.until)
 
 
 def started_quota(state: SprintState, capacity: Mapping) -> Wait | None:
@@ -2492,7 +2498,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     own = sorted((m for m in (() if movement is None else movement.sessions)
                   if m.sprint_id == state.sprint_id), key=lambda m: m.session_id)
     deaf = any(m.held and m.session_id in manager_ids for m in own)
-    reset_wait = waits_on_reset(state, quota)
+    reset_wait = waits_on_reset(state, quota, now_ms)
     ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
                        prompted=prompted, account_out=reset_wait, signals=signals)
     wait = sprint_wait(state, now_ms, listed, waits)
@@ -2939,7 +2945,7 @@ def _account_out_entry(sprint: SprintState, action: str, until: str | None, owne
 
 
 def _account_out_cards(drafted: Mapping[str, Sequence[SprintState]], capacity: Mapping, moves: Mapping[str, MoveNote],
-                       room: Collection[str]) -> list[dict]:
+                       room: Collection[str], now_ms: int | None) -> list[dict]:
     """The account-out cards (issue 2400): one for each shown sprint in `room` whose manager waits on its account's reset
     and for which a step holds, by `(waiting_since, sprint_id)`."""
     owners = {e["profile"]: e.get("owner") for e in capacity["profiles"]}
@@ -2947,12 +2953,12 @@ def _account_out_cards(drafted: Mapping[str, Sequence[SprintState]], capacity: M
     for group in drafted.values():
         for sprint in group:
             quota = started_quota(sprint, capacity)
-            if sprint.sprint_id not in room or sprint.manager is None or not waits_on_reset(sprint, quota):
+            if sprint.sprint_id not in room or sprint.manager is None or not waits_on_reset(sprint, quota, now_ms):
                 continue
             owner = owners.get(sprint.manager.profile)
             note = moves.get(sprint.sprint_id)
             action = ("move" if note is not None and note.offer else "continue" if sprint.no_progress_at is not None
-                      else "signout" if owner is not None else None)
+                      else "signout" if owner is not None else "auto" if note is None else None)
             if action is not None:
                 cards.append(_account_out_entry(sprint, action, quota.until if quota is not None else sprint.manager.until,
                                                 owner))
@@ -3132,9 +3138,9 @@ def derive_view(
                  for group in drafted.values() for s in group}
     unprogressed = sorted((s for group in drafted.values() for s in group
                            if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))
-                           and not waits_on_reset(s, started_quota(s, capacity))),
+                           and not waits_on_reset(s, started_quota(s, capacity), now_ms)),
                           key=lambda s: (s.no_progress_at, s.sprint_id))
-    account_outs = _account_out_cards(drafted, capacity, moves or {}, room)
+    account_outs = _account_out_cards(drafted, capacity, moves or {}, room, now_ms)
     signins = sorted((e for e in capacity["profiles"] if isinstance(e.get("signin"), Mapping)
                       and e["signin"].get("ask") and not e.get("owner")), key=lambda e: e["profile"])
     adoptions = [dict(item) for item in adoption_items]

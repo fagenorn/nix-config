@@ -14,7 +14,8 @@ TIER = "fast"
 KNOWN = "its account has no allowance left until"
 UNKNOWN = "its account has no allowance left, reset time unknown"
 NO_ACCOUNT_TEXT = "no account is signed in and included to run it"
-STEP = {"move": "Press Move to another account", "continue": "Press Continue", "signout": "Sign out work"}
+STEP = {"move": "Press Move to another account", "continue": "Press Continue", "signout": "Sign out work",
+        "auto": "Nothing to press"}
 
 
 def out_until(until):
@@ -130,6 +131,15 @@ class AccountOutMessageTest(unittest.TestCase):
         self.assertIsNone(self.message(T0_MS + MIN, out_until(None))["state_until"])
         self.assertEqual(self.message(T0_MS + MIN, out_until(None))["state"], "waiting")
 
+    def test_a_persisted_waiting_row_whose_reset_has_passed_no_longer_makes_a_message_wait(self):
+        reset = T0_MS + 10 * MIN
+        waiting = dataclasses.replace(
+            sprint(A), manager=Manager(WAITING, T0, until=iso(reset)), messages=(Message(9, "text", T0, None, "hi"),))
+        for now, state in ((reset - MIN, "waiting"), (reset + MIN, "not_picked_up")):
+            with self.subTest(now=now):
+                shown = entry(line(waiting, now))["messages"][0]
+                self.assertEqual((shown["state"], shown["state_until"]), (state, iso(reset) if state == "waiting" else None))
+
     def test_the_same_message_with_the_account_having_room_reads_sent_then_not_picked_up(self):
         self.assertEqual(self.message(T0_MS + MIN, None)["state"], "sent")
         late = self.message(T0_MS + NOT_PICKED_UP_AFTER_MS + MIN, None)
@@ -169,6 +179,7 @@ class AccountOutCardTest(unittest.TestCase):
             ("continue", self.marked, None, None),
             ("signout", self.sprint, None, "colleague"),
             ("signout", self.sprint, False, "colleague"),
+            ("auto", self.sprint, None, None),
         )
         for action, sprint, offer, owner in cases:
             with self.subTest(action=action, offer=offer):
@@ -191,7 +202,7 @@ class AccountOutCardTest(unittest.TestCase):
 
     def test_there_is_no_card_without_room_or_without_a_step_that_holds_and_the_row_still_speaks(self):
         for label, view in (("no room", self.shown(self.marked, room=False, offer=True, owner="colleague")),
-                            ("no step", self.shown(self.sprint, offer=False)),
+                            ("a note that offers no move", self.shown(self.sprint, offer=False)),
                             ("account has room", self.shown(self.marked, capacity={**out(), "profiles": []}, offer=True))):
             with self.subTest(label):
                 self.assertEqual(self.cards(view), [])
