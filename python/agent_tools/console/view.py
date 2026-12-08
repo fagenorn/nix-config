@@ -141,15 +141,15 @@ page draws as the ordinary dated wait line. Its `not_ready` is `{"text", "issues
 in `text` (`inbox.not_ready_reason`).
 Each sentence about sprint cards is two templates, filled by `named_sentence` from the sprints of that kind (each sprint once):
 `X_SENTENCE` names the sprint's title (trimmed of `SENTENCE_STOPS`) when one sprint has such a card, `X_SENTENCE_MANY` says "<n> sprints" when
-several do; none says "the manager" or "the sprint" bare (#2402). They are the brief, stall (`MANAGER`), failed-start, progress, question
+several do; none says "the manager" or "the sprint" bare (#2402). They are the brief, stall (`MANAGER`), failed-start, progress, cannot-be-woken, question
 (its look, go-ahead and action included), permission, held (`card_entries.HELD_SENTENCE`, `HELD_MIXED_SENTENCE`) and deaf sentences.
-A sprint card (brief, question with its look, go-ahead and action, permission, stall, failed start, no progress, held sprint) carries
+A sprint card (brief, question with its look, go-ahead and action, permission, stall, failed start, no progress, cannot be woken, held sprint) carries
 `to` and `to_owner_at` (#2402, ADR-console-117, amending ADR-console-111): `to` is the login of the guest who started its sprint for
 `held_checks.TO_OWNER_AFTER_MS` from when the card began to wait (its `waiting_since`: the brief's `sent_at`, a question's `first_asked` or `at`,
 the prompt's `at`, `stalled_at`, `no_progress_at`, the manager's `at`, `held_since`), else null, the owner (`held_checks.card_address`, from
 the pure `held_checks.addressed`); `to_owner_at` is when it comes to the owner, null when `to` is null. With no clock the three days never
 pass. On the owner's view (`owner_view` True) a card with `to` set goes after every other card of `inbox.open`, carries `waits_on`
-(`WAITS_ON_TEXT`, "Waits on <login>; you may answer too") and loses its `why` card part; it is left out of `inbox_items` and of every branch of the
+(`WAITS_ON_TEXT`, "Waits on <login>; you may answer too") and loses its `why` card part (a cannot-be-woken card its `why_you`); it is left out of `inbox_items` and of every branch of the
 sentence ladder, and with `inbox_items` 0 the headline follows `_headline`'s order (done when nothing else applies) and the sentence, after the
 deaf one, is `COLLEAGUE_SENTENCE` ("1 card waits on <login>") or `COLLEAGUE_SENTENCE_MANY` ("<n> cards wait on <login>", logins sorted and joined
 with " and "). A colleague view (`owner_view` False) leaves every card where it is, counted, with `to`; the page draws, for every reader, every card addressed to someone but that reader after all of the reader's own cards, whatever its kind, and never as the lead card or the card Enter answers (with none of the reader's own, nothing leads). Tracker items (release confirmations, paid
@@ -299,8 +299,11 @@ is one entry of `inbox.open`, right after the no-progress ones, ordered by `(tha
      "after", "answered": false, "waiting_since": "<time of the first lost turn>"}
 
 (the card parts are `UNWAKEABLE_WHAT`, `UNWAKEABLE_WHY_YOU`, `UNWAKEABLE_STEPS` and `UNWAKEABLE_AFTER` of `sprints`).
-The sentence is `UNWAKEABLE_SENTENCE` right after `PROGRESS_SENTENCE`'s place, the sprint's ball and turn are the
+The sentence is `UNWAKEABLE_SENTENCE` (with a `_MANY` form) right after `PROGRESS_SENTENCE`'s place, the sprint's ball and turn are the
 owner's and its now-sentence is `NOW_UNWAKEABLE_TEXT`, after the no-progress one. A later owner message removes the card.
+Like every sprint card it carries `to` and `to_owner_at`, and when addressed to a colleague on the owner's view it carries
+`waits_on` in place of `why_you` and its `what` is `UNWAKEABLE_WHAT_THEIRS` (the message was not the reader's); it is then
+drawn after the owner's cards, never the lead, and not counted (#2402, ADR-console-117).
 
 A held sprint is one entry of `inbox.open`, derived as the `card_entries` module docstring says. Its quiet reading
 counts a working session associated with the sprint by `sprint_sessions_of` (a worker running a delivery of its
@@ -1089,6 +1092,7 @@ from agent_tools.console.sprints import (
     UNWAKEABLE_STEPS,
     UNWAKEABLE_TEXT,
     UNWAKEABLE_WHAT,
+    UNWAKEABLE_WHAT_THEIRS,
     UNWAKEABLE_WHY_YOU,
     unwakeable_since,
     NUDGE_ACTION_TEXT,
@@ -1248,7 +1252,8 @@ MANAGER_SENTENCE = "Try again to start a new manager for {title}, or drop it."
 MANAGER_SENTENCE_MANY = "Try again to start a new manager, or drop it, in each of {n} sprints."
 PROGRESS_SENTENCE = "Tell {title}'s manager to continue, or drop it."
 PROGRESS_SENTENCE_MANY = "Tell a manager to continue, or drop it, in each of {n} sprints."
-UNWAKEABLE_SENTENCE = "Send the message again, or drop the sprint."
+UNWAKEABLE_SENTENCE = "Send the message to {title} again, or drop it."
+UNWAKEABLE_SENTENCE_MANY = "Send the message again, or drop it, in each of {n} sprints."
 FAILED_START_HEADLINE = "The manager for {title} failed to start."
 SENTENCE_STOPS = " .!?"
 FAILED_START_SENTENCE = "Retry to start a manager for {title}, or drop it."
@@ -2976,6 +2981,20 @@ def _unwakeable_entry(sprint: SprintState, since: str) -> dict:
             "after": UNWAKEABLE_AFTER, "answered": False, "waiting_since": since}
 
 
+def _waiting_on_colleague(card: dict) -> dict:
+    """`card`, addressed to a colleague, as the owner reads it: `waits_on` in place of its why-you line (#2402).
+
+    A manager that cannot be woken has no `why` card part but a `why_you` one, dropped, and its `what` says "the message",
+    not "your message": the message was the colleague's, not the reader's."""
+    shown = {**card, "waits_on": WAITS_ON_TEXT.format(login=card["to"])}
+    if "card_parts" in card:
+        shown["card_parts"] = [p for p in card["card_parts"] if p["part"] != "why"]
+    if card["reason"] == "unwakeable":
+        del shown["why_you"]
+        shown["what"] = UNWAKEABLE_WHAT_THEIRS
+    return shown
+
+
 def _signin_entry(entry: Mapping, runs: Mapping[str, Mapping]) -> dict:
     profile = entry["profile"]
     signin = entry["signin"]
@@ -3338,9 +3357,7 @@ def derive_view(
                      for s in quiet]
     held = [address(card) for card in card_entries.held_cards(entries, SENTENCE_STOPS)]
     sprint_cards = (*brief_cards, *stall_cards, *start_cards, *progress_cards, *unwakeable_cards, *held, *prompt_cards, *question_cards)
-    colleague_cards = [{**card, "waits_on": WAITS_ON_TEXT.format(login=card["to"]),
-                        **({"card_parts": [p for p in card["card_parts"] if p["part"] != "why"]}
-                           if "card_parts" in card else {})} for card in sprint_cards if theirs(card)]
+    colleague_cards = [_waiting_on_colleague(card) for card in sprint_cards if theirs(card)]
     (brief_cards, stall_cards, start_cards, progress_cards, unwakeable_cards, held, prompt_cards,
      question_cards) = (
         [card for card in group if not theirs(card)]
@@ -3376,7 +3393,8 @@ def derive_view(
         sentence = named_sentence(PROGRESS_SENTENCE, PROGRESS_SENTENCE_MANY,
                                   (titles[c["sprint_id"]] for c in progress_cards))
     elif unwakeable_cards:
-        sentence = UNWAKEABLE_SENTENCE
+        sentence = named_sentence(UNWAKEABLE_SENTENCE, UNWAKEABLE_SENTENCE_MANY,
+                                  (titles[c["sprint_id"]] for c in unwakeable_cards))
     elif signins:
         sentence = SIGNIN_SENTENCE
     elif adoptions:

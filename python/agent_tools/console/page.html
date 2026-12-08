@@ -1922,6 +1922,7 @@ function isUnwakeable(item) {
 function unwakeableCard(item) {
   const card = el("article", "card unwakeable");
   card.appendChild(el("p", "q", item.headline));
+  afterHeadline(card, item);
   card.appendChild(phrase("p", "meta", "not answered for ", timeEl("since", item.waiting_since, "")));
   card.appendChild(el("p", "reason", item.what));
   card.appendChild(el("p", "unwakeable-steps", item.steps));

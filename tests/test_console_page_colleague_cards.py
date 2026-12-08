@@ -3,13 +3,14 @@ import dataclasses
 import unittest
 
 from agent_tools.console import guest
+from agent_tools.console.sprints import MESSAGE_TEXT, RETRY_LIMIT, Message
 from agent_tools.console.view import derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_desk_moments import moment_8
 from .test_console_guest_page import GUEST, named, page_of
 from .test_console_page import START, approvals, brief_cards, frame, full, has_class, nodes, render, sprint_lines
-from .test_console_view import A, T0_MS, asked, briefed, iso, permission_item, sprint, started, state
+from .test_console_view import A, MIN, T0_MS, asked, briefed, iso, permission_item, reported, sprint, started, state, with_manager
 from .test_console_view_colleague_cards import DAY, LOGIN, THEIRS, WAITS_ON, colleague_brief
 
 TIER = "integration"  # the renderer is a Node harness
@@ -79,6 +80,24 @@ class ColleagueCardPageTest(unittest.TestCase):
         (only,) = brief_cards(alone)
         self.assertFalse(has_class(only, "lead"))
         self.assertEqual(approvals(alone), [])
+
+    def test_a_colleagues_cannot_be_woken_card_waits_on_them_after_the_owners_card_without_your_message(self) -> None:
+        lost = Message(2, MESSAGE_TEXT, iso(NOW - DAY - 40 * MIN), None, "keep the schema", lost_at=iso(NOW - DAY + 30 * MIN),
+                       first_lost_at=iso(NOW - DAY), lost_turns=RETRY_LIMIT + 1, retries=RETRY_LIMIT,
+                       retried_at=iso(NOW - DAY + 25 * MIN), retry_ok=True)
+        stuck = dataclasses.replace(
+            with_manager(reported(started(THEIRS), NOW - DAY - 30 * MIN, issues=())), started_by=LOGIN, messages=(lost,))
+        first, _ = asked(started(ASKING)).questions
+        own = dataclasses.replace(started(ASKING), questions=(first,))
+        shown = derive_view([state("p00", 1)], None, sprints={THEIRS: stuck, ASKING: own}, now_ms=NOW)
+        self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["question", "unwakeable"])
+        (snap,) = render([START, {"frame": shown}, {"snapshot": True}])
+        (card,) = [n for n in nodes(snap["inbox"]) if has_class(n, "unwakeable")]
+        self.assertEqual([full(n) for n in nodes(card) if has_class(n, "check-waits-on")], [WAITS_ON])
+        self.assertNotIn("your message", full(card))
+        self.assertIn("read the message", full(card))
+        self.assertEqual(snap["inbox"]["children"][-1], card)
+        self.assertFalse(has_class(card, "lead"))
 
     def test_the_row_of_a_sprint_waiting_on_a_colleague_says_whose_approval_it_waits_for(self) -> None:
         (snap,) = render([START, {"frame": view_at(NOW - DAY)}, {"snapshot": True}])

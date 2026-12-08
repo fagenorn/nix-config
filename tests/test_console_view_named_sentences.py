@@ -3,7 +3,7 @@ import dataclasses
 import unittest
 
 from agent_tools.console.movement import SessionMovement
-from agent_tools.console.sprints import NONE, Brief, Manager, QuestionLook
+from agent_tools.console.sprints import MESSAGE_TEXT, NONE, RETRY_LIMIT, Brief, Manager, Message, QuestionLook
 from agent_tools.console.view import derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
@@ -29,6 +29,14 @@ def with_look(sprint_state):
     first, *rest = sprint_state.questions
     return dataclasses.replace(sprint_state, questions=(
         dataclasses.replace(first, look=QuestionLook(12, 34, "a" * 40, "files")), *rest))
+
+
+def unwakeable(sprint_state):
+    """`sprint_state` with the owner's message lost on every try: its manager cannot be woken (ADR-console-116)."""
+    message = Message(2, MESSAGE_TEXT, iso(R), None, "keep the schema", lost_at=iso(R + 30 * MIN),
+                      first_lost_at=iso(R + 5 * MIN), lost_turns=RETRY_LIMIT + 1, retries=RETRY_LIMIT,
+                      retried_at=iso(R + 25 * MIN), retry_ok=True)
+    return dataclasses.replace(sprint_state, messages=(message,))
 
 
 def _sprints(make):
@@ -60,6 +68,7 @@ KINDS = {
     "permission": _permission,
     "held sprint": _sprints(titled),
     "deaf": _deaf,
+    "unwakeable": _sprints(lambda sid, title: unwakeable(titled(sid, title))),
 }
 
 
