@@ -87,6 +87,17 @@ public sealed class SessionRegistryTests : IDisposable
     }
 
     [Fact]
+    public void ARecordThatStartsWithAByteOrderMarkIsStillRead()
+    {
+        Register("other", "other-1", "/w/other", 4300, "7");
+        var record = Path.Combine(Home, ".claude", "sessions", "other.json");
+        FileBytes.Write(record, [.. global::System.Text.Encoding.UTF8.Preamble, .. FileBytes.Read(record)]);
+        Process(4300, 1, 7);
+
+        Assert.Equal(SessionReading.Running, Registry().SessionReading("other-1", Caller, 4242, "99"));
+    }
+
+    [Fact]
     public void ARecycledPidWithAnotherStartTimeReadsGone()
     {
         Process(4242, 1, 12345);

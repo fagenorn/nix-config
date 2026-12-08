@@ -15,25 +15,52 @@ public static class FileBytes
         return Read(handle);
     }
 
-    /// <summary>The bytes of the file <paramref name="handle"/> is open on, from its start to its end.</summary>
+    /// <summary>The bytes of the file <paramref name="handle"/> is open on, from its start to its end. A handle that cannot seek
+    /// (a named pipe) is read sequentially to its end and closed with it; a file of <see cref="Array.MaxLength"/> bytes or more
+    /// is an <see cref="IOException"/>.</summary>
     public static byte[] Read(SafeFileHandle handle)
     {
-        var bytes = new byte[Math.Max(RandomAccess.GetLength(handle), 0) + 1];
-        var read = 0;
-        while (true)
+        long length;
+        FileStream? sequential = null;
+        try
         {
-            if (read == bytes.Length)
+            length = Math.Max(RandomAccess.GetLength(handle), 0);
+        }
+        catch (NotSupportedException)
+        {
+            length = 0;
+            sequential = new FileStream(handle, FileAccess.Read, bufferSize: 1);
+        }
+
+        using (sequential)
+        {
+            if (length >= Array.MaxLength)
             {
-                Array.Resize(ref bytes, bytes.Length + Math.Max(bytes.Length, Chunk));
+                throw new IOException("the file is too long to read whole");
             }
 
-            var count = RandomAccess.Read(handle, bytes.AsSpan(read), read);
-            if (count == 0)
+            var bytes = new byte[length + 1];
+            var read = 0;
+            while (true)
             {
-                return bytes.AsSpan(0, read).ToArray();
-            }
+                if (read == bytes.Length)
+                {
+                    if (read == Array.MaxLength)
+                    {
+                        throw new IOException("the file is too long to read whole");
+                    }
 
-            read += count;
+                    Array.Resize(ref bytes, (int)Math.Min((long)bytes.Length + Math.Max(bytes.Length, Chunk), Array.MaxLength));
+                }
+
+                var count = sequential is null ? RandomAccess.Read(handle, bytes.AsSpan(read), read) : sequential.Read(bytes.AsSpan(read));
+                if (count == 0)
+                {
+                    return bytes.AsSpan(0, read).ToArray();
+                }
+
+                read += count;
+            }
         }
     }
 

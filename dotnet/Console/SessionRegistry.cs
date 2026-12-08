@@ -322,7 +322,15 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
     private JsonDocument? ReadRecord(string path)
     {
         using var handle = system.OpenRecord(path);
-        return handle is null ? null : JsonDocument.Parse(FileBytes.Read(handle), new JsonDocumentOptions { AllowDuplicateProperties = false });
+        if (handle is null)
+        {
+            return null;
+        }
+
+        // The byte-memory parser rejects the byte order mark the stream parser consumed.
+        var bytes = FileBytes.Read(handle);
+        var body = bytes.AsMemory(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? Encoding.UTF8.Preamble.Length : 0);
+        return JsonDocument.Parse(body, new JsonDocumentOptions { AllowDuplicateProperties = false });
     }
 
     // The `*.json` entries of `directory`, hidden ones left out; a missing directory holds none, an unreadable one throws.
