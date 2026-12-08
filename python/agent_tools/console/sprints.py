@@ -358,7 +358,9 @@ changes the shown state, it only feeds the service's re-nudge, and `relays`, `re
 held, in id order; `unreachable(state)` is true once `failed_nudges` reaches `UNREACHABLE_AFTER`.
 `unread_step(state, now_ms)` is pure and decides what a message that was relayed and is still unread
 needs, the first of these that holds: None when `unreachable(state)`; None when `last_nudge_at` is
-less than `UNREAD_AGAIN_MS` before `now_ms` and failed (`last_nudge_ok` false); of the unread messages with no `woken_at` and a
+less than `UNREAD_AGAIN_MS` before `now_ms` and failed (`last_nudge_ok` false); `RELAY_AGAIN` when an unread, not lost message was
+fetched (#2462, ADR-console-119) at least `UNREAD_AGAIN_MS` before `now_ms` and no nudge came since that fetch (`last_nudge_at` is None
+or before its `fetched_at`): one nudge per unconfirmed fetch, whatever the message's relays; of the unread messages with no `woken_at` and a
 `relayed_at` at least `UNREAD_AGAIN_MS` old, `WAKE_UNREAD` when one has `relays` of 2 or more and
 `manager_session` is set, else `RELAY_AGAIN` when one has exactly 1 relay, else None.
 `STILL_RUNNING_TEXT` is the reason a wake gives up when the manager's session did not stop. `checked_message(text)` refuses
@@ -2297,12 +2299,17 @@ def unreachable(state: SprintState) -> bool:
 
 
 def unread_step(state: SprintState, now_ms: int) -> str | None:
-    """Return `RELAY_AGAIN`, `WAKE_UNREAD` or None: what an unread, once relayed message needs now."""
+    """Return `RELAY_AGAIN`, `WAKE_UNREAD` or None: what an unread message, fetched or once relayed, needs now."""
     if unreachable(state):
         return None
     if (state.last_nudge_at is not None and not state.last_nudge_ok
             and now_ms - _ms(state.last_nudge_at) < UNREAD_AGAIN_MS):
         return None
+    if any(message.fetched_at is not None and message.lost_at is None
+           and now_ms - _ms(message.fetched_at) >= UNREAD_AGAIN_MS
+           and (state.last_nudge_at is None or _ms(state.last_nudge_at) < _ms(message.fetched_at))
+           for message in unread(state)):
+        return RELAY_AGAIN
     due = [message for message in unread(state)
            if message.lost_at is None and message.woken_at is None and message.relayed_at is not None
            and now_ms - _ms(message.relayed_at) >= UNREAD_AGAIN_MS]

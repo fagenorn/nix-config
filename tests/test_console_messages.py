@@ -978,6 +978,33 @@ class NudgeServiceTest(MessageRouteTest):
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
 
+    def test_an_unconfirmed_read_is_nudged_again_after_the_usual_wait(self):
+        svc = self.begin()
+        sid = self.running(svc)
+        wait = sprints.UNREAD_AGAIN_MS / 1000
+        svc.send_message("owner/p01", sid, TEXT)
+        self.queued.run_next()
+        self.now[0] += wait
+        svc.renudge()
+        self.queued.run_next()
+        self.assertEqual(self.routes(0), ["relay", "relay"])
+        self.now[0] += 10
+        (entry,) = svc.read_inbox(sid, self.secret(sid))
+        start = len(self.nudges)
+        self.now[0] += wait - 1
+        svc.renudge()
+        self.assertEqual(self.queued.jobs, [])
+        self.now[0] += 1
+        svc.renudge()
+        self.assertEqual(len(self.queued.jobs), 1)
+        self.queued.run_next()
+        self.assertEqual(self.routes(start), ["relay"])
+        self.assertEqual(self.nudged()[-1][1], {
+            "sprint_id": sid, "through": entry["id"], "covers": [entry["id"]], "route": "relay", "ok": True})
+        self.now[0] += wait
+        svc.renudge()
+        self.assertEqual(self.queued.jobs, [])
+
     def answered(self, **overrides):
         """An answered question relayed once to a listed manager whose session is known; `(svc, sid, answer, start)`."""
         from .test_console_questions import ROUND  # deferred: that module imports this one
