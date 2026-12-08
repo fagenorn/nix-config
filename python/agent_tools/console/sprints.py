@@ -275,7 +275,7 @@ Messages (#889) are what the owner says to a sprint, each one a `Message` kept i
 on `SprintState.messages`. Four rows carry them, the first three kept (`event_log.SPRINT_MESSAGED`,
 `SPRINT_READ`, `SPRINT_ANSWERED`, `SPRINT_NUDGED`; each with the project in its project column):
 
-    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>}
+    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>, "engine_stop"?: <str>}
     sprint.read     {"sprint_id", "through": <int message id>}
     sprint.answered {"sprint_id", "message": <int message id>, "reply": <str>}
     sprint.nudged   {"sprint_id", "through": <int>, "covers"?: [<int message id>], "route": "relay" |
@@ -287,7 +287,9 @@ on `SprintState.messages`. Four rows carry them, the first three kept (`event_lo
 A message's id is the `seq` of the row that made it. A `brief.approved` row that approves the open brief makes a
 `MESSAGE_APPROVED` message (`version` the brief's, no text); a `brief.replied` row that asks the open brief for changes
 makes a `MESSAGE_CHANGES` message (`version`, `text` the reply); a `sprint.messaged` row with a string `text` makes a
-`MESSAGE_TEXT` message (no version), or a `MESSAGE_STEPS` one with that `check` when it carries a string `check`. A stale
+`MESSAGE_TEXT` message (no version), or a `MESSAGE_STEPS` one with that `check` when it carries a string `check`, or a
+`MESSAGE_RUN_STOPPED` one carrying its string `engine_stop` (and no `check`): the console's word to the manager that an
+engine run stopped, which the owner's sprint block never shows. A stale
 or repeated decision, which `_folded_brief` ignores, makes none. `sprint.read` with an int (not bool) `through` sets
 `read_at` (the row's `at`) on every message up to that id still unread and resets `failed_nudges`. `sprint.nudged` with a
 bool `ok` and an int `through` sets `last_nudge_at` and `last_nudge_ok`; `ok` true sets `delivered_at` on every message up
@@ -352,9 +354,10 @@ console did about a look card's approval:
                                       "look"?: {"issue": <int>, "pr": <int>, "head": <40 hex>,
                                                 "approve": <str>},
                                       "replaces"?: {"round": <int>, "index": <int>},
-                                      "need"?: {"issue": <int>, "credential"?: true, "start"?: true}}]}
+                                      "need"?: {"issue": <int>, "credential"?: true, "start"?: true},
+                                      "activate"?: {"merge": <40 hex>}}]}
     question.withdrawn {"sprint_id", "goal": <str>, "round": <int>, "index": <int>,
-                        "question": <str>}
+                        "question": <str>, "activated"?: {"merge": <40 hex>, "revision": <40 hex>}}
     question.answered {"sprint_id", "goal": <str>, "round": <int>, "index": <int>,
                        "question": <str>, "answer": <str>, "chosen": <str> | null,
                        "recommended": <str>, "differs": <bool>, "words"?: <str>,
@@ -377,7 +380,8 @@ The round the manager sends (inside the ask request) and the owner's answer (the
                     "pictures": [{"picture": "<id>", "line": "<one line>",
                                   "pair": "before" | "after"}, ...],
                     "replaces": {"round": <int >= 1>, "index": <int >= 0>},
-                    "need": {"issue": <int >= 1>, "credential"?: true, "start"?: true}}, ...],
+                    "need": {"issue": <int >= 1>, "credential"?: true, "start"?: true},
+                    "activate": {"merge": "<40 lowercase hex>"}}, ...],
      "blocker": true | false}                   (blocker optional, default false)
     {"project_id", "sprint_id", "round": <int >= 1>, "question": <int >= 0>, "choice": <int >= 0>}
     {"project_id", "sprint_id", "round": <int >= 1>, "question": <int >= 0>, "text": "<words>"}
@@ -392,7 +396,7 @@ line of at most `MAX_AFTER_CHARS`; each option is at most `MAX_OPTION_CHARS`. `c
 `Refused` the first failure, in this order: `NO_QUESTIONS` (`questions` not a list, or empty), `TOO_MANY_QUESTIONS`,
 `BAD_BLOCKER` (`blocker` present and not a bool); then, per question (`n` counts from 1): `QUESTION_SHAPE` (not an
 object, or a key outside `question, context, what, why_you, steps, after, blocks, options, recommended, needs_words,
-owner_only, consequential, pictures, look, replaces, action, need`), `QUESTION_MEMBER` for `question` (not a string non-empty after stripping),
+owner_only, consequential, pictures, look, replaces, action, need, activate`), `QUESTION_MEMBER` for `question` (not a string non-empty after stripping),
 `ASK_TOO_LONG`, `QUESTION_MEMBER` for `context` (present and not a string non-empty after stripping),
 `CONTEXT_TOO_LONG`, `QUESTION_MEMBER` for `blocks` (one line), then (#1798) for each of `what`, `why_you`, `steps` and
 `after` in that order `QUESTION_MEMBER` (present and not a string non-empty after stripping, or, for all but `steps`,
@@ -405,7 +409,9 @@ with a line break or over `MAX_LINE_CHARS`), `OPTION_TWICE` (two options equal a
 `NO_RECOMMENDATION` (`recommended` not a string whose strip equals one stripped option), then (#1260) `LOOK_SHAPE`
 (`look` present and not an object of exactly `issue` and `pr`, each an int that is not a bool and at least 1,
 `head`, 40 lowercase hex, and `approve`, a string) and `LOOK_APPROVE` (`approve` whose strip equals no stripped
-option), then `NEEDS_WORDS_SHAPE` (`needs_words` present and not a non-empty list of strings whose strips are each
+option), then (#2403) `ACTIVATE_SHAPE` (`activate` present and not an object of exactly `merge`, 40 lowercase hex) and
+`ACTIVATE_BESIDE` (an `activate` beside a `look` or an `action`: a card asks the owner to switch a merged change
+on, nothing else), then `NEEDS_WORDS_SHAPE` (`needs_words` present and not a non-empty list of strings whose strips are each
 one stripped option, each named once) and (#1260) `LOOK_APPROVE_WORDS` (the look's `approve` is also in
 `needs_words`: choosing it records the approval and takes no words, so the owner could never approve), then
 `OWNER_ONLY_SHAPE` (`owner_only` present and not `true`), then `CONSEQUENTIAL_SHAPE` (`consequential` present and
@@ -444,7 +450,7 @@ gave one, `"needs_words"` (the stripped option texts, in the given order) only w
 (`true`) only when it gave it, `"consequential"` (`true`) only when it gave it, `"action"` (`action_card`) only when
 it gave one, `"look"` (`{"issue", "pr", "head", "approve"}`, `approve` stripped) only when it gave one, and
 `"pictures"` (`{"picture", "line"}` plus `"pair"` when given) only when it gave a non-empty list, and `"replaces"`
-(`{"round", "index"}`) only when it gave one and `"need"` (`{"issue"}` plus `credential` and `start` as given) only when it gave one. `replaced(checked)` is the `(round, index)` each question's `replaces`
+(`{"round", "index"}`) only when it gave one and `"need"` (`{"issue"}` plus `credential` and `start` as given) only when it gave one, and `"activate"` (`{"merge"}`) only when it gave one. `replaced(checked)` is the `(round, index)` each question's `replaces`
 names in a checked round, in question order. `round_pictures(checked)` is the unique picture ids of a checked round,
 in question then picture order. `parse_ask_request(body)` reads the manager's `{"sprint_id", "secret", "round"}`
 (exactly those keys, plus an optional `"dry_run"` that must be `true` and, only beside it, an optional
@@ -465,7 +471,7 @@ round gave none) and `owner_only` (`Question.owner_only`, false unless the round
 console's owner or the colleague who started the sprint answers, #1263) and `consequential`
 (`Question.consequential`, false unless the round marked it: the
 page opens its card with nothing picked, #1265) and `action` (`Question.action`, None when the round gave none) and
-`action_used_at` (`action_card.folded_use`) and `need` (`Question.need`, the checked mark, None when the round gave none, #2175). Each checked question's pictures become `Question.pictures`,
+`action_used_at` (`action_card.folded_use`) and `need` (`Question.need`, the checked mark, None when the round gave none, #2175) and `activate` (`Question.activate`, the merge sha, None when the round gave none, #2403: the card asks the owner to switch that merge on; it ends with its question). Each checked question's pictures become `Question.pictures`,
 `QuestionPicture`s in order. A `picture.stored` row adds its `picture` to `SprintState.pictures` when its
 `sprint_id` is folded and `picture` fully matches `PICTURE_ID`; any other such row changes nothing. A
 `questions.asked`, `brief.sent` or `sprint.reported` row of a folded sprint adds the members of its top-level
@@ -521,7 +527,9 @@ question of `state` but one of a sprint in `others`, else `UNKNOWN_QUESTION`; `A
 `parse_withdraw_question_request(body)` reads the manager's `{"sprint_id", "secret", "round": <int >= 1>, "index":
 <int >= 0>}` and returns `(sprint_id, secret, round_id, index)`, as strict as `parse_ask_request`.
 `open_questions(state)` is the unanswered, unwithdrawn questions in `(round_id, index)` order, none once the sprint
-has `stopped_at` or a `closing`, and `round_open(state)` is true while there is one. `takes_questions(state)` is
+has `stopped_at` or a `closing`, and `round_open(state)` is true while there is one. `activation_cards(state)` (#2403) is
+those of them with an `activate` merge, in the same order; the service withdraws one, with an `activated` member
+naming the merge and the revision this host runs, when it runs the merge (ADR-console-115). `takes_questions(state)` is
 false once the sprint has `stopped_at`, a `closing` or has ended (`ended_at`); then a `questions.asked` or
 `question.answered` row changes nothing (the service refuses `ENDED`). An answer's inbox entry is `{"id", "kind":
 "answer", "version": null, "text": <the answer>, "at", "question": <question text>, "round": <int>, "chosen":
@@ -959,6 +967,9 @@ LOOK_SHAPE = "question {n}'s look is not an object of issue, pr, head and approv
 LOOK_APPROVE = "question {n}'s look approve is not one of its options"
 LOOK_APPROVE_WORDS = ("question {n}'s look approve is also in its needs_words: choosing it records the "
                       "approval and takes no words, so no answer could approve")
+ACTIVATE_SHAPE = ('question {n}\'s activate is not an object of exactly merge, a 40-character lowercase '
+                  'hex commit id')
+ACTIVATE_BESIDE = "question {n} has an activate beside a look or an action: a card names one thing it asks"
 LOOK_PAIR = ('question {n} is a look card and needs a picture marked "pair": "before" and one '
              'marked "pair": "after": attach the pictures with pictures')
 REPLACES_SHAPE = "question {n}'s replaces is not an object of round and index"
@@ -1076,6 +1087,8 @@ LOOK_FOUND_STATES = ("open", "closed", "merged")
 MESSAGE_ANSWER = "answer"
 MESSAGE_STOP = "stop"
 MESSAGE_LOOK_MOVED = "look-moved"
+MESSAGE_RUN_STOPPED = "run-stopped"
+ENGINE_STOP = "engine_stop"
 LOOK_MOVED_OPEN = ("The owner chose to approve your look card (round {round}, question {index}) for head {head} "
                    "of pull request {pr}, but the pull request is now at {found}. Nothing was recorded and "
                    "the card is open again: replace it with pictures of {found}.")
@@ -1212,6 +1225,7 @@ class Message:
     relayed_at: str | None = None
     woken_at: str | None = None
     check: str | None = None
+    engine_stop: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1264,6 +1278,7 @@ class Question:
     action: QuestionAction | None = None
     action_used_at: str | None = None
     need: dict | None = None
+    activate: str | None = None
     first_asked: str | None = None
     what: str | None = None
     why_you: str | None = None
@@ -1840,7 +1855,7 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
                                                                 "needs_words", "owner_only",
                                                                 "consequential", "pictures",
                                                                 "look", "replaces", "action",
-                                                                "need", *CARD_PARTS}:
+                                                                "need", "activate", *CARD_PARTS}:
         raise Refused(QUESTION_SHAPE.format(n=n))
     text, blocks = question.get("question"), question.get("blocks")
     if not _text(text):
@@ -1897,6 +1912,12 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
             raise Refused(LOOK_SHAPE.format(n=n))
         if look["approve"].strip() not in stripped:
             raise Refused(LOOK_APPROVE.format(n=n))
+    activate = question.get("activate")
+    if "activate" in question:
+        if not _activate_mark(activate):
+            raise Refused(ACTIVATE_SHAPE.format(n=n))
+        if "look" in question or "action" in question:
+            raise Refused(ACTIVATE_BESIDE.format(n=n))
     needs_words = question.get("needs_words")
     if "needs_words" in question:
         kept = ([word.strip() for word in needs_words if isinstance(word, str)]
@@ -1948,6 +1969,8 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
         checked["replaces"] = {"round": replaces["round"], "index": replaces["index"]}
     if "need" in question:
         checked["need"] = dict(need)
+    if "activate" in question:
+        checked["activate"] = {"merge": activate["merge"]}
     return checked
 
 
@@ -1965,6 +1988,11 @@ def _look_mark(look: object) -> bool:
             and _id(look["issue"]) and look["issue"] >= 1 and _id(look["pr"]) and look["pr"] >= 1
             and isinstance(look["head"], str) and HEAD.fullmatch(look["head"]) is not None
             and isinstance(look["approve"], str))
+
+
+def _activate_mark(mark: object) -> bool:
+    return (isinstance(mark, dict) and set(mark) == {"merge"}
+            and isinstance(mark["merge"], str) and HEAD.fullmatch(mark["merge"]) is not None)
 
 
 def _replaces_mark(mark: object) -> bool:
@@ -2066,7 +2094,7 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
 
     `blocker` is the checked round's flag, which the card shows as "stops all work". It compares only
     the members a manager can change on a card: the round's `blocker`, the ask, context, blocks, options,
-    recommendation, `needs_words` (as a set: the card only asks whether an option is in it), `need`,
+    recommendation, `needs_words` (as a set: the card only asks whether an option is in it), `need`, the `activate` merge,
     the four card parts `what`, `why_you`, `steps` and `after`,
     `owner_only`, whether the card is consequential (the mark, or a look, an action or a before/after
     pair: the card shows the same either way), the `action`, the look's issue, pr, head and approve, and the
@@ -2078,6 +2106,7 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
             and asked["recommended"] == old.recommended
             and set(asked.get("needs_words", ())) == set(old.needs_words)
             and asked.get("need") == old.need
+            and asked.get("activate", {}).get("merge") == old.activate
             and all(asked.get(part) == getattr(old, part) for part in CARD_PARTS)
             and asked.get("owner_only", False) == old.owner_only
             and (asked.get("consequential", False) or look is not None or asked.get("action") is not None
@@ -2199,6 +2228,11 @@ def open_questions(state: SprintState) -> tuple[Question, ...]:
     return tuple(sorted((question for question in state.questions
                          if question.answer is None and question.withdrawn_at is None),
                         key=lambda question: (question.round_id, question.index)))
+
+
+def activation_cards(state: SprintState) -> tuple[Question, ...]:
+    """The open questions of `state` that name a merge to switch on (#2403), in `open_questions` order."""
+    return tuple(question for question in open_questions(state) if question.activate is not None)
 
 
 def withdrawable(state: SprintState, round_id: int, index: int,
@@ -2884,10 +2918,14 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
     payload = event.payload
     if event.kind == SPRINT_MESSAGED:
         text, check = payload.get("text"), payload.get("check")
+        engine_stop = payload.get(ENGINE_STOP)
         if isinstance(text, str):
             steps = isinstance(check, str)
-            return _with_message(state, Message(event.seq, MESSAGE_STEPS if steps else MESSAGE_TEXT, event.at,
-                                                None, text, by=actor_of(payload), check=check if steps else None))
+            stopped = not steps and isinstance(engine_stop, str)
+            kind = MESSAGE_STEPS if steps else MESSAGE_RUN_STOPPED if stopped else MESSAGE_TEXT
+            return _with_message(state, Message(event.seq, kind, event.at, None, text, by=actor_of(payload),
+                                                check=check if steps else None,
+                                                engine_stop=engine_stop if stopped else None))
     elif event.kind == SPRINT_READ:
         through = payload.get("through")
         if _id(through):
@@ -2957,6 +2995,7 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
                                consequential=row.get("consequential", False) is True,
                                action=QuestionAction(**row["action"]) if "action" in row else None,
                                need=row.get("need"),
+                               activate=row["activate"]["merge"] if "activate" in row else None,
                                what=row.get("what"), why_you=row.get("why_you"),
                                steps=row.get("steps"), after=row.get("after"),
                                first_asked=_first_asked(gone, row.get("replaces")),
