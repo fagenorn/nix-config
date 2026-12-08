@@ -33,6 +33,7 @@
 | Cache proxy | Hosts |
 | Brief | Console |
 | Bring-back | Console |
+| Build slot | Delivery |
 | Candidate | Release |
 | Capacity strip | Console |
 | Check | Verification |
