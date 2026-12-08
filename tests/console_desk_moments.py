@@ -6,7 +6,8 @@ from agent_tools.console.view import derive_view
 
 from .test_console_engine_runs import LAST_AT, LIVE, bare_state
 from .test_console_sprint_engine import engine_state
-from .test_console_view import A, MIN, NAME, R, iso, moving, open_item, reported, session, started, state, with_manager
+from .test_console_view import (
+    A, MIN, NAME, R, asked, briefed, iso, moving, open_item, reported, session, sprint, started, state, with_manager)
 
 NOW = R + 20 * MIN
 TITLES = {"p00": {4: "Resume the import", 5: "Retry on a crash", 6: "Keep a checkpoint"}}
@@ -58,3 +59,20 @@ def deaf_only(**extra) -> dict:
     held = moving(sessions=(SessionMovement("s1", A, None, None, None, R + MIN, True),))
     return derive_view([state("p00", 1)], sprints={A: reported(with_manager(started(A)), R)}, now_ms=R + 2 * MIN,
                        managers=True, sessions=[session("s1", "idle", name=NAME)], movement=held, **extra)
+
+
+COLLEAGUE = "c1@example.com"
+DAY = 86_400_000
+MOMENT_5_NOW = R + 120 * MIN
+ASKING, BRIEFING = "b" * 16, "c" * 16
+
+
+def moment_5(**extra) -> dict:
+    """A held sprint, an owner's question, and a brief of a sprint a colleague started a day ago, nothing moving."""
+    held = with_manager(reported(started(A), R, issues=((12, "landing"), (13, "landed")),
+                                 status="the last slice waits on the lead's go"))
+    first, _ = asked(started(ASKING)).questions
+    asking = dataclasses.replace(started(ASKING), questions=(first,))
+    briefing = dataclasses.replace(briefed(sprint(BRIEFING), at=iso(MOMENT_5_NOW - DAY)), started_by=COLLEAGUE)
+    return derive_view([state("p00", 1)], sprints={A: held, ASKING: asking, BRIEFING: briefing},
+                       now_ms=MOMENT_5_NOW, issue_titles=TITLES, **extra)

@@ -7,7 +7,7 @@ from agent_tools.console.deliveries import DeliveryState, IssueStage
 from agent_tools.console.sprints import NOW_DECISION_TEXT
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .console_desk_moments import STATED_UNTIL, deaf_only, moment_1, moment_2, moment_3, moment_4
+from .console_desk_moments import COLLEAGUE, STATED_UNTIL, deaf_only, moment_1, moment_2, moment_3, moment_4, moment_5
 from .test_console_engine_runs import LIVE
 from .test_console_sprint_engine import engine_state
 from .test_console_view import A, MIN, R, entry, iso, line, open_item, out, reported, session, started, with_manager
@@ -67,3 +67,15 @@ class DeskMomentsTest(unittest.TestCase):
         self.assertEqual((deaf["inbox_items"], deaf["headline"], deaf["sentence"]),
                          (0, view.DEAF_HEADLINE, "Bring Ship the importer's manager back, or drop it."))
         self.assertEqual(view.DEAF_HEADLINE, "A sprint's manager cannot hear the console")
+
+    def test_the_colleague_moment_holds_a_held_sprint_a_colleagues_card_and_an_owners_card(self):
+        shown = moment_5()
+        statement = shown["statement"]
+        self.assertEqual((statement["inbox_items"], statement["headline"]), (2, "2 cards need you"))
+        reasons = [item["reason"] for item in shown["inbox"]["open"]]
+        self.assertEqual(sorted(reasons[:2]), ["held_sprint", "question"])
+        self.assertEqual(reasons[2:], ["brief"])
+        brief = shown["inbox"]["open"][-1]
+        self.assertEqual((brief["to"], brief["waits_on"]), (COLLEAGUE, "Waits on " + COLLEAGUE + "; you may answer too"))
+        rows = {sprint["turn_text"] for project in shown["entries"] for sprint in project["sprints"]}
+        self.assertIn("waits on " + COLLEAGUE, rows)
