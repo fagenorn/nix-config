@@ -477,7 +477,7 @@ read with `MAX_REMOVE_BYTES` and `account_remove.parse_signout_request` (exactly
 `profile`, a non-empty string, and optionally `sprint_id`, the account-out card's sprint, #2400, `account_remove.parse_card_signout`;
 else 400 `bad sign-out`), then `sign_out_account(profile, sprint_id)` runs with no lock held; with a `sprint_id` it also refuses (409
 `account_remove.CARD_STALE`, nothing appended, checked again after the drain) unless that sprint is open with its manager on the profile,
-waiting on its reset, and `_move_target` still finds another account with room. Refusals are 409 with the text and one fixed stderr line `console:
+waiting on its reset (not stopping), unmarked with no move offered, and `_move_target` still finds another account with room. Refusals are 409 with the text and one fixed stderr line `console:
 account_signout_refused` (the text can name the profile, so it stays out of the line), appending
 nothing: `account_remove.SIGNOUT_UNAVAILABLE` without a signer-out, `no such
 profile` for a profile not listed, `account_remove.NOT_COLLEAGUE` for one no colleague added (the
@@ -1805,7 +1805,7 @@ console lacks never counts) and whose `capacity.account_out_through` (the out st
 and of those that left it, each cut at the first room reading of another of them) is open or at or after the mark (`_continue_at_reset`, issue 2400, ADR-console-116): the
 reset clears the mark, so the return and the idle nudge are no longer blocked. A mark set while the account had room, with no
 out reading after it, stays.
-`revive()` also keeps in `_room` the ids of the open sprints whose manager's account is out and for which `_move_target` finds another
+`revive()` also keeps in `_room` the ids of the open, not stopping sprints whose manager's account is out and for which `_move_target` finds another
 account with room, whatever the no-progress mark (issue 2400): recomputed on every poll from the live capacity view, replaced and
 published when it differs, so a restart loses nothing; the view reads it as each sprint's `room`.
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
@@ -7423,12 +7423,16 @@ class ConsoleService(ActionPermit):
         self._sign_out_profiles([profile], "owner", check)
 
     def _card_current(self, sprint_id: str, profile: str) -> None:
-        """Under the ingest lock: refuse unless the sprint is open, its manager is on `profile`, it waits on its account's
-        reset and another account has room for it (the account-out card still holds)."""
+        """Under the ingest lock: refuse unless the card still names Sign out: the sprint is open and not stopping, its
+        manager is on `profile`, it waits on its account's reset, another account has room for it, and neither a move
+        is offered nor the sprint marked (the card would then name Move or Continue)."""
         sprint = self._sprints.get(sprint_id)
         if (sprint is None or sprint.manager is None or sprint.manager.profile != profile
-                or sprints.ended_at(sprint) is not None or self._quota_wait(sprint) is None
-                or self._move_target(sprint) is None):
+                or not self._awaits_reset(sprint) or self._move_target(sprint) is None
+                or sprint.no_progress_at is not None):
+            raise sprints.Refused(account_remove.CARD_STALE)
+        note = self._move_note(sprint, int(self._clock() * 1000))
+        if note is not None and note.offer:
             raise sprints.Refused(account_remove.CARD_STALE)
 
     def profile_named(self, profile: str) -> bool:
@@ -9318,6 +9322,12 @@ class ConsoleService(ActionPermit):
                 and capacity.room_for_move(view, self._capacity, self._signins,
                                            self._waiting_logins(), sprint, token.target))
 
+    def _awaits_reset(self, sprint: sprints.SprintState) -> bool:
+        """Under the ingest lock: whether the sprint is open, not stopping, and its manager waits on its account's reset
+        (a stop requested is not yet an end, `ended_at`, but nothing then resumes by itself)."""
+        return (sprints.ended_at(sprint) is None and sprint.stop_at is None
+                and self._quota_wait(sprint) is not None)
+
     def _move_target(self, sprint: sprints.SprintState) -> str | None:
         """Under the ingest lock: the profile a quota move would take over on, else None."""
         view = self._move_view()
@@ -9362,8 +9372,7 @@ class ConsoleService(ActionPermit):
             notes = {}
             room = set()
             for sprint_id, sprint in list(self._sprints.items()):
-                if (sprints.ended_at(sprint) is None and self._quota_wait(sprint) is not None
-                        and self._move_target(sprint) is not None):
+                if self._awaits_reset(sprint) and self._move_target(sprint) is not None:
                     room.add(sprint_id)
                 if (note := self._move_note(sprint, now)) is not None:
                     notes[sprint_id] = note

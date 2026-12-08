@@ -171,6 +171,16 @@ class AccountOutServiceTest(IdleCase):
         self.assertEqual(self.continued(), [])
         self.assertIsNotNone(second._sprints[sid].no_progress_at)
 
+    def test_a_sprint_with_a_stop_requested_is_not_one_another_account_has_room_for(self):
+        svc, sid, _ = self.arrived()
+        self.report(svc, 100, self.exhausted(RESET))
+        self.poll(svc, 300)
+        self.assertIs(self.entry(svc, sid)["room"], True)
+        self.append(svc, [("sprint.stop_requested", "owner/p01", {"sprint_id": sid})])
+        self.assertIsNone(sprints.ended_at(svc._sprints[sid]))
+        self.poll(svc, 400)
+        self.assertIs(self.entry(svc, sid)["room"], False)
+
     def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
         svc, sid, _ = self.arrived()
         self.mark(svc, sid, 100)
