@@ -13,7 +13,7 @@ from unittest import mock
 from agent_tools.claims import forge_markers as fm
 from agent_tools.console import digest
 from agent_tools.console import contract_draft
-from agent_tools.console import approve, card_entries, folder_trust, inbox, register, release_card
+from agent_tools.console import approve, folder_trust, inbox, register, release_card
 from agent_tools.console import spend
 from agent_tools.console import idle, view
 from agent_tools.console.deliveries import (
@@ -2233,10 +2233,14 @@ class StatementWordsTest(unittest.TestCase):
                 self.assertNotIn("profile", said)
 
     def test_a_held_sprint_beside_a_github_card_says_where_each_is_answered(self):
-        mixed = card_entries.HELD_MIXED_SENTENCE.format(title="Ship the importer")
-        self.assertIn("GitHub", mixed)
-        self.assertIn("link", mixed)
-        self.assertIn("sprint below", mixed)
+        held = with_manager(reported(started(A), R, issues=((12, "landing"), (13, "landed")),
+                                     status="the last slice waits on the lead's go"))
+        shown = derive_view([state("p00", 1)], {("p00", "k1"): open_item("p00", "k1", 99)},
+                            sprints={A: held}, now_ms=R + 61 * MIN)
+        self.assertEqual(sorted(i["reason"] for i in shown["inbox"]["open"]), ["held_sprint", "question"])
+        mixed = shown["statement"]["sentence"]
+        self.assertEqual(mixed, "Answer a GitHub card on GitHub through its link, "
+                                "and Ship the importer in its own sprint below.")
         self.assertNotIn("tracker", mixed)
 
 
