@@ -6,3 +6,5 @@
 # standard output and standard error is their contract.
 T:System.Diagnostics.Debug;Rule NET4.b: no Debug output. Write through the ILogger the type is given, or to the command's output.
 T:System.Diagnostics.Trace;Rule NET4.b: no Trace output. Write through the ILogger the type is given, or to the command's output.
+# Rule NET11: no read of the local wall clock. The local time zone differs between machines and the clock cannot be set by a test.
+P:System.DateTime.Now;Rule NET11: no DateTime.Now. Read the injected clock, or DateTime.UtcNow where there is none.

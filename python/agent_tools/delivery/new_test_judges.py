@@ -24,9 +24,9 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 NEW_TEST_JUDGES = "python/agent_tools/delivery/new_test_judges.json"
-# The tier gate's candidate rules (`tests/test_suite_tiers.py`); a test there pins that the two agree.
-NIGHTLY_RECIPES = ("evals", "console-screenshots", "engine-cut-sweep", "agent-installed-skill-tests",
-                   "agent-activated-skill-tests")
+# The tier gate's candidate rules (`tests/test_suite_tiers.py`); the gate and the fixtures import this one list.
+NIGHTLY_RECIPES = ("evals", "console-screenshots", "engine-cut-sweep", "dotnet-analyzer-probe",
+                   "agent-installed-skill-tests", "agent-activated-skill-tests")
 TEST_NAME_PATTERNS = ("test_*.py", "*_test.py", "test_*.sh", "test-*.sh", "*-test.sh", "*_test.sh")
 FIXTURE_PREFIX = "home/common/agent-skills/evals/fixture-repo/"
 MODULE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")

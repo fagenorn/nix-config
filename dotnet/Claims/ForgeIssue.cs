@@ -139,7 +139,7 @@ public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
         return (missing, unexpected, Sorted(got.Values));
     }
 
-    private static List<string> Sorted(IEnumerable<string> references) => references.Order(StringComparer.Ordinal).ToList();
+    private static List<string> Sorted(IEnumerable<string> references) => [.. references.Order(StringComparer.Ordinal)];
 
     private async Task<Dictionary<BigInteger, BigInteger>> IdsAsync(string slug, IEnumerable<BigInteger> numbers, CancellationToken cancellationToken)
     {

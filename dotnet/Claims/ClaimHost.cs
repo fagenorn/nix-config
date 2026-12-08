@@ -7,21 +7,13 @@ namespace AgentTools.Claims;
 /// environment, this host's short name, the claimed worktree (three read-only git commands), and the claim's process fields,
 /// whether a holding session provably no longer runs and whether another session may run in a worktree, all three taken from
 /// the <see cref="IHolderLiveness"/> it is given. Every reading that fails is unreadable, never an exception.</summary>
-public sealed class ClaimHost : IClaimHost
+/// <param name="hostName">This machine's name, as <see cref="Dns.GetHostName"/> reads it by default.</param>
+public sealed class ClaimHost(Func<string, string?> environment, IHolderLiveness liveness, Func<string, IReadOnlyList<string>, string?>? git = null, Func<string>? hostName = null) : IClaimHost
 {
-    private readonly Func<string, string?> environment;
-    private readonly IHolderLiveness liveness;
-    private readonly Func<string, IReadOnlyList<string>, string?> git;
-    private readonly Func<string> hostName;
-
-    /// <param name="hostName">This machine's name, as <see cref="Dns.GetHostName"/> reads it by default.</param>
-    public ClaimHost(Func<string, string?> environment, IHolderLiveness liveness, Func<string, IReadOnlyList<string>, string?>? git = null, Func<string>? hostName = null)
-    {
-        this.environment = environment;
-        this.liveness = liveness;
-        this.git = git ?? RepositoryProgram.Run;
-        this.hostName = hostName ?? Dns.GetHostName;
-    }
+    private readonly Func<string, string?> environment = environment;
+    private readonly IHolderLiveness liveness = liveness;
+    private readonly Func<string, IReadOnlyList<string>, string?> git = git ?? RepositoryProgram.Run;
+    private readonly Func<string> hostName = hostName ?? Dns.GetHostName;
 
     /// <summary>The holder liveness this host was given.</summary>
     public IHolderLiveness Liveness => liveness;

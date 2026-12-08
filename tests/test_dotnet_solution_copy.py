@@ -22,7 +22,9 @@ import time
 import unittest
 from pathlib import Path
 
-from tests.dotnet_solution_copy import FIXTURES, copy_solution
+from unittest import mock
+
+from tests.dotnet_solution_copy import FIXTURES, copy_solution, tools_directory
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -142,6 +144,22 @@ class CopySolutionTest(unittest.TestCase):
         for fixture in sorted(read):
             self.assertIn(fixture, FIXTURES)
             self.assertIn(f"../{fixture.as_posix()}", nix)
+
+
+class ToolsDirectoryTest(unittest.TestCase):
+    def test_a_failed_system_eval_raises_its_own_stderr_and_starts_no_build(self):
+        failed = subprocess.CompletedProcess(["nix", "eval"], 1, stdout="", stderr="error: evaluation exploded")
+        with mock.patch("tests.dotnet_solution_copy.subprocess.run", return_value=failed) as run:
+            with self.assertRaisesRegex(RuntimeError, "evaluation exploded"):
+                tools_directory(ROOT, 5)
+        self.assertEqual(1, run.call_count)
+
+    def test_the_build_names_the_evaluated_system_and_returns_its_bin_directory(self):
+        evaluated = subprocess.CompletedProcess(["nix", "eval"], 0, stdout="x86_64-test", stderr="")
+        built = subprocess.CompletedProcess(["nix", "build"], 0, stdout="/store/tools\n", stderr="")
+        with mock.patch("tests.dotnet_solution_copy.subprocess.run", side_effect=[evaluated, built]) as run:
+            self.assertEqual("/store/tools/bin", tools_directory(ROOT, 5))
+        self.assertIn(f"{ROOT}#packages.x86_64-test.agent-platform.dotnet-tools", run.call_args_list[1].args[0])
 
 
 class KilledRunTest(unittest.TestCase):

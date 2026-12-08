@@ -9,7 +9,15 @@ Run: just test-files tests/test_dotnet_solution_copy.py
 
 import os
 import shutil
+import subprocess
 from pathlib import Path
+
+try:
+    from . import accounts_sandbox
+except ImportError:  # run directly: no parent package, and tests/ is sys.path[0]
+    import accounts_sandbox
+
+NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
 
 FIXTURES = (Path("tests/fixtures/forge-issue-dependencies.json"),
             Path("tests/fixtures/forge-markers-grammar.json"),
@@ -63,3 +71,26 @@ def copy_solution(source_root, destination):
     temp = destination / ".dotnet-tmp"
     temp.mkdir()
     return {"TMPDIR": str(temp)}
+
+
+def tools_directory(root, timeout):
+    """The platform's .NET tools directory for this host's system, built with `nix build`.
+
+    A failed `nix eval` of the system raises `RuntimeError` with its own stderr, before any build
+    runs on a malformed package attribute; a failed build raises it with the build's stderr.
+    """
+    env = accounts_sandbox.unsandboxed_environment()
+    evaluated = subprocess.run(
+        [*NIX, "eval", "--impure", "--raw", "--expr", "builtins.currentSystem"],
+        cwd=root, capture_output=True, text=True, timeout=timeout, env=env,
+    )
+    if evaluated.returncode != 0:
+        raise RuntimeError(f"nix eval of the system failed: {evaluated.stderr[-4000:]}")
+    built = subprocess.run(
+        [*NIX, "build", "--no-link", "--print-out-paths",
+         f"{root}#packages.{evaluated.stdout}.agent-platform.dotnet-tools"],
+        cwd=root, capture_output=True, text=True, timeout=timeout, env=env,
+    )
+    if built.returncode != 0:
+        raise RuntimeError(f"nix build of the .NET tools failed: {built.stderr[-4000:]}")
+    return f"{built.stdout.strip()}/bin"

@@ -55,7 +55,7 @@ public sealed class ClaimHostTests
 
         var identity = Host().Identity();
 
-        Assert.Equal(new KeyValuePair<string, string>[] { new("session", "54d279fd-ab94"), new("sprint", Sprint) }, identity.ToArray());
+        Assert.Equal(new KeyValuePair<string, string>[] { new("session", "54d279fd-ab94"), new("sprint", Sprint) }, [.. identity]);
         Assert.DoesNotContain("s3cret", identity.Values);
     }
 
