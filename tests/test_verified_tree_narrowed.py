@@ -256,6 +256,9 @@ class NarrowedRunTest(verified.RunTest):
                     self.assertNotIn("narrowed", entry)
 
     def test_a_narrowed_run_whose_evidence_does_not_bind_runs_every_id_despite_a_pass_stored_at_its_tree(self):
+        """Pins that a narrowed run whose evidence does not bind runs every id plainly, even when a pass is stored at
+        its tree. Main has no stored passes to skip on, so it passes before and after; it fails if the skip
+        short-cuts an unbound narrowed run."""
         self.declare({"lint": "", "test": ""})
         first = self.answer(self.run_verified())
         self.assertEqual([entry["status"] for entry in first["results"]], ["pass", "pass"])
