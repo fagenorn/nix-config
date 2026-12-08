@@ -1116,7 +1116,8 @@ class DotnetMainTest(unittest.TestCase):
     def test_a_shared_build_file_runs_the_whole_dotnet_test_set(self):
         s = SOLUTION_ROOT
         for name in ("Directory.Build.props", "Directory.Packages.props",
-                     "Planted/packages.lock.json", "deps.json", "BannedSymbols.txt"):
+                     "Planted/packages.lock.json", "deps.json", "BannedSymbols.txt",
+                     ".editorconfig"):
             with self.subTest(name=name):
                 self.calls.clear()
                 self.change(f"{s}/{name}")
