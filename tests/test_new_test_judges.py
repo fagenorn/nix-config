@@ -43,8 +43,7 @@ TIMING_JUDGE = (
 )
 
 
-NIGHTLY_RECIPES = "".join(f"\n{name}:\n  ./tools/{name}.sh\n" for name in (
-    "evals", "console-screenshots", "engine-cut-sweep", "agent-installed-skill-tests", "agent-activated-skill-tests"))
+NIGHTLY_RECIPES = "".join(f"\n{name}:\n  ./tools/{name}.sh\n" for name in new_test_judges.NIGHTLY_RECIPES)
 
 
 class FixtureBranch(unittest.TestCase):

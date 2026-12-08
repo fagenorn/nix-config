@@ -157,7 +157,7 @@ claude-guard-test-env:
     printf 'CLAUDE_SETTINGS_PATH=%s\nCLAUDE_GUARD_BASE_POLICY_PATH=%s\n' "$settings" "$1"
 
 # The suite's members are found by pattern from the tree: every tests/test_*.py and home/common/agent-skills/tests/test_*.py, plus the one shell member, so a new test file needs no line here.
-# A `!` entry is a real exception, one place for all of them: the files that need a built system (agent-installed-skill-tests runs most of them, test-touched runs the guard's test with the built settings, lib/omlx-check.nix runs the oMLX one) and the nightly one (engine-cut-sweep).
+# A `!` entry is a real exception, one place for all of them: the files that need a built system (agent-installed-skill-tests runs most of them, test-touched runs the guard's test with the built settings, lib/omlx-check.nix runs the oMLX one) and the nightly ones (engine-cut-sweep, dotnet-analyzer-probe).
 # Verify durable workflow lifecycle and skill contracts, the host declaration's suite_jobs, else min(8, CPUs - 2), test files at a time, longest first (SUITE_RUNNER_JOBS or --jobs N sets the cap; --jobs 1 runs them serially with live output). The suite gets the platform package's pinned tools.
 agent-workflow-tests *args:
   {{dotnet_env}}; tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \
@@ -171,7 +171,8 @@ agent-workflow-tests *args:
     '!tests/test_impeccable_installed.py' \
     '!tests/test_promotion_installed.py' \
     '!tests/test_omlx_configure.py' \
-    '!tests/test_engine_cut_sweep_daily.py'
+    '!tests/test_engine_cut_sweep_daily.py' \
+    '!tests/test_dotnet_analyzer_policy.py'
 
 # The suite's .NET-driven members, `tests/test_*_on_dotnet.py`: they are members of `agent-workflow-tests` by name, and CI's .NET check runs them here with the built executable in AGENT_TOOLS_DOTNET (a value already set is kept, else the saved build's). With no such file it prints one line and exits 0.
 agent-workflow-tests-on-dotnet *args:
@@ -231,6 +232,10 @@ console-screenshots out="":
 # Cut the stubbed delivery after each event and result file of its ledger and continue it (nightly, daily in CI).
 engine-cut-sweep:
   tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m unittest -v tests/test_engine_cut_sweep_daily.py
+
+# Build one probe project with a planted violation of each NET11 analyzer id and expect exactly those ids as the build's errors (nightly).
+dotnet-analyzer-probe:
+  PYTHONPATH="{{agent_tools_path}}" python3 -m unittest -v tests/test_dotnet_analyzer_policy.py
 
 # Rewrite the committed records of the uninterrupted stubbed deliveries (the direct one and the outline one) that the cut sweeps compare against.
 engine-cut-reference:

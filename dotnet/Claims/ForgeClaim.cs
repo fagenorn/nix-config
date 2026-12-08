@@ -201,13 +201,12 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
         IReadOnlyList<Marker> markers,
         CancellationToken cancellationToken)
     {
-        static HashSet<BigInteger> Abandoned(IEnumerable<Marker> from) => from
+        static HashSet<BigInteger> Abandoned(IEnumerable<Marker> from) => [.. from
             .Where(marker => marker.Kind == ForgeMarkers.EndKind
                 && Field(marker, "reason") == AbandonedReason
                 && Field(marker, "of") is { Length: > 0 } of
                 && of.All(char.IsAsciiDigit))
-            .Select(marker => BigInteger.Parse(Field(marker, "of")!, CultureInfo.InvariantCulture))
-            .ToHashSet();
+            .Select(marker => BigInteger.Parse(Field(marker, "of")!, CultureInfo.InvariantCulture))];
 
         var abandoned = Abandoned(markers);
         var pending = markers

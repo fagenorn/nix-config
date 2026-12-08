@@ -130,14 +130,14 @@ public sealed class ForgeMarkersFixtureTests
 
         Assert.Equal(
             found.GetProperty("ended").EnumerateArray().Select(id => id.GetInt32()).ToList(),
-            ForgeMarkers.Ended(all).Select(id => (int)id).Order().ToList());
+            [.. ForgeMarkers.Ended(all).Select(id => (int)id).Order()]);
         Assert.Equal(
             found.GetProperty("live").EnumerateArray().Select(flag => flag.GetBoolean()).ToList(),
-            all.Select(marker => ForgeMarkers.IsLive(marker, all)).ToList());
+            [.. all.Select(marker => ForgeMarkers.IsLive(marker, all))]);
 
         var contest = found.GetProperty("contest");
         Assert.Equal(
             contest.GetProperty("winners").EnumerateArray().Select(id => id.GetInt32()).ToList(),
-            ForgeMarkers.Contest(all, contest.GetProperty("kind").GetString()!, Pairs(contest.GetProperty("match"))).Select(marker => (int)marker.CommentId).ToList());
+            [.. ForgeMarkers.Contest(all, contest.GetProperty("kind").GetString()!, Pairs(contest.GetProperty("match"))).Select(marker => (int)marker.CommentId)]);
     }
 }
