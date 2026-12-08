@@ -1089,6 +1089,22 @@ class OutlineCommandsTest(unittest.TestCase):
         git(other, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", f"main writes {name}")
         git(other, "push", "--quiet", "origin", "HEAD:refs/heads/main")
 
+    def test_outline_lanes_names_the_merge_of_main_it_made_as_synced(self):
+        git = self.world.git
+        self.with_git_identity()
+        slices = [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]  # disjoint files: two lanes
+        self.record = {**self.record, "outline": {**REPLY, "slices": slices}}
+        self.store_note()
+        before = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.push_main_file("main-only.txt", "main\n")
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual(git(self.worktree, "rev-list", "--parents", "-1", "HEAD").split()[1:],
+                         [before, git(self.worktree, "rev-parse", "origin/main").strip()])
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2], "synced": head}))
+
     def test_outline_lanes_merges_main_into_an_issue_branch_with_its_own_commits_and_a_conflict_answers_conflict_with_no_lane_made(self):
         git = self.world.git
         self.with_git_identity()
@@ -1131,8 +1147,8 @@ class OutlineCommandsTest(unittest.TestCase):
 
         code, report = self.command("outline-lanes", *self.holder_issue())
 
-        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
         head = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2], "synced": head}))
         self.assertEqual(git(self.worktree, "rev-list", "--parents", "-1", "HEAD").split()[1:],
                          [resolved, git(self.worktree, "rev-parse", "origin/main").strip()])
         for k in (1, 2):
