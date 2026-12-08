@@ -1966,7 +1966,12 @@ def waits_on_reset(state: SprintState, quota: Wait | None, now_ms: int | None = 
     manager = state.manager
     if manager is None or manager.state != WAITING or manager.reason == NO_ACCOUNT_REASON:
         return False
-    return manager.until is None or now_ms is None or now_ms < _millis(manager.until)
+    if manager.until is None or now_ms is None:
+        return True
+    try:
+        return now_ms < _millis(manager.until)
+    except ValueError:  # a time no clock reads ("unknown"): no reset is known to have passed, so it still waits
+        return True
 
 
 def started_quota(state: SprintState, capacity: Mapping) -> Wait | None:
