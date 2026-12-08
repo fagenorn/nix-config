@@ -83,9 +83,11 @@ class MessageRouteTest(Case):
     def inbox(self, svc, sid, secret, **headers):
         return self.post(svc, INBOX, {"sprint_id": sid, "secret": secret}, {**JSON, **headers})
 
-    def confirm(self, svc, sid, secret, through, **headers):
-        return self.post(svc, INBOX_CONFIRM, {"sprint_id": sid, "secret": secret, "through": through},
-                         {**JSON, **headers})
+    def confirm(self, svc, sid, secret, through, covers=None, **headers):
+        body = {"sprint_id": sid, "secret": secret, "through": through}
+        if covers is not None:
+            body["covers"] = covers
+        return self.post(svc, INBOX_CONFIRM, body, {**JSON, **headers})
 
     def answer(self, svc, sid, secret, message, reply, **headers):
         return self.post(svc, MESSAGE_REPLY, {"sprint_id": sid, "secret": secret,
@@ -156,6 +158,28 @@ class MessageRouteTest(Case):
         self.assertEqual(len(sprints.unread(self.sprint_state(svc, sid))), 0)
         repeat = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, ids[-1]))
         self.assertEqual((repeat[0], json.loads(repeat[2])), (200, {"covers": []}))
+        self.assertEqual(self.message(svc, sid, TEXT)[0], 204)
+        (later,) = [m.message_id for m in sprints.unread(self.sprint_state(svc, sid))]
+        unsent = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, later))
+        self.assertEqual((unsent[0], unsent[2]), (409, b"this message was not sent to the manager\n"))
+
+    def test_a_confirmation_marks_only_the_ids_its_own_read_returned(self):
+        svc = self.open()
+        sid = self.settled(svc)
+        secret = self.secret(sid)
+        ids = [m["id"] for m in json.loads(self.inbox(svc, sid, secret)[2])["messages"]]
+        self.assertEqual(self.message(svc, sid, TEXT)[0], 204)
+        (later,) = [m.message_id for m in sprints.unread(self.sprint_state(svc, sid))
+                    if m.message_id not in ids]
+        refused = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, ids[-1], [ids[-1], later]))
+        self.assertEqual((refused[0], refused[2]), (409, b"this message was not sent to the manager\n"))
+        malformed = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, ids[-1], ids[-1]))
+        self.assertEqual((malformed[0], malformed[2]), (400, b"bad inbox confirm\n"))
+        outside = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, ids[-1], [ids[0]]))
+        self.assertEqual((outside[0], outside[2]), (400, b"bad inbox confirm\n"))
+        done = self.confirm(svc, sid, secret, ids[-1], [ids[-1]])
+        self.assertEqual((done[0], json.loads(done[2])), (200, {"covers": [ids[-1]]}))
+        self.assertEqual([m.message_id for m in sprints.unread(self.sprint_state(svc, sid))], [*ids[:-1], later])
 
     def test_a_message_without_the_token_or_from_another_origin_is_refused_and_appends_nothing(self):
         svc = self.open()

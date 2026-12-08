@@ -153,7 +153,8 @@ def read_whole(svc, sprint_id, secret):
     """A manager's read as `sprint inbox` makes it (#2462): the fetch, then the confirmation of its last id."""
     entries = svc.read_inbox(sprint_id, secret)
     if entries:
-        svc.confirm_read(sprint_id, secret, entries[-1]["id"])
+        ids = [entry["id"] for entry in entries]
+        svc.confirm_read(sprint_id, secret, ids[-1], ids)
     return entries
 
 

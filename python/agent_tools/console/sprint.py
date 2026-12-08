@@ -223,7 +223,7 @@ authorization. An answer to one of the manager's questions (kind
 an option alone). A notice from the console that a look card is stale (kind `look-moved`, #1260) carries its text only. An inbox with
 nothing unread is `{"messages": []}`. A message counts as read only when the console is told so (#2462, ADR-console-119): the command
 writes all of its output to stdout and flushes it, and only then, when n is above 0, sends `POST /api/inbox-confirm` with
-`{"sprint_id", "secret", "through": <the last printed id>}`. A `BrokenPipeError` or other `OSError` while writing or flushing
+`{"sprint_id", "secret", "through": <the last printed id>, "covers": [<every printed id>]}`. A `BrokenPipeError` or other `OSError` while writing or flushing
 confirms nothing: it writes `sprint: inbox output was cut; nothing confirmed` to stderr, points stdout at the null device so the
 interpreter's exit flush cannot raise, and exits 1; the next `sprint inbox` returns the messages again. A refused confirmation
 writes its refusal to stderr and exits 1, and the messages come back at the next read. Exit 0 otherwise.
@@ -1269,26 +1269,26 @@ def with_block(line: str, block: str) -> str:
 CUT_TEXT = "sprint: inbox output was cut; nothing confirmed"
 
 
-def inbox_whole(args: argparse.Namespace, sprint: str) -> tuple[str, int | None]:
-    """The whole inbox output (JSON line, notice block, count line) and the last message id, None when empty."""
+def inbox_whole(args: argparse.Namespace, sprint: str) -> tuple[str, list[int]]:
+    """The whole inbox output (JSON line, notice block, count line) and the ids of its messages."""
     secret = resolve_secret(args)
     block = read_notice_block(args.port, sprint, secret)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "confirms": True}).encode()
     line = ask(args.port, "POST", service.INBOX_PATH, body)
     try:
         messages = json.loads(line)["messages"]
-        last = messages[-1]["id"] if messages else None
-        if last is not None and type(last) is not int:
+        ids = [message["id"] for message in messages]
+        if any(type(item) is not int for item in ids):
             raise TypeError("a message id is not an integer")
     except (ValueError, KeyError, TypeError) as error:
         raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
     end = f"sprint: {len(messages)} messages, end of inbox"
-    return f"{with_block(line, block)}\n{end}\n", last
+    return f"{with_block(line, block)}\n{end}\n", ids
 
 
 def read_inbox(args: argparse.Namespace, sprint: str) -> int:
     """Print the inbox whole, flush, and only then confirm its last id; a cut write confirms nothing (#2462)."""
-    text, last = inbox_whole(args, sprint)
+    text, ids = inbox_whole(args, sprint)
     try:
         sys.stdout.write(text)
         sys.stdout.flush()
@@ -1299,8 +1299,9 @@ def read_inbox(args: argparse.Namespace, sprint: str) -> int:
         except (OSError, ValueError):
             pass  # a stdout with no descriptor has no exit flush to fail
         return 1
-    if last is not None:
-        body = json.dumps({"sprint_id": sprint, "secret": resolve_secret(args), "through": last}).encode()
+    if ids:
+        body = json.dumps({"sprint_id": sprint, "secret": resolve_secret(args), "through": ids[-1],
+                           "covers": ids}).encode()
         ask(args.port, "POST", service.INBOX_CONFIRM_PATH, body)
     return 0
 

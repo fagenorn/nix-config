@@ -1769,6 +1769,12 @@ class UnreadStepTest(unittest.TestCase):
         now = ms(8) + sprints.UNREAD_AGAIN_MS
         self.assertEqual(self.step(rows, now, session="s-1"), sprints.WAKE_UNREAD)
 
+    def test_a_fresh_fetch_is_not_woken_on_the_age_of_an_older_relay(self):
+        rows = message_rows() + [routed(7, SID, 6, True, "relay"), routed(8, SID, 6, True, "relay"),
+                                 fetched(9, SID, 6, [3, 5, 6])]
+        self.assertIsNone(self.step(rows, ms(9) + sprints.UNREAD_AGAIN_MS - 1, session="s-1"))
+        self.assertEqual(self.step(rows, ms(9) + sprints.UNREAD_AGAIN_MS, session="s-1"), sprints.RELAY_AGAIN)
+
     def test_a_read_or_woken_message_needs_no_step(self):
         rows = message_rows() + [routed(7, SID, 6, True, "relay"), routed(8, SID, 6, True, "relay")]
         later = ms(9) + 10 * sprints.UNREAD_AGAIN_MS

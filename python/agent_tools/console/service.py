@@ -903,14 +903,15 @@ implicit confirmation path: in the same locked section, the messages it returns 
 `sprint.read {"sprint_id", "through", "covers"}` appended after this fetch's own row, so the old reader's
 second read confirms them and the unconfirmed-read nudge stops; the fold treats it as any `sprint.read`.
 `POST /api/inbox` takes an optional bool `confirms` (`sprints.parse_fetch_request`; absent is false).
-`POST /api/inbox-confirm {sprint_id, secret, through}` (`INBOX_CONFIRM_PATH`, a manager write with
+`POST /api/inbox-confirm {sprint_id, secret, through[, covers]}` (`INBOX_CONFIRM_PATH`, a manager write with
 `_checked_length(MAX_INBOX_CONFIRM_BYTES)`; 400 `bad inbox confirm`, 403 `secret refused`, 409 with
 the reason, 500 `inbox confirm failed`, each with a stderr line like the inbox route's) calls
-`confirm_read(sprint_id, secret, through)`: under the lock, `_manager_sprint`, then
-`Refused(NOT_SENT)` unless `through` is a message of the sprint with `fetched_at` set (a fetch is
+`confirm_read(sprint_id, secret, through, ids)`: under the lock, `_manager_sprint`, then
+`Refused(NOT_SENT)` unless `through` and every id of `covers` (`ids`, the ids the reader printed, which
+the `sprint inbox` command always sends) is a message of the sprint with `fetched_at` set (a fetch is
 judged from the logged `sprint.fetched` rows, so a restart does not lose it), then exactly one
 `sprint.read` row `{"sprint_id", "through", "covers": [<ids>]}` over the fetched, unread messages
-up to `through`, and 200 `{"covers": [<ids>]}`; a repeated confirmation appends nothing and answers
+named by `ids`, or up to `through` when the request has none, and 200 `{"covers": [<ids>]}`; a repeated confirmation appends nothing and answers
 `{"covers":[]}`. `answer_message(sprint_id, secret,
 message_id, reply)`, under the lock, is `_manager_sprint`, `Refused(UNKNOWN_MESSAGE)` unless
 `message_id` is one of the sprint's messages, `sprints.checked_reply`, then exactly one
@@ -2293,7 +2294,7 @@ MAX_ROUND_ANSWER_BYTES = 16384
 MAX_LOOK_RETRY_BYTES = 4096
 MAX_MESSAGE_BYTES = 16384
 MAX_INBOX_BYTES = 4096
-MAX_INBOX_CONFIRM_BYTES = 4096
+MAX_INBOX_CONFIRM_BYTES = 65536
 MAX_MESSAGE_REPLY_BYTES = 16384
 MAX_APPROVE_BYTES = 4096
 MAX_REPLY_BYTES = 16384
@@ -3259,11 +3260,11 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
         self.close_connection = True
         try:
-            sprint_id, secret, through = sprints.parse_confirm_request(self.rfile.read(length))
+            sprint_id, secret, through, ids = sprints.parse_confirm_request(self.rfile.read(length))
         except ValueError:
             return self._refuse(400, "bad inbox confirm")
         try:
-            covers = self.server.console.confirm_read(sprint_id, secret, through)
+            covers = self.server.console.confirm_read(sprint_id, secret, through, ids)
         except sprints.SecretRefused:
             print(f"console: inbox_confirm_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
             return self._refuse(403, sprints.SECRET_REFUSED)
@@ -10004,15 +10005,18 @@ class ConsoleService(ActionPermit):
             self._apply(self.log.append(rows))
             return [sprints.inbox_entry(message) for message in unread]
 
-    def confirm_read(self, sprint_id: str, secret: str, through: int) -> list[int]:
-        """Mark read the fetched, unread messages up to `through`; the ids marked, none when already confirmed."""
+    def confirm_read(self, sprint_id: str, secret: str, through: int, ids: list[int] | None = None) -> list[int]:
+        """Mark read the fetched, unread messages the confirmation names; the ids marked, none when confirmed.
+
+        `ids` is what the reader got whole; without it every fetched, unread message up to `through` is named."""
         with self._ingest:
             sprint = self._manager_sprint(sprint_id, secret)
-            if all(message.message_id != through or message.fetched_at is None
-                   for message in sprint.messages):
+            sent = {message.message_id for message in sprint.messages if message.fetched_at is not None}
+            if not {through, *(ids or ())} <= sent:
                 raise sprints.Refused(sprints.NOT_SENT)
             covers = [message.message_id for message in sprints.unread(sprint)
-                      if message.fetched_at is not None and message.message_id <= through]
+                      if message.fetched_at is not None
+                      and (message.message_id in ids if ids is not None else message.message_id <= through)]
             if not covers:
                 return []
             self._apply(self.log.append([(SPRINT_READ, sprint.project_id, {

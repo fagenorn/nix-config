@@ -362,7 +362,7 @@ needs, the first of these that holds: None when `unreachable(state)`; None when 
 less than `UNREAD_AGAIN_MS` before `now_ms` and failed (`last_nudge_ok` false); `RELAY_AGAIN` when an unread, not lost message was
 fetched (#2462, ADR-console-119) at least `UNREAD_AGAIN_MS` before `now_ms` and no nudge came since that fetch (`last_nudge_at` is None
 or before its `fetched_at`): one nudge per unconfirmed fetch, whatever the message's relays; of the unread messages with no `woken_at` and a
-`relayed_at` at least `UNREAD_AGAIN_MS` old, `WAKE_UNREAD` when one has `relays` of 2 or more and
+`relayed_at` at least `UNREAD_AGAIN_MS` old (counted from the later of that relay and the message's fetch, so a fresh fetch never wakes at once), `WAKE_UNREAD` when one has `relays` of 2 or more and
 `manager_session` is set, else `RELAY_AGAIN` when one has exactly 1 relay, else None.
 `STILL_RUNNING_TEXT` is the reason a wake gives up when the manager's session did not stop. `checked_message(text)` refuses
 `EMPTY_MESSAGE` for a blank text and `MESSAGE_TOO_LONG` above `MAX_MESSAGE_CHARS`, and returns the
@@ -1676,16 +1676,26 @@ def parse_fetch_request(body: bytes) -> tuple[str, str, bool]:
     return sprint_id, value["secret"], with_confirms and value["confirms"]
 
 
-def parse_confirm_request(body: bytes) -> tuple[str, str, int]:
-    """The manager's confirmation (#2462): `sprint_id`, `secret` and the integer message id `through`."""
-    value = _object(body, {"sprint_id", "secret", "through"}, project=False)
+def parse_confirm_request(body: bytes) -> tuple[str, str, int, list[int] | None]:
+    """The manager's confirmation (#2462): `sprint_id`, `secret`, the message id `through` and the optional ids it got.
+
+    `covers`, when present, is a non-empty list of distinct message ids that includes `through`."""
+    decoded = _decoded(body)
+    with_covers = isinstance(decoded, dict) and "covers" in decoded
+    value = _object(body, {"sprint_id", "secret", "through", "covers"} if with_covers
+                    else {"sprint_id", "secret", "through"}, project=False)
     sprint_id = _sprint_id(value["sprint_id"])
     if not isinstance(value["secret"], str):
         raise ValueError("secret must be a string")
     through = value["through"]
     if not isinstance(through, int) or isinstance(through, bool) or through < 1:
         raise ValueError("through must be a message id")
-    return sprint_id, value["secret"], through
+    covers = value.get("covers")
+    if with_covers and (not isinstance(covers, list) or through not in covers or len(set(covers)) != len(covers)
+                        or not all(isinstance(item, int) and not isinstance(item, bool) and item >= 1
+                                   for item in covers)):
+        raise ValueError("covers must be distinct message ids that include through")
+    return sprint_id, value["secret"], through, covers
 
 
 PERMIT_PHASES = ("judge", "landed")
@@ -2317,7 +2327,8 @@ def unread_step(state: SprintState, now_ms: int) -> str | None:
         return RELAY_AGAIN
     due = [message for message in unread(state)
            if message.lost_at is None and message.woken_at is None and message.relayed_at is not None
-           and now_ms - _ms(message.relayed_at) >= UNREAD_AGAIN_MS]
+           and now_ms - max(_ms(message.relayed_at), _ms(message.fetched_at or message.relayed_at))
+           >= UNREAD_AGAIN_MS]
     if state.manager_session is not None and any(message.relays >= 2 for message in due):
         return WAKE_UNREAD
     if any(message.relays == 1 for message in due):
