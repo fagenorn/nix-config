@@ -1128,7 +1128,8 @@ class BriefViewTest(unittest.TestCase):
             "type": "inbox_item", "reason": "brief", "key": "brief/" + sid,
             "project_id": "p00", "sprint_id": sid, "title": "Ship the importer",
             "version": 2, "brief": PARTS, "pictures": [], "answered": False,
-            "waiting_since": "t9", "started_by": None, "steps_missing": False, "card_parts": [
+            "waiting_since": "t9", "started_by": None, "to": None, "to_owner_at": None, "steps_missing": False,
+            "card_parts": [
                 {"part": "what", "text": "What this is: The plan for Ship the importer"},
                 {"part": "why", "text": "Why you: You approve a plan before the manager starts any work"},
                 {"part": "steps", "text": "Your steps: Read the brief, then approve it or ask for changes"},
@@ -1416,7 +1417,7 @@ class SprintQuotaViewTest(unittest.TestCase):
                     "headline": "the manager has stopped making progress on "
                                 "Ship the importer",
                     "last_status": "two slices are building", "answered": False,
-                    "waiting_since": iso(R + 30 * MIN)}
+                    "waiting_since": iso(R + 30 * MIN), "to": None, "to_owner_at": None}
         self.assertEqual(shown["inbox"]["open"], [expected])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
         self.assertEqual(shown["statement"]["headline"], "1 card needs you")
@@ -1502,7 +1503,7 @@ class PermissionPromptViewTest(unittest.TestCase):
         for session_state in ("working", "waiting_permission"):
             with self.subTest(session_state):
                 shown = self.shown(session_state, [card])
-                self.assertEqual(shown["inbox"]["open"], [card])
+                self.assertEqual(shown["inbox"]["open"], [{**card, "to": None, "to_owner_at": None}])
                 self.assertEqual(shown["inbox"]["open"][0]["command"], "git worktree add ../w")
                 self.assertEqual(shown["inbox"]["open"][0]["words"], "Create the delivery's worktree")
                 self.assertEqual(shown["statement"]["inbox_items"], 1)
@@ -1514,7 +1515,7 @@ class PermissionPromptViewTest(unittest.TestCase):
     def test_an_open_card_is_not_filtered_by_registered_projects(self):
         card = {**permission_item(), "project_id": "p99"}
         shown = self.shown("working", [card])
-        self.assertEqual(shown["inbox"]["open"], [card])
+        self.assertEqual(shown["inbox"]["open"], [{**card, "to": None, "to_owner_at": None}])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
 
     def test_no_shown_text_sends_the_owner_to_a_terminal(self):
@@ -1903,7 +1904,7 @@ def question_entry(index, text, options, recommended, blocks, sid=A):
                            "needs_words_index": []}],
             "pictures": [], "look": None,
             "items": [], "answers": [], "answered": False, "waiting_since": T0,
-            "started_by": None, "steps_missing": True, "card_parts": [
+            "started_by": None, "to": None, "to_owner_at": None, "steps_missing": True, "card_parts": [
                 {"part": "steps", "text": "Your steps: No steps given: ask the manager"},
                 {"part": "after",
                  "text": "After you answer: Your answer goes to the manager of the sprint"}]}
@@ -3408,7 +3409,7 @@ class ReviveViewTest(unittest.TestCase):
             "type": "inbox_item", "reason": "manager", "key": "manager/" + self.SID,
             "project_id": "p00", "sprint_id": self.SID, "title": self.GOAL,
             "headline": "managers keep failing on " + self.GOAL, "last_reason": "r",
-            "answered": False, "waiting_since": "2026-11-12T10:03:00.000000+00:00"}])
+            "answered": False, "waiting_since": "2026-11-12T10:03:00.000000+00:00", "to": None, "to_owner_at": None}])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
         self.assertEqual(shown["statement"]["headline"], "1 card needs you")
         self.assertEqual(shown["statement"]["sentence"],

@@ -36,7 +36,7 @@ class HeldSprintViewTest(unittest.TestCase):
             "project_id": "p00", "sprint_id": A, "title": "Ship the importer",
             "headline": "Ship the importer is holding work and has asked nobody for it",
             "last_status": "the last slice waits on the lead's go", "answered": False,
-            "waiting_since": self.since}])
+            "waiting_since": self.since, "to": None, "to_owner_at": None}])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
         self.assertEqual(shown["statement"]["headline"], "1 card needs you")
         self.assertEqual(shown["statement"]["sentence"],

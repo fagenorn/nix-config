@@ -115,7 +115,7 @@ class FailedStartCardTest(unittest.TestCase):
             "type": "inbox_item", "reason": "failed_start", "key": "failed-start/" + SID,
             "project_id": "p00", "sprint_id": SID, "title": GOAL,
             "headline": "The manager for " + GOAL + " failed to start.", "last_reason": PLAIN,
-            "answered": False, "waiting_since": T0}])
+            "answered": False, "waiting_since": T0, "to": None, "to_owner_at": None}])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
         self.assertEqual(shown["statement"]["headline"], "1 card needs you")
         self.assertEqual(shown["statement"]["sentence"], "Retry to start a manager for " + GOAL + ", or drop it.")

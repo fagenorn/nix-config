@@ -69,18 +69,33 @@ def _ready_ms(record) -> int | None:
     return _millis(getattr(record, "ready_since", None))
 
 
+def addressed(login: str | None, since_ms: int | None, now_ms: int | None) -> str | None:
+    """The login a card that began to wait at `since_ms` is addressed to at `now_ms`, or None for the owner: the
+    colleague's `login` for `TO_OWNER_AFTER_MS` from `since_ms`; with no `login` the owner's; with no clock or no
+    parsed `since_ms` (it counts as just begun) the three days never pass (D4, shared with the sprint cards, #2402)."""
+    if login is None or now_ms is None or since_ms is None:
+        return login
+    return login if now_ms - since_ms < TO_OWNER_AFTER_MS else None
+
+
+def _owner_at(since_ms: int) -> str:
+    return (datetime.fromtimestamp(since_ms / 1000, timezone.utc) + timedelta(milliseconds=TO_OWNER_AFTER_MS)).isoformat()
+
+
+def card_address(login: str | None, since: object, now_ms: int | None) -> tuple[str | None, str | None]:
+    """`(to, to_owner_at)` of a card that began to wait at the ISO time `since`: `addressed`, and the time it comes to
+    the owner (None when `to` is None or `since` does not parse)."""
+    since_ms = _millis(since)
+    to = addressed(login, since_ms, now_ms)
+    return to, (None if to is None or since_ms is None else _owner_at(since_ms))
+
+
 def addressee(record, sprint_of: Callable[[str, object], SprintState | None],
               now_ms: int | None) -> str | None:
     """The login `record` is addressed to now, or None for the owner (D4)."""
     item = record.item
     sprint = sprint_of(item.get("project_id"), item.get("issue"))
-    login = None if sprint is None else sprint.started_by
-    if login is None or now_ms is None:
-        return login
-    ready = _ready_ms(record)
-    if ready is None:
-        return login
-    return login if now_ms - ready < TO_OWNER_AFTER_MS else None
+    return addressed(None if sprint is None else sprint.started_by, _ready_ms(record), now_ms)
 
 
 def handoff_ms(record, sprint_of: Callable[[str, object], SprintState | None]) -> int | None:
@@ -118,8 +133,7 @@ def _member(record, sprint_of, now_ms: int | None) -> Member:
     ready = _ready_ms(record)
     if to is None or ready is None:
         return Member(record, to, None)
-    handoff = datetime.fromtimestamp(ready / 1000, timezone.utc) + timedelta(milliseconds=TO_OWNER_AFTER_MS)
-    return Member(record, to, handoff.isoformat())
+    return Member(record, to, _owner_at(ready))
 
 
 def _order(record) -> tuple:

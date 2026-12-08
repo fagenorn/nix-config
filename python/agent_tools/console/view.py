@@ -138,6 +138,17 @@ Each sentence about sprint cards is two templates, filled by `named_sentence` fr
 `X_SENTENCE` names the sprint's title (trimmed of `SENTENCE_STOPS`) when one sprint has such a card, `X_SENTENCE_MANY` says "<n> sprints" when
 several do; none says "the manager" or "the sprint" bare (#2402). They are the brief, stall (`MANAGER`), failed-start, progress, question
 (its look, go-ahead and action included), permission, held (`card_entries.HELD_SENTENCE`, `HELD_MIXED_SENTENCE`) and deaf sentences.
+A sprint card (brief, question with its look, go-ahead and action, permission, stall, failed start, no progress, held sprint) carries
+`to` and `to_owner_at` (#2402, ADR-console-116, amending ADR-console-111): `to` is the login of the guest who started its sprint for
+`held_checks.TO_OWNER_AFTER_MS` from when the card began to wait (its `waiting_since`: the brief's `sent_at`, a question's `first_asked` or `at`,
+the prompt's `at`, `stalled_at`, `no_progress_at`, the manager's `at`, `held_since`), else null, the owner (`held_checks.card_address`, from
+the pure `held_checks.addressed`); `to_owner_at` is when it comes to the owner, null when `to` is null. With no clock the three days never
+pass. On the owner's view (`owner_view` True) a card with `to` set goes after every other card of `inbox.open`, carries `waits_on`
+(`WAITS_ON_TEXT`, "Waits on <login>; you may answer too") and loses its `why` card part; it is left out of `inbox_items` and of every branch of the
+sentence ladder, and with `inbox_items` 0 the headline follows `_headline`'s order (done when nothing else applies) and the sentence, after the
+deaf one, is `COLLEAGUE_SENTENCE` ("1 card waits on <login>") or `COLLEAGUE_SENTENCE_MANY` ("<n> cards wait on <login>", logins sorted and joined
+with " and "). A colleague view (`owner_view` False) leaves every card where it is, counted, with `to`. Tracker items (release confirmations, paid
+approvals, production holds) and the held-check daily card keep their routing.
 The sentence is `ALL_OUT_SENTENCE` when every profile is out of usage, else `STALE_SENTENCE` naming those projects when any is
 stale, else `BRIEF_SENTENCE` when any brief is open, else `MANAGER_SENTENCE` when a sprint is
 stalled, else `FAILED_START_SENTENCE` when a manager failed to start, else `PROGRESS_SENTENCE`
@@ -1198,6 +1209,10 @@ DEAF_HEADLINE = "A sprint's manager cannot hear the console"
 DEAF_HEADLINE_MANY = "{n} sprints' managers cannot hear the console"
 PERMISSION_SENTENCE = "Allow {title}'s command once or refuse it on its card."
 PERMISSION_SENTENCE_MANY = "Allow each command once or refuse it on its card, in {n} sprints."
+# The owner's view of a sprint card addressed to a colleague (#2402, ADR-console-116): open, uncounted, after the owner's.
+WAITS_ON_TEXT = "Waits on {login}; you may answer too"
+COLLEAGUE_SENTENCE = "1 card waits on {logins}"
+COLLEAGUE_SENTENCE_MANY = "{n} cards wait on {logins}"
 ADOPTION_SENTENCE = "Merge the adoption from its card; when it cannot be merged there, the card says why."
 REGISTER_TITLE = "Register {name}"
 REGISTER_SENTENCE = "Choose an option with its number and press Enter."
@@ -3082,9 +3097,34 @@ def derive_view(
     counted.update(prompted)
     deaf = {sprint["sprint_id"]: sprint["title"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
             if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["sprint_id"] not in counted}
-    held = card_entries.held_cards(entries, SENTENCE_STOPS)
-    open_count = (len(briefs) + len(stalls) + len(starts) + len(unprogressed) + len(signins) + len(adoptions)
-                  + len(releases) + len(prompts) + len(asked) + len(retries) + len(registering) + len(applies) + len(confirms)
+    # Each sprint card is addressed to the colleague who started its sprint for three days from when it began to wait
+    # (`held_checks.card_address`, #2402); on the owner's view such a card is open, uncounted and last (`waits_on`).
+    def address(card: dict) -> dict:
+        sprint = (sprints or {}).get(card["sprint_id"])
+        to, to_owner_at = held_checks.card_address(
+            None if sprint is None else sprint.started_by, card["waiting_since"], now_ms)
+        return {**card, "to": to, "to_owner_at": to_owner_at}
+
+    def theirs(card: dict) -> bool:
+        return owner_view and card["to"] is not None
+
+    brief_cards = [address(_brief_entry(s)) for s in briefs]
+    stall_cards = [address(_stall_entry(s)) for s in stalls]
+    start_cards = [address(_failed_start_entry(s)) for s in starts]
+    progress_cards = [address(_progress_entry(s)) for s in unprogressed]
+    held = [address(card) for card in card_entries.held_cards(entries, SENTENCE_STOPS)]
+    prompt_cards = [address(card) for card in prompts]
+    question_cards = [address(_question_entry(s, q)) for s, q in asked]
+    sprint_cards = (*brief_cards, *stall_cards, *start_cards, *progress_cards, *held, *prompt_cards, *question_cards)
+    colleague_cards = [{**card, "waits_on": WAITS_ON_TEXT.format(login=card["to"]),
+                        **({"card_parts": [p for p in card["card_parts"] if p["part"] != "why"]}
+                           if "card_parts" in card else {})} for card in sprint_cards if theirs(card)]
+    brief_cards, stall_cards, start_cards, progress_cards, held, prompt_cards, question_cards = (
+        [card for card in group if not theirs(card)]
+        for group in (brief_cards, stall_cards, start_cards, progress_cards, held, prompt_cards, question_cards))
+    open_count = (len(brief_cards) + len(stall_cards) + len(start_cards) + len(progress_cards) + len(signins)
+                  + len(adoptions) + len(releases) + len(prompt_cards) + len(question_cards) + len(retries)
+                  + len(registering) + len(applies) + len(confirms)
                   + len(failures) + len(trusts) + len(placed) + len(card_entries_open) + len(held))
     all_out = bool(capacity["all_out"])
     headline = _headline(open_count, bool(stale_projects), all_out, len(states), len(deaf))
@@ -3093,26 +3133,26 @@ def derive_view(
         sentence = ALL_OUT_SENTENCE
     elif stale_projects:
         sentence = STALE_SENTENCE.format(projects=", ".join(stale_projects))
-    elif briefs:
-        sentence = named_sentence(BRIEF_SENTENCE, BRIEF_SENTENCE_MANY, (titles[s.sprint_id] for s in briefs))
-    elif stalls:
-        sentence = named_sentence(MANAGER_SENTENCE, MANAGER_SENTENCE_MANY, (titles[s.sprint_id] for s in stalls))
-    elif starts:
+    elif brief_cards:
+        sentence = named_sentence(BRIEF_SENTENCE, BRIEF_SENTENCE_MANY, (titles[c["sprint_id"]] for c in brief_cards))
+    elif stall_cards:
+        sentence = named_sentence(MANAGER_SENTENCE, MANAGER_SENTENCE_MANY, (titles[c["sprint_id"]] for c in stall_cards))
+    elif start_cards:
         sentence = named_sentence(FAILED_START_SENTENCE, FAILED_START_SENTENCE_MANY,
-                                  (titles[s.sprint_id] for s in starts))
-    elif unprogressed:
+                                  (titles[c["sprint_id"]] for c in start_cards))
+    elif progress_cards:
         sentence = named_sentence(PROGRESS_SENTENCE, PROGRESS_SENTENCE_MANY,
-                                  (titles[s.sprint_id] for s in unprogressed))
+                                  (titles[c["sprint_id"]] for c in progress_cards))
     elif signins:
         sentence = SIGNIN_SENTENCE
     elif adoptions:
         sentence = ADOPTION_SENTENCE
-    elif asked:
+    elif question_cards:
         sentence = named_sentence(QUESTION_SENTENCE, QUESTION_SENTENCE_MANY,
-                                  (titles[sprint_id] for sprint_id in dict.fromkeys(s.sprint_id for s, _ in asked)))
-    elif prompts:
+                                  (titles[sprint_id] for sprint_id in dict.fromkeys(c["sprint_id"] for c in question_cards)))
+    elif prompt_cards:
         sentence = named_sentence(PERMISSION_SENTENCE, PERMISSION_SENTENCE_MANY,
-                                  dict((p["sprint_id"], titles.get(p["sprint_id"], p.get("title", ""))) for p in prompts).values())
+                                  dict((p["sprint_id"], titles.get(p["sprint_id"], p.get("title", ""))) for p in prompt_cards).values())
     elif held and open_count == len(held):
         sentence = named_sentence(card_entries.HELD_SENTENCE, card_entries.HELD_SENTENCE_MANY,
                                   (card["title"] for card in held))
@@ -3133,6 +3173,9 @@ def derive_view(
                                    (card["title"] for card in held)) if held else NEEDS_SENTENCE)
     elif deaf:
         sentence = named_sentence(DEAF_SENTENCE, DEAF_SENTENCE_MANY, deaf.values())
+    elif colleague_cards:
+        sentence = (COLLEAGUE_SENTENCE if len(colleague_cards) == 1 else COLLEAGUE_SENTENCE_MANY).format(
+            n=len(colleague_cards), logins=" and ".join(sorted({c["to"] for c in colleague_cards})))
     else:
         sentence = _sentence(len(states), adopting, inbox.working(entries + quiet_entries))
     new_replies = sorted(
@@ -3167,15 +3210,13 @@ def derive_view(
                              else NEW_REPLIES_TEXT.format(n=len(new_replies))),
         "capacity": capacity,
         "time": time_entry, "host_time": host_spans,
-        "inbox": {"open": [_brief_entry(s) for s in briefs] + [_stall_entry(s) for s in stalls]
-                          + [_failed_start_entry(s) for s in starts]
-                          + [_progress_entry(s) for s in unprogressed]
+        "inbox": {"open": brief_cards + stall_cards + start_cards + progress_cards
                           + held
                           + [_signin_entry(e, signin_runs) for e in signins]
                           + adoptions
                           + releases
-                          + prompts
-                          + [_question_entry(s, q) for s, q in asked]
+                          + prompt_cards
+                          + question_cards
                           + retries
                           + trusts
                           + registering
@@ -3183,7 +3224,8 @@ def derive_view(
                           + confirms
                           + failures
                           + card_entries_open
-                          + [_inbox_entry(r, health) for r in placed],
+                          + [_inbox_entry(r, health) for r in placed]
+                          + colleague_cards,
                   "answered": [_inbox_entry(r, health) for r in answered] + answered_prompts,
                   "coming_up": [{**_inbox_entry(r, health), "not_ready": {
                       **inbox.not_ready_reason(r.item, drafted.get(r.item["project_id"], ()), sprint_issue_numbers),
