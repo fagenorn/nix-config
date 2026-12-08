@@ -314,7 +314,9 @@ class SprintCommandTest(Case):
         args = ("inbox", "--sprint", sid, "--secret-file", secret, "--port", self.port(svc))
         got = run_sprint(*args)
         self.assertEqual((got.returncode, got.stderr), (0, ""))
-        messages = json.loads(got.stdout.splitlines()[0])["messages"]
+        line, count = got.stdout.splitlines()
+        self.assertEqual(count, "sprint: 4 messages, end of inbox")
+        messages = json.loads(line)["messages"]
         ids = [row[0] for row in support.log_rows(self.store)
                if row[2] in ("sprint.messaged", "brief.replied", "brief.approved")]
         self.assertEqual([m["id"] for m in messages], ids)
@@ -324,7 +326,9 @@ class SprintCommandTest(Case):
             [("text", None, "start with the reader"), ("changes", 1, "smaller slices"),
              ("approved", 2, None), ("text", None, "and keep the tests")])
         again = run_sprint(*args)
-        self.assertEqual((again.returncode, json.loads(again.stdout.splitlines()[0])), (0, {"messages": []}))
+        line, count = again.stdout.splitlines()
+        self.assertEqual((again.returncode, json.loads(line), count),
+                         (0, {"messages": []}, "sprint: 0 messages, end of inbox"))
 
     def test_reply_records_under_its_message_and_without_the_secret_nothing(self):
         svc = self.open()
@@ -361,7 +365,9 @@ class SprintCommandTest(Case):
         port = self.port(svc)
         got = run_sprint("inbox", "--port", port, env=env)
         self.assertEqual((got.returncode, got.stderr), (0, ""))
-        self.assertEqual([m["id"] for m in json.loads(got.stdout.splitlines()[0])["messages"]], [message])
+        line, count = got.stdout.splitlines()
+        self.assertEqual([m["id"] for m in json.loads(line)["messages"]], [message])
+        self.assertEqual(count, "sprint: 1 messages, end of inbox")
         got = run_sprint("reply", "--message", str(message), "--reply-file", "-",
                          "--port", port, env=env, stdin="done")
         self.assertEqual((got.returncode, got.stdout, got.stderr),
