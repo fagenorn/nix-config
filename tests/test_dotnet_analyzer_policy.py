@@ -116,6 +116,66 @@ public sealed class PlantedConstructor
     public int Value => _value;
 }
 """),
+    ("IDE0300", "PlantedArrayInitializer.cs", """namespace Probe;
+
+public static class PlantedArrayInitializer
+{
+    public static int[] Read()
+    {
+        int[] values = new int[] { 1, 2, 3 };
+        return values;
+    }
+}
+"""),
+    ("IDE0301", "PlantedEmptyArray.cs", """namespace Probe;
+
+public static class PlantedEmptyArray
+{
+    public static int[] Read() => Array.Empty<int>();
+}
+"""),
+    ("IDE0302", "PlantedStackalloc.cs", """namespace Probe;
+
+public static class PlantedStackalloc
+{
+    public static int Read()
+    {
+        Span<int> values = stackalloc int[] { 1, 2, 3 };
+        return values.Length;
+    }
+}
+"""),
+    ("IDE0303", "PlantedImmutableArrayCreate.cs", """using System.Collections.Immutable;
+
+namespace Probe;
+
+public static class PlantedImmutableArrayCreate
+{
+    public static ImmutableArray<int> Read() => ImmutableArray.Create(1, 2, 3);
+}
+"""),
+    ("IDE0304", "PlantedBuilder.cs", """using System.Collections.Immutable;
+
+namespace Probe;
+
+public static class PlantedBuilder
+{
+    public static ImmutableArray<int> Read()
+    {
+        var builder = ImmutableArray.CreateBuilder<int>();
+        builder.Add(1);
+        builder.Add(2);
+        return builder.ToImmutable();
+    }
+}
+"""),
+    ("IDE0305", "PlantedToList.cs", """namespace Probe;
+
+public static class PlantedToList
+{
+    public static List<int> Read(int[] source) => source.ToList();
+}
+"""),
 )
 
 ERROR_LINE = re.compile(r"(?:(?P<file>[^\s()]+\.cs)\(\d+,\d+\): )?error (?P<id>[A-Za-z]+\d+)\b")

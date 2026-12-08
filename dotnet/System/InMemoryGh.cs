@@ -9,7 +9,7 @@ public sealed class InMemoryGh : IGh
 
     public bool Unstartable { get; set; }
 
-    public IReadOnlyList<IReadOnlyList<string>> Calls => calls.Select(call => (IReadOnlyList<string>)call.ToArray()).ToList();
+    public IReadOnlyList<IReadOnlyList<string>> Calls => [.. calls.Select(call => (IReadOnlyList<string>)[.. call])];
 
     public void Respond(IReadOnlyList<string> argv, int exit = 0, string stdout = "", string stderr = "")
     {

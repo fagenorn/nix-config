@@ -29,6 +29,15 @@ dotnet_diagnostic.IDE0270.severity = error       # NET11: use ?? throw for an as
 csharp_style_prefer_primary_constructors = true
 dotnet_diagnostic.IDE0290.severity = error       # NET11: use a primary constructor
 
+# Rule NET11: a collection expression for an array, Array.Empty, stackalloc, ImmutableArray.Create, a builder and a fluent ToList or ToArray.
+dotnet_style_prefer_collection_expression = true
+dotnet_diagnostic.IDE0300.severity = error       # NET11: use a collection expression for an array
+dotnet_diagnostic.IDE0301.severity = error       # NET11: use a collection expression for an empty collection
+dotnet_diagnostic.IDE0302.severity = error       # NET11: use a collection expression for stackalloc
+dotnet_diagnostic.IDE0303.severity = error       # NET11: use a collection expression for Create()
+dotnet_diagnostic.IDE0304.severity = error       # NET11: use a collection expression for a builder
+dotnet_diagnostic.IDE0305.severity = error       # NET11: use a collection expression for a fluent ToList or ToArray
+
 # Meziantou.Analyzer rules the solution does not take up (this slice turns on the ones above only).
 dotnet_diagnostic.MA0004.severity = none         # ConfigureAwait(false) - an executable has no SynchronizationContext
 dotnet_diagnostic.MA0006.severity = none         # string.Equals over == - == on strings is already ordinal
