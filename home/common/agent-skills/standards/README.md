@@ -5,7 +5,7 @@ Three layers, most specific wins. Machine-global layers live here (`~/.agents/st
 | Layer | Where | Content |
 |---|---|---|
 | 0 — the bar | `the-bar.md` | Universal principles, every language, every project. |
-| 1 — stack | `stacks/{dotnet,dotnet-data,dotnet-ai,typescript-react,node,python}.md` | Project-independent idioms and trap libraries for one language or framework. Version-stamped. |
+| 1 — stack | `stacks/{dotnet,dotnet-data,dotnet-ai,dotnet-mockhttp,dotnet-mcp,typescript-react,node,python}.md` | Project-independent idioms and trap libraries for one language or framework. Version-stamped. |
 | 2 — project | the repo's `docs/standards/` | Deltas only: layout, fixture machinery, telemetry names, tenant rules, migration registries. |
 
 ## Rule ids
@@ -18,6 +18,8 @@ Every rule in the three layers is one `###` heading that opens with its id, writ
 | `stacks/dotnet.md` | `NET` |
 | `stacks/dotnet-data.md` | `NET` |
 | `stacks/dotnet-ai.md` | `NET` |
+| `stacks/dotnet-mockhttp.md` | `NET` |
+| `stacks/dotnet-mcp.md` | `NET` |
 | `stacks/node.md` | `NODE` |
 | `stacks/python.md` | `PY` |
 | `stacks/typescript-react.md` | `TSR` |
