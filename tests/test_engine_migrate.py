@@ -21,8 +21,9 @@ from agent_tools.delivery.engine_commands import CommandTable
 from tests.engine_look_support import DELIVERED, ended, events_of
 from tests.engine_route_walk import UNANSWERED
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.land_ledger_support import LedgerMaker
-from tests.test_engine_continue_sync import stopped
+from tests.engine_look_support import events_of
+from tests.land_ledger_support import AT, LedgerMaker
+from tests.test_engine_continue_sync import continue_at, stopped
 from tests.test_engine_outline_route_steps import BUILD_PREFLIGHT, BUILT
 
 TIER = "integration"  # every case runs the procedure check as a process
@@ -219,12 +220,12 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
     @staticmethod
     def before_prove_resolve_edit(directory: Path) -> None:
         """The outline-build copy as it was before a conflict refusal of the proof was resolved and before an answer at a
-        build stop was placed and applied: `prove-failed` and the two `prove-gate` steps map no `resolve`, the three
+        build stop was placed and applied: `prove-failed` and the two `prove-gate` steps map no `resolve`, the four
         steps of the resolution and the three of the answer are not there (`preflight` goes straight to `lanes`), and the
         stops the answer steps take re-enter where they did."""
         path = directory / "outline-build.json"
         document = json.loads(path.read_text(encoding="utf-8"))
-        gone = ("prove-resolve", "prove-conflict", "prove-refused", "answer-located", "answer-pending", "answer-apply")
+        gone = ("prepare", "prove-resolve", "prove-conflict", "prove-refused", "answer-located", "answer-pending", "answer-apply")
         document["steps"] = [item for item in document["steps"] if item["id"] not in gone]
         for item in document["steps"]:
             if item.get("grader") == "prove-gate":
@@ -273,7 +274,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
     def test_a_build_interrupted_just_after_its_proof_recorded_a_conflict_is_migrated_and_reaches_the_resolution(self):
         action = self.migrated_after_a_recorded_conflict("ef56", tip="0123456789abcdef0123456789abcdef01234567")
 
-        self.assertEqual((type(action), action.step), (engine_core.StartSession, "prove-resolve"))
+        self.assertEqual((type(action), action.step), (engine_core.RunCommand, "prepare"))
         self.assertEqual(dict(action.args)["prove.tip"], "0123456789abcdef0123456789abcdef01234567")
 
     def test_a_conflict_recorded_with_no_tried_commit_is_migrated_and_proved_again_not_resolved_blind(self):
@@ -500,12 +501,24 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
 
     @staticmethod
+    def without_land_held(document: dict) -> None:
+        """An entry as it was before the landing gate read the merge reviews: no `land-held` step, the landing gate
+        goes straight to `landing`."""
+        document["steps"] = [item for item in document["steps"] if item["id"] != "land-held"]
+        for item in document["steps"]:
+            if item["id"] == "land-gate":
+                item["on"].update({"free": "landing", "landed": "landing"})
+
+    @staticmethod
     def before_continue_sync_edit(directory: Path) -> None:
         """The shipped `deliver` as it was before a verification stop re-entered `continue-sync`: no such step, no
-        `out-of-date` stop, and the four verification stops and the two refused-merge stops re-enter `verification`. The set still checks."""
+        `out-of-date` stop, no `main-merge` step, no `land-held` step, and the four verification stops and the two
+        refused-merge stops re-enter `verification`. The set still checks."""
         path = directory / "deliver.json"
         document = json.loads(path.read_text(encoding="utf-8"))
-        document["steps"] = [item for item in document["steps"] if item["id"] != "continue-sync"]
+        MigrateTest.without_land_held(document)
+        document["steps"] = [item for item in document["steps"]
+                             if item["id"] not in ("continue-sync", "main-merge", "main-merge-gap")]
         del document["stops"]["out-of-date"]
         for stop in ("verify", "verify-unrelated", "verify-fix", "verify-fix-review", "sync-review", "sync-fix"):
             document["stops"][stop]["reenter"] = "verification"  # the last two re-enter the sync since issue 2389
@@ -539,11 +552,50 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
 
         result = engine_migrate.migrate(run, source, self.table)
 
-        self.assertEqual(result, engine_migrate.Migrated(from_digest, sums_digest(source), ("deliver/continue-sync",)))
+        self.assertEqual(result, engine_migrate.Migrated(from_digest, sums_digest(source),
+                                                         ("deliver/continue-sync", "deliver/land-gate", "deliver/land-held",
+                                                          "deliver/main-merge", "deliver/main-merge-gap")))
         self.assertEqual(engine_migrate.digest(run / "procedure"), sums_digest(source))
         self.assertEqual(self.reentry(run).step, "continue-sync")
         migrated = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "procedure_migrated"]
         self.assertEqual([(e["from"], e["to"]) for e in migrated], [(from_digest, sums_digest(source))])
+
+    @staticmethod
+    def before_main_merge_edit(directory: Path) -> None:
+        """The three entries as they were before a conflict with main was resolved: no `main-merge` step, no `conflict` or
+        `held` mapping of `continue-sync`, and no `main-merge.json`."""
+        for name in ("deliver", "default", "outline"):
+            path = directory / f"{name}.json"
+            document = json.loads(path.read_text(encoding="utf-8"))
+            MigrateTest.without_land_held(document)
+            document["steps"] = [item for item in document["steps"] if item["id"] not in ("main-merge", "main-merge-gap")]
+            for item in document["steps"]:
+                if item["id"] == "continue-sync":
+                    del item["on"]["conflict"], item["on"]["held"]
+            path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        (directory / "main-merge.json").unlink()
+
+    def test_a_run_stopped_out_of_date_on_the_copy_before_the_main_merge_is_migrated_and_its_conflict_starts_it(self):
+        older, source = self.procedures("before-main-merge", self.before_main_merge_edit), self.procedures("source")
+        run = self.stopped_at_verify(older)
+        engine_ledger.append_event(run, {"event": "run_continued", "at": AT, "step": "continue-sync"})
+        self.visit(run, "continue-sync", 1, "behind", {"verdict": "behind", "behind": 1, "files": ["shared.txt"], "named": []})
+        refused = engine_check.verdict(run / "procedure", self.table.project_ids(), caps=False)[1]["refusals"]
+        self.assertIn("unmapped_outcome", json.dumps(refused))
+        self.assertIn("conflict", json.dumps(refused))
+
+        result = engine_migrate.migrate(run, source, self.table)
+
+        self.assertIsInstance(result, engine_migrate.Migrated)
+        self.assertIn("deliver/continue-sync", result.changed)
+        self.assertEqual(self.reentry(run).step, "continue-sync")
+        procedure = json.loads((run / "procedure/deliver.json").read_text(encoding="utf-8"))
+        inputs = engine_rounds.run_inputs(run, procedure, INPUTS)
+        events = engine_shell.core_events(run, engine_ledger.replay(run / "events.jsonl"), engine_core.group_ids(procedure))
+        continue_at(procedure, inputs, events)
+        events += events_of([("continue-sync", "conflict", {"verdict": "conflict", "behind": 1, "files": ["shared.txt"]})])
+        action = engine_core.replay(procedure, inputs, events).action
+        self.assertEqual((type(action), action.step), (engine_core.RunCall, "main-merge"))
 
     @staticmethod
     def before_answer_reader_edit(directory: Path) -> None:

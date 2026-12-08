@@ -3,12 +3,12 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 Contract:
-- `STATES` names the seventy-two screens the sprint block, the finished list, the message life, the
+- `STATES` names the seventy-five screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
   the sprint block with its fold opened (`SPRINT_FOLD`, where Tell now sits) and its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
   sprint opens beside Tell the manager, the before picture; `owner-check` is the sprint block with a held
-  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `card-parts` is one approved sprint with three open question cards: one carrying its what, why you, steps and after in a round of its own, one carrying none (the console says no steps were given) and a look card with its before and after pair, shot at 1440 and 480 px (`console_screenshot_card_parts`, #1798; a base console drops the first card's round and draws the other two, the before picture); `coming-up` is a ready check beside a check and a decision that are not ready (`console_screenshot_coming_up`), the decision's line opened and its second option clicked after the style reads, and the run fails (as a page style) when the focus is not on that option after the redraw, or the page draws no such line on a console that lists Coming up (#2260); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault; after its picture the run reads the report links (`ROW_OPEN_LINKS`) and fails the shot when one of the five is missing or under 24 by 24 px, an untitled task's included, then opens End the sprint, asks a stop, taps the report fold twice and the row's head twice, and fails it when a stopping control sits above the row's last part before the End fold or beside or under Tell, the fold's rule has under 12 px of clear space, or the second tap on either does not close the row and hide Tell; the links and stopping controls are read again at 390 px whatever width the shot is, so a phone-only fault fails the run (#1794); `stopped-runs` (#2357) is the first project with three runs stopped for the owner's decision under `fixture.engine_runs` (`STOPPED_RUNS`), each recording the tracker identity of `owner/web`, which is where the console reads its issue: the stand-in tracker reads one issue closed, one open and does not know the third (`console_screenshot_stand_ins`), so the console draws run lines for the open and the unknown issue only and no stop card, and a base console, which has no issue states read, draws a card for each, the before picture; `spend-page` is the `/spend` page over seeded transcripts: a
+  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `card-parts` is one approved sprint with three open question cards: one carrying its what, why you, steps and after in a round of its own, one carrying none (the console says no steps were given) and a look card with its before and after pair, shot at 1440 and 480 px (`console_screenshot_card_parts`, #1798; a base console drops the first card's round and draws the other two, the before picture); `coming-up` is a ready check beside a check and a decision that are not ready (`console_screenshot_coming_up`), the decision's line opened and its second option clicked after the style reads, and the run fails (as a page style) when the focus is not on that option after the redraw, or the page draws no such line on a console that lists Coming up (#2260); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault; after its picture the run reads the report links (`ROW_OPEN_LINKS`) and fails the shot when one of the five is missing or under 24 by 24 px, an untitled task's included, then opens End the sprint, asks a stop, taps the report fold twice and the row's head twice, and fails it when a stopping control sits above the row's last part before the End fold or beside or under Tell, the fold's rule has under 12 px of clear space, or the second tap on either does not close the row and hide Tell; the links and stopping controls are read again at 390 px whatever width the shot is, so a phone-only fault fails the run (#1794); `stopped-runs` (#2357) is the first project with three runs stopped for the owner's decision under `fixture.engine_runs` (`STOPPED_RUNS`), each recording the tracker identity of `owner/web`, which is where the console reads its issue: the stand-in tracker reads one issue closed, one open and does not know the third (`console_screenshot_stand_ins`), so the console draws run lines for the open and the unknown issue only and no stop card, and a base console, which has no issue states read, draws a card for each, the before picture; `desk-busy-idle` (#2399) is a busy sprint (three runs stopped with no card, a manager session read working, a delivery that moved ten minutes ago, an open question card) beside a truly idle one (one stopped run, no session row), shot on the desk page (`console_screenshot_desk_rows`; a base console draws both lanes idle, the before picture); `spend-page` is the `/spend` page over seeded transcripts: a
   running sprint's manager session, an outside-sprint session and one workflow run, with spend on
   at least four of the last seven days, and a second sprint, each sprint's one engine run with a ledger under `fixture.engine_runs` (`SPEND_RUNS`, #1796), so the page's Time section has a sentence and two rows (a base console draws the page without the section: the before picture); `notices-fold` is `owner/web`'s open Notices fold
   over two sprints whose live-fault claims name one file: on the branch's console the sprint blocks
@@ -113,6 +113,14 @@ Contract:
   each clicks the fold and its thread's summary (`DEEPER_BASE_THREAD`), which is the before
   picture, its `deeper` None; `main` prints `does not show` for a shot for which `deeper_shows`
   is false (`DEEPER_SAID`), a None reading passing only when `serves_reading_panel` is false.
+  `activation-cards-open` is the same sprint with both questions open (the stale card shown beside the live one, the
+  state before the console closes it) and `activation-cards` the one with the stale card closed, so the two are the
+  before and after pictures of the console card, each also drawn at 1440 and 390 px by `just console-screenshots`.
+  `activation-cards` (#2403, ADR-console-115) is one sprint of `owner/web` with two questions that each name a
+  merge to switch on (`activate`), one per merge, and one `question.withdrawn` row with `activated {merge,
+  revision}` for the first: the page draws the first only as the digest line (this computer runs it) and the
+  second as a live card; `just console-screenshots` also draws it at 1440 and 390 px. It starts no activation
+  reading: the seed writes the closure the service would have appended.
   `activation-tooling` and `activation-host` are the desk with no sprint and an
   activation reading of merged changes this host is built from, none a console file: the first
   changes only agent tooling (a `python/` file and a skill), so its one line reads the
@@ -301,23 +309,28 @@ from .console_screenshot_card_parts import CARD_PARTS_STATE, seed_card_parts
 from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_CLOSED_ROW, COMING_UP_ROW, COMING_UP_STATE, coming_up_focus, coming_up_style_checks, seed_coming_up
 from .console_land_queue import land_queue_reader
 from .console_screenshot_desk_rows import (
-    DESK_LANES_STATE, DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, REPORT_TASKS, SPEND_PAGE_STATE, SPEND_RUNS, ROW_HEAD, ROW_OPEN_CANCEL, ROW_OPEN_FOLD, ROW_OPEN_LINKS, ROW_OPEN_PARTS, ROW_OPEN_STOP, read_row_open, row_open_misses,
-    seed_desk_lanes, seed_desk_row_open, seed_desk_rows, seed_spend_page_sprint, write_lane_runs)
+    BUSY_IDLE_RUNS, DESK_BUSY_IDLE_STATE, DESK_LANES_STATE, DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, REPORT_TASKS, SPEND_PAGE_STATE, SPEND_RUNS, ROW_HEAD, ROW_OPEN_CANCEL, ROW_OPEN_FOLD, ROW_OPEN_LINKS, ROW_OPEN_PARTS, ROW_OPEN_STOP, read_row_open, row_open_misses,
+    seed_desk_busy_idle, seed_desk_lanes, seed_desk_row_open, seed_desk_rows, seed_spend_page_sprint, write_lane_runs)
 from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, SPRINT_FOLD, control_report, open_end_fold, open_sprint_folds
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
 from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnection, door_connection as _door_connection
 from .console_test_support import hook_body, write_registry
 
 STOPPED_RUNS_STATE = "stopped-runs"
+ACTIVATION_CARDS_STATE = "activation-cards"
+ACTIVATION_OPEN_STATE = "activation-cards-open"
+# The two merges the activation-cards state's questions ask to switch on, and the revision this host runs: the first is its ancestor.
+ACTIVATION_MERGES = ("1258125812581258125812581258125812581258", "3690369036903690369036903690369036903690")
+ACTIVATION_REVISION = "1258125812581258125812581258125812581258"
 STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-open", "sprint-fold-open", "sprint-goal-picture",
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
-          "owner-check", "owner-check-steps", CARD_PARTS_STATE, "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, "spend-page", "notices-fold",
+          "owner-check", "owner-check-steps", CARD_PARTS_STATE, "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, "spend-page", "notices-fold",
           "notice-post-open", "live-fault", STOPPED_RUNS_STATE, "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
-          "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", "register-apply",
+          "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", ACTIVATION_OPEN_STATE, ACTIVATION_CARDS_STATE, "register-apply",
           "register-draft", "register-reconcile-apply", "register-reconcile-draft", "adoption-merge", "adoption-moved", "adoption-failed", "sharing-panel",
           "sharing-off", "sharing-unreadable", "sharing-reached", "guest-page", "guest-steer", "owner-actors",
           "owner-accounts", "host-alerts-panel")
@@ -2162,8 +2175,9 @@ class _Seed:
                look: bool = False, report_extra: Mapping | None = None,
                issues: Sequence[Mapping] | None = None,
                then: tuple[float, Sequence[Mapping]] | None = None,
-               goal_picture: bytes | None = None) -> tuple[str, str]:
-        """One approved sprint with a started manager; returns `(sprint_id, goal)`.
+               goal_picture: bytes | None = None, short_id: str | None = None) -> tuple[str, str]:
+        """One approved sprint with a started manager; returns `(sprint_id, goal)`. `short_id` is the launched short id its
+        `manager.started` row names, which ties the manager's session rows to the sprint.
 
         `report_extra` is merged into the `sprint.reported` row's `report`; `issues` replaces its default issue
         rows, and `then` is a second `sprint.reported` row, that many seconds ago, with those issue rows."""
@@ -2176,7 +2190,7 @@ class _Seed:
         self.put(started, "goal.stated", project, {**base, **listed})
         self.put(started - 10, "manager.started", project, {
             "sprint_id": sid, "profile": "work-main",
-            "session_name": manager.session_name(project, sid)})
+            "session_name": manager.session_name(project, sid), **({} if short_id is None else {"short_id": short_id})})
         self.put(started - 40, "brief.sent", project, {**base, "version": 1, "brief": {
             "title": title, "done": f"{title}, merged and checked.",
             "slices": ["the first slice", "the second slice"], "excluded": [],
@@ -2457,6 +2471,23 @@ def _seed_adoption(seed: _Seed, state: str, root: str) -> None:
         "base": "main"})
 
 
+def seed_activation_cards(seed: _Seed, web: str, closed: bool = True) -> None:
+    """One sprint of `web` with two questions that name the merge they ask the owner to switch on: the first closed
+    by the console because this host runs it (`question.withdrawn` with `activated`) when `closed`, the second still
+    open; without `closed` both stay open, the stale card the console has not yet closed."""
+    sid, goal = seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE)
+    base = {"sprint_id": sid, "goal": goal}
+    asks = [f"Switch on the {name} change?" for name in ("upload-row", "settings-form")]
+    asked = seed.put(MINUTE * 4, "questions.asked", web, {**base, "blocker": False, "questions": [
+        {"question": ask, "blocks": "the next slice", "options": ["Switched it on", "Later"],
+         "recommended": "Switched it on", "activate": {"merge": merge}}
+        for ask, merge in zip(asks, ACTIVATION_MERGES)]})
+    if closed:
+        seed.put(MINUTE * 2, "question.withdrawn", web, {
+            **base, "round": asked.seq, "index": 0, "question": asks[0],
+            "activated": {"merge": ACTIVATION_MERGES[0], "revision": ACTIVATION_REVISION}})
+
+
 def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, str] = (READ_QUESTION, READ_ANSWER), colleague_identity: str | None = None) -> tuple[str, ...]:
     """Seed the events of `state`; returns the sprint ids whose transcripts the state writes.
 
@@ -2570,6 +2601,10 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
         seed_desk_row_open(seed, web)
     elif state == DESK_LANES_STATE:
         seed_desk_lanes(seed, web)
+    elif state == DESK_BUSY_IDLE_STATE:
+        seed_desk_busy_idle(seed, web, web_root)
+    elif state in (ACTIVATION_OPEN_STATE, ACTIVATION_CARDS_STATE):
+        seed_activation_cards(seed, web, closed=state == ACTIVATION_CARDS_STATE)
     elif state == "inbox-card":
         seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE, asks=True)
         seed.check(web, 11, 3 * MINUTE)
@@ -2829,9 +2864,9 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         accounts=accounts, config=config, state=state_dir, projects=projects,
         holding=(12,) if state in ("waiting-its-turn", DESK_ROWS_STATE) else (), deaf=state == "manager-cannot-hear",
         activating=ACTIVATION_PATHS.get(state, ()), registering=state in REGISTER_STATES,
-        adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE, DESK_LANES_STATE),
+        adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE),
         stopping=state == STOPPED_RUNS_STATE,
-        engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, SPEND_PAGE_STATE, STOPPED_RUNS_STATE) else None)
+        engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, SPEND_PAGE_STATE, STOPPED_RUNS_STATE) else None)
     write_registry(fixture.registry, [
         {"project_id": name, "root": str(path)} for name, path in zip(PROJECTS, projects)])
     at = [_iso(now_s)]
@@ -2852,6 +2887,8 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         log.close()
     if state == DESK_LANES_STATE:
         write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s)
+    elif state == DESK_BUSY_IDLE_STATE:
+        write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s, BUSY_IDLE_RUNS)
     elif state == SPEND_PAGE_STATE:
         write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s, SPEND_RUNS, MINUTE)
     elif state == STOPPED_RUNS_STATE:
@@ -3397,7 +3434,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             open_sprint_folds(page)
             if state != "desk-spend":
                 page.evaluate(OPEN_THREAD_FOLDS)
-        elif (state == "live-fault" and declares_live_faults()) or state in ("tell-box-open", DESK_ROW_OPEN_STATE, DESK_LANES_STATE):
+        elif (state == "live-fault" and declares_live_faults()) or state in ("tell-box-open", DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE):
             page.click(SPRINT_FOLD)
         if pooled:
             for selector in ("#pool:not([hidden])", "#pool .pool-session time", ".sprint-account"):

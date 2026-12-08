@@ -1318,6 +1318,16 @@ commit again on a reading taken before it; a run that ended not `ok` withholds n
 is one stderr line `console: activation_poll_failed <Type>: <message>` and the loop goes on. Without a reader no
 thread starts and no line is shown.
 
+After each poll that returned a reading (#2403, ADR-console-115), `_close_activated` reads the open questions with an
+`activate` merge in the sprints of the project whose root is the reading's root, under the ingest lock, then asks
+`activation.contains(root, merge, reading.revision)` for each distinct merge outside it. Under the lock again it
+appends, in one append, a `question.withdrawn` row `{"sprint_id", "goal", "round", "index", "question", "activated":
+{"merge", "revision"}}` for each whose answer was True and that is still open; False, None, a reading without a
+revision and a card of another project's root append nothing. The same pass closes a tracker act card: an open,
+unanswered record of that project whose item carries `activates` (the sha its held check probes, #2403) and no
+`activated_at` mark, for which `contains` is True, gets one `inbox.activated` row `{"key", "comment_id", "merge",
+"revision"}` in the same append, but only if under the lock the record still has that `comment_id` and `activates`.
+
 The owner's Activate (#1193): `POST /api/activate`, a page write whose body is exactly one JSON
 object `{"commit": <40 lowercase hex>}` of at most `MAX_ACTIVATE_BYTES` (the `_json_body` 411, 415
 and 413 rules apply; any other body is 400 `bad activation`). It is answered 409 `text/plain`, one
@@ -1426,6 +1436,7 @@ per registered project, the issues of the shown stopped runs in the engine state
 `_forge_read` (`console: issue_states_read_failed <project_id> <Type>: <message>`), at most `MAX_TITLES_PER_CALL` issues a poll across all the project's trackers, the others in the next polls in turn (`movement.states_batch`). Each issue is read in the tracker its run recorded in `run.json` (`RunState.tracker`, `movement.tracker_slug`); a legacy run that recorded none reads as `github:<inputs.repo>` (`engine_runs.run_tracker`), and the checkout's origin is never consulted: a run with no readable tracker leaves its issue unknown (`_stopped_trackers`). One poll reads one tracker of the project, the next the following one in sorted order (`_states_turn`). The cursor is kept per (project, tracker) and advances after every attempted batch, a failed one included, so a batch that keeps failing never keeps the others from being asked. A good read replaces the reading of its batch and keeps the rest of the project's, a failed read keeps the last one, and a read finished after the stop changes
 nothing. A reading is kept with the tracker it was read in and counts only while the issue's run still names that tracker: the poll drops the others, the view ignores them, and a result finished after the run's tracker changed is not kept. `derive_view` gets the closed numbers per project as `closed_issues`, so a stopped run whose issue reads closed shows nowhere. The cost is one forge call per project with a shown stopped run per
 `MOVEMENT_SECONDS`, and while a number of the batch does not resolve up to `2 * MAX_TITLES_PER_CALL - 1` calls (the halving of `movement._read_halving`), repeated each poll; the reading is kept in memory only and never logged, so a restart reads again and the run shows until the first good read.
+Stop messages: after each engine read and each issue-state read, under the ingest lock (`_post_stops`), the console appends one `sprint.messaged` row carrying `engine_stop` (`engine_runs.stop_key`) and `engine_runs.stop_message`'s text for every shown stopped run whose stop waits on someone (`engine_runs.stop_awaited`: its need is not `nothing` and it is not `engine-updated`) in a registered project. A run whose tracker is readable posts only once its issue is read open by a read begun after the console first saw that stop (an earlier stop's reading does not count), never when it reads closed; a run with no readable tracker posts at its first engine read. The row goes to the newest open sprint that names the run's issue or whose manager started the run, and to none when there is no such sprint. A stop posts once per project, found by its key (the run, the stop's name, and the time and ledger position of its last decisive event) among the messages of all the project's sprints, so a re-read, a restart and a newer sprint post nothing and a later stop posts again. The message names the step of the stop's recorded `stop_reached`. The sprint is then reserved and nudged as `send_message` does, after the lock. No owner card is raised.
 The sessions half (#1185): under the same lock the poll computes, per running project,
 `view.sprint_sessions_of` (the live sessions that carry a running sprint's manager name, are its
 `manager_session` or run a delivery of one of its issues); only for a project with at least one
@@ -1803,6 +1814,12 @@ profile: a `Wait` while that profile reads out. It also keeps the quota mark `_q
 memory, lost on a restart): a started manager with work and an account that is out joins it, a
 sprint without work leaves it. `_moved` is `idle.last_moved` of the log, rebuilt at construction and
 extended by `_fold`, so a run that moved and then ended (`delivery.gone`) still holds the nudge.
+`_worked` (#2399) is `activity.fold` of the log (the working intervals of each session and the delivery-moving intervals of each
+session's runs), kept in memory only and written nowhere: rebuilt from the log at construction beside `_moved`, extended by `_fold`
+on every append, and pruned (`activity.prune`) of intervals that ended more than `HOST_WEEK_DAYS` + 2 days before the clock, the host
+week window plus a day, an open one kept. It is handed to `derive_view` as `activity` in the owner's view and in each guest's view
+(which names the sprints a guest can see, so another project's sessions reach none of them), so a sprint's lane draws its manager's
+working time and its deliveries' moving time as working, and a service rebuilt from the same log draws the same.
 `nudge_idle()`, called by `_poll_loop` after `revive()` in its own try (a failure is `console:
 idle_nudge_failed <Type>: <message>`) and returning at once without a nudger, runs under the lock
 over each open sprint that is in none of `_nudging`, `_launching` and `_stopping`: the manager's
@@ -1822,7 +1839,13 @@ waiting count and its quota; a sprint not out whose manager row is not `started`
 nothing while the report's stated wait or pause holds, `sprints.stated_hold`, #1380: no nudge and
 no `manager.no_progress` row are made then, while message, answer, brief and stop sends do not
 read it): `GIVE_UP` appends one `manager.no_progress {sprint_id, goal, status}` (the report's status line or
-null), `NUDGE` reserves the sprint in `_nudging` and dispatches `_idle_nudge` after the lock.
+null), `NUDGE` reserves the sprint in `_nudging` and dispatches `_idle_nudge` after the lock. `idle.next_step` also gets
+`answered_ms` and `moved_ms` (#2399), `view.sprint_progress`'s two readings (the manager session's latest working moment from `_worked`; the latest
+movement of any delivery or engine run of the sprint, whichever session runs it), here and in `_idle_due`, so a manager that answered its last nudge,
+or a sprint whose work moved since it, is nudged again, not given up on. Before it decides, a sprint whose `no_progress_at` is set
+but for which `view.no_progress_shown` is false (the manager worked, or a delivery moved, after the card's window start) gets one
+`manager.progressed {sprint_id}` row and nothing else that poll; the sprint fold clears `no_progress_at` and `idle_nudges` on it, so nudging resumes,
+and it is not the owner's Continue (the digest and the thread ignore it). It is written once per stale card.
 `_idle_nudge(sprint_id, forced)` decides again under the lock (`_idle_due`), reads the listing off
 the lock (a manager not listed sends nothing and appends nothing: the bring-back owns a gone
 manager), decides once more under the lock (the quota recheck, bound to the listed session: a folded manager session with another id sends nothing, #1381) and sends nothing when the fresh listing's reading of the manager shows it `working` (`_working_now`: a reading not newer than the session's newest hook does not count), calls the nudger off the lock with a
@@ -2008,13 +2031,14 @@ from urllib.parse import parse_qsl
 from agent_tools.console import (
     action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
+from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
 from agent_tools.console.pictures import NotPng, checked_complete_png, store as store_png  # `state_goal` has a `pictures` parameter
 from agent_tools.console.event_log import (
-    BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
-    MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
+    BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, INBOX_ACTIVATED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
+    MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_PROGRESSED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
     MANAGER_STOPPED, MANAGER_WAITING, MANAGER_WOKEN, NOTICE_NUDGED, NOTICE_POSTED, NOTICE_WITHDRAWN,
     LOOK_RECORDED, PERMIT_JUDGED, PERMIT_LANDED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_KEYED,
     QUESTION_ANSWERED, QUESTION_WITHDRAWN, QUESTIONS_ASKED,
@@ -2022,9 +2046,10 @@ from agent_tools.console.event_log import (
     SPRINT_ANSWERED, SPRINT_CONTINUED, SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_CLOSED, SPRINT_READ, SPRINT_REPORTED, SPRINT_STOP_REQUESTED, Event,
     EventLog, utc_now)
 from agent_tools.console.view import (
-    INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
+    HOST_WEEK_DAYS, INBOX_CHANGED, InboxRecord, ReadState, derive_view, encode_view, fresh_wait, health_change, inbox_changes,
     inbox_past, inbox_records, is_waiting, offers_activate, project_for, project_states, read_states,
-    registry_changes, sprint_absent_managers, sprint_nudge_replies, sprint_sessions_of,
+    registry_changes, no_progress_shown, sprint_absent_managers, sprint_issue_numbers, sprint_nudge_replies, sprint_progress,
+    sprint_sessions_of,
     sprint_waiting, tracker_sprint, wait_signals)
 from agent_tools.project_contract import agent_platform
 from agent_tools.system.forge_api import ForgeError
@@ -4763,6 +4788,7 @@ class ConsoleService(ActionPermit):
         self._unmatched: set[str] = set()
         self._move_notes: dict[str, capacity.MoveNote] = {}
         self._moved: dict[str, int] = {}
+        self._worked = worked_activity.Fold()
         self._listing = (
             (lambda: sessions.read_session_registry(self._session_dirs()))
             if listing is None else listing)
@@ -4855,6 +4881,8 @@ class ConsoleService(ActionPermit):
         self._state_reader = state_reader
         # project id to each issue's (tracker slug, closed) last read
         self._closed_issues: dict[str, dict[int, tuple[str, bool]]] = {}
+        # the keys (`engine_runs.stop_key`) of the awaited stops whose issue a read taken after the stop was seen found open
+        self._stops_read_open: set[str] = set()
         self._states_turn: dict[str, str] = {}  # project id to the tracker slug its states were last asked of
         # (project id, tracker slug) to the last issue asked (`movement.states_batch`)
         self._states_cursor: dict[tuple[str, str], int] = {}
@@ -4998,6 +5026,7 @@ class ConsoleService(ActionPermit):
             self._deliveries = deliveries.delivery_states(events)
             self._engine_ended = engine_runs.ended_runs(events)
             self._moved = idle.last_moved(events)
+            self._worked = self._pruned_activity(worked_activity.fold(events))
             self._sprints = sprints.sprint_states(events)
             self._withdrawn = sprints.withdrawn_ids(events)
             self._owner_notices = sprints.owner_notices(events)
@@ -5225,6 +5254,10 @@ class ConsoleService(ActionPermit):
                 return
             worker.join()
 
+    def _pruned_activity(self, folded: worked_activity.Fold) -> worked_activity.Fold:
+        """`folded` without the intervals that ended before the host week window (`HOST_WEEK_DAYS` and the day of UTC midnight) plus a day."""
+        return worked_activity.prune(folded, int(self._clock() * 1000) - (HOST_WEEK_DAYS + 2) * 86_400_000)
+
     def _view_inputs(self) -> dict:
         """The `derive_view` inputs of the owner's view as they stand; `_ingest` held, no side effect."""
         adoption, action, apply_items = self._approval_view()
@@ -5336,7 +5369,7 @@ class ConsoleService(ActionPermit):
         apply_items = inputs["apply_items"]
         access = self._access
         name = self._tailnet_name
-        view = encode_view(derive_view(**inputs, engine_events=self._engine_events, engine_roots=self._engine_roots, engine_earlier=self._engine_earlier, host=self._host_name, sharing=guest.sharing_entry(
+        view = encode_view(derive_view(**inputs, engine_events=self._engine_events, engine_roots=self._engine_roots, engine_earlier=self._engine_earlier, activity=self._worked, host=self._host_name, sharing=guest.sharing_entry(
             access, name,
             guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
             self._guest_reading, self.guest_socket,
@@ -5374,7 +5407,7 @@ class ConsoleService(ActionPermit):
                 started = frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
                                     if sprint.started_by == login)
                 derived = guest.mark_steer(
-                    guest.scrub(derive_view(**guest.scoped(inputs, projects, started)), pool, running,
+                    guest.scrub(derive_view(**guest.scoped(inputs, projects, started), activity=self._worked), pool, running,
                                 own_signin=own),
                     login, started,
                     frozenset(slot for slot, started in tracker_starters.items() if started == login))
@@ -7889,10 +7922,11 @@ class ConsoleService(ActionPermit):
 
     def _waiting(self, sprint: sprints.SprintState) -> int:
         """Under the ingest lock: how many open records of the sprint's project wait on the owner. A record
-        that is a not-due wait or not ready is a line, never the owner's item (`is_waiting`, `inbox.is_not_ready`)."""
+        that is a not-due wait or not ready is a line, never the owner's item (`is_waiting`, `inbox.is_not_ready`),
+        and neither is one the console closed because this host runs its merge (`activated_at`, #2403)."""
         records = [r for r in self._inbox.values()
                    if r.item.get("project_id") == sprint.project_id and not r.item["answered"]
-                   and not is_waiting(r.item) and not inbox.is_not_ready(r.item)]
+                   and not is_waiting(r.item) and not inbox.is_not_ready(r.item) and r.activated_at is None]
         return sprint_waiting(sprint, records)
 
     def _waiting_logins(self) -> frozenset[str]:
@@ -9440,9 +9474,16 @@ class ConsoleService(ActionPermit):
                         sprint.manager is None or sprint.manager.state != sprints.STARTED
                         or (session is not None and session.state == sessions.WORKING)):
                     self._quota_held.discard(sprint_id)
+                answered, moved = sprint_progress(sprint, self._worked, self._deliveries, self._engine_states,
+                                                  self._engine_events, now)
+                if sprint.no_progress_at is not None and not no_progress_shown(sprint, answered, moved):
+                    # the card is no longer true: the manager answered or a delivery moved since its window start
+                    self._apply(self.log.append([(MANAGER_PROGRESSED, sprint.project_id, {"sprint_id": sprint_id})]))
+                    continue
                 step = idle.next_step(sprint, waiting, session, self._active_ms(sprint, session),
                                       quota is not None, now, run_ms=self._run_moved(session),
-                                      run_wait=self._run_wait(sprint, session, now))
+                                      run_wait=self._run_wait(sprint, session, now), answered_ms=answered,
+                                      moved_ms=moved)
                 if step == idle.GIVE_UP:
                     status = sprint.report.status if sprint.report is not None else None
                     self._apply(self.log.append([(MANAGER_NO_PROGRESS, sprint.project_id, {
@@ -9496,10 +9537,12 @@ class ConsoleService(ActionPermit):
         if selected is not None and session is not None and session.session_id != selected:
             return None
         now = int(self._clock() * 1000)
+        answered, moved = sprint_progress(sprint, self._worked, self._deliveries, self._engine_states,
+                                          self._engine_events, now)
         step = idle.next_step(
             sprint, self._waiting(sprint), session, self._active_ms(sprint, session),
             self._quota_wait(sprint) is not None, now, forced, self._run_moved(session),
-            run_wait=self._run_wait(sprint, session, now))
+            run_wait=self._run_wait(sprint, session, now), answered_ms=answered, moved_ms=moved)
         return (sprint, project.root) if step == idle.NUDGE else None
 
     def _working_now(self, observed: sessions.Observation) -> bool:
@@ -10607,6 +10650,51 @@ class ConsoleService(ActionPermit):
             if appended:
                 self._fold(appended)
             self._publish()
+            reserved = self._post_stops()
+        for sprint_id in reserved:
+            self._dispatch_nudge(sprint_id)
+
+    def _post_stops(self) -> list[str]:
+        """Under the ingest lock: post one message per awaited stop of a shown run to its sprint's manager.
+
+        The sprint ids returned are reserved for a nudge, which the caller dispatches after the lock.
+        """
+        if self._closed or self._stop.is_set():
+            return []
+        now_ms = int(self._clock() * 1000)
+        rows: list[tuple[str, str, dict]] = []
+        seen: set[str] = set()  # the keys of the awaited stops now shown, posted or not
+        for state in self._engine_states:
+            if (state.project not in self._states or engine_runs.engine_entry(state, now_ms) is None
+                    or not engine_runs.stop_awaited(state)):
+                continue
+            events = self._engine_roots.get(state.run, ())
+            key = engine_runs.stop_key(state, events)
+            seen.add(key)
+            slug = movement.tracker_slug(state.tracker)
+            # a reading taken for an earlier stop of the run does not clear this one: the issue may have closed since
+            if (self._state_reader is not None and slug is not None
+                    and (key not in self._stops_read_open
+                         or self._closed_issues.get(state.project, {}).get(state.issue) != (slug, False))):
+                continue
+            named = [s for s in self._sprints.values()
+                     if s.project_id == state.project and s.stopped_at is None and sprints.ended_at(s) is None
+                     and (state.issue in sprint_issue_numbers(s)
+                          or (state.starter is not None and manager.is_manager_session(s, state.starter)))]
+            if not named:
+                continue
+            sprint = max(named, key=lambda s: s.stated_seq)
+            if any(m.engine_stop == key for s in self._sprints.values() if s.project_id == state.project
+                   for m in s.messages) or any(row[2][sprints.ENGINE_STOP] == key for row in rows):
+                continue  # posted already, to whichever sprint of the project was newest then
+            rows.append((SPRINT_MESSAGED, state.project, {
+                "sprint_id": sprint.sprint_id, "goal": sprint.goal, "text": engine_runs.stop_message(state, events),
+                sprints.ENGINE_STOP: key}))
+        self._stops_read_open &= seen
+        if not rows:
+            return []
+        self._apply(self.log.append(rows))
+        return [sid for sid in dict.fromkeys(row[2]["sprint_id"] for row in rows) if self._reserve_nudge(sid)]
 
     def _poll_loop(self) -> None:
         polls = (("poll_sessions", "session_poll"), ("poll_deliveries", "delivery_poll"),
@@ -10650,6 +10738,7 @@ class ConsoleService(ActionPermit):
         self._deliveries = deliveries.delivery_states(appended, self._deliveries)
         self._engine_ended = engine_runs.ended_runs(appended, self._engine_ended)
         self._moved = idle.last_moved(appended, self._moved)
+        self._worked = self._pruned_activity(worked_activity.fold(appended, self._worked))
         self._sprints = sprints.sprint_states(appended, self._sprints)
         self._withdrawn = sprints.withdrawn_ids(appended, self._withdrawn)
         self._owner_notices = sprints.owner_notices(appended, self._owner_notices)
@@ -10840,6 +10929,61 @@ class ConsoleService(ActionPermit):
             if found != self._activation or self._shown_activation() != before:
                 self._activation = found
                 self._publish()
+        if found is not None:
+            self._close_activated(found, began)
+
+    def _close_activated(self, reading: activation.Activation, began: int) -> None:
+        """Close each open activation card of the reading's project whose merge this host runs (#2403).
+
+        A card is a manager's question with an `activate` merge (withdrawn) or a tracker act prompt whose item
+        carries `activates` (marked by an `inbox.activated` row). `activation.contains` runs git, so it runs outside
+        the ingest lock; a card is closed only if it is still open under the lock, so an owner's answer meanwhile
+        is never overwritten, and only if no later reading (poll number above `began`) has been applied meanwhile,
+        so a rollback it saw is never overtaken by this older reading's closure.
+        """
+        revision = reading.revision
+        if revision is None:
+            return
+        with self._ingest:
+            cards = [(sprint.sprint_id, question.round_id, question.index, question.activate)
+                     for sprint in self._sprints.values()
+                     if (project := self._states.get(sprint.project_id)) is not None
+                     and project.root == reading.root
+                     for question in sprints.activation_cards(sprint)]
+            prompts = [(project_id, record.item["key"], record.item.get("comment_id"), record.item["activates"])
+                       for (project_id, _), record in self._inbox.items()
+                       if (project := self._states.get(project_id)) is not None and project.root == reading.root
+                       and record.activated_at is None and record.item.get("answered") is not True
+                       and isinstance(record.item.get("activates"), str)
+                       and isinstance(record.item.get("key"), str) and "comment_id" in record.item]
+        merges = {merge: activation.contains(reading.root, merge, revision)
+                  for merge in {*(card[3] for card in cards), *(prompt[3] for prompt in prompts)}}
+        contained = [card for card in cards if merges[card[3]] is True]
+        reached = [prompt for prompt in prompts if merges[prompt[3]] is True]
+        if not contained and not reached:
+            return
+        with self._ingest:
+            if began < self._activation_applied:
+                return
+            rows = []
+            for sprint_id, round_id, index, merge in contained:
+                sprint = self._sprints.get(sprint_id)
+                still = sprint is not None and any(
+                    (question.round_id, question.index, question.activate) == (round_id, index, merge)
+                    for question in sprints.activation_cards(sprint))
+                if still:
+                    asked = next(q for q in sprint.questions if (q.round_id, q.index) == (round_id, index))
+                    rows.append((QUESTION_WITHDRAWN, sprint.project_id, {
+                        "sprint_id": sprint_id, "goal": sprint.goal, "round": round_id, "index": index,
+                        "question": asked.question, "activated": {"merge": merge, "revision": revision}}))
+            for project_id, key, comment_id, merge in reached:
+                record = self._inbox.get((project_id, key))
+                if (record is not None and record.activated_at is None and record.item.get("answered") is not True
+                        and record.item.get("comment_id") == comment_id and record.item.get("activates") == merge):
+                    rows.append((INBOX_ACTIVATED, project_id, {
+                        "key": key, "comment_id": comment_id, "merge": merge, "revision": revision}))
+            if rows:
+                self._apply(self.log.append(rows))
 
     def _shown_activation(self) -> activation.Activation | None:
         """The reading the page and Activate go by: none while a successful run awaits a reading begun after it."""
@@ -11507,6 +11651,7 @@ class ConsoleService(ActionPermit):
             return
         with self._ingest:
             wanted = self._stopped_trackers()
+            asked_stops = self._awaited_stops()  # the stops a read finished from here on may clear
             changed = False
             for project_id in list(self._closed_issues):
                 current = wanted.get(project_id, {})
@@ -11540,12 +11685,16 @@ class ConsoleService(ActionPermit):
                 lambda: self._state_reader(slug, batch, cancelled=self._stop.is_set))
             if ended:
                 return
+            reserved: list[str] = []
             with self._ingest:
                 if project_id in self._states and not self._closed and not self._stop.is_set():
                     self._states_turn[project_id] = slug  # a failed batch is not asked again at once
                     self._states_cursor[(project_id, slug)] = cursor
                     if found is None:
                         continue
+                    self._stops_read_open.update(
+                        key for key, (project, issue, tracker) in asked_stops.items()
+                        if project == project_id and tracker == slug and found.get(issue) is False)
                     # the trackers as they are now, not as they were asked
                     current = self._stopped_trackers().get(project_id, {})
                     kept = {n: read for n, read in self._closed_issues.get(project_id, {}).items()
@@ -11557,6 +11706,19 @@ class ConsoleService(ActionPermit):
                         else:
                             self._closed_issues.pop(project_id, None)
                         self._publish()
+                    reserved = self._post_stops()
+            for sprint_id in reserved:
+                self._dispatch_nudge(sprint_id)
+
+    def _awaited_stops(self) -> dict[str, tuple[str, int, str | None]]:
+        """Under the ingest lock: the stop key of each shown awaited stop of a registered project, mapped to its
+        project, issue and the tracker slug its run recorded (None when unreadable)."""
+        now_ms = int(self._clock() * 1000)
+        return {engine_runs.stop_key(state, self._engine_roots.get(state.run, ())):
+                (state.project, state.issue, movement.tracker_slug(state.tracker))
+                for state in self._engine_states
+                if state.project in self._states and engine_runs.engine_entry(state, now_ms) is not None
+                and engine_runs.stop_awaited(state)}
 
     def _stopped_trackers(self) -> dict[str, dict[int, str]]:
         """Under the ingest lock: per registered project, each issue whose shown run is stopped, mapped to the tracker

@@ -1096,6 +1096,42 @@ class LookAnsweredReviewTest(unittest.TestCase):
         self.assertFalse([a for a in forge.argvs if "compare/" in a[1] or "contents/" in a[1]])
 
 
+class InboxReadTest(unittest.TestCase):
+    PROBE = {"probe": "deployed_includes", "sha": MERGE}
+
+    def read_prompt(self, check, reason, host="mbp", prompt_host=None):
+        key = verify_issues.block_key(10, block_of(check))
+        sentence = SENTENCES[reason]
+        body = verify_body(reason, {"host": prompt_host or host, "block": key, "check": "0"}, sentence,
+                           ACT_TEXT if reason == "verify-act" else f"{ASK_TEXT}\n\n{ASK_BOXES}")
+        comments = [dated_comment(10, hold_body(check), CREATED), dated_comment(11, body, CREATED)]
+        (item,) = read(page([held_node(7, comments)]), now=lambda: NOW, host="mbp")
+        return item
+
+    def act_check(self, then, host="mbp"):
+        return {"ac": "AC1", "kind": "human", "host": host, "when": {"deployed_includes": MERGE},
+                "run": {"act": "Run just switch.", "then": then}}
+
+    def test_an_act_prompt_whose_then_probes_deployed_includes_carries_its_sha(self):
+        for host in ("mbp", "any"):
+            with self.subTest(host=host):
+                item = self.read_prompt(self.act_check(self.PROBE, host), "verify-act")
+                self.assertEqual((item["reason"], item["activates"]), ("verify-act", MERGE))
+        for name, item in (
+                ("another then", self.read_prompt(self.act_check({"command": "check-ok"}), "verify-act")),
+                ("an ask prompt", self.read_prompt(human({"deployed_includes": MERGE}), "verify-ask")),
+                ("an any check whose prompt names another computer",
+                 self.read_prompt(self.act_check(self.PROBE, "any"), "verify-act", prompt_host="eleven-m5")),
+                ("a check for another host",
+                 self.read_prompt(self.act_check(self.PROBE, "eleven-m5"), "verify-act")),
+                ("a host list without this one",
+                 self.read_prompt(self.act_check(self.PROBE, ["eleven-m5", "anis-desktop"]), "verify-act")),
+                ("a probe without a sha", self.read_prompt(
+                    self.act_check({"probe": "deployed_includes"}), "verify-act"))):
+            with self.subTest(name):
+                self.assertNotIn("activates", item)
+
+
 class WaitingCheckTest(unittest.TestCase):
     def read_held(self, *checks, extra=(), **kwargs):
         comments = [dated_comment(10, hold_body(*checks), CREATED), *extra]

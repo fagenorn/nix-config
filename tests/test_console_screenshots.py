@@ -29,6 +29,7 @@ from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
 from .console_screenshot_controls import END_FOLD, OPEN_SPRINT_FOLDS
+from .console_screenshot_desk_rows import DESK_BUSY_IDLE_STATE, DESK_BUSY_TITLE, DESK_IDLE_TITLE
 from . import console_screenshot_coming_up as coming_up
 from .console_screenshot_coming_up import CHOSEN_ROW, CHOSEN_ROW_KEY, CHOSEN_TEXT, COMING_UP_FOCUS
 from .test_console_screenshot_clock import chromium_or_skip
@@ -1136,8 +1137,8 @@ class ScreenshotsTest(unittest.TestCase):
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_seventy_two_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 72)
+    def test_the_set_is_seventy_five_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 75)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1161,17 +1162,51 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STATES[shots.STATES.index("adoption-moved") + 1],
                          "adoption-failed")
         self.assertEqual(shots.ADOPTION_STATES, ("adoption-merge", "adoption-moved", "adoption-failed"))
-        self.assertEqual(shots.STATES[-38:-9], ("goal-open", "goal-near", "goal-over", "goal-picture", "inbox-card",
+        self.assertEqual(shots.STATES[-40:-9], ("goal-open", "goal-near", "goal-over", "goal-picture", "inbox-card",
                                               "question-words", "question-refused", "action-question",
                                               "look-card", "look-moved", "look-failed", "look-words-refused",
                                               "accounts-panel", "ask-box", "questions-closed",
                                               "questions-open", "ask-goal", "question-read",
                                               "deeper-offer", "deeper-answer",
-                                              "activation-tooling", "activation-host", "register-apply",
+                                              "activation-tooling", "activation-host", "activation-cards-open", "activation-cards", "register-apply",
                                               "register-draft", "register-reconcile-apply", "register-reconcile-draft",
                                               "adoption-merge", "adoption-moved", "adoption-failed"))
         self.assertEqual(shots.STATES.index("tell-box-open"), shots.STATES.index("held-sprint") + 1)
         self.assertEqual(shots.WIDTHS, (1440, 480))
+
+    def test_the_desk_busy_idle_state_seeds_a_busy_and_an_idle_sprint_with_manager_readings(self) -> None:
+        self.assertEqual(shots.STATES.index(DESK_BUSY_IDLE_STATE), shots.STATES.index("desk-lanes") + 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp).resolve(), DESK_BUSY_IDLE_STATE, now_s)
+            ledgers = {}
+            for run in fixture.engine_runs.iterdir():
+                events = [json.loads(line) for line in (run / "events.jsonl").read_text().splitlines()]
+                ledgers[json.loads((run / "run.json").read_text())["issue"]] = [e["event"] for e in events]
+            log = shots.EventLog(fixture.store)
+            try:
+                rows = log.events()
+            finally:
+                log.close()
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        self.assertEqual(sorted(ledgers), [31, 32, 33, 51], "three runs of the busy sprint and one of the idle one")
+        self.assertTrue(all(events[-1] == "stop_reached" for events in ledgers.values()), "every run is stopped")
+        started = [e.payload for e in rows if e.kind == "manager.started" and e.payload.get("short_id")]
+        self.assertEqual(len(started), 1, "only the busy sprint's manager is named by a launched short id")
+        manager = started[0]["short_id"]
+        working = [e.payload for e in rows if e.kind == "session.seen" and e.payload["state"] == "working"]
+        self.assertGreaterEqual(len(working), 2)
+        self.assertEqual({p["session_id"][:len(manager)] for p in working}, {manager})
+        moved = [e.payload for e in rows if e.kind == "delivery.seen"]
+        self.assertEqual([p["session_id"] for p in moved], [working[0]["session_id"]])
+        self.assertEqual([i["issue"] for i in moved[0]["issues"]], [31])
+        self.assertTrue(0 < now_s * 1000 - moved[0]["moved_ms"] < 15 * 60 * 1000, "the delivery moved lately")
+        running = [s["title"] for s in all_sprints(view) if s["ball"] is not None]
+        self.assertEqual(sorted(running), sorted([DESK_BUSY_TITLE, DESK_IDLE_TITLE]))
 
     def test_the_actor_seed_holds_a_colleague_sprint_an_answer_and_an_owner_card(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1202,6 +1237,37 @@ class ScreenshotFixtureTest(unittest.TestCase):
         steer = {i["reason"]: i["steer"] for i in guest["inbox"]["open"]}
         self.assertTrue(steer["brief"])
         self.assertFalse(steer["verify-approve"])
+
+    def test_the_activation_cards_seeds_are_the_before_and_the_after_of_one_stale_card(self) -> None:
+        def seeded(state):
+            with tempfile.TemporaryDirectory() as tmp:
+                fixture = shots.build_fixture(Path(tmp).resolve(), state, time.time())
+                log = shots.EventLog(fixture.store)
+                try:
+                    return log.events()
+                finally:
+                    log.close()
+
+        events = seeded("activation-cards")
+        asked = [(e, i, q) for e in events if e.kind == "questions.asked"
+                 for i, q in enumerate(e.payload["questions"]) if "activate" in q]
+        self.assertEqual(len(asked), 2)
+        merges = [q["activate"]["merge"] for _, _, q in asked]
+        self.assertEqual(len(set(merges)), 2)
+        self.assertEqual({e.payload["sprint_id"] for e, _, _ in asked}, {asked[0][0].payload["sprint_id"]})
+        withdrawn = [e.payload for e in events if e.kind == "question.withdrawn"]
+        closed = [w for w in withdrawn if "activated" in w]
+        self.assertEqual(len(closed), 1)
+        first = asked[0]
+        self.assertEqual((closed[0]["sprint_id"], closed[0]["question"], closed[0]["activated"]["merge"]),
+                         (first[0].payload["sprint_id"], first[2]["question"], merges[0]))
+        self.assertEqual(sorted(closed[0]["activated"]), ["merge", "revision"])
+        second = asked[1][2]["question"]
+        self.assertNotIn(second, [w["question"] for w in withdrawn])
+        before = seeded("activation-cards-open")
+        self.assertEqual([q["activate"]["merge"] for e in before if e.kind == "questions.asked"
+                          for q in e.payload["questions"] if "activate" in q], merges)
+        self.assertEqual([e for e in before if e.kind == "question.withdrawn"], [])
 
     def test_the_guest_seed_holds_a_colleagues_own_account(self) -> None:
         for state in ("guest-page", "guest-steer", "owner-actors", "owner-accounts"):
