@@ -124,7 +124,7 @@ it is a reading beside the statement, never counted in `inbox_items` (#1134).
 "earlier": [<moment>, ...], "omitted": <int>}` with a moment `{"at", "kind", "sentence"}`; it is
 null when `derive_view` is given none.
 
-The headline is "1 card needs you" or "<n> cards need you", `inbox_items` being the length of `inbox.open` (a waiting brief is one,
+The headline is "1 card needs you" or "<n> cards need you" (an optional account-out card, below, is not counted), `inbox_items` being the length of `inbox.open` (a waiting brief is one,
 and so is each open question of the registration's plan, and each retry, apply, confirm,
 failure or trust card, see below, and each open permission card, and each held sprint card (`held_sprint`);
 a run stopped with a need and a sprint whose manager cannot hear the console count nothing, #2303, ADR-console-111;
@@ -144,7 +144,7 @@ Each sentence about sprint cards is two templates, filled by `named_sentence` fr
 several do; none says "the manager" or "the sprint" bare (#2402). They are the brief, stall (`MANAGER`), failed-start, progress, cannot-be-woken, question
 (its look, go-ahead and action included), permission, held (`card_entries.HELD_SENTENCE`, `HELD_MIXED_SENTENCE`) and deaf sentences.
 A sprint card (brief, question with its look, go-ahead and action, permission, stall, failed start, no progress, cannot be woken, held sprint) carries
-`to` and `to_owner_at` (#2402, ADR-console-117, amending ADR-console-111): `to` is the login of the guest who started its sprint for
+`to` and `to_owner_at` (#2402, ADR-console-118, amending ADR-console-111): `to` is the login of the guest who started its sprint for
 `held_checks.TO_OWNER_AFTER_MS` from when the card began to wait (its `waiting_since`: the brief's `sent_at`, a question's `first_asked` or `at`,
 the prompt's `at`, `stalled_at`, `no_progress_at`, the manager's `at`, `held_since`), else null, the owner (`held_checks.card_address`, from
 the pure `held_checks.addressed`); `to_owner_at` is when it comes to the owner, null when `to` is null. With no clock the three days never
@@ -169,6 +169,7 @@ can answer it), else
 `ANSWER_SENTENCE` when an open item has answers (a verification prompt the page can answer), else
 `REGISTER_STEP_SENTENCE` when only plan questions with no offered answer are open, else
 `RELEASE_SENTENCE` when only release cards are open (their buttons answer here, no GitHub link), else
+`ACCOUNT_OUT_SENTENCE` when only account-out cards are open (optional, answered on the card, no GitHub link, #2400), else
 `NEEDS_SENTENCE` when something is open (`card_entries.HELD_MIXED_SENTENCE` beside a held card), else, with no project registered, `ADOPTING_SENTENCE` ("An adoption is
 under way; nothing is waiting on you.") when the view's `registration` (below) is running or holds
 an adoption, else `inbox.done_sentence` (how many sprints are working). The
@@ -278,14 +279,29 @@ withdrawal, a brief, a listed own session or a takeover removes the card.
 A shown sprint whose `no_progress_at` is set (#929, a manager that stopped making progress) and for which
 `no_progress_shown` holds (#2399: nothing came after the card's window start, the last nudge `idle_nudged_at`, else
 `no_progress_at`; a working moment of the sprint's manager session in `activity`, a `DeliveryState.moved_ms` of a run of its
-manager session or its issues, or an event of an engine run it claims, is something that came after) is
-one entry of `inbox.open`, after the stalls and the failed starts and before the questions, ordered by
+manager session or its issues, or an event of an engine run it claims, is something that came after), unless its manager
+waits on its account's reset (`waits_on_reset`, issue 2400: while the wait lasts the mark makes neither the card nor the
+owner's ball), is one entry of `inbox.open`, after the stalls and the failed starts and before the questions, ordered by
 `(no_progress_at, sprint_id)`, and counts in `inbox_items` and the headline. Its entry is
 
     {"type": "inbox_item", "reason": "progress", "key": "progress/<sprint id>", "project_id",
      "sprint_id", "title", "headline": "the manager has stopped making progress on <title>",
      "last_status": <report status> | null, "answered": false,
      "waiting_since": "<time the stop was noticed>"}
+
+An account-out card (issue 2400) is one entry of `inbox.open`, right after the progress entries, for a sprint whose manager
+waits on its account's reset (`waits_on_reset`) and that is in the `room` argument (another account has room; none on a guest's
+view), when a step holds: the first of `move` (the sprint's `moves` note offers the move), `continue` (`no_progress_at` is set)
+and `signout` (the capacity entry of the manager's profile has a colleague's `owner`), else `auto` (no `moves` note: the console moves the
+manager itself, and the card has no button); a `moves` note that offers no move gives none. The card is optional: it counts
+in neither `inbox_items` nor the "needs you" headline, nor in the ball. When it is all that is open the headline is
+`OPTIONAL_HEADLINE` ("Nothing needs you; 1 optional step", "<n> optional steps"; after the all-out, stale and deaf headlines, so a
+sprint whose manager cannot hear the console still reads its own headline and sentence beside it) and the sentence `ACCOUNT_OUT_SENTENCE`. Its entry is
+
+    {"type": "inbox_item", "reason": "account_out", "key": "account-out/<sprint id>", "project_id", "sprint_id", "title",
+     "headline": "<title> waits for its account to reset", "action": "move" | "continue" | "signout" | "auto",
+     "profile": "<the manager's profile>" | null, "until": "<ISO time>" | null, "card_parts": [...],
+     "steps_missing": false, "answered": false, "waiting_since": "<time the manager's wait began>"}
 
 `PROGRESS_SENTENCE` (with a `_MANY` form) says what the page offers. The sentence precedence is all out, stale, briefs,
 stalls, progress, sign-in, questions, then the existing ones.
@@ -303,7 +319,7 @@ The sentence is `UNWAKEABLE_SENTENCE` (with a `_MANY` form) right after `PROGRES
 owner's and its now-sentence is `NOW_UNWAKEABLE_TEXT`, after the no-progress one. A later owner message removes the card.
 Like every sprint card it carries `to` and `to_owner_at`, and when addressed to a colleague on the owner's view it carries
 `waits_on` in place of `why_you` and its `what` is `UNWAKEABLE_WHAT_THEIRS` (the message was not the reader's); it is then
-drawn after the owner's cards, never the lead, and not counted (#2402, ADR-console-117).
+drawn after the owner's cards, never the lead, and not counted (#2402, ADR-console-118).
 
 A held sprint is one entry of `inbox.open`, derived as the `card_entries` module docstring says. Its quiet reading
 counts a working session associated with the sprint by `sprint_sessions_of` (a worker running a delivery of its
@@ -415,7 +431,7 @@ The top-level `profile_sessions` member (#1030) maps each profile of the capacit
 sessions under it that have not ended (`{}` for an empty capacity; a session with no profile counts for
 none): the page states it before a removal, since a running session keeps running. The top-level `host` member is the `host` argument, the short name of the machine the console is served from, and null without it; a guest's view is derived without it.
 
-A sprint's `state` is `quota` ("waiting on quota until") when its manager is `started` and the
+A sprint's `state` is `quota` ("its account has no allowance left until", or "..., reset time unknown" with no known reset) when its manager is `started` and the
 capacity view holds an `out` entry for the manager's profile (`manager.quota_wait`), unless the
 sprint is waiting on you, closing (fresh), done, drafting, stopping or stopped; `state_until` is
 then that entry's `out_until` (null when unknown), else null. Digest and bring-back read the
@@ -668,8 +684,8 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                                              "<ISO time>" | null}}}
     <message entry> = {"id": <int>, "kind": "approved" | "changes" | "text" | "stop" | "answer",
                        "version": <int> | null, "text": <str> | null, "at": "<time>",
-                       "state": "sent" | "picked_up" | "replied" | "not_picked_up",
-                       "state_text": "<text>", "action_text": "<text>" | null,
+                       "state": "sent" | "picked_up" | "replied" | "not_picked_up" | "waiting",
+                       "state_text": "<text>", "state_until": "<ISO time>" | null, "action_text": "<text>" | null,
                        "read_at": "<time>" | null, "reply": <str> | null,
                        "reply_at": "<time>" | null, "words": <str> | null, "new": <bool>,
                        "by": "<login>" | null, "question": <str> | null}
@@ -801,7 +817,7 @@ phase is `closing`, `closing`; no report, `starting`; else `on_track` ("on track
 `ball`, `ball_text` and `now_text` (#1086) are null for an ended sprint (`ended_at` set); a running sprint has exactly one ball
 and a non-empty now-sentence, and `state` and `state_text` are unchanged. `ball` (`sprint_ball`) is the first that holds:
 `owner` ("waiting on you") when `waiting` is above 0, the brief waits on the owner (decision none), the sprint is stalled,
-`no_progress_shown` holds for it (`no_progress_at` is set and nothing moved or answered since the last nudge, #2399), its manager failed to start with no brief (`sprints.failed_start`), the sprint has an open permission
+`no_progress_shown` holds for it (`no_progress_at` is set and nothing moved or answered since the last nudge, #2399; not while its manager waits on its account's reset, which reads `paused` until the reset), its manager failed to start with no brief (`sprints.failed_start`), the sprint has an open permission
 card (`prompted`, #1424; a listed session waiting for an answer or a permission is no longer read here), or its manager cannot
 hear the console (below); `manager` ("manager working") while the movement reading moves; else `nobody` ("nothing running, may
 be stuck"), except that a stated pause (`paused`, "paused") or a stated wait whose time is ahead (`waiting`, "waiting";
@@ -811,12 +827,12 @@ reads "manager working" only when a listed session of the sprint's managers is w
 (`sprint_wait`), else `BALL_MOVING_TEXT`. `now_text` (`sprint_now`) is the first that holds: a stop requested,
 `NOW_STOPPING_TEXT`; a manager that cannot hear the console (#1229: the sprint's manager session has `SessionMovement.held`, its
 transcript's last peer message being one the client held and did not deliver), `NOW_DEAF_TEXT`; an open permission card of the
-sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START_TEXT` (`state` stays `drafting`); no brief while its first manager waits for an account with room (a recorded `manager.waiting`), `NOW_QUOTA_TEXT` (the turn is paused until the wait's `until`); no brief or
+sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START_TEXT` (`state` stays `drafting`); no brief while its first manager waits for an account with room (a recorded `manager.waiting`), `manager.account_out_text` of the wait (`its account has no allowance left until`, or `, reset time unknown`; `now_until` is its `until`, and the turn is paused until it); no brief or
 one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner, `NOW_BRIEF_TEXT`; an open question,
 `NOW_QUESTION_TEXT` with the first one's text; a waiting item (`waiting` above 0) while an answered look card's approval failed
 to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT`; any other waiting item,
 `NOW_DECISION_TEXT` (for those three card waits, a stated wait still ahead with its `wait_reason`, #2401, stands in their sentence, `NOW_WAIT_TEXT`
-with `now_until` and `now_reason`, after the moving sentence and before `NOW_IDLE_TEXT`, and the rule is `RULE_CARD_WAIT`, whose turn is `paused` and whose label counts the sprint's open cards ("1 card open", quiet; the wait is the manager's, not the reader's); below the stated wait and above `NOW_IDLE_TEXT`, work finished since the sprint's oldest open owner card opened, `Report.finished_at` later than that card's age, a question's `first_asked` else its `at` (an answered look card not yet posted counts) or a record's `waiting_since`, compared as instants, stands in the same sentences as the just-finished clause, `deliveries.work_parts`' second part, the rule still `owner`); a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; with a run
+with `now_until` and `now_reason`, after the moving sentence and before `NOW_IDLE_TEXT`, and the rule is `RULE_CARD_WAIT`, whose turn is `paused` and whose label counts the sprint's open cards ("1 card open", quiet; the wait is the manager's, not the reader's); below the stated wait and above `NOW_IDLE_TEXT`, work finished since the sprint's oldest open owner card opened, `Report.finished_at` later than that card's age, a question's `first_asked` else its `at` (an answered look card not yet posted counts) or a record's `waiting_since`, compared as instants, stands in the same sentences as the just-finished clause, `deliveries.work_parts`' second part, the rule still `owner`); a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `manager.account_out_text` (`now_until` its reset); with a run
 that reads `moving` (`SprintEngine.moving_issues`, #2303), the moving sentence (`deliveries.moving_sentence`, "Building 3 issues:
 \u201cA\u201d, \u201cB\u201d and 1 more") in place of every sentence above it that is not a stop, a draft or the brief's, and of every
 one below it, followed by `; ` and the refusal when the merge was refused; else a shown merge refusal (`sprints.merge_refused`),
@@ -838,7 +854,7 @@ ahead (`turn_until` is its time) when no run moves, and the usage-limit sentence
 `lead` ("waits on the lead") for a shown merge refusal (`sprints.merge_refused`; ranked above a stated pause, a stated wait and a usage limit, below the manager's quota,
 which a refusal does not change: it reads paused until its end), else `moving`; a moving run keeps a stated wait, a stated pause and a usage limit from labelling it. `turn_text` is "waits on you", "waits on the lead", "moving on its own" ("may be stuck" when the ball is `nobody`),
 "paused" or, with a `turn_until`, "paused until"; "<n> card(s) open" (turn `paused`, no time, #2401) when a stated wait with its reason stands in the sentence of an open card. An `owner` sprint whose cards are all addressed to the colleague who started it
-(each within `held_checks.TO_OWNER_AFTER_MS`, and no open tracker item of the owner's among its waiting items; #2402, ADR-console-117) keeps `owner`
+(each within `held_checks.TO_OWNER_AFTER_MS`, and no open tracker item of the owner's among its waiting items; #2402, ADR-console-118) keeps `owner`
 and its rank but reads `turn_text` "waits on <login>" with `turn_to` that login (null otherwise); `guest.mark_steer`
 rewrites it to "waits on you" for that login, and the page reads the row's now-sentence's "you" and "your" as that login's for every reader but
 that login ("waiting for <login>'s approval of the brief"; the login's own page keeps "your"), so no reader sees the owner's approval under a tag naming another person. The count line counts under "wait on you" only what waits on its reader, and a row that waits on someone else is never dropped:
@@ -897,9 +913,11 @@ ordered by `(failed_at, sprint_id)`, with `text` `UNSTOPPED_TEXT` over that reas
 reads them from its `pending` argument (default none).
 `manager_state`, `manager_text` and `retry` are all `sprints.manager_status` (its docstring holds
 the rules, so the view and the service's retry agree) over the sprint, whether it has a listed
-session of its own (below) and `now_ms`; `manager_until` is the `until` of a `waiting` manager, else
-null. A `moves` note (`capacity.MoveNote`) for the sprint replaces `now_text` with its text and makes
-`move` (always present) true when it offers a move: the sprint's manager is out of quota and not moving.
+session of its own (below) and `now_ms`; `manager_until` is the `until` of a `waiting` manager or the reset of a `started` manager whose profile is out (whose
+`manager_text` is then that wait's words, `manager.account_out_text`), else null. A `moves` note (`capacity.MoveNote`) for the sprint replaces `now_text` with its text and makes
+`move` (always present) true when it offers a move: the sprint's manager is out of quota and not moving. `room` (always present, issue 2400) is true when
+the sprint is in the `room` argument of `derive_view` (the service's set of open sprints whose manager's account is out while another account has room), false
+otherwise and on a guest's view.
 `permission_text` (always present) is the mode the manager's settings file was last written
 with and its reason (`SprintState.permission`, ADR-console-060), null when the sprint has none
 logged. `derive_view(..., managers=False)` is a host that cannot start managers: every sprint is `unavailable` with `UNAVAILABLE_TEXT` and no retry, and the view's top-level `managers` is the flag
@@ -917,7 +935,10 @@ exactly when `derive_view(..., nudges=True)` (default; the service passes whethe
 and the sprint's manager is a `started` row, else the turn form (`PICKUP_TURN_TEXT`). `state_text` is
 `"sent, "` and the pick-up for `sent`, else `PICKED_UP_TEXT`, `REPLIED_TEXT` or
 `NOT_PICKED_UP_TEXT`; on an ended sprint a `sent` message reads `SENT_ENDED_TEXT` alone, with no
-pick-up promise. `action_text` is null unless the message is `not_picked_up` on a sprint that has
+pick-up promise. An unread, unheld message of a sprint whose manager waits on its account's reset (`waits_on_reset`,
+issue 2400; not on an ended sprint) is `waiting` instead of `sent` or `not_picked_up`, whatever its age: `state_text`
+`MESSAGE_WAITING_TEXT` ("waiting for the manager's return"), `state_until` the reset (null when unknown, else null for
+every state), and no `action_text`. `action_text` is null unless the message is `not_picked_up` on a sprint that has
 not ended (an ended one has no Tell box and no stop or drop control to point at); then
 `RETRY_ACTION_TEXT` when the sprint's `retry` is true, else `NUDGE_ACTION_TEXT` with the minute
 pick-up, else `TURN_ACTION_TEXT`. `tell_text` is null for an ended sprint, else `TELL_MINUTE_TEXT` or
@@ -1027,7 +1048,8 @@ from agent_tools.console.event_log import (
     Event, INBOX_ACTIVATED, INBOX_CHANGED, INBOX_GONE, INBOX_SEEN, PROJECT_QUESTION_ANSWERED,
     PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED, PROJECT_QUESTION_KEYED,
     PROJECT_UNREGISTERED as UNREGISTERED)
-from agent_tools.console.manager import Wait, is_manager_session, plain_reason, quota_wait, session_name
+from agent_tools.console.manager import (
+    ACCOUNT_OUT_TEXT, NO_ACCOUNT_REASON, Wait, account_out_text, is_manager_session, plain_reason, quota_wait, session_name)
 from agent_tools.console.movement import NUDGE_REPLY_MS, ProjectMovement, SessionMovement
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import sprint_time
@@ -1097,6 +1119,8 @@ from agent_tools.console.sprints import (
     unwakeable_since,
     NUDGE_ACTION_TEXT,
     NONE,
+    MESSAGE_WAITING,
+    MESSAGE_WAITING_TEXT,
     NOT_PICKED_UP,
     NOT_ANSWERED,
     NOT_ANSWERED_TEXT,
@@ -1119,7 +1143,6 @@ from agent_tools.console.sprints import (
     NOW_QUESTION_TEXT,
     NOW_IDLE_TEXT,
     NOW_QUIET_TEXT,
-    NOW_QUOTA_TEXT,
     NOW_REFUSED_TEXT,
     NOW_RELEASE_TEXT,
     NOW_STALLED_TEXT,
@@ -1137,7 +1160,6 @@ from agent_tools.console.sprints import (
     QUIET,
     QUIET_TEXT,
     QUOTA,
-    QUOTA_TEXT,
     REPLIED,
     REPLIED_TEXT,
     RETRY_ACTION_TEXT,
@@ -1254,6 +1276,9 @@ PROGRESS_SENTENCE = "Tell {title}'s manager to continue, or drop it."
 PROGRESS_SENTENCE_MANY = "Tell a manager to continue, or drop it, in each of {n} sprints."
 UNWAKEABLE_SENTENCE = "Send the message to {title} again, or drop it."
 UNWAKEABLE_SENTENCE_MANY = "Send the message again, or drop it, in each of {n} sprints."
+ACCOUNT_OUT_SENTENCE = "Optional: its card has a step that gets the sprint going sooner; otherwise it resumes by itself."
+ACCOUNT_OUT_HEADLINE = "{title} waits for its account to reset"
+OPTIONAL_HEADLINE = "Nothing needs you; {n} optional {steps}"
 FAILED_START_HEADLINE = "The manager for {title} failed to start."
 SENTENCE_STOPS = " .!?"
 FAILED_START_SENTENCE = "Retry to start a manager for {title}, or drop it."
@@ -1267,7 +1292,7 @@ DEAF_HEADLINE = "A sprint's manager cannot hear the console"
 DEAF_HEADLINE_MANY = "{n} sprints' managers cannot hear the console"
 PERMISSION_SENTENCE = "Allow {title}'s command once or refuse it on its card."
 PERMISSION_SENTENCE_MANY = "Allow each command once or refuse it on its card, in {n} sprints."
-# The owner's view of a sprint card addressed to a colleague (#2402, ADR-console-117): open, uncounted, after the owner's.
+# The owner's view of a sprint card addressed to a colleague (#2402, ADR-console-118): open, uncounted, after the owner's.
 WAITS_ON_TEXT = "Waits on {login}; you may answer too"
 COLLEAGUE_SENTENCE = "1 card waits on {logins}"
 COLLEAGUE_SENTENCE_MANY = "{n} cards wait on {logins}"
@@ -1980,7 +2005,7 @@ def sprint_state(state: SprintState, now_ms: int | None, waiting: int,
     if waiting:
         return WAITING, WAITING_TEXT.format(n=waiting)
     if quota is not None and (report is None or report.phase != CLOSING):
-        return QUOTA, QUOTA_TEXT
+        return QUOTA, account_out_text(quota.until)
     quiet_for = sprint_quiet_for(state, now_ms, listed, waits)
     if quiet_for is not None:
         return QUIET, QUIET_TEXT.format(minutes=quiet_for // 60_000)
@@ -1997,6 +2022,31 @@ def brief_pending(state: SprintState) -> bool:
     no question refuses the decision, so its brief is neither)."""
     return (state.brief is not None and state.brief.decision == NONE and state.stop_at is None
             and takes_questions(state))
+
+
+def waits_on_reset(state: SprintState, quota: Wait | None, now_ms: int | None = None) -> bool:
+    """Whether the sprint's manager waits on its account's reset (issue 2400): a started manager whose profile is out (`quota`,
+    `manager.quota_wait`) or a manager row in the waiting state whose `reason` is not `NO_ACCOUNT_REASON` (a wait for an account that is signed in and
+    included, which reads `NO_ACCOUNT_TEXT` and is no wait on a reset) and whose `until`, when known, is not behind `now_ms`: a launch
+    that waited is not retried by itself, so a row whose reset has passed waits on no reset any more. The no-progress mark then
+    makes neither the owner's ball nor the no-progress card."""
+    if quota is not None:
+        return True
+    manager = state.manager
+    if manager is None or manager.state != WAITING or manager.reason == NO_ACCOUNT_REASON:
+        return False
+    if manager.until is None or now_ms is None:
+        return True
+    try:
+        return now_ms < _millis(manager.until)
+    except ValueError:  # a time no clock reads ("unknown"): no reset is known to have passed, so it still waits
+        return True
+
+
+def started_quota(state: SprintState, capacity: Mapping) -> Wait | None:
+    """The wait of a started manager whose profile `capacity` reads out (`manager.quota_wait`), else None."""
+    return (quota_wait(capacity, state.manager.profile)
+            if state.manager is not None and state.manager.state == STARTED else None)
 
 
 def no_progress_shown(state: SprintState, answered_ms: int | None, moved_ms: int | None) -> bool:
@@ -2063,7 +2113,8 @@ def sprint_sign(turn: str | None, ball: str | None, held: bool, moves: bool) -> 
 def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
                 listed: Collection[str], waits: WaitSignals = NO_WAITS,
                 failed_start: bool = False, deaf: bool = False,
-                prompted: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS) -> str | None:
+                prompted: bool = False, account_out: bool = False,
+                signals: tuple[int | None, int | None] = NO_SIGNALS) -> str | None:
     """Who holds a running sprint's ball (#1086), or None once it has ended. `listed` is the
     `state` of each of the sprint's own listed sessions. The owner when anything waits on them: an
     open item (`waiting`), a brief awaiting a decision, a stall, no progress, an open permission
@@ -2076,11 +2127,13 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
     (`sprints.stated_hold`, #1380) reads `paused` or `waiting`, not the manager's: nothing is
     running, and the manager has said so, so the nothing-running line returns only once the stated
     time has passed with nothing running. `waits` are the sprint's wait signals. A `deaf` manager (its transcript
-    shows a held, undelivered peer message, #1229) waits on the owner too."""
+    shows a held, undelivered peer message, #1229) waits on the owner too. `account_out` (`waits_on_reset`, issue 2400): the
+    no-progress mark alone is not the owner's ball while the manager waits on its account's reset."""
     if ended_at(state) is not None:
         return None
     if (waiting or deaf or prompted or brief_pending(state) or state.stalled is not None
-            or no_progress_shown(state, *signals) or unwakeable_since(state) is not None or failed_start):
+            or (no_progress_shown(state, *signals) and not account_out)
+            or unwakeable_since(state) is not None or failed_start):
         return BALL_OWNER
     hold = stated_hold(state, now_ms)
     if hold is not None:
@@ -2106,7 +2159,7 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
                    wait: str | None = None, failed_start: bool = False,
                    deaf: bool = False, prompted: bool = False,
                    hold: tuple[str, str] | None = None, work: str | None = None,
-                   moving: str | None = None, idle: bool = False,
+                   moving: str | None = None, idle: bool = False, account_out: bool = False,
                    finished: str | None = None,
                    signals: tuple[int | None, int | None] = NO_SIGNALS) -> tuple[str | None, str | None]:
     """The rule that wrote a running sprint's now-sentence and the sentence, `(None, None)` once it has ended. The one
@@ -2117,7 +2170,9 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     moving sentence (`deliveries.moving_sentence`): once the sprint is not stopping, drafting or waiting on its brief it
     stands in every sentence below the brief's, whatever rule's label it keeps. `idle` (work queued, no run moving, the
     sprint quiet, #2303, a working session tied to it by a delivery counting as moving) writes `NOW_IDLE_TEXT` for a card
-    wait (a stalled or unprogressed manager's included) and for the last quiet fallback, the rule unchanged. A stated wait
+    wait (a stalled or unprogressed manager's included) and for the last quiet fallback, the rule unchanged. `account_out`
+    (`waits_on_reset`, issue 2400): the no-progress mark does not write its sentence, the quota rule does, with the wait's
+    reset (the manager row's own `until` when no profile reads out). A stated wait
     still ahead with its reason (`hold` a WAIT_UNTIL and the report's `wait_reason`, #2401) stands in the sentence of the
     open-question and waiting-item rules after `moving` and before `idle`, the rule `RULE_CARD_WAIT` (the manager's wait, not the
     reader's, so the turn counts the open cards instead of reading "waits on you"). `finished` (the
@@ -2136,7 +2191,7 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     if failed_start:
         return RULE_OWNER, NOW_FAILED_START_TEXT
     if brief is None and state.manager is not None and state.manager.state == WAITING:
-        return RULE_QUOTA, NOW_QUOTA_TEXT
+        return RULE_QUOTA, account_out_text(state.manager.until, state.manager.reason)
     if brief is None or brief.decision not in (APPROVED, NONE):
         return RULE_OTHER, NOW_DRAFTING_TEXT
     if brief.decision == NONE:
@@ -2157,12 +2212,13 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
         return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
     if state.stalled is not None:
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_STALLED_TEXT)
-    if no_progress_shown(state, *signals):
+    if no_progress_shown(state, *signals) and not account_out:
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_NO_PROGRESS_TEXT)
     if unwakeable_since(state) is not None:
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_UNWAKEABLE_TEXT)
-    if quota is not None:
-        return RULE_QUOTA, moving or NOW_QUOTA_TEXT
+    if quota is not None or account_out:
+        until = quota.until if quota is not None else state.manager.until
+        return RULE_QUOTA, moving or account_out_text(until)
     reason = merge_refused(state)
     if moving is not None:
         return (RULE_OTHER if reason is None else RULE_REFUSED), moving
@@ -2221,11 +2277,14 @@ def _shown_messages(messages: Sequence[Message], looked: str | None) -> list[Mes
 
 
 def _message_entry(message: Message, now_ms: int | None, minute: bool, retry: bool,
-                   looked: str | None = None, ended: bool = False) -> dict:
-    shown = message_state(message, now_ms)
+                   looked: str | None = None, ended: bool = False, reset_wait: bool = False,
+                   reset: str | None = None) -> dict:
+    """A message entry. `reset_wait` (`waits_on_reset`, issue 2400) and the reset time `reset` (None when unknown) make an
+    unread, unheld message `waiting`, with `state_until` the reset; `state_until` is null for every other state."""
+    shown = message_state(message, now_ms, reset_wait and not ended)
     pickup = PICKUP_MINUTE_TEXT if minute else PICKUP_TURN_TEXT
     text = {PICKED_UP: PICKED_UP_TEXT, REPLIED: REPLIED_TEXT, NOT_PICKED_UP: NOT_PICKED_UP_TEXT,
-            NOT_ANSWERED: NOT_ANSWERED_TEXT,
+            MESSAGE_WAITING: MESSAGE_WAITING_TEXT, NOT_ANSWERED: NOT_ANSWERED_TEXT,
             SENT: SENT_ENDED_TEXT if ended else "sent, " + pickup}[shown]
     action = None
     if shown == NOT_PICKED_UP and not ended:
@@ -2233,17 +2292,19 @@ def _message_entry(message: Message, now_ms: int | None, minute: bool, retry: bo
                   else TURN_ACTION_TEXT)
     return {"id": message.message_id, "kind": message.kind, "version": message.version,
             "text": message.text, "at": message.at, "state": shown, "state_text": text,
+            "state_until": reset if shown == MESSAGE_WAITING else None,
             "action_text": action, "read_at": message.read_at, "reply": message.reply,
             "reply_at": message.reply_at, "words": message.words,
             "new": _is_new(message, looked), "by": message.by, "question": message.question}
 
 
 def _approval_entry(state: SprintState, now_ms: int | None, minute: bool, retry: bool,
-                    looked: str | None, ended: bool) -> dict | None:
+                    looked: str | None, ended: bool, reset_wait: bool = False,
+                    reset: str | None = None) -> dict | None:
     """The sprint's earliest approval as a message entry, whether or not `messages` shows it (a
     read approval with no reply is left out of `messages`), else None."""
     first = next((m for m in state.messages if m.kind == MESSAGE_APPROVED), None)
-    return None if first is None else _message_entry(first, now_ms, minute, retry, looked, ended)
+    return None if first is None else _message_entry(first, now_ms, minute, retry, looked, ended, reset_wait, reset)
 
 
 def _missed_needs(state: SprintState) -> list[dict]:
@@ -2486,7 +2547,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   move: MoveNote | None = None, titles: Mapping[int, str] = EMPTY,
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
                   lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = (),
-                  manager_known_working: bool = False, colleague: str | None = None,
+                  manager_known_working: bool = False, colleague: str | None = None, room: bool = False,
                   signals: tuple[int | None, int | None] = NO_SIGNALS, delivered_ms: int | None = None) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
@@ -2512,8 +2573,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     }
     progressing = report is not None and closing is None
     manager_state, manager_text, retry = manager_status(state, bool(sessions), now_ms, managers)
-    quota = (quota_wait(capacity, state.manager.profile)
-             if state.manager is not None and state.manager.state == STARTED else None)
+    quota = started_quota(state, capacity)
+    account_out = quota is not None and manager_state == STARTED
     listed = [s.state for s in sessions]
     manager_ids = {s.session_id for s in sessions}
     if state.manager_session is not None:
@@ -2525,8 +2586,9 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     own = sorted((m for m in (() if movement is None else movement.sessions)
                   if m.sprint_id == state.sprint_id), key=lambda m: m.session_id)
     deaf = any(m.held and m.session_id in manager_ids for m in own)
+    reset_wait = waits_on_reset(state, quota, now_ms)
     ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
-                       prompted=prompted, signals=signals)
+                       prompted=prompted, account_out=reset_wait, signals=signals)
     wait = sprint_wait(state, now_ms, listed, waits)
     manager_working = manager_known_working or any(
         s.state == WORKING and s.session_id in manager_ids for s in sessions)
@@ -2561,10 +2623,10 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                       if move is not None else sprint_reading(
         state, quota, listed, waiting, stages, ball, wait,
         failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building, idle=idle,
-        finished=finished_since_card, signals=signals))
+        account_out=reset_wait, finished=finished_since_card, signals=signals))
     limit = rule == RULE_OTHER and "usage-limit" in engine.waits and now_text == engine.later
-    first_wait = state.brief is None and state.manager is not None and state.manager.state == WAITING
-    until = (quota.until if quota is not None else state.manager.until if first_wait else None) if rule == RULE_QUOTA else (
+    reset = (quota.until if quota is not None else state.manager.until) if reset_wait else None
+    until = reset if rule == RULE_QUOTA else (
         hold[1] if rule == RULE_WAIT_UNTIL and hold is not None else engine.later_until if limit else None)
     # Every card of the sprint is addressed to its starter (`colleague`) and no open tracker item of the owner's waits on
     # it (`waiting` less its own open questions and pending looks, which are cards): the owner's turn is read as the colleague's.
@@ -2592,7 +2654,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "ball_text": None if ball is None else ball_words(ball, manager_working, wait),
         "held_since": None if held is None else _utc(held),
         "now_text": now_text,
-        "now_until": hold[1] if stated else (engine.later_until if now_text == engine.later else None),
+        "now_until": (hold[1] if stated else until if now_text == ACCOUNT_OUT_TEXT
+                      else engine.later_until if now_text == engine.later else None),
         "now_reason": report.wait_reason if stated else None,
         "stated_until": stated_until,
         "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until, "turn_to": turn.to, "sign": sign,
@@ -2601,12 +2664,12 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "stated_at": state.stated_at,
         "started_by": state.started_by,
         "age_text": age_text(elapsed),
-        "manager_text": manager_text,
+        "manager_text": account_out_text(quota.until) if account_out else manager_text,
         "manager_state": manager_state,
         "permission_text": None if state.permission is None else state.permission.text,
-        "manager_until": (state.manager.until
+        "manager_until": (quota.until if account_out else state.manager.until
                           if manager_state == WAITING and state.manager is not None else None),
-        "retry": retry, "move": move is not None and move.offer,
+        "retry": retry, "move": move is not None and move.offer, "room": room,
         "progress": counts if progressing else None,
         "progress_text": work_words.progress_text(counts) if progressing else None,
         "work_text": work if progressing and not now_titled else None, "now_titled": now_titled,
@@ -2638,9 +2701,9 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                         for f in open_faults(state)],
         "sessions": [_session_entry(s, deliveries, now_ms, STATE_TEXT, waits_of)
                      for s in _ordered(sessions)],
-        "messages": [_message_entry(m, now_ms, minute, retry, looked, ended is not None)
+        "messages": [_message_entry(m, now_ms, minute, retry, looked, ended is not None, reset_wait, reset)
                      for m in _shown_messages(state.messages, looked)],
-        "approval": _approval_entry(state, now_ms, minute, retry, looked, ended is not None),
+        "approval": _approval_entry(state, now_ms, minute, retry, looked, ended is not None, reset_wait, reset),
         "tell_text": (None if ended is not None
                       else TELL_MINUTE_TEXT if minute else TELL_TURN_TEXT),
         "reach_text": UNREACHABLE_TEXT if unreachable(state) else None,
@@ -2685,7 +2748,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    permission_held: Collection[str] = (), suite_time: SuiteTime | None = None,
                    lane_of: Mapping[str, Mapping] | None = None,
                    held_away: Collection[tuple[str, str]] = (),
-                   working_managers: Collection[str] = (),
+                   working_managers: Collection[str] = (), room: Collection[str] = (),
                    colleague_of: Mapping[str, str] | None = None,
                    progress: Mapping[str, tuple[int | None, int | None]] | None = None,
                    delivered: Mapping[str, int | None] | None = None) -> dict:
@@ -2718,6 +2781,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               lane=(lane_of or {}).get(s.sprint_id), held_away=held_away,
                               manager_known_working=s.sprint_id in working_managers,
                               colleague=(colleague_of or {}).get(s.sprint_id),
+                              room=s.sprint_id in room,
                               signals=(progress or {}).get(s.sprint_id, NO_SIGNALS),
                               delivered_ms=(delivered or {}).get(s.sprint_id))
                 for s in group]
@@ -2972,6 +3036,38 @@ def _progress_entry(sprint: SprintState) -> dict:
             "answered": False, "waiting_since": sprint.no_progress_at}
 
 
+def _account_out_entry(sprint: SprintState, action: str, until: str | None, owner: str | None) -> dict:
+    title = sprint_title(sprint)
+    profile = sprint.manager.profile
+    return {"type": "inbox_item", "reason": "account_out", "key": f"account-out/{sprint.sprint_id}",
+            "project_id": sprint.project_id, "sprint_id": sprint.sprint_id, "title": title,
+            "headline": ACCOUNT_OUT_HEADLINE.format(title=title.rstrip(SENTENCE_STOPS)),
+            "action": action, "profile": profile, "until": until,
+            **card_parts.account_out_parts(title, action, profile, owner, until),
+            "answered": False, "waiting_since": sprint.manager.at}
+
+
+def _account_out_cards(drafted: Mapping[str, Sequence[SprintState]], capacity: Mapping, moves: Mapping[str, MoveNote],
+                       room: Collection[str], now_ms: int | None) -> list[dict]:
+    """The account-out cards (issue 2400): one for each shown sprint in `room` whose manager waits on its account's reset
+    and for which a step holds, by `(waiting_since, sprint_id)`."""
+    owners = {e["profile"]: e.get("owner") for e in capacity["profiles"]}
+    cards = []
+    for group in drafted.values():
+        for sprint in group:
+            quota = started_quota(sprint, capacity)
+            if sprint.sprint_id not in room or sprint.manager is None or not waits_on_reset(sprint, quota, now_ms):
+                continue
+            owner = owners.get(sprint.manager.profile)
+            note = moves.get(sprint.sprint_id)
+            action = ("move" if note is not None and note.offer else "continue" if sprint.no_progress_at is not None
+                      else "signout" if owner is not None else "auto" if note is None else None)
+            if action is not None:
+                cards.append(_account_out_entry(sprint, action, quota.until if quota is not None else sprint.manager.until,
+                                                owner))
+    return sorted(cards, key=lambda c: (c["waiting_since"], c["sprint_id"]))
+
+
 def _unwakeable_entry(sprint: SprintState, since: str) -> dict:
     title = sprint_title(sprint)
     return {"type": "inbox_item", "reason": "unwakeable", "key": f"unwakeable/{sprint.sprint_id}",
@@ -3055,7 +3151,7 @@ def named_sentence(one: str, many: str, titles: Iterable[str]) -> str:
     return many.format(n=len(found))
 
 
-def _headline(open_count: int, stale: bool, all_out: bool, registered: int, deaf: int = 0) -> str:
+def _headline(open_count: int, stale: bool, all_out: bool, registered: int, deaf: int = 0, optional: int = 0) -> str:
     if open_count == 1:
         return "1 card needs you"
     if open_count > 1:
@@ -3066,6 +3162,8 @@ def _headline(open_count: int, stale: bool, all_out: bool, registered: int, deaf
         return STALE_HEADLINE
     if deaf:
         return DEAF_HEADLINE if deaf == 1 else DEAF_HEADLINE_MANY.format(n=deaf)
+    if optional:
+        return OPTIONAL_HEADLINE.format(n=optional, steps="step" if optional == 1 else "steps")
     return inbox.DONE_HEADLINE if registered else HEADLINE
 
 
@@ -3103,7 +3201,7 @@ def derive_view(
     engine_roots: Mapping[str, Sequence[Mapping]] | None = None,
     engine_earlier: Iterable[engine_runs_module.RunState] = (),
     past_records: Mapping[tuple[str, str, str], InboxRecord] | None = None,
-    owner_view: bool = True, activity: ActivityFold = NO_ACTIVITY,
+    owner_view: bool = True, room: Collection[str] = (), activity: ActivityFold = NO_ACTIVITY,
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -3175,8 +3273,10 @@ def derive_view(
     delivered = {s.sprint_id: max(sprint_delivery_moves(s, deliveries or {}), default=None)
                  for group in drafted.values() for s in group}
     unprogressed = sorted((s for group in drafted.values() for s in group
-                           if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))),
+                           if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))
+                           and not waits_on_reset(s, started_quota(s, capacity), now_ms)),
                           key=lambda s: (s.no_progress_at, s.sprint_id))
+    account_outs = _account_out_cards(drafted, capacity, moves or {}, room, now_ms)
     unwakeable = sorted(((since, s) for group in drafted.values() for s in group
                          if (since := unwakeable_since(s)) is not None),
                         key=lambda pair: (pair[0], pair[1].sprint_id))
@@ -3336,7 +3436,7 @@ def derive_view(
                               notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
                               sprint_waits=sprint_waits, waits=project_waits.get(s.project_id, ()),
                               read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
-                              engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves,
+                              engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves, room=room,
                               closed_issues=(closed_issues or {}).get(s.project_id, ()),
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
                               repo=(issue_repos or {}).get(s.project_id),
@@ -3376,7 +3476,7 @@ def derive_view(
                   + len(registering) + len(applies) + len(confirms)
                   + len(failures) + len(trusts) + len(placed) + len(card_entries_open) + len(held))
     all_out = bool(capacity["all_out"])
-    headline = _headline(open_count, bool(stale_projects), all_out, len(states), len(deaf))
+    headline = _headline(open_count, bool(stale_projects), all_out, len(states), len(deaf), len(account_outs))
     next_expected = inbox.next_expected(entries + quiet_entries, headline)
     if all_out:
         sentence = ALL_OUT_SENTENCE
@@ -3420,6 +3520,8 @@ def derive_view(
         sentence = REGISTER_STEP_SENTENCE
     elif releases and open_count == len(releases):
         sentence = RELEASE_SENTENCE
+    elif account_outs and not open_count and not deaf:
+        sentence = ACCOUNT_OUT_SENTENCE
     elif open_count:
         sentence = (named_sentence(card_entries.HELD_MIXED_SENTENCE, card_entries.HELD_MIXED_SENTENCE_MANY,
                                    (card["title"] for card in held)) if held else NEEDS_SENTENCE)
@@ -3465,6 +3567,7 @@ def derive_view(
         "capacity": capacity,
         "time": time_entry, "host_time": host_spans,
         "inbox": {"open": brief_cards + stall_cards + start_cards + progress_cards + unwakeable_cards
+                          + account_outs
                           + held
                           + [_signin_entry(e, signin_runs) for e in signins]
                           + adoptions

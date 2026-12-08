@@ -22,7 +22,7 @@ sentence. `sprint_turn` maps that rule to a turn, so the label and the sentence 
   wait, a stated pause or a usage limit says), a free host slot, CI, the land lock and a sprint that is idle with no
   stated reason are all moving.
 
-A sprint whose owner-turn cards are all addressed to the colleague who started it (#2402, ADR-console-117) keeps the
+A sprint whose owner-turn cards are all addressed to the colleague who started it (#2402, ADR-console-118) keeps the
 `owner` turn, so `RANK` and `order` are unchanged, but reads `COLLEAGUE_TEXT` ("waits on <login>") and its
 entry carries `turn_to`, the login (null otherwise); `guest.mark_steer` reads "waits on you" to that login.
 
@@ -36,7 +36,7 @@ is counted apart (#2270), as "<n> may be stuck" right after the moving part: the
 move and is left out when none does. The sprint keeps its rank, so `order` and the row labels are unchanged. A paused sprint whose label counts its open
 cards (`card_wait`, #2401) is counted apart too, as "<n> waiting, not on you" just before the paused part: it waits on
 something its row names, and `paused` is only for a sprint someone paused. The line counts under "wait on you" only what
-waits on its reader (#2402, ADR-console-117), and a row that waits on another person is never dropped: it is counted in the
+waits on its reader (#2402, ADR-console-118), and a row that waits on another person is never dropped: it is counted in the
 same "<n> waiting, not on you" part. `count_line` called with `elsewhere` (the owner's view) counts an owner-turn sprint
 with a `turn_to` there, because it waits on that colleague; a colleague's view is counted without it, and the page moves the
 owner-turn rows that are not the reader's into that part, as each row reads who it waits on.

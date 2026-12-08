@@ -474,8 +474,10 @@ sign-out alone and appends one `signin.acted` row of action `signout`, outcome `
 `POST /api/account-signout` (#1345, ADR-console-087) is the owner's sign-out of a colleague's
 account alone, the account staying in the pool and his. After the page-write guard the body is JSON
 read with `MAX_REMOVE_BYTES` and `account_remove.parse_signout_request` (exactly one member,
-`profile`, a non-empty string; else 400 `bad sign-out`), then `sign_out_account(profile)` runs with
-no lock held. Refusals are 409 with the text and one fixed stderr line `console:
+`profile`, a non-empty string, and optionally `sprint_id`, the account-out card's sprint, #2400, `account_remove.parse_card_signout`;
+else 400 `bad sign-out`), then `sign_out_account(profile, sprint_id)` runs with no lock held; with a `sprint_id` it also refuses (409
+`account_remove.CARD_STALE`, nothing appended, checked again after the drain) unless that sprint is open with its manager on the profile,
+waiting on its reset (not stopping), unmarked with no move offered, and `_move_target` still finds another account with room. Refusals are 409 with the text and one fixed stderr line `console:
 account_signout_refused` (the text can name the profile, so it stays out of the line), appending
 nothing: `account_remove.SIGNOUT_UNAVAILABLE` without a signer-out, `no such
 profile` for a profile not listed, `account_remove.NOT_COLLEAGUE` for one no colleague added (the
@@ -1797,6 +1799,15 @@ every listed session carrying the manager's name through `_stop_one`, off the lo
 conclusive listing again. It launches only when that listing shows neither the name nor a session it
 stopped, no folded session of that name is left unstopped, and the move still holds; the same is checked
 again after the permission read, with a fresh conclusive listing. Nothing listed to stop only releases it, unless the owner asked for the move.
+On each poll `revive()` first records `sprint.continued {sprint_id, goal}` by the console for each open sprint whose
+`no_progress_at` is set, whose manager's account is read as having room now (`_quota_wait` is None and a reading of it, so a profile the
+console lacks never counts) and whose `capacity.account_out_through` (the out stretches of the profiles on the manager's account,
+and of those that left it, each cut at the first room reading of another of them) is open or at or after the mark (`_continue_at_reset`, issue 2400, ADR-console-117): the
+reset clears the mark, so the return and the idle nudge are no longer blocked. A mark set while the account had room, with no
+out reading after it, stays.
+`revive()` also keeps in `_room` the ids of the open, not stopping sprints whose manager's account is out and for which `_move_target` finds another
+account with room, whatever the no-progress mark (issue 2400): recomputed on every poll from the live capacity view, replaced and
+published when it differs, so a restart loses nothing; the view reads it as each sprint's `room`.
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
 no other account has room (no move offered), its session is unmatched (`_unmatched`) or its move was called off (a move is offered). The sprint line shows the note and, with a move offered, `POST /api/retry-manager` moves the manager, not retries it: it clears the marks and reserves a
 `_ListedMoveReservation` with `asked` set on `_move_target`, refusing with `capacity.NO_ROOM_REFUSAL` when none is left.
@@ -2077,6 +2088,12 @@ from agent_tools.verification import verify_answer
 def _by(actor: "guest.GuestActor | None") -> dict:
     """The `by` member a guest's row carries; an owner's row carries none."""
     return {} if actor is None else {"by": actor.login}
+
+
+def _wait_reason(wait: "manager.Wait") -> dict:
+    """The `reason` member of a `manager.waiting` row for `wait`: only a wait for an account that is signed in and included
+    carries one (issue 2400), so the row never says its account is out of allowance."""
+    return {"reason": wait.reason} if wait.reason is not None else {}
 
 
 def _epoch_ms(at: str) -> int:
@@ -2797,12 +2814,12 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         if body is None:
             return False
         try:
-            profile = account_remove.parse_signout_request(body)
+            profile, sprint_id = account_remove.parse_card_signout(body)
         except ValueError:
             self._refuse(400, "bad sign-out")
             return False
         try:
-            console.sign_out_account(profile)
+            console.sign_out_account(profile, sprint_id)
         except sprints.Refused as error:
             print("console: account_signout_refused", file=sys.stderr)
             self._refuse(409, str(error))
@@ -4806,6 +4823,7 @@ class ConsoleService(ActionPermit):
         self._move_cancelled: set[str] = set()
         self._unmatched: set[str] = set()
         self._move_notes: dict[str, capacity.MoveNote] = {}
+        self._room: frozenset[str] = frozenset()
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
         self._listing = (
@@ -5322,7 +5340,7 @@ class ConsoleService(ActionPermit):
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
-            moves=self._move_notes, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
+            moves=self._move_notes, room=self._room, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
             closed_issues=self._closed_numbers(),
             owner_view=True)
         return inputs
@@ -7443,11 +7461,32 @@ class ConsoleService(ActionPermit):
             raise sprints.Refused(account_remove.MISMATCH)
         self._remove_profiles([profile], "owner", lambda _: None)
 
-    def sign_out_account(self, profile: str) -> None:
-        """The owner signs a colleague's account out and keeps it his; refusals are `sprints.Refused`."""
+    def sign_out_account(self, profile: str, sprint_id: str | None = None) -> None:
+        """The owner signs a colleague's account out and keeps it his; refusals are `sprints.Refused`.
+
+        With `sprint_id` (the account-out card's, #2400) the sprint must still wait on `profile`'s reset with another
+        account having room, else `account_remove.CARD_STALE`, so a stale click signs no one out."""
         if self._signer_out is None:
             raise sprints.Refused(account_remove.SIGNOUT_UNAVAILABLE)
-        self._sign_out_profiles([profile], "owner", self._colleague_only)
+
+        def check(name: str) -> None:
+            self._colleague_only(name)
+            if sprint_id is not None:
+                self._card_current(sprint_id, name)
+        self._sign_out_profiles([profile], "owner", check)
+
+    def _card_current(self, sprint_id: str, profile: str) -> None:
+        """Under the ingest lock: refuse unless the card still names Sign out: the sprint is open and not stopping, its
+        manager is on `profile`, it waits on its account's reset, another account has room for it, and neither a move
+        is offered nor the sprint marked (the card would then name Move or Continue)."""
+        sprint = self._sprints.get(sprint_id)
+        if (sprint is None or sprint.manager is None or sprint.manager.profile != profile
+                or not self._awaits_reset(sprint) or self._move_target(sprint) is None
+                or sprint.no_progress_at is not None):
+            raise sprints.Refused(account_remove.CARD_STALE)
+        note = self._move_note(sprint, int(self._clock() * 1000))
+        if note is not None and note.offer:
+            raise sprints.Refused(account_remove.CARD_STALE)
 
     def profile_named(self, profile: str) -> bool:
         """Whether a stderr line may name `profile`: never a colleague's (#1343, #1345)."""
@@ -8222,7 +8261,7 @@ class ConsoleService(ActionPermit):
                 view, self._use.last, sprint.started_by, self._waiting_logins())
         if isinstance(choice, manager.Wait):
             self._append_manager(MANAGER_WAITING, project_id, {
-                "sprint_id": sprint_id, "until": choice.until, **marks}, token)
+                "sprint_id": sprint_id, "until": choice.until, **_wait_reason(choice), **marks}, token)
             return None
         notices = sprints.notice_block(
             sprints.project_notices(self._sprints.values(), project_id,
@@ -8278,7 +8317,7 @@ class ConsoleService(ActionPermit):
         if isinstance(choice, manager.Wait):
             marks = {"takeover": True, "goal": sprint.goal} if launch.takeover else {}
             self._append_manager(MANAGER_WAITING, launch.project_id, {
-                "sprint_id": launch.sprint_id, "until": choice.until, **marks}, token)
+                "sprint_id": launch.sprint_id, "until": choice.until, **_wait_reason(choice), **marks}, token)
             return None
         return dataclasses.replace(launch, profile=choice)
 
@@ -9352,6 +9391,12 @@ class ConsoleService(ActionPermit):
                 and capacity.room_for_move(view, self._capacity, self._signins,
                                            self._waiting_logins(), sprint, token.target))
 
+    def _awaits_reset(self, sprint: sprints.SprintState) -> bool:
+        """Under the ingest lock: whether the sprint is open, not stopping, and its manager waits on its account's reset
+        (a stop requested is not yet an end, `ended_at`, but nothing then resumes by itself)."""
+        return (sprints.ended_at(sprint) is None and sprint.stop_at is None
+                and self._quota_wait(sprint) is not None)
+
     def _move_target(self, sprint: sprints.SprintState) -> str | None:
         """Under the ingest lock: the profile a quota move would take over on, else None."""
         view = self._move_view()
@@ -9359,6 +9404,25 @@ class ConsoleService(ActionPermit):
                                         self._waiting_logins())
         return choice if capacity.room_for_move(view, self._capacity, self._signins,
                                                 self._waiting_logins(), sprint, choice) else None
+
+    def _continue_at_reset(self) -> None:
+        """Under the ingest lock: record `sprint.continued` by the console for each open sprint whose no-progress mark the
+        reset of its manager's account clears (issue 2400, ADR-console-117): marked, its manager's account read as having
+        room now (a reading of it, not a profile the console lacks) and `capacity.account_out_through` open or at or after
+        the mark. The fold is persisted, so a reset that came while the console was down is recorded on the first poll
+        after start."""
+        view = capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins)
+        for sprint_id, sprint in list(self._sprints.items()):
+            if (sprint.no_progress_at is None or sprint.manager is None or sprints.ended_at(sprint) is not None
+                    or self._quota_wait(sprint) is not None):
+                continue
+            room = next((e for e in view["profiles"] if e["profile"] == sprint.manager.profile), None)
+            if room is None or room["state"] not in ("ok", "reset") or room["signin"]["state"] == "signed_out":
+                continue
+            through = capacity.account_out_through(view, self._capacity, self._signins, sprint.manager.profile)
+            if through is not None and through >= datetime.fromisoformat(sprint.no_progress_at).timestamp():
+                self._apply(self.log.append([(SPRINT_CONTINUED, sprint.project_id, {
+                    "sprint_id": sprint_id, "goal": sprint.goal})]))
 
     def revive(self) -> None:
         """Bring back each manager that is gone while its sprint has work (#893)."""
@@ -9373,8 +9437,12 @@ class ConsoleService(ActionPermit):
                 del self._last_listed[sprint_id]
             self._move_cancelled.intersection_update(self._sprints)
             self._unmatched.intersection_update(self._sprints)
+            self._continue_at_reset()
             notes = {}
+            room = set()
             for sprint_id, sprint in list(self._sprints.items()):
+                if self._awaits_reset(sprint) and self._move_target(sprint) is not None:
+                    room.add(sprint_id)
                 if (note := self._move_note(sprint, now)) is not None:
                     notes[sprint_id] = note
                 if self._manager_listed(sprint):
@@ -9400,8 +9468,8 @@ class ConsoleService(ActionPermit):
                 elif step == sprints.TAKEOVER:
                     self._launching[sprint_id] = self._takeover_reservation(sprint, now)
                     jobs.append((step, sprint_id))
-            if notes != self._move_notes:
-                self._move_notes = notes
+            if notes != self._move_notes or room != self._room:
+                self._move_notes, self._room = notes, frozenset(room)
                 self._publish()
         for step, sprint_id in jobs:
             try:

@@ -92,7 +92,8 @@ the ids of a kept sprint, so a guest's view raises no held-sprint card for a spr
 card for; `engine_runs` keeps the runs of a listed project and `closed_issues` (the issues the tracker reads closed, which a stopped run's sprint also reads) those of a listed project, and `engine_lines` is reset so a guest
 sees no engine run line while its sprint reads their movement, and `past_records` (the owner's gone check records a lane keeps, #1795) is reset so a guest's view has no lane. `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
 empty value whether or not it was given, except `prompt_items`: the permission cards of a listed project whose
-`sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other. The input set is closed: a key of none of the three sets
+`sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other;
+and `capacity` (issue 2400), which is the empty capacity but for an `out` entry, with its reset, of the profile of each started manager of a kept sprint that the owner's capacity reads out (`_reset_capacity`; None when none is out), so a guest's sprint whose manager waits on its account's reset reads so, with no no-progress card. The input set is closed: a key of none of the three sets
 is refused with `ValueError("unscoped view input <name>")`, so a view input added later must be
 classified before a guest can see it. `scrub(view, pool, sprint_accounts)` then drops what the inputs
 cannot: the `sharing` and `host` members (a guest's view carries no `host` key; the page names the owner's
@@ -259,6 +260,7 @@ from types import MappingProxyType
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console.capacity import EMPTY
+from agent_tools.console.manager import quota_wait
 from agent_tools.console.event_log import (
     LOGIN_MAX, SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET, Event, normal_login)
 from agent_tools.console.sprints import (
@@ -274,7 +276,7 @@ OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
     "pin_launches": (), "registration": None, "adoption_items": (), "release_items": (), "prompt_items": (), "retry_items": (),
     "apply_items": (), "confirm_items": (), "trust_items": (), "failure_items": (),
     "project_questions": None, "sharing": None, "engine_lines": False,
-    "moves": None, "host_alerts": None, "past_records": None})
+    "moves": None, "room": (), "host_alerts": None, "past_records": None})
 PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
                              "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
@@ -648,6 +650,21 @@ def whoami(hosts: Sequence[str], forwarded_hosts: Sequence[str], logins: Sequenc
             "probe_login_arrived": len(probes) == 1 and probes[0] in logins}
 
 
+def _reset_capacity(capacity: Mapping | None, sprints: Mapping[str, SprintState], projects: frozenset[str]) -> Mapping | None:
+    """The capacity a guest's derivation reads (issue 2400): the empty one (None when no profile is out), but for an `out` entry, with its reset, of the profile
+    of each started manager of a kept sprint whose profile the owner's `capacity` reads out, so the guest's row, ball and
+    cards read such a sprint as waiting on its account's reset as the owner's do. Nothing else of it, and `scrub` replaces
+    the member in what the guest gets."""
+    if capacity is None:
+        return None
+    waits = {sprint.manager.profile: quota_wait(capacity, sprint.manager.profile)
+             for sprint in sprints.values()
+             if sprint.project_id in projects and sprint.manager is not None and sprint.manager.state == STARTED}
+    out = [{"profile": profile, "state": "out", "out_until": wait.until}
+           for profile, wait in sorted(waits.items()) if wait is not None]
+    return {**EMPTY, "profiles": out} if out else None
+
+
 def scoped(inputs: Mapping[str, object], projects: frozenset[str],
            own_sprints: frozenset[str] = frozenset()) -> dict:
     for name in inputs:
@@ -673,6 +690,7 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
 
     result["states"] = states
     result["sessions"] = sessions
+    result["capacity"] = _reset_capacity(inputs.get("capacity"), inputs.get("sprints") or {}, projects)
     keep("records", lambda key, _: key[0] in projects)
     keep("health", lambda key, _: key in projects)
     keep("movement", lambda key, _: key in projects)

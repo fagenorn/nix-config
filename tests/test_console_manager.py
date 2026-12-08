@@ -776,7 +776,7 @@ class SessionProfileTest(unittest.TestCase):
             with self.subTest(capacity=capacity["profiles"], last_use=last_use):
                 self.assertEqual(manager.session_profile(capacity, last_use), expected)
         self.assertEqual(manager.choose_profile(cap(("a", "ok", 90, 90, None, True)), {}),
-                         manager.Wait(None))
+                         manager.Wait(None, manager.NO_ACCOUNT_REASON))
 
     def test_a_duplicate_profile_is_never_chosen(self):
         c = cap(("a", "out", 0, 0, "signed_in"), ("b", "ok", 80, 80, "signed_in"))
@@ -842,7 +842,9 @@ class SessionProfileTest(unittest.TestCase):
         for capacity, last_use in table:
             with self.subTest(capacity=capacity["profiles"], last_use=last_use):
                 self.assertIsNone(manager.session_profile(capacity, last_use))
-        self.assertEqual(manager.choose_profile(cap(), {}), manager.Wait(None))
+        self.assertEqual(manager.choose_profile(cap(), {}), manager.Wait(None, manager.NO_ACCOUNT_REASON))
+        self.assertEqual(manager.choose_profile(cap(("work", "ok", 90, 90, "signed_out")), {}),
+                         manager.Wait(None, manager.NO_ACCOUNT_REASON))
 
     def test_profile_use_survives_a_session_leaving(self):
         def seen(seq, h, sid, profile):
@@ -955,7 +957,7 @@ class ProfileTest(unittest.TestCase):
             cap(("a", "out", 0, 0), ("b", "out", 0, 0), all_out=True, resumes_at=until), {}),
             manager.Wait(until))
         self.assertEqual(manager.choose_profile(cap(("default", "ok", 90, 90, "signed_out")), {}),
-                         manager.Wait(None))
+                         manager.Wait(None, manager.NO_ACCOUNT_REASON))
 
     def test_the_binding_is_no_longer_an_input(self):
         self.assertFalse(hasattr(manager, "bound_profile"))
@@ -1493,7 +1495,7 @@ class ColleagueAccountTest(unittest.TestCase):
         only = cap(("c1", "ok", 90, 90, "signed_in", False, False, ALICE))
         self.assertIsNone(manager.session_profile(only, {}, None, frozenset({ALICE})))
         self.assertEqual(manager.choose_profile(only, {}, None, frozenset({ALICE})),
-                         manager.Wait(None))
+                         manager.Wait(None, manager.NO_ACCOUNT_REASON))
 
     def test_the_owners_pin_outranks_the_preference_and_the_reservation(self):
         pinned = cap(("work", "ok", 20, 20, None, False, True),

@@ -29,7 +29,7 @@ in `inbox_items` and the headline:
 `HELD_MIXED_SENTENCE` replaces the tracker sentence beside a held card, which has no tracker link. Each is a template for
 one held sprint, naming its title, with a `_MANY` form for several, counting them (`view.named_sentence`).
 
-A held card also carries `to` and `to_owner_at`, the addressee of its sprint's starter (`view.derive_view`, ADR-console-117).
+A held card also carries `to` and `to_owner_at`, the addressee of its sprint's starter (`view.derive_view`, ADR-console-118).
 """
 
 from collections.abc import Iterable, Mapping, Sequence

@@ -1256,7 +1256,7 @@ class ManagerViewTest(unittest.TestCase):
         entry = self.shown(Manager("waiting", T0, until=until))
         self.assertEqual((entry["manager_state"], entry["manager_text"],
                           entry["manager_until"], entry["retry"]),
-                         ("waiting", "waiting on quota until", until, True))
+                         ("waiting", "its account has no allowance left until", until, True))
 
     def test_no_manager_after_two_minutes_offers_retry(self):
         late = self.shown(None, T0_MS + 120_001)
@@ -1376,7 +1376,7 @@ class SprintQuotaViewTest(unittest.TestCase):
             with self.subTest(now=now):
                 shown = entry(line(it, now, capacity=out()))
                 self.assertEqual((shown["state"], shown["state_text"], shown["state_until"]),
-                                 ("quota", "waiting on quota until", U))
+                                 ("quota", "its account has no allowance left until", U))
 
     def test_quota_never_replaces_waiting_closing_done_or_drafting(self):
         records = {("p00", "k1"): open_item("p00", "k1", 12)}
@@ -3010,7 +3010,7 @@ class SprintViewTest(unittest.TestCase):
             "now_until": None, "now_reason": None, "stated_until": None,
             "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "turn_to": None, "sign": "moving", "faults_text": None, "lane": None,
             "stated_at": T0, "started_by": None, "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
-            "manager_state": "none", "manager_until": None, "retry": True, "move": False,
+            "manager_state": "none", "manager_until": None, "retry": True, "move": False, "room": False,
             "progress": None, "progress_text": None, "status": None, "status_at": None, "work_text": None,
             "next": None, "milestone": None, "tracker_url": None, "issues": [], "waiting": 0,
             "checks": [], "waits": [], "live_faults": [], "now_titled": False, "legend": None,
@@ -3307,7 +3307,7 @@ class SprintMessageViewTest(unittest.TestCase):
         entry = message_entry(message_rows(sent_row))
         self.assertEqual(entry["messages"], [{
             "id": 3, "kind": "text", "version": None, "text": self.TEXT, "at": message_at(3),
-            "state": "sent", "state_text": "sent, the manager picks it up within a minute",
+            "state": "sent", "state_text": "sent, the manager picks it up within a minute", "state_until": None,
             "action_text": None, "read_at": None, "reply": None, "reply_at": None,
             "words": None, "new": False, "by": None, "question": None}])
         self.assertIsNone(entry["reach_text"])
