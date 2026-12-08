@@ -2774,5 +2774,64 @@ class SpendServiceTest(Case):
         self.assertNotIn(service.SPEND_THREAD, {t.name for t in threading.enumerate()})
 
 
+class ConsoleServiceTest(Case):
+    """The service passes what the log's session rows recorded to the derived view (#2399)."""
+
+    SESSION = "ab12cd34-0000-4000-8000-000000000001"
+
+    def seed(self, now_s):
+        """A running sprint on owner/p00 reporting issue 21, whose engine run stopped with no card; its manager
+        session is read working from five to three hours ago and idle after."""
+        from .console_screenshot_desk_rows import write_lane_runs
+
+        at = [""]
+        log = EventLog(self.store, clock=lambda: at[0])
+
+        def put(hours, kind, payload, project="owner/p00"):
+            at[0] = datetime.fromtimestamp(now_s - hours * 3600, timezone.utc).isoformat(timespec="microseconds")
+            return log.append([(kind, project, payload)])[0]
+
+        base = {"sprint_id": "c" * 16, "goal": "Make the importer resumable."}
+        put(11, "project.registered", {"root": "/srv/p00"})
+        put(11, "goal.stated", base)
+        put(10.9, "manager.started", {"sprint_id": base["sprint_id"], "profile": "work-main", "short_id": self.SESSION[:8],
+                                      "session_name": f"owner/p00 sprint {base['sprint_id']}"})
+        put(10.8, "brief.sent", {**base, "version": 1, "brief": {
+            "title": "Importer resumes", "done": "resumes, merged.", "slices": ["one", "two"], "excluded": [],
+            "risks": ["a partial write"], "asks": []}})
+        approved = put(10.7, "brief.approved", {**base, "version": 1})
+        put(10.6, "sprint.read", {"sprint_id": base["sprint_id"], "through": approved.seq})
+        put(10, "sprint.reported", {**base, "report": {
+            "status": "the first slice is building", "phase": "running", "milestone": "Importer resumes",
+            "tracker_url": "https://github.com/owner/p00/issues", "issues": [{"issue": 21, "stage": "building"}],
+            "inbox": [], "next": "merge it"}})
+        for hours, state in ((5, "working"), (4, "working"), (3, "idle")):
+            put(hours, "session.seen", {"session_id": self.SESSION, "cwd": "/srv/p00", "repo": "/srv/p00", "state": state})
+        log.close()
+        self.runs = self.root / "engine-runs"
+        write_lane_runs(self.runs, "owner/p00", now_s, {21: [
+            (9, {"event": "step_entered", "stage": "building", "step": "build", "visit": 1}),
+            (8, {"event": "stop_reached", "need": "retry", "step": "build", "stop": "claim-lost"})]}, 3600.0)
+
+    def lane(self, svc, now_s):
+        svc.poll_engine_runs()
+        (sprint,) = [s for entry in json.loads(svc.view_bytes)["entries"] for project in entry.get("projects", [entry])
+                     for s in project.get("sprints", ())]
+        return [(s["bucket"], datetime.fromisoformat(s["from"]).timestamp() - now_s,
+                 datetime.fromisoformat(s["to"]).timestamp() - now_s) for s in sprint["lane"]["stretches"]]
+
+    def test_a_manager_sessions_working_readings_reach_the_sprint_lane_as_working_time(self):
+        now_s = float(int(time.time()))  # the engine ledger's stamps are whole seconds, so a fractional clock would offset them
+        support.write_registry(self.registry, [{"project_id": "owner/p00", "root": "/srv/p00"}])
+        self.seed(now_s)
+        expected = [("working-build", -9 * 3600, -8 * 3600), ("idle", -8 * 3600, -5 * 3600),
+                    ("working-build", -5 * 3600, -3 * 3600), ("idle", -3 * 3600, 0)]
+        for round_ in range(2):  # the second service is rebuilt from the same log
+            svc = self.start(session_poll_seconds=3600, clock=lambda: now_s, engine_runs_root=self.runs)
+            got = self.lane(svc, now_s)
+            self.assertEqual([(b, round(a), round(z)) for b, a, z in got], expected)
+            svc.close()
+
+
 if __name__ == "__main__":
     unittest.main()
