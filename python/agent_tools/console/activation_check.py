@@ -38,7 +38,7 @@ import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from agent_tools.console import activation_run, event_log, manager_check, service
+from agent_tools.console import activation, activation_run, event_log, manager_check, service
 
 NOT_YET = manager_check.NOT_YET
 UNREADABLE = 2
@@ -62,13 +62,7 @@ def verdict(merge: str, rows: list[Mapping], revision: str | None,
 
 
 def _ancestor(root: Path, merge: str, commit: str) -> bool | None:
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(root), "merge-base", "--is-ancestor", merge, commit],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=_GIT_SECONDS, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return {0: True, 1: False}.get(done.returncode)
+    return activation.contains(str(root), merge, commit, timeout=_GIT_SECONDS, lazy_fetch=True)
 
 
 def git_contains(root: Path) -> Callable[[str, str], bool | None]:

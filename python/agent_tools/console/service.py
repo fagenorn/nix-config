@@ -1318,6 +1318,16 @@ commit again on a reading taken before it; a run that ended not `ok` withholds n
 is one stderr line `console: activation_poll_failed <Type>: <message>` and the loop goes on. Without a reader no
 thread starts and no line is shown.
 
+After each poll that returned a reading (#2403, ADR-console-115), `_close_activated` reads the open questions with an
+`activate` merge in the sprints of the project whose root is the reading's root, under the ingest lock, then asks
+`activation.contains(root, merge, reading.revision)` for each distinct merge outside it. Under the lock again it
+appends, in one append, a `question.withdrawn` row `{"sprint_id", "goal", "round", "index", "question", "activated":
+{"merge", "revision"}}` for each whose answer was True and that is still open; False, None, a reading without a
+revision and a card of another project's root append nothing. The same pass closes a tracker act card: an open,
+unanswered record of that project whose item carries `activates` (the sha its held check probes, #2403) and no
+`activated_at` mark, for which `contains` is True, gets one `inbox.activated` row `{"key", "comment_id", "merge",
+"revision"}` in the same append, but only if under the lock the record still has that `comment_id` and `activates`.
+
 The owner's Activate (#1193): `POST /api/activate`, a page write whose body is exactly one JSON
 object `{"commit": <40 lowercase hex>}` of at most `MAX_ACTIVATE_BYTES` (the `_json_body` 411, 415
 and 413 rules apply; any other body is 400 `bad activation`). It is answered 409 `text/plain`, one
@@ -2014,7 +2024,7 @@ from agent_tools.system import github_remote
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
 from agent_tools.console.pictures import NotPng, checked_complete_png, store as store_png  # `state_goal` has a `pictures` parameter
 from agent_tools.console.event_log import (
-    BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
+    BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, INBOX_ACTIVATED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
     MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
     MANAGER_STOPPED, MANAGER_WAITING, MANAGER_WOKEN, NOTICE_NUDGED, NOTICE_POSTED, NOTICE_WITHDRAWN,
     LOOK_RECORDED, PERMIT_JUDGED, PERMIT_LANDED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_KEYED,
@@ -7892,10 +7902,11 @@ class ConsoleService(ActionPermit):
 
     def _waiting(self, sprint: sprints.SprintState) -> int:
         """Under the ingest lock: how many open records of the sprint's project wait on the owner. A record
-        that is a not-due wait or not ready is a line, never the owner's item (`is_waiting`, `inbox.is_not_ready`)."""
+        that is a not-due wait or not ready is a line, never the owner's item (`is_waiting`, `inbox.is_not_ready`),
+        and neither is one the console closed because this host runs its merge (`activated_at`, #2403)."""
         records = [r for r in self._inbox.values()
                    if r.item.get("project_id") == sprint.project_id and not r.item["answered"]
-                   and not is_waiting(r.item) and not inbox.is_not_ready(r.item)]
+                   and not is_waiting(r.item) and not inbox.is_not_ready(r.item) and r.activated_at is None]
         return sprint_waiting(sprint, records)
 
     def _waiting_logins(self) -> frozenset[str]:
@@ -10888,6 +10899,61 @@ class ConsoleService(ActionPermit):
             if found != self._activation or self._shown_activation() != before:
                 self._activation = found
                 self._publish()
+        if found is not None:
+            self._close_activated(found, began)
+
+    def _close_activated(self, reading: activation.Activation, began: int) -> None:
+        """Close each open activation card of the reading's project whose merge this host runs (#2403).
+
+        A card is a manager's question with an `activate` merge (withdrawn) or a tracker act prompt whose item
+        carries `activates` (marked by an `inbox.activated` row). `activation.contains` runs git, so it runs outside
+        the ingest lock; a card is closed only if it is still open under the lock, so an owner's answer meanwhile
+        is never overwritten, and only if no later reading (poll number above `began`) has been applied meanwhile,
+        so a rollback it saw is never overtaken by this older reading's closure.
+        """
+        revision = reading.revision
+        if revision is None:
+            return
+        with self._ingest:
+            cards = [(sprint.sprint_id, question.round_id, question.index, question.activate)
+                     for sprint in self._sprints.values()
+                     if (project := self._states.get(sprint.project_id)) is not None
+                     and project.root == reading.root
+                     for question in sprints.activation_cards(sprint)]
+            prompts = [(project_id, record.item["key"], record.item.get("comment_id"), record.item["activates"])
+                       for (project_id, _), record in self._inbox.items()
+                       if (project := self._states.get(project_id)) is not None and project.root == reading.root
+                       and record.activated_at is None and record.item.get("answered") is not True
+                       and isinstance(record.item.get("activates"), str)
+                       and isinstance(record.item.get("key"), str) and "comment_id" in record.item]
+        merges = {merge: activation.contains(reading.root, merge, revision)
+                  for merge in {*(card[3] for card in cards), *(prompt[3] for prompt in prompts)}}
+        contained = [card for card in cards if merges[card[3]] is True]
+        reached = [prompt for prompt in prompts if merges[prompt[3]] is True]
+        if not contained and not reached:
+            return
+        with self._ingest:
+            if began < self._activation_applied:
+                return
+            rows = []
+            for sprint_id, round_id, index, merge in contained:
+                sprint = self._sprints.get(sprint_id)
+                still = sprint is not None and any(
+                    (question.round_id, question.index, question.activate) == (round_id, index, merge)
+                    for question in sprints.activation_cards(sprint))
+                if still:
+                    asked = next(q for q in sprint.questions if (q.round_id, q.index) == (round_id, index))
+                    rows.append((QUESTION_WITHDRAWN, sprint.project_id, {
+                        "sprint_id": sprint_id, "goal": sprint.goal, "round": round_id, "index": index,
+                        "question": asked.question, "activated": {"merge": merge, "revision": revision}}))
+            for project_id, key, comment_id, merge in reached:
+                record = self._inbox.get((project_id, key))
+                if (record is not None and record.activated_at is None and record.item.get("answered") is not True
+                        and record.item.get("comment_id") == comment_id and record.item.get("activates") == merge):
+                    rows.append((INBOX_ACTIVATED, project_id, {
+                        "key": key, "comment_id": comment_id, "merge": merge, "revision": revision}))
+            if rows:
+                self._apply(self.log.append(rows))
 
     def _shown_activation(self) -> activation.Activation | None:
         """The reading the page and Activate go by: none while a successful run awaits a reading begun after it."""
