@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 from datetime import datetime, timedelta, timezone
 
-from agent_tools.delivery import verify_slot
+from agent_tools.delivery import verify_history, verify_slot
 from tests import test_verify_slot as base
 
 TIER = "fast"
@@ -162,6 +162,26 @@ class SameTreeReportTest(base.SlotHarness, unittest.TestCase):
         # Both lines carry the same whole-second `started`; only the precise start tells them apart.
         self.assertIn(" same_tree=1", self.report()[0][0])
 
+    def test_a_hold_rounded_to_zero_does_not_end_before_a_run_that_began_during_it(self):
+        first = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+        begun = (first - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1)
+        line = verify_history.entry("example/alpha", ["just", "test"], first, 0.0, 0.04, 0, 1,
+                                    head=HEAD_A, tree=TREE_A)
+        later = verify_history.entry("example/alpha", ["just", "test"], first + timedelta(microseconds=20_000),
+                                     0.0, 0.04, 0, 1, head=HEAD_A, tree=TREE_A)
+        self.assertEqual((line["held_seconds"], line["ended_micros"]), (0.0, begun + 40_000))
+        self.write_history(line, later)
+        # The 40 ms hold is stored as 0.0; the second run began 20 ms in, while the first still ran.
+        self.assertIn(" same_tree=0", self.report()[0][0])
+
+    def test_a_row_with_only_a_command_matches_a_row_with_a_digest_for_the_same_command_words(self):
+        self.write_history(self.rec(2), self.rec(1, command_digest="a" * 64))
+        self.assertIn(" same_tree=1", self.report()[0][0])
+        self.write_history(self.rec(2, command_digest="a" * 64), self.rec(1))
+        self.assertIn(" same_tree=1", self.report()[0][0])
+        self.write_history(self.rec(2, command="just lint", command_digest="a" * 64), self.rec(1))
+        self.assertIn(" same_tree=0", self.report()[0][0])
+
     def test_a_readable_row_with_an_enormous_hold_does_not_block_the_report(self):
         self.write_history(self.rec(24 * 365, held=1e20), self.rec(2), self.rec(1))
         lines, err = self.report()
@@ -177,6 +197,15 @@ class SameTreeReportTest(base.SlotHarness, unittest.TestCase):
         lines, err = self.report()
         self.assertIn(" runs=1 ", lines[0])
         self.assertIn("skipped 3 unreadable lines", err)
+
+    def test_a_line_with_one_revision_key_present_and_the_other_absent_is_skipped(self):
+        no_tree = {key: value for key, value in self.rec(2, head=None).items() if key != "tree"}
+        no_head = {key: value for key, value in self.rec(2).items() if key != "head"}
+        older = {key: value for key, value in self.rec(2).items() if key not in ("head", "tree")}
+        self.write_history(self.rec(3), no_tree, no_head, older)
+        lines, err = self.report()
+        self.assertIn(" runs=2 ", lines[0])
+        self.assertIn("skipped 2 unreadable lines", err)
 
 
 if __name__ == "__main__":

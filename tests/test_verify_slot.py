@@ -1175,7 +1175,7 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         entries = {entry["repository"]: entry for entry in self.history()}
         self.assertEqual(len(self.history()), 2)
         for entry in entries.values():
-            self.assertEqual(set(entry), {"command", "command_digest", "exit", "head", "held_seconds",
+            self.assertEqual(set(entry), {"command", "command_digest", "ended_micros", "exit", "head", "held_seconds",
                                           "lane", "owner", "place", "repository", "started",
                                           "started_micros", "tree", "tree_peak_at",
                                           "tree_peak_bytes", "waited_seconds"})

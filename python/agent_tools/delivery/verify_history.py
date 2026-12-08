@@ -5,7 +5,7 @@ past setup: a run that held a slot, one that hit `--wait-limit` and one signalle
 A line is `json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)` plus a
 newline, UTF-8, with exactly these keys:
 
-    {"command":"just test","command_digest":"<64 hex>","exit":0,"head":"<40 hex>","held_seconds":412.3,
+    {"command":"just test","command_digest":"<64 hex>","ended_micros":1763925872423456,"exit":0,"head":"<40 hex>","held_seconds":412.3,
      "lane":"long","owner":"...","place":2,"repository":"owner/repo","started":"2026-11-23T19:24:20Z",
      "started_micros":1763925860123456,"tree":"<40 hex>","tree_peak_at":"2026-11-23T19:24:30Z",
      "tree_peak_bytes":3221225472,"waited_seconds":12.0}
@@ -13,13 +13,15 @@ newline, UTF-8, with exactly these keys:
 `head` and `tree` are the working directory's HEAD commit and the tree of its index with
 tracked working-tree edits applied (`agent_tools.verification.verified_tree.current_tree`), read when the
 run took its slot (when it never did, as the line is written), both null outside a git repository or
-when either cannot be read. A line is readable with them absent as in older lines, both null or both
-full lowercase hex object names. `command_digest` is the SHA-256 of the canonical JSON of
+when either cannot be read. A line is readable with them both absent as in older lines, both null or both
+full lowercase hex object names (one key present and the other absent is unreadable). `command_digest` is the SHA-256 of the canonical JSON of
 {"argv": <the whole argv with each `NAME=value` word redacted as in `command`>, "directory": <the
 working directory relative to the repository root, "" at the root or outside a repository>}, so two
-commands that share their first words differ and so does one argv run in two directories; `started_micros` is `started` to the microsecond, as a count since the epoch. Each is
-absent as in older lines, null, or (`command_digest`) 64 lowercase hex digits and (`started_micros`) an
-integer of at least 0 and at most `MAX_MICROS`.
+commands that share their first words differ and so does one argv run in two directories; `started_micros` is `started` to the microsecond, as a count since the epoch, and `ended_micros` the
+run's end on that scale, `started_micros` plus the unrounded wait and hold (the rounded seconds below
+can end a short hold before a run that began during it). Each is
+absent as in older lines, null, or (`command_digest`) 64 lowercase hex digits and (`started_micros`,
+`ended_micros`) an integer of at least 0 and at most `MAX_MICROS`.
 
 `repository` is the run's lowercased `owner/repo`, or null outside a repository. `command` is the
 first `COMMAND_WORDS` whitespace-separated words of the argv, an argument that starts `NAME=` having its
@@ -59,7 +61,8 @@ a slot, and ` over budget <budget>s` appended when the hold median is strictly a
 carry a tree and held a slot (a run that waited out `--wait-limit` ran nothing and is neither a repeat
 nor an earlier pass) and for which another run of the same repository, command (its `command_digest` when
 both carry one, else its `command` words) and tree, over the whole history, exited 0 and had ended
-(started plus waited plus held, in epoch seconds) no later than this run started.
+(its `ended_micros` when it carries one, else started plus waited plus held, in epoch seconds) no later
+than this run started.
 
 `read_from(path, identity, offset, baseline=False, limit=READ_LIMIT)` reads only what a caller has not
 consumed. It answers the readable
@@ -122,11 +125,13 @@ def entry(repository: str | None, argv: Sequence[str], started: datetime, waited
           tree: str | None = None, directory: str | None = None) -> dict:
     """The record of one run, with its argv cut to `COMMAND_WORDS` words and its owner kept whole."""
     redacted = [_redacted(word) for word in argv]
+    started_micros = (started - EPOCH) // timedelta(microseconds=1)
     return {
         "command": " ".join(" ".join(redacted).split()[:COMMAND_WORDS]),
         "command_digest": hashlib.sha256(
             json.dumps({"argv": redacted, "directory": directory or ""},
                        separators=(",", ":")).encode("ascii")).hexdigest(),
+        "ended_micros": started_micros + round((waited + (held or 0.0)) * 1_000_000),
         "exit": exit_code,
         "head": head,
         "held_seconds": None if held is None else round(held, 1),
@@ -135,7 +140,7 @@ def entry(repository: str | None, argv: Sequence[str], started: datetime, waited
         "place": place,
         "repository": repository,
         "started": started.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "started_micros": (started - EPOCH) // timedelta(microseconds=1),
+        "started_micros": started_micros,
         "tree": tree,
         "tree_peak_at": tree_peak_at,
         "tree_peak_bytes": tree_peak_bytes,
@@ -233,16 +238,19 @@ def _is_tree(record: Mapping) -> bool:
 def _is_revision(record: Mapping) -> bool:
     """`head` and `tree` both absent, both null or both full hex object names."""
     head, tree = record.get("head"), record.get("tree")
+    if ("head" in record) != ("tree" in record):
+        return False
     if head is None or tree is None:
         return head is None and tree is None
     return all(type(value) is str and REVISION.fullmatch(value) for value in (head, tree))
 
 
 def _is_precision(record: Mapping) -> bool:
-    """`command_digest` and `started_micros` each absent, null or well formed."""
-    digest, micros = record.get("command_digest"), record.get("started_micros")
+    """`command_digest`, `started_micros` and `ended_micros` each absent, null or well formed."""
+    digest = record.get("command_digest")
     return ((digest is None or (type(digest) is str and DIGEST.fullmatch(digest) is not None))
-            and (micros is None or (type(micros) is int and 0 <= micros <= MAX_MICROS)))
+            and all(micros is None or (type(micros) is int and 0 <= micros <= MAX_MICROS)
+                    for micros in (record.get("started_micros"), record.get("ended_micros"))))
 
 
 def _readable(line: bytes) -> dict | None:
@@ -316,11 +324,18 @@ def nearest_rank_p90(values: Sequence[float]) -> float:
 
 
 def _run_key(record: Mapping) -> tuple | None:
-    """What makes two runs the same work: repository, command and tree.
+    """What makes two runs the same work, apart from the command: repository and tree.
 
     None for a run with no tree and for one that held no slot, which ran nothing."""
     return None if record.get("tree") is None or record["held_seconds"] is None else (
-        record["repository"], record.get("command_digest") or record["command"], record["tree"])
+        record["repository"], record["tree"])
+
+
+def _same_command(left: Mapping, right: Mapping) -> bool:
+    """True when both carry a `command_digest` and it is equal, else when the `command` words are."""
+    if left.get("command_digest") and right.get("command_digest"):
+        return left["command_digest"] == right["command_digest"]
+    return left["command"] == right["command"]
 
 
 def _begun(record: Mapping) -> float:
@@ -331,22 +346,31 @@ def _begun(record: Mapping) -> float:
     return canonical.parse_rfc3339_utc(record["started"]).timestamp()
 
 
+def _ended(record: Mapping) -> float:
+    """The run's end in epoch seconds: its `ended_micros` when the line carries it, else the start plus the
+    rounded wait and hold."""
+    micros = record.get("ended_micros")
+    if micros is not None:
+        return micros / 1_000_000
+    return _begun(record) + float(record["waited_seconds"]) + float(record["held_seconds"] or 0)
+
+
 def _same_tree_repeats(records: Sequence[Mapping]) -> set[int]:
     """The positions of the runs that began at a tree where an earlier run of the same command passed.
 
     An earlier pass is another run of the same repository, command and tree that exited 0 and had
-    ended (started, waited and held, in epoch seconds) no later than this run started."""
-    ends: dict[tuple, list[tuple[int, float]]] = defaultdict(list)
+    ended no later than this run started."""
+    passes: dict[tuple, list[tuple[int, float]]] = defaultdict(list)
     for position, record in enumerate(records):
         key = _run_key(record)
         if key is not None and record["exit"] == 0:
-            ends[key].append((position, _begun(record) + float(record["waited_seconds"])
-                              + float(record["held_seconds"] or 0)))
+            passes[key].append((position, _ended(record)))
     repeats = set()
     for position, record in enumerate(records):
         key = _run_key(record)
         begun = _begun(record)
-        if key is not None and any(other != position and end <= begun for other, end in ends[key]):
+        if key is not None and any(other != position and end <= begun and _same_command(record, records[other])
+                                   for other, end in passes[key]):
             repeats.add(position)
     return repeats
 
