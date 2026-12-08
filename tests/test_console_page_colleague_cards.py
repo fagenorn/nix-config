@@ -5,7 +5,7 @@ from agent_tools.console import guest
 from agent_tools.console.view import derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_guest_page import GUEST, page_of
+from .test_console_guest_page import GUEST, named, page_of
 from .test_console_page import START, brief_cards, frame, full, has_class, nodes, render
 from .test_console_view import T0_MS, state
 from .test_console_view_colleague_cards import DAY, LOGIN, THEIRS, WAITS_ON, colleague_brief
@@ -20,12 +20,21 @@ def view_at(sent_ms: int, **extra) -> dict:
     return derive_view([state("p00", 1)], None, sprints={THEIRS: colleague_brief(sent_ms)}, now_ms=NOW, **extra)
 
 
+def guest_page(sent_ms: int, login: str) -> dict:
+    """The page the colleague `login` reads for the brief of `THEIRS` sent at `sent_ms`."""
+    shown = view_at(sent_ms, owner_view=False)
+    marked = guest.mark_steer(shown, login, frozenset({THEIRS} if login == LOGIN else ()))
+    return page_of(GUEST, [START, {"frame": {**frame(marked["inbox"]["open"]), "statement": shown["statement"]}}])
+
+
 def guest_statement(sent_ms: int, login: str) -> list[str]:
     """The `#statement` lines the colleague `login` reads for the brief of `THEIRS` sent at `sent_ms`."""
-    shown = view_at(sent_ms, owner_view=False)
-    marked = guest.mark_steer(shown, login, frozenset({THEIRS}))
-    snap = page_of(GUEST, [START, {"frame": {**frame(marked["inbox"]["open"]), "statement": shown["statement"]}}])
-    return [full(n) for n in snap["statement"]["children"]]
+    return [full(n) for n in guest_page(sent_ms, login)["statement"]["children"]]
+
+
+def guest_wait(sent_ms: int, login: str) -> list[str]:
+    """The wait lines of the cards the colleague `login` may only read."""
+    return [full(n) for n in named(guest_page(sent_ms, login)["inbox"], "guest-wait")]
 
 
 class ColleagueCardPageTest(unittest.TestCase):
@@ -41,6 +50,11 @@ class ColleagueCardPageTest(unittest.TestCase):
         self.assertEqual(guest_statement(NOW - DAY, LOGIN), ["Nothing waits on the owner", "1 thing waits on you"])
         self.assertEqual(guest_statement(NOW - DAY, OTHER), ["Nothing waits on the owner"])
         self.assertEqual(guest_statement(NOW - 3 * DAY, LOGIN), ["1 thing waits on the owner"])
+        # Another guest reads the brief as the starter's, not the owner's: the wait line names who it waits on.
+        (other,) = guest_wait(NOW - DAY, OTHER)
+        self.assertTrue(other.startswith("Waiting on " + LOGIN), other)
+        (owners,) = guest_wait(NOW - 3 * DAY, OTHER)
+        self.assertTrue(owners.startswith("Waiting on the owner"), owners)
 
 
 if __name__ == "__main__":

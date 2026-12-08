@@ -5311,9 +5311,10 @@ function confirmBox(item, box, approve) {
 // A colleague sees a card they may not answer in full but reads it only: no option to press, no field, no tracker link (#2155).
 const readOnly = (item) => guestDoor && item.steer !== true;
 function guestWait(item) {
+  const who = "Waiting on " + (typeof item.to === "string" ? item.to : "the owner");
   return Number.isFinite(Date.parse(item.waiting_since))
-    ? phrase("span", "guest-wait", "Waiting on the owner for ", timeEl("since", item.waiting_since, ""))
-    : el("span", "guest-wait", "Waiting on the owner");
+    ? phrase("span", "guest-wait", who + " for ", timeEl("since", item.waiting_since, ""))
+    : el("span", "guest-wait", who);
 }
 function checkBox(item, state, lead) {
   const box = el("div", "abox");
