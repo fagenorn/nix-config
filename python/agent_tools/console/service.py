@@ -1755,8 +1755,9 @@ inbox records (`_waiting`), the time the manager was last listed (in memory, sta
 construction, so a restarted console waits two minutes first), `now`, whether there is a nudger and
 whether the manager's profile is out of quota (`out`: no wake then, #929; a takeover is unchanged);
 `revive()`, `_revive_wake` and a takeover's `_prepared_launch` all call it, so a queued job is
-decided again when it runs. A sprint whose `no_progress_at` is set (#929) is never brought back: the
-owner's Continue or Withdraw is the handoff; one whose report states a wait still ahead is not brought back until then unless its account is out and another has room. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
+decided again when it runs. The no-progress mark (`no_progress_at`, #929) does not hold the bring-back (#2418): a marked sprint whose manager is gone is
+woken or taken over, and after its account's reset brought back, as an unmarked one is, the owner's Continue is no longer the handoff; it
+stays bounded by `revive.LIMIT` and the stall. One whose report states a wait still ahead is not brought back until then unless its account is out and another has room. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
 no job; `WAKE` reserves the sprint in `_nudging` and queues `_revive_wake`; `TAKEOVER` reserves it in
 `_launching` with a `_TakeoverReservation` and queues the launch. A wake dispatch that raises frees
 the reservation and appends one failed `manager.woken` row ("the wake could not start: ..."). The

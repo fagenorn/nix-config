@@ -557,16 +557,18 @@ class IdleServiceTest(IdleCase):
         self.poll(svc, 300)
         self.assertEqual(len(self.continues()), 1)
 
-    def test_a_manager_gone_while_the_no_progress_item_is_open_is_not_brought_back(self):
+    def test_a_manager_gone_while_the_no_progress_item_is_open_is_brought_back(self):
         svc, sid = self.idle_service()
         self.reach_no_progress(svc, sid)
         self.assertEqual(len(self.rows("manager.no_progress")), 1)
         self.listed = {}
         self.gone(svc)
-        for seconds in (2220, 2400, 3600, 7200):
+        for seconds in (2220, 2260):
             self.poll(svc, seconds)
-        self.assertEqual(self.revives(), [])
-        self.assertEqual(self.rows("manager.woken"), [])
+        self.assertEqual(self.revives(), [
+            nudge.Nudge(sid, "revive", self.name(sid), "s-1", "work", "/srv/p01")])
+        (woken,) = self.rows("manager.woken")
+        self.assertIs(woken["ok"], True)
         self.assertEqual(self.rows("manager.stalled"), [])
         self.assertEqual(len(self.launches.calls), 1)
 
