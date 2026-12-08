@@ -213,17 +213,42 @@ LANE_LABEL_READING = """() => {
   const rect = (b) => ({ left: b.left, top: b.top, right: b.right, bottom: b.bottom });
   const box = (n) => rect(n.getBoundingClientRect());
   const textBox = (n) => { const range = document.createRange(); range.selectNodeContents(n); return rect(range.getBoundingClientRect()); };
+  const colours = (image) => [...new Set(image.match(/rgba?\\([^)]*\\)/g) || [])];
+  const parse = (colour) => {
+    const m = colour.match(/rgba?\\(\\s*(\\d+)[ ,]+(\\d+)[ ,]+(\\d+)(?:[ ,/]+([\\d.]+))?/);
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])] : null;
+  };
+  const over = (top, below) => 'rgb(' + [0, 1, 2].map((i) => Math.round(top[3] * top[i] + (1 - top[3]) * below[i])).join(', ') + ')';
+  // What shows directly behind a node's text, as opaque colours: the nearest opaque fill, or every stop of the nearest gradient, walking up
+  // from the node, with each translucent fill passed on the way composited over it (white where nothing is opaque).
+  const behind = (node) => {
+    const layers = [];
+    let base = null;
+    for (let n = node; n && !base; n = n.parentElement) {
+      const style = getComputedStyle(n), fill = parse(style.backgroundColor);
+      if (style.backgroundImage !== 'none') base = colours(style.backgroundImage).length ? colours(style.backgroundImage) : ['unreadable'];
+      else if (fill && fill[3] === 1) base = [style.backgroundColor];
+      else if (fill && fill[3] > 0) layers.push(fill);
+    }
+    base = base || ['rgb(255, 255, 255)'];
+    for (const layer of layers.reverse()) base = base.map((stop) => (parse(stop) && parse(stop)[3] === 1 ? over(layer, parse(stop)) : stop));
+    return base;
+  };
+  const opacity = (node) => { let value = 1; for (let n = node; n; n = n.parentElement) value *= Number(getComputedStyle(n).opacity); return value; };
+  const swatch = document.querySelector('i.lane-swatch.lane-pause');
   return [...document.querySelectorAll('#projects li.sprint')].map((item) => {
     const lane = item.querySelector('.sp-lane'), track = lane && lane.querySelector('.lane-track');
     if (!track) return null;
     return { sprint: item.querySelector('.title-line').textContent, opened: lane.classList.contains('lane-big'), track: box(track),
+      swatch: swatch ? getComputedStyle(swatch).backgroundImage : null,
       stretches: [...track.querySelectorAll('span.lane-stretch')].map((stretch) => ({
         pause: stretch.classList.contains('lane-pause'), title: stretch.getAttribute('title'), tabindex: stretch.getAttribute('tabindex'),
-        box: box(stretch),
+        box: box(stretch), image: getComputedStyle(stretch).backgroundImage,
         labels: [...stretch.querySelectorAll('.lane-label, .lane-end')].map((n) => {
           const style = getComputedStyle(n);
           return { kind: n.classList.contains('lane-label') ? 'lane-label' : 'lane-end', text: n.textContent, box: box(n), text_box: textBox(n),
-                   shown: style.display !== 'none' && style.visibility !== 'hidden' };
+                   shown: style.display !== 'none' && style.visibility !== 'hidden', colour: style.color, opacity: opacity(n), behind: behind(n),
+                   fill: style.backgroundColor, fill_image: style.backgroundImage };
         }) })) };
   }).filter((lane) => lane !== null);
 }"""
@@ -361,9 +386,9 @@ class LaneLabelJudgeTest(unittest.TestCase):
         self.assertEqual(len(lane_label_misses(narrow, 1440)), 1)
 
 
-def on_pauses_page(test: unittest.TestCase, width: int, script: str) -> list[dict]:
+def on_pauses_page(test: unittest.TestCase, width: int, script: str, mutation: str = "") -> list[dict]:
     """`script` (a `LANE_LABEL_READING`-shaped reading of every lane) on the seeded desk-lane-pauses console at `width`: the closed lanes, then
-    each pause sprint's enlarged lane with its row opened (and closed again before the next)."""
+    each pause sprint's enlarged lane with its row opened (and closed again before the next); `mutation` is css added to the page first."""
     from playwright.sync_api import sync_playwright
 
     fixture = shots.build_fixture(own_tempdir(test) / f"fixture-{width}", DESK_LANE_PAUSES_STATE, shot_clock.READING)
@@ -376,6 +401,8 @@ def on_pauses_page(test: unittest.TestCase, width: int, script: str) -> list[dic
                 page = shot_clock.open_page(browser, width, SCREEN, shot_clock.READING)
                 page.goto(f"http://{host}:{port}/")
                 page.wait_for_selector("#projects li.sprint span.lane-stretch")
+                if mutation:
+                    page.add_style_tag(content=mutation)
                 reading = page.evaluate(script)
                 for title in (FIRST_SPRINT, SECOND_SPRINT):
                     row = page.locator("#projects li.sprint", has=page.locator(".title-line", has_text=title))
@@ -404,41 +431,10 @@ class PauseLabelFitTest(unittest.TestCase):
             self.assertEqual(len(narrow), 4, f"the second sprint's two narrow pauses, closed and opened, at {width} px: {reading}")
 
 
-HATCH = {"rgb(147, 154, 183)", "rgb(54, 58, 79)"}  # the pause hatch's two stops: --ov2 and --s0
+HATCH_ANGLE = "135deg"
+HATCH_STOPS = [("rgb(147, 154, 183)", "0px"), ("rgb(147, 154, 183)", "3px"), ("rgb(54, 58, 79)", "3px"), ("rgb(54, 58, 79)", "6px")]  # --ov2 then --s0, 3 px each
 CONTRAST_MIN = 4.5  # WCAG 2.x AA for text
 
-PAUSE_LABEL_CONTRAST_READING = """() => {
-  const rect = (b) => ({ left: b.left, top: b.top, right: b.right, bottom: b.bottom });
-  const box = (n) => rect(n.getBoundingClientRect());
-  const textBox = (n) => { const range = document.createRange(); range.selectNodeContents(n); return rect(range.getBoundingClientRect()); };
-  const colours = (image) => [...new Set(image.match(/rgba?\\([^)]*\\)/g) || [])];
-  // What shows directly behind a node's text: the nearest fill that covers it, walking up from the node. An opaque colour is that fill; a
-  // gradient is every one of its stops; a colour with alpha under 1 covers nothing (what shows through it is read instead).
-  const behind = (node) => {
-    for (let n = node; n; n = n.parentElement) {
-      const style = getComputedStyle(n);
-      if (style.backgroundImage !== 'none') return colours(style.backgroundImage).length ? colours(style.backgroundImage) : ['unreadable'];
-      const fill = style.backgroundColor.match(/rgba?\\(\\s*\\d+[ ,]+\\d+[ ,]+\\d+(?:[ ,/]+([\\d.]+))?/);
-      if (fill && Number(fill[1] === undefined ? 1 : fill[1]) === 1) return [style.backgroundColor];
-    }
-    return ['rgb(255, 255, 255)'];
-  };
-  const swatch = document.querySelector('i.lane-swatch.lane-pause');
-  return [...document.querySelectorAll('#projects li.sprint')].map((item) => {
-    const lane = item.querySelector('.sp-lane'), track = lane && lane.querySelector('.lane-track');
-    if (!track) return null;
-    return { sprint: item.querySelector('.title-line').textContent, opened: lane.classList.contains('lane-big'), track: box(track),
-      swatch: swatch ? getComputedStyle(swatch).backgroundImage : null,
-      stretches: [...track.querySelectorAll('span.lane-stretch')].map((stretch) => ({
-        pause: stretch.classList.contains('lane-pause'), box: box(stretch), image: getComputedStyle(stretch).backgroundImage,
-        labels: [...stretch.querySelectorAll('.lane-label, .lane-end')].map((n) => {
-          const style = getComputedStyle(n);
-          return { kind: n.classList.contains('lane-label') ? 'lane-label' : 'lane-end', text: n.textContent, box: box(n), text_box: textBox(n),
-                   shown: style.display !== 'none' && style.visibility !== 'hidden', colour: style.color, behind: behind(n),
-                   fill: style.backgroundColor, fill_image: style.backgroundImage };
-        }) })) };
-  }).filter((lane) => lane !== null);
-}"""
 
 
 def _luminance(colour: str) -> float:
@@ -453,12 +449,16 @@ def _contrast(one: str, other: str) -> float:
 
 
 def _is_hatch(image: str | None) -> bool:
-    """True when `image` is the pause hatch: a repeating linear gradient of exactly the two `HATCH` stops."""
-    return isinstance(image, str) and image.startswith("repeating-linear-gradient(") and set(re.findall(r"rgba?\([^)]*\)", image)) == HATCH
+    """True when `image` is the pause hatch: a repeating linear gradient at `HATCH_ANGLE` whose stops, colours and positions, are `HATCH_STOPS`
+    (a band of no width keeps the colours and loses the stripe)."""
+    if not isinstance(image, str):
+        return False
+    head = re.match(r"repeating-linear-gradient\(([\d.]+deg),", image)
+    return head is not None and head[1] == HATCH_ANGLE and re.findall(r"(rgba?\([^)]*\)) ([\d.]+(?:px|%))", image) == HATCH_STOPS
 
 
 def pause_label_contrast_misses(reading: list[dict]) -> list[str]:
-    """What a `PAUSE_LABEL_CONTRAST_READING` gets wrong, one line each: a drawn label on a pause stretch whose text is under `CONTRAST_MIN` to 1
+    """What a `LANE_LABEL_READING` gets wrong, one line each: a drawn label on a pause stretch whose text is under `CONTRAST_MIN` to 1
     against any colour directly behind it (or whose text or backing is translucent or unreadable); a pause stretch without the two-stop hatch,
     or no wider than a drawn label's box; a legend swatch for paused without the hatch; a label on another stretch with a fill."""
     misses = []
@@ -488,8 +488,9 @@ def pause_label_contrast_misses(reading: list[dict]) -> list[str]:
                     misses.append(f"{where}, stretch {i}: {label['kind']} {label['text']!r} has a colour that cannot be read "
                                   f"({label['colour']!r} on {label['behind']!r})")
                     continue
-                if translucent:
-                    misses.append(f"{where}, stretch {i}: {label['kind']} {label['text']!r} has a translucent text or backing colour")
+                if translucent or label.get("opacity", 1) != 1:
+                    misses.append(f"{where}, stretch {i}: {label['kind']} {label['text']!r} has a translucent text or backing colour "
+                                  f"or opacity ({label.get('opacity', 1):g})")
                 for stop, ratio in ratios:
                     if ratio < CONTRAST_MIN:
                         misses.append(f"{where}, stretch {i}: {label['kind']} {label['text']!r} is {ratio:.1f}:1 against {stop}, under {CONTRAST_MIN}:1")
@@ -498,7 +499,7 @@ def pause_label_contrast_misses(reading: list[dict]) -> list[str]:
 
 def contrast_label(**changes) -> dict:
     """A drawn pause label's entry: light text on an opaque dark backing."""
-    return {**end_label(), "colour": "rgb(202, 211, 245)", "behind": ["rgb(54, 58, 79)"], "fill": "rgb(54, 58, 79)", "fill_image": "none", **changes}
+    return {**end_label(), "colour": "rgb(202, 211, 245)", "opacity": 1.0, "behind": ["rgb(54, 58, 79)"], "fill": "rgb(54, 58, 79)", "fill_image": "none", **changes}
 
 
 HATCH_IMAGE = "repeating-linear-gradient(135deg, rgb(147, 154, 183) 0px, rgb(147, 154, 183) 3px, rgb(54, 58, 79) 3px, rgb(54, 58, 79) 6px)"
@@ -556,6 +557,17 @@ class PauseLabelContrastJudgeTest(unittest.TestCase):
             self.assertEqual(len(misses), 1, swatch)
             self.assertIn("paused swatch lacks the two-stop hatch", misses[0])
 
+    def test_a_hatch_with_a_band_of_no_width_or_another_angle_is_a_miss_though_its_colours_stay(self) -> None:
+        for image in (HATCH_IMAGE.replace("rgb(147, 154, 183) 3px", "rgb(147, 154, 183) 0px"), HATCH_IMAGE.replace("135deg", "45deg")):
+            for misses in (pause_label_contrast_misses(contrast_reading(image=image)), pause_label_contrast_misses(contrast_reading(swatch=image))):
+                self.assertEqual(len(misses), 1, image)
+                self.assertIn("two-stop hatch", misses[0])
+
+    def test_a_label_at_zero_effective_opacity_is_a_miss_though_its_colours_read_well(self) -> None:
+        misses = pause_label_contrast_misses(contrast_reading(label=contrast_label(opacity=0.0)))
+        self.assertEqual(len(misses), 1)
+        self.assertIn("opacity (0)", misses[0])
+
     def test_a_label_on_another_stretch_keeps_a_transparent_fill(self) -> None:
         plain = {"fill": "rgba(0, 0, 0, 0)", "fill_image": "none"}
         self.assertEqual(pause_label_contrast_misses(contrast_reading(pause=False, image="none", label=contrast_label(**plain))), [])
@@ -569,12 +581,28 @@ class PauseLabelContrastTest(unittest.TestCase):
     def test_a_pause_label_reads_at_4_5_to_1_over_its_backing_and_the_stripes_stay_at_1440_and_390(self) -> None:
         chromium_or_skip(self)
         for width in (1440, 390):
-            reading = on_pauses_page(self, width, PAUSE_LABEL_CONTRAST_READING)
+            reading = on_pauses_page(self, width, LANE_LABEL_READING)
             self.assertEqual(pause_label_contrast_misses(reading), [], f"at {width} px: {reading}")
             stretches = [s for lane in reading for s in lane["stretches"]]
             drawn = [l for lane in reading for s in lane["stretches"] if s["pause"] for l in s["labels"] if _drawn(l, s, lane["track"])]
             self.assertGreaterEqual(len(drawn), 2, f"the pause labels the judge read at {width} px: {reading}")
             self.assertTrue(any(not s["pause"] and s["labels"] for s in stretches), f"a label on a stretch that is no pause at {width} px: {reading}")
+
+    def test_the_browser_reading_catches_invisible_text_a_thinned_backing_and_a_stripe_that_lost_its_width_at_1440_and_390(self) -> None:
+        chromium_or_skip(self)
+        label = ".lane-stretch.lane-pause > .lane-label, .lane-stretch.lane-pause > .lane-end"
+        for width in (1440, 390):
+            for name, mutation, expected in (
+                    ("invisible text", f"{label} {{ opacity: 0 !important }}", "opacity (0)"),
+                    ("a thin backing", f"{label} {{ background: rgba(54, 58, 79, 0.3) !important }}", "against rgb(119, 125, 152), under 4.5:1"),
+                    ("stripes without width", ".lane-stretch.lane-pause { background: repeating-linear-gradient(135deg, var(--ov2) 0 0px, var(--s0) 0px 6px) !important }",
+                     "the pause lacks the two-stop hatch"),
+                    ("a swatch without width", ".lane-swatch.lane-pause { background: repeating-linear-gradient(135deg, var(--ov2) 0 0px, var(--s0) 0px 6px) !important }",
+                     "the paused swatch lacks the two-stop hatch")):
+                misses = pause_label_contrast_misses(on_pauses_page(self, width, LANE_LABEL_READING, mutation))
+                self.assertTrue(any(expected in miss for miss in misses), f"{name} at {width} px: {misses}")
+            thick = on_pauses_page(self, width, LANE_LABEL_READING, f"{label} {{ background: rgba(0, 0, 0, 0.9) !important }}")
+            self.assertEqual(pause_label_contrast_misses(thick), [], f"a thick translucent backing reads at {width} px")
 
 
 if __name__ == "__main__":

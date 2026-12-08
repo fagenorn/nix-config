@@ -246,7 +246,7 @@ summary { min-height: 24px; }
 .lane-idle { background: var(--s2); }
 .lane-owner { background: var(--peach); }
 .lane-stretch.lane-pause, .lane-swatch.lane-pause { background: repeating-linear-gradient(135deg, var(--ov2) 0 3px, var(--s0) 3px 6px); color: var(--text); }
-/* A pause's words sit on a plain backing, not on the stripes (4.5:1, #2434); the side padding is taken back by the negative margin, and no padding is set above or below (a taller box would no longer lie inside a one-line stretch), so the label's layout width, and with it which pauses fit one, is what it was. */
+/* A pause's words sit on a plain backing; the negative margin cancels the side padding, so the label's layout width, and which pauses fit one, is unchanged. */
 .lane-stretch.lane-pause > .lane-label, .lane-stretch.lane-pause > .lane-end { background: var(--s0); border-radius: 3px; padding: 0 3px; margin: 0 -3px; }
 .sprint-blocks { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .sprint { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; padding: 12px 16px; border: 1px solid var(--hair); border-radius: 12px; overflow-wrap: anywhere; font-size: .8125rem; color: var(--sub0); }
