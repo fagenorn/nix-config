@@ -110,7 +110,8 @@ import unicodedata
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
-from agent_tools.delivery import build_slot, host_admission, issue_branch, never_rise, stacked_branch, stdin_args
+from agent_tools.delivery import host_admission, issue_branch, never_rise, stacked_branch, stdin_args
+from agent_tools.hosts import build_slot
 from agent_tools.project_contract import resolve_project
 from agent_tools.verification import suite_record
 

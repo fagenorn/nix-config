@@ -1,4 +1,4 @@
-"""A stand-in for a process that holds one host build slot through `agent_tools.delivery.build_slot` (#2447).
+"""A stand-in for a process that holds one host build slot through `agent_tools.hosts.build_slot` (#2447).
 
 Run as `python holder.py <count> <ready file>` with `BUILD_SLOT_DIR` and `PYTHONPATH` set: it holds a
 slot of `<count>` with `build_slot.hold`, writes the `AGENT_BUILD_SLOT` value it exported to `<ready file>`,
@@ -9,7 +9,7 @@ import os
 import sys
 import time
 
-from agent_tools.delivery import build_slot
+from agent_tools.hosts import build_slot
 
 
 def main(argv: list[str]) -> int:

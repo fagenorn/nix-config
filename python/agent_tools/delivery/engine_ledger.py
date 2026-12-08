@@ -92,16 +92,9 @@ STOP_CAUSES = ("request", "bound", "signal", "exit", "stray")
 NOT_DECISIVE = frozenset(("procedure_migrated", "procedure_reentered", "process_stopped"))
 
 
-def decisive(event: Mapping) -> bool:
-    """Whether `event` records a step's progress: not in `NOT_DECISIVE` and not a `host-build` wait, which a run records
-    before it examines where it stopped."""
-    return event["event"] not in NOT_DECISIVE and not (
-        event["event"] in ("wait_started", "wait_ended") and event.get("wait") == BUILD_WAIT)
-
-
 def last_decisive(events: Sequence[Mapping]) -> Mapping | None:
-    """The last of `events` that is `decisive`, or None."""
-    return next((e for e in reversed(events) if decisive(e)), None)
+    """The last of `events` not in `NOT_DECISIVE` and not a `host-build` wait, or None."""
+    return next((e for e in reversed(events) if e["event"] not in NOT_DECISIVE and e.get("wait") != BUILD_WAIT), None)
 
 # The members of each event type besides `event` and `at`.
 EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
@@ -918,7 +911,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     for event in events:
         kind = event["event"]
         last_event = event["at"]
-        if decisive(event) and stop and stop["name"] == ENGINE_FAULT:
+        if kind not in NOT_DECISIVE and event.get("wait") != BUILD_WAIT and stop and stop["name"] == ENGINE_FAULT:
             stop = None  # an engine fault is walked on: the next decisive event ends it
         visit = (event["step"], event["visit"]) if "visit" in event else None
         if kind in ("step_entered", "transition_taken") and visit not in entries:

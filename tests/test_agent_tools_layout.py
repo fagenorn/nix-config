@@ -85,6 +85,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.verification.verify_pending",  # holding
         "agent_tools.verification.verify_run",  # holding
         "agent_tools.hosts.model_pricing",  # session_spend
+        "agent_tools.hosts.build_slot",  # engine_shell, verify_slot, fail_proof
     }),
     "guard": frozenset({
         "agent_tools.project_contract.adopt_inspection",  # guard_policy, contract_export
@@ -99,8 +100,9 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.verification.forge_issue_runtime",  # memory_floor_check
         "agent_tools.verification.verify_checks",  # memory_floor_check
         "agent_tools.delivery.decision_card",  # omlx_restart_card
-        "agent_tools.delivery.verify_history",  # omlx_memory_day
-        "agent_tools.delivery.verify_queue",  # memory_floor
+        "agent_tools.delivery.host_admission",  # build_slot
+        "agent_tools.delivery.verify_history",  # omlx_memory_day, build_slot
+        "agent_tools.delivery.verify_queue",  # memory_floor, build_slot
         "agent_tools.delivery.verify_slot",  # omlx_memory_day, memory_floor
     }),
     "project_contract": frozenset({

@@ -1,7 +1,8 @@
 """The host's build slots (#2447): how many builds the host admits at once, across every run, sprint and account.
 
-The host declaration names the count as `build_slots` (`host_admission.build_slots`); `declared()` reads it, and a
-host that declares none, or has no declaration, has no build bound (None). The slots live in one directory for the
+The host declaration names the count as `build_slots`; `declared()` reads it, and a
+host that declares none, or has no declaration, has no build bound (None). The module lives in the Hosts package,
+outside the engine package `size_caps` measures (ADR-delivery-042, ADR-delivery-028). The slots live in one directory for the
 host, `$BUILD_SLOT_DIR` when set (a seam for tests) else `DEFAULT_SLOT_DIR`, made with mode 1777 with files of mode
 0666, so every account shares them. A slot is an exclusive non-blocking `flock` on `slot-<i>.lock` taken on a
 descriptor that is never inherited, so the kernel frees it when its holder dies, SIGKILL included. The files are
@@ -71,7 +72,13 @@ def slot_dir() -> Path:
 def declared() -> int | None:
     """The host's declared build slot count, or None when it declares none (no build bound)."""
     declaration = host_admission.load_optional_declaration()
-    return None if declaration is None else host_admission.build_slots(declaration)
+    return None if declaration is None else count(declaration)
+
+
+def count(declaration: dict) -> int | None:
+    """The host's declared build slot count, None when it declares none; `declaration` is one `validate_declaration`
+    accepted."""
+    return declaration.get("build_slots")
 
 
 def inherited(environ: Mapping[str, str]) -> bool:

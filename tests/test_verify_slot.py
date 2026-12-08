@@ -21,7 +21,8 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.canonical import parse_rfc3339_utc
-from agent_tools.delivery import build_slot, comment_lint, never_rise, verify_history, verify_queue, verify_slot
+from agent_tools.delivery import comment_lint, never_rise, verify_history, verify_queue, verify_slot
+from agent_tools.hosts import build_slot
 from agent_tools.delivery.verify_slot import (
     NO_SLOT_EXIT, NO_SLOT_LINE, PLACE_LINE, QUEUED_LINE, REPORT_SKIPPED_LINE, SAME_REPOSITORY_LINE,
     SLOT_DIR_ENV, WAITING_LINE)

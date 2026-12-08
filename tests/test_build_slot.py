@@ -15,7 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import build_slot
+from agent_tools.delivery import size_caps
+from agent_tools.hosts import build_slot
 
 TIER = "fast"  # standard library only; the holders are small child processes
 
@@ -194,6 +195,14 @@ class BuildSlotTest(unittest.TestCase):
                 self.fail("a build took a slot while the only one was held")
         self.assertEqual(events, ["wait", "waited"])
         self.assertNotIn(build_slot.ENV, os.environ)
+
+
+class EnginePackageTest(unittest.TestCase):
+    def test_the_engine_package_leaves_out_the_build_slot_and_its_import_chain(self) -> None:
+        delivery = REPO_ROOT / "python/agent_tools/delivery"
+        names = {p.name for p in size_caps.engine_modules(delivery)}
+        self.assertEqual(names & {"build_slot.py", "verify_queue.py", "verify_history.py", "verify_slot.py"}, set())
+        self.assertEqual(Path(build_slot.__file__).resolve().parent, REPO_ROOT / "python/agent_tools/hosts")
 
 
 if __name__ == "__main__":

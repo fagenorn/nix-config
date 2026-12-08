@@ -183,16 +183,19 @@ def stop_awaited(state: RunState) -> bool:
             and state.stop["name"] != procedure_terms.ENGINE_UPDATED)  # type: ignore[index]
 
 
+def _decisive(event: Mapping) -> bool:
+    return event["event"] not in engine_ledger.NOT_DECISIVE and event.get("wait") != procedure_terms.BUILD_WAIT
+
+
 def stop_key(state: RunState, events: Sequence[Mapping] = ()) -> str:
     """The identity of one stop of a run: the run, the stop's name, and the time and ledger position of the run's last
     decisive event.
 
     `events` are the run's own events. A housekeeping event (`engine_ledger.NOT_DECISIVE`, such as a stray sweep's
-    `process_stopped`) can land on a stopped run and leaves its stop in place, so it does not move the key. The position
-    tells two stops of one name that fall in one second apart.
+    `process_stopped`) can land on a stopped run and leaves its stop in place, so it does not move the key; nor does a
+    `host-build` wait. The position tells two stops of one name that fall in one second apart.
     """
-    position = next((i for i in range(len(events) - 1, -1, -1) if engine_ledger.decisive(events[i])),
-                    None)
+    position = next((i for i in range(len(events) - 1, -1, -1) if _decisive(events[i])), None)
     at = events[position]["at"] if position is not None else state.last_event
     return f"{state.run} {state.stop['name']} {at} {position}"  # type: ignore[index]
 

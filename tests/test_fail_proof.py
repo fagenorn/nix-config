@@ -19,7 +19,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import build_slot, fail_proof
+from agent_tools.delivery import fail_proof
+from agent_tools.hosts import build_slot
 from agent_tools.delivery import stacked_branch
 from agent_tools.verification import suite_record
 

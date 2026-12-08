@@ -30,8 +30,7 @@ path that exists and is not a stack record file (only an absent one means unstac
 whichever entry continues it, and a run created without the file is unstacked. A stop at `blocker-dropped` ends its detail
 with a sentence naming the run's blocker.
 
-Beside those agent slots a run holds one of the host's build slots for its whole walk, a continued run and the reloaded
-engine included, waiting as the `host-build` wait, which a stop request ends (`build_slot`, ADR-delivery-042).
+A run holds one of the host's build slots for its whole walk, waiting as the `host-build` wait, which a stop request ends (`agent_tools.hosts.build_slot`, ADR-delivery-042).
 
 An agent step runs as one headless session (`engine_session`) in the project root: its role body, rendered prompt and a
 session record are stored under the run's `sessions/`, the session holds one of the engine route's agent slots
@@ -206,7 +205,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from agent_tools.delivery import (
-    brief_evidence, build_slot, cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
+    brief_evidence, cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
     engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
     engine_session, engine_slots, engine_stop, engine_strays, engine_migrate, host_admission, procedure_terms,
     rule_reader, session_spend, stacked_branch,
@@ -217,6 +216,7 @@ from agent_tools.delivery.engine_ledger import (
     creation_lock_path, lock_creation as _lock_creation, lock_holder, now as _now, release as _release, take_run_lock as _take_run_lock)
 from agent_tools.delivery.engine_runs import Refused, load as _load
 from agent_tools.project_contract import agent_platform, resolve_project
+from agent_tools.hosts import build_slot
 
 EXIT_DONE = 0
 EXIT_FAULT = 1
@@ -432,7 +432,6 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
     reading = engine_runs.read_issue(lambda: reader or engine_housekeeping.default_issue_reader(
         snapshot["bindings"]["tracker"], snapshot["project"]["root"]), issue)
     slots = _admitted()
-    builds = build_slot.declared()
     holder = {"pid": os.getpid(), "started": _now()}
     held: list[int] = []
     continued = False
@@ -539,7 +538,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         _release(held)
         raise
     try:
-        with build_slot.hold(builds, on_wait=lambda: _record(run_dir, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
+        with build_slot.hold(build_slot.declared(), on_wait=lambda: _record(run_dir, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
                              on_waited=lambda: _record(run_dir, "wait_ended", wait=procedure_terms.BUILD_WAIT),
                              stop=lambda: engine_stop.requested(run_dir, holder)):
             if moved is not None:

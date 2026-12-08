@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from agent_tools.delivery import host_admission, suite_runner
+from agent_tools.hosts import build_slot
 
 REPO = Path(__file__).resolve().parents[4]
 COMMITTED_DECLARATION = REPO / "home/common/agent-skills/host-declaration.json"
@@ -287,8 +288,8 @@ class HostAdmissionTest(unittest.TestCase):
         base = declaration(**{"claude-code": supported})
         with_slots = {**base, "build_slots": 2}
         self.assertEqual(host_admission.validate_declaration(with_slots), with_slots)
-        self.assertEqual(host_admission.build_slots(with_slots), 2)
-        self.assertIsNone(host_admission.build_slots(base))
+        self.assertEqual(build_slot.count(with_slots), 2)
+        self.assertIsNone(build_slot.count(base))
         for bad in (0, True, "2"):
             with self.subTest(bad), self.assertRaises(host_admission.DeclarationError) as raised:
                 host_admission.validate_declaration({**base, "build_slots": bad})

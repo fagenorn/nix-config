@@ -18,8 +18,7 @@ when the host declares `verify_memory`: `{floor_record, default_run_gib, reposit
 memory floor's record, the GiB one long-lane run needs beyond the floor and, per repository, the same bound where it
 differs; `agent_tools.delivery.verify_slot` reads it through `verify_memory`. `suite_jobs`, a plain int >= 1, is the
 number of members a suite run starts at once when neither `--jobs` nor `SUITE_RUNNER_JOBS` is given;
-`agent_tools.delivery.suite_runner` reads it. `build_slots`, a plain int >= 1, is the number of builds that may hold
-the host at once; a host that does not declare it has no build bound, and `build_slots` returns None. The `engine` route has no role sets: it counts one slot per live engine
+`agent_tools.delivery.suite_runner` reads it. The `engine` route has no role sets: it counts one slot per live engine
 session, so a supported engine route is valid with one slot or more."""
 from __future__ import annotations
 
@@ -197,22 +196,9 @@ def validate_declaration(value: object) -> dict:
     if not (_DECLARATION_MEMBERS <= set(value)
             <= _DECLARATION_MEMBERS | _OPTIONAL_DECLARATION_MEMBERS):
         raise _invalid("declaration members")
-    if "verify_slots" in value:
-        count = value["verify_slots"]
-        if type(count) is not int or count < 1:
-            raise _invalid("verify_slots")
-    if "verify_budget_seconds" in value:
-        budget = value["verify_budget_seconds"]
-        if type(budget) is not int or budget < 1:
-            raise _invalid("verify_budget_seconds")
-    if "suite_jobs" in value:
-        jobs = value["suite_jobs"]
-        if type(jobs) is not int or jobs < 1:
-            raise _invalid("suite_jobs")
-    if "build_slots" in value:
-        builds = value["build_slots"]
-        if type(builds) is not int or builds < 1:
-            raise _invalid("build_slots")
+    for name in ("verify_slots", "verify_budget_seconds", "suite_jobs", "build_slots"):
+        if name in value and (type(value[name]) is not int or value[name] < 1):
+            raise _invalid(name)
     if "verify_short_lane" in value and not _short_lane_valid(value["verify_short_lane"]):
         raise _invalid("verify_short_lane")
     if "verify_memory" in value and not _verify_memory_valid(value["verify_memory"]):
@@ -305,13 +291,6 @@ def suite_jobs(declaration: dict) -> int | None:
     `declaration` is one `validate_declaration` already accepted.
     """
     return declaration.get("suite_jobs")
-
-
-def build_slots(declaration: dict) -> int | None:
-    """The host's declared build slot count, or None when it declares none (no build bound).
-
-    `declaration` is one `validate_declaration` already accepted."""
-    return declaration.get("build_slots")
 
 
 def verify_slots(declaration: dict) -> int:

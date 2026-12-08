@@ -355,6 +355,19 @@ class SprintEngineTest(unittest.TestCase):
         self.assertEqual(every, ["checks", "host-build", "host-slot", "lock", "usage-limit"])
 
 
+class StopKeyTest(unittest.TestCase):
+    def test_a_host_build_wait_after_a_stop_leaves_its_stop_key(self):
+        stop = {"name": "needs-owner", "need": "owner-decision"}
+        state = bare_state(stage="building", stop=stop, last_event=LAST_AT)
+        events = [{"at": "2026-11-21T16:00:00Z", "event": "step_entered", "stage": "building", "step": "draft",
+                   "visit": 1},
+                  {"at": LAST_AT, "event": "stop_reached", "step": "draft", "stop": "needs-owner",
+                   "need": "owner-decision"}]
+        waits = [*events, {"at": "2026-11-21T16:00:02Z", "event": "wait_started", "wait": "host-build", "until": None},
+                 {"at": "2026-11-21T16:00:03Z", "event": "wait_ended", "wait": "host-build"}]
+        self.assertEqual(engine_runs.stop_key(state, waits), engine_runs.stop_key(state, events))
+
+
 class IncrementalTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

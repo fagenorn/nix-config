@@ -17,6 +17,10 @@ _Avoid_: account mapping
 A directory under `~/.claude-accounts/profiles/` used as the Claude config directory for one account. The login is the profile's own, while settings, skills and plugins link to the shared ones. The launcher creates it with `claude-account add`, and the console creates it through that same command when the owner adds an account on the page (ADR-console-024). The owner removes it on the console page after typing its name; the console signs it out first and deletes it with `claude-account rm` (ADR-console-026).
 _Avoid_: account
 
+**Build slot**:
+One of the host's `build_slots` (the host declaration's count; none declared means no bound), a `flock` on `slot-<i>.lock` in the host directory `/tmp/agent-build-slots` that every account shares. A heavy start (an engine run's whole walk, `verify-slot run --build`, `fail-proof`) holds one and exports `AGENT_BUILD_SLOT=<file>:<token>`, which its descendants use only while that file stays locked under that token; the kernel frees a dead holder's slot (issue 2447, ADR-delivery-042).
+_Avoid_: agent slot (a session's slot in one run's directory), verify slot (one command's slot)
+
 **Cache proxy**:
 A loopback pass-through from Claude Code to the Anthropic API. It forwards requests unchanged and can keep idle conversations' caches warm, reorder a subagent's prefix or report limit readings to the console (ADR-hosts-007).
 _Avoid_: gateway, relay

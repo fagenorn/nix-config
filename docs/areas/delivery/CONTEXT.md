@@ -20,10 +20,6 @@ _Avoid_: run (a run is the engine's)
 The stage a delivery of a marked issue stops at after verify, with its branch up to date with the integration branch, pushed, its pull request open and every required check at that head green (a red one fixed first, within the delivery's one red-check fix; issue 1373), holding no land lock and merging nothing; the owner's approve or changes answer resumes it (issue 1139). The head's up-to-date rule is the look's own, not branch protection's: `look.json`'s `behind` probe goes to `presync`, so the look requires an up-to-date head although `main`'s protection no longer does (issue 1999, ADR-delivery-033). A project that declares `workflow.screenshot` has its pictures, or the reason it has none, shot before the stop and carried on it as `look` (issue 2169, ADR-delivery-036).
 _Avoid_: hold (a hold is the post-merge verification hold)
 
-**Build slot**:
-One of the host's `build_slots` (the host declaration's count; none declared means no bound), a `flock` on `slot-<i>.lock` in the host directory `/tmp/agent-build-slots` that every account shares. A heavy start (an engine run's whole walk, `verify-slot run --build`, `fail-proof`) holds one and exports `AGENT_BUILD_SLOT=<file>:<token>`, which its descendants use only while that file stays locked under that token; the kernel frees a dead holder's slot (issue 2447, ADR-delivery-042).
-_Avoid_: agent slot (a session's slot in one run's directory), verify slot (one command's slot)
-
 **Cleanup issue**:
 An issue the `cleanup-issue` command files from the integration branch's never-rise counts: one open per project, the rule with the smallest count above zero first, listing the whole files one delivery clears. Its body carries the marker `<!-- agent:cleanup v1 rule=<id> -->`, which alone identifies it when a trusted author wrote it (ADR-delivery-017). The one open slot is shared with a fix change.
 

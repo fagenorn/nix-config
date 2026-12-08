@@ -212,7 +212,8 @@ import subprocess
 import sys
 import time
 
-from agent_tools.delivery import build_slot, host_admission, verify_history, verify_queue, verify_tree
+from agent_tools.delivery import host_admission, verify_history, verify_queue, verify_tree
+from agent_tools.hosts import build_slot
 from agent_tools.project_contract.derived_values import normalize_remote_url
 from agent_tools.verification import verified_tree
 
