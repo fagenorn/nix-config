@@ -1522,6 +1522,7 @@ class SigninServiceTest(Case):
         self.assertEqual([p.profile for p in svc.probe_round()], ["work"])
 
     def test_a_sign_in_that_does_not_end_signed_in_takes_no_allowance(self):
+        """Guard, not a fix: a sign-in that ends failed, timed out or cancelled must trigger no extra allowance probe (issue 2465, second acceptance criterion)."""
         svc, calls = self.signin_world()
         self.now[0] = NOW + 100
         for end, code, state in (("exited", 1, "signed_in"), ("exited", 0, "signed_out"),
@@ -1533,6 +1534,7 @@ class SigninServiceTest(Case):
                 self.assertEqual(calls, [])
 
     def test_a_sign_in_that_ends_while_its_profile_is_probed_does_not_double_the_probe(self):
+        """Guard, not a fix: a sign-in that ends signed in while its profile's probe is in flight must not start a second probe (issue 2465, second acceptance criterion)."""
         queue = support.Queued()
         svc, calls = self.signin_world(dispatch=queue)
         while queue.jobs:
