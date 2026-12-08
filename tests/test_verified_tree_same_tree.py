@@ -23,12 +23,13 @@ class SameTreeSkipTest(base.RunCase):
         git_dir = self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree)
         return Path(git_dir) / "verified-tree-passes.json"
 
-    def run_stubbed(self, mutate=None, environ=None):
+    def run_stubbed(self, mutate=None, environ=None, during=None):
         """`verified_tree.run` over the worktree with every command stubbed to pass.
 
         `mutate(snapshot)` changes the resolved contract before it is read, as another command or
         contract would, while the tree and the stored ledger stay as they are. Returns the answer
-        and the (id, argv) of each command the stub was asked to run; `environ` is set around the run."""
+        and the (id, argv) of each command the stub was asked to run; `environ` is set around the run
+        and `during()` is called as each command runs."""
         real = base.verified_tree._resolved
         calls = []
 
@@ -40,6 +41,8 @@ class SameTreeSkipTest(base.RunCase):
 
         def passes(verification_id, command, changed, root):
             calls.append((verification_id, list(command["argv"])))
+            if during is not None:
+                during()
             return {"id": verification_id, "status": "pass", "exit": 0, "summary": "passed"}
 
         with mock.patch.dict(os.environ, {**self.env, **(environ or {})}), \
@@ -198,6 +201,19 @@ class SameTreeSkipTest(base.RunCase):
         self.assertEqual(len(self.logged()), len(logged) + 2)
         third = self.answer(self.run_verified())
         self.assertEqual([r["status"] for r in third["results"]], ["skipped", "skipped"])
+
+    def test_a_pass_is_not_stored_when_the_merge_base_moves_while_the_commands_run(self):
+        self.declare({"lint": "", "test": ""})
+        (self.worktree / "notes.txt").write_text("docs only\n")
+        self.git("add", "-A", cwd=self.worktree)
+        self.git("commit", "-q", "-m", "docs only", cwd=self.worktree)
+        before = self.git("rev-parse", "refs/remotes/origin/main", cwd=self.worktree)
+        _, calls = self.run_stubbed(
+            during=lambda: self.git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.worktree))
+        self.assertEqual([call[0] for call in calls], ["lint", "test"])
+        self.git("update-ref", "refs/remotes/origin/main", before, cwd=self.worktree)
+        _, calls = self.run_stubbed()
+        self.assertEqual([call[0] for call in calls], ["lint", "test"])
 
     def test_a_missing_integration_ref_runs_a_changed_tree_instead_of_erroring(self):
         self.passed_once(before=["lint", "test"])

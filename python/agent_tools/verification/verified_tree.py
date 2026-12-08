@@ -571,6 +571,12 @@ def merge_base_tree(root: Path, integration_branch: str) -> str:
     return _git(["rev-parse", f"{base}^{{tree}}"], root)
 
 
+def base_and_changed_paths(root: Path, integration_branch: str, tree: str) -> tuple[str, list[str]]:
+    """The merge base's tree and the paths `tree` changes against it, both from one read of the merge base."""
+    base = _git(["merge-base", "HEAD", f"refs/remotes/origin/{integration_branch}"], root)
+    return _git(["rev-parse", f"{base}^{{tree}}"], root), _tree_diff(root, base, tree)
+
+
 def _stripped(root: Path, revision: str, path: str) -> list[str] | None:
     """The non-blank lines of `path` at `revision`, each stripped; `[]` when absent, None when not UTF-8."""
     try:
@@ -974,6 +980,18 @@ def _contract_digest(root: Path, snapshot: Mapping) -> str:
     return hashlib.sha256(_canonical(document).encode("utf-8")).hexdigest()
 
 
+def _base_unmoved(root: Path, policy: Mapping, base_tree: str | None) -> bool:
+    """Whether the merge base still has the tree the run keyed its passes on (a fetch can move it mid-run).
+
+    True when it was unknown at the start: such a pass is keyed on `UNKNOWN_CHANGED` and never matches."""
+    if base_tree is None:
+        return True
+    try:
+        return merge_base_tree(root, policy["integration_branch"]) == base_tree
+    except VerifiedTreeError:
+        return False
+
+
 def _record_passes(root: Path, head: str, tree: str, contract: str, changed: str,
                    commands: Mapping, results: Sequence[Mapping], store: bool = True) -> None:
     """Store each command that ran and passed at `tree` when `store`, and drop each pass of an id that ran and
@@ -1176,14 +1194,11 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                 _remove(_declared(root, tests["results"]["file"]))
             except VerifiedTreeError as error:
                 not_collected = str(error)  # the checks still run: only the timings are given up
-        try:
-            changed: list[str] | None = changed_paths(root, policy["integration_branch"], tree)
+        try:  # one read of the merge base gives both the paths the commands select from and the digest key
+            base_tree: str | None
+            base_tree, changed = base_and_changed_paths(root, policy["integration_branch"], tree)
         except VerifiedTreeError:
-            changed = None
-        try:
-            base_tree: str | None = merge_base_tree(root, policy["integration_branch"])
-        except VerifiedTreeError:
-            base_tree = None
+            base_tree, changed = None, None
         stored = (None if narrowing is None
                   else _bound(root, narrowing.head, narrowing.commit, narrowing.digest))
         conditions = policy["conditions"]
@@ -1193,7 +1208,9 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
              and conditions[item].get("pre_commit") is True], commands, changed,
             None if stored is None or any(entry["status"] == "fail" for entry in stored)
             else _unaffected_by(root, narrowing.head, conditions))
-        passes = _read_passes(record_path(root).with_name(PASSES_NAME))
+        # a narrowed run whose evidence did not bind runs every id: no stored pass stands in for one
+        passes = (_read_passes(record_path(root).with_name(PASSES_NAME))
+                  if narrowing is None or phase is not None else [])
         contract = _contract_digest(root, snapshot)
         changed_digest = _changed_digest(changed, base_tree)
         results = []
@@ -1253,7 +1270,7 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
             _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
                                                   "verification": passed})
         _record_passes(root, ran_head, ran_tree, contract, changed_digest, commands, results,
-                       store=not moved and clean)
+                       store=not moved and clean and _base_unmoved(root, policy, base_tree))
         if not moved:
             try:
                 _write_atomically(last_path(root), {"head": head, "results": results,

@@ -255,6 +255,19 @@ class NarrowedRunTest(verified.RunTest):
                     self.assertNotIn("carried_from", entry)
                     self.assertNotIn("narrowed", entry)
 
+    def test_a_narrowed_run_whose_evidence_does_not_bind_runs_every_id_despite_a_pass_stored_at_its_tree(self):
+        self.declare({"lint": "", "test": ""})
+        first = self.answer(self.run_verified())
+        self.assertEqual([entry["status"] for entry in first["results"]], ["pass", "pass"])
+        self.git("commit", "-q", "--allow-empty", "-m", "same tree", cwd=self.worktree)
+        logged = self.logged()
+        answer = self.answer(self.run_verified(
+            "--head", first["head"], "--commit", self.git("rev-parse", "HEAD", cwd=self.worktree),
+            "--digest", verified_tree.results_digest([])))
+        where = str(self.worktree.resolve())
+        self.assertEqual(self.logged(), logged + [f"{where} lint", f"{where} test"])
+        self.assertEqual([entry["status"] for entry in answer["results"]], ["pass", "pass"])
+
     def test_a_narrowed_run_carries_nothing_when_the_stored_results_are_not_the_ones_graded(self):
         first = self.first_failed()
         self.rewritten(lambda document: document["results"][0].update(summary="another run"))
