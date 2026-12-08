@@ -278,11 +278,12 @@ line and never shortened. A sprint's check line (#1111) reads `CHECK_LINE_TEXT`.
 without the marker or a closing clears it (no run observation clears it: the status names no issue); it is the one now-sentence that may equal the status line.
 
 Messages (#889) are what the owner says to a sprint, each one a `Message` kept in `message_id` order
-on `SprintState.messages`. Four rows carry them, the first three kept (`event_log.SPRINT_MESSAGED`,
-`SPRINT_READ`, `SPRINT_ANSWERED`, `SPRINT_NUDGED`; each with the project in its project column):
+on `SprintState.messages`. Five rows carry them, the first four kept (`event_log.SPRINT_MESSAGED`,
+`SPRINT_FETCHED`, `SPRINT_READ`, `SPRINT_ANSWERED`, `SPRINT_NUDGED`; each with the project in its project column):
 
     sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>, "engine_stop"?: <str>}
-    sprint.read     {"sprint_id", "through": <int message id>}
+    sprint.fetched  {"sprint_id", "through": <int message id>, "covers": [<int message id>], "confirms": <bool>}
+    sprint.read     {"sprint_id", "through": <int message id>, "covers"?: [<int message id>]}
     sprint.answered {"sprint_id", "message": <int message id>, "reply": <str>}
     sprint.nudged   {"sprint_id", "through": <int>, "covers"?: [<int message id>], "route": "relay" |
                      "wake" | null, "ok": true, "listing_failed"?: <str>, "permission"?: {"mode", "reason"}}
@@ -296,8 +297,12 @@ makes a `MESSAGE_CHANGES` message (`version`, `text` the reply); a `sprint.messa
 `MESSAGE_TEXT` message (no version), or a `MESSAGE_STEPS` one with that `check` when it carries a string `check`, or a
 `MESSAGE_RUN_STOPPED` one carrying its string `engine_stop` (and no `check`): the console's word to the manager that an
 engine run stopped, which the owner's sprint block never shows. A stale
-or repeated decision, which `_folded_brief` ignores, makes none. `sprint.read` with an int (not bool) `through` sets
-`read_at` (the row's `at`) on every message up to that id still unread and resets `failed_nudges`. `sprint.nudged` with a
+or repeated decision, which `_folded_brief` ignores, makes none. `sprint.fetched` (#2462, ADR-console-119: what a
+manager's read was handed) with an int `through` and a list of ids `covers` sets `fetched_at` (the row's `at`) and adds one
+to `fetches` on each listed message still unread; it marks nothing read, so `unread` returns the message again. `sprint.read`
+with an int (not bool) `through` and no `covers` sets `read_at` (the row's `at`) on every message up to that id still unread
+and not held, and resets `failed_nudges`; with a list of ids `covers` it sets `read_at` on exactly the listed messages that
+are unread and not held (a lower message not listed stays unread), and resets `failed_nudges` the same way. `sprint.nudged` with a
 bool `ok` and an int `through` sets `last_nudge_at` and `last_nudge_ok`; `ok` true sets `delivered_at` on every message up
 to `through` without one and resets `failed_nudges` (when the row carries `covers`, a list of ids, on exactly the listed
 messages instead: a message released after the nudge began, a look approval the console had held, was not told of), `ok`
@@ -808,7 +813,7 @@ from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_
                                            PERMIT_JUDGED, PICTURE_STORED, QUESTION_ANSWERED,
                                            QUESTION_WITHDRAWN, QUESTIONS_ASKED,
                                            SPRINT_ANSWERED, SPRINT_CLOSED, SPRINT_CONTINUED,
-                                           SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_READ,
+                                           SPRINT_FETCHED, SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_READ,
                                            SPRINT_REPORTED, SPRINT_RETRIED, SPRINT_STOP_REQUESTED,
                                            SPRINT_TURN_LOST, Event)
 from agent_tools.console.manager import FAILED_TEXT, MISSING_TEXT, UNAVAILABLE_TEXT, plain_reason
@@ -1260,6 +1265,8 @@ class Message:
     text: str | None
     delivered_at: str | None = None
     read_at: str | None = None
+    fetched_at: str | None = None
+    fetches: int = 0
     reply: str | None = None
     reply_at: str | None = None
     question: str | None = None
@@ -3045,13 +3052,23 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
             return _with_message(state, Message(event.seq, kind, event.at, None, text, by=actor_of(payload),
                                                 check=check if steps else None,
                                                 engine_stop=engine_stop if stopped else None))
+    elif event.kind == SPRINT_FETCHED:
+        through, covers = payload.get("through"), payload.get("covers")
+        if _id(through) and isinstance(covers, list) and all(_id(item) for item in covers):
+            return replace(state, messages=tuple(
+                replace(message, fetched_at=event.at, fetches=message.fetches + 1)
+                if message.message_id in covers and message.read_at is None else message
+                for message in state.messages))
     elif event.kind == SPRINT_READ:
         through = payload.get("through")
-        if _id(through):
+        covers = payload.get("covers", None)
+        if _id(through) and (covers is None or (isinstance(covers, list)
+                                                and all(_id(item) for item in covers))):
             return replace(state, failed_nudges=0, messages=tuple(
                 replace(message, read_at=event.at)
-                if (message.message_id <= through and message.read_at is None
-                    and not message.held) else message
+                if (message.read_at is None and not message.held
+                    and (message.message_id <= through if covers is None
+                         else message.message_id in covers)) else message
                 for message in state.messages))
     elif event.kind == SPRINT_NUDGED:
         through, ok = payload.get("through"), payload.get("ok")
@@ -3506,7 +3523,7 @@ def sprint_states(events: Iterable[Event],
         elif event.kind == SPRINT_REPORTED and sprint_id in folded:
             folded[sprint_id] = _folded_report(folded[sprint_id], event)
             folded[sprint_id] = _folded_row_pictures(folded[sprint_id], event)
-        elif event.kind in (SPRINT_MESSAGED, SPRINT_READ, SPRINT_ANSWERED, SPRINT_NUDGED,
+        elif event.kind in (SPRINT_MESSAGED, SPRINT_READ, SPRINT_FETCHED, SPRINT_ANSWERED, SPRINT_NUDGED,
                             SPRINT_TURN_LOST, SPRINT_RETRIED) \
                 and sprint_id in folded:
             folded[sprint_id] = _folded_message(folded[sprint_id], event)
