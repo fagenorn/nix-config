@@ -36,7 +36,7 @@ public sealed class OwnerActionsRefreshTests : IDisposable
             Checkout(Path.Combine(world.Root, "x"), null),
             Path.Combine(world.Root, "missing"));
 
-        Assert.Equal(new HashSet<string> { Slug, Other }, OwnerActions.FleetSlugs().ToHashSet());
+        Assert.Equal(new HashSet<string> { Slug, Other }, (HashSet<string>)[.. OwnerActions.FleetSlugs()]);
     }
 
     [Fact]
@@ -44,7 +44,7 @@ public sealed class OwnerActionsRefreshTests : IDisposable
     {
         var dot = "octo/.github";
         Register(Checkout(Path.Combine(world.Root, "d"), dot));
-        Assert.Equal(new HashSet<string> { dot }, OwnerActions.FleetSlugs().ToHashSet());
+        Assert.Equal(new HashSet<string> { dot }, (HashSet<string>)[.. OwnerActions.FleetSlugs()]);
         world.Respond(Search(dot), Answer([]));
 
         var code = await new OwnerActionsCommand(world.Forge, new NoStart(), TextReader.Null)
@@ -79,7 +79,7 @@ public sealed class OwnerActionsRefreshTests : IDisposable
         try
         {
             // With no program findable, a slug read by running git would be none.
-            Assert.Equal(new HashSet<string> { Slug }, OwnerActions.FleetSlugs().ToHashSet());
+            Assert.Equal(new HashSet<string> { Slug }, (HashSet<string>)[.. OwnerActions.FleetSlugs()]);
         }
         finally
         {
