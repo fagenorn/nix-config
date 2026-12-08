@@ -4661,7 +4661,15 @@ function briefState(item) {
   }
   return state;
 }
+// On the owner's desk a card addressed to a colleague (`to`, #2402) comes after the owner's own: it is drawn, hinted and answered by Enter last.
+const toColleague = (item) => !guestDoor && typeof item.to === "string";
+function byAddressee(items) {
+  return [...items.filter((item) => !toColleague(item)), ...items.filter(toColleague)];
+}
 function currentEntry(open) {
+  return pickEntry(open.filter((item) => !toColleague(item))) ?? pickEntry(open.filter(toColleague));
+}
+function pickEntry(open) {
   for (const item of open) {
     if (!isBrief(item)) continue;
     const state = briefState(item);
@@ -5706,7 +5714,7 @@ function drawInbox(view, guest = null) {
   const wasOpen = new Set();
   for (const fold of document.querySelectorAll("#inbox details[open]")) wasOpen.add(fold.dataset.key);
   const open = view.inbox.open;
-  const briefs = open.filter(isBrief);
+  const briefs = byAddressee(open.filter(isBrief));
   const stalls = open.filter(isStall);
   const starts = open.filter(isFailedStart);
   const progress = open.filter(isProgress);

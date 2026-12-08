@@ -5,8 +5,9 @@ from agent_tools.console import guest
 from agent_tools.console.view import derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .console_desk_moments import moment_5
 from .test_console_guest_page import GUEST, named, page_of
-from .test_console_page import START, brief_cards, frame, full, has_class, nodes, render
+from .test_console_page import START, approvals, brief_cards, frame, full, has_class, nodes, render
 from .test_console_view import T0_MS, state
 from .test_console_view_colleague_cards import DAY, LOGIN, THEIRS, WAITS_ON, colleague_brief
 
@@ -55,6 +56,16 @@ class ColleagueCardPageTest(unittest.TestCase):
         self.assertTrue(other.startswith("Waiting on " + LOGIN), other)
         (owners,) = guest_wait(NOW - 3 * DAY, OTHER)
         self.assertTrue(owners.startswith("Waiting on the owner"), owners)
+
+    def test_enter_answers_the_owners_card_never_the_colleagues_brief_drawn_before_it(self) -> None:
+        shown = moment_5()
+        self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["held_sprint", "question", "brief"])
+        steps = [START, {"frame": frame(shown["inbox"]["open"])}, {"key": "Enter"}, {"clock": 5000}, {"snapshot": True}]
+        (snap,) = render(steps)
+        (card,) = brief_cards(snap)
+        self.assertEqual([n["text"] for n in nodes(card) if has_class(n, "approve")], ["Approve"])
+        self.assertNotIn("Approving", full(snap["inbox"]))
+        self.assertEqual(approvals(snap), [])
 
 
 if __name__ == "__main__":
