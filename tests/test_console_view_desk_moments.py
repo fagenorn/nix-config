@@ -65,5 +65,5 @@ class DeskMomentsTest(unittest.TestCase):
         self.assertEqual((statement["inbox_items"], statement["headline"]), (5, "5 cards need you"))
         deaf = deaf_only()["statement"]
         self.assertEqual((deaf["inbox_items"], deaf["headline"], deaf["sentence"]),
-                         (0, view.DEAF_HEADLINE, view.DEAF_SENTENCE))
+                         (0, view.DEAF_HEADLINE, "Bring Ship the importer's manager back, or drop it."))
         self.assertEqual(view.DEAF_HEADLINE, "A sprint's manager cannot hear the console")

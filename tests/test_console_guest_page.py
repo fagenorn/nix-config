@@ -613,11 +613,16 @@ class GuestPageTest(unittest.TestCase):
         self.assertIn("The owner's check: " + question, shown)
 
     def test_a_sprint_whose_manager_cannot_hear_the_console_never_reads_as_nothing_waiting(self) -> None:
-        self.assertIn(consoleview.DEAF_SENTENCE, GUEST.decode(), "the page mirrors the server's sentence")
-        snap = page_of(GUEST, [START, {"frame": deaf_only()}])
-        (h1,) = [n for n in snap["statement"]["children"] if n["tag"] == "h1"]
-        self.assertEqual(full(h1), consoleview.DEAF_HEADLINE)
-        self.assertIn("waits on the owner", full(snap["projects"]))
+        self.assertNotIn("Bring the manager back", GUEST.decode(), "the page keeps no copy of the sentence")
+        frame = deaf_only()
+        many = {**frame, "statement": {**frame["statement"], "headline": consoleview.DEAF_HEADLINE_MANY.format(n=2)}}
+        for name, shown, headline in (("one", frame, consoleview.DEAF_HEADLINE),
+                                      ("several", many, consoleview.DEAF_HEADLINE_MANY.format(n=2))):
+            with self.subTest(name):
+                snap = page_of(GUEST, [START, {"frame": shown}])
+                (h1,) = [n for n in snap["statement"]["children"] if n["tag"] == "h1"]
+                self.assertEqual(full(h1), headline)
+                self.assertIn("waits on the owner", full(snap["projects"]))
 
     def test_a_failed_tracker_read_never_reads_as_an_empty_inbox(self) -> None:
         def headline(frame: dict) -> str:

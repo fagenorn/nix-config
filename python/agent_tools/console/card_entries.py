@@ -26,7 +26,8 @@ in `inbox_items` and the headline:
      "waiting_since": "<time the sprint last moved>"}
 
 `HELD_SENTENCE` says what the page offers and is used only when held cards are all that is counted;
-`HELD_MIXED_SENTENCE` replaces the tracker sentence beside a held card, which has no tracker link.
+`HELD_MIXED_SENTENCE` replaces the tracker sentence beside a held card, which has no tracker link. Each is a template for
+one held sprint, naming its title, with a `_MANY` form for several, counting them (`view.named_sentence`).
 """
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -39,8 +40,10 @@ from agent_tools.console.sprints import (
 
 HELD_AFTER_MS = 3_600_000
 HELD_HEADLINE = "{title} is holding work and has asked nobody for it"
-HELD_SENTENCE = "Tell the manager what to do from its sprint, or drop the sprint."
-HELD_MIXED_SENTENCE = "Answer a GitHub card on GitHub through its link, and a held sprint in its own sprint below."
+HELD_SENTENCE = "Tell {title}'s manager what to do from its sprint, or drop it."
+HELD_SENTENCE_MANY = "Tell a manager what to do from its sprint, or drop it, in each of {n} sprints."
+HELD_MIXED_SENTENCE = "Answer a GitHub card on GitHub through its link, and {title} in its own sprint below."
+HELD_MIXED_SENTENCE_MANY = "Answer a GitHub card on GitHub through its link, and {n} sprints held, each in its own sprint below."
 NOTICE_KIND_TEXT = {"claim": "Files in use", "heads-up": "Heads-up", "hand-off": "Hand-off"}
 NOTICE_UNTIL_TEXT = "until {until}"
 NOTICE_OWNER_TEXT = "for you"

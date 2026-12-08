@@ -134,6 +134,10 @@ A tracker item that is not ready (`inbox.is_not_ready`) counts nowhere and is li
 page draws as the ordinary dated wait line. Its `not_ready` is `{"text", "issues", "elsewhere"}`: `issues` this repository's open blockers,
 `elsewhere` the other repositories' (`<owner/repo>#<n>`), and only this repository's can name a running sprint
 in `text` (`inbox.not_ready_reason`).
+Each sentence about sprint cards is two templates, filled by `named_sentence` from the sprints of that kind (each sprint once):
+`X_SENTENCE` names the sprint's title (trimmed of `SENTENCE_STOPS`) when one sprint has such a card, `X_SENTENCE_MANY` says "<n> sprints" when
+several do; none says "the manager" or "the sprint" bare (#2402). They are the brief, stall (`MANAGER`), failed-start, progress, question
+(its look, go-ahead and action included), permission, held (`card_entries.HELD_SENTENCE`, `HELD_MIXED_SENTENCE`) and deaf sentences.
 The sentence is `ALL_OUT_SENTENCE` when every profile is out of usage, else `STALE_SENTENCE` naming those projects when any is
 stale, else `BRIEF_SENTENCE` when any brief is open, else `MANAGER_SENTENCE` when a sprint is
 stalled, else `FAILED_START_SENTENCE` when a manager failed to start, else `PROGRESS_SENTENCE`
@@ -237,7 +241,7 @@ A stalled sprint (a shown sprint whose `stalled` is not None, `sprints.py`) is o
      "sprint_id", "title", "headline": "managers keep failing on <title>", "last_reason": <str>,
      "answered": false, "waiting_since": "<time the sprint stalled>"}
 
-`MANAGER_SENTENCE` says what the page offers. The sentence precedence is all out, stale, briefs, stalls,
+`MANAGER_SENTENCE` (naming the stalled sprint, `MANAGER_SENTENCE_MANY` counting several) says what the page offers. The sentence precedence is all out, stale, briefs, stalls,
 then the existing ones. A restart or a takeover adds no item, only a stall does.
 
 A shown, drafted sprint whose manager failed to start (#1182: `sprints.failed_start`, the one rule
@@ -251,7 +255,7 @@ is one entry of `inbox.open`, after the stalls and before the progress entries, 
      "last_reason": <manager.plain_reason of the failure>, "answered": false,
      "waiting_since": "<time the manager failed>"}
 
-`FAILED_START_SENTENCE` says what the page offers. The sentence precedence is all out, stale,
+`FAILED_START_SENTENCE` (with a `_MANY` form) says what the page offers. The sentence precedence is all out, stale,
 briefs, stalls, failed starts, then the progress ones below. A later `manager.started`, a
 withdrawal, a brief, a listed own session or a takeover removes the card.
 
@@ -264,7 +268,7 @@ one entry of `inbox.open`, after the stalls and the failed starts and before the
      "last_status": <report status> | null, "answered": false,
      "waiting_since": "<time the stop was noticed>"}
 
-`PROGRESS_SENTENCE` says what the page offers. The sentence precedence is all out, stale, briefs,
+`PROGRESS_SENTENCE` (with a `_MANY` form) says what the page offers. The sentence precedence is all out, stale, briefs,
 stalls, progress, sign-in, questions, then the existing ones.
 
 A held sprint is one entry of `inbox.open`, derived as the `card_entries` module docstring says. Its quiet reading
@@ -383,7 +387,7 @@ sprint is waiting on you, closing (fresh), done, drafting, stopping or stopped; 
 then that entry's `out_until` (null when unknown), else null. Digest and bring-back read the
 state without the quota. `view` reads no clock.
 
-`BRIEF_SENTENCE` ("Press Enter to approve the brief, or write a reply to ask for changes.") says
+`BRIEF_SENTENCE` ("Press Enter to approve the brief for <title>, or write a reply to ask for changes.", with a `_MANY` form) says
 what the page offers. An approved or changes-asked brief, or one of a sprint with a stop requested (the console
 refuses its decision), is no inbox item; only registered
 projects' briefs appear, as for sprints.
@@ -451,8 +455,8 @@ answer is still an option index into the full logged options. `needs_words_index
 the indices among the logged options of the options the manager marked `needs_words` (`[]` when
 none): the page refuses such an option until the owner has written words with it.
 
-`QUESTION_SENTENCE` ("Choose an option with its number and press Enter, or answer in your own
-words.") says what the page offers.
+`QUESTION_SENTENCE` ("Choose an option for <title> with its number and press Enter, or answer in your own
+words.", with a `_MANY` form counting the sprints that ask) says what the page offers.
 
 Each open question of a done registration's plan (#1066, ADR-console-029; `registration.status`
 is `done` and `registration.questions` is not empty) is one entry of `inbox.open` too, after the
@@ -1170,20 +1174,30 @@ ALL_OUT_HEADLINE = "No account has allowance left"
 ALL_OUT_SENTENCE = "Everything resumes when the first account's allowance comes back; nothing is asked of you."
 NEEDS_SENTENCE = "Answer each one on GitHub: its card has the link."
 RELEASE_SENTENCE = "Approve or decline the release on its card."
-BRIEF_SENTENCE = "Press Enter to approve the brief, or write a reply to ask for changes."
-QUESTION_SENTENCE = "Choose an option with its number and press Enter, or answer in your own words."
-MANAGER_SENTENCE = "Try again to start a new manager, or drop the sprint."
-PROGRESS_SENTENCE = "Tell the manager to continue, or drop the sprint."
+# Each sentence about sprint cards is two templates: `X_SENTENCE` for one sprint, naming its title, and `X_SENTENCE_MANY`
+# for several, saying how many (`named_sentence` fills them). None says "the manager" or "the sprint" bare (#2402).
+BRIEF_SENTENCE = "Press Enter to approve the brief for {title}, or write a reply to ask for changes."
+BRIEF_SENTENCE_MANY = "Press Enter to approve a brief, or write a reply to ask for changes, in each of {n} sprints."
+QUESTION_SENTENCE = "Choose an option for {title} with its number and press Enter, or answer in your own words."
+QUESTION_SENTENCE_MANY = ("Choose an option with its number and press Enter, or answer in your own words, "
+                          "in each of {n} sprints.")
+MANAGER_SENTENCE = "Try again to start a new manager for {title}, or drop it."
+MANAGER_SENTENCE_MANY = "Try again to start a new manager, or drop it, in each of {n} sprints."
+PROGRESS_SENTENCE = "Tell {title}'s manager to continue, or drop it."
+PROGRESS_SENTENCE_MANY = "Tell a manager to continue, or drop it, in each of {n} sprints."
 FAILED_START_HEADLINE = "The manager for {title} failed to start."
 SENTENCE_STOPS = " .!?"
-FAILED_START_SENTENCE = "Retry to start the manager, or drop the sprint."
+FAILED_START_SENTENCE = "Retry to start a manager for {title}, or drop it."
+FAILED_START_SENTENCE_MANY = "Retry to start a manager, or drop it, in each of {n} sprints."
 SIGNIN_HEADLINE = "Sign in to {profile} again"
 SIGNIN_FIRST_HEADLINE = "Sign in to {profile}"
 SIGNIN_SENTENCE = "Press Sign in, then finish signing in in your browser."
-DEAF_SENTENCE = "Bring the manager back, or drop the sprint."
+DEAF_SENTENCE = "Bring {title}'s manager back, or drop it."
+DEAF_SENTENCE_MANY = "Bring a manager back, or drop it, in each of {n} sprints."
 DEAF_HEADLINE = "A sprint's manager cannot hear the console"
 DEAF_HEADLINE_MANY = "{n} sprints' managers cannot hear the console"
-PERMISSION_SENTENCE = "Allow the command once or refuse it on its card."
+PERMISSION_SENTENCE = "Allow {title}'s command once or refuse it on its card."
+PERMISSION_SENTENCE_MANY = "Allow each command once or refuse it on its card, in {n} sprints."
 ADOPTION_SENTENCE = "Merge the adoption from its card; when it cannot be merged there, the card says why."
 REGISTER_TITLE = "Register {name}"
 REGISTER_SENTENCE = "Choose an option with its number and press Enter."
@@ -2793,6 +2807,14 @@ def _shown_registration(registration: Mapping | None, states: list[ProjectState]
     return dict(registration)
 
 
+def named_sentence(one: str, many: str, titles: Iterable[str]) -> str:
+    """`one` with the title (trimmed of its stop) when `titles` holds one sprint's, else `many` with how many."""
+    found = list(titles)
+    if len(found) == 1:
+        return one.format(title=found[0].rstrip(SENTENCE_STOPS))
+    return many.format(n=len(found))
+
+
 def _headline(open_count: int, stale: bool, all_out: bool, registered: int, deaf: int = 0) -> str:
     if open_count == 1:
         return "1 card needs you"
@@ -3058,8 +3080,8 @@ def derive_view(
     counted = {s.sprint_id for s in (*briefs, *stalls, *starts, *unprogressed)}
     counted.update(s.sprint_id for s, _ in asked)
     counted.update(prompted)
-    deaf = [sprint["sprint_id"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
-            if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["sprint_id"] not in counted]
+    deaf = {sprint["sprint_id"]: sprint["title"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
+            if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["sprint_id"] not in counted}
     held = card_entries.held_cards(entries, SENTENCE_STOPS)
     open_count = (len(briefs) + len(stalls) + len(starts) + len(unprogressed) + len(signins) + len(adoptions)
                   + len(releases) + len(prompts) + len(asked) + len(retries) + len(registering) + len(applies) + len(confirms)
@@ -3072,23 +3094,28 @@ def derive_view(
     elif stale_projects:
         sentence = STALE_SENTENCE.format(projects=", ".join(stale_projects))
     elif briefs:
-        sentence = BRIEF_SENTENCE
+        sentence = named_sentence(BRIEF_SENTENCE, BRIEF_SENTENCE_MANY, (titles[s.sprint_id] for s in briefs))
     elif stalls:
-        sentence = MANAGER_SENTENCE
+        sentence = named_sentence(MANAGER_SENTENCE, MANAGER_SENTENCE_MANY, (titles[s.sprint_id] for s in stalls))
     elif starts:
-        sentence = FAILED_START_SENTENCE
+        sentence = named_sentence(FAILED_START_SENTENCE, FAILED_START_SENTENCE_MANY,
+                                  (titles[s.sprint_id] for s in starts))
     elif unprogressed:
-        sentence = PROGRESS_SENTENCE
+        sentence = named_sentence(PROGRESS_SENTENCE, PROGRESS_SENTENCE_MANY,
+                                  (titles[s.sprint_id] for s in unprogressed))
     elif signins:
         sentence = SIGNIN_SENTENCE
     elif adoptions:
         sentence = ADOPTION_SENTENCE
     elif asked:
-        sentence = QUESTION_SENTENCE
+        sentence = named_sentence(QUESTION_SENTENCE, QUESTION_SENTENCE_MANY,
+                                  (titles[sprint_id] for sprint_id in dict.fromkeys(s.sprint_id for s, _ in asked)))
     elif prompts:
-        sentence = PERMISSION_SENTENCE
+        sentence = named_sentence(PERMISSION_SENTENCE, PERMISSION_SENTENCE_MANY,
+                                  dict((p["sprint_id"], titles.get(p["sprint_id"], p.get("title", ""))) for p in prompts).values())
     elif held and open_count == len(held):
-        sentence = card_entries.HELD_SENTENCE
+        sentence = named_sentence(card_entries.HELD_SENTENCE, card_entries.HELD_SENTENCE_MANY,
+                                  (card["title"] for card in held))
     elif retries or applies or confirms or failures or trusts or any(e["questions"] for e in registering):
         sentence = REGISTER_SENTENCE
     elif any(e["text"] for e in registering):
@@ -3102,9 +3129,10 @@ def derive_view(
     elif releases and open_count == len(releases):
         sentence = RELEASE_SENTENCE
     elif open_count:
-        sentence = card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE
+        sentence = (named_sentence(card_entries.HELD_MIXED_SENTENCE, card_entries.HELD_MIXED_SENTENCE_MANY,
+                                   (card["title"] for card in held)) if held else NEEDS_SENTENCE)
     elif deaf:
-        sentence = DEAF_SENTENCE
+        sentence = named_sentence(DEAF_SENTENCE, DEAF_SENTENCE_MANY, deaf.values())
     else:
         sentence = _sentence(len(states), adopting, inbox.working(entries + quiet_entries))
     new_replies = sorted(
