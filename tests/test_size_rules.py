@@ -113,7 +113,8 @@ class SizeRulesTest(unittest.TestCase):
 
     def test_every_listed_rule_is_a_rule_of_the_bar(self):
         bar = set(rule_ids.sections(BAR.read_text(encoding="utf-8")))
-        self.assertEqual(sorted(bar), sorted(f"B{n}" for n in range(1, 27)), "the bar keeps 26 rules")
+        self.assertEqual(sorted(bar), sorted(f"B{n}" for n in range(1, 27) if n != 8),
+                         "the bar keeps 25 rules, B8 retired")
         for rule in size_rules.RULES:
             if rule.rule is not None:
                 with self.subTest(rule=rule.rule):
