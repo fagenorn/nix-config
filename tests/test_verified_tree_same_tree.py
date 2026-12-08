@@ -215,6 +215,54 @@ class SameTreeSkipTest(base.RunCase):
         _, calls = self.run_stubbed()
         self.assertEqual([call[0] for call in calls], ["lint", "test"])
 
+    def test_a_skipped_pass_is_run_again_when_the_merge_base_moves_while_another_command_runs(self):
+        self.declare({"lint": "", "test": ""})
+        (self.worktree / "notes.txt").write_text("docs only\n")
+        self.git("add", "-A", cwd=self.worktree)
+        self.git("commit", "-q", "-m", "docs only", cwd=self.worktree)
+        before = self.git("rev-parse", "refs/remotes/origin/main", cwd=self.worktree)
+        self.run_stubbed()
+        ledger = self.ledger_path()
+        document = json.loads(ledger.read_text())
+        document["passes"] = [entry for entry in document["passes"] if entry["id"] != "lint"]
+        ledger.write_text(json.dumps(document))
+        answer, calls = self.run_stubbed(
+            during=lambda: self.git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.worktree))
+        self.assertEqual([call[0] for call in calls], ["lint", "test"])
+        self.assertEqual([r["status"] for r in answer["results"]], ["pass", "pass"])
+        self.git("update-ref", "refs/remotes/origin/main", before, cwd=self.worktree)
+
+    def test_a_failure_outside_the_diff_whose_retry_gets_no_slot_still_drops_the_pass_it_refutes(self):
+        self.passed_once()
+        results = iter([{"id": "lint", "status": "fail", "exit": 1, "summary": "broke", "named": [],
+                         "outside_diff": True, "failed": []},
+                        {"id": "lint", "status": "fail", "exit": 75, "no_slot": True, "summary": "no slot"}])
+        ran = []
+
+        def forced(verification_id, command, changed, root):
+            ran.append(verification_id)
+            return next(results) if verification_id == "lint" else {
+                "id": verification_id, "status": "pass", "exit": 0, "summary": "passed"}
+
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(base.verified_tree, "_same_tree_pass",
+                                  lambda passes, verification_id, *rest: None if verification_id == "lint"
+                                  else passes[0]), \
+                mock.patch.object(base.verified_tree, "_run_command", forced):
+            code, answer = base.verified_tree.run(self.worktree)
+        self.assertEqual((code, answer["verdict"]), (0, "failed"))
+        self.assertEqual(ran, ["lint", "lint"])
+        self.assertEqual([r.get("no_slot") for r in answer["results"]], [True, None])
+        self.assertEqual([entry["id"] for entry in base.verified_tree._read_passes(self.ledger_path())], ["test"])
+
+    def test_a_ledger_nested_too_deep_to_parse_is_an_unreadable_ledger_and_every_command_runs(self):
+        self.declare({"lint": "", "test": ""})
+        self.ledger_path().write_text("[" * 200_000)
+        self.assertEqual(base.verified_tree._read_passes(self.ledger_path()), [])
+        answer, calls = self.run_stubbed()
+        self.assertEqual([call[0] for call in calls], ["lint", "test"])
+        self.assertEqual(answer["verdict"], "passed")
+
     def test_a_missing_integration_ref_runs_a_changed_tree_instead_of_erroring(self):
         self.passed_once(before=["lint", "test"])
         self.git("update-ref", "-d", "refs/remotes/origin/main")

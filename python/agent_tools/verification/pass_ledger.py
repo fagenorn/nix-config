@@ -57,7 +57,7 @@ def read_passes(path: Path) -> list[dict]:
         document = json.loads(path.read_text(encoding="utf-8"),
                               object_pairs_hook=reject_duplicate_keys,
                               parse_constant=reject_nonfinite_literal)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # a ledger nested too deeply to parse is unreadable
         return []
     if (not isinstance(document, dict) or set(document) != {"passes", "schema"}
             or document["schema"] != PASSES_SCHEMA or not isinstance(document["passes"], list)):

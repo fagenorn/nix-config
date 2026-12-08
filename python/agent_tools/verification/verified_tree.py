@@ -993,9 +993,13 @@ def _base_unmoved(root: Path, policy: Mapping, base_tree: str | None) -> bool:
 
 
 def _record_passes(root: Path, head: str, tree: str, contract: str, changed: str,
-                   commands: Mapping, results: Sequence[Mapping], store: bool = True) -> None:
+                   commands: Mapping, results: Sequence[Mapping], store: bool = True,
+                   observed: Sequence[Mapping] = ()) -> None:
     """Store each command that ran and passed at `tree` when `store`, and drop each pass of an id that ran and
-    failed for the same input; a failure is reported on stderr, never raised."""
+    failed for the same input; a failure is reported on stderr, never raised.
+
+    `observed` are failures seen earlier in the run that `results` no longer shows (a retry that found no
+    slot replaced one): each still refutes the pass stored for its input."""
     def key(entry: Mapping, command: Mapping) -> tuple:
         return (entry["id"], tree, command, contract, changed)
 
@@ -1004,7 +1008,7 @@ def _record_passes(root: Path, head: str, tree: str, contract: str, changed: str
               "contract": contract, "head": head, "id": entry["id"], "tree": tree}
              for entry in ran if store and entry["status"] == "pass" and "narrowed" not in entry]
     failed = [key(entry, _command_key(root, commands[entry["id"]]))
-              for entry in ran if entry["status"] == "fail" and not entry.get("no_slot")]
+              for entry in [*ran, *observed] if entry["status"] == "fail" and not entry.get("no_slot")]
     if not fresh and not failed:
         return
     path = record_path(root).with_name(PASSES_NAME)
@@ -1247,6 +1251,13 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                     repeated.discard(entry["id"])
                     if report_file.exists():
                         break
+        if repeated and not _base_unmoved(root, policy, base_tree):
+            # a fetch moved the merge base while the others ran: a skipped pass was keyed on the old one
+            for position, entry in enumerate(results):
+                if entry["id"] in repeated:
+                    results[position] = _run_command(entry["id"], commands[entry["id"]], changed, root)
+            repeated.clear()
+        observed = [entry for entry in results if entry["status"] == "fail" and not entry.get("no_slot")]
         if phase is None:
             results = _rerun_outside(root, head, commands, results, changed)
         clean = _clean(root)
@@ -1270,7 +1281,7 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
             _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
                                                   "verification": passed})
         _record_passes(root, ran_head, ran_tree, contract, changed_digest, commands, results,
-                       store=not moved and clean and _base_unmoved(root, policy, base_tree))
+                       observed=observed, store=not moved and clean and _base_unmoved(root, policy, base_tree))
         if not moved:
             try:
                 _write_atomically(last_path(root), {"head": head, "results": results,
