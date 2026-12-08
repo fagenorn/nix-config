@@ -280,8 +280,8 @@ view), when a step holds: the first of `move` (the sprint's `moves` note offers 
 and `signout` (the capacity entry of the manager's profile has a colleague's `owner`), else `auto` (no `moves` note: the console moves the
 manager itself, and the card has no button); a `moves` note that offers no move gives none. The card is optional: it counts
 in neither `inbox_items` nor the "needs you" headline, nor in the ball. When it is all that is open the headline is
-`OPTIONAL_HEADLINE` ("Nothing needs you; 1 optional step", "<n> optional steps"; after the all-out and stale headlines, before the
-deaf one) and the sentence `ACCOUNT_OUT_SENTENCE`. Its entry is
+`OPTIONAL_HEADLINE` ("Nothing needs you; 1 optional step", "<n> optional steps"; after the all-out, stale and deaf headlines, so a
+sprint whose manager cannot hear the console still reads its own headline and sentence beside it) and the sentence `ACCOUNT_OUT_SENTENCE`. Its entry is
 
     {"type": "inbox_item", "reason": "account_out", "key": "account-out/<sprint id>", "project_id", "sprint_id", "title",
      "headline": "<title> waits for its account to reset", "action": "move" | "continue" | "signout" | "auto",
@@ -3034,10 +3034,10 @@ def _headline(open_count: int, stale: bool, all_out: bool, registered: int, deaf
         return ALL_OUT_HEADLINE
     if stale:
         return STALE_HEADLINE
-    if optional:
-        return OPTIONAL_HEADLINE.format(n=optional, steps="step" if optional == 1 else "steps")
     if deaf:
         return DEAF_HEADLINE if deaf == 1 else DEAF_HEADLINE_MANY.format(n=deaf)
+    if optional:
+        return OPTIONAL_HEADLINE.format(n=optional, steps="step" if optional == 1 else "steps")
     return inbox.DONE_HEADLINE if registered else HEADLINE
 
 
@@ -3346,7 +3346,7 @@ def derive_view(
         sentence = REGISTER_STEP_SENTENCE
     elif releases and open_count == len(releases):
         sentence = RELEASE_SENTENCE
-    elif account_outs and not open_count:
+    elif account_outs and not open_count and not deaf:
         sentence = ACCOUNT_OUT_SENTENCE
     elif open_count:
         sentence = card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE

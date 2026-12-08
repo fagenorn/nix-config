@@ -5,9 +5,12 @@ import unittest
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from agent_tools.console import guest
 from agent_tools.console.capacity import MoveNote
+from agent_tools.console import view
+from agent_tools.console.manager import session_name
 from agent_tools.console.view import _headline, derive_view
 from agent_tools.console.sprints import NOT_PICKED_UP_AFTER_MS, WAITING, Manager, Message
-from .test_console_view import A, T0, T0_MS, MIN, U, entry, iso, line, out, sprint, started, state, with_manager
+from .test_console_view import (A, NAME, R, T0, T0_MS, MIN, U, SessionMovement, entry, iso, line, moving, out, reported, session,
+                                sprint, started, state, with_manager)
 
 TIER = "fast"
 
@@ -162,9 +165,24 @@ class OptionalHeadlineTest(unittest.TestCase):
         for args, expected in (((0, False, False, 1, 0, 2), "Nothing needs you; 2 optional steps"),
                                ((1, False, False, 1, 0, 1), "1 card needs you"),
                                ((2, False, False, 1, 0, 3), "2 cards need you"),
-                               ((0, True, False, 1, 0, 1), "The tracker cannot be read")):
+                               ((0, True, False, 1, 0, 1), "The tracker cannot be read"),
+                               ((0, False, False, 1, 1, 1), "A sprint's manager cannot hear the console"),
+                               ((0, False, False, 1, 2, 3), "2 sprints' managers cannot hear the console")):
             with self.subTest(args=args):
                 self.assertEqual(_headline(*args), expected)
+
+    def test_a_deaf_manager_beside_an_account_out_card_still_reads_the_deaf_headline_and_sentence(self):
+        B = "b" * 16
+        deaf = reported(with_manager(started(A)), R)
+        out_sprint = dataclasses.replace(with_manager(started(B)), manager=Manager("started", T0, "work", session_name("p00", B)))
+        shown = derive_view(
+            [state("p00", 1)], None, sprints={A: deaf, B: out_sprint},
+            sessions=[session("s1", "idle", name=NAME)], now_ms=R + 2 * MIN, managers=True,
+            capacity=out(), room=[B],
+            movement=moving(sessions=(SessionMovement("s1", A, None, None, None, R + MIN, True),)))
+        self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["account_out"])
+        self.assertEqual((shown["statement"]["inbox_items"], shown["statement"]["headline"], shown["statement"]["sentence"]),
+                         (0, view.DEAF_HEADLINE, view.DEAF_SENTENCE))
 
 
 class AccountOutCardTest(unittest.TestCase):
