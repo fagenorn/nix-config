@@ -620,6 +620,14 @@ reader's source, reads real shares on this macOS (checked on 2026-12-08 under lo
 100.0); the `ps` first on a shell's PATH is the Nix `procps` one, which reads 0.0 for every process, so a manual
 check names `/bin/ps`. #2443 carries both.
 
+### Spotlight
+
+Spotlight (`mds`, `mds_stores`) stays on, and its CPU share is not yet established. The earlier quiet-minute
+reading may not have seen `mds` and `mds_stores` at all. The memory watch's per-minute `top_cpu` runs as the
+owner. Before an `mds` or `mds_stores` figure goes to the owner, its first day line must show a non-zero CPU
+figure for at least one root process, such as `configd`; without one the reading cannot be trusted. No Spotlight
+share is stated here as measured.
+
 ## Daily proof run
 
 `proof-run.nix` declares the `org.nixos.proof-run` daemon. At 06:00 each day, as the owner, it runs

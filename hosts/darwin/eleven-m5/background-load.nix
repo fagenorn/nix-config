@@ -5,6 +5,11 @@
 # 58.6-70.7. The share under a delivery's load comes from the branch's CPU reader
 # (agent_tools.hosts.omlx_cpu_watch).
 #
+# Spotlight (mds, mds_stores) stays on, and its CPU share is not yet established. The earlier quiet-minute
+# reading may not have seen mds and mds_stores at all. The memory watch's per-minute top_cpu runs as the
+# owner. Before an mds or mds_stores figure goes to the owner, its first day line must show a non-zero CPU
+# figure for at least one root process, such as configd; without one the reading cannot be trusted.
+#
 # `daemons` states, for audiomxd and configd, what keeps each busy and what the host does about it. Each
 # entry is `{ cause; share_pct; stop; routed; follow_up; }` and is one of three outcomes:
 #   (a) a cause the host can drop: `stop` is the command, `routed` is null, and the command runs in
