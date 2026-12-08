@@ -563,12 +563,18 @@ class IdleServiceTest(IdleCase):
         self.assertEqual(len(self.rows("manager.no_progress")), 1)
         self.listed = {}
         self.gone(svc)
+        self.readings(svc, lambda p: self.exhausted(RESET))
         for seconds in (2220, 2260):
             self.poll(svc, seconds)
+        self.assertEqual((self.revives(), self.rows("manager.woken")), ([], []))
+        self.readings(svc, lambda p: self.weekly(0.1))
+        self.during = lambda: self.seen(svc, sid)
+        self.poll(svc, 2300)
         self.assertEqual(self.revives(), [
             nudge.Nudge(sid, "revive", self.name(sid), "s-1", "work", "/srv/p01")])
         (woken,) = self.rows("manager.woken")
-        self.assertIs(woken["ok"], True)
+        self.assertEqual((woken["ok"], woken["back"]), (True, True))
+        self.assertTrue(svc._sprints[sid].revivals[-1].back)
         self.assertEqual(self.rows("manager.stalled"), [])
         self.assertEqual(len(self.launches.calls), 1)
 
