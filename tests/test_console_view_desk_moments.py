@@ -48,6 +48,8 @@ class DeskMomentsTest(unittest.TestCase):
         waits = ("1 card open", "waiting until", "2026-11-12T12:01:00+00:00", WAIT_REASON)
         self.assertEqual(read(moment_5()), waits)
         self.assertEqual((entry(moment_5())["turn"], entry(moment_5())["turn_until"]), ("paused", None))
+        self.assertEqual(moment_5()["turns"], {"text": "1 waiting, not on you", "until": None, "order": [A]},
+                         "the line above the rows counts it as waiting, never as paused")
         (card,) = moment_5()["inbox"]["open"]
         self.assertEqual((card["headline"], card["waiting_since"]), (CARD_QUESTION, iso(R - 10 * MIN)),
                          "the old card stays open beside the wait")

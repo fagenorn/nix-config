@@ -29,7 +29,9 @@ the turn is decided in. An ended sprint has no turn.
 `sprint_id`): the count line says how many sprints wait on each turn, in rank order and leaving out an empty turn, and
 `order` lists their ids by rank, keeping the given order within a rank. A moving sprint whose `turn_text` is `STUCK_TEXT`
 is counted apart (#2270), as "<n> may be stuck" right after the moving part: the moving part counts only the sprints that
-move and is left out when none does. The sprint keeps its rank, so `order` and the row labels are unchanged.
+move and is left out when none does. The sprint keeps its rank, so `order` and the row labels are unchanged. A paused sprint whose label counts its open
+cards (`card_wait`, #2401) is counted apart too, as "<n> waiting, not on you" just before the paused part: it waits on
+something its row names, and `paused` is only for a sprint someone paused.
 """
 from collections.abc import Iterable, Mapping
 from datetime import datetime
@@ -46,6 +48,8 @@ MOVING_TEXT = "moving on its own"
 STUCK_TEXT = "may be stuck"
 PAUSED_TEXT = "paused"
 PAUSED_UNTIL_TEXT = "paused until"
+CARD_OPEN_SUFFIX = " open"  # the label of a card wait ("1 card open"); `count_line` counts it as waiting, not paused
+WAITING_TEXT = "waiting, not on you"
 
 # The rules of the now-sentence (`view.sprint_now`'s order), by the turn each gives.
 RULE_STOPPING = "stopping"
@@ -86,7 +90,7 @@ def sprint_turn(rule: str | None, ball: str | None, until: str | None = None, ca
     if rule is None:
         return NO_TURN
     if rule == RULE_CARD_WAIT:
-        return Turn(PAUSED, f"{cards} card{'' if cards == 1 else 's'} open", None)
+        return Turn(PAUSED, f"{cards} card{'' if cards == 1 else 's'}{CARD_OPEN_SUFFIX}", None)
     until = _clock_time(until)
     if rule == RULE_OWNER:
         return Turn(OWNER, OWNER_TEXT, None)
@@ -112,6 +116,8 @@ def _count(turn: str, n: int, earliest: str | None) -> str:
     one = n == 1
     if turn == STUCK_TEXT:
         return f"{n} {STUCK_TEXT}"
+    if turn == WAITING_TEXT:
+        return f"{n} {WAITING_TEXT}"
     if turn == OWNER:
         return f"{n} {'waits' if one else 'wait'} on you"
     if turn == LEAD:
@@ -131,9 +137,14 @@ def count_line(sprints: Iterable[Mapping]) -> tuple[str, str | None] | None:
     earliest = min(times, key=datetime.fromisoformat, default=None)
 
     def kind(s: Mapping) -> str:
-        return STUCK_TEXT if s["turn"] == MOVING and s.get("turn_text") == STUCK_TEXT else s["turn"]
+        if s["turn"] == MOVING and s.get("turn_text") == STUCK_TEXT:
+            return STUCK_TEXT
+        if s["turn"] == PAUSED and str(s.get("turn_text")).endswith(CARD_OPEN_SUFFIX):
+            return WAITING_TEXT
+        return s["turn"]
     kinds = [*sorted(RANK, key=RANK.__getitem__)]
     kinds.insert(kinds.index(MOVING) + 1, STUCK_TEXT)
+    kinds.insert(kinds.index(PAUSED), WAITING_TEXT)
     parts = [_count(turn, n, earliest) for turn in kinds if (n := sum(1 for s in running if kind(s) == turn))]
     return ", ".join(parts), earliest
 
