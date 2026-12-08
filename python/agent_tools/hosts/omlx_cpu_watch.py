@@ -50,7 +50,8 @@ poller was down has no entry.
 `starts_minute_seen` (the newest minute folded, carried across days), so a minute counts once however often the
 record is read. A missing record, a record that is not JSON or does not hold `minutes`, and one whose `at` is more than
 150 s from the sample is stale: the sample's `python_starts` and `python_starts_by_parent` are null, nothing is
-folded and the day's `starts_stale_samples` rises. A minute whose time carries no timezone is skipped. At the day
+folded and the day's `starts_stale_samples` rises. A minute whose time carries no timezone, or that had not finished by the
+record's `at`, is skipped. At the day
 rollover the minutes that finished before midnight are folded into the finished day before its line is written
 (`fold_starts(before=...)`), so they never reach the new day's peak; one that reaches the sampler only after the
 rollover, or from a day after the one being summarized (sampling resumed days later), is in the sample's figures but
@@ -388,11 +389,18 @@ def run_starts(args, write_record, read_table=read_process_table, read_executabl
 
 
 def _fresh_starts(found, now: datetime, any_age: bool = False) -> list[tuple[datetime, dict]] | None:
-    """The record's well-formed minutes, oldest first, or None when it is stale (never with `any_age`)."""
+    """The record's well-formed minutes, oldest first, or None when it is stale (never with `any_age`).
+
+    Without `any_age` a minute that had not finished by the record's own `at` is not well-formed: it is skipped, so
+    it cannot move the sampler's cursor ahead of the minutes still to come."""
+    published = None
     try:
-        if not isinstance(found, dict) or (
-                not any_age and abs((now - datetime.fromisoformat(found["at"])).total_seconds()) > STARTS_FRESH_SECONDS):
+        if not isinstance(found, dict):
             return None
+        if not any_age:
+            published = datetime.fromisoformat(found["at"])
+            if abs((now - published).total_seconds()) > STARTS_FRESH_SECONDS:
+                return None
         entries = found["minutes"]
         if not isinstance(entries, list):
             return None
@@ -406,7 +414,7 @@ def _fresh_starts(found, now: datetime, any_age: bool = False) -> list[tuple[dat
                     isinstance(parent, str) and isinstance(count, int) and not isinstance(count, bool) and count >= 0
                     for parent, count in counts.items())):
                 when = datetime.fromisoformat(entry["minute"])
-                if when.utcoffset() is not None:
+                if when.utcoffset() is not None and (published is None or when + timedelta(minutes=1) <= published):
                     minutes.append((when, entry))
         except (KeyError, TypeError, ValueError):
             continue

@@ -342,8 +342,25 @@ class PollerTest(unittest.TestCase):
         self.assertEqual(figures, {"python_starts": 2, "python_starts_by_parent": {MAKE: 2}})
         self.assertEqual(state["starts_minute_seen"], minute(2))
 
-    def test_a_day_of_fully_observed_quiet_minutes_keeps_a_peak_of_zero_and_a_partial_quiet_minute_does_not(self):
+    def test_a_minute_that_had_not_finished_when_the_record_was_published_is_not_folded_and_moves_no_cursor(self):
+        state = {**copy.deepcopy(omlx_cpu_watch.DEFAULTS), "day": "2026-11-24"}
         now = at(3, 10)
+        found = {"at": now.isoformat(), "minutes": [
+            {"minute": minute(2), "partial": False, "by_parent": {MAKE: 2}},
+            {"minute": minute(30), "partial": False, "by_parent": {MAKE: 9}}]}
+        figures = omlx_cpu_watch.fold_starts(state, found, True, now)
+        self.assertEqual(figures, {"python_starts": 2, "python_starts_by_parent": {MAKE: 2}})
+        self.assertEqual(state["starts_minute_seen"], minute(2))
+        later = at(5, 10)
+        found = {"at": later.isoformat(), "minutes": [
+            {"minute": minute(2), "partial": False, "by_parent": {MAKE: 2}},
+            {"minute": minute(4), "partial": False, "by_parent": {NODE: 1}}]}
+        figures = omlx_cpu_watch.fold_starts(state, found, True, later)
+        self.assertEqual(figures, {"python_starts": 1, "python_starts_by_parent": {NODE: 1}})
+        self.assertEqual(state["starts_minute_seen"], minute(4))
+
+    def test_a_day_of_fully_observed_quiet_minutes_keeps_a_peak_of_zero_and_a_partial_quiet_minute_does_not(self):
+        now = at(4, 10)
         state = {**copy.deepcopy(omlx_cpu_watch.DEFAULTS), "day": "2026-11-24"}
         found = {"at": now.isoformat(), "minutes": [{"minute": minute(1), "partial": True, "by_parent": {}}]}
         omlx_cpu_watch.fold_starts(state, found, True, now)
