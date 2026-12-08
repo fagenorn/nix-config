@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import uuid
 from datetime import datetime, timezone
@@ -1484,6 +1485,69 @@ class SigninServiceTest(Case):
         svc = self.begin(self.read)
         self.now[0] = NOW + 30
         self.assertEqual([p.profile for p in svc.probe_round()], ["spare", "work"])
+
+    def signin_world(self, dispatch=None):
+        """A service whose sign-in runner is a stub: `ends[0](profile, outcome, code)` ends `profile`'s run."""
+        runs = []
+        calls = []
+
+        def factory(on_end):
+            def start(profile):
+                runs.append(profile)
+                return types.SimpleNamespace(fresh=True, run=len(runs))
+            self.end_run = lambda profile, end="exited", code=0: on_end(
+                profile, len(runs), end, code)
+            return types.SimpleNamespace(running=lambda: frozenset(), start=start,
+                                         wait_link=lambda profile: None, close=lambda: None)
+
+        self.answers = {"spare": signin.Status("signed_out", None),
+                        "work": signin.Status("signed_out", None)}
+        svc = self.begin(self.read, prober=lambda one: calls.append(one.profile),
+                         dispatch=dispatch, signin_runs=factory)
+        self.now[0] = NOW + 30
+        svc.probe_round()
+        calls.clear()
+        return svc, calls
+
+    def test_a_sign_in_that_ends_signed_in_takes_the_allowance_at_once_and_restarts_its_round(self):
+        svc, calls = self.signin_world()
+        self.now[0] = NOW + 100
+        svc.start_signin("work")
+        self.answers["work"] = signin.Status("signed_in", None)
+        self.end_run("work")
+        self.assertEqual(calls, ["work"])
+        self.now[0] = NOW + 100 + 599
+        self.assertEqual([p.profile for p in svc.probe_round()], ["spare"])
+        self.now[0] = NOW + 100 + 600
+        self.assertEqual([p.profile for p in svc.probe_round()], ["work"])
+
+    def test_a_sign_in_that_does_not_end_signed_in_takes_no_allowance(self):
+        svc, calls = self.signin_world()
+        self.now[0] = NOW + 100
+        for end, code, state in (("exited", 1, "signed_in"), ("exited", 0, "signed_out"),
+                                 ("timed_out", None, "signed_in"), ("cancelled", None, "signed_in")):
+            with self.subTest(end=end, code=code, state=state):
+                svc.start_signin("work")
+                self.answers["work"] = signin.Status(state, None)
+                self.end_run("work", end, code)
+                self.assertEqual(calls, [])
+
+    def test_a_sign_in_that_ends_while_its_profile_is_probed_does_not_double_the_probe(self):
+        queue = support.Queued()
+        svc, calls = self.signin_world(dispatch=queue)
+        while queue.jobs:
+            queue.run_next()
+        calls.clear()
+        self.now[0] = NOW + 700
+        self.assertEqual([p.profile for p in svc.probe_round()], ["spare", "work"])
+        self.assertEqual(len(queue.jobs), 2)
+        svc.start_signin("work")
+        self.answers["work"] = signin.Status("signed_in", None)
+        self.end_run("work")
+        self.assertEqual(len(queue.jobs), 2)
+        queue.run_next()
+        queue.run_next()
+        self.assertEqual(sorted(calls), ["spare", "work"])
 
     def test_without_a_reader_or_a_prober_nothing_is_read(self):
         svc = self.begin(None)
