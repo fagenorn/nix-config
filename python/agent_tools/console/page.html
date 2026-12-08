@@ -4667,8 +4667,8 @@ function briefState(item) {
   }
   return state;
 }
-// A card addressed to a colleague (`to`, #2402) is drawn after every card of its reader's own, whatever its kind, and is never the lead card, the one the key hint sits on or the one Enter answers. On the owner's desk it is any addressed card; on a colleague's page, any but the reader's own (`waits_on_you`).
-const toColleague = (item) => typeof item.to === "string" && (!guestDoor || item.waits_on_you !== true);
+// A card addressed to a colleague (`to`, #2402) is drawn after every card of its reader's own, whatever its kind, and is never the lead card, the one the key hint sits on or the one Enter answers. On the owner's desk it is any card addressed to a colleague; on a colleague's page, any card that does not wait on the reader (`waits_on_you`), the owner's cards included.
+const toColleague = (item) => guestDoor ? item.waits_on_you !== true : typeof item.to === "string";
 function currentEntry(open) {
   return pickEntry(open.filter((item) => !toColleague(item)));
 }

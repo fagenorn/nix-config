@@ -119,12 +119,17 @@ class ColleagueCardOrderTest(unittest.TestCase):
                  for c in snap["inbox"]["children"]]
         self.assertEqual(kinds, ["question", "permission", "brief"])
 
-    def test_another_colleague_reads_the_cards_that_wait_on_the_first_after_the_owners(self) -> None:
-        shown = guest.mark_steer(guest.scrub(desk(True, owner_view=False)), OTHER, frozenset())
-        snap = page_of(GUEST, [START, {"frame": shown}])
-        kinds = [("question" if has_class(c, "lead") else "brief" if has_class(c, "brief-row") else "permission")
-                 for c in snap["inbox"]["children"]]
-        self.assertEqual(kinds, ["question", "permission", "brief"])
+    def test_a_colleague_reads_the_cards_that_wait_on_them_first_and_the_rest_after_with_none_leading_but_theirs(self) -> None:
+        def page(login: str, steers: frozenset) -> list[tuple[str, bool]]:
+            shown = guest.mark_steer(guest.scrub(desk(True, owner_view=False)), login, steers)
+            return [("question" if has_class(c, "rest") else "brief" if has_class(c, "brief-row") or has_class(c, "brief")
+                     else "permission", has_class(c, "lead"))
+                    for c in page_of(GUEST, [START, {"frame": shown}])["inbox"]["children"]]
+        # The colleague the brief and the permission card wait on reads them first, the brief as the lead; the owner's question follows.
+        self.assertEqual(page(LOGIN, frozenset({THEIRS, PERMITTING})),
+                         [("brief", True), ("permission", False), ("question", False)])
+        # Another colleague has no card of their own: the owner's question sits among the rest, and no card leads.
+        self.assertEqual(page(OTHER, frozenset()), [("permission", False), ("question", False), ("brief", False)])
 
     def test_a_colleagues_card_is_never_the_lead_and_with_no_card_of_the_owners_nothing_leads(self) -> None:
         shown = desk(False)
