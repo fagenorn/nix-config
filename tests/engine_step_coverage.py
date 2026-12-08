@@ -70,7 +70,7 @@ COVERAGE_MODULES = (
     "tests.test_engine_default_entry_on_dotnet", "tests.test_engine_default_entry_continue", "tests.test_engine_slice_split_on_dotnet",
     "tests.test_engine_fail_proof_on_dotnet", "tests.test_engine_fail_proof_stop_on_dotnet", "tests.test_engine_prove_error_answer_on_dotnet",
     "tests.test_engine_prove_resolve_on_dotnet", "tests.test_engine_build_answer",
-    "tests.test_engine_stubbed_stack_on_dotnet", "tests.test_engine_continue_sync", "tests.test_engine_main_merge")
+    "tests.test_engine_stubbed_stack_on_dotnet", "tests.test_engine_continue_sync")
 
 
 BaseTypes = type[unittest.TestCase] | tuple[type[unittest.TestCase], ...]

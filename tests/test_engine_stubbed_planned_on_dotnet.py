@@ -46,7 +46,7 @@ def part_finished() -> None:
 
 JUDGED = ("start", "issue", "lane", "plan-preflight", "plan", "plan-tested", "plan-read", "plan-review",
           "plan-graded", "plan-revise", "replan-tested", "plan-reread", "plan-rereview", "plan-regraded", "plan-note", "plan-revised-note",
-          "direct-lane", "verification", "look-gate", "looking", "land-gate", "land-held", "landing", "closing")
+          "direct-lane", "verification", "look-gate", "looking", "land-gate", "landing", "closing")
 STEPS = StepCoverage(PROCEDURES, ("deliver",), only=JUDGED)
 
 
@@ -61,8 +61,8 @@ class PlannedRouteTest(Planned):
                           ("plan", "planned"), ("plan-tested", "tested"), ("plan-read", "read"),
                           ("plan-review", "pass"),
                           ("plan-graded", "clean"), ("plan-note", "posted"), ("stack-sync-build", "free"),
-                          ("direct-lane", "done"), ("stack-sync-verify", "free"), ("verification", "done"), ("look-gate", "unmarked"), ("land-gate", "free"), ("land-held", "none"),
-                          ("landing", "done"), ("closing", "done")])
+                          ("direct-lane", "done"), ("stack-sync-verify", "free"), ("verification", "done"), ("look-gate", "unmarked"), ("land-gate", "free"), ("landing", "done"),
+                          ("closing", "done")])
         self.assertEqual(self.keys(run), ["applies", "plan", "plan-review", "implement", "lite-review"])
         self.assertIn(str(run.worktree_path), self.launch(run, "plan")["prompt"])
         self.assertIn(PLAN_TEXT, self.launch(run, "plan-review")["prompt"])

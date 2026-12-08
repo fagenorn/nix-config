@@ -541,12 +541,12 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
                   + reported("outline-read", "read", FIRST_READ))
 
         replay = self.replay(design, reviewed(DESIGN_PASS), reported("outline-note", "posted"), synced("stack-sync-build"),
-                             called("build", "done"), synced(), called("verification", "done"), called("land-gate", "free"), called("land-held", "none"),
-                             called("landing", "done"), called("closing", "hold"))
+                             called("build", "done"), synced(), called("verification", "done"), called("land-gate", "free"), called("landing", "done"),
+                             called("closing", "hold"))
 
-        self.assertEqual(self.edges(replay)[-8:], [("build", "done"), ("stack-sync-verify", "free"), ("verification", "done"),
-                                                   ("look-gate", "unmarked"), ("land-gate", "free"), ("land-held", "none"),
-                                                   ("landing", "done"), ("closing", "hold")])
+        self.assertEqual(self.edges(replay)[-7:], [("build", "done"), ("stack-sync-verify", "free"), ("verification", "done"),
+                                                   ("look-gate", "unmarked"), ("land-gate", "free"), ("landing", "done"),
+                                                   ("closing", "hold")])
         self.assertEqual(replay.action, Stop("hold", "owner-decision", "closing"))
 
 

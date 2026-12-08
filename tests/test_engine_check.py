@@ -69,7 +69,7 @@ class VerdictText(str):
         return Verdict(json.loads(self)) == other
 
 
-SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "main-merge", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
 REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
@@ -1382,23 +1382,23 @@ SHIPPED_MEMBERS = {
 # `repush` call step, entered once per visit of its group or re-review, is bounded the same way.
 #
 # A walk starts at the first step, so a step only a continue re-enters (`reverified` and `look-reverified`, which a checks stop
-# names as its `reenter`) is on no walk. `look-gate` has the bound of 4 `verification` has (it is entered once per visit of
-# `verification`, which the landing gate's `merged` answer and `land-held`'s `held` answer, through `continue-sync`, send a walk
-# back to), so it never outlasts it: `verification`, `continue-sync` and the `main-merge` call are walked to their own
-# `exhausted`; `tests/test_engine_verify_checks_continue.py` replays the continue through the two reverified steps. What no
-# walk outlasts is the bound of a step the walk enters at most once per visit of a step with an equal or smaller bound
-# (`land-held` after `land-gate`, `look-gate` after `verification`, `main-merge-gap` once from `main-merge`'s `exhausted`).
-# `tests/test_engine_main_merge.py` and `tests/test_engine_continue_sync.py` replay the continues.
+# names as its `reenter`, and `continue-sync`, which a verification stop names) is on no walk, and `verification`, entered
+# once per walk, never outlasts its bound of 4 (the landing gate's `merged` answer sends a walk back to it, and so back to
+# `look-gate`, which is why that one is walked); `tests/test_engine_verify_checks_continue.py` replays the continue through
+# the first two steps and `tests/test_engine_continue_sync.py` through the third.
 CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverified")
                       for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted")),
-                    ("land-held", "exhausted"), ("main-merge-gap", "exhausted"))
+                    *(("continue-sync", outcome)
+                      for outcome in ("stacked", "current", "merged", "behind", "unreviewed", "error", "refused",
+                                    "exhausted")))
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
 # `prove-unresolved` (`run.stopped`), which no walk from the start is; `tests/test_engine_fail_proof_stop_on_dotnet.py` replays it
 # in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.
 PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-gate", "exhausted"),
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
 UNREACHABLE_EXHAUSTED = {
-    "deliver": (("look-gate", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-build", "exhausted")),
+    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-verify", "exhausted"),
+                ("stack-sync-build", "exhausted"), ("resync-verify", "exhausted")),  # on the cycle `continue-sync` closes
     # `direct`'s `prove-gate` reads no `prove.verdict`, so the grader never answers `resolve` there (issue 2339).
     "direct": PROVE_ANSWER_ROUTE + (("prove-gate", "resolve"), ("answer-apply", "exhausted")) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
