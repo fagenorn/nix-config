@@ -1079,6 +1079,46 @@ class OutlineCommandsTest(unittest.TestCase):
                          (0, {"verdict": "several", "lanes": [1, 2]}))
         self.assertEqual(git(path, "rev-parse", "HEAD").strip(), head)
 
+    def built_slices(self, *files):
+        """Each `(file, text)` committed on a branch of its own off the issue worktree's base, as a slice's build leaves
+        its commit (the issue branch holds none of them), and recorded as the done build of slice 1, 2, ..."""
+        self.with_git_identity()
+        self.store_note()
+        git = self.world.git
+        base = git(self.worktree, "rev-parse", "origin/main").strip()
+        self.built_parents = []
+        for n, (name, text) in enumerate(files, start=1):
+            git(self.worktree, "switch", "--quiet", "-c", f"slice-{n}", base)
+            (self.worktree / name).write_text(text, encoding="utf-8")
+            git(self.worktree, "add", name)
+            git(self.worktree, "commit", "--quiet", "-m", f"slice {n}")
+            commit = git(self.worktree, "rev-parse", "HEAD").strip()
+            git(self.worktree, "switch", "--quiet", OUTLINE_BRANCH)
+            self.build_slice(n, {"status": "done", "start_head": base, "commit": commit, "acceptance": [],
+                                 "sensitive": False, "notes": "n", "tests": []})
+
+    def test_outline_merge_names_every_merge_commit_it_made_in_order_and_none_on_a_repeat(self):
+        self.built_slices(("a.py", "one\n"), ("b.py", "two\n"))
+        git = self.world.git
+
+        code, report = self.command("outline-merge", *self.holder_issue())
+
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report), (0, {"verdict": "merged", "merged": [1, 2],
+                                              "merges": [git(self.worktree, "rev-parse", "HEAD^").strip(), head]}))
+        self.assertEqual(self.command("outline-merge", *self.holder_issue()),
+                         (0, {"verdict": "merged", "merged": [], "merges": []}))
+
+    def test_outline_merge_that_conflicts_still_names_the_merges_it_made_before_the_conflict(self):
+        self.built_slices(("a.py", "one\n"), ("a.py", "two\n"))
+        git = self.world.git
+
+        code, report = self.command("outline-merge", *self.holder_issue())
+
+        first = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report["verdict"], report["slice"], report["merges"]), (0, "conflict", 2, [first]), report)
+        self.assertEqual(git(self.worktree, "log", "-1", "--format=%s").strip(), "Merge slice 1 of issue 7")
+
     def push_main_file(self, name, text):
         """One new commit on origin's main that writes `name`, pushed from another clone."""
         git = self.world.git

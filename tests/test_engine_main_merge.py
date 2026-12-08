@@ -1134,34 +1134,51 @@ class MainMergeTest(ChildCases, LandHeldCases, Replayed):
 class LandAttemptRouteTest(LedgerMaker, unittest.TestCase):
     """The land attempt stops `sync-review` on a merge of main no review accepted, at `prepare` and at `expect`."""
 
-    def landing_world(self, shape: str = "tip") -> tuple[LandingWorld, Path, str, str]:
+    def landing_world(self, shape: str = "tip", based: bool = False) -> tuple[LandingWorld, Path, str, str]:
         """The branch and main change one file; the branch's HEAD then settles a conflict with main by hand: `tip` a merge
-        of main's tip, `side` a merge of a branch made from main's tip, `squash` a squash of main (its line kept)."""
+        of main's tip, `side` a merge of a branch made from main's tip, `squash` a squash of main (its line kept), `person`
+        no merge at all but a commit the run did not make. With `based` the delivery's setup recorded its base and a
+        session of the run recorded the branch's own commit, so the judge proves every commit from the ledger."""
         land = LandingWorld(self, fixtures=FIXTURES)
         worktree = land.worktree()
         git = land.world.git
+        start = git(worktree, "rev-parse", "HEAD").strip()
         land.commit_files(worktree, {"shared.txt": "branch\n"}, "the branch's side")
-        publish(land, "shared.txt", "main\n")
-        git(worktree, "fetch", "--quiet", "origin")
-        if shape == "side":
-            git(worktree, "switch", "--quiet", "-c", "side", "origin/main")
-            land.commit_files(worktree, {"side.txt": "side\n"}, "a side commit")
-            git(worktree, "switch", "--quiet", land.issue_branch)
-        with self.assertRaises(subprocess.CalledProcessError):
-            git(worktree, *(("merge", "--squash", "origin/main") if shape == "squash" else
-                            ("merge", "--no-edit", "side" if shape == "side" else "origin/main")))
-        (worktree / "shared.txt").write_text("branch\nmain\n" if shape == "squash" else "both\n", encoding="utf-8")
-        git(worktree, "add", "shared.txt")
-        if shape == "squash":
-            land.commit_files(worktree, {}, "squash")
+        own = git(worktree, "rev-parse", "HEAD").strip()
+        if shape == "person":
+            land.commit_files(worktree, {"person.txt": "by hand\n"}, "a person's commit")
         else:
-            git(worktree, "commit", "--quiet", "--no-edit")
+            publish(land, "shared.txt", "main\n")
+            git(worktree, "fetch", "--quiet", "origin")
+            if shape == "side":
+                git(worktree, "switch", "--quiet", "-c", "side", "origin/main")
+                land.commit_files(worktree, {"side.txt": "side\n"}, "a side commit")
+                git(worktree, "switch", "--quiet", land.issue_branch)
+            with self.assertRaises(subprocess.CalledProcessError):
+                git(worktree, *(("merge", "--squash", "origin/main") if shape == "squash" else
+                                ("merge", "--no-edit", "side" if shape == "side" else "origin/main")))
+            (worktree / "shared.txt").write_text("branch\nmain\n" if shape == "squash" else "both\n", encoding="utf-8")
+            git(worktree, "add", "shared.txt")
+            if shape == "squash":
+                land.commit_files(worktree, {}, "squash")
+            else:
+                git(worktree, "commit", "--quiet", "--no-edit")
         merge = git(worktree, "rev-parse", "HEAD").strip()
         with mock.patch.dict(os.environ, land.env):  # the verified tree of HEAD, so `prepare` is `ready` but for the merge
             status, verified = verified_tree.run(worktree)
         self.assertEqual((status, verified["verdict"]), (0, "passed"), verified)
         self.use_home(Path(land.env["HOME"]))
         self.runs = self.delivery()  # a case records into the first attempt, `self.runs[2]`
+        if based:
+            root = self.runs[0]
+            setup = self.run_of("setup", parent=root)
+            self.call(root, setup, 3)
+            self.visit(setup, "worktree", 1, "made", {"verdict": "made", "worktree": str(worktree), "base_sha": start,
+                                                      "head": start, "branch": land.issue_branch, "status": "", "detail": ""})
+            built = self.run_of("direct", parent=root)
+            self.call(root, built, 4)
+            self.visit(built, "implement", 1, "done", {"status": "done", "start_head": start, "commit": own, "notes": "",
+                                                       "tests": []})
         return land, worktree, merge, f"host-a/{self.runs[0].name}"
 
     @staticmethod
@@ -1254,9 +1271,9 @@ class LandAttemptRouteTest(LedgerMaker, unittest.TestCase):
                              main_merge.Standing("unreviewed", self.hand, "unreviewed"))
 
     def test_the_land_attempt_stops_sync_review_at_prepare_for_a_merge_of_main_in_a_hidden_shape(self):
-        for shape, reason in (("side", "unreviewed"), ("squash", "brought")):
+        for shape, reason in (("side", "unreviewed"), ("squash", "unrecorded"), ("person", "unrecorded")):
             with self.subTest(shape):
-                land, worktree, head, holder = self.landing_world(shape)
+                land, worktree, head, holder = self.landing_world(shape, based=True)
                 code, prepared = land.call(*step_argv(document("land-attempt"), "prepare",
                                                       self.values(land, holder, worktree)))
 
@@ -1264,6 +1281,23 @@ class LandAttemptRouteTest(LedgerMaker, unittest.TestCase):
                                  (0, "unreviewed", head, reason))
                 self.assertEqual(self.walked(("renew", "renewed"), ("prepare", "unreviewed", prepared)).action,
                                  Stop("sync-review", "owner-decision", "renew"))
+
+    def test_a_commit_the_run_did_not_record_lands_only_after_a_main_merge_review_accepted_it(self):
+        land, worktree, head, holder = self.landing_world("person", based=True)
+        values = self.values(land, holder, worktree)
+        for step in ("prepare", "expect"):
+            code, answer = land.call(*step_argv(document("land-attempt"), step, values))
+            self.assertEqual((code, answer["verdict"], answer["merge_commit"], answer["reason"]),
+                             (0, "unreviewed", head, "unrecorded"), step)
+
+        review = self.run_of("main-merge", parent=self.runs[0])  # the child `integration-sync`'s `held` calls
+        self.call(self.runs[0], review, 5)
+        self.visit(review, "merge-of", 1, "review", {"verdict": "review", "merge_commit": head, "head": head})
+        self.visit(review, "held", 1, "kept", {"verdict": "kept", "files": [], "named": []})
+
+        for step, verdict in (("prepare", "ready"), ("expect", "clean")):
+            code, answer = land.call(*step_argv(document("land-attempt"), step, values))
+            self.assertEqual((code, answer["verdict"]), (0, verdict), step)
 
     def test_the_land_attempt_stops_sync_review_at_prepare_and_at_expect_for_a_merge_no_review_accepted(self):
         stop = Stop("sync-review", "owner-decision", "renew")

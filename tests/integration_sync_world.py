@@ -39,7 +39,7 @@ class SyncWorld:
         self.base = self.git("rev-parse", "origin/main")
         self.worktree = Path(self.world.home) / "change"
         self.git("worktree", "add", "--no-track", "-b", BRANCH, str(self.worktree), self.base)
-        self.commit("own.txt", "own\n", "own commit")
+        self.own = self.commit("own.txt", "own\n", "own commit")
 
     @property
     def env(self) -> dict[str, str]:
@@ -136,6 +136,24 @@ class SyncWorld:
         self._child(holder, "setup", ("worktree", 1, verdict, {
             "verdict": verdict, "worktree": str(self.worktree), "branch": self.BRANCH, "head": base, "base_sha": base,
             "status": "", "detail": ""}))
+
+    def built(self, holder: str, commit: str, start: str = "", step: str = "implement", procedure: str = "direct",
+              outcome: str = "done") -> None:
+        """Record on the holder's root a `procedure` child whose agent step `step` answered `outcome` and reported `commit`
+        made from `start` (a commit the run's own session made)."""
+        self._child(holder, procedure, (step, 1, outcome, {"status": "done", "start_head": start, "commit": commit,
+                                                           "notes": "", "tests": []}))
+
+    def cut(self, holder: str, commit: str, step: str = "implement", procedure: str = "direct") -> None:
+        """Record on the holder's root a `procedure` child whose session in `step` the engine cut at a bound, saving its
+        loose work as `commit`."""
+        self._child(holder, procedure, (step, 1, "out-of-bounds", {"bound": "wall_time", "saved": commit}))
+
+    def sliced(self, holder: str, *merges: str, verdict: str = "merged") -> None:
+        """Record on the holder's root an `outline-build` child whose `merge` step made the slice `merges` and answered
+        `verdict`."""
+        self._child(holder, "outline-build", ("merge", 1, verdict, {"verdict": verdict, "merged": list(range(len(merges))),
+                                                                    "merges": list(merges)}))
 
     def forwarded(self, holder: str, head: str, verdict: str = "several") -> None:
         """Record on the holder's root an `outline-build` child whose `lanes` step fast-forwarded the branch to `head` and

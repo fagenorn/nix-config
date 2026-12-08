@@ -412,7 +412,8 @@ class MergeRecordTest(LedgerMaker, unittest.TestCase):
 
     def test_the_made_table_names_every_step_that_merges_main_for_the_run(self):
         merging = {("issue-setup", "integration-sync"), ("issue-setup", "stack-sync"), ("issue-setup", "stack-landed"),
-                   ("fail-proof", "prove"), ("issue-setup", "outline-lanes")}
+                   ("fail-proof", "prove"), ("issue-setup", "outline-lanes"),
+                   ("issue-setup", "outline-merge")}  # the slice merges (issue 2415) are no merge of main but the run's own
         found: set[tuple[str, str]] = set()
         tips: set[tuple[str, str]] = set()
         for path in sorted(PROCEDURES.glob("*.json")):

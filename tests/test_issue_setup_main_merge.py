@@ -395,6 +395,45 @@ class MainMergeTest(unittest.TestCase):
         self.assertEqual(answer["named"], [{"finding": "shared.txt",
                                             "restates": "a resolution that keeps the branch's whole version of the file"}])
 
+    def test_merge_sides_reads_a_range_that_starts_at_a_commit_that_is_no_merge_through_the_merges_after_it(self):
+        w = self.w
+        self.conflicting()
+        person = w.commit("person.txt", "by hand\n", "a person's commit")
+        self.assertEqual(self.sides(person)[1]["verdict"], "kept")
+        merge = self.resolve_with("ours")
+
+        code, answer = self.sides(person)
+
+        self.assertEqual((code, answer["verdict"], answer["files"]), (0, "one-sided", ["shared.txt"]), answer)
+        self.assertEqual(self.sides(merge)[1]["files"], ["shared.txt"])
+
+    def test_a_commit_the_run_did_not_record_is_held_for_the_main_merge_review_until_it_accepts_it(self):
+        """The way forward (issue 2415): `integration-sync`, `main-held` and `main-conflict` answer `held` for a commit the
+        run's ledger lacks, with `since` its first parent, so `landing merge-of --since` reads the range from it; once a
+        `held` that kept it is recorded they answer as for a head with nothing to review."""
+        w = self.w
+        holder = w.delivery()
+        w.based(holder, w.base)
+        w.built(holder, w.own)
+        person = w.commit("person.txt", "by hand\n", "a person's commit")
+        named = main_merge.standing_named(main_merge.Standing("unreviewed", person, "unrecorded"), "main")
+
+        code, answer = w.sync(holder)
+        self.assertEqual((code, answer["verdict"], answer["merge_commit"], answer["since"], answer["named"]),
+                         (0, "held", person, w.own, named), answer)
+        code, answer = self.held("--holder", holder)
+        self.assertEqual((code, answer["verdict"], answer["merge_commit"], answer["since"], answer["named"]),
+                         (0, "held", person, w.own, named), answer)
+        code, answer = self.conflict("--holder", holder)
+        self.assertEqual((code, answer["verdict"], answer["since"], answer["named"]), (0, "current", w.own, named), answer)
+
+        accepted = w.delivery((person, person, "kept"))
+        w.based(accepted, w.base)
+        w.built(accepted, w.own)
+        self.assertEqual(w.sync(accepted)[1]["verdict"], "current")
+        code, answer = self.held("--holder", accepted)
+        self.assertEqual((code, answer["verdict"], answer["named"]), (0, "none", []), answer)
+
     def test_merge_sides_names_origins_whole_version(self):
         self.conflicting()
         merge = self.resolve_with("theirs")
@@ -843,6 +882,78 @@ class MergeStandingTest(unittest.TestCase):
         self.assertEqual(found.accepted, [(first, second)])
         self.assertEqual(list(found.fixes), [(first, second, first)])
 
+    def test_the_record_reads_the_commits_the_runs_sessions_made(self):
+        w = self.w
+        first = w.head()
+        second = w.commit("x.txt", "x\n", "x")
+        third = w.commit("y.txt", "y\n", "y")
+
+        holder = w.delivery()
+        self.assertEqual(list(land_tally.merge_reviews(holder).tasks), [])
+        w.built(holder, second, first)
+        w.built(holder, third, step="ci-fix", procedure="land-attempt")
+        w.cut(holder, first)
+        self.assertEqual(list(land_tally.merge_reviews(holder).tasks), [(first, second), ("", third), ("", first)])
+
+        holder = w.delivery()  # a result that names no commit, a step the table does not name, a procedure it does not
+        w.built(holder, "not-a-sha")
+        w.built(holder, second, step="lite-review")
+        w.built(holder, second, procedure="restack")
+        self.assertEqual(list(land_tally.merge_reviews(holder).tasks), [])
+
+        holder = w.delivery()
+        w.sliced(holder, second, third)
+        w.sliced(holder, first, verdict="conflict")
+        self.assertEqual(land_tally.merge_reviews(holder).made, [second, third, first])
+
+        holder = w.delivery()  # written before the member existed: it records nothing, and reads
+        w._child(holder, "outline-build", ("merge", 1, "merged", {"verdict": "merged", "merged": [1]}))
+        self.assertEqual(land_tally.merge_reviews(holder).made, [])
+
+        holder = w.delivery()
+        w.sliced(holder, "not-a-sha")
+        with self.assertRaises(land_tally.TallyError) as raised:
+            land_tally.merge_reviews(holder)
+        self.assertEqual(raised.exception.code, "ledger_unreadable")
+
+    def test_a_sessions_range_records_its_non_merge_commits_and_never_a_merge(self):
+        with self.world() as w:
+            self.conflicting(w)
+            base = self.merge_base(w)
+            own = self.mine(w, base)
+            merge = self.settle(w=w)  # a hand merge of main inside the range the session reports
+            fix = w.commit("fix.txt", "fix\n", "the fix")
+
+            holder = self.based_holder(w, base)
+            w.built(holder, fix, base)
+            self.assertEqual(self.verdict(w, holder), main_merge.Standing("unreviewed", merge, "unreviewed"))
+
+            holder = self.based_holder(w, base)  # a start the commit does not hold records only the commit
+            w.built(holder, fix, "f" * 40)
+            self.assertEqual(self.verdict(w, holder), main_merge.Standing("unreviewed", own[-1], "unrecorded"))
+
+            holder = self.based_holder(w, base, (merge, fix, "kept"))
+            w.built(holder, fix, base)
+            self.assertIsNone(self.verdict(w, holder))
+
+    def test_a_commit_a_person_made_is_unrecorded_until_a_review_accepts_it_and_clear_after(self):
+        with self.world() as w:
+            holder = self.based_holder(w, w.base, own=(w.own,))
+            self.assertIsNone(self.verdict(w, holder))
+            person = w.commit("person.txt", "by hand\n", "a person's commit")
+            later = w.commit("later.txt", "later\n", "a later commit")
+            w.built(holder, later, person)
+            flagged = main_merge.Standing("unreviewed", person, "unrecorded")
+
+            self.assertEqual(self.verdict(w, holder), flagged)  # a session's later commit clears none before it
+            for read, head in ((person, person), (person, later)):
+                with self.subTest(f"a review that read up to {head[:7]}"):
+                    reviewed = self.based_holder(w, w.base, (read, head, "kept"), own=(w.own,))
+                    w.built(reviewed, later, person)
+                    self.assertIsNone(self.verdict(w, reviewed))
+            unread = self.based_holder(w, w.base, (person, person, "kept"), own=(w.own,))
+            self.assertEqual(self.verdict(w, unread), main_merge.Standing("unreviewed", later, "unrecorded"))
+
     @staticmethod
     def fixed_range(w: SyncWorld, merge: str, fix: str) -> str:
         """The holder of a delivery whose review read `merge` at the head `merge`, whose fix `fix` was recorded
@@ -943,10 +1054,18 @@ class MergeStandingTest(unittest.TestCase):
         w.worktree_git("add", "shared.txt")
         w.worktree_git("commit", "--no-edit")
 
-    def based_holder(self, w: SyncWorld, base: str, *reads: tuple[str, str, str]) -> str:
+    def based_holder(self, w: SyncWorld, base: str, *reads: tuple[str, str, str], own: tuple[str, ...] = ()) -> str:
+        """A delivery whose setup recorded `base`, with the `own` commits recorded as made by a session of the run."""
         holder = w.delivery(*reads)
         w.based(holder, base)
+        for commit in own:
+            w.built(holder, commit)
         return holder
+
+    @staticmethod
+    def mine(w: SyncWorld, base: str) -> tuple[str, ...]:
+        """The non-merge commits of the branch's first-parent line since `base`: the work a session of the run made."""
+        return tuple(w.worktree_git("rev-list", "--first-parent", "--no-merges", f"{base}..HEAD").stdout.split())
 
     def deletion_world(self, w: SyncWorld) -> str:
         """`del.txt` of three lines on main and on the branch; the base the delivery recorded, read after the rebase."""
@@ -956,22 +1075,25 @@ class MergeStandingTest(unittest.TestCase):
         return self.merge_base(w)
 
     def test_every_hidden_shape_of_a_merge_of_main_answers_unreviewed_with_an_empty_record(self):
-        def check(w: SyncWorld, base: str, named: str, reason: str) -> None:
+        def check(w: SyncWorld, base: str, own: tuple[str, ...], named: str, reason: str) -> None:
+            """The branch's own commits `own` are recorded, so only the hidden shape is unrecorded: it is the first
+            commit the judge names, until a review of the run accepts the range from it."""
             head = w.head()
-            holder = self.based_holder(w, base)
+            holder = self.based_holder(w, base, own=own)
             self.assertEqual(self.verdict(w, holder), main_merge.Standing("unreviewed", named, reason))
-            self.assertIsNone(self.verdict(w, self.based_holder(w, base, (named, head, "kept"))))
+            self.assertIsNone(self.verdict(w, self.based_holder(w, base, (named, head, "kept"), own=own)))
 
         with self.subTest("a merge of a branch forked from main's tip"), self.world() as w:
             self.conflicting(w)
             base = self.merge_base(w)
+            own = self.mine(w, base)
             w.worktree_git("fetch", "origin")
             w.worktree_git("switch", "-c", "side", "origin/main")
             w.commit("side.txt", "side\n", "a side commit")
             w.worktree_git("switch", w.BRANCH)
             w.worktree_git("merge", "--no-ff", "--no-edit", "side", check=False)
             self.settled(w)
-            check(w, base, w.head(), "unreviewed")
+            check(w, base, own, w.head(), "unreviewed")
 
         with self.subTest("a merge of a main commit off the first-parent line"), self.world() as w:
             w.advance_main("shared.txt", "a\nb\n")
@@ -979,6 +1101,7 @@ class MergeStandingTest(unittest.TestCase):
             w.worktree_git("rebase", "origin/main")
             w.commit("shared.txt", "A\nb\n", "own change")
             base = self.merge_base(w)
+            own = self.mine(w, base)
             other = self.main_clone(w)
             tip = w.world.git(other, "rev-parse", "HEAD").strip()
             (other / "shared.txt").write_text("a\nB\n", encoding="utf-8")
@@ -994,17 +1117,18 @@ class MergeStandingTest(unittest.TestCase):
             w.worktree_git("fetch", "origin")
             w.worktree_git("merge", "--no-ff", "--no-edit", side, check=False)
             self.settled(w)
-            check(w, base, w.head(), "unreviewed")
+            check(w, base, own, w.head(), "unreviewed")
 
         with self.subTest("a squash of main's change"), self.world() as w:
             self.conflicting(w)
             base = self.merge_base(w)
+            own = self.mine(w, base)
             w.worktree_git("fetch", "origin")
             w.worktree_git("merge", "--squash", "origin/main", check=False)
             (w.worktree / "shared.txt").write_text("A\nB\n", encoding="utf-8")
             w.worktree_git("add", "shared.txt")
             w.worktree_git("commit", "-m", "squash of main")
-            check(w, base, w.head(), "brought")
+            check(w, base, own, w.head(), "unrecorded")
 
         with self.subTest("a rebase onto main"), self.world() as w:
             w.advance_main("shared.txt", "a\nb\n")
@@ -1012,6 +1136,7 @@ class MergeStandingTest(unittest.TestCase):
             w.worktree_git("rebase", "origin/main")
             w.commit("shared.txt", "A\nb\n", "own change")
             base = self.merge_base(w)
+            own = self.mine(w, base)  # recorded under the shas the rebase is about to change
             w.advance_main("shared.txt", "a\nB\n")
             w.worktree_git("fetch", "origin")
             w.worktree_git("rebase", "origin/main", check=False)
@@ -1019,26 +1144,30 @@ class MergeStandingTest(unittest.TestCase):
             w.worktree_git("add", "shared.txt")
             w.worktree_git("-c", "core.editor=true", "rebase", "--continue")
             first = w.worktree_git("rev-list", "--first-parent", "origin/main..HEAD").stdout.split()[-1]
-            check(w, base, first, "brought")
+            check(w, base, own, first, "unrecorded")
 
         with self.subTest("a cherry-pick of a main commit"), self.world() as w:
             pick = w.advance_main("other.txt", "x\n")
             w.worktree_git("fetch", "origin")
             w.worktree_git("cherry-pick", pick)
             head = w.head()
-            check(w, w.base, head, "brought")
-            holder = self.based_holder(w, w.base)
+            check(w, w.base, (w.own,), head, "unrecorded")
+            holder = self.based_holder(w, w.base, own=(w.own,))
             w.recorded(holder, ("continue-sync", 1, "merged", {"verdict": "merged", "head": head}), run="root")
-            self.assertEqual(self.verdict(w, holder), main_merge.Standing("unreviewed", head, "brought"))
+            self.assertEqual(self.verdict(w, holder), main_merge.Standing("unreviewed", head, "unrecorded"))
 
         with self.subTest("a lane merge after main took the branch"), self.world() as w:
             self.main_clone(w)
             w.worktree_git("switch", "-c", "lane")
-            w.commit("lane.txt", "lane\n", "a lane commit")
+            lane = w.commit("lane.txt", "lane\n", "a lane commit")
             w.worktree_git("switch", w.BRANCH)
             w.worktree_git("merge", "--no-ff", "--no-edit", "lane")
+            merged = w.head()
             self.main_merges(w.BRANCH)
-            self.assertIsNone(self.verdict(w, self.based_holder(w, w.base)))
+            holder = self.based_holder(w, w.base, own=(w.own, lane))
+            self.assertEqual(self.verdict(w, holder), main_merge.Standing("unreviewed", merged, "unrecorded"))
+            w.sliced(holder, merged)
+            self.assertIsNone(self.verdict(w, holder))
 
     def test_a_head_that_does_not_hold_its_recorded_base_is_unproven(self):
         with self.subTest("setup recorded no base"), self.world() as w:
@@ -1066,21 +1195,21 @@ class MergeStandingTest(unittest.TestCase):
             w.commit("lone.txt", "lone\n", "a lone commit")
             self.assertEqual(self.verdict(w, w.delivery()), main_merge.Standing("unreviewed", w.head(), "unproven"))
 
-    def test_a_fast_forward_the_delivery_recorded_moves_its_base_and_an_unrecorded_one_is_brought(self):
+    def test_a_fast_forward_the_delivery_recorded_moves_its_base_and_an_unrecorded_one_is_unrecorded(self):
         with self.world() as w:
             w.worktree_git("reset", "--hard", w.base)
             first = w.advance_main("other.txt", "x\n")
             w.worktree_git("fetch", "origin")
             w.worktree_git("merge", "--ff-only", "origin/main")
             own = w.commit("lane.txt", "lane\n", "own after the fast-forward")
-            recorded = self.based_holder(w, w.base)
+            recorded = self.based_holder(w, w.base, own=(own,))
             w.forwarded(recorded, first)
-            unrecorded = self.based_holder(w, w.base)
+            unrecorded = self.based_holder(w, w.base, own=(own,))
 
             self.assertIsNone(self.verdict(w, recorded))
-            self.assertEqual(self.verdict(w, unrecorded), main_merge.Standing("unreviewed", own, "brought"))
+            self.assertEqual(self.verdict(w, unrecorded), main_merge.Standing("unreviewed", own, "unrecorded"))
 
-    def test_a_cherry_pick_stays_brought_after_a_later_own_sync_takes_main(self):
+    def test_a_cherry_pick_stays_unrecorded_after_a_later_own_sync_takes_main(self):
         with self.world() as w:
             pick = w.advance_main("other.txt", "x\n")
             w.worktree_git("fetch", "origin")
@@ -1089,60 +1218,67 @@ class MergeStandingTest(unittest.TestCase):
             w.advance_main("more.txt", "y\n")
             w.worktree_git("fetch", "origin")
             w.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
-            holder = self.based_holder(w, w.base)
+            holder = self.based_holder(w, w.base, own=(w.own,))
             w.recorded(holder, ("continue-sync", 1, "merged", {"verdict": "merged", "head": w.head()}), run="root")
 
-            self.assertEqual(self.verdict(w, holder), main_merge.Standing("unreviewed", picked, "brought"))
+            self.assertEqual(self.verdict(w, holder), main_merge.Standing("unreviewed", picked, "unrecorded"))
 
-    def test_a_main_change_with_no_added_line_brought_by_cherry_pick_or_squash_is_brought(self):
-        def brought(w: SyncWorld, base: str) -> None:
-            self.assertEqual(self.verdict(w, self.based_holder(w, base)),
-                             main_merge.Standing("unreviewed", w.head(), "brought"))
+    def test_a_commit_the_run_did_not_record_is_unrecorded_and_one_it_recorded_is_clear_whatever_it_changes(self):
+        def unrecorded(w: SyncWorld, base: str, own: tuple[str, ...]) -> None:
+            self.assertEqual(self.verdict(w, self.based_holder(w, base, own=own)),
+                             main_merge.Standing("unreviewed", w.head(), "unrecorded"))
 
         def own_change(w: SyncWorld, base: str, name: str, text: bytes) -> None:
+            before = self.mine(w, base)
             (w.worktree / name).write_bytes(text)
             w.worktree_git("add", name)
             w.worktree_git("commit", "-m", f"own {name}")
-            self.assertIsNone(self.verdict(w, self.based_holder(w, base)))
+            self.assertIsNone(self.verdict(w, self.based_holder(w, base, own=(*before, w.head()))))
+            unrecorded(w, base, before)  # the same commit, when no session of the run recorded it
 
         with self.subTest("a cherry-pick of a deletion"), self.world() as w:
             base = self.deletion_world(w)
+            own = self.mine(w, base)
             deletion = w.advance_main("del.txt", "x\nz\n")
             w.worktree_git("fetch", "origin")
             w.worktree_git("cherry-pick", deletion)
-            brought(w, base)
+            unrecorded(w, base, own)
 
         with self.subTest("a squash of a deletion"), self.world() as w:
             base = self.deletion_world(w)
+            own = self.mine(w, base)
             w.advance_main("del.txt", "x\nz\n")
             w.worktree_git("fetch", "origin")
             w.worktree_git("merge", "--squash", "origin/main")
             w.worktree_git("commit", "-m", "squash of main")
-            brought(w, base)
+            unrecorded(w, base, own)
 
         with self.subTest("a cherry-pick of a binary file"), self.world() as w:
             base = self.deletion_world(w)
+            own = self.mine(w, base)
             self.main_commit(w, "binary", ("bin.dat", b"\x00\x01\x02"))
             w.worktree_git("fetch", "origin")
             w.worktree_git("cherry-pick", "origin/main")
-            brought(w, base)
+            unrecorded(w, base, own)
 
         with self.subTest("a cherry-pick of a mode change"), self.world() as w:
             base = self.deletion_world(w)
+            own = self.mine(w, base)
             self.main_commit(w, "mode", ("del.txt", None))
             w.worktree_git("fetch", "origin")
             w.worktree_git("cherry-pick", "origin/main")
-            brought(w, base)
+            unrecorded(w, base, own)
 
         with self.subTest("a cherry-pick of a blank line's deletion"), self.world() as w:
             w.advance_main("blank.txt", "x\n\nz\n")
             w.worktree_git("fetch", "origin")
             w.worktree_git("rebase", "origin/main")
             base = self.merge_base(w)
+            own = self.mine(w, base)
             deletion = w.advance_main("blank.txt", "x\nz\n")
             w.worktree_git("fetch", "origin")
             w.worktree_git("cherry-pick", deletion)
-            brought(w, base)
+            unrecorded(w, base, own)
 
         with self.subTest("an own edit of a line main also changed"), self.world() as w:
             base = self.deletion_world(w)
@@ -1150,122 +1286,60 @@ class MergeStandingTest(unittest.TestCase):
             w.worktree_git("fetch", "origin")
             own_change(w, base, "del.txt", b"x\nQ\nz\n")
 
-        with self.subTest("an own deletion of a line main did not remove"), self.world() as w:
-            base = self.deletion_world(w)
-            w.advance_main("del.txt", "x\ny\nz\nw\n")
-            w.worktree_git("fetch", "origin")
-            own_change(w, base, "del.txt", b"y\nz\n")
-
         with self.subTest("an own binary file main never changed"), self.world() as w:
             base = self.deletion_world(w)
             w.advance_main("other.txt", "x\n")
             w.worktree_git("fetch", "origin")
             own_change(w, base, "own.bin", b"\x00\x01\x02")
 
-    def test_a_cherry_pick_of_a_line_the_parents_text_already_holds_is_brought(self):
-        with self.world() as w:
-            w.advance_main("dup.txt", "return 0\n")
+        with self.subTest("an own commit that adds the very line main added"), self.world() as w:
+            text = "import os\n\n\ndef base():\n    pass\n"
+            w.advance_main("m.py", text)
             w.worktree_git("fetch", "origin")
             w.worktree_git("rebase", "origin/main")
             base = self.merge_base(w)
-            pick = w.advance_main("dup.txt", "return 0\nreturn 0\n")  # a second copy of a line the file holds
+            w.advance_main("m.py", f"{text}\n\ndef mine():\n    return None\n")
             w.worktree_git("fetch", "origin")
-            w.worktree_git("cherry-pick", pick)
+            own_change(w, base, "m.py", f"{text}\n\ndef mine():\n    return None\n".encode())
 
-            self.assertEqual(self.verdict(w, self.based_holder(w, base)),
-                             main_merge.Standing("unreviewed", w.head(), "brought"))
-
-    def test_a_squash_of_the_line_main_wrote_to_settle_a_merge_conflict_is_brought(self):
+    def test_a_lane_merge_is_clear_only_when_the_run_made_it_whatever_the_lane_changes_in_what_main_changed(self):
         with self.world() as w:
-            w.advance_main("r.txt", "a\n")
+            w.advance_main("f.txt", "a\nb\nc\n")
             w.worktree_git("fetch", "origin")
             w.worktree_git("rebase", "origin/main")
             base = self.merge_base(w)
-            other = self.main_clone(w)
-            tip = w.world.git(other, "rev-parse", "HEAD").strip()
-            w.world.git(other, "switch", "--quiet", "-c", "x-side")
-            (other / "r.txt").write_text("b\n", encoding="utf-8")
-            w.world.git(other, "commit", "--quiet", "-am", "b")
-            w.world.git(other, "switch", "--quiet", "--detach", tip)
-            (other / "r.txt").write_text("c\n", encoding="utf-8")
-            w.world.git(other, "commit", "--quiet", "-am", "c")
-            with contextlib.suppress(subprocess.CalledProcessError):
-                w.world.git(other, "merge", "--no-ff", "-m", "Merge pull request #9 from o/x", "x-side")
-            (other / "r.txt").write_text("resolved\n", encoding="utf-8")  # a line neither parent holds
-            w.world.git(other, "commit", "--quiet", "-am", "Merge pull request #9 from o/x")
-            w.world.git(other, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+            w.worktree_git("switch", "-c", "lane")
+            lane = w.commit("f.txt", "a\nc\n", "the lane drops line b")  # a hunk main also removes
+            w.worktree_git("switch", w.BRANCH)
+            own = self.mine(w, base)
+            w.advance_main("f.txt", "a\nc\n")
             w.worktree_git("fetch", "origin")
-            w.worktree_git("merge", "--squash", "origin/main")
-            w.worktree_git("commit", "-m", "squash of main")
+            w.worktree_git("merge", "--no-ff", "-m", "Merge slice 1 of issue 7", "lane")
+            merged = w.head()
+            holder = self.based_holder(w, base, own=(*own, lane))
 
-            self.assertEqual(self.verdict(w, self.based_holder(w, base)),
-                             main_merge.Standing("unreviewed", w.head(), "brought"))
+            self.assertEqual(self.verdict(w, holder), main_merge.Standing("unreviewed", merged, "unrecorded"))
+            w.sliced(holder, merged)
+            self.assertIsNone(self.verdict(w, holder))
 
-    def test_a_merge_that_is_not_a_merge_of_main_is_brought_when_its_settlement_writes_mains_change(self):
+    def test_a_merge_made_by_hand_is_unrecorded_though_the_run_named_it_and_whatever_its_settlement_wrote(self):
         with self.world() as w:
             base = self.merge_base(w)
             w.worktree_git("switch", "-c", "lane")
-            w.commit("lane.txt", "lane\n", "a lane commit")
+            lane = w.commit("lane.txt", "lane\n", "a lane commit")
             w.worktree_git("switch", w.BRANCH)
+            own = self.mine(w, base)
             w.advance_main("f.txt", "a\nMAIN LINE\n")
             w.worktree_git("fetch", "origin")
             w.worktree_git("merge", "--no-ff", "--no-commit", "lane")
             (w.worktree / "f.txt").write_text("a\nMAIN LINE\n", encoding="utf-8")  # main's change, slipped into the merge
             w.worktree_git("add", "f.txt")
             w.worktree_git("commit", "-m", "merge the lane")
+            merged = w.head()
+            holder = self.based_holder(w, base, own=(*own, lane))
+            w.sliced(holder, merged)  # named as made, but a fresh merge of its parents has another tree
 
-            self.assertEqual(self.verdict(w, self.based_holder(w, base)),
-                             main_merge.Standing("unreviewed", w.head(), "brought"))
-
-    def test_an_own_commit_that_shares_only_a_line_with_a_main_change_is_not_brought(self):
-        with self.world() as w:
-            text = "import os\n\n\ndef base():\n    pass\n"
-            w.advance_main("m.py", text)
-            w.worktree_git("fetch", "origin")
-            w.worktree_git("rebase", "origin/main")
-            base = self.merge_base(w)
-            w.commit("m.py", f"{text}\n\ndef mine():\n    return None\n", "own work")
-            w.advance_main("m.py", "import os\n\n\ndef theirs():\n    return None\n\n\ndef base():\n    pass\n")
-            w.worktree_git("fetch", "origin")
-
-            self.assertIsNone(self.verdict(w, self.based_holder(w, base)))
-
-    STUBS = "def one():\n    pass\n\n\ndef two():\n    x = 1\n\n\ndef three():\n    y = 2\n"
-
-    def stubs_world(self, w: SyncWorld) -> str:
-        """`f.py` of three functions on main and on the branch; main then fills in `one()`. Returns the recorded base."""
-        w.advance_main("f.py", self.STUBS)
-        w.worktree_git("fetch", "origin")
-        w.worktree_git("rebase", "origin/main")
-        base = self.merge_base(w)
-        w.advance_main("f.py", self.STUBS.replace("def one():\n    pass\n", "def one():\n    return 1\n"))
-        w.worktree_git("fetch", "origin")
-        return base
-
-    def test_a_lane_merge_that_keeps_one_side_of_a_conflict_is_not_brought_whatever_the_conflict_style(self):
-        for style in ("merge", "diff3", "zdiff3"):
-            with self.subTest(style), self.world() as w:
-                base = self.stubs_world(w)
-                w.worktree_git("config", "merge.conflictStyle", style)
-                w.worktree_git("switch", "-c", "lane")
-                w.commit("f.py", self.STUBS.replace("    y = 2\n", "    pass\n"), "lane stubs three")
-                w.worktree_git("switch", w.BRANCH)
-                kept = self.STUBS.replace("    y = 2\n", "    y = 3\n")
-                w.commit("f.py", kept, "own edits three")
-                w.worktree_git("merge", "--no-ff", "--no-commit", "lane", check=False)
-                (w.worktree / "f.py").write_text(kept, encoding="utf-8")  # keeps the branch's side
-                w.worktree_git("add", "f.py")
-                w.worktree_git("commit", "-m", "merge the lane")
-
-                self.assertIsNone(self.verdict(w, self.based_holder(w, base)))
-
-    def test_an_own_deletion_of_a_line_main_replaced_elsewhere_in_the_file_is_not_brought(self):
-        with self.world() as w:
-            base = self.stubs_world(w)
-            w.commit("f.py", self.STUBS.replace("    x = 1\n", "    x = 1\n    pass\n"), "own stub")
-            w.commit("f.py", self.STUBS, "own drops its stub")
-
-            self.assertIsNone(self.verdict(w, self.based_holder(w, base)))
+            self.assertEqual(self.verdict(w, holder), main_merge.Standing("unreviewed", merged, "unrecorded"))
 
     def test_two_reviews_that_record_the_same_fix_each_credit_only_what_they_read(self):
         w = self.w
@@ -1655,11 +1729,11 @@ class MergeStandingTest(unittest.TestCase):
               "restates": "a merge of the integration branch brought in through a merged branch: "
                           "no head that holds it lands"}])
         self.assertEqual(
-            main_merge.standing_named(main_merge.Standing("unreviewed", merge, "brought"), "main"),
-            [{"finding": f"the branch holds commit {merge}, which carries history of origin/main that no review of this "
+            main_merge.standing_named(main_merge.Standing("unreviewed", merge, "unrecorded"), "main"),
+            [{"finding": f"the branch holds commit {merge}, which this run did not record making and no review of this "
                          "run accepted",
-              "restates": "history of the integration branch carried in without an accepted merge: "
-                          "no head that holds it lands"}])
+              "restates": "a commit the run's ledger does not record: no head that holds it lands until a review of "
+                          "the run accepts it"}])
         self.assertEqual(
             main_merge.standing_named(main_merge.Standing("unreviewed", merge, "unproven"), "main"),
             [{"finding": f"the branch head {merge} does not hold the base this delivery recorded, so its history cannot "
