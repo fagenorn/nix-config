@@ -158,6 +158,26 @@ class SprintTimeTest(unittest.TestCase):
             st.Stretch(st.WORKING_BUILD, START, START + timedelta(hours=6))])
         self.assertEqual(st.sprint_lane([]), [])
 
+    def test_an_active_interval_turns_a_stopped_runs_idle_into_working_and_lane_minutes_count_each_minute_once(self):
+        stopped = ([entered(hm(0), "building"), ev("stop_reached", hm(0), step="verify", stop="verify", need="owner-decision")],
+                   [], [], True)
+        twins = [place(stopped), place(stopped)]
+        first_half = [(START, START + timedelta(hours=4))]
+        lane = st.sprint_lane(twins, first_half)
+        self.assertEqual([(s.bucket, s.start.hour, s.end.hour) for s in lane], [("working-build", 0, 4), ("idle", 4, 8)])
+        self.assertEqual(st.lane_minutes(lane), minutes(working_build=240, idle=240),
+                         "the uncovered half is idle once, not once for each run")
+        self.assertEqual(st.lane_minutes([]), minutes())
+        carded = place((stopped[0], [{"waiting_since": hm(2), "answered_at": None}], [], True))
+        self.assertEqual([(s.bucket, s.start.hour, s.end.hour) for s in st.sprint_lane([carded], first_half)],
+                         [("working-build", 0, 2), ("owner", 2, 8)], "an open owner record wins over the activity")
+        paused = place((stopped[0], [], [st.Hold(st.PAUSED, hm(1), None)], True))
+        self.assertEqual([(s.bucket, s.start.hour, s.end.hour) for s in st.sprint_lane([paused], first_half)],
+                         [("working-build", 0, 1), ("pause", 1, 8)], "a stated hold wins over the activity")
+        beyond = [(START + timedelta(hours=6), START + timedelta(hours=10))]
+        self.assertEqual([(s.bucket, s.start.hour, s.end.hour) for s in st.sprint_lane([], beyond, WINDOW)],
+                         [("working-build", 6, 8)], "the activity fills minutes no task places, clipped to the window")
+
     def test_a_childs_run_done_does_not_end_the_task_while_the_root_run_goes_on(self):
         root = [entered(hm(0), "building")]
         child = [entered(hm(1), "landing"), ev("run_done", hm(3))]

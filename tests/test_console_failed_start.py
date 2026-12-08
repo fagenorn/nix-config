@@ -217,7 +217,7 @@ class FailedStartCardTest(unittest.TestCase):
         sprints = {
             a: dataclasses.replace(sprint(a), stalled="r", stalled_at="t5"),
             b: failed(sprint(b)),
-            c: dataclasses.replace(sprint(c), no_progress_at="t1"),
+            c: dataclasses.replace(sprint(c), no_progress_at=T0),
             d: failed(sprint(d), at="2026-11-12T09:00:00.000000+00:00")}
         shown = derive_view([state("p00", 1)], records, sprints=sprints, now_ms=T0_MS + 60_000)
         self.assertEqual(keys(shown), ["manager/" + a, "failed-start/" + d, "failed-start/" + b,
