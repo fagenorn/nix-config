@@ -536,13 +536,13 @@ The peaks and the list reset at the day rollover.
 ### Python start-ups
 
 The `python-starts` daemon (`omlx-memory-watch starts`) runs as root and counts the python processes that start,
-under the command line of each one's parent (the first three words, credential values redacted). Every 250 ms it
+under the name of each one's parent executable (its `argv[0]` basename and nothing else, so no argument is published). Every 250 ms it
 reads the kernel process table (sysctl `KERN_PROC_ALL`, so no process starts) and counts each python (a `comm`
 beginning `python`) whose pid and start time it has not seen: a pid seen twice counts once, and a pid reused with
 a new start time counts again. It counts only a process that started at or after the poller's own start, so a
-restart (a switch or a crash) never counts the live table as new starts; it keeps no state on disk. Each minute it
-replaces `/var/db/memory-watch/starts.json` with the last ten finished minutes, each `{minute, partial, by_parent}`
-(`partial` for the minute the poller started in), and logs to `/var/log/python-starts.log`.
+restart (a switch or a crash) never counts the live table as new starts; it counts from nothing on disk, but a restart keeps the finished minutes the record already holds. Each minute it
+replaces `/var/db/memory-watch/starts.json` (mode 0600, owned by the owner's account, `--owner`) with the last ten finished minutes, each `{minute, partial, by_parent}`
+(`partial` for the minute the poller started in and for a minute the poll skipped over, where only the survivors count), and logs to `/var/log/python-starts.log`.
 
 The watch's sampler (`--starts-record`) folds each finished minute newer than the last one it folded, so a minute
 counts once. The sample line gains `python_starts` and `python_starts_by_parent`; the day line gains
@@ -553,7 +553,8 @@ nothing is folded and the day's `starts_stale_samples` rises.
 
 The count is a floor. A python that lives less than one poll (250 ms) is never seen. A minute in which the poller
 was down, including the restart gap of a switch, has no entry: it shows as uncovered in `starts_minutes_covered`,
-not as zero starts. The poller's own CPU share shows in `top_cpu`.
+not as zero starts. A minute from before midnight that the sampler reads only after the rollover is in the sample's
+figures, in no peak and no coverage of the new day. The poller's own CPU share shows in `top_cpu`.
 
 ### What makes fseventsd grow
 

@@ -91,7 +91,7 @@ in
   # and records the last ten finished minutes for the owner's sampler. It runs as root because only root reads
   # every account's command lines; KeepAlive restarts it, and it counts nothing for the minutes it is down.
   launchd.daemons.python-starts = {
-    command = "${launcher} starts --record ${startsRecord}";
+    command = "${launcher} starts --owner ${username} --record ${startsRecord}";
     serviceConfig = {
       RunAtLoad = true;
       KeepAlive = true;

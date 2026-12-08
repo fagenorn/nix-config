@@ -138,8 +138,8 @@ to stderr and exits 1: `footprint timed out after <N> s`, `footprint could not r
 
 `sample [--census-record FILE]` (default `/var/db/memory-watch/census.json`) reads the census record once per run.
 
-`starts [--record FILE] [--poll-ms N]` runs as a root KeepAlive daemon and counts the python processes that start, by
-parent command, replacing FILE (default `/var/db/memory-watch/starts.json`) each minute; `sample --starts-record FILE`
+`starts --owner NAME [--record FILE] [--poll-ms N]` runs as a root KeepAlive daemon and counts the python processes that start, by
+parent command, replacing FILE (default `/var/db/memory-watch/starts.json`, mode 0600 owned by NAME, the sampler's account) each minute; `sample --starts-record FILE`
 folds it into the sample line and the day line. The rules are in `agent_tools.hosts.omlx_cpu_watch`.
 
 `sample [--floor-record FILE]` (default `/var/db/memory-watch/floor.json`, written by the root memory
@@ -1378,12 +1378,13 @@ def build_parser() -> argparse.ArgumentParser:
     count.add_argument("--now", type=datetime.fromisoformat, default=None)
     poll = commands.add_parser("starts", help="count the python processes that start, by parent, until stopped")
     poll.add_argument("--record", type=Path, default=Path(omlx_cpu_watch.STARTS_RECORD))
+    poll.add_argument("--owner", required=True, help="the account that owns the record and alone reads it (mode 0600)")
     poll.add_argument("--poll-ms", type=_positive, default=omlx_cpu_watch.STARTS_POLL_MS)
     return parser
 
 
 def starts(args) -> int:
-    return omlx_cpu_watch.run_starts(args, write_record)
+    return omlx_cpu_watch.run_starts(args, lambda path, document: omlx_cpu_watch.write_private(path, document, args.owner))
 
 
 def main(argv=None) -> int:

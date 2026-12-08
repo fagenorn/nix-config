@@ -31,14 +31,18 @@ Python start-ups are counted by the `starts` subcommand of `omlx-memory-watch`, 
 only a process whose start time is at or after the poller's own start (`poller_started_at`), so a restart
 after a switch or a crash never counts the live table as new starts; the seen set is in memory only, pruned to
 the processes still alive. Each one is counted in the minute it started in (so one born just before a boundary and
-first seen just after it counts before it), under its parent's command line (`KERN_PROCARGS2`), the first three
-arguments (each kept whole, so an argument holding spaces is redacted as one) redacted by `omlx_census_unread.shown_words`, or `(comm)` of a parent whose arguments cannot be read
-and `(exited)` of one that is gone. A python that lives less than one poll is not seen.
+first seen just after it counts before it; one born in a minute the poll skipped over counts in that minute, whose
+entry is `partial`), under the name of its parent's executable (`argv[0]`'s last path component, from
+`KERN_PROCARGS2`; no argument is ever published, so `sh -c 'python job.py --token X'` is `sh`), or `(comm)` of a
+parent whose arguments cannot be read and `(exited)` of one that is gone. A python that lives less than one poll is
+not seen: the count is a floor.
 
 Each time a minute finishes the poller atomically replaces its record (`/var/db/memory-watch/starts.json`):
 `{at, poll_ms, poller_started_at, minutes}`, `minutes` the last ten finished minutes, each `{minute, partial,
-by_parent}`, `partial` for the minute the poller started in. A minute passed while the poller was down, or one the
-poll skipped over, has no entry.
+by_parent}`, `partial` for the minute the poller started in and for a minute the poll skipped over. The record is
+mode 0600 owned by `--owner`, the sampler's account. A restarted poller keeps the well-formed minutes the record
+already holds that precede its own first minute, so a restart loses no finished minute; a minute passed while the
+poller was down has no entry.
 
 `sample --starts-record FILE` reads that record once per run and folds every finished minute newer than
 `starts_minute_seen` (the newest minute folded, carried across days), so a minute counts once however often the
@@ -46,7 +50,9 @@ record is read. A missing record, a record that is not JSON or does not hold `mi
 150 s from the sample is stale: the sample's `python_starts` and `python_starts_by_parent` are null, nothing is
 folded and the day's `starts_stale_samples` rises. A minute whose time carries no timezone is skipped. At the day
 rollover the minutes that finished before midnight are folded into the finished day before its line is written
-(`fold_starts(before=...)`), so they never reach the new day's peak. `--poll-ms` must be above zero. Otherwise they are the folded minutes' total and counts by parent
+(`fold_starts(before=...)`), so they never reach the new day's peak; one that reaches the sampler only after the
+rollover is in the sample's figures but in no peak and no coverage of the new day. `--poll-ms` must be above zero.
+Otherwise the sample's figures are the folded minutes' total and counts by parent
 (0 and `{}` when no new minute). The state holds, reset each day, `starts_peak` (`{count, minute, by_parent}` of the
 busiest minute, the earliest on a tie), `starts_minutes_covered` (the folded minutes that are not `partial`) and
 `starts_stale_samples`; the day line gains `peak_python_starts`, `peak_python_starts_minute`, `top_start_parents` (the
@@ -55,14 +61,15 @@ peak minute's five largest `{parent, count}`), `starts_minutes_covered` and `sta
 """
 
 import ctypes
+import json
+import os
 import re
+import shutil
 import struct
 import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
-
-from agent_tools.hosts import omlx_census_unread
 
 TOP_PROCESSES = 10
 NAME_CHARS = 60
@@ -216,15 +223,16 @@ def read_process_table() -> list[Process]:
 
 
 def parse_procargs(raw: bytes) -> list[str] | None:
-    """The arguments of a `KERN_PROCARGS2` buffer (argc, the executable path, then the arguments), one string
-    each so a word holding spaces stays one word, or None."""
+    """The arguments of a `KERN_PROCARGS2` buffer (argc, the executable path, padding, then `argc` arguments), one
+    string each so a word holding spaces stays one word and an empty argument keeps its place, or None."""
     if len(raw) < 4:
         return None
     argc = struct.unpack_from("=i", raw)[0]
     rest = raw[4:].split(b"\0")
-    # The executable path is the first field; the padding after it is empty fields.
-    arguments = [field for field in rest[1:] if field != b""] if len(rest) > 1 else []
-    words = [field.decode(errors="replace") for field in arguments[:argc]]
+    start = 1
+    while start < len(rest) and rest[start] == b"":  # the padding after the executable path
+        start += 1
+    words = [field.decode(errors="replace") for field in rest[start:start + max(argc, 0)]]
     return words or None
 
 
@@ -246,21 +254,23 @@ class Poller:
     `read_table` answers the `Process` rows, `read_arguments` a pid's arguments as a list of strings, one per
     argument (None when unreadable)."""
 
-    def __init__(self, started_at: datetime, poll_ms: int, read_table, read_arguments):
+    def __init__(self, started_at: datetime, poll_ms: int, read_table, read_arguments, finished: list | None = None):
         self.started_at, self.poll_ms = started_at, poll_ms
         self._read_table, self._read_arguments = read_table, read_arguments
         self._cutoff = started_at.timestamp()
         self._seen: set[tuple[int, float]] = set()
         self._minute: datetime | None = None
         self._by_parent: dict[str, int] = {}
-        self._finished: list[dict] = []
+        self._finished: list[dict] = [dict(entry) for entry in (finished or [])][-STARTS_MINUTES:]
 
     def _parent(self, pid: int, table: dict[int, Process], named: dict[int, str]) -> str:
+        """The label of parent `pid`: the name of its executable and nothing else, so no argument (a script
+        handed to `sh -c`, a credential option) is ever published; `(comm)` when its arguments cannot be read."""
         if pid not in named:
             arguments = self._read_arguments(pid)
-            words = omlx_census_unread.shown_words(arguments[:3]) if arguments else []
-            if words:
-                named[pid] = " ".join(words)
+            name = os.path.basename(arguments[0])[:NAME_CHARS] if arguments else ""
+            if name:
+                named[pid] = name
             else:
                 named[pid] = f"({table[pid].comm})" if pid in table else "(exited)"
         return named[pid]
@@ -284,13 +294,21 @@ class Poller:
         if self._minute is None:
             self._minute = minute
         elif minute > self._minute:
-            # A process counts in the minute it started in, so one born just before the boundary and first
-            # seen just after it still counts in the minute that finishes here.
+            # A process counts in the minute it started in: one born just before the boundary and first seen
+            # just after it counts in the minute that finishes here, and one born in a minute the poll skipped
+            # over counts in that minute, whose entry is partial (only the survivors were seen).
             self._count([parent for born, parent in started if born <= self._minute])
-            started = [(born, parent) for born, parent in started if born > self._minute]
             self._finished.append({
                 "minute": self._minute.isoformat(), "partial": self._minute == _minute_of(self.started_at),
                 "by_parent": self._by_parent})
+            skipped: dict[datetime, dict[str, int]] = {}
+            for born, parent in started:
+                if self._minute < born < minute:
+                    skipped.setdefault(born, {}).setdefault(parent, 0)
+                    skipped[born][parent] += 1
+            for born in sorted(skipped):
+                self._finished.append({"minute": born.isoformat(), "partial": True, "by_parent": skipped[born]})
+            started = [(born, parent) for born, parent in started if born >= minute]
             self._finished = self._finished[-STARTS_MINUTES:]
             self._minute, self._by_parent, finished = minute, {}, True
         self._count([parent for _, parent in started])
@@ -307,9 +325,43 @@ class Poller:
         }
 
 
-def run_starts(args, write_record, read_table=read_process_table, read_arguments=read_process_arguments) -> int:
-    """The `starts` daemon: poll every `args.poll_ms`, replace the record each time a minute finishes."""
-    poller = Poller(datetime.now().astimezone(), args.poll_ms, read_table, read_arguments)
+def read_previous(path) -> dict | None:
+    """The record at `path` as a dict, None when it is missing or not JSON."""
+    try:
+        found = json.loads(open(path).read())
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def write_private(path, document: dict, owner: str) -> None:
+    """Atomically replace `path` with `document`, mode 0600 and owned by `owner`: only the sampler reads it."""
+    temporary = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.{os.getpid()}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(json.dumps(document, indent=2) + "\n")
+        shutil.chown(temporary, user=owner)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def run_starts(args, write_record, read_table=read_process_table, read_arguments=read_process_arguments,
+               read_record=read_previous) -> int:
+    """The `starts` daemon: poll every `args.poll_ms`, replace the record each time a minute finishes.
+
+    The minutes the record already holds (those before the poller's own first minute) are kept, so a restart
+    between a minute's publication and its sampling loses nothing."""
+    started = datetime.now().astimezone()
+    kept = [entry for when, entry in (_fresh_starts(read_record(args.record), started, any_age=True) or [])
+            if when < _minute_of(started)]
+    poller = Poller(started, args.poll_ms, read_table, read_arguments, kept)
     written, complained = False, None
     while True:
         began = time.monotonic()
@@ -327,10 +379,11 @@ def run_starts(args, write_record, read_table=read_process_table, read_arguments
         time.sleep(max(0.0, args.poll_ms / 1000 - (time.monotonic() - began)))
 
 
-def _fresh_starts(found, now: datetime) -> list[tuple[datetime, dict]] | None:
-    """The record's well-formed minutes, oldest first, or None when it is stale."""
+def _fresh_starts(found, now: datetime, any_age: bool = False) -> list[tuple[datetime, dict]] | None:
+    """The record's well-formed minutes, oldest first, or None when it is stale (never with `any_age`)."""
     try:
-        if not isinstance(found, dict) or abs((now - datetime.fromisoformat(found["at"])).total_seconds()) > STARTS_FRESH_SECONDS:
+        if not isinstance(found, dict) or (
+                not any_age and abs((now - datetime.fromisoformat(found["at"])).total_seconds()) > STARTS_FRESH_SECONDS):
             return None
         entries = found["minutes"]
         if not isinstance(entries, list):
@@ -376,6 +429,8 @@ def fold_starts(state: dict, found, asked: bool, now: datetime, before: datetime
         total += count
         for parent, number in entry["by_parent"].items():
             by_parent[parent] = by_parent.get(parent, 0) + number
+        if (when.astimezone(now.tzinfo) if now.tzinfo else when).date().isoformat() < state["day"]:
+            continue  # a minute of an earlier day read late is in the sample's figures, in no peak or coverage
         if not entry["partial"]:
             state["starts_minutes_covered"] += 1
         held = state["starts_peak"]

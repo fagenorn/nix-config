@@ -31,14 +31,17 @@ class BackgroundLoadTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.statement = json.loads(host_readings.read("eleven-m5", "background-load-statement")["statement"])
-        cls.post = host_readings.read("eleven-m5", "background-load")["post"] if DARWIN else None
+        reading = host_readings.read("eleven-m5", "background-load") if DARWIN else {}
+        cls.post, cls.activate = reading.get("post"), reading.get("activate")
 
     def test_the_activation_runs_no_mdutil_command(self):  # suppress-standard:B23 the evaluated half needs a darwin builder; the source half runs everywhere
         # Spotlight stays on (issue 2472): no line of the declaration outside a `#` comment names mdutil.
         source = [line for line in DECLARATION.read_text().splitlines() if not line.strip().startswith("#")]
         self.assertEqual([line for line in source if "mdutil" in line], [])
         if DARWIN:
-            self.assertEqual([line for line in self.post.splitlines() if "mdutil" in line], [], self.post)
+            # The assembled script holds every phase (pre, extra, post), not only `postActivation`.
+            self.assertIn(self.post, self.activate)
+            self.assertEqual([line for line in self.activate.splitlines() if "mdutil" in line], [], self.activate)
 
     def test_the_declaration_states_for_audiomxd_and_configd_the_cause_and_either_the_stop_it_runs_or_where_the_stop_went(self):
         # Each daemon is stated with its cause and share, and then either the stop the activation runs or

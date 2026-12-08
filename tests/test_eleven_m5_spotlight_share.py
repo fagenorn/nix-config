@@ -12,7 +12,8 @@ from pathlib import Path
 TIER = "fast"
 
 HOST = Path(__file__).resolve().parents[1] / "hosts" / "darwin" / "eleven-m5"
-MEASURED_SHARE = re.compile(r"\bmds(?:_stores)?\b(?:\s*[:=]?\s*\d|[^.\n]{0,20}\d+(?:\.\d+)?\s*%)", re.IGNORECASE)
+MEASURED_SHARE = re.compile(
+    r"\b(?:mds(?:_stores)?|spotlight(?:'s)?)\b(?:\s*[:=]?\s*\d|[^.\n]{0,40}\d+(?:\.\d+)?\s*%)", re.IGNORECASE)
 
 
 def prose(text: str) -> str:
@@ -34,6 +35,12 @@ def readme_section() -> str:
 
 
 class SpotlightShareTest(unittest.TestCase):
+    def test_a_share_stated_for_spotlight_by_name_or_by_its_daemons_is_caught(self):
+        for sentence in ("Spotlight consumed 30% of one core.", "mds_stores used 12.5 %.", "mds: 14.8", "Spotlight's share is 9%"):
+            with self.subTest(sentence=sentence):
+                self.assertNotEqual(MEASURED_SHARE.findall(sentence), [])
+        self.assertEqual(MEASURED_SHARE.findall("Spotlight's share is not yet established."), [])
+
     def test_the_comment_and_readme_state_spotlights_share_as_unestablished_with_the_root_process_check(self):
         for place, text in (("background-load.nix", nix_comment()), ("README.md", readme_section())):
             with self.subTest(place=place):
