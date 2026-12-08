@@ -135,6 +135,28 @@ class LostTurnFoldTest(unittest.TestCase):
         again = rows + [row(seq, clock, event_log.SPRINT_MESSAGED, {"goal": "g", "text": "again"})]
         self.assertIsNone(sprints.unwakeable_since(sprints.sprint_states(again)[SID]))
 
+    def test_a_console_run_stopped_message_does_not_give_the_tries_back(self):
+        rows = [row(1, 0, event_log.GOAL_STATED, {"goal": "make the importer resumable"}),
+                row(2, 1, event_log.SPRINT_MESSAGED, {"goal": "g", "text": "keep the schema"}),
+                row(3, 10, event_log.SPRINT_READ, {"through": 2}),
+                lost(4, 60, [2])]
+        seq, clock = 5, 200
+        for _ in range(sprints.RETRY_LIMIT):
+            rows += [retried(seq, clock, [2], ok=False)]
+            seq, clock = seq + 1, clock + 200
+        self.assertEqual(sprints.unwakeable_since(sprints.sprint_states(rows)[SID]), at(60))
+        # the console's own word that a run stopped is not the owner's: the give-up and the counts stay
+        rows += [row(seq, clock, event_log.SPRINT_MESSAGED,
+                     {"goal": "g", "text": "run stopped", sprints.ENGINE_STOP: "k1"})]
+        state = sprints.sprint_states(rows)[SID]
+        self.assertEqual(sprints.unwakeable_since(state), at(60))
+        first = state.messages[0]
+        self.assertEqual((first.lost_at, first.first_lost_at, first.lost_turns, first.retries),
+                         (at(60), at(60), 1, sprints.RETRY_LIMIT))
+        # a later owner message still gives them back
+        rows += [row(seq + 1, clock + 1, event_log.SPRINT_MESSAGED, {"goal": "g", "text": "again"})]
+        self.assertIsNone(sprints.unwakeable_since(sprints.sprint_states(rows)[SID]))
+
     def test_a_retried_row_carries_the_mode_a_wake_wrote_into_the_sprint(self):
         rows = [row(1, 0, event_log.GOAL_STATED, {"goal": "make the importer resumable"}),
                 row(2, 1, event_log.SPRINT_MESSAGED, {"goal": "g", "text": "keep the schema"}),

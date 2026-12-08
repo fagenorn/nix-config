@@ -3023,12 +3023,13 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
         engine_stop = payload.get(ENGINE_STOP)
         if isinstance(text, str):
             steps = isinstance(check, str)
-            state = replace(state, messages=tuple(
-                replace(message, lost_at=None, lost_turns=0, retries=0, retried_at=None,
-                        first_lost_at=None, retry_ok=None)
-                if message.lost_at is not None and message.reply is None else message
-                for message in state.messages))
             stopped = not steps and isinstance(engine_stop, str)
+            if not stopped:  # the console's run-stopped word is not the owner's: it gives no tries back
+                state = replace(state, messages=tuple(
+                    replace(message, lost_at=None, lost_turns=0, retries=0, retried_at=None,
+                            first_lost_at=None, retry_ok=None)
+                    if message.lost_at is not None and message.reply is None else message
+                    for message in state.messages))
             kind = MESSAGE_STEPS if steps else MESSAGE_RUN_STOPPED if stopped else MESSAGE_TEXT
             return _with_message(state, Message(event.seq, kind, event.at, None, text, by=actor_of(payload),
                                                 check=check if steps else None,
