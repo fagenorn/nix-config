@@ -31,7 +31,8 @@ PHONE_RUN = ('-m tests.console_screenshots --out "$dir" --states desk-rows,desk-
 LANES_RUN = '-m tests.console_screenshots --out "$dir" --states desk-lanes,desk-busy-idle --widths 1440,390 || code=$?'
 ACTIVATION_RUN = '-m tests.console_screenshots --out "$dir" --states activation-cards-open,activation-cards --widths 1440,390 || code=$?'
 FIT_RUN = ('CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" '
-           '"$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes || code=$?')
+           '"$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes '
+           'tests.test_console_issue_link_touch || code=$?')
 
 
 def recipe_block() -> list[str]:
