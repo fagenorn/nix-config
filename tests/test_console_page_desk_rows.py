@@ -278,7 +278,9 @@ class PageDeskRowsTest(unittest.TestCase):
         (card,) = [n for n in nodes(snap["inbox"]) if has_class(n, "unwakeable")]
         self.assertEqual(card["tag"], "article")
         self.assertTrue(has_class(card, "card"))
-        self.assertIn("the manager of Ship the importer cannot be woken", full(card))
+        self.assertIn("The manager of Ship the importer cannot be woken", full(card))
+        (meta,) = [n for n in nodes(card) if has_class(n, "meta")]
+        self.assertEqual(full(meta), "not answered for 35 min")
         (since,) = [n for n in nodes(card) if n["tag"] == "time"]
         self.assertEqual(full(since), "35 min", "the first lost turn was 35 minutes before the page's clock")
         self.assertEqual([full(n) for n in nodes(card) if has_class(n, "unwakeable-steps")],

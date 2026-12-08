@@ -272,7 +272,7 @@ is one entry of `inbox.open`, right after the no-progress ones, ordered by `(tha
 `inbox_items` and the headline. Its entry is
 
     {"type": "inbox_item", "reason": "unwakeable", "key": "unwakeable/<sprint id>", "project_id",
-     "sprint_id", "title", "headline": "the manager of <title> cannot be woken", "what", "why_you", "steps",
+     "sprint_id", "title", "headline": "The manager of <title> cannot be woken", "what", "why_you", "steps",
      "after", "answered": false, "waiting_since": "<time of the first lost turn>"}
 
 (the card parts are `UNWAKEABLE_WHAT`, `UNWAKEABLE_WHY_YOU`, `UNWAKEABLE_STEPS` and `UNWAKEABLE_AFTER` of `sprints`).

@@ -448,7 +448,7 @@ def summary_literals(script: str) -> list:
 SNAP = {"snapshot": True}
 UNWAKEABLE = {
     "type": "inbox_item", "reason": "unwakeable", "key": "unwakeable/" + "a" * 16,
-    "project_id": "owner/p00", "sprint_id": "a" * 16, "headline": "the manager of the sprint cannot be woken",
+    "project_id": "owner/p00", "sprint_id": "a" * 16, "headline": "The manager of the sprint cannot be woken",
     "what": "its turns ended early", "steps": "Send the message again, or drop the sprint.",
     "answered": False, "waiting_since": "2026-11-10T08:00:00+00:00",
 }

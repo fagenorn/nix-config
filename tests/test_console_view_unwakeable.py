@@ -39,7 +39,7 @@ class UnwakeableCardTest(unittest.TestCase):
         self.assertEqual({k: card[k] for k in (
             "type", "key", "project_id", "sprint_id", "title", "headline", "answered", "waiting_since")}, {
             "type": "inbox_item", "key": "unwakeable/" + A, "project_id": "p00", "sprint_id": A,
-            "title": "Ship the importer", "headline": "the manager of Ship the importer cannot be woken",
+            "title": "Ship the importer", "headline": "The manager of Ship the importer cannot be woken",
             "answered": False, "waiting_since": iso(FIRST_LOST)})
         self.assertEqual(card["steps"], "Send the message again to try once more, or drop the sprint.")
         for part in ("what", "why_you", "after"):

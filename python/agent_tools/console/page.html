@@ -1909,7 +1909,7 @@ function isUnwakeable(item) {
 function unwakeableCard(item) {
   const card = el("article", "card unwakeable");
   card.appendChild(el("p", "q", item.headline));
-  card.appendChild(phrase("p", "meta", "not answered since ", timeEl("since", item.waiting_since, "")));
+  card.appendChild(phrase("p", "meta", "not answered for ", timeEl("since", item.waiting_since, "")));
   card.appendChild(el("p", "reason", item.what));
   card.appendChild(el("p", "unwakeable-steps", item.steps));
   const away = stallPosts.get("unwakeable-withdraw\n" + item.sprint_id);
