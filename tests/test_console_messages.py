@@ -293,7 +293,8 @@ class MessageRouteTest(Case):
             support.wait_rows(self.store, "sprint.fetched", 1)
             time.sleep(0.2)
         self.assertEqual(self.kinds().count("sprint.read"), 0)
-        got = json.loads(self.inbox(svc, sid, secret)[2])
+        # a reader that confirms (#2462) fetches again; only a reader built before it reads twice to confirm
+        got = json.loads(self.post(svc, INBOX, {"sprint_id": sid, "secret": secret, "confirms": True}, JSON)[2])
         self.assertEqual([m["text"] for m in got["messages"]], ["one"])
         self.assertEqual(self.kinds().count("sprint.read"), 0)
 
