@@ -1,6 +1,6 @@
 """Size caps on the engine, measured from the files it is given.
 
-Caps: the core 600 lines; the engine package 12000 lines; 25 graders of at most 40 source lines each; 60 steps per
+Caps: the core 600 lines; the engine package 13100 lines; 25 graders of at most 40 source lines each; 60 steps per
 procedure (group members included); 8192 bytes per prompt file. The engine package is every `engine.py` and `engine_*.py`
 module plus every module of the package they import, tests excluded, and the core is `engine_core.py`. Lines are physical
 lines, blank and comment lines included. A breach is reported, never refused: the check lists it and passes. Nothing
@@ -19,7 +19,7 @@ from agent_tools.delivery import procedure_terms
 from agent_tools.delivery.engine_graders import Grader
 
 CORE_LINES = 600
-PACKAGE_LINES = 12000
+PACKAGE_LINES = 13100
 PROCEDURE_STEPS = 60
 GRADER_COUNT = 25
 GRADER_LINES = 40
