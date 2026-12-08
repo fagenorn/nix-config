@@ -522,6 +522,7 @@ class RetentionTest(unittest.TestCase):
             "brief.sent", "brief.approved", "brief.replied",
             "sprint.reported",
             "sprint.messaged", "sprint.read", "sprint.answered",
+            "sprint.turn_lost", "sprint.retried",
             "questions.asked", "question.answered", "question.withdrawn", "look.recorded",
             "inbox.activated", "notice.posted", "notice.withdrawn",
             "sprint.closed", "sprint.stop_requested", "manager.stopped",
