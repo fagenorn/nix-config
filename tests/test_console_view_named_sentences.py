@@ -8,13 +8,14 @@ from agent_tools.console.view import derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_view import (
-    MIN, PARTS, R, T0, asked, iso, moving, permission_item, reported, session, sprint, started, state)
+    MIN, PARTS, R, T0, asked, iso, moving, out, permission_item, reported, session, sprint, started, state)
 
 TIER = "fast"
 
 NOW = R + 61 * MIN
 SIDS = ("a" * 16, "b" * 16)
 TITLES = ("Resume the import.", "Keep a checkpoint!")
+CARDLESS = "c" * 16
 
 
 def titled(sid, title, **fields):
@@ -51,6 +52,16 @@ def _deaf(sids):
             "sessions": [session(f"s{n}", "idle", name="p00 sprint " + sid) for n, sid in enumerate(sids)]}
 
 
+def _account_out(sids):
+    """Used-up account, colleague-owned (its card's step is signout, no move note), room for each of `sids`.
+
+    A third sprint on the same account has no room, so it has no card: its title must not be named or counted."""
+    capacity = out()
+    capacity["profiles"] = [{**capacity["profiles"][0], "owner": "colleague"}]
+    made = {sid: titled(sid, title) for sid, title in zip(SIDS + (CARDLESS,), TITLES + ("Leave this one out.",))}
+    return {"sprints": made, "capacity": capacity, "room": list(sids)}
+
+
 def _permission(sids):
     return {"sprints": {sid: titled(sid, title) for sid, title in zip(sids, TITLES)},
             "prompt_items": [permission_item(sid, 7 + n, title) for n, (sid, title) in enumerate(zip(sids, TITLES))]}
@@ -69,6 +80,7 @@ KINDS = {
     "held sprint": _sprints(titled),
     "deaf": _deaf,
     "unwakeable": _sprints(lambda sid, title: unwakeable(titled(sid, title))),
+    "account out": _account_out,
 }
 
 
@@ -93,3 +105,9 @@ class NamedSentenceTest(unittest.TestCase):
                     said = sentence_of(kind, sids)["sentence"].lower()
                     self.assertNotIn("the manager", said)
                     self.assertNotIn("the sprint", said)
+
+    def test_a_title_of_only_stops_is_kept_whole_not_emptied(self):
+        extra = {"now_ms": NOW, **_account_out(SIDS[:1])}
+        extra["sprints"][SIDS[0]] = titled(SIDS[0], "?!")
+        sentence = derive_view([state("p00", 1)], **extra)["statement"]["sentence"]
+        self.assertIn("Optional: ?!'s card", sentence)
