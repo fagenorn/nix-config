@@ -258,7 +258,11 @@ report deleted above unwritten and its timings uncollected; when that report is 
 loop, the skipped ids run in order until it exists, whichever check writes it. A write of the ledger holds an exclusive
 `flock` on `verified-tree-passes.lock` beside it from the read to the replace, so concurrent runs
 keep each other's passes. The record `verified-tree.json` then lists every id
-that passed or was skipped this way. A ledger that cannot be read or parsed counts as empty and is
+that passed or was skipped this way. A run stores no pass while a variable of `SELECTION_ENVIRONMENT`
+(`SUITE_RUNNER_SHARD`, `SUITE_RUNNER_PART`, `PYTEST_ADDOPTS`) is set and non-empty, since it may have run only part of the
+tests: its commands run and are graded as usual, the answer carries `"pass_not_stored"` with the reason and stderr
+prints `verified-tree: <reason>`; it still drops the passes its own failures refute. A ledger that cannot be read or
+parsed counts as empty and is
 replaced by the next write; one that cannot be written prints `verified-tree: cannot record the
 passes: <error>` on stderr and changes no verdict.
 
@@ -343,6 +347,10 @@ WS_INSENSITIVE = re.compile(
     r"|rs|scala|swift|php|html|xml|vue|svelte|sql|proto)$", re.I)
 SYNC_SKIP_REASON = "passed at {head}; the sync since changed none of the pull request's files"
 SAME_TREE_REASON = "passed at {head} at this same tree {tree}; same command and contract, not rerun"
+# Variables that change which tests a command runs: a run with one set is no full pass, so it stores none.
+# `suite_runner.py` reads SUITE_RUNNER_SHARD and SUITE_RUNNER_PART as a selection; no other SUITE_RUNNER_* narrows.
+SELECTION_ENVIRONMENT = ("SUITE_RUNNER_SHARD", "SUITE_RUNNER_PART", "PYTEST_ADDOPTS")
+PASS_NOT_STORED_REASON = "no same-tree pass stored: {names} set, so the run may not have selected every test"
 ERROR_EXIT = 2
 NOT_STARTED_EXIT = 127
 REFUSED_EXIT = 3
@@ -1280,8 +1288,12 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
         if verdict == "passed" and passed:
             _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
                                                   "verification": passed})
+        selecting = [name for name in SELECTION_ENVIRONMENT if os.environ.get(name)]
+        if selecting:
+            print(f"verified-tree: {PASS_NOT_STORED_REASON.format(names=', '.join(selecting))}", file=sys.stderr)
         _record_passes(root, ran_head, ran_tree, contract, changed_digest, commands, results,
-                       observed=observed, store=not moved and clean and _base_unmoved(root, policy, base_tree))
+                       observed=observed, store=not selecting and not moved and clean
+                       and _base_unmoved(root, policy, base_tree))
         if not moved:
             try:
                 _write_atomically(last_path(root), {"head": head, "results": results,
@@ -1293,7 +1305,9 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
     if bound and verdict == "passed":
         _record_pass(root, head, planned["run"])
     return 0, {"clean": clean, "head": head, "results": results, "tree": tree,
-               "verdict": verdict, **({"timings": timings} if timings is not None else {})}
+               "verdict": verdict, **({"timings": timings} if timings is not None else {}),
+               **({"pass_not_stored": PASS_NOT_STORED_REASON.format(names=", ".join(selecting))}
+                  if selecting else {})}
 
 
 def _proof_of(root: Path, head: str) -> dict | None:

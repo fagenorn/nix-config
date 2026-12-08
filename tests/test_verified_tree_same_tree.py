@@ -99,6 +99,27 @@ class SameTreeSkipTest(base.RunCase):
         self.assertEqual(calls, [])
         self.assertEqual([r["status"] for r in answer["results"]], ["skipped", "skipped"])
 
+    def test_a_pass_is_not_stored_while_a_test_selection_variable_is_set(self):
+        self.declare({"lint": "", "test": ""})
+        for name, value in (("SUITE_RUNNER_SHARD", "1/4"), ("PYTEST_ADDOPTS", "-k one")):
+            with self.subTest(name):
+                self.ledger_path().unlink(missing_ok=True)
+                answer, calls = self.run_stubbed(environ={name: value})
+                self.assertEqual([call[0] for call in calls], ["lint", "test"])
+                self.assertEqual(answer["verdict"], "passed")
+                self.assertIn(name, answer["pass_not_stored"])
+                self.assertEqual(base.verified_tree._read_passes(self.ledger_path()), [])
+                answer, calls = self.run_stubbed()
+                self.assertEqual([call[0] for call in calls], ["lint", "test"])
+                self.assertNotIn("pass_not_stored", answer)
+
+    def test_a_variable_that_selects_no_tests_does_not_withhold_the_pass(self):
+        self.declare({"lint": "", "test": ""})
+        answer, _ = self.run_stubbed(environ={"SUITE_RUNNER_JOBS": "2", "SUITE_RUNNER_SHARD": ""})
+        self.assertNotIn("pass_not_stored", answer)
+        _, calls = self.run_stubbed()
+        self.assertEqual(calls, [])
+
     def test_a_different_command_runs_again_at_the_same_tree(self):
         self.declare({"lint": "", "test": ""})
         self.run_stubbed()
