@@ -39,7 +39,8 @@ The scene is shot on the desk page; its fixture also holds the spend page's rows
 `desk-lane-pauses` (#2430) is two running sprints on `owner/web` whose lanes are about usage-limit pauses (`PAUSE_LANE_RUNS`, issues 21 and 31). The
 first started 31 hours ago and its run's usage-limit wait began 30 hours ago with its deadline an hour ahead, so its one paused stretch is cut at
 the window's start, fills the lane and carries "until HH:MM". The second has three ended waits, each with its deadline after its end: two narrow
-ones (the first starts before the window) and one about four hours wide, whose label fits the opened lane at 1440 px and not at 390. Its shot
+ones (the first starts before the window) and one about four hours wide, whose "until" fits the closed lane at 1440 px and not at 390
+(it never fits the opened lane's longer words). Its shot
 opens the first sprint's row. `desk-lanes` is left as it was.
 
 `FIT_READING` is the page's layout reading the fit test takes at each width.
