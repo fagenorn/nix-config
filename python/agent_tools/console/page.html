@@ -5100,6 +5100,7 @@ function drawBrief(rec, item, lead) {
     rec.rowHead.replaceChildren(
       kindWords(item), el("b", "", item.title), pathWords(el("span", "lm"), item.project_id),
       phrase("span", "lw", "waiting ", timeEl("since", item.waiting_since, "")),
+      ...(typeof item.waits_on === "string" ? [el("span", "lm waits-on", item.waits_on)] : []),
     );
     // A row opens itself once per change of its approval or reply phase; the owner's own open or close stands between.
     const pair = state.phase + "/" + state.reply.phase;

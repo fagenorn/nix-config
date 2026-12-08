@@ -7,6 +7,7 @@ from agent_tools.console.sprints import MESSAGE_TEXT, RETRY_LIMIT, Message
 from agent_tools.console.view import derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from . import console_screenshot_desk_moments as moments
 from .console_desk_moments import moment_8
 from .test_console_guest_page import GUEST, named, page_of
 from .test_console_page import START, approvals, brief_cards, frame, full, has_class, nodes, render, sprint_lines
@@ -58,6 +59,19 @@ class ColleagueCardPageTest(unittest.TestCase):
         self.assertTrue(other.startswith("Waiting on " + LOGIN), other)
         (owners,) = guest_wait(NOW - 3 * DAY, OTHER)
         self.assertTrue(owners.startswith("Waiting on the owner"), owners)
+
+    def test_the_folded_row_of_a_colleagues_brief_says_it_waits_on_them_without_being_opened(self) -> None:
+        (snap,) = render([START, {"frame": moment_8()}, {"snapshot": True}])
+        (row,) = [n for n in nodes(snap["inbox"]) if has_class(n, "brief-row")]
+        (head,) = [n for n in row["children"] if n["tag"] == "summary"]
+        self.assertIn(WAITS_ON, full(head))
+
+    def test_the_picture_tool_expects_the_rows_the_page_draws_for_the_colleague_moment(self) -> None:
+        (number, _, _, _, expected) = next(m for m in moments.MOMENTS if m[0] == 8)
+        (snap,) = render([START, {"frame": moment_8()}, {"snapshot": True}])
+        drawn = [(full(next(n for n in nodes(line) if has_class(n, "sprint-ball"))),
+                  full(next(n for n in nodes(line) if has_class(n, "sp-now")))) for line in sprint_lines(snap)]
+        self.assertEqual(sorted(drawn), sorted(map(tuple, expected)))
 
     def test_enter_answers_the_owners_card_never_the_colleagues_brief_drawn_before_it(self) -> None:
         shown = moment_8()

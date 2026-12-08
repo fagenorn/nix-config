@@ -55,7 +55,7 @@ MOMENTS = (
     (8, moment_8, MOMENT_8_NOW, "2 cards need you", [
         ("may be stuck", "nothing is running"),
         ("waits on you", "waiting for your answer: Which store keeps the checkpoints?"),
-        ("waits on " + COLLEAGUE, "waiting for your approval of the brief")]),
+        ("waits on " + COLLEAGUE, f"waiting for {COLLEAGUE}'s approval of the brief")]),
 )
 
 # The drawn headline and each running row's label and sentence, as the page holds them.
