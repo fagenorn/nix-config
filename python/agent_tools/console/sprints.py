@@ -1003,6 +1003,7 @@ TOO_SOON = "retry is offered two minutes after the goal"
 EMPTY_MESSAGE = "write the message first"
 MESSAGE_TOO_LONG = "a message is at most 2000 characters"
 UNKNOWN_MESSAGE = "this message is not known"
+NOT_SENT = "this message was not sent to the manager"
 NO_QUESTIONS = "the round has no questions"
 TOO_MANY_QUESTIONS = "a round has at most 10 questions"
 BAD_BLOCKER = "the round's blocker is not true or false"
@@ -1654,6 +1655,32 @@ def parse_inbox_request(body: bytes) -> tuple[str, str]:
     if not isinstance(value["secret"], str):
         raise ValueError("secret must be a string")
     return sprint_id, value["secret"]
+
+
+def parse_fetch_request(body: bytes) -> tuple[str, str, bool]:
+    """The manager's fetch (#2462): `sprint_id` and `secret`, and an optional bool `confirms`, false when absent."""
+    decoded = _decoded(body)
+    with_confirms = isinstance(decoded, dict) and "confirms" in decoded
+    value = _object(body, {"sprint_id", "secret", "confirms"} if with_confirms else {"sprint_id", "secret"},
+                    project=False)
+    sprint_id = _sprint_id(value["sprint_id"])
+    if not isinstance(value["secret"], str):
+        raise ValueError("secret must be a string")
+    if with_confirms and not isinstance(value["confirms"], bool):
+        raise ValueError("confirms must be true or false")
+    return sprint_id, value["secret"], with_confirms and value["confirms"]
+
+
+def parse_confirm_request(body: bytes) -> tuple[str, str, int]:
+    """The manager's confirmation (#2462): `sprint_id`, `secret` and the integer message id `through`."""
+    value = _object(body, {"sprint_id", "secret", "through"}, project=False)
+    sprint_id = _sprint_id(value["sprint_id"])
+    if not isinstance(value["secret"], str):
+        raise ValueError("secret must be a string")
+    through = value["through"]
+    if not isinstance(through, int) or isinstance(through, bool) or through < 1:
+        raise ValueError("through must be a message id")
+    return sprint_id, value["secret"], through
 
 
 PERMIT_PHASES = ("judge", "landed")

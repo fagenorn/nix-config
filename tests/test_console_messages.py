@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import dataclasses
+import socket
 import threading
 import time
 import unittest
@@ -30,6 +31,7 @@ APPROVE = "/api/approve"
 REPLY = "/api/reply"
 MESSAGE = "/api/message"
 INBOX = "/api/inbox"
+INBOX_CONFIRM = "/api/inbox-confirm"
 MESSAGE_REPLY = "/api/message-reply"
 GOAL_TEXT = "make the importer resumable"
 PARTS = {"title": "Importer resumes after a crash",
@@ -81,6 +83,10 @@ class MessageRouteTest(Case):
     def inbox(self, svc, sid, secret, **headers):
         return self.post(svc, INBOX, {"sprint_id": sid, "secret": secret}, {**JSON, **headers})
 
+    def confirm(self, svc, sid, secret, through, **headers):
+        return self.post(svc, INBOX_CONFIRM, {"sprint_id": sid, "secret": secret, "through": through},
+                         {**JSON, **headers})
+
     def answer(self, svc, sid, secret, message, reply, **headers):
         return self.post(svc, MESSAGE_REPLY, {"sprint_id": sid, "secret": secret,
                                               "message": message, "reply": reply},
@@ -115,11 +121,41 @@ class MessageRouteTest(Case):
         ids = [m["id"] for m in answer["messages"]]
         self.assertEqual(ids, sorted(set(ids)))
         self.assertEqual(body, json.dumps(answer, sort_keys=True, separators=(",", ":")).encode())
+        self.assertEqual([row for row in support.log_rows(self.store) if row[2] == "sprint.read"], [])
+        again = json.loads(self.inbox(svc, sid, self.secret(sid))[2])
+        self.assertEqual(again, answer)
+        self.assertEqual(self.confirm(svc, sid, self.secret(sid), ids[-1])[0], 200)
         reads = [row for row in support.log_rows(self.store) if row[2] == "sprint.read"]
         self.assertEqual(len(reads), 1)
-        self.assertEqual(json.loads(reads[0][4]), {"sprint_id": sid, "through": ids[-1]})
-        again = self.assert_unchanged(svc, lambda: self.inbox(svc, sid, self.secret(sid)))
-        self.assertEqual((again[0], json.loads(again[2])), (200, {"messages": []}))
+        self.assertEqual(json.loads(reads[0][4]), {"sprint_id": sid, "through": ids[-1], "covers": ids})
+        done = self.assert_unchanged(svc, lambda: self.inbox(svc, sid, self.secret(sid)))
+        self.assertEqual((done[0], json.loads(done[2])), (200, {"messages": []}))
+
+    def test_a_read_counts_only_on_the_confirmation_of_an_id_it_was_sent(self):
+        svc = self.open()
+        sid = self.settled(svc)
+        secret = self.secret(sid)
+        reads = lambda: [json.loads(row[4]) for row in support.log_rows(self.store) if row[2] == "sprint.read"]
+        fetched = lambda: [json.loads(row[4]) for row in support.log_rows(self.store)
+                           if row[2] == "sprint.fetched"]
+        ids = [m["id"] for m in json.loads(self.inbox(svc, sid, secret)[2])["messages"]]
+        self.assertEqual((reads(), len(fetched())), ([], 1))
+        self.assertEqual(fetched()[0], {"sprint_id": sid, "through": ids[-1], "covers": ids,
+                                        "confirms": False})
+        self.assertEqual(len(sprints.unread(self.sprint_state(svc, sid))), 3)
+        never = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, ids[-1] + 1))
+        self.assertEqual((never[0], never[2]), (409, b"this message was not sent to the manager\n"))
+        wrong = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, "A" * 43, ids[-1]))
+        self.assertEqual((wrong[0], wrong[2]), (403, b"secret refused\n"))
+        bad = self.assert_unchanged(svc, lambda: self.post(
+            svc, INBOX_CONFIRM, {"sprint_id": sid, "secret": secret, "through": "x"}))
+        self.assertEqual((bad[0], bad[2]), (400, b"bad inbox confirm\n"))
+        done = self.confirm(svc, sid, secret, ids[-1])
+        self.assertEqual((done[0], json.loads(done[2])), (200, {"covers": ids}))
+        self.assertEqual(reads(), [{"sprint_id": sid, "through": ids[-1], "covers": ids}])
+        self.assertEqual(len(sprints.unread(self.sprint_state(svc, sid))), 0)
+        repeat = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, ids[-1]))
+        self.assertEqual((repeat[0], json.loads(repeat[2])), (200, {"covers": []}))
 
     def test_a_message_without_the_token_or_from_another_origin_is_refused_and_appends_nothing(self):
         svc = self.open()
@@ -229,12 +265,37 @@ class MessageRouteTest(Case):
         secret = self.secret(sid)
         first = json.loads(self.inbox(svc, sid, secret)[2])
         self.assertEqual([m["text"] for m in first["messages"]], ["one", "two"])
+        self.assertEqual(self.confirm(svc, sid, secret, first["messages"][-1]["id"])[0], 200)
         self.assertEqual(self.message(svc, sid, "three")[0], 204)
         svc.close()
         second = self.start()
         got = json.loads(self.inbox(second, sid, secret)[2])
         self.assertEqual([m["text"] for m in got["messages"]], ["three"])
-        self.assertEqual(json.loads(self.inbox(second, sid, secret)[2]), {"messages": []})
+        second.close()
+        third = self.start()
+        again = json.loads(self.inbox(third, sid, secret)[2])
+        self.assertEqual(again, got)
+        self.assertEqual(self.confirm(third, sid, secret, again["messages"][-1]["id"])[0], 200)
+        self.assertEqual(json.loads(self.inbox(third, sid, secret)[2]), {"messages": []})
+
+    def test_a_fetch_whose_client_left_before_the_body_leaves_the_message_unread(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        self.assertEqual(self.message(svc, sid, "one")[0], 204)
+        secret = self.secret(sid)
+        body = json.dumps({"sprint_id": sid, "secret": secret}).encode()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with socket.create_connection(svc.address) as client:
+                client.sendall(b"POST " + INBOX.encode() + b" HTTP/1.1\r\nHost: "
+                               + f"{svc.address[0]}:{svc.address[1]}".encode() + b"\r\n"
+                               b"Content-Type: application/json\r\nContent-Length: "
+                               + str(len(body)).encode() + b"\r\n\r\n" + body)
+            support.wait_rows(self.store, "sprint.fetched", 1)
+            time.sleep(0.2)
+        self.assertEqual(self.kinds().count("sprint.read"), 0)
+        got = json.loads(self.inbox(svc, sid, secret)[2])
+        self.assertEqual([m["text"] for m in got["messages"]], ["one"])
+        self.assertEqual(self.kinds().count("sprint.read"), 0)
 
     def test_the_secret_and_the_owners_text_appear_in_no_stderr_line(self):
         svc = self.open()
@@ -937,7 +998,7 @@ class NudgeServiceTest(MessageRouteTest):
         svc.send_brief(sid, secret, PARTS)
         svc.approve_brief("owner/p01", sid, 1)
         self.queued.run_next()
-        svc.read_inbox(sid, secret)
+        support.read_whole(svc, sid, secret)
         round_id, _, _ = svc.ask_questions(sid, secret, ROUND)
         start = len(self.nudges)
         answer = svc.answer_question("owner/p01", sid, round_id, 0, 0, None)
@@ -988,7 +1049,7 @@ class NudgeServiceTest(MessageRouteTest):
 
     def test_an_answer_the_manager_read_sends_nothing_further(self):
         svc, sid, answer, start = self.relayed_twice()
-        svc.read_inbox(sid, self.secret(sid))
+        support.read_whole(svc, sid, self.secret(sid))
         self.now[0] += 1200
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
@@ -1000,7 +1061,7 @@ class NudgeServiceTest(MessageRouteTest):
         self.now[0] += 300
         svc.renudge()
         self.assertEqual(len(self.queued.jobs), 1)
-        svc.read_inbox(sid, self.secret(sid))
+        support.read_whole(svc, sid, self.secret(sid))
         rows = len(self.nudged())
         self.queued.run_next()
         self.assertEqual(self.stops, [])
@@ -1101,7 +1162,7 @@ class NudgeServiceTest(MessageRouteTest):
         listing = svc._listing
 
         def reads_then_lists():
-            svc.read_inbox(sid, self.secret(sid))
+            support.read_whole(svc, sid, self.secret(sid))
             return listing()
         svc._listing = reads_then_lists
         rows = len(self.nudged())

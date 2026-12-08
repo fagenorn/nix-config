@@ -149,6 +149,14 @@ def request(address, method, path, host=None):
         connection.close()
 
 
+def read_whole(svc, sprint_id, secret):
+    """A manager's read as `sprint inbox` makes it (#2462): the fetch, then the confirmation of its last id."""
+    entries = svc.read_inbox(sprint_id, secret)
+    if entries:
+        svc.confirm_read(sprint_id, secret, entries[-1]["id"])
+    return entries
+
+
 def post_hook(address, body, headers=None, host=None):
     headers = {"Content-Type": "application/json"} if headers is None else dict(headers)
     if host is not None:

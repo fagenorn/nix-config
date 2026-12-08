@@ -521,7 +521,7 @@ class RetentionTest(unittest.TestCase):
             "goal.stated", "goal.withdrawn",
             "brief.sent", "brief.approved", "brief.replied",
             "sprint.reported",
-            "sprint.messaged", "sprint.read", "sprint.answered",
+            "sprint.messaged", "sprint.read", "sprint.fetched", "sprint.answered",
             "sprint.turn_lost", "sprint.retried",
             "questions.asked", "question.answered", "question.withdrawn", "look.recorded",
             "inbox.activated", "notice.posted", "notice.withdrawn",

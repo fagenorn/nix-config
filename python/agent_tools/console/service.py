@@ -889,12 +889,24 @@ a body the parser does not accept is 400 `bad inbox` or `bad message reply`, a
 message_reply_refused <sprint_id> secret refused` and 403 `secret refused`, any other
 `sprints.Refused` the same prefix with the reason and 409, any other exception `console:
 inbox_failed <Type>: <message>` or `console: message_reply_failed <Type>: <message>` and 500
-`inbox failed` or `message reply failed`. `read_inbox(sprint_id, secret)`, under the lock, is
-`_manager_sprint` (`NOT_OPEN`, then `SecretRefused`), then `sprints.unread`; when that is not
-empty it appends exactly one `sprint.read` row `{"sprint_id", "through": <last id>}` in the same
-locked section and answers 200 `application/json` `{"messages": [...]}` of `sprints.inbox_entry`
-dicts in id order, as `json.dumps(answer, sort_keys=True, separators=(",", ":"))`; a second call
-with nothing new appends nothing and answers `{"messages":[]}`. `answer_message(sprint_id, secret,
+`inbox failed` or `message reply failed`. A read is two steps (#2462, ADR-console-119).
+`read_inbox(sprint_id, secret, confirms)`, under the lock, is `_manager_sprint` (`NOT_OPEN`, then
+`SecretRefused`), then `sprints.unread`; when that is not empty it appends exactly one
+`sprint.fetched` row `{"sprint_id", "through": <last id>, "covers": [<ids>], "confirms": <bool>}`
+in the same locked section and answers 200 `application/json` `{"messages": [...]}` of
+`sprints.inbox_entry` dicts in id order, as `json.dumps(answer, sort_keys=True, separators=(",",
+":"))`. It appends no `sprint.read`: the message stays unread, so a reply that never reached the
+manager, a timeout or a console stop between the two steps leaves it to the next fetch, whole.
+`POST /api/inbox` takes an optional bool `confirms` (`sprints.parse_fetch_request`; absent is false).
+`POST /api/inbox-confirm {sprint_id, secret, through}` (`INBOX_CONFIRM_PATH`, a manager write with
+`_checked_length(MAX_INBOX_CONFIRM_BYTES)`; 400 `bad inbox confirm`, 403 `secret refused`, 409 with
+the reason, 500 `inbox confirm failed`, each with a stderr line like the inbox route's) calls
+`confirm_read(sprint_id, secret, through)`: under the lock, `_manager_sprint`, then
+`Refused(NOT_SENT)` unless `through` is a message of the sprint with `fetched_at` set (a fetch is
+judged from the logged `sprint.fetched` rows, so a restart does not lose it), then exactly one
+`sprint.read` row `{"sprint_id", "through", "covers": [<ids>]}` over the fetched, unread messages
+up to `through`, and 200 `{"covers": [<ids>]}`; a repeated confirmation appends nothing and answers
+`{"covers":[]}`. `answer_message(sprint_id, secret,
 message_id, reply)`, under the lock, is `_manager_sprint`, `Refused(UNKNOWN_MESSAGE)` unless
 `message_id` is one of the sprint's messages, `sprints.checked_reply`, then exactly one
 `sprint.answered` row `{"sprint_id", "message", "reply"}` with the reply exactly as sent; it
@@ -2081,7 +2093,8 @@ from agent_tools.console.event_log import (
     LOOK_RECORDED, PERMIT_JUDGED, PERMIT_LANDED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_KEYED,
     QUESTION_ANSWERED, QUESTION_WITHDRAWN, QUESTIONS_ASKED,
     SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET,
-    SPRINT_ANSWERED, SPRINT_CONTINUED, SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_CLOSED, SPRINT_READ, SPRINT_REPORTED,
+    SPRINT_ANSWERED, SPRINT_CONTINUED, SPRINT_FETCHED, SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_CLOSED,
+    SPRINT_READ, SPRINT_REPORTED,
     SPRINT_RETRIED, SPRINT_STOP_REQUESTED, SPRINT_TURN_LOST, Event,
     EventLog, utc_now)
 from agent_tools.console.view import (
@@ -2152,6 +2165,7 @@ PROFILE_PATH = "/api/profile"
 EXCLUDED_PATH = "/api/excluded"
 MESSAGE_PATH = "/api/message"
 INBOX_PATH = "/api/inbox"
+INBOX_CONFIRM_PATH = "/api/inbox-confirm"
 MESSAGE_REPLY_PATH = "/api/message-reply"
 ASK_PATH = "/api/ask"
 WITHDRAW_QUESTION_PATH = "/api/withdraw-question"
@@ -2249,7 +2263,7 @@ SPRINT_HEADER = "X-Console-Sprint"
 SECRET_HEADER = "X-Console-Secret"
 MAX_PICTURE_BYTES = pictures.MAX_BYTES
 MANAGER_WRITES: frozenset[str] = frozenset({BRIEF_PATH, REPORT_PATH, CLOSE_PATH, INBOX_PATH,
-                                            MESSAGE_REPLY_PATH, RECAP_PATH, ASK_PATH, WITHDRAW_QUESTION_PATH,
+                                            INBOX_CONFIRM_PATH, MESSAGE_REPLY_PATH, RECAP_PATH, ASK_PATH, WITHDRAW_QUESTION_PATH,
                                             NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH,
                                             LIVE_FAULT_PATH, PERMIT_PATH, PROMPT_PATH, PICTURE_PATH})
 MAX_RECAP_BYTES = 4096
@@ -2272,6 +2286,7 @@ MAX_ROUND_ANSWER_BYTES = 16384
 MAX_LOOK_RETRY_BYTES = 4096
 MAX_MESSAGE_BYTES = 16384
 MAX_INBOX_BYTES = 4096
+MAX_INBOX_CONFIRM_BYTES = 4096
 MAX_MESSAGE_REPLY_BYTES = 16384
 MAX_APPROVE_BYTES = 4096
 MAX_REPLY_BYTES = 16384
@@ -2467,6 +2482,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return self._close_request()
         if route == INBOX_PATH:
             return self._inbox_request()
+        if route == INBOX_CONFIRM_PATH:
+            return self._inbox_confirm_request()
         if route == MESSAGE_REPLY_PATH:
             return self._message_reply_request()
         if route == ASK_PATH:
@@ -3211,11 +3228,11 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
         self.close_connection = True
         try:
-            sprint_id, secret = sprints.parse_inbox_request(self.rfile.read(length))
+            sprint_id, secret, confirms = sprints.parse_fetch_request(self.rfile.read(length))
         except ValueError:
             return self._refuse(400, "bad inbox")
         try:
-            entries = self.server.console.read_inbox(sprint_id, secret)
+            entries = self.server.console.read_inbox(sprint_id, secret, confirms)
         except sprints.SecretRefused:
             print(f"console: inbox_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
             return self._refuse(403, sprints.SECRET_REFUSED)
@@ -3227,6 +3244,30 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return self._refuse(500, "inbox failed")
         self._send(200, "application/json", json.dumps(
             {"messages": entries}, sort_keys=True, separators=(",", ":")).encode())
+
+    def _inbox_confirm_request(self):
+        """The manager's route: it confirms the messages it fetched, up to the last id it got whole."""
+        length = self._checked_length(MAX_INBOX_CONFIRM_BYTES)
+        if length is None:
+            return
+        self.close_connection = True
+        try:
+            sprint_id, secret, through = sprints.parse_confirm_request(self.rfile.read(length))
+        except ValueError:
+            return self._refuse(400, "bad inbox confirm")
+        try:
+            covers = self.server.console.confirm_read(sprint_id, secret, through)
+        except sprints.SecretRefused:
+            print(f"console: inbox_confirm_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
+            return self._refuse(403, sprints.SECRET_REFUSED)
+        except sprints.Refused as error:
+            print(f"console: inbox_confirm_refused {sprint_id} {error}", file=sys.stderr)
+            return self._refuse(409, str(error))
+        except Exception as error:
+            print(f"console: inbox_confirm_failed {type(error).__name__}: {error}", file=sys.stderr)
+            return self._refuse(500, "inbox confirm failed")
+        self._send(200, "application/json", json.dumps(
+            {"covers": covers}, sort_keys=True, separators=(",", ":")).encode())
 
     def _recap_request(self):
         """The manager's route: the sprint's record, read with the sprint's secret."""
@@ -9935,17 +9976,33 @@ class ConsoleService(ActionPermit):
         if reason is not None:
             print(f"console: idle_nudge_failed {sprint_id} {reason}", file=sys.stderr)
 
-    def read_inbox(self, sprint_id: str, secret: str) -> list[dict]:
-        """The unread messages in id order; the same locked section records them as read."""
+    def read_inbox(self, sprint_id: str, secret: str, confirms: bool = False) -> list[dict]:
+        """The unread messages in id order; the same locked section logs one `sprint.fetched` row and marks nothing read."""
         with self._ingest:
             sprint = self._manager_sprint(sprint_id, secret)
             unread = sprints.unread(sprint)
             if not unread:
                 return []
-            appended = self.log.append([(SPRINT_READ, sprint.project_id, {
-                "sprint_id": sprint_id, "through": unread[-1].message_id})])
+            appended = self.log.append([(SPRINT_FETCHED, sprint.project_id, {
+                "sprint_id": sprint_id, "through": unread[-1].message_id,
+                "covers": [message.message_id for message in unread], "confirms": confirms})])
             self._apply(appended)
             return [sprints.inbox_entry(message) for message in unread]
+
+    def confirm_read(self, sprint_id: str, secret: str, through: int) -> list[int]:
+        """Mark read the fetched, unread messages up to `through`; the ids marked, none when already confirmed."""
+        with self._ingest:
+            sprint = self._manager_sprint(sprint_id, secret)
+            if all(message.message_id != through or message.fetched_at is None
+                   for message in sprint.messages):
+                raise sprints.Refused(sprints.NOT_SENT)
+            covers = [message.message_id for message in sprints.unread(sprint)
+                      if message.fetched_at is not None and message.message_id <= through]
+            if not covers:
+                return []
+            self._apply(self.log.append([(SPRINT_READ, sprint.project_id, {
+                "sprint_id": sprint_id, "through": through, "covers": covers})]))
+            return covers
 
     def recap(self, sprint_id: str, secret: str) -> dict:
         """What a manager needs to pick the sprint up; a read that appends and marks nothing."""
