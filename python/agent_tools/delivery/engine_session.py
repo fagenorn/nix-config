@@ -103,6 +103,7 @@ from agent_tools.delivery import engine_commands, engine_ledger, engine_reply, e
 from agent_tools.delivery.engine_commands import Watchdog, argument
 from agent_tools.delivery.engine_ledger import TOKEN_COUNTS
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, ROLES, TOOL_DENIED
+from agent_tools.hosts import build_slot
 from agent_tools.skill_lint import parse_frontmatter
 
 FORBIDDEN_WORDS: tuple[str, ...] = ("--agent", "--bare", "--setting-sources")
@@ -792,7 +793,7 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
             try:
                 process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           start_new_session=True,
+                                           start_new_session=True, pass_fds=build_slot.fds(),
                                            env=session_environment(os.environ if env is None else env))
             except OSError as error:
                 if deferred:  # no group to end, but the engine was told to stop

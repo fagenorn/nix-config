@@ -1,6 +1,6 @@
 """`verify-slot`: run one command while holding one of this host's verify slots (issue 1383).
 
-    verify-slot run [--wait-limit SECONDS] [--live] [--report PATH] -- ARGV...
+    verify-slot run [--wait-limit SECONDS] [--live] [--build] [--report PATH] -- ARGV...
     verify-slot report [--hours N]
 
 A verify run is heavy, and several runs may start on one host at once. `run` admits at most
@@ -21,6 +21,17 @@ recorded in the slot file beyond the holder's description and nothing goes stale
 is never preempted: a waiter takes a slot only once its holder has ended. Waiters poll every
 `POLL_SECONDS` and are served in arrival order, every live waiter before every ordinary one (see
 `--live` and Queue).
+
+`--build` (issue 2447) makes the run a heavy start: before it joins the verify queue it takes one of the
+host's build slots (`build_slot`, ADR-delivery-042), or uses the one its process inherited from an engine run or
+another holder, and keeps it while the command runs. The wait for a build slot counts against the
+same `--wait-limit` and into the run's history entry and `--report`; when none comes free the run prints `NO_SLOT_LINE`,
+exits 75 and runs nothing, and a signal during the wait ends the run as one during the verify queue does. A command the
+host declares short (ADR-delivery-024) takes no build slot, and a `--live` run is next for one, as for a verify slot
+(ADR-delivery-016). A host that
+declares no `build_slots` has no build bound, so `--build` changes nothing there. A run without `--build`, such as
+a CI runner job or the engine's own verify step, takes no build slot, so a run that holds one while it waits for
+its CI cannot deadlock against that job. A hand-started trial is wrapped as `verify-slot run --build -- <argv>`.
 
 `--live` (issue 1434) marks a live-fault run, which waits ahead of every ordinary run and
 never stops one in progress. While it waits it holds a shared `flock` on the marker file
@@ -190,6 +201,7 @@ running, and the slot is free as soon as this process is gone.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -205,11 +217,13 @@ import sys
 import time
 
 from agent_tools.delivery import host_admission, verify_history, verify_queue, verify_tree
+from agent_tools.hosts import build_slot
 from agent_tools.project_contract.derived_values import normalize_remote_url
 from agent_tools.verification import verified_tree
 
 CREDENTIALS = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@")
 NO_SLOT_LINE ="verify-slot: no verify slot came free within {limit}s; nothing ran"
+BUILD_WAITING_LINE = "verify-slot: all {count} build slots of this host are taken; waiting"
 WAITING_LINE = "verify-slot: all {count} verify slots of this host are taken; waiting"
 WAITED_LINE = "verify-slot: waited {seconds:.1f}s for a verify slot"
 DEFERRING_LINE = "verify-slot: a live-fault verify run is waiting for a slot; this run waits behind it"
@@ -493,7 +507,7 @@ def _close_all(*descriptors: int | None) -> None:
             os.close(descriptor)
 
 
-def _bounded(pause: float, start: float, wait_limit: int | None) -> float:
+def _bounded(pause: float, start: float, wait_limit: float | None) -> float:
     if wait_limit is None:
         return pause
     return max(0.0, min(pause, start + wait_limit - time.monotonic()))
@@ -606,10 +620,11 @@ def _decide(directory: Path, count: int, live: bool, group: str | None, key: str
     return ticket, None, reason, eligible, place, holders
 
 
-def _acquire(directory: Path, count: int, wait_limit: int | None, run: _Run, live: bool,
+def _acquire(directory: Path, count: int, wait_limit: float | None, run: _Run, live: bool,
              group: str | None, key: str, command: str, limit: int,
              lane: str = verify_queue.LONG_LANE,
-             memory: MemoryRule | None = None) -> tuple[tuple[int, int | None] | None, int | None, int | None]:
+             memory: MemoryRule | None = None, shown: int | None = None
+             ) -> tuple[tuple[int, int | None] | None, int | None, int | None]:
     """`(held, None, place)` on a taken slot, else `(None, exit code, place)` with nothing to run.
 
     `place` is where the run joined the queue, None if it never did. A live long-lane run holds the
@@ -630,7 +645,7 @@ def _acquire(directory: Path, count: int, wait_limit: int | None, run: _Run, liv
             registering = live and lane == verify_queue.LONG_LANE and marker is None and eligible
             if ((waiting or contended or registering) and wait_limit is not None
                     and time.monotonic() - start >= wait_limit):
-                _say(NO_SLOT_LINE.format(limit=wait_limit))
+                _say(NO_SLOT_LINE.format(limit=wait_limit if shown is None else shown))
                 if ticket is not None:
                     reserved, ticket = ticket, None
                     verify_queue.reserve(reserved, time.time())
@@ -793,14 +808,16 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None) -> int:
         return 128 + run.received
     interactive = bound is not None and _owns_terminal()
     try:
+        # The child inherits the build slot's descriptor, so the slot stays held while the command's work outlives this process.
+        slots = build_slot.fds()
         if bound is None:
-            child = subprocess.Popen(argv)
+            child = subprocess.Popen(argv, pass_fds=slots)
         elif interactive:
             # Its own group, made the terminal's foreground before it runs, so a read of stdin does not stop it.
             child = subprocess.Popen(
-                argv, process_group=0, preexec_fn=lambda: _foreground(os.getpgrp()))
+                argv, process_group=0, preexec_fn=lambda: _foreground(os.getpgrp()), pass_fds=slots)
         else:
-            child = subprocess.Popen(argv, process_group=0)
+            child = subprocess.Popen(argv, process_group=0, pass_fds=slots)
     except OSError as error:
         _say(f"verify-slot: cannot start {argv[0]}: {error}")
         return CANNOT_START_EXIT
@@ -847,7 +864,12 @@ def _report(path: Path, entry: dict) -> None:
 
 
 def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
-                report: str | None = None) -> int:
+                report: str | None = None, build: bool = False) -> int:
+    """Run `argv` in a verify slot; with `build`, inside one of the host's build slots taken first.
+
+    A command the host declares short takes no build slot (ADR-delivery-024), and a live run is next for a build slot
+    as for a verify slot (ADR-delivery-016). The build slot's wait counts against `wait_limit` and into the run's
+    history entry, and a signal that arrives during it ends the run as one that arrives while it waits for a verify slot."""
     home = os.environ.get("HOME")
     if not home:
         raise SlotError("HOME is unset or empty")
@@ -884,10 +906,29 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     begin = taken = time.monotonic()
     waited, held_seconds = 0.0, None
     revision: tuple[str | None, str | None, str | None] | None = None
+    build_held = contextlib.ExitStack()
+    remaining = wait_limit
     try:
         try:
+            if build and short is None:
+                build_held.enter_context(build_slot.hold(
+                    None if declaration is None else build_slot.count(declaration),
+                    on_wait=lambda: _say(BUILD_WAITING_LINE.format(count=build_slot.count(declaration))),
+                    on_waited=lambda: None, wait_limit=wait_limit, stop=lambda: run.received is not None, live=live))
+                remaining = None if wait_limit is None else max(0.0, wait_limit - (time.monotonic() - begin))
+        except (build_slot.NoBuildSlot, build_slot.WaitStopped) as error:
+            acquired = True
+            taken = time.monotonic()
+            waited = taken - begin
+            if isinstance(error, build_slot.NoBuildSlot):
+                _say(NO_SLOT_LINE.format(limit=wait_limit))
+            code = NO_SLOT_EXIT if isinstance(error, build_slot.NoBuildSlot) else 128 + run.received
+            return code
+        except OSError as error:
+            raise SlotError(f"cannot take a build slot: {error}") from None
+        try:
             held, code, joined = _acquire(
-                directory, count, wait_limit, run, live, group, key, command, limit, lane, rule)
+                directory, count, remaining, run, live, group, key, command, limit, lane, rule, wait_limit)
         except OSError as error:
             raise SlotError(f"cannot take a slot in {directory}: {error}") from None
         acquired = True
@@ -906,6 +947,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
                 pass
             _close_all(held[1], held[0])
             held_seconds = time.monotonic() - taken
+        build_held.close()
         for number, handler in previous.items():
             signal.signal(number, handler)
         if acquired:
@@ -949,11 +991,13 @@ def build_parser() -> argparse.ArgumentParser:
         prog="verify-slot", description="Run a command while holding one of this host's verify slots.")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run ARGV in a verify slot (use `--` before ARGV)",
-                              usage="verify-slot run [--wait-limit SECONDS] [--live] [--report PATH] -- ARGV...")
+                              usage="verify-slot run [--wait-limit SECONDS] [--live] [--build] [--report PATH] -- ARGV...")
     run.add_argument("--wait-limit", type=int, default=None, metavar="SECONDS",
                      help="give up with exit 75 when no slot comes free within this many seconds")
     run.add_argument("--live", action="store_true",
                      help="wait ahead of every ordinary run, never stopping a run in progress")
+    run.add_argument("--build", action="store_true",
+                     help="take one of the host's build slots, or use the inherited one, before the verify queue")
     run.add_argument("--report", default=None, metavar="PATH",
                      help="write this run's history entry to PATH")
     report = commands.add_parser("report", help="print each repository's hold and wait figures",
@@ -987,7 +1031,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "report":
             return report_command(args.hours)
-        return run_command(command, args.wait_limit, args.live, args.report)
+        return run_command(command, args.wait_limit, args.live, args.report, args.build)
     except SlotError as error:
         _say(f"verify-slot: {error}")
         return USAGE_EXIT

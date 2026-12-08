@@ -312,6 +312,13 @@ class SprintEngineTest(unittest.TestCase):
             moving=False, waits=frozenset({"checks"}), sessions=frozenset({"eng-s1"}),
             issues=frozenset({41}), stages=((41, "building", "building"),)))
 
+    def test_a_delivery_queued_for_a_build_slot_before_its_first_step_is_a_waiting_sprint_engine(self):
+        state = poll_state("sprint-host-build-queued.jsonl", LIVE)
+        self.assertEqual(engine_runs.line_text(state), "waiting for a free build slot on this host")
+        self.assertEqual(self.read("sprint-host-build-queued.jsonl", LIVE), SprintEngine(
+            moving=False, waits=frozenset({"host-build"}), issues=frozenset({41})))
+        self.assertIsNone(self.read("sprint-host-build-queued.jsonl", DEAD).later)
+
     def test_a_gone_engine_moves_nothing_but_keeps_its_sessions_and_issue(self):
         self.assertEqual(self.read("sprint-moving.jsonl", DEAD), SprintEngine(
             sessions=frozenset({"eng-s1"}), issues=frozenset({41}), stopped=True))
@@ -345,7 +352,20 @@ class SprintEngineTest(unittest.TestCase):
         self.assertEqual(SprintEngine(waits=frozenset({"lock", "checks"})).as_json(),
                          {"moving": False, "waits": ["checks", "lock"]})
         every = SprintEngine(waits=frozenset(engine_ledger.WAITS)).as_json()["waits"]
-        self.assertEqual(every, ["checks", "host-slot", "lock", "usage-limit"])
+        self.assertEqual(every, ["checks", "host-build", "host-slot", "lock", "usage-limit"])
+
+
+class StopKeyTest(unittest.TestCase):
+    def test_a_host_build_wait_after_a_stop_leaves_its_stop_key(self):
+        stop = {"name": "needs-owner", "need": "owner-decision"}
+        state = bare_state(stage="building", stop=stop, last_event=LAST_AT)
+        events = [{"at": "2026-11-21T16:00:00Z", "event": "step_entered", "stage": "building", "step": "draft",
+                   "visit": 1},
+                  {"at": LAST_AT, "event": "stop_reached", "step": "draft", "stop": "needs-owner",
+                   "need": "owner-decision"}]
+        waits = [*events, {"at": "2026-11-21T16:00:02Z", "event": "wait_started", "wait": "host-build", "until": None},
+                 {"at": "2026-11-21T16:00:03Z", "event": "wait_ended", "wait": "host-build"}]
+        self.assertEqual(engine_runs.stop_key(state, waits), engine_runs.stop_key(state, events))
 
 
 class IncrementalTest(unittest.TestCase):

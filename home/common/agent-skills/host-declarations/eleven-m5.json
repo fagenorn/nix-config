@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "verify_slots": 4,
+  "build_slots": 2,
   "verify_budget_seconds": 600,
   "suite_jobs": 9,
   "verify_repository_slots": {

@@ -26,7 +26,7 @@ from agent_tools.delivery.verify_slot import (
     WAITING_LINE)
 from agent_tools.verification import verified_tree
 from .test_verify_slot import (
-    CHILD, PLACE_PATTERN, REPO_ROOT, WAITED_PATTERN, SlotHarness, is_place, places, read_place,
+    BUILD_HOLDER, CHILD, PLACE_PATTERN, REPO_ROOT, WAITED_PATTERN, SlotHarness, is_place, places, read_place,
     read_until, wait_for)
 from .process_liveness import process_alive
 
@@ -97,6 +97,24 @@ class ShortLaneTest(SlotHarness, unittest.TestCase):
         self.procs.append(proc)
         os.close(slave)
         return proc, master
+
+    def test_a_short_command_started_with_build_takes_no_build_slot_while_every_slot_is_held_and_a_long_one_does(self):
+        self.declare_short("lint", build_slots=1)
+        ready = Path(self.home) / "holder-ready"
+        holder = subprocess.Popen([sys.executable, str(BUILD_HOLDER), "1", str(ready)], env=self.env())
+        self.procs.append(holder)
+        self.assertTrue(wait_for(ready))
+        self.release("lint")
+        alpha = self.worktree("alpha")
+        code, err = self.finish(self.start("lint", "--build", "--wait-limit", "1", argv=self.short("lint"),
+                                           cwd=alpha), timeout=15)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.mark("lint", "start").exists())
+        self.release("suite")
+        code, err = self.finish(self.start("suite", "--build", "--wait-limit", "1", cwd=alpha),
+                                timeout=15)
+        self.assertEqual(code, verify_slot.NO_SLOT_EXIT, err)
+        self.assertFalse(self.mark("suite", "start").exists())
 
     def test_a_short_command_of_a_repository_that_holds_its_slot_starts_at_once(self):
         self.declare_short("lint", verify_slots=1)

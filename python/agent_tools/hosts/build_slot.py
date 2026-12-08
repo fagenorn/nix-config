@@ -1,0 +1,226 @@
+"""The host's build slots (#2447): how many builds the host admits at once, across every run, sprint and account.
+
+The host declaration names the count as `build_slots`; `declared()` reads it, and a
+host that declares none, or has no declaration, has no build bound (None). The module lives in the Hosts package,
+outside the engine package `size_caps` measures (ADR-delivery-042, ADR-delivery-028). The slots live in one directory for the
+host, `$BUILD_SLOT_DIR` when set (a seam for tests) else `DEFAULT_SLOT_DIR`, made with mode 1777 with files of mode
+0666, so every account shares them. A slot is an exclusive non-blocking `flock` on `slot-<i>.lock`. The files are
+never removed, hold nothing and are opened as `verify_queue.open_shared` does (no link followed, one regular file, no
+`O_CREAT` on an existing file).
+
+`hold` takes a slot for a block and exports `AGENT_BUILD_SLOT=<file>:<descriptor>` to its descendants while it holds.
+The lock belongs to the open file description, so every process that inherits the descriptor (a spawn passes it with
+`pass_fds=fds()`) shares it: the slot frees only when the holder and every descendant that kept it have ended, and a
+killed holder's surviving work keeps its slot. A process counts as already holding a slot (`inherited`) only when the
+descriptor the variable names, in its own table, is that very file and still carries the lock, so a nested start never
+takes a second slot or waits on its parent, and nothing readable in the files or the environment lets another process
+skip admission: a same-valued variable in a process that never inherited the descriptor names a descriptor of its own,
+which cannot hold a lock another process has. With every slot taken `hold` calls `on_wait` once, polls every
+`POLL_SECONDS`, and calls `on_waited` once when it gets one; when `wait_limit` seconds pass first it raises
+`NoBuildSlot`, and a `stop` that comes true raises `WaitStopped`. There is no FIFO among waiters (ADR-delivery-042),
+but a `live` waiter registers a shared lock on `LIVE_MARKER` while it waits and an ordinary waiter that took a slot
+gives it back while the marker is held, so a live-fault run is next for a slot as for a verify slot (ADR-delivery-016)."""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import os
+import re
+import stat
+import time
+from pathlib import Path
+from typing import Callable, Iterator, Mapping
+
+from agent_tools.delivery import host_admission, verify_queue
+
+DEFAULT_SLOT_DIR = "/tmp/agent-build-slots"
+DIR_ENV = "BUILD_SLOT_DIR"
+ENV = "AGENT_BUILD_SLOT"
+LIVE_MARKER = "live-waiting.lock"
+POLL_SECONDS = 0.2
+_SLOT_NAME = re.compile(r"slot-\d+\.lock")
+
+
+class NoBuildSlot(Exception):
+    """Every one of the `count` build slots stayed taken for the whole `wait_limit`."""
+
+    def __init__(self, count: int, wait_limit: float | None) -> None:
+        super().__init__(f"no build slot of {count} came free within {wait_limit}s")
+        self.count = count
+
+
+class WaitStopped(Exception):
+    """The caller's `stop` came true while every build slot was taken; `on_waited` has been called."""
+
+
+def slot_dir() -> Path:
+    """The host's build slot directory, made (sticky, world-writable) when absent."""
+    directory = Path(os.environ.get(DIR_ENV) or DEFAULT_SLOT_DIR)
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    old = os.umask(0)
+    try:
+        os.mkdir(directory, 0o1777)
+    except FileExistsError:
+        pass
+    finally:
+        os.umask(old)
+    status = os.lstat(directory)
+    if not stat.S_ISDIR(status.st_mode):
+        raise NotADirectoryError(f"{directory} is not a directory")
+    if status.st_uid == os.getuid() and stat.S_IMODE(status.st_mode) != 0o1777:
+        os.chmod(directory, 0o1777)
+    return directory
+
+
+def declared() -> int | None:
+    """The host's declared build slot count, or None when it declares none (no build bound)."""
+    declaration = host_admission.load_optional_declaration()
+    return None if declaration is None else count(declaration)
+
+
+def count(declaration: dict) -> int | None:
+    """The host's declared build slot count, None when it declares none; `declaration` is one `validate_declaration`
+    accepted."""
+    return declaration.get("build_slots")
+
+
+def inherited(environ: Mapping[str, str]) -> bool:
+    """True when `environ` names a descriptor of this process that holds a slot of the configured directory.
+
+    The descriptor must be the slot file itself, never a link, and the file must be locked by someone: a fresh probe
+    that gets the lock proves none holds it. The lock must then be this descriptor's own: a lock another description
+    holds refuses this process's `LOCK_EX` attempt on it, and a lock this description holds is already ours, so the
+    attempt changes nothing."""
+    value = environ.get(ENV)
+    if not value or ":" not in value:
+        return False
+    name, number = value.rsplit(":", 1)
+    directory = os.environ.get(DIR_ENV) or DEFAULT_SLOT_DIR
+    path = Path(name)
+    if not number.isdecimal() or str(path.parent) != str(Path(directory)) or not _SLOT_NAME.fullmatch(path.name):
+        return False
+    try:
+        named, held = os.lstat(path), os.fstat(int(number))
+        if not stat.S_ISREG(named.st_mode) or (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino):
+            return False
+        probe = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return False  # the probe got the lock, so no holder has it, and a descriptor of this file alone is none
+        except BlockingIOError:
+            pass
+        finally:
+            os.close(probe)
+        fcntl.flock(int(number), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, OverflowError):
+        return False
+    return True
+
+
+def fds() -> tuple[int, ...]:
+    """The descriptor of the slot this process holds or inherited, empty when it has none: a spawn's `pass_fds`."""
+    return (int(os.environ[ENV].rsplit(":", 1)[1]),) if inherited(os.environ) else ()
+
+
+def _take(directory: Path, count: int) -> tuple[Path, int] | None:
+    """`(file, descriptor)` of the first slot of `count` that is free, else None."""
+    for index in range(count):
+        path = directory / f"slot-{index}.lock"
+        descriptor = verify_queue.open_shared(path)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(descriptor)
+        except BaseException:
+            os.close(descriptor)
+            raise
+        else:
+            return path, descriptor
+    return None
+
+
+def _register(directory: Path) -> int | None:
+    """The marker descriptor holding a shared lock, `None` while a probe holds it exclusively."""
+    marker = verify_queue.open_shared(directory / LIVE_MARKER)
+    try:
+        fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(marker)
+        return None
+    except BaseException:
+        os.close(marker)
+        raise
+    return marker
+
+
+def _live_waiting(directory: Path) -> bool:
+    """Whether a live waiter holds the marker. Another probe's exclusive lock counts as one, so the later probe waits."""
+    try:
+        marker = os.open(directory / LIVE_MARKER, os.O_RDWR | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(marker)
+    return False
+
+
+@contextlib.contextmanager
+def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
+         wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False) -> Iterator[None]:
+    """Hold one of the host's `count` build slots for the block, waiting for a free one.
+
+    Yields at once when `count` is None or the environment names a descriptor that holds a slot. Raises `NoBuildSlot`
+    when `wait_limit` seconds pass with every slot taken, and `WaitStopped` (after `on_waited`) when `stop()` is true on
+    a poll while every slot is taken. A `live` waiter is next for a freed slot; an ordinary one gives a slot it took
+    back while a live waiter is registered."""
+    if count is None or inherited(os.environ):
+        yield
+        return
+    directory = slot_dir()
+    deadline = None if wait_limit is None else time.monotonic() + wait_limit
+    waited = False
+    marker = None
+    try:
+        while True:
+            if live and marker is None:
+                marker = _register(directory)
+            taken = _take(directory, count)
+            if taken is not None and not live and _live_waiting(directory):
+                os.close(taken[1])
+                taken = None
+            if taken is not None:
+                break
+            if not waited:
+                waited = True
+                on_wait()
+            if stop is not None and stop():
+                on_waited()
+                raise WaitStopped("a stop was requested while every build slot was taken")
+            pause = POLL_SECONDS
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise NoBuildSlot(count, wait_limit)
+                pause = min(pause, remaining)
+            time.sleep(pause)
+    finally:
+        if marker is not None:
+            os.close(marker)
+    path, descriptor = taken
+    previous = os.environ.get(ENV)
+    try:
+        os.environ[ENV] = f"{path}:{descriptor}"
+        if waited:
+            on_waited()
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(ENV, None)
+        else:
+            os.environ[ENV] = previous
+        os.close(descriptor)

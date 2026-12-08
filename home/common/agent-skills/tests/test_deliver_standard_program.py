@@ -3717,7 +3717,7 @@ LINT_ONLY = json.dumps([TWO_IDS[0]], separators=(",", ":"))
 
 def slotted(entries, live=False):
     """The entries as a verification prompt holds them: each argv behind verify-slot (#1383), with --live in the live lane (#1434)."""
-    lead = ["verify-slot", "run", "--wait-limit", "600", *(["--live"] if live else []), "--"]
+    lead = ["verify-slot", "run", "--build", "--wait-limit", "600", *(["--live"] if live else []), "--"]
     return json.dumps([dict(e, argv=[*lead, *e["argv"]]) for e in entries], separators=(",", ":"))
 FIXED = "c" * 40
 LINT_RED = {"head": SHA, "clean": True, "results": [{"id": "lint", "status": "fail", "summary": "3 whitespace errors"},

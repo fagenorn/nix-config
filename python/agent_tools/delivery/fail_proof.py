@@ -13,7 +13,8 @@ a row may also carry `"text"`, a non-empty string (anything else is an `error`):
 text, written only when it can tell. A result row keeps the `text` of the run with the change
 
 Every call prints one JSON object on one stdout line with a `verdict`. Exit 0 for `proved`,
-`passing` and `unmeasured`, 1 for `error`, 2 for usage. An `error` result always carries `reason`, `tests`,
+`passing` and `unmeasured`, 1 for `error`, 2 for usage, 75 for an `error` whose cause is that every build slot of
+the host is held (item 3). An `error` result always carries `reason`, `tests`,
 `passing` and `named` (`named` empty unless a sync conflict names its files, and then `files` and `tip`, the commit tried).
 
     fail-proof prove --repo-root <path> --integration-branch <name> (--head <sha> | --branch <name>)
@@ -53,6 +54,11 @@ step reported is model text, which never rides this command's line.
    registration that names a path there, with `git worktree remove --force --force` and the deletion of only that
    registration's administrative directory, never `git worktree prune`, which would take every registration whose
    directory is missing.
+   The checkout runs are heavy, so a call with a tests declaration holds one of the host's build slots
+   (`build_slot`, issue 2447, ADR-delivery-042) or uses the one its environment inherits, as the engine's run does for its
+   steps, before it changes anything. A host that declares no `build_slots` has no bound. When every slot is held the call is not waited for: it
+   prints the `fail-proof: no build slot of this host's N came free; nothing ran` line on stderr, the `error` result
+   on stdout, clears no checkout, merges nothing, makes no checkout and exits 75.
 4. Run one is the declared command with its argv, then the base sha, then the changed test paths,
    its `cwd` moved from the project root onto the checkout, stdin closed, only the environment
    variable names its entry declares (and `PATH`, `HOME`, `LANG`, `TMPDIR`) passed through. It gives
@@ -104,7 +110,8 @@ import unicodedata
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
-from agent_tools.delivery import issue_branch, never_rise, stacked_branch, stdin_args
+from agent_tools.delivery import host_admission, issue_branch, never_rise, stacked_branch, stdin_args
+from agent_tools.hosts import build_slot
 from agent_tools.project_contract import resolve_project
 from agent_tools.verification import suite_record
 
@@ -119,6 +126,8 @@ HEAD = re.compile(r"[0-9a-f]{40}")
 NO_DECLARATION = "no tests declaration"
 NO_CHANGED_TEST = "no changed test"
 NO_TEST_RAN = "no test ran in"
+NO_BUILD_SLOT_EXIT = 75
+NO_BUILD_SLOT = "fail-proof: no build slot of this host's {count} came free; nothing ran"
 
 
 class ProofError(Exception):
@@ -364,7 +373,8 @@ def clear_leftovers(root: Path, fail_proof_dir: Path) -> None:
 
 
 def command_env(entry: dict) -> dict[str, str]:
-    names = (*KEPT_ENV, *entry.get("env", ()))
+    # The build slot the call holds rides along with its descriptor (`run_command` passes it), so a verify run the adapter starts takes no second one (ADR-delivery-042).
+    names = (*KEPT_ENV, build_slot.ENV, build_slot.DIR_ENV, *entry.get("env", ()))
     return {name: os.environ[name] for name in names if name in os.environ}
 
 
@@ -375,7 +385,7 @@ def run_command(checkout: Path, root: Path, entry: dict, extra: list[str],
     try:
         done = subprocess.run([*entry["argv"], *extra], cwd=cwd, env=command_env(entry),
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds,
-                              check=False)
+                              check=False, pass_fds=build_slot.fds())
     except subprocess.TimeoutExpired:
         raise ProofError(f"{what} timed out after {seconds} s") from None
     except OSError as error:
@@ -480,9 +490,18 @@ def proof_path(root: Path, branch: str) -> Path:
 def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: str,
           branch: str | None = None, documents: object = None) -> dict:
     snapshot = resolve_project.resolve(repo_root)
-    declared = snapshot["bindings"]["workflow"].get("tests")
-    if declared is None:
+    if snapshot["bindings"]["workflow"].get("tests") is None:
         return unmeasured(NO_DECLARATION)
+    # The call is heavy: it holds one of the host's build slots, or uses the inherited one, and is refused with
+    # `NoBuildSlot`, not waited for, when every slot is held. That comes before its first change: the clearing of
+    # another call's checkouts and the merge of the integration branch (ADR-delivery-042).
+    with build_slot.hold(build_slot.declared(), on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+        return _prove(snapshot, integration_branch, head, run_dir, branch, documents)
+
+
+def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: str,
+           branch: str | None, documents: object) -> dict:
+    declared = snapshot["bindings"]["workflow"]["tests"]
     root = Path(snapshot["project"]["root"])
     fail_proof_dir = Path(os.path.abspath(run_dir)) / "fail-proof"
     clear_leftovers(root, fail_proof_dir)
@@ -620,6 +639,17 @@ def main(argv: list[str] | None = None) -> int:
                                    "tests": [], "passing": [], "files": error.files, "tip": error.tip,
                                    "named": [{"finding": name, "restates": f"a file that conflicts with {error.ref}"}
                                              for name in error.files]})
+        return 1
+    except build_slot.NoBuildSlot as error:
+        line = NO_BUILD_SLOT.format(count=error.count)
+        print(line, file=sys.stderr)
+        resolve_project.emit_json({"verdict": "error", "measured": False, "reason": line,
+                                   "tests": [], "passing": [], "named": []})
+        return NO_BUILD_SLOT_EXIT
+    except (host_admission.DeclarationError, OSError) as error:  # the host declaration or the slot directory is unusable
+        resolve_project.emit_json({"verdict": "error", "measured": False,
+                                   "reason": f"the host's build slots cannot be used: {error}",
+                                   "tests": [], "passing": [], "named": []})
         return 1
     except ProofError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),

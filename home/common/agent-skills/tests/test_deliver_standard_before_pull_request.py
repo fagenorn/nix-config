@@ -256,6 +256,11 @@ class UntouchedSyncTest(unittest.TestCase):
 TWO = [{"id": "build", "argv": ["make", "build"], "cwd": "."}, {"id": "test", "argv": ["make", "test"], "cwd": "."}]
 LOCAL_ONE = [TWO[0]]
 LC = json.dumps(LOCAL_ONE, separators=(",", ":"))
+# The commands a landing sync and its conflict resolution run: each argv behind verify-slot, as the verify step runs them (#2447).
+LCS = program.slotted(LOCAL_ONE)
+SLOT_RETRY = ("An attempt that prints verify-slot: no verify slot came free within 600s; nothing ran and exits 75 ran "
+              "nothing and is not a result of that command: run the same argv again, up to 12 attempts in all, and "
+              "after the last return status blocked with notes naming that command and that no slot came free.")
 ONLY_PRE_COMMIT = "only what this prompt says to run before committing"
 RUN_LATER = f"the delivery runs its pre-pull-request commands {LC} itself, and the pull request's checks run the rest"
 REVIEW_TESTS = f"Run only the targeted tests a finding needs and no command the project declares: {RUN_LATER}."
@@ -265,6 +270,9 @@ FOCUSED_SET = (f"Run only the tests covering the files you changed and, of the c
                f"{ONLY_PRE_COMMIT}: the verify step runs the pre-pull-request commands {LC} once later.")
 PUSH_SET = (f"(with none declared, the pre-pull-request commands {LC}, each argv with <worktree>/<its cwd> as working "
             f"directory) and, of the other commands the project declares, {ONLY_PRE_COMMIT},")
+# A fix session's fallback guards run behind verify-slot too, with the no-slot retry, so no build starts while the host's slots are held (#2447).
+PUSH_SET_SLOTTED = (f"(with none declared, the pre-pull-request commands {LCS}, each argv with <worktree>/<its cwd> as working "
+                    f"directory; {SLOT_RETRY}) and, of the other commands the project declares, {ONLY_PRE_COMMIT},")
 OWN_SET = ("Before returning, run in full every test file among or covering the files you changed (never a single test "
            f"class) and, of the commands the project declares, {ONLY_PRE_COMMIT}: the verify step runs the "
            f"pre-pull-request commands {LC} next; return tests: each command and its result.")
@@ -276,6 +284,7 @@ FORBIDS = ("not the pre-pull-request commands", "no command the project declares
            "no other command the project declares", "run none the project declares")
 FMT_FLAGGED = ("Before committing, run the fast pre-commit checks of that verification: each of "
                + program.PreCommitFocusTest.NAMED)
+SLOTTED_LABELS = ("sync-", "fix-ci", "fix-sync-", "look-fix", "fix-retest")
 MARK = "pre-pull-request commands"
 PASSED_CHECKS = program.PreCommitFocusTest.PASSED
 ABSENT = object()
@@ -287,17 +296,21 @@ SWEEP = program.PreCommitFocusTest.SCENARIOS + (
 )
 
 
-def whole_set(files):
+def whole_set(files, commands=None):
+    """The whole-files sentence; `commands` is the pre-pull-request JSON the program names (deliver-batch names the raw list)."""
     return (f"run in full every test file among or covering {files} (never a single test class) and the "
-            f"pre-pull-request commands {LC} (each argv with <worktree>/<its cwd> as working directory) and, of the "
+            f"pre-pull-request commands {LC if commands is None else commands} (each argv with <worktree>/<its cwd> as working directory"
+            f"{'' if commands is None else f'; {SLOT_RETRY}'}) and, of the "
             f"other commands the project declares, {ONLY_PRE_COMMIT}; return tests: each command and its result")
 
 
-def sync_tests(wt, int_, frm):
+def sync_tests(wt, int_, frm, commands=None):
+    """The clean-merge sentence; `commands` as in `whole_set`."""
     return (f"For a clean merge that changes none of the pull request's files (no path that git -C {wt} diff "
             f"--no-renames --name-only {frm} HEAD prints is among the paths git -C {wt} diff --no-renames "
             f"--name-only origin/{int_}...HEAD prints), run no test and, of the commands the project declares, "
-            f"{ONLY_PRE_COMMIT}; for any other, run the pre-pull-request commands {LC} as well.")
+            f"{ONLY_PRE_COMMIT}; for any other, run the pre-pull-request commands {LC if commands is None else commands} as well"
+            + ("." if commands is None else f", each argv with <worktree>/<its cwd> as working directory. {SLOT_RETRY}"))
 
 
 def run_scenario(scenario, binding, verification=DEFAULT):
@@ -326,7 +339,9 @@ class SetBindingPromptsTest(unittest.TestCase):
             with self.subTest(expected=sorted(expected)):
                 self.assertLessEqual(expected, set(program.labels(calls)))
                 for label in expected:
-                    self.assertIn(LC, program.prompt(calls, label), label)
+                    # a sync, a CI or sync fix, the owner-look fix and the fix retest run their commands through verify-slot
+                    sentence = LCS if label.startswith(SLOTTED_LABELS) else LC
+                    self.assertIn(sentence, program.prompt(calls, label), label)
                 for call in calls:
                     if call["agentType"] in ("reviewer", "reviewer-lite"):
                         self.assertEqual(call["prompt"].count(REVIEW_TESTS), 1, call["label"])
@@ -347,8 +362,8 @@ class SetBindingPromptsTest(unittest.TestCase):
             for call in calls:
                 found[call["label"]] = call["prompt"]
         want = (("impl-1", FOCUSED_SET), ("fix-wave", OWN_SET), ("verify-fix-1", OWN_SET),
-                ("sync-resolve-1", whole_set("the files you resolved by hand")), ("fix-ci", PUSH_SET),
-                ("fix-sync-1", PUSH_SET), ("look-fix", PUSH_SET), ("final-1", VERIFY_OWNED_SET),
+                ("sync-resolve-1", whole_set("the files you resolved by hand", LCS)), ("fix-ci", PUSH_SET_SLOTTED),
+                ("fix-sync-1", PUSH_SET_SLOTTED), ("look-fix", PUSH_SET_SLOTTED), ("final-1", VERIFY_OWNED_SET),
                 ("plan", PLAN_TESTS), ("pr", PR_TESTS), ("look-pr", PR_TESTS))
         for label, sentence in want:
             with self.subTest(label=label):
@@ -359,7 +374,7 @@ class SetBindingPromptsTest(unittest.TestCase):
         replies = {"checks-2": {"state": "passed", "passed": ["ci"], "head": program.MERGE}}
         result, calls = program.run(patch=dict(setup_with(verification=TWO, verification_before_pull_request=LOCAL_ONE),
                                                **patch), replies=replies)
-        want = sync_tests("/r/.wt/w-issue-9-x", "dev", program.SHA)
+        want = sync_tests("/r/.wt/w-issue-9-x", "dev", program.SHA, LCS)
         got = program.labels(calls)
         self.assertIn(want, program.prompt(calls, "sync-1"))
         after = got[got.index("sync-1") + 1:]

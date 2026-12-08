@@ -71,7 +71,7 @@ SHORT_COMMAND_MEMBERS = frozenset({"argv", "bound_seconds"})
 
 _OPTIONAL_DECLARATION_MEMBERS = frozenset(
     {"verify_slots", "verify_budget_seconds", "verify_repository_slots", "verify_short_lane",
-     "verify_memory", "suite_jobs"})
+     "verify_memory", "suite_jobs", "build_slots"})
 VERIFY_MEMORY_MEMBERS = frozenset({"floor_record", "default_run_gib", "repository_run_gib"})
 _SUPPORTED_MEMBERS = frozenset({"support", "agent_slots"})
 _UNSUPPORTED_MEMBERS = frozenset({"support"})
@@ -182,7 +182,7 @@ def validate_declaration(value: object) -> dict:
     """Return `value` when it is a valid declaration; raise `DeclarationError`.
 
     Exact members at every level (D2): the top is `{schema_version, routes}` plus the optional `verify_slots`,
-    `verify_budget_seconds` and `suite_jobs`, each a plain int >= 1, `verify_repository_slots`, an object whose keys
+    `verify_budget_seconds`, `suite_jobs` and `build_slots`, each a plain int >= 1, `verify_repository_slots`, an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_memory`, exactly
     `{floor_record, default_run_gib, repository_run_gib}`: an absolute path, a plain int >= 1, and an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_short_lane`,
@@ -196,18 +196,9 @@ def validate_declaration(value: object) -> dict:
     if not (_DECLARATION_MEMBERS <= set(value)
             <= _DECLARATION_MEMBERS | _OPTIONAL_DECLARATION_MEMBERS):
         raise _invalid("declaration members")
-    if "verify_slots" in value:
-        count = value["verify_slots"]
-        if type(count) is not int or count < 1:
-            raise _invalid("verify_slots")
-    if "verify_budget_seconds" in value:
-        budget = value["verify_budget_seconds"]
-        if type(budget) is not int or budget < 1:
-            raise _invalid("verify_budget_seconds")
-    if "suite_jobs" in value:
-        jobs = value["suite_jobs"]
-        if type(jobs) is not int or jobs < 1:
-            raise _invalid("suite_jobs")
+    for name in ("verify_slots", "verify_budget_seconds", "suite_jobs", "build_slots"):
+        if name in value and (type(value[name]) is not int or value[name] < 1):
+            raise _invalid(name)
     if "verify_short_lane" in value and not _short_lane_valid(value["verify_short_lane"]):
         raise _invalid("verify_short_lane")
     if "verify_memory" in value and not _verify_memory_valid(value["verify_memory"]):
