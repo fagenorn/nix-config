@@ -80,8 +80,8 @@ Rules, each with the program line it ports:
   than the `seen` its continue recorded is `ledger_short`. `unpassed_merges(holder)` is the `refused` of it. The record also
   carries `base` (the `base_sha` of the earliest graded `made`, `adopted` or `dirty` `worktree` result of a `setup` run: `""`
   when that result names none, None when there is none; a value that is neither is `ledger_unreadable`), `forwarded` (the
-  `forwarded` head of each `several` `lanes` result of an `outline-build` run, a fast-forward of the branch's own base, in
-  walk order) and `fixes` (the `(fix commit, read head)` of each accepted range that ends at a merge fix).
+  `forwarded` head of each `several` or `error` `lanes` result of an `outline-build` run that names one, a fast-forward of
+  the branch's own base, in walk order: a lane that fails to be made after the fast-forward reports it with its error) and `fixes` (the `(first merge, fix commit, read head)` of each accepted range that ends at a merge fix).
   `held_refusal(holder, git, target)` is the first refused merge that `target` holds (`git` runs one git command and answers
   its exit status and text): a merge missing from the object store is held by nothing, and any exit other than 0 or 1 of the
   ancestry check is `git_failed`. `merge_commit` or `head` missing from a read is `ledger_unreadable`. `issue-setup
@@ -157,7 +157,7 @@ SETUP = "setup"
 WORKTREE = "worktree"
 BASED = frozenset({"made", "adopted", "dirty"})
 # `(procedure, step)` -> the outcomes whose result's `forwarded` member is the head the step fast-forwarded the branch to.
-FORWARDS: Mapping[tuple[str, str], frozenset[str]] = {("outline-build", "lanes"): frozenset({"several"})}
+FORWARDS: Mapping[tuple[str, str], frozenset[str]] = {("outline-build", "lanes"): frozenset({"several", "error"})}
 # Every `(procedure, step)` whose command is `issue-setup stack-sync` or `stack-landed`: its result's `tip` is a blocker tip.
 BLOCKER_TIPS: frozenset[tuple[str, str]] = frozenset(
     [(procedure, step) for procedure, syncs in _STACK_SYNCS.items() for step in ("land-gate", *syncs)]
@@ -599,8 +599,8 @@ class Reviews(NamedTuple):
     settle of their own run accepted (sticky), `accepted` the `(first merge, end)` ranges a review accepted, `made` the merge
     commits its own sync operations recorded, `blockers` the blocker tips its stack syncs read, `base` the `base_sha` of the
     first `worktree` result (`made`, `adopted` or `dirty`) of a `setup` run, in `delivery_runs` order (`""` when that result
-    names none, None when there is no such result), `forwarded` the head each `lanes` result (`several`) of an
-    `outline-build` run fast-forwarded the branch to, and `fixes` the `(fix commit, read head)` of each accepted range that
+    names none, None when there is no such result), `forwarded` the head each `lanes` result (`several` or `error`) of an
+    `outline-build` run fast-forwarded the branch to, and `fixes` the `(first merge, fix commit, read head)` of each accepted range that
     ends at a merge fix."""
 
     refused: list[str]
@@ -609,7 +609,7 @@ class Reviews(NamedTuple):
     blockers: list[str]
     base: str | None = None
     forwarded: Sequence[str] = ()
-    fixes: Sequence[tuple[str, str]] = ()
+    fixes: Sequence[tuple[str, str, str]] = ()
 
 
 class Reported(str):
@@ -671,7 +671,7 @@ def _reads(run: Path, procedure: str, graded: Sequence[tuple[str, int, str]], fo
                 own.remove(read[0])
             found.accepted.append((read[0], fix or read[1]))
             if fix:
-                found.fixes.append((fix, read[1]))
+                found.fixes.append((read[0], fix, read[1]))
             read, fix = None, None
     found.refused.extend(merge for merge in own if merge not in found.refused)
 
@@ -724,7 +724,7 @@ def merge_reviews(holder: str, root: Path | None = None) -> Reviews:
                 if based and not _is_sha(based):
                     raise _unreadable(run, step, visit, "names a base that is no commit")
             if outcome in FORWARDS.get((procedure, step), ()):
-                head = result(run, step, visit).get("forwarded")
+                head = result(run, step, visit).get("forwarded")  # an `error` result of the step may carry it too
                 if head is not None:
                     if not _is_sha(head):
                         raise _unreadable(run, step, visit, "names a forwarded head that is no commit")

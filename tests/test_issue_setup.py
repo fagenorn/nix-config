@@ -1288,6 +1288,23 @@ class OutlineCommandsTest(unittest.TestCase):
 
         self.assertEqual((code, report["verdict"], report["files"]), (0, "conflict", ["a b.txt"]), report)
 
+    def test_outline_lanes_reports_its_fast_forward_with_the_error_of_a_lane_it_could_not_make(self):
+        git = self.world.git
+        branch, path = "issue-7-lane-fails-after-forward", self.world.tmp / "failing-issue-worktree"
+        git(self.root, "worktree", "add", "--no-track", "-b", branch, str(path), "origin/main")
+        self.push_main_commits(2)
+        slices = [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]
+        self.record = {**self.record, "branch": branch, "worktree_path": str(path),
+                       "outline": {**REPLY, "slices": slices}}
+        self.store_note()
+        Path(issue_setup._lane_names(self.record, 1)[0]).mkdir()  # a lane path that is no worktree: the lane is refused
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        head = git(path, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report["verdict"], report["error"], report["forwarded"]), (1, "error", "lane_mismatch", head))
+        self.assertEqual(head, git(path, "rev-parse", "origin/main").strip())
+
     def test_outline_lanes_fetches_main_into_its_tracking_ref_whatever_the_remotes_fetch_refspec(self):
         git = self.world.git
         branch, path = "issue-7-restricted-refspec", self.world.tmp / "restricted-issue-worktree"

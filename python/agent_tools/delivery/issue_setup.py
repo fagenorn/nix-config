@@ -181,8 +181,9 @@ approved record's, never derived again.
 `lanes` each lane's first slice number in order, after it made, or found, a worktree and a branch for each lane. It also
 carries `synced`, the merge commit (the issue worktree's new HEAD), when the step committed a `--no-ff` merge of main, and no
 `synced` after a fast-forward or when nothing was merged; the delivery's merge-review record reads it as the run's own merge
-(`land_tally.MADE`). It carries `forwarded`, the issue worktree's new HEAD, only when the step fast-forwarded the branch;
-the record reads it as a move of the branch's own base (`land_tally`). The
+(`land_tally.MADE`). It carries `forwarded`, the issue worktree's new HEAD, only when the step fast-forwarded the branch,
+and an error that follows the fast-forward (a lane that fails to be made) carries it too; the record reads it as a move of
+the branch's own base (`land_tally`). The
 worktree `<worktree>-lane-<digest8>-<k>` (a sibling of the issue worktree) on the branch `<branch>-lane-<digest8>-<k>`,
 `<digest8>` the first eight characters of the approved digest and `k` the lane's place from 1, both made from the issue
 branch head. A lane whose slices are all built under the approved digest gets none made. Before it makes any lane,
@@ -337,12 +338,14 @@ REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"
 class Failure(Exception):
     """A closed failure: the code, its detail and whether a retry may succeed."""
 
-    def __init__(self, code: str, detail: object, transient: bool = False, named: list[dict] | None = None) -> None:
+    def __init__(self, code: str, detail: object, transient: bool = False, named: list[dict] | None = None,
+                 extra: dict | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.detail = detail
         self.transient = transient
         self.named = named  # restated findings the failure's answer carries, for a stop's card (None: it carries none)
+        self.extra = extra  # members the failure's answer carries as they are (None: it carries none)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -1327,8 +1330,13 @@ def outline_lane_worktrees(args: argparse.Namespace) -> dict:
                                    else (None, None, None))
     if conflict:
         return conflict
-    for k in unbuilt:
-        _lane_worktree(record, k)
+    try:
+        for k in unbuilt:
+            _lane_worktree(record, k)
+    except Failure as failure:  # the branch already moved: the failure's answer carries the fast-forward, a retry has none
+        if forwarded is not None:
+            failure.extra = {"forwarded": forwarded}
+        raise
     return {"verdict": "several", "lanes": [lane[0]["n"] for lane in lanes],
             **({} if synced is None else {"synced": synced}), **({} if forwarded is None else {"forwarded": forwarded})}
 
@@ -1796,7 +1804,7 @@ def main(argv: list[str] | None = None) -> int:
         emit(COMMANDS[args.command](args))
     except Failure as failure:
         emit({"verdict": "error", "error": failure.code, "transient": failure.transient,
-              "detail": failure.detail, **({"named": failure.named} if failure.named else {})})
+              "detail": failure.detail, **({"named": failure.named} if failure.named else {}), **(failure.extra or {})})
         return 1
     except outline_record.RecordError as error:
         emit({"verdict": "error", "error": error.code, "transient": False, "detail": error.detail})

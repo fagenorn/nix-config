@@ -137,10 +137,11 @@ class SyncWorld:
             "verdict": verdict, "worktree": str(self.worktree), "branch": self.BRANCH, "head": base, "base_sha": base,
             "status": "", "detail": ""}))
 
-    def forwarded(self, holder: str, head: str) -> None:
-        """Record on the holder's root an `outline-build` child whose `lanes` step fast-forwarded the branch to `head`."""
-        self._child(holder, "outline-build", ("lanes", 1, "several", {"verdict": "several", "lanes": [1, 2],
-                                                                      "forwarded": head}))
+    def forwarded(self, holder: str, head: str, verdict: str = "several") -> None:
+        """Record on the holder's root an `outline-build` child whose `lanes` step fast-forwarded the branch to `head` and
+        answered `verdict` (`error` for a lane it then failed to make)."""
+        self._child(holder, "outline-build", ("lanes", 1, verdict, {"verdict": verdict, "lanes": [1, 2],
+                                                                    "forwarded": head}))
 
     def merged_main(self) -> str:
         """Advance `origin/main` once and merge it into the worktree's branch (`--no-ff`); the merge commit."""

@@ -2490,7 +2490,7 @@ class ProbeTest(SharedLandingWorld, unittest.TestCase):
 class FixedTest(unittest.TestCase):
     def test_each_reply_reads_its_verdict(self):
         tests = json.dumps(["python3 -m unittest"])
-        # with no `--worktree-path` a fix that is not the head cannot be seen to be one commit on it: never `committed`
+        # with no `--worktree-path` a fix that is not the head cannot be seen to be one commit on it: never accepted
         rows = (("committed", "done", SHA, OTHER, tests, "", "not-done"),
                 ("committed with no test", "done", SHA, OTHER, "[]", "", "untested"),
                 ("committed with tests not json", "done", SHA, OTHER, "not json", "", "untested"),
@@ -2503,8 +2503,9 @@ class FixedTest(unittest.TestCase):
                 ("blocked", "blocked", SHA, OTHER, tests, "", "not-done"),
                 ("started elsewhere", "done", OTHER, SHA, tests, "", "not-done"),
                 ("no commit", "done", SHA, "", tests, "", "not-done"),
-                ("unchanged", "done", SHA, SHA, "[]", "already fine", "unchanged"),
-                ("silent", "done", SHA, SHA, "[]", "  ", "silent"))
+                # nor can an unchanged reply be seen to leave the worktree at the head: a fixer's second commit hides there
+                ("unchanged", "done", SHA, SHA, "[]", "already fine", "not-done"),
+                ("silent", "done", SHA, SHA, "[]", "  ", "not-done"))
         for name, status, start, commit, given, notes, want in rows:
             with self.subTest(name):
                 answer = lock_main(self, "fixed", "--status", status, "--start-head", start, "--commit", commit,
