@@ -77,6 +77,8 @@ PACKAGE_ROUTES: Mapping[str, PackageRoute] = MappingProxyType({
         MappingProxyType({
             "dotnet-data.md": ("Microsoft.EntityFrameworkCore", "Npgsql"),
             "dotnet-ai.md": ("Microsoft.Agents.AI", "Microsoft.Extensions.AI"),
+            "dotnet-mockhttp.md": ("RichardSzalay.MockHttp",),
+            "dotnet-mcp.md": ("ModelContextProtocol",),
         })),
 })
 
