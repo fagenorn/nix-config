@@ -246,6 +246,7 @@ summary { min-height: 24px; }
 .lane-idle { background: var(--s2); }
 .lane-owner { background: var(--peach); }
 .lane-stretch.lane-pause, .lane-swatch.lane-pause { background: repeating-linear-gradient(135deg, var(--ov2) 0 3px, var(--s0) 3px 6px); color: var(--text); }
+.lane-pause > .lane-label, .lane-pause > .lane-end { background: var(--s0); border-radius: 3px; padding: 0 3px; margin: 0 -3px; } /* margin cancels padding: fit is unchanged */
 .sprint-blocks { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .sprint { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; padding: 12px 16px; border: 1px solid var(--hair); border-radius: 12px; overflow-wrap: anywhere; font-size: .8125rem; color: var(--sub0); }
 .overlap { padding: 0 16px; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; min-width: 0; }
