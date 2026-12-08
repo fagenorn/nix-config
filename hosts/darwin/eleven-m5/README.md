@@ -631,9 +631,10 @@ Both entries are `not-found`, routed to #2443, from the investigation on 2026-12
   SCDynamicStore client loop. Highest earlier reading: 43.9% of one core.
 
 Neither daemon was spinning when root `top` and the logs were read (both outside the top 40 processes), so the
-spin under a delivery's load was not caught, and the stop is not known. On this macOS `ps -o %cpu` reads 0.0 for
-every process, so the shares here come from `top`; the CPU reader's `top_cpu` (which uses `ps`) shows no busiest
-processes until that is resolved. #2443 carries both.
+spin under a delivery's load was not caught, and the stop is not known. `/bin/ps -axwwo pid=,%cpu=,comm=`, the CPU
+reader's source, reads real shares on this macOS (checked on 2026-12-08 under load: python3 100.5, a .NET compiler
+100.0); the `ps` first on a shell's PATH is the Nix `procps` one, which reads 0.0 for every process, so a manual
+check names `/bin/ps`. #2443 carries both.
 
 ## Daily proof run
 

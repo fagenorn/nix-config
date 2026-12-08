@@ -712,6 +712,7 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
     """Fold one reading into the state; answer the new state, the finished day's line or None, and the sample line."""
     day = now.date().isoformat()
     line = None
+    early = {"python_starts": None, "python_starts_by_parent": None}
     if state is None:
         state = fresh_day(day, day)
     else:
@@ -724,6 +725,10 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
         state["jetsam_exit_earliest_ats"] = list(state["jetsam_exit_earliest_ats"])
         state["floor_log"] = list(state["floor_log"])
         if state["day"] != day:
+            # The minutes that finished before midnight belong to the finished day, whichever sample reads them.
+            early = omlx_cpu_watch.fold_starts(
+                state, reading["starts"], reading["starts_asked"], now,
+                before=now.replace(hour=0, minute=0, second=0, microsecond=0))
             line = _day_line(state, floor_bytes, others_budget_bytes, reading["declared_jetsam_priority"])
             carried = fresh_day(state["since"], day)
             for key in ("omlx_runs", "omlx_jetsam_priority", "low_memory_open", "pending",
@@ -755,7 +760,8 @@ def decide(state, reading: dict, now: datetime, floor_bytes: int, others_budget_
             _fold_peak(state, name, census[f"{name}_bytes"], at)
         _fold_owners(state, census.get("top_owners"), at)
     cpu = {**omlx_cpu_watch.fold(state, reading["cpu_ticks"], reading["cpu_top"], now),
-           **omlx_cpu_watch.fold_starts(state, reading["starts"], reading["starts_asked"], now)}
+           **omlx_cpu_watch.merge_starts(
+               early, omlx_cpu_watch.fold_starts(state, reading["starts"], reading["starts_asked"], now))}
     state["samples"] += 1
     state["peak_used_bytes"] = max(state["peak_used_bytes"], used)
     state["min_available_bytes"] = _lower(state["min_available_bytes"], available)
@@ -1314,6 +1320,14 @@ def _alert_gib(text: str) -> float:
     return value
 
 
+def _positive(text: str) -> int:
+    """An argparse type: a whole number above zero."""
+    number = int(text)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be above zero")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=PROG, description="Record the eleven-m5 memory watcher's sample.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1364,7 +1378,7 @@ def build_parser() -> argparse.ArgumentParser:
     count.add_argument("--now", type=datetime.fromisoformat, default=None)
     poll = commands.add_parser("starts", help="count the python processes that start, by parent, until stopped")
     poll.add_argument("--record", type=Path, default=Path(omlx_cpu_watch.STARTS_RECORD))
-    poll.add_argument("--poll-ms", type=int, default=omlx_cpu_watch.STARTS_POLL_MS)
+    poll.add_argument("--poll-ms", type=_positive, default=omlx_cpu_watch.STARTS_POLL_MS)
     return parser
 
 

@@ -30,8 +30,9 @@ Python start-ups are counted by the `starts` subcommand of `omlx-memory-watch`, 
 `(pid, start time)` it has not seen, so a pid seen twice counts once and a reused pid counts again. It counts
 only a process whose start time is at or after the poller's own start (`poller_started_at`), so a restart
 after a switch or a crash never counts the live table as new starts; the seen set is in memory only, pruned to
-the processes still alive. Each one is counted under its parent's command line (`KERN_PROCARGS2`), the first
-three words redacted by `omlx_census_unread.shown_words`, or `(comm)` of a parent whose arguments cannot be read
+the processes still alive. Each one is counted in the minute it started in (so one born just before a boundary and
+first seen just after it counts before it), under its parent's command line (`KERN_PROCARGS2`), the first three
+arguments (each kept whole, so an argument holding spaces is redacted as one) redacted by `omlx_census_unread.shown_words`, or `(comm)` of a parent whose arguments cannot be read
 and `(exited)` of one that is gone. A python that lives less than one poll is not seen.
 
 Each time a minute finishes the poller atomically replaces its record (`/var/db/memory-watch/starts.json`):
@@ -43,7 +44,9 @@ poll skipped over, has no entry.
 `starts_minute_seen` (the newest minute folded, carried across days), so a minute counts once however often the
 record is read. A missing record, a record that is not JSON or does not hold `minutes`, and one whose `at` is more than
 150 s from the sample is stale: the sample's `python_starts` and `python_starts_by_parent` are null, nothing is
-folded and the day's `starts_stale_samples` rises. Otherwise they are the folded minutes' total and counts by parent
+folded and the day's `starts_stale_samples` rises. A minute whose time carries no timezone is skipped. At the day
+rollover the minutes that finished before midnight are folded into the finished day before its line is written
+(`fold_starts(before=...)`), so they never reach the new day's peak. `--poll-ms` must be above zero. Otherwise they are the folded minutes' total and counts by parent
 (0 and `{}` when no new minute). The state holds, reset each day, `starts_peak` (`{count, minute, by_parent}` of the
 busiest minute, the earliest on a tie), `starts_minutes_covered` (the folded minutes that are not `partial`) and
 `starts_stale_samples`; the day line gains `peak_python_starts`, `peak_python_starts_minute`, `top_start_parents` (the
@@ -214,8 +217,9 @@ def read_process_table() -> list[Process]:
     return found
 
 
-def parse_procargs(raw: bytes) -> str | None:
-    """The command line of a `KERN_PROCARGS2` buffer (argc, the executable path, then the arguments), or None."""
+def parse_procargs(raw: bytes) -> list[str] | None:
+    """The arguments of a `KERN_PROCARGS2` buffer (argc, the executable path, then the arguments), one string
+    each so a word holding spaces stays one word, or None."""
     if len(raw) < 4:
         return None
     argc = struct.unpack_from("=i", raw)[0]
@@ -223,11 +227,11 @@ def parse_procargs(raw: bytes) -> str | None:
     # The executable path is the first field; the padding after it is empty fields.
     arguments = [field for field in rest[1:] if field != b""] if len(rest) > 1 else []
     words = [field.decode(errors="replace") for field in arguments[:argc]]
-    return " ".join(words) or None
+    return words or None
 
 
-def read_process_arguments(pid: int) -> str | None:
-    """The command line of process `pid`, None when it is gone or its arguments cannot be read."""
+def read_process_arguments(pid: int) -> list[str] | None:
+    """The arguments of process `pid`, None when it is gone or its arguments cannot be read."""
     try:
         return parse_procargs(_sysctl([CTL_KERN, KERN_PROCARGS2, pid]))
     except OSError:
@@ -241,7 +245,8 @@ def _minute_of(when: datetime) -> datetime:
 class Poller:
     """Counts the python processes that start while it polls, by minute and by parent command.
 
-    `read_table` answers the `Process` rows, `read_arguments` a pid's command line (None when unreadable)."""
+    `read_table` answers the `Process` rows, `read_arguments` a pid's arguments as a list of strings, one per
+    argument (None when unreadable)."""
 
     def __init__(self, started_at: datetime, poll_ms: int, read_table, read_arguments):
         self.started_at, self.poll_ms = started_at, poll_ms
@@ -254,8 +259,8 @@ class Poller:
 
     def _parent(self, pid: int, table: dict[int, Process], named: dict[int, str]) -> str:
         if pid not in named:
-            line = self._read_arguments(pid)
-            words = omlx_census_unread.shown_words(line.split()[:3]) if line else []
+            arguments = self._read_arguments(pid)
+            words = omlx_census_unread.shown_words(arguments[:3]) if arguments else []
             if words:
                 named[pid] = " ".join(words)
             else:
@@ -266,15 +271,7 @@ class Poller:
         """Take one reading of the table at `now`; True when a minute finished and the record is due."""
         table = {process.pid: process for process in self._read_table()}
         minute, finished = _minute_of(now), False
-        if self._minute is None:
-            self._minute = minute
-        elif minute > self._minute:
-            self._finished.append({
-                "minute": self._minute.isoformat(), "partial": self._minute == _minute_of(self.started_at),
-                "by_parent": self._by_parent})
-            self._finished = self._finished[-STARTS_MINUTES:]
-            self._minute, self._by_parent, finished = minute, {}, True
-        seen, named = set(), {}
+        seen, named, started = set(), {}, []
         for process in table.values():
             key = (process.pid, process.started)
             if not process.comm.lower().startswith("python"):
@@ -283,10 +280,27 @@ class Poller:
                 seen.add(key)
             elif process.started >= self._cutoff:
                 seen.add(key)
-                parent = self._parent(process.ppid, table, named)
-                self._by_parent[parent] = self._by_parent.get(parent, 0) + 1
+                born = _minute_of(datetime.fromtimestamp(process.started, now.tzinfo))
+                started.append((born, self._parent(process.ppid, table, named)))
         self._seen = seen
+        if self._minute is None:
+            self._minute = minute
+        elif minute > self._minute:
+            # A process counts in the minute it started in, so one born just before the boundary and first
+            # seen just after it still counts in the minute that finishes here.
+            self._count([parent for born, parent in started if born <= self._minute])
+            started = [(born, parent) for born, parent in started if born > self._minute]
+            self._finished.append({
+                "minute": self._minute.isoformat(), "partial": self._minute == _minute_of(self.started_at),
+                "by_parent": self._by_parent})
+            self._finished = self._finished[-STARTS_MINUTES:]
+            self._minute, self._by_parent, finished = minute, {}, True
+        self._count([parent for _, parent in started])
         return finished
+
+    def _count(self, parents: list[str]) -> None:
+        for parent in parents:
+            self._by_parent[parent] = self._by_parent.get(parent, 0) + 1
 
     def record(self, now: datetime) -> dict:
         return {
@@ -332,26 +346,32 @@ def _fresh_starts(found, now: datetime) -> list[tuple[datetime, dict]] | None:
             if (isinstance(entry["partial"], bool) and isinstance(counts, dict) and all(
                     isinstance(parent, str) and isinstance(count, int) and not isinstance(count, bool) and count >= 0
                     for parent, count in counts.items())):
-                minutes.append((datetime.fromisoformat(entry["minute"]), entry))
+                when = datetime.fromisoformat(entry["minute"])
+                if when.utcoffset() is not None:
+                    minutes.append((when, entry))
         except (KeyError, TypeError, ValueError):
             continue
     return sorted(minutes, key=lambda held: held[0])
 
 
-def fold_starts(state: dict, found, asked: bool, now: datetime) -> dict:
+def fold_starts(state: dict, found, asked: bool, now: datetime, before: datetime | None = None) -> dict:
     """Fold the starts record into the state; answer the sample line's `python_starts` and
-    `python_starts_by_parent` (null without a fresh record, or when `asked` is False)."""
+    `python_starts_by_parent` (null without a fresh record, or when `asked` is False).
+
+    With `before`, only the minutes earlier than it are folded and a stale record is not counted: the day
+    rollover folds the finished day's last minutes into the finished day this way, before its line is written."""
     nothing = {"python_starts": None, "python_starts_by_parent": None}
     if not asked:
         return nothing
     minutes = _fresh_starts(found, now)
     if minutes is None:
-        state["starts_stale_samples"] += 1
+        if before is None:
+            state["starts_stale_samples"] += 1
         return nothing
     seen = state["starts_minute_seen"]
     total, by_parent = 0, {}
     for when, entry in minutes:
-        if seen is not None and when <= datetime.fromisoformat(seen):
+        if (seen is not None and when <= datetime.fromisoformat(seen)) or (before is not None and when >= before):
             continue
         seen = when.isoformat()
         count = sum(entry["by_parent"].values())
@@ -365,6 +385,18 @@ def fold_starts(state: dict, found, asked: bool, now: datetime) -> dict:
             state["starts_peak"] = {"count": count, "minute": entry["minute"], "by_parent": dict(entry["by_parent"])}
     state["starts_minute_seen"] = seen
     return {"python_starts": total, "python_starts_by_parent": by_parent}
+
+
+def merge_starts(first: dict, second: dict) -> dict:
+    """The sample line's start figures of two folds of one sample: summed, null only when both are null."""
+    if first["python_starts"] is None:
+        return second
+    if second["python_starts"] is None:
+        return first
+    by_parent = dict(first["python_starts_by_parent"])
+    for parent, number in second["python_starts_by_parent"].items():
+        by_parent[parent] = by_parent.get(parent, 0) + number
+    return {"python_starts": first["python_starts"] + second["python_starts"], "python_starts_by_parent": by_parent}
 
 
 def starts_figures(state: dict) -> dict:

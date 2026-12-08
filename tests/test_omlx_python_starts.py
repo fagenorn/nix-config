@@ -7,12 +7,15 @@ and what a stale record changes.
 Run: just agent-workflow-tests
 """
 
+import contextlib
+import copy
+import io
 import json
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from agent_tools.hosts import omlx_cpu_watch
+from agent_tools.hosts import omlx_cpu_watch, omlx_memory_watch
 from tests.test_omlx_memory_watch import WatchCase
 
 TIER = "fast"
@@ -22,7 +25,7 @@ FIRST_POLLER = datetime(2026, 11, 24, 12, 0, 30, tzinfo=UTC)
 SECOND_POLLER = datetime(2026, 11, 24, 12, 2, 30, tzinfo=UTC)
 MAKE = "make -C /repo"
 NODE = "node run.js --token=<redacted>"
-COMMANDS = {50: "make -C /repo build all", 51: "node run.js --token=s3cret now"}
+COMMANDS = {50: ["make", "-C", "/repo", "build", "all"], 51: ["node", "run.js", "--token=s3cret", "now"]}
 
 
 def at(minute, second):
@@ -134,6 +137,69 @@ class PythonStartsTest(WatchCase):
         self.assertEqual(
             (saved["starts_minute_seen"], saved["starts_minutes_covered"], saved["starts_stale_samples"]),
             (minute(3), 0, 1))
+
+    def test_the_minutes_that_finished_before_midnight_fold_into_the_finished_day_not_the_new_one(self):
+        # The sample after midnight reads a record whose 23:59 minute finished at 00:00: that minute is the
+        # old day's peak, and the new day starts with no peak and no start at all.
+        def write(now, minutes):
+            self.record.write_text(json.dumps({
+                "at": now, "poll_ms": 250, "poller_started_at": "2026-11-24T00:00:00+00:00",
+                "minutes": [{"minute": when, "partial": False, "by_parent": {MAKE: count}} for when, count in minutes]}))
+        write("2026-11-24T23:59:30+00:00", [("2026-11-24T23:58:00+00:00", 1)])
+        self.starts("2026-11-24T23:59:30+00:00")
+        write("2026-11-25T00:00:10+00:00", [("2026-11-24T23:58:00+00:00", 1), ("2026-11-24T23:59:00+00:00", 7)])
+        line = self.starts("2026-11-25T00:00:10+00:00")
+        self.assertEqual((line["python_starts"], line["python_starts_by_parent"]), (7, {MAKE: 7}))
+        [day] = [json.loads(text) for text in self.peaks_file.read_text().splitlines()]
+        self.assertEqual(
+            (day["peak_python_starts"], day["peak_python_starts_minute"], day["starts_minutes_covered"]),
+            (7, "2026-11-24T23:59:00+00:00", 2))
+        saved = self.read_state()
+        self.assertEqual((saved["starts_peak"], saved["starts_minutes_covered"]), (None, 0))
+        self.assertEqual(saved["starts_minute_seen"], "2026-11-24T23:59:00+00:00")
+
+
+class PollerTest(unittest.TestCase):
+    def poller(self, arguments=None, started=FIRST_POLLER):
+        return omlx_cpu_watch.Poller(started, 250, lambda: self.table, lambda pid: (arguments or COMMANDS).get(pid))
+
+    def test_a_parent_label_keeps_each_argument_whole_so_a_credential_with_spaces_is_redacted_in_full(self):
+        poller = self.poller({50: ["curl", "--password=two words", "x"], 51: ["tool", "--password", "two words"]})
+        shell = omlx_cpu_watch.Process(pid=50, started=at(0, -600).timestamp(), ppid=1, comm="curl")
+        self.table = [shell, python(101, at(0, 40), 50), python(102, at(0, 41), 51)]
+        poller.poll(at(0, 45))
+        poller.poll(at(1, 1))
+        [entry] = poller.record(at(1, 1))["minutes"]
+        self.assertEqual(entry["by_parent"], {"curl --password=<redacted> x": 1, "tool --password <redacted>": 1})
+
+    def test_a_process_born_before_a_minute_boundary_and_first_seen_after_it_counts_in_the_minute_it_started_in(self):
+        poller = self.poller()
+        self.table = []
+        poller.poll(at(0, 59.9))
+        self.table = [python(101, at(0, 59.95), 50), python(102, at(1, 0.05), 50)]
+        self.assertTrue(poller.poll(at(1, 0.1)))
+        poller.poll(at(2, 0.1))
+        self.assertEqual(
+            [(entry["minute"], entry["by_parent"]) for entry in poller.record(at(2, 0.1))["minutes"]],
+            [(minute(0), {MAKE: 1}), (minute(1), {MAKE: 1})])
+
+    def test_a_record_minute_without_a_timezone_is_skipped_and_does_not_stop_the_fold(self):
+        state = copy.deepcopy(omlx_cpu_watch.DEFAULTS)
+        now = at(3, 10)
+        found = {"at": now.isoformat(), "minutes": [
+            {"minute": "2026-11-24T12:01:00", "partial": False, "by_parent": {MAKE: 9}},
+            {"minute": minute(2), "partial": False, "by_parent": {MAKE: 2}}]}
+        figures = omlx_cpu_watch.fold_starts(state, found, True, now)
+        self.assertEqual(figures, {"python_starts": 2, "python_starts_by_parent": {MAKE: 2}})
+        self.assertEqual(state["starts_minute_seen"], minute(2))
+
+    def test_poll_ms_must_be_above_zero(self):
+        for text in ("0", "-5"):
+            with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    omlx_memory_watch.build_parser().parse_args(["starts", "--poll-ms", text])
+                self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(omlx_memory_watch.build_parser().parse_args(["starts", "--poll-ms", "250"]).poll_ms, 250)
 
 
 if __name__ == "__main__":
