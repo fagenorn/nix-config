@@ -948,7 +948,8 @@ def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
     A `held_checks` card (#2276), in `open` or `coming_up`, is marked member by member: a member's `steer` is its
     `(project_id, key)` in `own_tracker`; the card's `steer` is any member's, `waits_on_you` is any member's `to` being
     `login`, `waits_on_owner` any member's `to` being None, and `accept_all` covers the members addressed to `login`
-    that it may steer (the digest of their `(key, version)` pairs, `held_checks.membership`), None with none."""
+    that it may steer (the digest of their `(key, version)` pairs, `held_checks.membership`), None with none. Every other
+    item also gains `waits_on_you`, true when its `to` (a sprint card's addressee, #2402) is `login`."""
     def steers(item: Mapping) -> bool:
         if item.get("reason") in SPRINT_REASONS:
             return item.get("sprint_id") in own_sprints
@@ -968,7 +969,7 @@ def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
         copied = copy(item)
         if copied.get("reason") == held_checks.REASON:
             return held(copied)
-        return {**copied, "steer": steers(item)}
+        return {**copied, "steer": steers(item), "waits_on_you": copied.get("to") == login}
 
     def copy(node: object) -> object:
         if isinstance(node, Mapping):

@@ -1,0 +1,47 @@
+"""The page draws a colleague's card with "Waits on <login>" in place of its why-you line, and the guest counts by addressee (#2402)."""
+import unittest
+
+from agent_tools.console import guest
+from agent_tools.console.view import derive_view
+
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .test_console_guest_page import GUEST, page_of
+from .test_console_page import START, brief_cards, frame, full, has_class, nodes, render
+from .test_console_view import T0_MS, state
+from .test_console_view_colleague_cards import DAY, LOGIN, THEIRS, WAITS_ON, colleague_brief
+
+TIER = "integration"  # the renderer is a Node harness
+
+NOW = T0_MS + 10 * DAY
+OTHER = "c2@example.com"
+
+
+def view_at(sent_ms: int, **extra) -> dict:
+    return derive_view([state("p00", 1)], None, sprints={THEIRS: colleague_brief(sent_ms)}, now_ms=NOW, **extra)
+
+
+def guest_statement(sent_ms: int, login: str) -> list[str]:
+    """The `#statement` lines the colleague `login` reads for the brief of `THEIRS` sent at `sent_ms`."""
+    shown = view_at(sent_ms, owner_view=False)
+    marked = guest.mark_steer(shown, login, frozenset({THEIRS}))
+    snap = page_of(GUEST, [START, {"frame": {**frame(marked["inbox"]["open"]), "statement": shown["statement"]}}])
+    return [full(n) for n in snap["statement"]["children"]]
+
+
+class ColleagueCardPageTest(unittest.TestCase):
+    def test_a_colleague_card_draws_waits_on_in_place_of_why_you_and_the_guest_counts_only_its_own(self) -> None:
+        shown = view_at(NOW - DAY)
+        (snap,) = render([START, {"frame": frame(shown["inbox"]["open"])}, {"snapshot": True}])
+        (card,) = brief_cards(snap)
+        lines = [full(n) for n in nodes(card) if has_class(n, "check-part")]
+        self.assertIn(WAITS_ON, lines)
+        self.assertEqual([line for line in lines if line.startswith("Why you")], [])
+        self.assertEqual([n["text"] for n in nodes(card) if has_class(n, "approve")], ["Approve"])
+
+        self.assertEqual(guest_statement(NOW - DAY, LOGIN), ["Nothing waits on the owner", "1 thing waits on you"])
+        self.assertEqual(guest_statement(NOW - DAY, OTHER), ["Nothing waits on the owner"])
+        self.assertEqual(guest_statement(NOW - 3 * DAY, LOGIN), ["1 thing waits on the owner"])
+
+
+if __name__ == "__main__":
+    unittest.main()
