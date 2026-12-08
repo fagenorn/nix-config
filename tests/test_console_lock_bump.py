@@ -69,6 +69,12 @@ class FakeTracker:
         self.known = {}
         self.finds = []
         self.stopped = False
+        self.cards = []
+        self.card_answer = True
+
+    def raise_card(self, card, cancel=None, asked=False):
+        self.cards.append(card)
+        return self.card_answer
 
     def find(self, project, revision):
         self.finds.append((project, revision))
